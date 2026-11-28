@@ -63,6 +63,9 @@ export const NOTE_TEXT = [
 /** What the user typed, for the scenes that show a reply. */
 export const REPLY_TEXT = "幂等键大概要改几处？如果不多，这一轮顺手做掉吧。";
 
+/** The annotation the reply scenes carry: a passage of the note's message and what the user wrote against it. */
+export const ANNOTATION = { phrase: "两周前为了避免重复扣费", text: "是哪个提交去掉的？我想看下当时的讨论。" };
+
 // On the wire a note still carries one question with the single option "Received" (and `selectOnly`), which is what a
 // build that predates notes shows and answers. A build that knows `note` hides that question, keeps the free-text field
 // open (it ignores `selectOnly` for a note) and draws the one primary button instead. The prototype is such a build.

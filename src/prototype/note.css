@@ -52,8 +52,10 @@ html.rp-frame.theme-dark { --note: #4cc3d9; --note-ink: #6fd2e4; }
 /* The wire's single option "Received" is what an old build shows; a build that knows notes draws the button instead. */
 .nt-stage .question-pane > .options { display: none; }
 
-/* The footer has one button; the questions' own controls (Cancel, answer later, quick replies, Send) give way. */
-.nt-stage .popup-main > .footer > :not(.nt-send):not(.spacer):not([class*="annotation"]) { display: none !important; }
+/* The footer has one button; the questions' own controls (Cancel, answer later, quick replies, Send) give way. The
+   annotation chip stays: a note's message takes annotations like any other. */
+.nt-stage .popup-main > .footer > :not(.nt-send):not(.spacer):not(.an-anchor) { display: none !important; }
+.nt-stage .popup-main > .footer > .an-anchor { order: 3; }
 .nt-send { min-width: 92px; }
 .nt-check { width: 12px; height: 12px; margin: 0 4px -1px 0; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
 .nt-send:not(.btn-primary) {
