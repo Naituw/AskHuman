@@ -1208,6 +1208,7 @@ impl Actor {
                     source_channel_id: "ios".into(),
                     // Cleaned for every source by `Coordinator::try_submit`.
                     annotations: submit.annotations.clone(),
+                    interjections: Vec::new(),
                 },
                 Err(reason) => return ("invalid", Some(reason)),
             },

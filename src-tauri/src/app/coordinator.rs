@@ -7,9 +7,9 @@
 use super::RenderOutcome;
 use crate::channels::{Channel, Interruption};
 use crate::i18n::{self, Lang};
-use crate::models::{AskRequest, ChannelAction, ChannelResult};
+use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -25,6 +25,15 @@ pub(crate) struct HistoryBinding {
     pub agent_kind: Option<String>,
     pub agent_session_id: Option<String>,
     pub mcp_instance_id: Option<String>,
+}
+
+/// The messages a human queued for the Agent session that is waiting on a request, so the answer
+/// can carry them (spec agent-notes D19).
+pub(crate) trait PendingInterjectionSource: Send + Sync {
+    /// What is queued now, with the ids `remove_delivered` takes. Does not remove anything.
+    fn snapshot(&self) -> Vec<(String, Interjection)>;
+    /// Drops the entries whose answer has been delivered; later arrivals stay queued.
+    fn remove_delivered(&self, ids: &[String]);
 }
 
 pub struct Coordinator {
@@ -48,7 +57,9 @@ pub struct Coordinator {
     /// 仍在收尾的落败「消息渠道」数（弹窗瞬时关闭，不计入）。
     pending: Arc<AtomicUsize>,
     /// 已采纳的终态结果（首个 submit 写入）。
-    result: Mutex<Option<ChannelResult>>,
+    result: Mutex<Option<(ChannelResult, Vec<String>)>>,
+    /// Where the answer being accepted picks up the messages the human queued for its session.
+    interjection_source: OnceLock<Arc<dyn PendingInterjectionSource>>,
     /// 赢家渠道 id（首个 submit 写入；与 `result` 不同，`finish` 不会取走，供作答后更新活跃槽读取）。
     winner: Mutex<Option<String>>,
     /// 终态动作（首个 submit 写入，`finish` 不取走）：只有真实作答才允许进重放缓存
@@ -112,6 +123,7 @@ impl Coordinator {
             mcp_instance_id: binding.mcp_instance_id,
             pending: Arc::new(AtomicUsize::new(0)),
             result: Mutex::new(None),
+            interjection_source: OnceLock::new(),
             winner: Mutex::new(None),
             winner_action: Mutex::new(None),
             finalizing: AtomicBool::new(false),
@@ -123,6 +135,10 @@ impl Coordinator {
             #[cfg(test)]
             trace: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn set_interjection_source(&self, source: Arc<dyn PendingInterjectionSource>) {
+        assert!(self.interjection_source.set(source).is_ok());
     }
 
     /// Stashes (or, with `None`, drops) the directive of the answer being submitted. Set before the
@@ -289,7 +305,7 @@ impl Coordinator {
     /// request without treating a rejected or stale answer as a new human decision.
     pub fn try_submit(self: &Arc<Self>, result: ChannelResult) -> bool {
         let directive = self.directive.lock().unwrap().clone();
-        self.try_submit_inner(result, false, None, directive)
+        self.try_submit_inner(result, None, None, directive)
     }
 
     pub(crate) fn try_submit_with_directive(
@@ -297,7 +313,7 @@ impl Coordinator {
         result: ChannelResult,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, false, None, directive)
+        self.try_submit_inner(result, None, None, directive)
     }
 
     pub(crate) fn recovery(&self) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
@@ -310,7 +326,7 @@ impl Coordinator {
         receipt: &crate::daemon::recovery::Receipt,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, false, Some(receipt), directive)
+        self.try_submit_inner(result, None, Some(receipt), directive)
     }
 
     /// Continue a decision that was saved before the preceding daemon could finish delivery.
@@ -327,13 +343,18 @@ impl Coordinator {
         };
         let result = serde_json::from_value(decision["answer"].clone())?;
         let directive = serde_json::from_value(decision["directive"].clone())?;
-        Ok(self.try_submit_inner(result, true, None, directive))
+        let ids = decision
+            .get("interjection_ids")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(self.try_submit_inner(result, Some(ids), None, directive))
     }
 
     fn try_submit_inner(
         self: &Arc<Self>,
         mut result: ChannelResult,
-        persisted: bool,
+        restored_interjection_ids: Option<Vec<String>>,
         receipt: Option<&crate::daemon::recovery::Receipt>,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
@@ -342,6 +363,7 @@ impl Coordinator {
             return false;
         }
         let request = { self.inner.lock().unwrap().request.clone() };
+        let persisted = restored_interjection_ids.is_some();
         let operation = if let Some(context) = &request.recovery {
             let Some(operation) = context.operation() else {
                 return false;
@@ -369,11 +391,25 @@ impl Coordinator {
             std::mem::take(&mut result.annotations),
             result.action == ChannelAction::Send && request.annotatable,
         );
+        let mut interjection_ids = restored_interjection_ids.unwrap_or_default();
+        if !persisted || result.action != ChannelAction::Send || request.recovery.is_none() {
+            result.interjections.clear();
+        }
         if let Some(context) = request.recovery.as_ref().filter(|_| !persisted) {
-            let decision = serde_json::json!({
+            if let Some(source) = self
+                .interjection_source
+                .get()
+                .filter(|_| result.action == ChannelAction::Send)
+            {
+                (interjection_ids, result.interjections) = source.snapshot().into_iter().unzip();
+            }
+            let mut decision = serde_json::json!({
                 "answer": result,
                 "directive": directive,
             });
+            if !interjection_ids.is_empty() {
+                decision["interjection_ids"] = serde_json::json!(interjection_ids);
+            }
             match context
                 .store
                 .decide_with_receipt(&context.id, &decision, receipt)
@@ -405,7 +441,7 @@ impl Coordinator {
             let dequeue_ids = crate::todos::ids_to_dequeue(&inner.request, &result);
             *self.winner.lock().unwrap() = Some(source.clone());
             *self.winner_action.lock().unwrap() = Some(action);
-            *self.result.lock().unwrap() = Some(result);
+            *self.result.lock().unwrap() = Some((result, interjection_ids));
 
             let lang = self.lang;
             let winner = display_name(&source, lang);
@@ -529,7 +565,7 @@ impl Coordinator {
         }
         let request = self.inner.lock().unwrap().request.clone();
         let result = self.result.lock().unwrap().take();
-        let Some(mut result) = result else {
+        let Some((mut result, interjection_ids)) = result else {
             return;
         };
         if let Some(info) = request.message.development.as_deref() {
@@ -546,6 +582,12 @@ impl Coordinator {
         }
         // 渲染一次（图片落盘只发生一次），拿到给 CLI 的文本与各题图片路径。
         let (outcome, image_paths) = super::render_result(&request, &result, self.lang);
+        // A failed attachment write renders no answer, so leave its interjections queued.
+        if outcome.exit_code == 0 && !result.interjections.is_empty() {
+            if let Some(source) = self.interjection_source.get() {
+                source.remove_delivered(&interjection_ids);
+            }
+        }
         // 旁路写回复历史：最佳努力，绝不影响主流程（stdout / 退出码）。
         self.record_history(&request, &result, &image_paths);
         self.deliver(outcome);
@@ -741,6 +783,7 @@ mod tests {
             }],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         };
         let entry =
             coordinator.history_entry(&request, &result, &[vec!["/tmp/image.png".into()]], 123);
@@ -1064,6 +1107,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations,
+            interjections: Vec::new(),
         }
     }
 
@@ -1191,6 +1235,7 @@ mod tests {
                 source_channel_id: "ios".into(),
                 answers: Vec::new(),
                 annotations: Vec::new(),
+                interjections: Vec::new(),
             },
             Some(directive.clone())
         ));

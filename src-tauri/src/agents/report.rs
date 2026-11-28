@@ -134,10 +134,10 @@ pub fn run(args: &[String]) {
         stop_gate: false,
     };
     if interject_poll {
-        if let crate::client::InterjectPollOutcome::Deny { text, attachments } =
+        if let crate::client::InterjectPollOutcome::Deny(entries) =
             crate::client::report_agent_event_with_poll(msg)
         {
-            print_deny_json(intended, &text, &attachments);
+            print_deny_json(intended, &entries);
         }
     } else {
         crate::client::report_agent_event(msg);
@@ -218,8 +218,8 @@ fn initial_prompt(value: Option<&Value>) -> Option<&str> {
 
 /// 输出各家 PreToolUse 的 deny JSON（stdout，随后调用方 exit 0；spec agent-interject D3）。
 /// 消息经 `prompts::interject_deny_reason` 包装（`[USER INTERJECTION]` 协议文案）。
-fn print_deny_json(kind: AgentKind, message: &str, attachments: &[crate::models::FileAttachment]) {
-    let json = deny_json(kind, message, attachments);
+fn print_deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) {
+    let json = deny_json(kind, entries);
     println!("{json}");
 }
 
@@ -229,12 +229,8 @@ fn print_deny_json(kind: AgentKind, message: &str, attachments: &[crate::models:
 /// 取自 `user_message`**（`agent_message` 仅透传 protobuf、未见进模型的消费点，与官方文档
 /// 「fed back to the agent」不符）；两字段都放完整协议文本，兼容未来 Cursor 按文档语义改用
 /// `agent_message`。代价：UI 拦截提示显示整段协议文本（内含用户原话），可接受。
-fn deny_json(
-    kind: AgentKind,
-    message: &str,
-    attachments: &[crate::models::FileAttachment],
-) -> Value {
-    let reason = crate::prompts::interject_deny_reason(message, attachments);
+fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value {
+    let reason = crate::prompts::interject_deny_reason(entries);
     match kind {
         AgentKind::Cursor => serde_json::json!({
             "permission": "deny",
@@ -900,7 +896,13 @@ mod tests {
     #[test]
     fn deny_json_claude_codex_shape() {
         for kind in [AgentKind::Claude, AgentKind::Codex] {
-            let v = deny_json(kind, "改用方案 B", &[]);
+            let v = deny_json(
+                kind,
+                &[crate::models::Interjection {
+                    message: "改用方案 B".into(),
+                    ..Default::default()
+                }],
+            );
             let out = &v["hookSpecificOutput"];
             assert_eq!(out["hookEventName"], "PreToolUse");
             assert_eq!(out["permissionDecision"], "deny");
@@ -913,7 +915,13 @@ mod tests {
 
     #[test]
     fn deny_json_cursor_shape() {
-        let v = deny_json(AgentKind::Cursor, "停一下", &[]);
+        let v = deny_json(
+            AgentKind::Cursor,
+            &[crate::models::Interjection {
+                message: "停一下".into(),
+                ..Default::default()
+            }],
+        );
         assert_eq!(v["permission"], "deny");
         // live 实测：Cursor 喂回模型的拒绝理由取自 user_message（agent_message 未见消费）——
         // 两字段须同为完整协议文本，缺一即丢话。
@@ -929,7 +937,13 @@ mod tests {
 
     #[test]
     fn deny_json_pi_extension_shape() {
-        let value = deny_json(AgentKind::Pi, "change direction", &[]);
+        let value = deny_json(
+            AgentKind::Pi,
+            &[crate::models::Interjection {
+                message: "change direction".into(),
+                ..Default::default()
+            }],
+        );
         assert_eq!(value["block"], true);
         let reason = value["reason"].as_str().unwrap();
         assert!(reason.starts_with("[USER INTERJECTION]"));

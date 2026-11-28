@@ -1061,6 +1061,8 @@ pub enum ServerMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        interjections: Vec<crate::models::Interjection>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<Box<crate::agents::control::ControlReply>>,
     },
@@ -1735,17 +1737,25 @@ mod tests {
             action: InterjectAction::Hold,
             text: String::new(),
             attachments: Vec::new(),
+            interjections: Vec::new(),
         })
         .unwrap();
         assert!(json.contains(r#""action":"hold""#));
+        assert!(!json.contains("interjections"));
         // hook 侧解析（text 缺省）。
         let back: ServerMsg =
             serde_json::from_str(r#"{"type":"interjectDecision","action":"message","text":"停"}"#)
                 .unwrap();
         match back {
-            ServerMsg::InterjectDecision { action, text, .. } => {
+            ServerMsg::InterjectDecision {
+                action,
+                text,
+                interjections,
+                ..
+            } => {
                 assert_eq!(action, InterjectAction::Message);
                 assert_eq!(text, "停");
+                assert!(interjections.is_empty());
             }
             other => panic!("unexpected: {:?}", other),
         }
@@ -1758,6 +1768,48 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn structured_interjection_frame_is_readable_by_an_old_hook() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "camelCase")]
+        enum OldFrame {
+            InterjectDecision {
+                action: InterjectAction,
+                text: String,
+                #[serde(default)]
+                attachments: Vec<FileAttachment>,
+            },
+        }
+
+        let entry = crate::models::Interjection {
+            in_reply_to: Some("old note".into()),
+            message: "new reply".into(),
+            ..Default::default()
+        };
+        let frame = serde_json::to_string(&ServerMsg::InterjectDecision {
+            control: None,
+            action: InterjectAction::Message,
+            text: entry.message.clone(),
+            attachments: Vec::new(),
+            interjections: vec![entry.clone()],
+        })
+        .unwrap();
+        let OldFrame::InterjectDecision {
+            action,
+            text,
+            attachments,
+        } = serde_json::from_str(&frame).unwrap();
+        assert_eq!(action, InterjectAction::Message);
+        assert_eq!(text, entry.message);
+        assert!(attachments.is_empty());
+        let ServerMsg::InterjectDecision { interjections, .. } =
+            serde_json::from_str(&frame).unwrap()
+        else {
+            panic!("expected an interjection decision");
+        };
+        assert_eq!(interjections, vec![entry]);
     }
 
     /// 插话客户端消息序列化往返（composer 登记 / 提交 / 撤回 / 查询）。

@@ -264,6 +264,7 @@ mod tests {
             }],
             source_channel_id: "popup".to_string(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         }
     }
 

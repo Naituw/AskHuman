@@ -8,6 +8,7 @@
 
 use crate::agents::AgentKind;
 use crate::config::{AppConfig, CollaborationStyle};
+use crate::models::{FileAttachment, Interjection};
 
 pub const USER_CONFIRMED_END_TURN_MARKER: &str = "[user_confirmed_end_turn]";
 pub const SUBAGENT_PROTOCOL_RULE: &str =
@@ -282,21 +283,17 @@ pub const fn compact_recovery_mcp_prompt() -> &'static str {
 /// 插话 deny 的包装文案（spec agent-interject D3，用户三轮定形）：前缀标明「用户消息」、
 /// 讲清「拦截只为送信、工具未被禁用、可原样重发」；消息块用 XML tag；末句不点名具体提问工具
 /// （提问入口可能经脚本封装，用最短的 "as instructed"）。始终英文（面向 AI 的契约）。
-pub fn interject_deny_reason(
-    message: &str,
-    attachments: &[crate::models::FileAttachment],
-) -> String {
+pub fn interject_deny_reason(entries: &[Interjection]) -> String {
     interject_text(
         "This tool call was blocked only to deliver it — the tool is not forbidden; re-issue\nthe same call if still appropriate.\n\n",
-        message,
-        attachments,
+        entries,
     )
 }
 
 /// The same interjection for a host that injects it as a user message instead of blocking a tool
 /// call (Antigravity's `PreInvocation`): nothing was blocked, so the sentence about it is gone.
-pub fn interject_injection(message: &str, attachments: &[crate::models::FileAttachment]) -> String {
-    interject_text("\n", message, attachments)
+pub fn interject_injection(entries: &[Interjection]) -> String {
+    interject_text("\n", entries)
 }
 
 /// A message the user sent from the phone, IM or console to an Antigravity conversation that is
@@ -318,34 +315,79 @@ If anything is unclear, ask the user as instructed."#
 
 /// The shared body of both interjection texts: `delivery_note` goes between the first sentence
 /// and the message, and ends with the blank line before it.
-fn interject_text(
-    delivery_note: &str,
-    message: &str,
-    attachments: &[crate::models::FileAttachment],
-) -> String {
+fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
     let mut prompt = format!(
-        r#"[USER INTERJECTION] The user sent you the message below while you were working.
-{delivery_note}<user_message>
-{message}
-</user_message>"#
+        "[USER INTERJECTION] The user sent you the message below while you were working.\n{delivery_note}"
     );
-    if !attachments.is_empty() {
-        prompt.push_str("\n\n<attachments>\n");
-        for attachment in attachments {
-            let quoted = serde_json::to_string(&attachment.path)
-                .unwrap_or_else(|_| format!("\"{}\"", attachment.path));
-            prompt.push_str("- ");
-            prompt.push_str(&quoted);
-            prompt.push('\n');
+    if entries.iter().any(|entry| entry.in_reply_to.is_some()) {
+        for (index, entry) in entries.iter().enumerate() {
+            if index > 0 {
+                prompt.push_str("\n\n");
+            }
+            let mut tags = Vec::new();
+            if let Some(quote) = &entry.in_reply_to {
+                tags.push(format!("<in_reply_to>\n{quote}\n</in_reply_to>"));
+            }
+            if entry.in_reply_to.is_none() || !entry.message.is_empty() {
+                tags.push(format!(
+                    "<user_message>\n{}\n</user_message>",
+                    entry.message
+                ));
+            }
+            if !entry.annotations.is_empty() {
+                tags.push(interjection_annotations(&entry.annotations));
+            }
+            prompt.push_str(&tags.join("\n"));
+            push_hook_attachments(&mut prompt, &entry.attachments);
         }
-        prompt.push_str(
-            "</attachments>\nThese are local file paths. Open and use them as inputs to the user's interjection.",
-        );
+    } else {
+        let message = entries
+            .iter()
+            .map(|entry| entry.message.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        prompt.push_str(&format!("<user_message>\n{message}\n</user_message>"));
+        let attachments: Vec<_> = entries
+            .iter()
+            .flat_map(|entry| entry.attachments.iter().cloned())
+            .collect();
+        push_hook_attachments(&mut prompt, &attachments);
     }
     prompt.push_str(
         "\n\nAdjust your plan if needed. If anything is unclear, ask the user as instructed.",
     );
     prompt
+}
+
+fn push_hook_attachments(prompt: &mut String, attachments: &[FileAttachment]) {
+    if !attachments.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&interjection_attachments(attachments));
+        prompt.push_str(
+            "\nThese are local file paths. Open and use them as inputs to the user's interjection.",
+        );
+    }
+}
+
+pub(crate) fn interjection_attachments(attachments: &[FileAttachment]) -> String {
+    let mut block = String::from("<attachments>\n");
+    for attachment in attachments {
+        let quoted =
+            serde_json::to_string(&attachment.path).expect("serializing a file path as a string");
+        block.push_str("- ");
+        block.push_str(&quoted);
+        block.push('\n');
+    }
+    block.push_str("</attachments>");
+    block
+}
+
+pub(crate) fn interjection_annotations(
+    annotations: &[crate::annotations::UserAnnotation],
+) -> String {
+    let notes = crate::annotations::render_entries(annotations);
+    format!("<user_annotations>\n{notes}\n</user_annotations>")
 }
 
 /// Model prompt after the human chooses to continue at Stop.
@@ -459,9 +501,74 @@ mod tests {
         assert!(mcp.text.contains(SUBAGENT_DELEGATION_RULE));
     }
 
+    fn message(message: &str) -> Interjection {
+        Interjection {
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ordinary_interjection_output_matches_legacy_bytes() {
+        let attachment = crate::models::FileAttachment {
+            path: "/tmp/a file.png".into(),
+            name: "a file.png".into(),
+            size: 42,
+            is_image: true,
+        };
+        let entries = [
+            message("first"),
+            Interjection {
+                attachments: vec![attachment],
+                ..message("second")
+            },
+        ];
+        let body = concat!(
+            "\n<user_message>\nfirst\n\nsecond\n</user_message>\n\n",
+            "<attachments>\n- \"/tmp/a file.png\"\n</attachments>\n",
+            "These are local file paths. Open and use them as inputs to the user's interjection.",
+            "\n\nAdjust your plan if needed. If anything is unclear, ask the user as instructed.",
+        );
+        let prefix =
+            "[USER INTERJECTION] The user sent you the message below while you were working.\n";
+        let blocked = "This tool call was blocked only to deliver it — the tool is not forbidden; re-issue\nthe same call if still appropriate.\n";
+        assert_eq!(
+            interject_deny_reason(&entries),
+            format!("{prefix}{blocked}{body}")
+        );
+        assert_eq!(interject_injection(&entries), format!("{prefix}{body}"));
+    }
+
+    #[test]
+    fn hook_interjection_wraps_each_entry_when_any_is_a_reply() {
+        let entries = [
+            message("ordinary"),
+            Interjection {
+                in_reply_to: Some("note excerpt".into()),
+                annotations: vec![crate::annotations::UserAnnotation {
+                    quote: "selected passage".into(),
+                    note: "why?".into(),
+                }],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            interject_deny_reason(&entries),
+            concat!(
+                "[USER INTERJECTION] The user sent you the message below while you were working.\n",
+                "This tool call was blocked only to deliver it — the tool is not forbidden; re-issue\n",
+                "the same call if still appropriate.\n\n",
+                "<user_message>\nordinary\n</user_message>\n\n",
+                "<in_reply_to>\nnote excerpt\n</in_reply_to>\n",
+                "<user_annotations>\n> selected passage\nwhy?\n</user_annotations>\n\n",
+                "Adjust your plan if needed. If anything is unclear, ask the user as instructed.",
+            )
+        );
+    }
+
     #[test]
     fn interject_deny_reason_wraps_message() {
-        let p = interject_deny_reason("先停下，改用方案 B", &[]);
+        let p = interject_deny_reason(&[message("先停下，改用方案 B")]);
         assert!(p.starts_with("[USER INTERJECTION]"));
         assert!(p.contains("<user_message>\n先停下，改用方案 B\n</user_message>"));
         assert!(p.contains("the tool is not forbidden"));
@@ -489,21 +596,24 @@ mod tests {
             size: 42,
             is_image: true,
         };
-        let p = interject_deny_reason("", &[attachment]);
+        let p = interject_deny_reason(&[Interjection {
+            attachments: vec![attachment],
+            ..Default::default()
+        }]);
         assert!(p.contains("<attachments>\n- \"/tmp/a file.png\"\n</attachments>"));
         assert!(p.contains("Open and use them as inputs"));
     }
 
     #[test]
     fn an_injected_interjection_says_nothing_was_blocked() {
-        let injected = interject_injection("改用方案 B", &[]);
+        let injected = interject_injection(&[message("改用方案 B")]);
         assert!(injected.starts_with("[USER INTERJECTION]"));
         assert!(injected.contains("<user_message>\n改用方案 B\n</user_message>"));
         assert!(injected.contains("ask the user as instructed"));
         assert!(!injected.contains("blocked"));
         assert!(!injected.contains("re-issue"));
         // The one place the two texts differ is the sentence about the blocked call.
-        let denied = interject_deny_reason("改用方案 B", &[]);
+        let denied = interject_deny_reason(&[message("改用方案 B")]);
         let note = "This tool call was blocked only to deliver it — the tool is not forbidden; re-issue\nthe same call if still appropriate.\n";
         assert_eq!(denied.replace(note, ""), injected);
     }

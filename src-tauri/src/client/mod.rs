@@ -822,10 +822,7 @@ pub enum InterjectPollOutcome {
     /// 放行（无消息 / composer 取消 / daemon 不可达 / 旧 daemon 无回帧 / 任何失败）。
     Allow,
     /// deny + 用户插话消息（hook 侧按家族输出 deny JSON）。
-    Deny {
-        text: String,
-        attachments: Vec<crate::models::FileAttachment>,
-    },
+    Deny(Vec<crate::models::Interjection>),
 }
 
 /// 首帧读取超时：旧 daemon 不认识 `interject_poll`、不会回帧，超时即放行（fail-open），
@@ -912,10 +909,10 @@ where
         Err(_) => return StopGate::Unanswered,
     };
     match first {
-        Some((InterjectAction::None, _, _)) => StopGate::Card { held: false },
-        Some((InterjectAction::Skip, _, _)) => StopGate::Skip,
-        Some((InterjectAction::Hold, _, _)) => match read_interject_decision(reader).await {
-            Some((InterjectAction::Release, _, _)) => StopGate::Card { held: true },
+        Some((InterjectAction::None, _)) => StopGate::Card { held: false },
+        Some((InterjectAction::Skip, _)) => StopGate::Skip,
+        Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
+            Some((InterjectAction::Release, _)) => StopGate::Card { held: true },
             _ => StopGate::Unanswered,
         },
         _ => StopGate::Unanswered,
@@ -934,13 +931,9 @@ where
         Err(_) => return InterjectPollOutcome::Allow, // 超时：旧 daemon / 慢回帧 → 放行
     };
     match first {
-        Some((InterjectAction::Message, text, attachments)) => {
-            InterjectPollOutcome::Deny { text, attachments }
-        }
-        Some((InterjectAction::Hold, _, _)) => match read_interject_decision(reader).await {
-            Some((InterjectAction::Message, text, attachments)) => {
-                InterjectPollOutcome::Deny { text, attachments }
-            }
+        Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
+        Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
+            Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
             _ => InterjectPollOutcome::Allow, // release / EOF（daemon 退出等）→ 放行
         },
         _ => InterjectPollOutcome::Allow, // none / release / EOF / 意外帧
@@ -952,8 +945,7 @@ async fn read_interject_decision<R>(
     reader: &mut R,
 ) -> Option<(
     crate::ipc::InterjectAction,
-    String,
-    Vec<crate::models::FileAttachment>,
+    Vec<crate::models::Interjection>,
 )>
 where
     R: tokio::io::AsyncBufRead + Unpin,
@@ -964,8 +956,18 @@ where
                 action,
                 text,
                 attachments,
+                mut interjections,
                 ..
-            })) => return Some((action, text, attachments)),
+            })) => {
+                if action == crate::ipc::InterjectAction::Message && interjections.is_empty() {
+                    interjections.push(crate::models::Interjection {
+                        message: text,
+                        attachments,
+                        ..Default::default()
+                    });
+                }
+                return Some((action, interjections));
+            }
             Ok(Some(_)) => continue,
             Ok(None) | Err(_) => return None,
         }
@@ -1715,6 +1717,7 @@ mod tests {
                     action,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 };
                 ipc::write_msg(&mut tx, &frame).await.unwrap();
             }
@@ -1784,6 +1787,7 @@ mod tests {
                 action: InterjectAction::None,
                 text: String::new(),
                 attachments: Vec::new(),
+                interjections: Vec::new(),
             }],
             true,
             Duration::from_millis(300),
@@ -1806,6 +1810,7 @@ mod tests {
                 action: InterjectAction::Message,
                 text: "改用方案 B".into(),
                 attachments: vec![attachment.clone()],
+                interjections: Vec::new(),
             }],
             true,
             Duration::from_millis(300),
@@ -1813,11 +1818,46 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny {
-                text: "改用方案 B".into(),
+            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+                message: "改用方案 B".into(),
                 attachments: vec![attachment],
-            }
+                ..Default::default()
+            }])
         );
+    }
+
+    #[tokio::test]
+    async fn interject_hook_prefers_the_structured_entries_after_hold() {
+        let entry = crate::models::Interjection {
+            in_reply_to: Some("the Agent's note".into()),
+            annotations: vec![crate::annotations::UserAnnotation {
+                quote: "selected words".into(),
+                note: "why?".into(),
+            }],
+            ..Default::default()
+        };
+        let outcome = run_frames(
+            vec![
+                ServerMsg::InterjectDecision {
+                    control: None,
+                    action: InterjectAction::Hold,
+                    text: String::new(),
+                    attachments: Vec::new(),
+                    interjections: Vec::new(),
+                },
+                ServerMsg::InterjectDecision {
+                    control: None,
+                    action: InterjectAction::Message,
+                    text: "legacy fallback".into(),
+                    attachments: Vec::new(),
+                    interjections: vec![entry.clone()],
+                },
+            ],
+            true,
+            Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(outcome, InterjectPollOutcome::Deny(vec![entry]));
     }
 
     #[tokio::test]
@@ -1829,12 +1869,14 @@ mod tests {
                     action: InterjectAction::Hold,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
                 ServerMsg::InterjectDecision {
                     control: None,
                     action: InterjectAction::Message,
                     text: "停一下".into(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
             ],
             true,
@@ -1843,10 +1885,11 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny {
-                text: "停一下".into(),
+            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+                message: "停一下".into(),
                 attachments: Vec::new(),
-            }
+                ..Default::default()
+            }])
         );
     }
 
@@ -1859,12 +1902,14 @@ mod tests {
                     action: InterjectAction::Hold,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
                 ServerMsg::InterjectDecision {
                     control: None,
                     action: InterjectAction::Release,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
             ],
             true,
@@ -1883,6 +1928,7 @@ mod tests {
                 action: InterjectAction::Hold,
                 text: String::new(),
                 attachments: Vec::new(),
+                interjections: Vec::new(),
             }],
             true,
             Duration::from_millis(300),
@@ -1920,6 +1966,7 @@ mod tests {
                     action: InterjectAction::Hold,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
                 ServerMsg::Warn {
                     text: "noise2".into(),
@@ -1929,6 +1976,7 @@ mod tests {
                     action: InterjectAction::Message,
                     text: "msg".into(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
             ],
             true,
@@ -1937,10 +1985,11 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny {
-                text: "msg".into(),
+            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+                message: "msg".into(),
                 attachments: Vec::new(),
-            }
+                ..Default::default()
+            }])
         );
     }
 }

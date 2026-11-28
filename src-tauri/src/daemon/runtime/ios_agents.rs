@@ -457,7 +457,7 @@ pub(super) fn interject_state(state: &Arc<ServerState>, agent_key: &str) -> (u64
     };
     (
         state.interject.pending_count(session_id) as u64,
-        state.interject.full_text(session_id),
+        state.interject.queued_text(session_id),
     )
 }
 

@@ -1760,6 +1760,7 @@ fn parse_askhuman_answers(content: &str, n: usize) -> Vec<Option<String>> {
 
     let has_groups = content
         .lines()
+        .take_while(|line| line.trim() != crate::cli::output::MARKER_USER_INTERJECTION)
         .any(|l| l.trim().starts_with("# Q") && l.trim()[3..].trim().parse::<usize>().is_ok());
     if !has_groups {
         if n > 0 {
@@ -1769,6 +1770,7 @@ fn parse_askhuman_answers(content: &str, n: usize) -> Vec<Option<String>> {
     }
     let mut current: Option<usize> = None;
     let mut buf = String::new();
+    let mut in_interjections = false;
     let flush = |q: Option<usize>, buf: &mut String, out: &mut Vec<Option<String>>| {
         if let Some(qn) = q {
             if qn >= 1 && qn <= out.len() {
@@ -1779,6 +1781,12 @@ fn parse_askhuman_answers(content: &str, n: usize) -> Vec<Option<String>> {
     };
     for line in content.lines() {
         let lt = line.trim();
+        in_interjections |= lt == crate::cli::output::MARKER_USER_INTERJECTION;
+        if in_interjections {
+            buf.push_str(line);
+            buf.push('\n');
+            continue;
+        }
         if let Some(rest) = lt.strip_prefix("# Q") {
             if let Ok(qn) = rest.trim().parse::<usize>() {
                 flush(current.take(), &mut buf, &mut out);
@@ -1814,23 +1822,34 @@ fn parse_askhuman_answer(content: &str) -> Option<String> {
         Selected,
         Input,
         Notes,
+        Interjection,
         Ignored,
     }
     let mut section: Option<AnswerSection> = None;
     let mut selected = Vec::new();
     let mut input = Vec::new();
     let mut notes = Vec::new();
+    let mut interjections = Vec::new();
     for line in content.lines() {
+        if matches!(section, Some(AnswerSection::Interjection)) {
+            if line.trim() != crate::cli::output::MARKER_USER_INTERJECTION {
+                interjections.push(line);
+            }
+            continue;
+        }
         match line.trim() {
             "[selected_options]" => section = Some(AnswerSection::Selected),
             "[user_input]" => section = Some(AnswerSection::Input),
             "[user_annotations]" => section = Some(AnswerSection::Notes),
+            crate::cli::output::MARKER_USER_INTERJECTION => {
+                section = Some(AnswerSection::Interjection);
+            }
             "[files]" | "[status]" => section = Some(AnswerSection::Ignored),
             _ => match section {
                 Some(AnswerSection::Selected) => selected.push(line),
                 Some(AnswerSection::Input) => input.push(line),
                 Some(AnswerSection::Notes) => notes.push(line),
-                Some(AnswerSection::Ignored) | None => {}
+                Some(AnswerSection::Ignored | AnswerSection::Interjection) | None => {}
             },
         }
     }
@@ -1847,12 +1866,15 @@ fn parse_askhuman_answer(content: &str) -> Option<String> {
     let mut text = parts.join("\n");
     // The user's notes on the message (spec message-annotations N11) are the third part, shown
     // as they were sent (quote lines and notes) after a blank line; they are not user input.
-    let notes = notes.join("\n").trim().to_string();
-    if !notes.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
+    for block in [notes, interjections] {
+        let block = block.join("\n");
+        let block = block.trim();
+        if !block.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(block);
         }
-        text.push_str(&notes);
     }
     (!text.is_empty()).then(|| trunc(&text, MAX_TOOL_RESULT_CHARS))
 }
@@ -2595,6 +2617,24 @@ mod tests {
         assert_eq!(
             parse_askhuman_answer(with_files).as_deref(),
             Some("> 引文\n问题")
+        );
+    }
+
+    #[test]
+    fn askhuman_interjections_do_not_join_the_previous_answer_block() {
+        let content = "[user_input]\nanswer\n\n[user_annotations]\n> quote\nannotation\n\n[user_interjection]\nfirst\n\n[user_interjection]\nsecond";
+        assert_eq!(
+            parse_askhuman_answer(content).as_deref(),
+            Some("answer\n\n> quote\nannotation\n\nfirst\n\nsecond")
+        );
+        let grouped = "# Q1\n[user_input]\none\n\n---\n\n# Q2\n[user_input]\ntwo\n\n---\n\n[user_interjection]\n# Q1\nquoted heading";
+        let answers = parse_askhuman_answers(grouped, 2);
+        assert_eq!(answers[0].as_deref(), Some("one"));
+        assert_eq!(answers[1].as_deref(), Some("two\n\n# Q1\nquoted heading"));
+        let interjections_only = "[user_interjection]\n# Q1\nquoted heading";
+        assert_eq!(
+            parse_askhuman_answers(interjections_only, 1),
+            vec![Some("# Q1\nquoted heading".into())]
         );
     }
 

@@ -310,10 +310,10 @@ pub fn mark_idle(input: &mut Value) {
 
 /// What the host does with an invocation it is about to start: one injected user message that
 /// carries what the human sent while the agent was working.
-pub fn injection_output(text: &str, attachments: &[crate::models::FileAttachment]) -> Value {
+pub fn injection_output(entries: &[crate::models::Interjection]) -> Value {
     json!({
         "injectSteps": [{
-            "userMessage": crate::prompts::interject_injection(text, attachments),
+            "userMessage": crate::prompts::interject_injection(entries),
         }]
     })
 }
@@ -325,9 +325,7 @@ pub fn pre_invocation(input: &Value) -> Option<Value> {
     let report = report_for(HookEvent::PreInvocation, input)?;
     super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
     match crate::client::report_agent_event_with_poll(message(report, input, Ask::Interjection)) {
-        crate::client::InterjectPollOutcome::Deny { text, attachments } => {
-            Some(injection_output(&text, &attachments))
-        }
+        crate::client::InterjectPollOutcome::Deny(entries) => Some(injection_output(&entries)),
         crate::client::InterjectPollOutcome::Allow => None,
     }
 }
@@ -815,16 +813,17 @@ mod tests {
 
     #[test]
     fn a_queued_message_is_injected_as_one_user_step_that_blocks_nothing() {
-        let output = injection_output("use the staging database", &[]);
+        let entries = [crate::models::Interjection {
+            message: "use the staging database".into(),
+            ..Default::default()
+        }];
+        let output = injection_output(&entries);
         let steps = output["injectSteps"].as_array().unwrap();
         assert_eq!(steps.len(), 1);
         let message = steps[0]["userMessage"].as_str().unwrap();
         assert!(message.contains("use the staging database"));
         // The host did not deny anything; the text must not say so.
-        assert_eq!(
-            message,
-            crate::prompts::interject_injection("use the staging database", &[])
-        );
+        assert_eq!(message, crate::prompts::interject_injection(&entries));
         assert_eq!(output.as_object().unwrap().len(), 1);
     }
 

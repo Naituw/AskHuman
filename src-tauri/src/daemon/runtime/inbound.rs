@@ -541,6 +541,12 @@ pub(super) fn spawn_read_receipts(
     if channels.is_empty() {
         return;
     }
+    #[cfg(test)]
+    state
+        .interject_receipt_trace
+        .lock()
+        .unwrap()
+        .push((session_id.to_owned(), channels.clone()));
     let state = state.clone();
     let session_id = session_id.to_string();
     tokio::spawn(async move {
@@ -571,7 +577,7 @@ pub(super) fn spawn_read_receipts(
 
 /// `/msg <编号>`（无内容）回显该 agent 待送达全文（无则「暂无待送达」）。
 pub(super) fn msg_echo_text(state: &Arc<ServerState>, session_id: &str, lang: Lang) -> String {
-    let full = state.interject.full_text(session_id);
+    let full = state.interject.queued_text(session_id);
     if full.is_empty() {
         crate::i18n::tr(lang, "autoChannel.msgNone").to_string()
     } else {

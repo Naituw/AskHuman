@@ -973,6 +973,7 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                                 answers,
                                 source_channel_id: "popup".into(),
                                 annotations,
+                                interjections: Vec::new(),
                             },
                             directive,
                         );
