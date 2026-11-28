@@ -1562,7 +1562,12 @@ pub(crate) fn render_result(
                         file_paths: &answer.files,
                     })
                     .collect();
-                output::aggregate_output(lang, &rendered, &result.annotations)
+                output::aggregate_output(
+                    lang,
+                    &rendered,
+                    &result.annotations,
+                    &result.interjections,
+                )
             };
 
             (
@@ -1614,7 +1619,13 @@ fn render_whats_next(
         .collect();
     (
         RenderOutcome {
-            stdout: output::whats_next_output(&reply, &files, &result.annotations, lang),
+            stdout: output::whats_next_output(
+                &reply,
+                &files,
+                &result.annotations,
+                &result.interjections,
+                lang,
+            ),
             stderr: None,
             exit_code: 0,
         },

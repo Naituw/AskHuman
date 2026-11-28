@@ -92,12 +92,15 @@ pub fn render_block(annotations: &[UserAnnotation]) -> String {
     if annotations.is_empty() {
         return String::new();
     }
-    let entries = annotations
+    format!("{MARKER_USER_ANNOTATIONS}\n{}", render_entries(annotations))
+}
+
+pub(crate) fn render_entries(annotations: &[UserAnnotation]) -> String {
+    annotations
         .iter()
         .map(|a| format!("> {}\n{}", quote_for_text(&a.quote), a.note))
         .collect::<Vec<_>>()
-        .join("\n\n");
-    format!("{MARKER_USER_ANNOTATIONS}\n{entries}")
+        .join("\n\n")
 }
 
 /// The same notes the way `--show-last` writes them: a `user_annotations:` section, every line

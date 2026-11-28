@@ -81,7 +81,7 @@ pub(super) async fn send_msg_compose_card(
     let view = crate::msg_card::build_view(
         rec,
         state.interject.pending_count(session_id),
-        &state.interject.full_text(session_id),
+        &state.interject.queued_text(session_id),
         None,
         lang,
     );
@@ -1170,7 +1170,7 @@ async fn handle_fs_msg_compose_submit(
             let view = crate::msg_card::build_view(
                 rec,
                 state.interject.pending_count(&payload.session_id),
-                &state.interject.full_text(&payload.session_id),
+                &state.interject.queued_text(&payload.session_id),
                 Some(error),
                 lang,
             );
@@ -1282,7 +1282,7 @@ async fn fs_select_pick_msg_compose(
     let view = crate::msg_card::build_view(
         rec,
         state.interject.pending_count(session_id),
-        &state.interject.full_text(session_id),
+        &state.interject.queued_text(session_id),
         None,
         lang,
     );
@@ -1809,7 +1809,7 @@ async fn handle_msg_compose_dd_submit(state: &Arc<ServerState>, data: &serde_jso
             let view = crate::msg_card::build_view(
                 rec,
                 state.interject.pending_count(&payload.session_id),
-                &state.interject.full_text(&payload.session_id),
+                &state.interject.queued_text(&payload.session_id),
                 Some(error),
                 lang,
             );
@@ -2292,7 +2292,7 @@ async fn handle_msg_compose_slack_submit(
             let view = crate::msg_card::build_view(
                 rec,
                 state.interject.pending_count(&payload.session_id),
-                &state.interject.full_text(&payload.session_id),
+                &state.interject.queued_text(&payload.session_id),
                 Some(error),
                 lang,
             );
@@ -2547,7 +2547,7 @@ async fn slack_select_pick_msg_compose(
     let view = crate::msg_card::build_view(
         rec,
         state.interject.pending_count(session_id),
-        &state.interject.full_text(session_id),
+        &state.interject.queued_text(session_id),
         None,
         lang,
     );

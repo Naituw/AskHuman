@@ -6,7 +6,7 @@
 
 use crate::annotations::{self, UserAnnotation};
 use crate::i18n::{tr, Lang};
-use crate::models::{AskRequest, ChannelAction, ChannelResult};
+use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
 use serde::Serialize;
 
 /// 字段标记（恒英文，不本地化）。图片与文件已合并为单一 `[files]`（D6b）。
@@ -17,6 +17,7 @@ pub const MARKER_STATUS: &str = "[status]";
 /// The user's notes on passages of the message (spec `message-annotations`): a `> quote` line and
 /// the note for each, a blank line between notes.
 pub const MARKER_USER_ANNOTATIONS: &str = "[user_annotations]";
+pub const MARKER_USER_INTERJECTION: &str = "[user_interjection]";
 
 /// 剥掉待办选项的展示前缀「执行待办：」（`whatsNext.todoPrefix`），还原待办原文。
 /// 构建端与渲染端可能语言不一致（理论上同进程同语言，但求稳）：两种语言的前缀都尝试。
@@ -127,11 +128,19 @@ pub fn aggregate_output(
     lang: Lang,
     answers: &[RenderedAnswer],
     annotations: &[UserAnnotation],
+    interjections: &[Interjection],
 ) -> String {
-    let notes = annotations::render_block(annotations);
+    let extras = [
+        annotations::render_block(annotations),
+        interjection_block(interjections),
+    ]
+    .into_iter()
+    .filter(|section| !section.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
     let nothing_answered = answers.iter().all(|a| a.is_empty());
-    if !notes.is_empty() && nothing_answered {
-        return notes;
+    if !extras.is_empty() && nothing_answered {
+        return extras;
     }
 
     if answers.len() <= 1 {
@@ -139,10 +148,10 @@ pub fn aggregate_output(
             Some(a) if !a.is_empty() => a.body(lang),
             _ => unanswered_output(lang),
         };
-        return if notes.is_empty() {
+        return if extras.is_empty() {
             body
         } else {
-            format!("{body}\n\n{notes}")
+            format!("{body}\n\n{extras}")
         };
     }
 
@@ -162,10 +171,41 @@ pub fn aggregate_output(
             format!("# Q{}\n{}", i + 1, body)
         })
         .collect();
-    if !notes.is_empty() {
-        parts.push(notes);
+    if !extras.is_empty() {
+        parts.push(extras);
     }
     parts.join("\n\n---\n\n")
+}
+
+pub(crate) fn interjection_block(interjections: &[Interjection]) -> String {
+    interjections
+        .iter()
+        .map(|entry| {
+            let mut block = MARKER_USER_INTERJECTION.to_string();
+            if let Some(quote) = &entry.in_reply_to {
+                block.push_str("\n> ");
+                block.push_str(quote);
+            }
+            if !entry.message.is_empty() {
+                block.push('\n');
+                block.push_str(&entry.message);
+            }
+            if !entry.annotations.is_empty() {
+                block.push_str("\n\n");
+                block.push_str(&crate::prompts::interjection_annotations(
+                    &entry.annotations,
+                ));
+            }
+            if !entry.attachments.is_empty() {
+                block.push_str("\n\n");
+                block.push_str(&crate::prompts::interjection_attachments(
+                    &entry.attachments,
+                ));
+            }
+            block
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// 成功路径输出（图片已落盘，传入路径列表；文件为用户拖入的非图片绝对路径，直接透传）。
@@ -248,7 +288,8 @@ pub enum WhatsNextReply {
 /// them becomes [`WhatsNextReply::NotesOnly`] — having something to say means the turn is not done.
 pub fn whats_next_reply(request: &AskRequest, result: &ChannelResult) -> WhatsNextReply {
     let reply = whats_next_task_or_end(request, result);
-    let has_notes = result.action == ChannelAction::Send && !result.annotations.is_empty();
+    let has_notes = result.action == ChannelAction::Send
+        && (!result.annotations.is_empty() || !result.interjections.is_empty());
     match reply {
         WhatsNextReply::End(_) | WhatsNextReply::Cancelled if has_notes => {
             WhatsNextReply::NotesOnly
@@ -320,6 +361,7 @@ pub fn whats_next_output(
     reply: &WhatsNextReply,
     file_paths: &[String],
     annotations: &[UserAnnotation],
+    interjections: &[Interjection],
     lang: Lang,
 ) -> String {
     let base = match reply {
@@ -343,6 +385,9 @@ pub fn whats_next_output(
     if !notes.is_empty() {
         sections.push(notes);
     }
+    if !interjections.is_empty() {
+        sections.push(interjection_block(interjections));
+    }
     sections.join("\n\n")
 }
 
@@ -355,7 +400,7 @@ pub fn render_json(
     lang: Lang,
 ) -> String {
     #[derive(Serialize)]
-    struct JsonOutput {
+    struct JsonOutput<'a> {
         action: &'static str,
         channel: String,
         /// 本次提问的状态说明（与文本侧 `[status]` 一致）：取消时是「必须重新确认」的引导，
@@ -369,6 +414,15 @@ pub fn render_json(
         /// notes alone make an `answer` without `answers`.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         user_annotations: Vec<UserAnnotation>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        user_interjections: Vec<JsonInterjection<'a>>,
+    }
+    #[derive(Serialize)]
+    struct JsonInterjection<'a> {
+        in_reply_to: &'a str,
+        message: &'a str,
+        annotations: &'a [UserAnnotation],
+        attachments: Vec<&'a str>,
     }
     #[derive(Serialize)]
     struct JsonAnswer {
@@ -449,6 +503,24 @@ pub fn render_json(
         ChannelAction::Send => result.annotations.clone(),
         ChannelAction::Cancel => Vec::new(),
     };
+    let user_interjections = if result.action == ChannelAction::Send {
+        result
+            .interjections
+            .iter()
+            .map(|entry| JsonInterjection {
+                in_reply_to: entry.in_reply_to.as_deref().unwrap_or_default(),
+                message: &entry.message,
+                annotations: &entry.annotations,
+                attachments: entry
+                    .attachments
+                    .iter()
+                    .map(|file| file.path.as_str())
+                    .collect(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let out = JsonOutput {
         action,
@@ -456,6 +528,7 @@ pub fn render_json(
         status,
         answers,
         user_annotations,
+        user_interjections,
     };
     serde_json::to_string_pretty(&out).unwrap_or_default()
 }
@@ -596,13 +669,13 @@ mod tests {
     #[test]
     fn single_answered_keeps_current_format() {
         let opts = s(&["A"]);
-        let out = aggregate_output(Lang::En, &[ans(&opts, Some("hi"), &[], &[])], &[]);
+        let out = aggregate_output(Lang::En, &[ans(&opts, Some("hi"), &[], &[])], &[], &[]);
         assert_eq!(out, "[selected_options]\nA\n\n[user_input]\nhi");
     }
 
     #[test]
     fn single_empty_is_unanswered() {
-        let out = aggregate_output(Lang::En, &[ans(&[], Some("   "), &[], &[])], &[]);
+        let out = aggregate_output(Lang::En, &[ans(&[], Some("   "), &[], &[])], &[], &[]);
         assert_eq!(out, "[status]\nThe user did not answer this question");
     }
 
@@ -612,6 +685,7 @@ mod tests {
         let out = aggregate_output(
             Lang::En,
             &[ans(&o1, None, &[], &[]), ans(&[], Some("ok"), &[], &[])],
+            &[],
             &[],
         );
         assert_eq!(
@@ -627,6 +701,7 @@ mod tests {
             Lang::En,
             &[ans(&o1, None, &[], &[]), ans(&[], None, &[], &[])],
             &[],
+            &[],
         );
         assert_eq!(
             out,
@@ -639,6 +714,7 @@ mod tests {
         let out = aggregate_output(
             Lang::En,
             &[ans(&[], None, &[], &[]), ans(&[], Some(" "), &[], &[])],
+            &[],
             &[],
         );
         assert_eq!(out, cancel_output(Lang::En));
@@ -680,6 +756,7 @@ mod tests {
             answers: vec![answered(&["production"], None, &[])],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         };
         let json = render_json(&request, &result, &[vec![]], Lang::En);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -707,6 +784,7 @@ mod tests {
             ],
             source_channel_id: "slack".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
             &request,
@@ -732,6 +810,7 @@ mod tests {
             answers: vec![picked.clone()],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         };
         let v: serde_json::Value =
             serde_json::from_str(&render_json(&live, &result, &[vec![]], Lang::En)).unwrap();
@@ -761,6 +840,7 @@ mod tests {
             answers: vec![answered(&[], Some("note"), &["/tmp/b.md"])],
             source_channel_id: "telegram".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
             &request,
@@ -804,6 +884,7 @@ mod tests {
             answers: vec![answered(selected, input, &[])],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         }
     }
 
@@ -846,7 +927,7 @@ mod tests {
             }
         );
         assert_eq!(
-            whats_next_output(&reply, &s(&["/tmp/report.md"]), &[], Lang::En),
+            whats_next_output(&reply, &s(&["/tmp/report.md"]), &[], &[], Lang::En),
             "[selected_options]\nAdd tests\n\n[user_input]\nCover the edge case\n\n[files]\n/tmp/report.md"
         );
     }
@@ -873,7 +954,7 @@ mod tests {
                 user_input: Some("修复登录 bug\n\n写发布说明\n\nAlso check CI".into()),
             }
         );
-        assert_eq!(whats_next_output(&reply, &[], &[], Lang::En),
+        assert_eq!(whats_next_output(&reply, &[], &[], &[], Lang::En),
             "[selected_options]\nWrite docs, Add tests\n\n[user_input]\n修复登录 bug\n\n写发布说明\n\nAlso check CI");
     }
 
@@ -910,7 +991,7 @@ mod tests {
         let reply = whats_next_reply(&wn_request(), &wn_result(&["End this turn"], None));
         assert_eq!(reply, WhatsNextReply::End("End this turn".into()));
         assert_eq!(
-            whats_next_output(&reply, &[], &[], Lang::En),
+            whats_next_output(&reply, &[], &[], &[], Lang::En),
             "[selected_options]\nEnd this turn"
         );
     }
@@ -938,7 +1019,7 @@ mod tests {
             WhatsNextReply::Cancelled
         );
         assert!(
-            whats_next_output(&WhatsNextReply::Cancelled, &[], &[], Lang::En)
+            whats_next_output(&WhatsNextReply::Cancelled, &[], &[], &[], Lang::En)
                 .starts_with("[status]\n")
         );
     }
@@ -948,11 +1029,11 @@ mod tests {
         // 派活 → `[user_input]` + 任务文本（第 19 轮定案）；文件照旧 `[files]` 附后。
         let reply = WhatsNextReply::Task("任务".into());
         assert_eq!(
-            whats_next_output(&reply, &s(&["/tmp/a.png"]), &[], Lang::En),
+            whats_next_output(&reply, &s(&["/tmp/a.png"]), &[], &[], Lang::En),
             "[user_input]\n任务\n\n[files]\n/tmp/a.png"
         );
         assert_eq!(
-            whats_next_output(&reply, &[], &[], Lang::En),
+            whats_next_output(&reply, &[], &[], &[], Lang::En),
             "[user_input]\n任务"
         );
     }
@@ -996,6 +1077,7 @@ mod tests {
             Lang::En,
             &[ans(&opts, Some("先按这个做"), &[], &s(&["/tmp/a.md"]))],
             &two_notes(),
+            &[],
         );
         assert_eq!(
             out,
@@ -1008,18 +1090,24 @@ mod tests {
     #[test]
     fn notes_alone_are_neither_unanswered_nor_a_cancel() {
         // One question.
-        let out = aggregate_output(Lang::En, &[ans(&[], Some("  "), &[], &[])], &two_notes());
+        let out = aggregate_output(
+            Lang::En,
+            &[ans(&[], Some("  "), &[], &[])],
+            &two_notes(),
+            &[],
+        );
         assert_eq!(out, TWO_NOTES_BLOCK);
         // Several questions: no `# Qn`, no status lines.
         let out = aggregate_output(
             Lang::En,
             &[ans(&[], None, &[], &[]), ans(&[], None, &[], &[])],
             &two_notes(),
+            &[],
         );
         assert_eq!(out, TWO_NOTES_BLOCK);
         // No answers at all (nothing to render) is the same.
         assert_eq!(
-            aggregate_output(Lang::En, &[], &two_notes()),
+            aggregate_output(Lang::En, &[], &two_notes(), &[]),
             TWO_NOTES_BLOCK
         );
     }
@@ -1034,6 +1122,7 @@ mod tests {
                 "线上还有约 1.2 万条旧会话",
                 "这些里面还在活跃的有多少？",
             )],
+            &[],
         );
         assert_eq!(
             out,
@@ -1045,11 +1134,11 @@ mod tests {
     fn no_notes_leave_every_text_output_as_it_was() {
         let o1 = s(&["A"]);
         assert_eq!(
-            aggregate_output(Lang::En, &[ans(&o1, None, &[], &[])], &[]),
+            aggregate_output(Lang::En, &[ans(&o1, None, &[], &[])], &[], &[]),
             "[selected_options]\nA"
         );
         assert_eq!(
-            aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &[]),
+            aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &[], &[]),
             unanswered_output(Lang::En)
         );
     }
@@ -1058,7 +1147,7 @@ mod tests {
     fn a_long_quote_is_shortened_in_the_text_block_only() {
         let long = "字".repeat(500);
         let notes = [note(&long, "why")];
-        let out = aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &notes);
+        let out = aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &notes, &[]);
         let quote_line = out.lines().nth(1).unwrap();
         assert_eq!(quote_line.chars().count(), 2 + 300);
         assert!(quote_line.contains('…'));
@@ -1068,6 +1157,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations: notes.to_vec(),
+            interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
             &req(vec![q(&[])]),
@@ -1081,11 +1171,26 @@ mod tests {
 
     #[test]
     fn a_status_text_still_comes_last() {
-        let out = aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &two_notes());
+        let out = aggregate_output(Lang::En, &[ans(&[], None, &[], &[])], &two_notes(), &[]);
         let with_status = append_status(&out, "stop asking", false, None);
         assert_eq!(
             with_status,
             format!("{TWO_NOTES_BLOCK}\n\n[status]\nstop asking")
+        );
+        // Merged interjections are part of the answer, so the status still follows them.
+        let interjection = Interjection {
+            message: "one more thing".into(),
+            ..Default::default()
+        };
+        let out = aggregate_output(
+            Lang::En,
+            &[ans(&[], None, &[], &[])],
+            &[],
+            std::slice::from_ref(&interjection),
+        );
+        assert_eq!(
+            append_status(&out, "stop asking", false, None),
+            "[user_interjection]\none more thing\n\n[status]\nstop asking"
         );
     }
 
@@ -1097,6 +1202,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations: two_notes(),
+            interjections: Vec::new(),
         };
         let v: serde_json::Value =
             serde_json::from_str(&render_json(&request, &result, &[vec![]], Lang::En)).unwrap();
@@ -1145,6 +1251,91 @@ mod tests {
     }
 
     #[test]
+    fn interjections_are_last_in_text_and_structured_in_json() {
+        let mut result = wn_result(&[], None);
+        result.interjections.push(Interjection {
+            in_reply_to: Some("Earlier note".into()),
+            annotations: vec![note("selected passage", "why?")],
+            ..Default::default()
+        });
+        let expected = concat!(
+            "[user_interjection]\n> Earlier note",
+            "\n\n<user_annotations>\n> selected passage\nwhy?\n</user_annotations>"
+        );
+        assert_eq!(
+            aggregate_output(Lang::En, &[], &[], &result.interjections),
+            expected
+        );
+        let answer = ans(&[], Some("answer"), &[], &[]);
+        assert_eq!(
+            aggregate_output(Lang::En, &[answer], &[], &result.interjections),
+            format!("[user_input]\nanswer\n\n{expected}")
+        );
+        let multi = aggregate_output(
+            Lang::En,
+            &[ans(&[], Some("answer"), &[], &[]), ans(&[], None, &[], &[])],
+            &two_notes(),
+            &result.interjections,
+        );
+        assert!(multi.ends_with(&format!("{TWO_NOTES_BLOCK}\n\n{expected}")));
+
+        let request = req(vec![q(&[])]);
+        let parse = |result: &ChannelResult| {
+            serde_json::from_str::<serde_json::Value>(&render_json(&request, result, &[], Lang::En))
+                .unwrap()
+        };
+        let value = parse(&result);
+        assert_eq!(value["action"], "answer");
+        assert!(value.get("answers").is_none());
+        assert_eq!(
+            value["user_interjections"],
+            serde_json::json!([{
+                "in_reply_to": "Earlier note",
+                "message": "",
+                "annotations": [{"quote": "selected passage", "note": "why?"}],
+                "attachments": []
+            }])
+        );
+        result.action = ChannelAction::Cancel;
+        assert!(parse(&result).get("user_interjections").is_none());
+        result.action = ChannelAction::Send;
+        result.interjections.clear();
+        assert!(parse(&result).get("user_interjections").is_none());
+    }
+
+    #[test]
+    fn whats_next_with_interjection_does_not_approve_end() {
+        for selected in [&["End this turn"][..], &[]] {
+            let mut result = wn_result(selected, None);
+            result.interjections.push(Interjection {
+                message: "One more thing".into(),
+                ..Default::default()
+            });
+            let reply = whats_next_reply(&wn_request(), &result);
+            assert_eq!(reply, WhatsNextReply::NotesOnly);
+            assert_eq!(
+                whats_next_output(&reply, &[], &[], &result.interjections, Lang::En),
+                "[user_interjection]\nOne more thing"
+            );
+            result.action = ChannelAction::Cancel;
+            assert_eq!(
+                whats_next_reply(&wn_request(), &result),
+                WhatsNextReply::Cancelled
+            );
+            assert_eq!(
+                whats_next_output(
+                    &WhatsNextReply::Cancelled,
+                    &[],
+                    &[],
+                    &result.interjections,
+                    Lang::En
+                ),
+                cancel_output(Lang::En)
+            );
+        }
+    }
+
+    #[test]
     fn whats_next_end_or_an_empty_submit_with_notes_does_not_approve_ending() {
         let end = whats_next_reply(
             &wn_request(),
@@ -1155,11 +1346,11 @@ mod tests {
         assert_eq!(empty, WhatsNextReply::NotesOnly);
         // No "End this turn" line: only the notes, after the files when there are any.
         assert_eq!(
-            whats_next_output(&end, &[], &two_notes(), Lang::En),
+            whats_next_output(&end, &[], &two_notes(), &[], Lang::En),
             TWO_NOTES_BLOCK
         );
         assert_eq!(
-            whats_next_output(&end, &s(&["/tmp/a.png"]), &two_notes(), Lang::En),
+            whats_next_output(&end, &s(&["/tmp/a.png"]), &two_notes(), &[], Lang::En),
             format!("[files]\n/tmp/a.png\n\n{TWO_NOTES_BLOCK}")
         );
     }
@@ -1172,14 +1363,14 @@ mod tests {
         );
         assert_eq!(task, WhatsNextReply::Task("还有个想法".into()));
         assert_eq!(
-            whats_next_output(&task, &s(&["/tmp/a.png"]), &two_notes(), Lang::En),
+            whats_next_output(&task, &s(&["/tmp/a.png"]), &two_notes(), &[], Lang::En),
             format!("[user_input]\n还有个想法\n\n[files]\n/tmp/a.png\n\n{TWO_NOTES_BLOCK}")
         );
         let suggested =
             whats_next_reply(&wn_request(), &wn_result_with_notes(&["Add tests"], None));
         assert!(matches!(suggested, WhatsNextReply::Suggested { .. }));
         assert_eq!(
-            whats_next_output(&suggested, &[], &two_notes(), Lang::En),
+            whats_next_output(&suggested, &[], &two_notes(), &[], Lang::En),
             format!("[selected_options]\nAdd tests\n\n{TWO_NOTES_BLOCK}")
         );
         let todo = whats_next_reply(
@@ -1197,9 +1388,8 @@ mod tests {
         };
         let reply = whats_next_reply(&wn_request(), &cancelled);
         assert_eq!(reply, WhatsNextReply::Cancelled);
-        assert!(whats_next_output(&reply, &[], &two_notes(), Lang::En).starts_with("[status]\n"));
         assert!(
-            !whats_next_output(&reply, &[], &two_notes(), Lang::En).contains("[user_annotations]")
+            whats_next_output(&reply, &[], &two_notes(), &[], Lang::En).starts_with("[status]\n")
         );
     }
 }

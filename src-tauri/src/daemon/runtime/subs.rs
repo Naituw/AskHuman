@@ -305,7 +305,7 @@ pub(super) async fn handle_interject_composer(
                     &mut w,
                     &ServerMsg::InterjectState {
                         text: state.interject.full_text(&sid),
-                        entries: state.interject.pending_count(&sid),
+                        entries: state.interject.ordinary_count(&sid),
                         attachments: state.interject.attachments(&sid),
                     },
                 )
@@ -349,9 +349,13 @@ pub(super) async fn handle_interject_hold(
                 .as_ref()
                 .map(|value| value.attachments.clone())
                 .unwrap_or_default();
+            let interjections = delivery
+                .as_ref()
+                .map(|value| value.interjections())
+                .unwrap_or_default();
             let delivered = ipc::write_msg(
                 &mut w,
-                &ServerMsg::InterjectDecision { control: None, action, text, attachments },
+                &ServerMsg::InterjectDecision { control: None, action, text, attachments, interjections },
             )
             .await
             .is_ok();

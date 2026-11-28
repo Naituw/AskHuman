@@ -406,6 +406,17 @@ pub struct ChannelResult {
     /// Omitted when empty, so a peer that predates the field never sees it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interjections: Vec<Interjection>,
+}
+
+/// One queued message, optionally replying to an Agent's note.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interjection {
+    pub in_reply_to: Option<String>,
+    pub message: String,
+    pub annotations: Vec<crate::annotations::UserAnnotation>,
+    pub attachments: Vec<FileAttachment>,
 }
 
 // MARK: - Structured confirmations
@@ -911,6 +922,7 @@ impl ChannelResult {
             answers: Vec::new(),
             source_channel_id: source_channel_id.into(),
             annotations: Vec::new(),
+            interjections: Vec::new(),
         }
     }
 }
@@ -919,6 +931,14 @@ impl ChannelResult {
 mod tests {
     use super::*;
     use crate::agents::AgentKind;
+
+    #[test]
+    fn result_with_no_interjections_keeps_its_legacy_bytes() {
+        let legacy = r#"{"action":"cancel","answers":[],"sourceChannelId":"popup"}"#;
+        let result: ChannelResult = serde_json::from_str(legacy).unwrap();
+        assert!(result.interjections.is_empty());
+        assert_eq!(serde_json::to_string(&result).unwrap(), legacy);
+    }
 
     #[test]
     fn quick_reply_is_sent_only_when_off_and_defaults_to_on() {

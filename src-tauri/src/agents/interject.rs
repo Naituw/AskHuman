@@ -9,19 +9,44 @@
 //! 都没有 → 立即放行」。提交时若有等待中的 hook，**只有一个**拿到消息、其余放行。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
-use crate::models::FileAttachment;
+use crate::annotations::{self, UserAnnotation};
+use crate::models::{FileAttachment, Interjection};
 use crate::paths;
 
-/// One queued interjection. Text may be empty when the entry only contains attachments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct InterjectReply {
+    pub in_reply_to: String,
+    pub annotations: Vec<UserAnnotation>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InterjectEntry {
+    id: String,
     text: String,
     attachments: Vec<FileAttachment>,
+    reply: Option<InterjectReply>,
+}
+
+impl InterjectEntry {
+    fn interjection(&self) -> Interjection {
+        Interjection {
+            in_reply_to: self.reply.as_ref().map(|reply| reply.in_reply_to.clone()),
+            message: self.text.clone(),
+            annotations: self
+                .reply
+                .as_ref()
+                .map(|reply| reply.annotations.clone())
+                .unwrap_or_default(),
+            attachments: self.attachments.clone(),
+        }
+    }
 }
 
 /// Exact batch removed from the queue for one hook delivery. Keeping the original entries lets a
@@ -45,6 +70,13 @@ impl InterjectDelivery {
             text,
             attachments,
         }
+    }
+
+    pub fn interjections(&self) -> Vec<Interjection> {
+        self.entries
+            .iter()
+            .map(InterjectEntry::interjection)
+            .collect()
     }
 }
 
@@ -104,27 +136,49 @@ struct Persisted {
     /// Attachment arrays aligned by entry index with `sessions`. Missing in legacy files.
     #[serde(default)]
     attachments: HashMap<String, Vec<Vec<FileAttachment>>>,
+    #[serde(default)]
+    ids: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    replies: HashMap<String, Vec<Option<InterjectReply>>>,
     /// session → 待「已阅读」回执的来源渠道。老文件无此字段 → 默认空（向后兼容，不动 `sessions` 格式）。
     #[serde(default)]
     receipt_channels: HashMap<String, Vec<String>>,
 }
 
 /// daemon 内唯一的插话队列（线程安全）。
-#[derive(Default)]
 pub struct InterjectStore {
     inner: Mutex<HashMap<String, Entry>>,
+    path: PathBuf,
+    persist_lock: Mutex<()>,
 }
 
 /// 条目拼接分隔（多条按空行合成一条消息一次性送达，D2）。
 const JOIN_SEP: &str = "\n\n";
 
-fn join_text(entries: &[InterjectEntry]) -> String {
+fn join_text<'a>(entries: impl IntoIterator<Item = &'a InterjectEntry>) -> String {
     entries
-        .iter()
+        .into_iter()
         .map(|entry| entry.text.trim())
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join(JOIN_SEP)
+}
+
+pub(crate) fn reply_quote(text: &str) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(200).collect();
+    let mut quote = annotations::fold_whitespace(&head);
+    if chars.next().is_some() {
+        quote.push('…');
+    }
+    quote
+}
+
+fn legacy_id(session_id: &str, index: usize, text: &str, attachments: &[FileAttachment]) -> String {
+    // An old file can still be on disk when a saved answer first refers to one of its entries.
+    let key = serde_json::to_vec(&(session_id, index, text, attachments))
+        .expect("serializing a legacy interjection identity");
+    format!("legacy-{:x}", Sha256::digest(key))
 }
 
 fn normalize_attachments(attachments: Vec<FileAttachment>) -> Vec<FileAttachment> {
@@ -138,8 +192,17 @@ fn normalize_attachments(attachments: Vec<FileAttachment>) -> Vec<FileAttachment
 }
 
 impl InterjectStore {
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::default()
+        Self::at(paths::interject_file())
+    }
+
+    fn at(path: PathBuf) -> Self {
+        Self {
+            inner: Mutex::default(),
+            path,
+            persist_lock: Mutex::default(),
+        }
     }
 
     /// 从 `interject.json` 还原待送达条目（缺失/解析失败 → 空）。已结束会话的残留条目
@@ -148,8 +211,8 @@ impl InterjectStore {
         Self::load_from(&paths::interject_file())
     }
 
-    fn load_from(path: &std::path::Path) -> Self {
-        let store = Self::new();
+    pub(crate) fn load_from(path: &Path) -> Self {
+        let store = Self::at(path.to_owned());
         let Ok(text) = std::fs::read_to_string(path) else {
             return store;
         };
@@ -159,6 +222,12 @@ impl InterjectStore {
         let mut map = store.inner.lock().unwrap();
         for (sid, texts) in parsed.sessions {
             let attachment_groups = parsed.attachments.get(&sid).cloned().unwrap_or_default();
+            let ids = parsed.ids.get(&sid).map(Vec::as_slice).unwrap_or_default();
+            let replies = parsed
+                .replies
+                .get(&sid)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let entries: Vec<InterjectEntry> = texts
                 .into_iter()
                 .enumerate()
@@ -167,8 +236,19 @@ impl InterjectStore {
                     let attachments = normalize_attachments(
                         attachment_groups.get(index).cloned().unwrap_or_default(),
                     );
-                    (!text.is_empty() || !attachments.is_empty())
-                        .then_some(InterjectEntry { text, attachments })
+                    let reply = replies.get(index).cloned().flatten();
+                    (!text.is_empty() || !attachments.is_empty() || reply.is_some()).then(|| {
+                        let id = ids
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_else(|| legacy_id(&sid, index, &text, &attachments));
+                        InterjectEntry {
+                            id,
+                            text,
+                            attachments,
+                            reply,
+                        }
+                    })
                 })
                 .collect();
             if !sid.is_empty() && !entries.is_empty() {
@@ -195,12 +275,16 @@ impl InterjectStore {
         store
     }
 
-    /// 原子落盘（只在变更后由调用方触发；best-effort，失败静默）。
+    /// Persist queue changes atomically without blocking hook lookups on file I/O.
     pub fn persist(&self) {
-        self.persist_to(&paths::interject_file());
+        if let Err(error) = self.persist_to(&self.path) {
+            eprintln!("askhuman: cannot persist interjections: {error}");
+        }
     }
 
-    fn persist_to(&self, path: &std::path::Path) {
+    fn persist_to(&self, path: &Path) -> anyhow::Result<()> {
+        // A slower write must never overwrite a newer snapshot.
+        let _persist = self.persist_lock.lock().unwrap();
         let data = {
             let map = self.inner.lock().unwrap();
             Persisted {
@@ -235,34 +319,53 @@ impl InterjectStore {
                     .filter(|(_, e)| !e.entries.is_empty() && !e.receipt_channels.is_empty())
                     .map(|(k, e)| (k.clone(), e.receipt_channels.clone()))
                     .collect(),
+                ids: map
+                    .iter()
+                    .filter(|(_, e)| !e.entries.is_empty())
+                    .map(|(k, e)| {
+                        (
+                            k.clone(),
+                            e.entries.iter().map(|entry| entry.id.clone()).collect(),
+                        )
+                    })
+                    .collect(),
+                replies: map
+                    .iter()
+                    .filter(|(_, e)| e.entries.iter().any(|entry| entry.reply.is_some()))
+                    .map(|(k, e)| {
+                        (
+                            k.clone(),
+                            e.entries.iter().map(|entry| entry.reply.clone()).collect(),
+                        )
+                    })
+                    .collect(),
             }
         };
-        let Ok(json) = serde_json::to_string_pretty(&data) else {
-            return;
-        };
+        let json = serde_json::to_string_pretty(&data)?;
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        std::fs::write(&tmp, json.as_bytes())?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 
-    /// composer 提交：**整体覆盖**队列（D2）。文本和附件都为空＝清空。有等待中的 hook
-    /// 时立即交付（一个拿 Message、其余 Release，队列即被消费）；无等待者则留队等下一次 poll。
+    /// Replace ordinary composer messages while preserving replies to Agent notes.
     pub fn submit(&self, session_id: &str, text: &str, attachments: Vec<FileAttachment>) {
         let text = text.trim();
         let attachments = normalize_attachments(attachments);
         let mut map = self.inner.lock().unwrap();
         let e = map.entry(session_id.to_string()).or_default();
         // GUI 覆盖会丢弃排队的 IM 插话 → 那些消息永不被消费，清掉其待回执登记（Q2：不回执）。
-        e.entries.clear();
+        e.entries.retain(|entry| entry.reply.is_some());
         e.receipt_channels.clear();
         if !text.is_empty() || !attachments.is_empty() {
             e.entries.push(InterjectEntry {
+                id: uuid::Uuid::new_v4().to_string(),
                 text: text.to_string(),
                 attachments,
+                reply: None,
             });
         }
         Self::try_deliver(e);
@@ -281,16 +384,38 @@ impl InterjectStore {
         attachments: Vec<FileAttachment>,
         receipt_channel: Option<&str>,
     ) -> usize {
+        self.append_with_reply(session_id, text, attachments, receipt_channel, None)
+    }
+
+    pub(crate) fn append_with_reply(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: Vec<FileAttachment>,
+        receipt_channel: Option<&str>,
+        reply: Option<InterjectReply>,
+    ) -> usize {
         let text = text.trim();
         let attachments = normalize_attachments(attachments);
-        if text.is_empty() && attachments.is_empty() {
+        let reply = reply.map(|reply| InterjectReply {
+            in_reply_to: reply_quote(&reply.in_reply_to),
+            annotations: annotations::sanitize(reply.annotations, true),
+        });
+        if text.is_empty()
+            && attachments.is_empty()
+            && reply
+                .as_ref()
+                .is_none_or(|reply| reply.annotations.is_empty())
+        {
             return self.pending_count(session_id);
         }
         let mut map = self.inner.lock().unwrap();
         let e = map.entry(session_id.to_string()).or_default();
         e.entries.push(InterjectEntry {
+            id: uuid::Uuid::new_v4().to_string(),
             text: text.to_string(),
             attachments,
+            reply,
         });
         Self::try_deliver(e);
         if e.entries.is_empty() {
@@ -326,26 +451,88 @@ impl InterjectStore {
         had
     }
 
-    /// 待送达全文（composer 预填 / IM 回显）：条目按空行拼接；无则空串。
+    /// Text of ordinary entries editable by the desktop composer.
     pub fn full_text(&self, session_id: &str) -> String {
+        let map = self.inner.lock().unwrap();
+        map.get(session_id)
+            .map(|e| join_text(e.entries.iter().filter(|entry| entry.reply.is_none())))
+            .unwrap_or_default()
+    }
+
+    pub fn queued_text(&self, session_id: &str) -> String {
         let map = self.inner.lock().unwrap();
         map.get(session_id)
             .map(|e| join_text(&e.entries))
             .unwrap_or_default()
     }
 
-    /// Flattened attachment snapshot for composer prefill and the console pending summary.
+    /// Attachments editable by the desktop composer.
     pub fn attachments(&self, session_id: &str) -> Vec<FileAttachment> {
+        self.attachments_for(session_id, |entry| entry.reply.is_none())
+    }
+
+    pub fn queued_attachments(&self, session_id: &str) -> Vec<FileAttachment> {
+        self.attachments_for(session_id, |_| true)
+    }
+
+    fn attachments_for(
+        &self,
+        session_id: &str,
+        includes: impl Fn(&InterjectEntry) -> bool,
+    ) -> Vec<FileAttachment> {
         let map = self.inner.lock().unwrap();
         map.get(session_id)
             .map(|entry| {
                 entry
                     .entries
                     .iter()
+                    .filter(|item| includes(item))
                     .flat_map(|item| item.attachments.clone())
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn ordinary_count(&self, session_id: &str) -> usize {
+        let map = self.inner.lock().unwrap();
+        map.get(session_id).map_or(0, |e| {
+            e.entries
+                .iter()
+                .filter(|entry| entry.reply.is_none())
+                .count()
+        })
+    }
+
+    pub(crate) fn snapshot(&self, session_id: &str) -> Vec<(String, Interjection)> {
+        let map = self.inner.lock().unwrap();
+        map.get(session_id)
+            .map(|e| {
+                e.entries
+                    .iter()
+                    .map(|entry| (entry.id.clone(), entry.interjection()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns the session's receipt channels only when removal drains the queue.
+    pub(crate) fn remove_delivered(&self, session_id: &str, ids: &[String]) -> Option<Vec<String>> {
+        let mut map = self.inner.lock().unwrap();
+        let entry = map.get_mut(session_id)?;
+        let before = entry.entries.len();
+        entry.entries.retain(|entry| !ids.contains(&entry.id));
+        if entry.entries.len() == before {
+            return None;
+        }
+        let receipts = if entry.entries.is_empty() {
+            std::mem::take(&mut entry.receipt_channels)
+        } else {
+            Vec::new()
+        };
+        if entry.is_empty() {
+            map.remove(session_id);
+        }
+        Some(receipts)
     }
 
     /// 待送达条数（IM 回执用）。
@@ -578,6 +765,91 @@ mod tests {
     }
 
     #[test]
+    fn composer_edits_only_ordinary_interjections_and_explicit_clear_removes_all() {
+        let store = InterjectStore::new();
+        let ordinary = attachment("/tmp/ordinary.png");
+        let reply_file = attachment("/tmp/reply.png");
+        store.append("s", "first", vec![ordinary.clone()], Some("slack"));
+        store.append_with_reply(
+            "s",
+            "reply",
+            vec![reply_file.clone()],
+            None,
+            Some(InterjectReply {
+                in_reply_to: "note".into(),
+                annotations: Vec::new(),
+            }),
+        );
+        assert_eq!(store.full_text("s"), "first");
+        assert_eq!(store.attachments("s"), vec![ordinary]);
+        assert_eq!(store.ordinary_count("s"), 1);
+        assert_eq!(store.pending_count("s"), 2);
+        assert_eq!(store.queued_text("s"), "first\n\nreply");
+        let saved_reply = store.snapshot("s").pop().unwrap();
+
+        store.submit("s", "replacement", Vec::new());
+        assert_eq!(store.snapshot("s")[0], saved_reply);
+        assert_eq!(store.full_text("s"), "replacement");
+        store.submit("s", "", Vec::new());
+        assert_eq!(store.snapshot("s"), vec![saved_reply]);
+        assert_eq!(store.queued_attachments("s"), vec![reply_file]);
+        assert_eq!(store.ordinary_count("s"), 0);
+        assert!(store.clear("s"));
+        assert_eq!(store.pending_count("s"), 0);
+    }
+
+    #[test]
+    fn partial_interjection_removal_leaves_later_entries_and_their_session_receipts() {
+        let store = InterjectStore::new();
+        store.append("s", "first", Vec::new(), Some("slack"));
+        let (first_id, _) = store.snapshot("s").pop().unwrap();
+        store.append("s", "later", Vec::new(), Some("ios:phone"));
+        let (later_id, _) = store.snapshot("s").pop().unwrap();
+
+        assert_eq!(
+            store.remove_delivered("s", std::slice::from_ref(&first_id)),
+            Some(vec![])
+        );
+        assert_eq!(store.remove_delivered("s", &[first_id]), None);
+        assert_eq!(store.queued_text("s"), "later");
+        assert_eq!(
+            store.remove_delivered("s", &[later_id]),
+            Some(vec!["slack".into(), "ios:phone".into()])
+        );
+    }
+
+    #[test]
+    fn annotation_only_reply_survives_persistence_with_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interject.json");
+        let store = InterjectStore::load_from(&path);
+        let quote = format!(" a\n  {}", "界".repeat(205));
+        store.append_with_reply(
+            "s",
+            "",
+            Vec::new(),
+            None,
+            Some(InterjectReply {
+                in_reply_to: quote,
+                annotations: vec![UserAnnotation {
+                    quote: " one\n  line ".into(),
+                    note: " why? ".into(),
+                }],
+            }),
+        );
+        store.persist_to(&path).unwrap();
+        let snapshot = store.snapshot("s");
+        assert_eq!(snapshot, InterjectStore::load_from(&path).snapshot("s"));
+        let (_, reply) = &snapshot[0];
+        assert_eq!(
+            reply.in_reply_to.as_deref(),
+            Some(format!("a {}…", "界".repeat(195)).as_str())
+        );
+        assert_eq!(reply.annotations[0].quote, "one line");
+        assert_eq!(reply.annotations[0].note, "why?");
+    }
+
+    #[test]
     fn composer_open_holds_then_submit_delivers_one() {
         let s = InterjectStore::new();
         s.composer_opened("s1");
@@ -689,7 +961,7 @@ mod tests {
         s.append("s1", "第一条", Vec::new(), None);
         s.append("s1", "第二条", Vec::new(), None);
         s.submit("s2", "另一会话", Vec::new());
-        s.persist_to(&path);
+        s.persist_to(&path).unwrap();
         let restored = InterjectStore::load_from(&path);
         assert_eq!(restored.pending_count("s1"), 2);
         assert_eq!(restored.full_text("s1"), "第一条\n\n第二条");
@@ -698,7 +970,7 @@ mod tests {
         let PollOutcome::Message { .. } = restored.poll("s1") else {
             panic!("expected message")
         };
-        restored.persist_to(&path);
+        restored.persist_to(&path).unwrap();
         let again = InterjectStore::load_from(&path);
         assert_eq!(again.pending_count("s1"), 0);
         assert_eq!(again.pending_count("s2"), 1);
@@ -780,7 +1052,7 @@ mod tests {
         let s = InterjectStore::new();
         s.append("s1", "a", Vec::new(), Some("feishu"));
         s.append("s1", "b", Vec::new(), Some("slack"));
-        s.persist_to(&path);
+        s.persist_to(&path).unwrap();
         let restored = InterjectStore::load_from(&path);
         match restored.poll("s1") {
             PollOutcome::Message {
@@ -804,6 +1076,10 @@ mod tests {
         std::fs::write(&path, r#"{"sessions":{"s1":["旧消息"]}}"#).unwrap();
         let s = InterjectStore::load_from(&path);
         assert_eq!(s.pending_count("s1"), 1);
+        let snapshot = s.snapshot("s1");
+        assert!(!snapshot[0].0.is_empty());
+        assert_eq!(snapshot, InterjectStore::load_from(&path).snapshot("s1"));
+        assert!(snapshot[0].1.in_reply_to.is_none());
         match s.poll("s1") {
             PollOutcome::Message {
                 delivery,
@@ -828,7 +1104,7 @@ mod tests {
         assert_eq!(s.pending_count("s1"), 1);
         assert_eq!(s.full_text("s1"), "");
         assert_eq!(s.attachments("s1"), vec![file.clone()]);
-        s.persist_to(&path);
+        s.persist_to(&path).unwrap();
 
         let restored = InterjectStore::load_from(&path);
         match restored.poll("s1") {

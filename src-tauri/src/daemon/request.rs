@@ -495,7 +495,7 @@ impl RequestRegistry {
         agent_console_session_id: Option<String>,
         escalated: Option<crate::models::EscalationReason>,
     ) -> (Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>) {
-        self.create_ask(task, agent_console_session_id, escalated, None, None)
+        self.create_ask(task, agent_console_session_id, escalated, None, None, None)
     }
 
     pub fn create_recoverable(
@@ -504,6 +504,7 @@ impl RequestRegistry {
         agent_console_session_id: Option<String>,
         escalated: Option<crate::models::EscalationReason>,
         recovery: Arc<super::recovery::RequestContext>,
+        interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
     ) -> anyhow::Result<(Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>)> {
         let mut saved = recovery
             .store
@@ -518,6 +519,7 @@ impl RequestRegistry {
             escalated,
             Some(recovery.clone()),
             restored,
+            interjection_source,
         );
         let mut show = entry.show.clone();
         show.sequence = entry.seq;
@@ -536,6 +538,7 @@ impl RequestRegistry {
         escalated: Option<crate::models::EscalationReason>,
         recovery: Option<Arc<super::recovery::RequestContext>>,
         restored: Option<ShowPayload>,
+        interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
     ) -> (Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>) {
         let request_id = recovery
             .as_ref()
@@ -609,6 +612,9 @@ impl RequestRegistry {
             // `record_history` as sent: turning it off would make `popup_kind()` a Stop card.
             task.record_history && probe.is_none(),
         );
+        if let Some(source) = interjection_source {
+            coordinator.set_interjection_source(source);
+        }
 
         let gui: GuiSlot = Arc::new(Mutex::new(None));
         coordinator.register(Arc::new(GuiHelperPopupChannel::new(
@@ -1940,6 +1946,21 @@ mod tests {
         let error = registry.create_confirm(task, None).err().unwrap();
         assert!(error.contains("missing context: tool"));
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn permission_confirmation_leaves_interjections_queued() {
+        let registry = RequestRegistry::new();
+        let queue = crate::agents::interject::InterjectStore::new();
+        queue.append("session-1", "queued text", Vec::new(), None);
+        let (entry, mut rx) = registry.create_confirm(confirm_task(), None).unwrap();
+        assert_eq!(entry.agent_session_id, "session-1");
+        assert!(entry.coordinator.submit_wire(0, None, "popup").unwrap());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            crate::app::confirm_coordinator::ConfirmOutcome::Final(_)
+        ));
+        assert_eq!(queue.queued_text("session-1"), "queued text");
     }
 
     #[test]

@@ -354,6 +354,8 @@ struct ServerState {
     failure_confirmations: failure_confirmation::Cards,
     /// Agent 插话队列（spec agent-interject）：内存常驻，变更时落盘 `interject.json`。
     interject: crate::agents::interject::InterjectStore,
+    #[cfg(test)]
+    interject_receipt_trace: Mutex<Vec<(String, Vec<String>)>>,
     /// Away mode and per-session mute (`docs/specs/special-replies.md`): the daemon is the only
     /// writer of `state/away.json`.
     away: crate::daemon::away::AwayEngine,
@@ -448,7 +450,10 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         agents: Arc::new(AgentRegistry::new()),
         agent_controls: crate::agents::control::ControlStore::new(directory.join("controls")),
         antigravity_trees: Default::default(),
-        interject: crate::agents::interject::InterjectStore::new(),
+        interject: crate::agents::interject::InterjectStore::load_from(
+            &directory.join("interject.json"),
+        ),
+        interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
         grok_bindings: Default::default(),
         agent_subs: Default::default(),
@@ -1183,6 +1188,8 @@ async fn serve(
         antigravity_trees: Default::default(),
         failure_confirmations,
         interject: crate::agents::interject::InterjectStore::load(),
+        #[cfg(test)]
+        interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::load(),
         grok_bindings: crate::context_binding::GrokBindingRegistry::default(),
         agent_subs: Mutex::new(Vec::new()),
@@ -1742,6 +1749,58 @@ enum Control {
     Closed,
 }
 
+/// The interjection queue of one Agent session, as the answer to one of its requests sees it.
+struct SessionInterjections {
+    state: std::sync::Weak<ServerState>,
+    session_id: String,
+}
+
+impl SessionInterjections {
+    fn for_task(
+        state: &Arc<ServerState>,
+        task: &TaskRequest,
+    ) -> Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>> {
+        if task.popup_kind() != crate::ipc::PopupRequestKind::Ask
+            || task.native_request_id.is_some()
+        {
+            return None;
+        }
+        let session_id = task
+            .agent_session_id
+            .as_ref()
+            .filter(|id| !id.trim().is_empty())?;
+        Some(Arc::new(Self {
+            state: Arc::downgrade(state),
+            session_id: session_id.clone(),
+        }))
+    }
+}
+
+impl crate::app::coordinator::PendingInterjectionSource for SessionInterjections {
+    fn snapshot(&self) -> Vec<(String, crate::models::Interjection)> {
+        self.state
+            .upgrade()
+            .map(|state| state.interject.snapshot(&self.session_id))
+            .unwrap_or_default()
+    }
+
+    fn remove_delivered(&self, ids: &[String]) {
+        if let Some(state) = self.state.upgrade() {
+            if let Some(receipts) = state.interject.remove_delivered(&self.session_id, ids) {
+                interjections_consumed(&state, &self.session_id, receipts);
+            }
+        }
+    }
+}
+
+/// What follows once queued messages have reached the Agent: persist the queue, refresh the agent
+/// list, and tell the channels they were read.
+fn interjections_consumed(state: &Arc<ServerState>, session_id: &str, receipts: Vec<String>) {
+    state.interject.persist();
+    broadcast_agents_state(state);
+    spawn_read_receipts(state, session_id, receipts);
+}
+
 /// Answers one interjection poll with its first frame: nothing, a message the human queued, or a
 /// hold while a composer is open. `Some` hands the connection on (the hold, or a closed one when a
 /// message could not be delivered and went back to the queue).
@@ -1761,6 +1820,7 @@ async fn answer_interject_poll(
                     action: InterjectAction::None,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
             )
             .await;
@@ -1777,6 +1837,7 @@ async fn answer_interject_poll(
                     action: InterjectAction::Message,
                     text: delivery.text.clone(),
                     attachments: delivery.attachments.clone(),
+                    interjections: delivery.interjections(),
                 },
             )
             .await
@@ -1789,9 +1850,7 @@ async fn answer_interject_poll(
                 broadcast_agents_state(state);
                 return Some(Control::Closed);
             }
-            state.interject.persist();
-            broadcast_agents_state(state);
-            spawn_read_receipts(state, session_id, receipt_channels);
+            interjections_consumed(state, session_id, receipt_channels);
             None
         }
         PollOutcome::Hold(rx) => {
@@ -1802,6 +1861,7 @@ async fn answer_interject_poll(
                     action: InterjectAction::Hold,
                     text: String::new(),
                     attachments: Vec::new(),
+                    interjections: Vec::new(),
                 },
             )
             .await;
@@ -2168,6 +2228,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             action: crate::ipc::InterjectAction::None,
                             text: String::new(),
                             attachments: vec![],
+                            interjections: Vec::new(),
                             control: Some(Box::new(control)),
                         },
                     )
@@ -2203,6 +2264,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                                 action,
                                 text: String::new(),
                                 attachments: Vec::new(),
+                                interjections: Vec::new(),
                             },
                         )
                         .await;
@@ -2417,6 +2479,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             action: crate::ipc::InterjectAction::None,
                             text: String::new(),
                             attachments: Vec::new(),
+                            interjections: Vec::new(),
                         },
                     )
                     .await;
@@ -2564,9 +2627,9 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 let _ = ipc::write_msg(
                     w,
                     &ServerMsg::InterjectState {
-                        text: state.interject.full_text(&session_id),
+                        text: state.interject.queued_text(&session_id),
                         entries: state.interject.pending_count(&session_id),
-                        attachments: state.interject.attachments(&session_id),
+                        attachments: state.interject.queued_attachments(&session_id),
                     },
                 )
                 .await;
@@ -3294,9 +3357,14 @@ async fn handle_submit_recoverable(
 
     let created = match recovery {
         Some(context) => {
-            state
-                .registry
-                .create_recoverable(task, agent_console_session_id, escalated, context)
+            let interjection_source = SessionInterjections::for_task(state, &task);
+            state.registry.create_recoverable(
+                task,
+                agent_console_session_id,
+                escalated,
+                context,
+                interjection_source,
+            )
         }
         None => Ok(state
             .registry
@@ -3939,6 +4007,7 @@ async fn serve_gui(
                                 answers,
                                 source_channel_id: "popup".to_string(),
                                 annotations,
+                                interjections: Vec::new(),
                             },
                             ChannelAction::Cancel => ChannelResult::cancel("popup"),
                         };
@@ -5866,6 +5935,222 @@ mod tests {
     use crate::i18n::Lang;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    fn interject_task(whats_next: bool) -> crate::ipc::TaskRequest {
+        serde_json::from_value(serde_json::json!({
+            "message": {"text": "Question"},
+            "questions": [{"message": "Question", "predefinedOptions": []}],
+            "isMarkdown": false,
+            "source": "test",
+            "lang": "en",
+            "agentKind": "claude",
+            "agentSessionId": "session",
+            "whatsNext": whats_next,
+        }))
+        .unwrap()
+    }
+
+    fn interject_recovery(
+        dir: &std::path::Path,
+        task: &crate::ipc::TaskRequest,
+    ) -> Arc<crate::daemon::recovery::RequestContext> {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+        let id = uuid::Uuid::new_v4().to_string();
+        let store = Arc::new(Store::open(&dir.join("requests.sqlite3")).unwrap());
+        store
+            .accept(
+                &Request {
+                    id: id.clone(),
+                    task: Task::Ask(Box::new(task.clone())),
+                    show: None,
+                    created_at_ms: 123,
+                },
+                &Call::new(),
+                "test",
+            )
+            .unwrap();
+        RequestContext::new(store, id, false)
+    }
+
+    fn interject_coordinator(
+        state: &Arc<super::ServerState>,
+        task: &crate::ipc::TaskRequest,
+        recovery: Option<Arc<crate::daemon::recovery::RequestContext>>,
+    ) -> (
+        Arc<crate::app::coordinator::Coordinator>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::app::RenderOutcome>,
+    ) {
+        use crate::app::coordinator::Coordinator;
+        let mut request = crate::models::AskRequest::new(
+            task.message.clone(),
+            task.questions.clone(),
+            task.is_markdown,
+        );
+        request.recovery = recovery;
+        request.whats_next = task.whats_next;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let coordinator = Coordinator::new_ipc(
+            request,
+            Lang::En,
+            tx,
+            String::new(),
+            String::new(),
+            Default::default(),
+            false,
+        );
+        if let Some(source) = super::SessionInterjections::for_task(state, task) {
+            coordinator.set_interjection_source(source);
+        }
+        (coordinator, rx)
+    }
+
+    fn interject_answer() -> crate::models::ChannelResult {
+        crate::models::ChannelResult {
+            action: crate::models::ChannelAction::Send,
+            ..crate::models::ChannelResult::cancel("popup")
+        }
+    }
+
+    #[tokio::test]
+    async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
+        for whats_next in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = super::test_state(dir.path());
+            state
+                .agents
+                .upsert_working(AgentKind::Claude, "session", None, None);
+            state
+                .interject
+                .append("session", "queued text", Vec::new(), Some("ios:test"));
+            state.interject.persist();
+            assert_eq!(
+                super::subs::agents_snapshot_for_gui(&state)[0]["pendingInterject"],
+                true
+            );
+            let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
+            state.agent_subs.lock().unwrap().push(tx);
+
+            let task = interject_task(whats_next);
+            let context = interject_recovery(dir.path(), &task);
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context.clone()));
+            assert!(coordinator.try_submit(interject_answer()));
+            let saved = context
+                .store
+                .request(&context.id)
+                .unwrap()
+                .unwrap()
+                .decision
+                .unwrap();
+            assert_eq!(
+                saved["answer"]["interjections"][0]["message"],
+                "queued text"
+            );
+            assert_eq!(saved["interjection_ids"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                rx.recv().await.unwrap().stdout,
+                "[user_interjection]\nqueued text"
+            );
+            assert_eq!(state.interject.pending_count("session"), 0);
+            let restored = super::test_state(dir.path());
+            assert_eq!(restored.interject.pending_count("session"), 0);
+            let super::ServerMsg::AgentsState { agents, .. } = updates.try_recv().unwrap() else {
+                panic!("expected an agent snapshot");
+            };
+            assert!(agents[0].get("pendingInterject").is_none());
+            assert_eq!(
+                *state.interject_receipt_trace.lock().unwrap(),
+                vec![("session".to_string(), vec!["ios:test".to_string()])]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_native_legacy_and_cancelled_requests_do_not_consume_interjections() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .interject
+            .append("session", "queued text", Vec::new(), None);
+        let entries = state.interject.snapshot("session");
+        for excluded in ["stop", "native", "legacy", "cancel"] {
+            let mut task = interject_task(false);
+            task.stop_confirmation = excluded == "stop";
+            task.native_request_id = (excluded == "native").then(|| "native".into());
+            let recovery = (excluded != "legacy").then(|| interject_recovery(dir.path(), &task));
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, recovery.clone());
+            let answer = if excluded == "cancel" {
+                crate::models::ChannelResult::cancel("popup")
+            } else {
+                interject_answer()
+            };
+            assert!(coordinator.try_submit(answer));
+            assert!(!rx
+                .recv()
+                .await
+                .unwrap()
+                .stdout
+                .contains("[user_interjection]"));
+            assert_eq!(state.interject.snapshot("session"), entries);
+            if let Some(context) = recovery {
+                let saved = context
+                    .store
+                    .request(&context.id)
+                    .unwrap()
+                    .unwrap()
+                    .decision
+                    .unwrap();
+                assert!(saved["answer"].get("interjections").is_none());
+            }
+        }
+        assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replay_after_interjection_decision_save_removes_only_saved_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("interject.json"),
+            r#"{"sessions":{"session":["before crash"]}}"#,
+        )
+        .unwrap();
+        let state = super::test_state(dir.path());
+        let task = interject_task(false);
+        let context = interject_recovery(dir.path(), &task);
+        let (ids, interjections): (Vec<_>, Vec<_>) =
+            state.interject.snapshot("session").into_iter().unzip();
+        let answer = crate::models::ChannelResult {
+            interjections,
+            ..interject_answer()
+        };
+        // Stop at the same durable boundary as a crash before queue removal.
+        assert!(context
+            .store
+            .decide(
+                &context.id,
+                &serde_json::json!({
+                    "answer": answer,
+                    "directive": null,
+                    "interjection_ids": ids,
+                })
+            )
+            .unwrap());
+        drop(state);
+
+        let restored = super::test_state(dir.path());
+        restored
+            .interject
+            .append("session", "after restart", Vec::new(), None);
+        let (coordinator, mut rx) = interject_coordinator(&restored, &task, Some(context));
+        assert!(coordinator.restore_answer().unwrap());
+        assert_eq!(
+            rx.recv().await.unwrap().stdout,
+            "[user_interjection]\nbefore crash"
+        );
+        assert!(!coordinator.restore_answer().unwrap());
+        assert_eq!(restored.interject.queued_text("session"), "after restart");
+        let from_disk = super::test_state(dir.path());
+        assert_eq!(from_disk.interject.queued_text("session"), "after restart");
+    }
 
     #[test]
     fn the_update_prompt_skips_a_dismissed_version_but_not_a_newer_one() {
