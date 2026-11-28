@@ -207,6 +207,12 @@ PreToolUse 先把消息拿走，修复后只有主 Agent 的 PreToolUse 拿到�
 必调 AskHuman（即必有工具调用），实际不会落空。Claude/Codex 的 Stop 可 block+reason 属可行的后续增强，
 首期不做。
 
+> 修订（2026-11-28，留言需求 D19 / D20，见 [`agent-notes.md`](agent-notes.md)）：「回合内没有工具调用就留队」
+> 不变。新增一条：队列里有消息、而这个会话的 Agent 正等着一个 AskHuman 请求（提问或 What's next）的答案时，
+> 不再留队等下一次调用工具，而是随这个答案送达并出队（文本答案里的 `[user_interjection]` 区块，JSON 的
+> `user_interjections`）。权限确认与 Stop 确认的答案是交给 hook 的决定，不并入；答案不会先存盘的提问
+> （旧版 CLI、恢复通道不可用时）也不并入，消息照旧留队。边界见 `agent-notes.md` N9。
+
 ### D7 入口与 composer 窗口
 
 - **AgentsView**：每个工作中、非 grok 的 agent 卡片加「发送消息」按钮；有待送达时显示徽标 + 撤回。
