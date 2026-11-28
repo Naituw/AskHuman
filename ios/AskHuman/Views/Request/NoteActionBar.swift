@@ -1,0 +1,103 @@
+import SwiftUI
+import UIKit
+import AHCore
+
+enum NoteAppearance {
+    static let ink = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.53, green: 0.83, blue: 0.90, alpha: 1)
+            : UIColor(red: 0.08, green: 0.39, blue: 0.46, alpha: 1)
+    })
+}
+
+struct NoteActionBar: View {
+    let composer: AnswerComposer
+    let action: AnswerComposer.NoteAction
+    let allowsAnnotations: Bool
+    let busy: Bool
+    let ended: Bool
+    let connection: RequestConnection
+    let onPress: () -> Void
+    let onAnnotations: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let progress = composer.uploadProgress {
+                ProgressView(value: progress).progressViewStyle(.linear)
+            }
+            GlassGroup(spacing: 8) {
+                if BottomBar.floats {
+                    ButtonRow { buttons }
+                } else {
+                    HStack(spacing: ButtonRow.spacing) { buttons }
+                }
+            }
+            // The row is as tall as its buttons, not as tall as the room the bar is offered (as in `SendBar`).
+            .fixedSize(horizontal: false, vertical: true)
+            .annotationBadge(count: composer.annotations.count, dimmed: !allowsAnnotations)
+        }
+        .pageMargins()
+        .padding(.vertical, 10)
+        .classicBarBacking()
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if !composer.annotations.isEmpty {
+            AnnotationBarButton(count: composer.annotations.count, action: onAnnotations)
+                .disabled(!allowsAnnotations || busy || ended)
+                .opacity(allowsAnnotations ? 1 : 0.5)
+        }
+        primaryButton
+            .disabled(ended || busy || connection != .ready || composer.isPreparingAttachments)
+            .accessibilityIdentifier("note-action")
+    }
+
+    @ViewBuilder
+    private var primaryButton: some View {
+        if action == .received {
+            Button(action: onPress) { buttonLabel }
+                .buttonStyle(NoteReceivedStyle())
+        } else {
+            Button(action: onPress) { buttonLabel }
+                .barPrimaryButton()
+        }
+    }
+
+    private var buttonLabel: some View {
+        HStack(spacing: 6) {
+            if busy { ProgressView().controlSize(.small) }
+            Text(title)
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, maxHeight: BottomBar.floats ? .infinity : nil)
+    }
+
+    private var title: String {
+        switch action {
+        case .received: return String(localized: "note.received", defaultValue: "Received")
+        case .interject: return String(localized: "Interject")
+        case .wake: return String(localized: "Wake")
+        }
+    }
+}
+
+private struct NoteReceivedStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 14)
+            .frame(minHeight: BottomBar.rowHeight)
+            .foregroundStyle(NoteAppearance.ink)
+            .background {
+                Capsule().fill(Color(.secondarySystemGroupedBackground))
+                    .overlay { Capsule().fill(Color.teal.opacity(configuration.isPressed ? 0.28 : 0.16)) }
+            }
+            .overlay { Capsule().strokeBorder(Color.teal.opacity(0.38)) }
+            .contentShape(Capsule())
+            .opacity(enabled ? 1 : 0.55)
+    }
+}

@@ -27,6 +27,8 @@ public struct Caps: Codable, Equatable, Sendable {
     /// none for it. Left out of the wire when false, like on the Mac side, so a Mac and a phone that both
     /// predate it exchange exactly what they always did.
     @OmitFalse public var annotations: Bool
+    /// The Mac serves non-blocking notes.
+    @OmitFalse public var notes: Bool
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session key
     /// with its requests (`RequestView.agentKey`; docs/specs/ios-session-history.md). A Mac without it has no
     /// history to show, so the phone offers none for it. Left out of the wire when false, like `annotations`.
@@ -52,7 +54,7 @@ public struct Caps: Codable, Equatable, Sendable {
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
         away: Bool = false, annotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
-        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false
+        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false
     ) {
         self.assetPreview = assetPreview
         self.binary = binary
@@ -67,6 +69,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.answerTodos = answerTodos
         self.away = away
         self.annotations = annotations
+        self.notes = notes
         self.sessionHistory = sessionHistory
         self.historyPictures = historyPictures
     }
@@ -80,6 +83,7 @@ public struct Caps: Codable, Equatable, Sendable {
         answerTodos = try c.decodeIfPresent(Bool.self, forKey: .answerTodos) ?? false
         away = try c.decodeIfPresent(Bool.self, forKey: .away) ?? false
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
+        notes = try c.decodeIfPresent(Bool.self, forKey: .notes) ?? false
         trafficUsage = try c.decodeIfPresent(Bool.self, forKey: .trafficUsage) ?? false
         trafficSync = try c.decodeIfPresent(Bool.self, forKey: .trafficSync) ?? false
         liveUpdate = try c.decodeIfPresent(Bool.self, forKey: .liveUpdate) ?? false
@@ -365,6 +369,10 @@ public struct MessageView: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum NoteReplyMode: String, Sendable {
+    case interject, wake, off
+}
+
 public struct AskView: Codable, Equatable, Hashable, Sendable {
     public var isMarkdown: Bool
     public var message: MessageView
@@ -385,10 +393,20 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
     /// list has, instead of the todos the question was made with. Only a Mac that knows it sets it; an older phone
     /// ignores it and shows the question as it was made.
     @OmitFalse public var todoQueue: Bool
+    @OmitFalse public var isNote: Bool
+    /// The Mac's current reply mode, sent only for notes.
+    public var replyMode: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case isMarkdown, message, questions, selectOnly, single, whatsNext, quickReplies, annotatable, todoQueue
+        case isNote = "async"
+        case replyMode
+    }
 
     public init(
         isMarkdown: Bool, message: MessageView, questions: [QuestionView], selectOnly: Bool, single: Bool,
-        whatsNext: Bool = false, quickReplies: [String] = [], annotatable: Bool = false, todoQueue: Bool = false
+        whatsNext: Bool = false, quickReplies: [String] = [], annotatable: Bool = false, todoQueue: Bool = false,
+        isNote: Bool = false, replyMode: String? = nil
     ) {
         self.isMarkdown = isMarkdown
         self.message = message
@@ -399,7 +417,11 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
         self.quickReplies = quickReplies
         self.annotatable = annotatable
         self.todoQueue = todoQueue
+        self.isNote = isNote
+        self.replyMode = replyMode
     }
+
+    public var noteReplyMode: NoteReplyMode { replyMode.flatMap(NoteReplyMode.init(rawValue:)) ?? .off }
 
     /// The todos among the options are the project's live queue: What's next's, or a Stop confirmation's.
     public var listsTodoQueue: Bool { whatsNext || todoQueue }
@@ -683,10 +705,12 @@ public struct AnswerSubmit: WireMessage {
     /// cleans them when the answer wins. Older Macs would drop them: the phone offers notes only for Macs with
     /// `Caps.annotations`. Absent when the user wrote none.
     @OmitEmpty public var annotations: [AnnotationItem]
+    /// The user confirmed that sending the reply may start a new Agent turn.
+    @OmitFalse public var wake: Bool
 
     public init(
         clientMsgId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String] = [],
-        directive: AnswerDirective? = nil, annotations: [AnnotationItem] = []
+        directive: AnswerDirective? = nil, annotations: [AnnotationItem] = [], wake: Bool = false
     ) {
         self.clientMsgId = clientMsgId
         self.requestId = requestId
@@ -695,6 +719,7 @@ public struct AnswerSubmit: WireMessage {
         self.todoIds = todoIds
         self.directive = directive
         self.annotations = annotations
+        self.wake = wake
     }
 }
 

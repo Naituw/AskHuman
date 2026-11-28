@@ -26,6 +26,7 @@ struct AnswerScreen: View {
     @State private var messageReady = false
     /// The writing of notes on the message that this page shares with its web page (docs/specs/message-annotations.md).
     @State private var annotations = AnnotationHost()
+    @State private var confirmNoteWake = false
     /// Which row of a todo list is swiped open, and whether the page may scroll (`SwipeActionRow`).
     @State private var swipes = SwipeCoordinator()
     @Environment(\.launchOptions) private var launch
@@ -39,38 +40,47 @@ struct AnswerScreen: View {
             // body fades and nothing takes an answer.
             let finished = store.endedNotice(for: item.id)
             let ended = finished != nil
+            let busy = composer.isSending || sending
+            let noteMode = item.noteReplyRejection?.mode ?? ask.noteReplyMode
+            let noteAllowsAnnotations = noteMode != .off && store.noteAllowsAnnotations(item)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
                         if let history { SessionThreadView(history: history) }
                         VStack(alignment: .leading, spacing: 16) {
-                            if case .failed = item.state { FailedSubmissionNotice(item: item) }
+                            if case .failed = item.state, item.noteReplyRejection == nil { FailedSubmissionNotice(item: item) }
                             if store.isEscalated(item), !ended { EscalationNotice(item: item) }
                             RequestHeader(item: item)
                             MessageCard(
-                                ask: ask, macId: item.macId, notes: MessageNotes(composer: composer, host: annotations),
+                                ask: ask, macId: item.macId,
+                                notes: (ask.isNote ? noteAllowsAnnotations && !busy && !ended : ask.annotatable)
+                                    ? MessageNotes(composer: composer, host: annotations) : nil,
                                 onSettled: { tracker.messageSettled(); messageReady = true }
                             )
                             .endedDimming(ended)
                             VStack(spacing: 0) {
-                                ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
-                                    QuestionCard(
-                                        index: index, count: ask.questions.count, ask: ask, question: question, composer: composer,
-                                        landing: landing, focus: $focused, inputReveal: inputs.target(index), picker: picker
-                                    )
-                                        .background(FrameReader(.card(index)))
-                                        .background(RequestReadingAnchor(name: Self.cardID(index)))
-                                        .disabled(composer.isSending || sending || ended)
-                                        // The gap belongs to what "Next" scrolls to, so that a card does not end flush with the bar.
-                                        .padding(.bottom, 16)
-                                        .id(Self.cardID(index))
-                                }
-                                // What's next and the Stop confirmation list the queue among their options; every other ask gets
-                                // a card for it (a single line that adds the first todo, while the project has none).
-                                if !ask.listsTodoQueue, let picker, picker.isVisible {
-                                    TodoPickCard(picker: picker)
-                                        .disabled(composer.isSending || sending || ended)
-                                        .padding(.bottom, 16)
+                                if ask.isNote {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        ReplyEditor(
+                                            composer: composer, index: 0, placeholder: String(localized: "Reply to this note"),
+                                            focus: $focused, inputReveal: inputs.target(0)
+                                        )
+                                        .disabled(noteMode == .off || busy || ended)
+                                        if item.noteReplyRejection == .unavailable {
+                                            Text("This note cannot receive a reply right now.")
+                                                .font(.footnote)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .card()
+                                    .padding(.bottom, 16)
+                                    if let picker {
+                                        TodoAddRow(picker: picker)
+                                            .disabled(busy || ended)
+                                            .padding(.bottom, 16)
+                                    }
+                                } else {
+                                    questions(ask, composer: composer, picker: picker, disabled: busy || ended)
                                 }
                             }
                             .endedDimming(ended)
@@ -95,17 +105,27 @@ struct AnswerScreen: View {
                 .modifier(SwipeScrollLock(coordinator: swipes))
                 .scrollDismissesKeyboard(.interactively)
                 .actionBar {
-                    SendBar(
-                        item: item, composer: composer, moreBelow: tracker.moreBelow, ended: ended,
-                        connection: store.state.requestConnection(macId: item.macId),
-                        picker: picker,
-                        onSend: { send(composer) },
-                        onAddTodo: { addTodo(picker, proxy: proxy) },
-                        onQuickReply: { reply in send(composer, quickReply: reply) },
-                        onNext: { next(composer, proxy: proxy) },
-                        onAnnotations: { showAnnotations() },
-                        onJump: { jumpToMissing(composer, proxy: proxy) }
-                    )
+                    if ask.isNote {
+                        NoteActionBar(
+                            composer: composer, action: composer.noteAction(mode: noteMode, allowsAnnotations: noteAllowsAnnotations),
+                            allowsAnnotations: noteAllowsAnnotations, busy: busy, ended: ended,
+                            connection: store.state.requestConnection(macId: item.macId),
+                            onPress: { pressNote(composer, mode: noteMode, allowsAnnotations: noteAllowsAnnotations) },
+                            onAnnotations: showAnnotations
+                        )
+                    } else {
+                        SendBar(
+                            item: item, composer: composer, moreBelow: tracker.moreBelow, ended: ended,
+                            connection: store.state.requestConnection(macId: item.macId),
+                            picker: picker,
+                            onSend: { send(composer) },
+                            onAddTodo: { addTodo(picker, proxy: proxy) },
+                            onQuickReply: { reply in send(composer, quickReply: reply) },
+                            onNext: { next(composer, proxy: proxy) },
+                            onAnnotations: { showAnnotations() },
+                            onJump: { jumpToMissing(composer, proxy: proxy) }
+                        )
+                    }
                 }
                 .endedStrip(finished, id: item.id)
                 .endedCue(finished)
@@ -126,6 +146,15 @@ struct AnswerScreen: View {
                 // is gone is let go of), and the notice says what to do.
                 .onChange(of: item.state) { _, state in
                     if case .failed(_, Wire.todoGone) = state { picker?.reload() }
+                    if item.noteReplyRejection == .needsWake { confirmNoteWake = true }
+                }
+                .alert("Wake the Agent?", isPresented: $confirmNoteWake) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Wake and send") {
+                        if !ended, noteMode != .off { send(composer, noteAction: .wake) }
+                    }
+                } message: {
+                    Text("Its turn has ended. Sending starts a new one.")
                 }
                 .task(id: item.id) {
                     await tracker.begin(
@@ -145,6 +174,27 @@ struct AnswerScreen: View {
                 }
             }
 
+        }
+    }
+
+    @ViewBuilder
+    private func questions(_ ask: AskView, composer: AnswerComposer, picker: RequestTodoPicker?, disabled: Bool) -> some View {
+        ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
+            QuestionCard(
+                index: index, count: ask.questions.count, ask: ask, question: question, composer: composer,
+                landing: landing, focus: $focused, inputReveal: inputs.target(index), picker: picker
+            )
+            .background(FrameReader(.card(index)))
+            .background(RequestReadingAnchor(name: Self.cardID(index)))
+            .disabled(disabled)
+            // "Next" scrolls to the gap as well so the card does not end flush with the bar.
+            .padding(.bottom, 16)
+            .id(Self.cardID(index))
+        }
+        if !ask.listsTodoQueue, let picker, picker.isVisible {
+            TodoPickCard(picker: picker)
+                .disabled(disabled)
+                .padding(.bottom, 16)
         }
     }
 
@@ -172,13 +222,26 @@ struct AnswerScreen: View {
 
     private var sending: Bool { if case .sending = item.state { true } else { false } }
 
-    private func send(_ composer: AnswerComposer, quickReply: String? = nil) {
+    private func send(
+        _ composer: AnswerComposer, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
+    ) {
         Task {
             do {
-                try await store.send(composer, item: item, quickReply: quickReply)
+                try await store.send(composer, item: item, quickReply: quickReply, noteAction: noteAction)
             } catch {
                 store.reportRequestError(error.userMessage, for: item.id)
             }
+        }
+    }
+
+    private func pressNote(_ composer: AnswerComposer, mode: NoteReplyMode, allowsAnnotations: Bool) {
+        PageEditing.commit()
+        Task { @MainActor in
+            // The editor publishes its final marked text before the button's action is decided.
+            await Task.yield()
+            let action = composer.noteAction(mode: mode, allowsAnnotations: allowsAnnotations)
+            if action == .wake { confirmNoteWake = true }
+            else { send(composer, noteAction: action) }
         }
     }
 
@@ -457,7 +520,7 @@ private struct MessageCard: View {
     let ask: AskView
     let macId: String
     /// Where notes on the message are kept and written; used when the Mac takes notes for this request.
-    let notes: MessageNotes
+    let notes: MessageNotes?
     /// The message has been laid out (see `WebMarkdownView`); said at once when it needs no page.
     var onSettled: () -> Void = {}
 
@@ -474,11 +537,14 @@ private struct MessageCard: View {
 
     var body: some View {
         let text = Self.text(of: ask)
-        if !text.isEmpty || !ask.message.files.isEmpty {
+        if ask.isNote || !text.isEmpty || !ask.message.files.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
+                if ask.isNote {
+                    Chip(text: "Note · no reply needed", systemImage: "envelope", tint: NoteAppearance.ink)
+                }
                 if !text.isEmpty {
                     if ask.isMarkdown {
-                        WebMarkdownView(text: text, onSettled: onSettled, notes: ask.annotatable ? notes : nil)
+                        WebMarkdownView(text: text, onSettled: onSettled, notes: notes)
                     } else {
                         Text(verbatim: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -487,7 +553,7 @@ private struct MessageCard: View {
                     AssetList(macId: macId, assets: ask.message.files)
                 }
             }
-            .card()
+            .card(tint: ask.isNote ? .teal : nil)
         }
     }
 }
@@ -562,25 +628,42 @@ private struct QuestionCard: View {
                 }
             }
             if !composer.selectOnly {
-                CaretTextView(
+                ReplyEditor(
+                    composer: composer, index: index,
                     placeholder: question.options.isEmpty ? String(localized: "Your answer") : String(localized: "Add a note (optional)"),
-                    text: Binding(get: { composer.answers[index].text }, set: { composer.setText($0, question: index) }),
-                    focused: Binding(get: { focus.wrappedValue == index }, set: { active in
-                        if active { focus.wrappedValue = index }
-                        else if focus.wrappedValue == index { focus.wrappedValue = nil }
-                    }),
-                    lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal
+                    focus: focus, inputReveal: inputReveal
                 )
-                .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture().onEnded { focus.wrappedValue = index })
-                .padding(10)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .background(InputRevealAnchor(target: inputReveal, part: .editor))
-                ReplyAttachmentBar(composer: composer, question: index, revealTarget: inputReveal)
             }
         }
         .card()
         .overlay { LandingFlash(token: landing.question == index ? landing.token : nil) }
+    }
+}
+
+private struct ReplyEditor: View {
+    let composer: AnswerComposer
+    let index: Int
+    let placeholder: String
+    var focus: Binding<Int?>
+    let inputReveal: InputRevealTarget
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        CaretTextView(
+            placeholder: placeholder,
+            text: Binding(get: { composer.answers[index].text }, set: { composer.setText($0, question: index) }),
+            focused: Binding(get: { focus.wrappedValue == index }, set: { active in
+                if active { focus.wrappedValue = index }
+                else if focus.wrappedValue == index { focus.wrappedValue = nil }
+            }),
+            lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal
+        )
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { if enabled { focus.wrappedValue = index } })
+        .padding(10)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(InputRevealAnchor(target: inputReveal, part: .editor))
+        ReplyAttachmentBar(composer: composer, question: index, revealTarget: inputReveal)
     }
 }
 
@@ -769,14 +852,6 @@ private struct Pop: ViewModifier {
 
 // MARK: send bar
 
-/// Where the bar's round "Annotations" button is, in the bar's own space, for the badge that is drawn above the glass.
-private struct NotesButtonBounds: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
 private struct SendBar: View {
     let item: InboxItem
     let composer: AnswerComposer
@@ -821,22 +896,7 @@ private struct SendBar: View {
                     controls
                 }
             }
-            // The number on the corner of the "Annotations" button, above the glass container (inside it the glass would
-            // cover the part of the badge that is on the circle).
-            .overlayPreferenceValue(NotesButtonBounds.self) { anchor in
-                GeometryReader { proxy in
-                    if let anchor {
-                        let frame = proxy[anchor]
-                        Color.clear
-                            .frame(width: frame.width, height: frame.height)
-                            .overlay(alignment: .topTrailing) {
-                                AnnotationCountBadge(count: composer.annotations.count).offset(x: 4, y: -4)
-                            }
-                            .offset(x: frame.minX, y: frame.minY)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
+            .annotationBadge(count: composer.annotations.count)
         }
         .pageMargins()
         .padding(.vertical, 10)
@@ -934,7 +994,9 @@ private struct SendBar: View {
         // Only once there is a note, and for as long as there is: notes the message page cannot take any more (it was
         // drawn natively) stay in the answer, and so does the way to them.
         if !composer.annotations.isEmpty {
-            annotationsButton.transition(.opacity.combined(with: .scale(scale: 0.92)))
+            AnnotationBarButton(count: composer.annotations.count, action: onAnnotations)
+                .disabled(ended || sendingState)
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
         }
         if composer.hasReachedEnd, moreBelow {
             nextIconButton.transition(.opacity.combined(with: .scale(scale: 0.92)))
@@ -1107,39 +1169,6 @@ private struct SendBar: View {
         }
     }
 
-    /// Between the quick-reply menu and "Next": opens the list of notes. A round button like its neighbours (a glass circle
-    /// as tall as the row on the floating bar, an outlined capsule on the classic one), the colour of the notes, with the
-    /// number of them on its corner.
-    @ViewBuilder
-    private var annotationsButton: some View {
-        let count = composer.annotations.count
-        if BottomBar.floats {
-            Button(action: onAnnotations) {
-                Image(systemName: "note.text").barRowRoundGlyph().foregroundStyle(Color.purple)
-            }
-            .barRoundButton()
-            .disabled(ended || sendingState)
-            .accessibilityLabel(Text("Annotations · \(count)"))
-            .accessibilityIdentifier("annotations-button")
-            // The badge is not drawn from here: glass is drawn over anything that sits on it inside the bar's glass
-            // container, so the corner of the badge that is on the circle would be washed out. The bar draws it above
-            // the container, where this says the button is (`SendBar.body`).
-            .anchorPreference(key: NotesButtonBounds.self, value: .bounds) { $0 }
-        } else {
-            Button(action: onAnnotations) {
-                Image(systemName: "note.text")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.purple)
-                    .frame(minWidth: 22)
-            }
-            .barSecondaryButton()
-            .disabled(ended || sendingState)
-            .accessibilityLabel(Text("Annotations · \(count)"))
-            .accessibilityIdentifier("annotations-button")
-            .overlay(alignment: .topTrailing) { AnnotationCountBadge(count: count).offset(x: 4, y: -4) }
-        }
-    }
-
     private var sendingState: Bool {
         if case .sending = item.state { return true }
         return false
@@ -1215,7 +1244,7 @@ private struct SendBar: View {
 /// as wide as they are tall, so that they are circles whatever the text size makes the row; the main one has the rest of the
 /// width. A stack cannot do that: the width of a circle follows from the height of the row, which a stack learns only after
 /// it has divided the width. (Next to "Send" the circles were a different height from it, and "Next" a capsule.)
-private struct ButtonRow: Layout {
+struct ButtonRow: Layout {
     static let spacing: CGFloat = 12
 
     private struct Arrangement {

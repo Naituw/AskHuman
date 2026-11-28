@@ -123,6 +123,17 @@ public enum RequestState: Sendable, Equatable {
     case failed(clientMsgId: String, reason: String)
 }
 
+public enum NoteReplyRejection: String, Sendable {
+    case needsWake, unavailable
+
+    public var mode: NoteReplyMode {
+        switch self {
+        case .needsWake: return .wake
+        case .unavailable: return .off
+        }
+    }
+}
+
 public struct InboxItem: Identifiable, Sendable, Equatable {
     public var id: String
     public var macId: String
@@ -135,6 +146,11 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
     public var receivedAt: Date
     public var unread: Bool
     public var state: RequestState
+
+    public var noteReplyRejection: NoteReplyRejection? {
+        guard view?.ask?.isNote == true, case .failed(_, let reason) = state else { return nil }
+        return NoteReplyRejection(rawValue: reason)
+    }
 
     /// When the Agent asked, also available before the full content has arrived.
     public var createdAt: Date { Date(timeIntervalSince1970: TimeInterval(summary.createdAt) / 1000) }

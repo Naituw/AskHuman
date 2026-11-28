@@ -165,7 +165,7 @@ struct WebPage: UIViewRepresentable {
         /// Tells the page the notes it is to draw and the passage a note is being written on, when they are not
         /// what it was told last. (Called with every update of the view, which happens far more often than they change.)
         private func pushNotes() {
-            guard ready, let page, page.notes != nil, let webView else { return }
+            guard ready, let page, let webView else { return }
             if sentNotes != page.noteList {
                 sentNotes = page.noteList
                 webView.evaluateJavaScript(NotesPage.setNotes(page.noteList), completionHandler: nil)

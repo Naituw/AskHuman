@@ -667,7 +667,7 @@ public final class AppStore {
 
     /// The next request to look at after `id` was dealt with: the oldest unread, else the newest.
     public func nextPending(after id: String?) -> InboxItem? {
-        let candidates = state.inbox.filter { $0.id != id && $0.state == .pending }
+        let candidates = state.inbox.filter { $0.id != id && ($0.state == .pending || $0.noteReplyRejection != nil) }
         return candidates.first(where: \.unread) ?? candidates.first
     }
 
@@ -735,7 +735,13 @@ public final class AppStore {
     }
 
     public func opened(_ item: InboxItem) async {
-        if item.unread { await backend.markSeen(macId: item.macId, requestId: item.requestId) }
+        if item.unread || item.view?.ask?.isNote == true {
+            await backend.markSeen(macId: item.macId, requestId: item.requestId)
+        }
+    }
+
+    public func noteAllowsAnnotations(_ item: InboxItem) -> Bool {
+        item.view?.ask?.annotatable == true && state.macs.first { $0.id == item.macId }?.caps.annotations == true
     }
 
     public func composer(for item: InboxItem) -> AnswerComposer? {
@@ -809,7 +815,9 @@ public final class AppStore {
 
     /// Uploads the attachments and sends the answers. `quickReply` is one of the replies of the bar menu: it becomes
     /// the answer of every question that has none yet, and what was answered stays (docs/specs/special-replies.md D18).
-    public func send(_ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil) async throws {
+    public func send(
+        _ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
+    ) async throws {
         submissionNavigationEpochs[item.id] = requestNavigationEpoch
         clearRequestError(for: item.id)
         composer.isSending = true
@@ -819,7 +827,7 @@ public final class AppStore {
             composer.uploadProgress = nil
         }
         var uploads: [String: String] = [:]
-        let attachments = composer.answers.flatMap(\.attachments)
+        let attachments = noteAction == .received ? [] : composer.answers.flatMap(\.attachments)
         for (index, attachment) in attachments.enumerated() {
             let data = try Data(contentsOf: composer.url(of: attachment))
             let source = UploadSource(name: attachment.name, mime: attachment.mime, data: data, isImage: attachment.isImage)
@@ -831,6 +839,14 @@ public final class AppStore {
                     Task { @MainActor in composer.uploadProgress = (base + fraction) / total }
                 }
             )
+        }
+        if let noteAction {
+            let submission = composer.noteSubmission(action: noteAction, uploads: uploads, allowsAnnotations: noteAllowsAnnotations(item))
+            _ = try await backend.submitAnswer(
+                macId: item.macId, requestId: item.requestId, action: "send", answers: submission.answers,
+                todoIds: [], directive: nil, annotations: submission.annotations, wake: submission.wake
+            )
+            return
         }
         _ = try await backend.submitAnswer(
             macId: item.macId, requestId: item.requestId, action: "send",

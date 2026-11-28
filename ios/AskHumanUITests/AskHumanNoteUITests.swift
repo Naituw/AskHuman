@@ -1,0 +1,142 @@
+import XCTest
+
+/// Run in English and with TEST_RUNNER_AH_UI_LANG=zh-Hans. The narrow-bar case requires a 375 pt simulator.
+@MainActor
+final class AskHumanNoteUITests: XCTestCase {
+    private var app: XCUIApplication!
+    private let language = ProcessInfo.processInfo.environment["AH_UI_LANG"] ?? "en"
+
+    override func setUp() async throws { continueAfterFailure = false }
+
+    private func launch(_ scene: String, open: String? = nil, extra: [String] = []) {
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-AHMock", "YES", "-AHScenario", scene, "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
+            "-AHWebMarkdown", "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
+        ] + (open.map { ["-AHOpen", $0] } ?? []) + extra
+        app.launch()
+    }
+
+    private func localized(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
+
+    /// Saves a screenshot into the folder named by `AH_UI_SHOTS` when set, else as an attachment of the test result.
+    private func shot(_ name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        if let folder = ProcessInfo.processInfo.environment["AH_UI_SHOTS"], !folder.isEmpty {
+            let url = URL(fileURLWithPath: folder).appendingPathComponent("note-\(language)-\(name).png")
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? screenshot.pngRepresentation.write(to: url)
+            return
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "note-\(language)-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func action(_ en: String, _ zh: String) -> XCUIElement {
+        let button = app.buttons.matching(identifier: "note-action")
+            .matching(NSPredicate(format: "label == %@", localized(en, zh))).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "Expected \(localized(en, zh))")
+        return button
+    }
+
+    private func typeReply() {
+        let field = app.textViews["answer-text-0"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        if !field.isHittable { app.swipeUp() }
+        field.tap()
+        field.typeText("Can we retry writes too?")
+    }
+
+    func testTheNoteTagSharesTheInboxWithRequests() {
+        launch("notes")
+        let note = element("inbox-row-req-note-interject")
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertTrue(note.label.contains(localized("Note", "留言")))
+        XCTAssertFalse(note.label.contains(localized("Choose only", "仅限选择")))
+        let ordinary = element("inbox-row-req-migration")
+        XCTAssertTrue(ordinary.exists)
+        XCTAssertTrue(ordinary.label.contains(localized("3 questions", "3 个问题")))
+        shot("inbox")
+        note.tap()
+        XCTAssertTrue(app.staticTexts[localized("Note · no reply needed", "留言 · 无需回复")].waitForExistence(timeout: 10))
+        XCTAssertFalse(element("answered-count").exists)
+        XCTAssertFalse(element("option-0-0").exists)
+        XCTAssertTrue(element("todo-add-row").exists)
+        shot("received")
+        action("Received", "已收到").tap()
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 10))
+        XCTAssertFalse(note.exists)
+    }
+
+    func testWritingChangesReceivedToInterject() {
+        launch("noteInterject", open: "req-note-interject")
+        _ = action("Received", "已收到")
+        XCTAssertEqual(app.textViews["answer-text-0"].label, localized("Reply to this note", "回复这条留言"))
+        typeReply()
+        shot("interject")
+        action("Interject", "插话").tap()
+        XCTAssertTrue(app.staticTexts[localized("All caught up", "已全部处理")].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testWakeCanBeCancelledAndRequiresConfirmation() {
+        launch("noteWake", open: "req-note-wake")
+        _ = action("Received", "已收到")
+        typeReply()
+        action("Wake", "唤醒").tap()
+        let alert = app.alerts[localized("Wake the Agent?", "重新唤醒 Agent？")]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        XCTAssertTrue(alert.staticTexts[localized("Its turn has ended. Sending starts a new one.", "它这一轮已经结束了。发送后会开启新的一轮。")].exists)
+        let cancel = alert.buttons[localized("Cancel", "取消")]
+        let confirm = alert.buttons[localized("Wake and send", "唤醒并发送")]
+        shot("wake-alert")
+        // The system lays the two buttons out (side by side, or one above the other on newer releases).
+        XCTAssertTrue(cancel.exists)
+        XCTAssertTrue(confirm.exists)
+        cancel.tap()
+        XCTAssertEqual(app.textViews["answer-text-0"].value as? String, "Can we retry writes too?")
+        action("Wake", "唤醒").tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts[localized("All caught up", "已全部处理")].waitForExistence(timeout: 10))
+    }
+
+    func testOffDisablesTheReplyAndKeepsReceived() {
+        launch("noteOff", open: "req-note-off")
+        let received = action("Received", "已收到")
+        let field = app.textViews["answer-text-0"]
+        XCTAssertTrue(field.exists)
+        field.tap()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let attachment = element("add-attachment-0")
+        XCTAssertTrue(attachment.exists)
+        XCTAssertFalse(attachment.isEnabled)
+        XCTAssertFalse(element("annotations-button").exists)
+        XCTAssertFalse(app.staticTexts[localized("This note cannot receive a reply right now.", "这条留言目前无法接收回复。")].exists)
+        XCTAssertTrue(received.isEnabled)
+        shot("off")
+    }
+
+    func testThe375PointBarFitsWithAnnotations() throws {
+        launch("notesOnly", open: "req-note-interject", extra: ["-AHNotes", "2"])
+        let window = app.windows.firstMatch.frame
+        try XCTSkipUnless(abs(window.width - 375) <= 1, "Requires an iPhone SE in portrait")
+        let primary = action("Interject", "插话")
+        let annotations = element("annotations-button")
+        XCTAssertTrue(annotations.exists)
+        XCTAssertTrue(annotations.label.contains("2"))
+        XCTAssertFalse(element("answered-count").exists)
+        XCTAssertEqual(annotations.frame.midY, primary.frame.midY, accuracy: 2)
+        XCTAssertLessThanOrEqual(annotations.frame.maxX, primary.frame.minX)
+        XCTAssertLessThanOrEqual(primary.frame.maxX, window.maxX)
+        XCTAssertGreaterThan(primary.frame.width, 240)
+        annotations.tap()
+        XCTAssertTrue(app.navigationBars[localized("Annotations · 2", "附注 · 2 条")].waitForExistence(timeout: 10))
+    }
+}

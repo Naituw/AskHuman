@@ -42,3 +42,59 @@ struct AnnotationCountBadge: View {
             .accessibilityHidden(true)
     }
 }
+
+/// The button's position in the bar, where the badge is drawn above the glass.
+private struct NotesButtonBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+struct AnnotationBarButton: View {
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Group {
+            if BottomBar.floats {
+                Button(action: action) {
+                    Image(systemName: "note.text").barRowRoundGlyph().foregroundStyle(Color.purple)
+                }
+                .barRoundButton()
+                .anchorPreference(key: NotesButtonBounds.self, value: .bounds) { $0 }
+            } else {
+                Button(action: action) {
+                    Image(systemName: "note.text")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.purple)
+                        .frame(minWidth: 22)
+                }
+                .barSecondaryButton()
+                .overlay(alignment: .topTrailing) { AnnotationCountBadge(count: count).offset(x: 4, y: -4) }
+            }
+        }
+        .accessibilityLabel(Text("Annotations · \(count)"))
+        .accessibilityIdentifier("annotations-button")
+    }
+}
+
+extension View {
+    /// Draw the badge above the entire glass container so the glass does not wash out its corner.
+    func annotationBadge(count: Int, dimmed: Bool = false) -> some View {
+        overlayPreferenceValue(NotesButtonBounds.self) { anchor in
+            GeometryReader { proxy in
+                if let anchor {
+                    let frame = proxy[anchor]
+                    Color.clear
+                        .frame(width: frame.width, height: frame.height)
+                        .overlay(alignment: .topTrailing) {
+                            AnnotationCountBadge(count: count).offset(x: 4, y: -4).opacity(dimmed ? 0.5 : 1)
+                        }
+                        .offset(x: frame.minX, y: frame.minY)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
