@@ -341,6 +341,7 @@ impl MessagingChannel for SlackSession {
                 SlInbound::Interactive(payload) => {
                     if let Some(selection) = blockkit::parse_single_select(&payload) {
                         if ctx.single
+                            && !ctx.note
                             && selection.index < ctx.options.len()
                             && is_own_card(
                                 &selection.message_ts,
@@ -387,11 +388,7 @@ impl MessagingChannel for SlackSession {
                     ) {
                         continue;
                     }
-                    let answer = QuestionAnswer {
-                        selected_options: reply.selected_options,
-                        user_input: reply.user_input,
-                        ..Default::default()
-                    };
+                    let answer = ctx.submitted_answer(reply.selected_options, reply.user_input);
                     if !ctx
                         .commit_response(
                             "slack",
@@ -414,7 +411,7 @@ impl MessagingChannel for SlackSession {
                         .is_ok();
                     submission = Some(answer);
                 }
-                SlInbound::Message(event) => {
+                SlInbound::Message(event) if !ctx.note => {
                     if event_user(&event) != user_id {
                         continue;
                     }
@@ -459,6 +456,7 @@ impl MessagingChannel for SlackSession {
                         });
                     }
                 }
+                SlInbound::Message(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -523,6 +521,9 @@ fn question_card(
     selected: Option<usize>,
     input: Option<&str>,
 ) -> Value {
+    if let Some(label) = ctx.note_option() {
+        return blockkit::build_note_card(i18n::tr(ctx.lang, "channel.noteCaption"), label, false);
+    }
     blockkit::build_question_card_with_state(
         title,
         ctx.text,
@@ -547,6 +548,10 @@ fn finalized_question(
     answer: Option<&QuestionAnswer>,
     status: &str,
 ) -> Value {
+    if let Some(label) = ctx.note_option() {
+        let label = if answer.is_some() { label } else { status };
+        return blockkit::build_note_card(i18n::tr(ctx.lang, "channel.noteCaption"), label, true);
+    }
     blockkit::build_finalized_card(&blockkit::Finalized {
         title,
         text: ctx.text,
@@ -588,6 +593,9 @@ async fn ask_question_text(
     ctx: &QuestionCtx<'_>,
     preempt: &Preemption,
 ) -> QuestionOutcome {
+    if ctx.note {
+        return QuestionOutcome::Lost;
+    }
     let saved = match ctx.saved::<QuestionProgress>("slack") {
         Ok(saved) => saved,
         Err(_) => return QuestionOutcome::Lost,
@@ -783,6 +791,9 @@ fn build_question_text(ctx: &QuestionCtx<'_>) -> String {
 
 /// 折叠态 / 推送预览用的回退文本（不含卡片时 Slack 展示它）。
 fn fallback_notify(title: &str, ctx: &QuestionCtx<'_>) -> String {
+    if ctx.note {
+        return i18n::tr(ctx.lang, "channel.noteCaption").to_string();
+    }
     let base = if !title.trim().is_empty() {
         title
     } else if !ctx.text.trim().is_empty() {
@@ -951,7 +962,7 @@ fn ext_of(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::is_own_card;
+    use super::*;
 
     #[test]
     fn own_card_needs_the_same_message_conversation_and_user() {
@@ -970,5 +981,78 @@ mod tests {
         assert!(is_own_card("1.1", "", "U1", "1.1", "D1", "U1"));
         // The addressed user is not known yet: any sender on the right card counts.
         assert!(is_own_card("1.1", "D1", "U2", "1.1", "D1", ""));
+    }
+
+    #[test]
+    fn slack_ask_baseline() {
+        for (text, option, expected) in [
+            (
+                "Confirm the change?",
+                "Continue",
+                concat!(
+                    r#"[{"text":{"emoji":true,"text":"❓ Question · Codex","type":"plain_text"},"type":"header"},{"te"#,
+                    r#"xt":{"emoji":true,"text":"Confirm the change?","type":"plain_text"},"type":"section"},{"acces"#,
+                    r#"sory":{"action_id":"single_select_0","text":{"text":"1","type":"plain_text"},"type":"button","#,
+                    r#""value":"0"},"text":{"text":"○ Continue","type":"mrkdwn"},"type":"section"},{"block_id":"acti"#,
+                    r#"ons","elements":[{"action_id":"submit","style":"primary","text":{"emoji":true,"text":"Submit""#,
+                    r#","type":"plain_text"},"type":"button","value":"submit"}],"type":"actions"}]"#,
+                ),
+            ),
+            (
+                "",
+                "Received",
+                concat!(
+                    r#"[{"text":{"emoji":true,"text":"❓ Question · Codex","type":"plain_text"},"type":"header"},{"ac"#,
+                    r#"cessory":{"action_id":"single_select_0","text":{"text":"1","type":"plain_text"},"type":"butto"#,
+                    r#"n","value":"0"},"text":{"text":"○ Received","type":"mrkdwn"},"type":"section"},{"block_id":"a"#,
+                    r#"ctions","elements":[{"action_id":"submit","style":"primary","text":{"emoji":true,"text":"Subm"#,
+                    r#"it","type":"plain_text"},"type":"button","value":"submit"}],"type":"actions"}]"#,
+                ),
+            ),
+        ] {
+            let options = [crate::models::OptionItem::new(option, false)];
+            let ctx = crate::channels::conversation::presentation_fixture(text, &options);
+            let output = question_card(&ctx, ctx.header, "baseline", None, None);
+            assert_eq!(output.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_note_uses_one_button_and_a_static_acknowledgement() {
+        for (lang, caption, label) in [
+            (Lang::En, "Note · no reply needed", "Received"),
+            (Lang::Zh, "留言 · 无需回复", "已收到"),
+        ] {
+            let options = [crate::models::OptionItem::new(label, false)];
+            let mut ctx = crate::channels::conversation::presentation_fixture("", &options);
+            ctx.note = true;
+            ctx.lang = lang;
+            let active = question_card(&ctx, ctx.header, "fixture", None, None);
+            assert_eq!(active.as_array().unwrap().len(), 2);
+            assert_eq!(active[0]["type"], "context");
+            assert_eq!(active[0]["elements"][0]["text"], caption);
+            assert_eq!(active[1]["elements"].as_array().unwrap().len(), 1);
+            let button = &active[1]["elements"][0];
+            assert_eq!(button["text"]["text"], label);
+            let reply = blockkit::parse_submit_with_single(
+                &serde_json::json!({
+                    "user": { "id": "fixture-user" },
+                    "container": { "message_ts": "1.1" },
+                    "actions": [button],
+                }),
+                ctx.options,
+                None,
+            )
+            .unwrap();
+            let answer = ctx.submitted_answer(reply.selected_options, reply.user_input);
+            assert_eq!(answer.selected_options, [label]);
+            assert!(answer.user_input.is_none());
+            let final_card = finalized_question(&ctx, ctx.header, Some(&answer), "Submitted");
+            assert_eq!(final_card.as_array().unwrap().len(), 2);
+            assert_eq!(final_card[0], active[0]);
+            assert_eq!(final_card[1]["type"], "context");
+            assert_eq!(final_card[1]["elements"][0]["text"], label);
+            assert_eq!(fallback_notify(ctx.header, &ctx), caption);
+        }
     }
 }

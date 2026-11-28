@@ -47,6 +47,9 @@ pub struct AttachmentProgress {
 
 impl AttachmentProgress {
     pub fn new(ctx: &QuestionCtx<'_>, channel: &str, saved: &QuestionProgress) -> Self {
+        // A note cannot collect replies, including attachments saved by an older daemon.
+        let empty = QuestionProgress::default();
+        let saved = if ctx.note { &empty } else { saved };
         Self {
             images: Arc::new(std::sync::Mutex::new(saved.images.clone())),
             files: Arc::new(std::sync::Mutex::new(saved.files.clone())),
@@ -150,10 +153,40 @@ pub struct QuestionCtx<'a> {
     pub select_only: bool,
     /// 单选：每题恰好一个选择（默认多选）。
     pub single: bool,
+    /// Notes use the sole fallback option as an acknowledgement.
+    pub note: bool,
     /// 0-based question index; the header already carries the total question count.
     pub index: usize,
     /// 当前界面语言（渠道据此本地化发给用户的提示/按钮）。
     pub lang: Lang,
+}
+
+impl QuestionCtx<'_> {
+    pub(super) fn note_option(&self) -> Option<&str> {
+        self.note.then(|| self.options[0].text.as_str())
+    }
+
+    pub(super) fn note_answer(&self) -> QuestionAnswer {
+        QuestionAnswer {
+            selected_options: vec![self.options[0].text.clone()],
+            ..QuestionAnswer::default()
+        }
+    }
+
+    pub(super) fn submitted_answer(
+        &self,
+        selected_options: Vec<String>,
+        user_input: Option<String>,
+    ) -> QuestionAnswer {
+        if self.note {
+            return self.note_answer();
+        }
+        QuestionAnswer {
+            selected_options,
+            user_input,
+            ..QuestionAnswer::default()
+        }
+    }
 }
 
 /// 选项的【显示文本】：推荐选项加本地化「【👍推荐】 」前缀，普通选项即原文。
@@ -391,7 +424,11 @@ pub async fn run_conversation(
         return;
     }
     let has_message = !request.message.text.trim().is_empty() || !request.message.files.is_empty();
-    let lang = Lang::current();
+    let lang = if request.r#async {
+        sink.request_lang()
+    } else {
+        Lang::current()
+    };
     if preempt.is_cancelled() {
         channel.close().await;
         sink.notify_finalized();
@@ -416,7 +453,11 @@ pub async fn run_conversation(
             sink.notify_finalized();
             return;
         }
-        let header = question_title(origin, lang, index, n, has_message);
+        let header = if request.r#async {
+            origin.source_title(lang, "channel.messageFrom")
+        } else {
+            question_title(origin, lang, index, n, has_message)
+        };
         let ctx = QuestionCtx {
             recovery: request.recovery.as_ref(),
             header: &header,
@@ -425,11 +466,13 @@ pub async fn run_conversation(
             is_markdown: request.is_markdown,
             select_only: request.select_only,
             single: request.single,
+            note: request.r#async,
             index,
             lang,
         };
         match channel.ask_question(&ctx, &preempt).await {
             QuestionOutcome::Answered(answer) => {
+                let answer = if ctx.note { ctx.note_answer() } else { answer };
                 progress.answers.push(answer);
                 save_progress(request, &key, &progress);
             }
@@ -484,8 +527,116 @@ async fn surface_lost(channel: &mut dyn MessagingChannel, sink: &ResultSink) {
 }
 
 #[cfg(test)]
+pub(super) fn presentation_fixture<'a>(
+    text: &'a str,
+    options: &'a [OptionItem],
+) -> QuestionCtx<'a> {
+    QuestionCtx {
+        recovery: None,
+        header: "Question · Codex",
+        text,
+        options,
+        is_markdown: false,
+        select_only: true,
+        single: true,
+        note: false,
+        index: 0,
+        lang: Lang::En,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_note_uses_the_request_language_and_keeps_its_message_attachments() {
+        use crate::app::coordinator::{Coordinator, HistoryBinding};
+        use crate::models::{FileAttachment, Question};
+
+        #[derive(Default)]
+        struct TestChannel {
+            message: Option<(MessagePrompt, Lang)>,
+        }
+
+        #[async_trait::async_trait]
+        impl MessagingChannel for TestChannel {
+            fn id(&self) -> &str {
+                "test"
+            }
+            async fn open(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn send_message_prompt(
+                &mut self,
+                message: &MessagePrompt,
+                _: bool,
+                _: &str,
+                lang: Lang,
+            ) {
+                self.message = Some((message.clone(), lang));
+            }
+            async fn ask_question(
+                &mut self,
+                ctx: &QuestionCtx<'_>,
+                _: &Preemption,
+            ) -> QuestionOutcome {
+                assert!(self.message.is_some());
+                assert!(ctx.note && ctx.select_only && ctx.single);
+                assert_eq!(ctx.lang, Lang::Zh);
+                assert_eq!(ctx.note_option(), Some("已收到"));
+                assert!(ctx.text.is_empty());
+                QuestionOutcome::Answered(ctx.note_answer())
+            }
+            async fn close(&mut self) {}
+        }
+
+        let files = vec![FileAttachment {
+            path: "/fixture/report.txt".into(),
+            name: "report.txt".into(),
+            size: 5,
+            is_image: false,
+        }];
+        let mut ask = AskRequest::new(
+            MessagePrompt::new("Report".into(), files.clone()),
+            vec![Question::new(
+                String::new(),
+                vec![OptionItem::new("已收到", false)],
+            )],
+            false,
+        );
+        ask.r#async = true;
+        ask.select_only = true;
+        ask.single = true;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Coordinator::new_ipc(
+            ask.clone(),
+            Lang::Zh,
+            tx,
+            String::new(),
+            "Codex".into(),
+            HistoryBinding::default(),
+            false,
+        );
+        let mut channel = TestChannel::default();
+        run_conversation(
+            &mut channel,
+            &ask,
+            &ConversationOrigin::new("Codex", Some("codex"), ""),
+            Arc::new(Preemption::new()),
+            sink,
+        )
+        .await;
+        let (message, lang) = channel.message.unwrap();
+        assert_eq!(lang, Lang::Zh);
+        assert_eq!(message.files, files);
+        assert_eq!(message.text, "Report");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.stdout.trim(), "[selected_options]\n已收到");
+    }
 
     #[test]
     fn origin_titles_include_agent_and_project_without_duplicates() {

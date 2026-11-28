@@ -318,15 +318,14 @@ impl MessagingChannel for FeishuSession {
                         Some(reply)
                             if reply.message_id == message_id && reply.open_id == open_id =>
                         {
-                            let answer = QuestionAnswer {
-                                selected_options: if ctx.single {
+                            let answer = ctx.submitted_answer(
+                                if ctx.single {
                                     selected.clone()
                                 } else {
                                     reply.selected_options
                                 },
-                                user_input: reply.user_input,
-                                ..Default::default()
-                            };
+                                reply.user_input,
+                            );
                             if !ctx
                                 .commit_response(
                                     "feishu",
@@ -351,7 +350,7 @@ impl MessagingChannel for FeishuSession {
                             submission = Some(answer);
                         }
                         _ => {
-                            if ctx.single {
+                            if ctx.single && !ctx.note {
                                 if let Some((actor, id, index)) = card::parse_toggle(&data) {
                                     if id == message_id
                                         && actor == open_id
@@ -373,7 +372,7 @@ impl MessagingChannel for FeishuSession {
                         }
                     }
                 }
-                FsInbound::Message(event) => {
+                FsInbound::Message(event) if !ctx.note => {
                     if event_open_id(&event) != open_id {
                         continue;
                     }
@@ -407,6 +406,7 @@ impl MessagingChannel for FeishuSession {
                         });
                     }
                 }
+                FsInbound::Message(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -468,6 +468,9 @@ impl MessagingChannel for FeishuSession {
 }
 
 fn question_card(ctx: &QuestionCtx<'_>, title: &str, selected: &[String]) -> Value {
+    if let Some(label) = ctx.note_option() {
+        return card::build_note_card(i18n::tr(ctx.lang, "channel.noteCaption"), label, false);
+    }
     card::build_question_card_with_todo(
         title,
         ctx.text,
@@ -490,6 +493,10 @@ fn finalized_question(
     answer: Option<&QuestionAnswer>,
     status: &str,
 ) -> Value {
+    if let Some(label) = ctx.note_option() {
+        let label = if answer.is_some() { label } else { status };
+        return card::build_note_card(i18n::tr(ctx.lang, "channel.noteCaption"), label, true);
+    }
     card::build_finalized_card_with_todo(
         &card::Finalized {
             title,
@@ -540,6 +547,9 @@ async fn ask_question_text(
     ctx: &QuestionCtx<'_>,
     preempt: &Preemption,
 ) -> QuestionOutcome {
+    if ctx.note {
+        return QuestionOutcome::Lost;
+    }
     let saved = match ctx.saved::<QuestionProgress>("feishu") {
         Ok(saved) => saved,
         Err(_) => return QuestionOutcome::Lost,
@@ -963,4 +973,87 @@ fn ext_of(name: &str) -> &str {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feishu_ask_baseline() {
+        for (text, option, expected) in [
+            (
+                "Confirm the change?",
+                "Continue",
+                concat!(
+                    r#"{"body":{"elements":[{"icon":{"color":"blue","tag":"standard_icon","token":"maybe_filled"},"m"#,
+                    r#"argin":"0px 0px 0px 0px","tag":"div","text":{"content":"Question · Codex","tag":"plain_text","#,
+                    r#""text_align":"left","text_color":"blue","text_size":"notation"}},{"margin":"0px 0px 0px 0px","#,
+                    r#""tag":"hr"},{"tag":"div","text":{"content":"Confirm the change?","tag":"plain_text"}},{"behav"#,
+                    r#"iors":[{"type":"callback","value":{"action":"toggle","index":0}}],"checked":false,"name":"opt"#,
+                    r#"_0","tag":"checker","text":{"content":"Continue","tag":"lark_md"}},{"elements":[{"behaviors":"#,
+                    r#"[{"type":"callback","value":{"action":"submit"}}],"form_action_type":"submit","name":"submit""#,
+                    r#","tag":"button","text":{"content":"Submit","tag":"plain_text"},"type":"primary"}],"name":"ans"#,
+                    r#"wer_form","tag":"form"}]},"config":{"update_multi":true},"schema":"2.0"}"#,
+                ),
+            ),
+            (
+                "",
+                "Received",
+                concat!(
+                    r#"{"body":{"elements":[{"icon":{"color":"blue","tag":"standard_icon","token":"maybe_filled"},"m"#,
+                    r#"argin":"0px 0px 0px 0px","tag":"div","text":{"content":"Question · Codex","tag":"plain_text","#,
+                    r#""text_align":"left","text_color":"blue","text_size":"notation"}},{"margin":"0px 0px 0px 0px","#,
+                    r#""tag":"hr"},{"behaviors":[{"type":"callback","value":{"action":"toggle","index":0}}],"checked"#,
+                    r#"":false,"name":"opt_0","tag":"checker","text":{"content":"Received","tag":"lark_md"}},{"eleme"#,
+                    r#"nts":[{"behaviors":[{"type":"callback","value":{"action":"submit"}}],"form_action_type":"subm"#,
+                    r#"it","name":"submit","tag":"button","text":{"content":"Submit","tag":"plain_text"},"type":"pri"#,
+                    r#"mary"}],"name":"answer_form","tag":"form"}]},"config":{"update_multi":true},"schema":"2.0"}"#,
+                ),
+            ),
+        ] {
+            let options = [crate::models::OptionItem::new(option, false)];
+            let ctx = crate::channels::conversation::presentation_fixture(text, &options);
+            let output = question_card(&ctx, ctx.header, &[]);
+            assert_eq!(output.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_note_uses_one_button_and_keeps_the_caption_when_received() {
+        for (lang, caption, label) in [
+            (Lang::En, "Note · no reply needed", "Received"),
+            (Lang::Zh, "留言 · 无需回复", "已收到"),
+        ] {
+            let options = [crate::models::OptionItem::new(label, false)];
+            let mut ctx = crate::channels::conversation::presentation_fixture("", &options);
+            ctx.note = true;
+            ctx.lang = lang;
+            let active = question_card(&ctx, ctx.header, &[]);
+            let elements = active["body"]["elements"].as_array().unwrap();
+            assert_eq!(elements.len(), 2);
+            assert_eq!(elements[0]["text"]["content"], caption);
+            assert_eq!(elements[1]["elements"].as_array().unwrap().len(), 1);
+            let button = &elements[1]["elements"][0];
+            assert_eq!(button["text"]["content"], label);
+            let reply = card::parse_card_submit(
+                &serde_json::json!({
+                    "operator": { "open_id": "fixture-user" },
+                    "context": { "open_message_id": "fixture-card" },
+                    "action": { "value": button["behaviors"][0]["value"] }
+                }),
+                ctx.options,
+            )
+            .unwrap();
+            let answer = ctx.submitted_answer(reply.selected_options, reply.user_input);
+            assert_eq!(answer.selected_options, [label]);
+            assert!(answer.user_input.is_none());
+            let final_card = finalized_question(&ctx, ctx.header, Some(&answer), "Submitted");
+            let elements = final_card["body"]["elements"].as_array().unwrap();
+            assert_eq!(elements.len(), 2);
+            assert_eq!(elements[0]["text"]["content"], caption);
+            assert_eq!(elements[1]["elements"][0]["disabled"], true);
+            assert_eq!(elements[1]["elements"][0]["text"]["content"], label);
+        }
+    }
 }

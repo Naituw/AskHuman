@@ -340,3 +340,13 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - `build_answers` 对纯选项问题拒绝文字与附件的规则对留言放开（留言带的就是回复内容）。
   - `AskSink` 的 `try_submit` 与 `set_directive` 删了：整条路径只用 `try_submit_identified`，另两个已无调用，`Coordinator::set_directive` 只留给测试。`Reject::into_popup_error` 改名 `into_reason`，两个客户端共用。
 - 验证：全量 `cargo test` 3732 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净。没验：真实手机里的收发、真实 Agent 里的唤醒与插话送达、三种投递（内联 / 紧凑 / 恢复）下的回复模式（只有确定性测试）。手机的历史视图是下一步（P2c）。
+
+### P3 IM：留言卡（2026-11-29）
+
+- 按计划做的：§7。Telegram、飞书、钉钉、Slack 对留言（`async` 请求：题干为空加唯一选项）画只有一个按钮的卡：顶部一行「留言 · 无需回复」（`channel.noteCaption`），按钮写唯一选项的文字（「已收到」），点它就是选了那个选项；留言的文字与附件仍走各渠道现有的消息发送，头部是「来自 X 的消息」。留言卡不收文字回复（D9）。确认后卡片保留顶部那一行：Telegram 改成「说明行 + 已收到」，飞书按钮置灰，Slack 换成一行静态文字，钉钉走选择卡的终态。
+- 与计划的差异（指挥者定）：
+  - 钉钉已发布的提问模板固定带「提问」图标与提交按钮，改不了；留言改用已有的选择卡模板（`dingtalk/select.rs`，`/msg` 选择卡用的同一个：行内放来源名，按钮写「已收到」）。它不跟随用户自定义的提问模板，渠道恢复时按 `ctx.note` 选解析方式。Worker 原先用实例 ID 前缀 `note-` 区分新旧卡，指挥者去掉了（留言没发布过，没有已发出的旧卡）。
+  - 留言的语言取自请求（`Coordinator::request_lang()`），不是 Daemon 当前的语言：CLI 已按请求语言写好「已收到」，说明行与它一致。
+  - 渠道层的 `QuestionCtx` 多一个 `note`；`AttachmentProgress::new` 对留言忽略存盘里的附件（留言收不了回复附件）。
+  - 普通提问的输出逐字节不变：改动前先在四个渠道各钉了「普通提问」与「空题干单选项」两个基线（`*_ask_baseline`），改后仍通过。
+- 验证：全量 `cargo test` 3743 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净；没有真实发送。没验：四个真实渠道里的渲染与点击（钉钉选择卡「一行来源名加按钮」的样子尤其要看）。

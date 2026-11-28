@@ -205,20 +205,40 @@ pub fn build_question_card_with_state(
         blocks.push(input);
     }
 
-    // 提交按钮。
-    blocks.push(json!({
+    blocks.push(submit_actions(submit_label));
+
+    Value::Array(blocks)
+}
+
+fn submit_actions(label: &str) -> Value {
+    json!({
         "type": "actions",
         "block_id": "actions",
         "elements": [ {
             "type": "button",
             "action_id": SUBMIT_ACTION,
-            "text": { "type": "plain_text", "text": submit_label, "emoji": true },
+            "text": { "type": "plain_text", "text": label, "emoji": true },
             "style": "primary",
             "value": "submit",
         } ],
-    }));
+    })
+}
 
-    Value::Array(blocks)
+/// Keep the note caption on both the interactive and finalized Slack message.
+pub fn build_note_card(caption: &str, label: &str, finalized: bool) -> Value {
+    let controls = if finalized {
+        context_block(label)
+    } else {
+        submit_actions(label)
+    };
+    json!([context_block(caption), controls])
+}
+
+fn context_block(text: &str) -> Value {
+    json!({
+        "type": "context",
+        "elements": [ { "type": "mrkdwn", "text": markdown::escape(text) } ],
+    })
 }
 
 /// `/msg` 一次性输入卡。复用提问卡的原生多行输入和提交动作，不创建额外交互协议。
@@ -349,10 +369,7 @@ pub fn build_finalized_card(p: &Finalized) -> Value {
         blocks.push(mrkdwn_section(&format!("💬 {}", markdown::escape(note))));
     }
     if !p.status.trim().is_empty() {
-        blocks.push(json!({
-            "type": "context",
-            "elements": [ { "type": "mrkdwn", "text": markdown::escape(p.status) } ],
-        }));
+        blocks.push(context_block(p.status));
     }
     Value::Array(blocks)
 }

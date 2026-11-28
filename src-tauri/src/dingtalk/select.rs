@@ -23,6 +23,8 @@ pub const DEFAULT_SELECT_CARD_TEMPLATE_ID: &str = "43e7b261-997d-45de-ac5e-92e49
 
 /// 每行触发按钮回传的 actionId（整卡统一）。
 pub const ACTION_SELECT: &str = "select";
+/// The only option ID sent by an acknowledgement card.
+pub(crate) const NOTE_OPTION_ID: &str = "0";
 
 /// 选项字号（footnote=12px）：主行与次行同用，最紧凑（用户定稿）。
 const SIZE_SMALL: &str = "common_footnote_text_style__font_size";
@@ -125,10 +127,31 @@ pub fn build_select_param_map(view: &SelectView, lang: Lang) -> Value {
         .iter()
         .map(|o| json!({ "option_md": option_md(o), "sid": o.id }))
         .collect();
+    select_parameters(
+        &title,
+        &view.action.button_label(lang),
+        button_color(view.action),
+        items,
+    )
+}
+
+/// Use the existing single-select template without the ask template's fixed question icon.
+pub(crate) fn build_note_param_map(caption: &str, origin: &str, button: &str) -> Value {
+    select_parameters(
+        caption,
+        button,
+        "blue",
+        vec![
+            json!({ "option_md": crate::msg_card::escape_markdown(origin), "sid": NOTE_OPTION_ID }),
+        ],
+    )
+}
+
+fn select_parameters(title: &str, button: &str, color: &str, items: Vec<Value>) -> Value {
     json!({
         "title": title,
-        "btn_text": view.action.button_label(lang),
-        "btn_color": button_color(view.action),
+        "btn_text": button,
+        "btn_color": color,
         // 布尔以字符串下发（钉钉约定，真布尔会报「StringValue is mandatory」）。
         "finalized": "false",
         "final_label": "",

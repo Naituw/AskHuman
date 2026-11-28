@@ -176,7 +176,7 @@ async fn send_message_prompt(
     header: &str,
     lang: Lang,
 ) {
-    send_composed(client, header, &message.text, is_markdown, None).await;
+    send_composed(client, header, &message.text, is_markdown, false, None).await;
 
     // 发送 Message 的展示文件（图片→sendPhoto，其它→sendDocument）。
     for file in &message.files {
@@ -248,27 +248,7 @@ async fn ask_question(
     let mut selected = saved.selected_options;
     let mut input = saved.input;
     let mut processed = saved.processed_events;
-    let title = if ctx.header.trim().is_empty() {
-        i18n::tr(ctx.lang, "channel.tgTitleFallback")
-    } else {
-        ctx.header
-    };
-    let header = format!("❓ {title}");
-    let content = card_content(ctx.text, &displays);
-    let hint = if ctx.select_only {
-        if ctx.single {
-            i18n::tr(ctx.lang, "channel.tgActionHintSelectSingle")
-        } else {
-            i18n::tr(ctx.lang, "channel.tgActionHintSelectMulti")
-        }
-    } else {
-        i18n::tr(ctx.lang, "channel.tgActionHint")
-    };
-    let body = if content.is_empty() {
-        hint.to_string()
-    } else {
-        format!("{content}\n\n{hint}")
-    };
+    let (header, content, body) = question_text(ctx, &displays);
     let id = match saved.message_id {
         Some(id) => match id.parse::<i64>() {
             Ok(id) => id,
@@ -278,8 +258,16 @@ async fn ask_question(
             if preempt.is_cancelled() {
                 return QuestionOutcome::Interrupted;
             }
-            let keyboard = card_keyboard(&options, &selected, ctx.lang);
-            let id = send_composed(client, &header, &body, ctx.is_markdown, Some(keyboard)).await;
+            let keyboard = card_keyboard(&options, &selected, ctx.lang, ctx.note_option());
+            let id = send_composed(
+                client,
+                &header,
+                &body,
+                ctx.is_markdown,
+                ctx.note,
+                Some(keyboard),
+            )
+            .await;
             if id == 0 {
                 return QuestionOutcome::Lost;
             }
@@ -293,15 +281,7 @@ async fn ask_question(
         }
     };
     if let Some(answer) = saved.answer {
-        finalize_card(
-            client,
-            id,
-            &header,
-            &content,
-            i18n::tr(ctx.lang, "channel.tgReplied"),
-            ctx.is_markdown,
-        )
-        .await;
+        finalize_card(client, id, &header, &content, submitted_label(ctx), ctx).await;
         return QuestionOutcome::Answered(answer);
     }
     events.set_active(client.chat_id(), id);
@@ -340,16 +320,8 @@ async fn ask_question(
         )
         .await
         {
-            let answer = question_answer(selected.clone(), &input);
-            finalize_card(
-                client,
-                id,
-                &header,
-                &content,
-                i18n::tr(ctx.lang, "channel.tgReplied"),
-                ctx.is_markdown,
-            )
-            .await;
+            let answer = submitted_answer(ctx, &selected, &input);
+            finalize_card(client, id, &header, &content, submitted_label(ctx), ctx).await;
             events.clear_active(id);
             return QuestionOutcome::Answered(answer);
         }
@@ -367,9 +339,41 @@ async fn ask_question(
         }
         _ => i18n::tr(ctx.lang, "channel.tgCancelled").to_string(),
     };
-    finalize_card(client, id, &header, &content, &status, ctx.is_markdown).await;
+    finalize_card(client, id, &header, &content, &status, ctx).await;
     events.clear_active(id);
     QuestionOutcome::Interrupted
+}
+
+fn question_text(ctx: &QuestionCtx<'_>, displays: &[String]) -> (String, String, String) {
+    if ctx.note {
+        return (
+            i18n::tr(ctx.lang, "channel.noteCaption").to_string(),
+            String::new(),
+            String::new(),
+        );
+    }
+    let title = if ctx.header.trim().is_empty() {
+        i18n::tr(ctx.lang, "channel.tgTitleFallback")
+    } else {
+        ctx.header
+    };
+    let header = format!("❓ {title}");
+    let content = card_content(ctx.text, displays);
+    let hint = if ctx.select_only {
+        if ctx.single {
+            i18n::tr(ctx.lang, "channel.tgActionHintSelectSingle")
+        } else {
+            i18n::tr(ctx.lang, "channel.tgActionHintSelectMulti")
+        }
+    } else {
+        i18n::tr(ctx.lang, "channel.tgActionHint")
+    };
+    let body = if content.is_empty() {
+        hint.to_string()
+    } else {
+        format!("{content}\n\n{hint}")
+    };
+    (header, content, body)
 }
 
 fn question_answer(selected: Vec<String>, input: &str) -> QuestionAnswer {
@@ -380,6 +384,19 @@ fn question_answer(selected: Vec<String>, input: &str) -> QuestionAnswer {
     }
 }
 
+fn submitted_answer(ctx: &QuestionCtx<'_>, selected: &[String], input: &str) -> QuestionAnswer {
+    if ctx.note {
+        ctx.note_answer()
+    } else {
+        question_answer(selected.to_vec(), input)
+    }
+}
+
+fn submitted_label<'a>(ctx: &'a QuestionCtx<'_>) -> &'a str {
+    ctx.note_option()
+        .unwrap_or_else(|| i18n::tr(ctx.lang, "channel.tgReplied"))
+}
+
 /// 把卡片编辑为终态：保留头部 + 内容（题干 + 选项清单），追加状态行，并移除按钮（不传 reply_markup）。
 /// 优先按 HTML 渲染（与活动态一致）；解析失败时回退纯文本，确保终态一定写入。
 async fn finalize_card(
@@ -388,14 +405,14 @@ async fn finalize_card(
     header: &str,
     content: &str,
     status: &str,
-    is_markdown: bool,
+    ctx: &QuestionCtx<'_>,
 ) {
     let body = if content.trim().is_empty() {
         status.to_string()
     } else {
         format!("{}\n\n{}", content, status)
     };
-    let html = compose_html(header, &body, is_markdown);
+    let html = compose_html(header, &body, ctx.is_markdown, ctx.note);
     if client
         .edit_message_text(card_message_id, &html, Some("HTML"), None)
         .await
@@ -453,6 +470,7 @@ async fn send_composed(
     header: &str,
     body: &str,
     is_markdown: bool,
+    note: bool,
     inline: Option<Value>,
 ) -> i64 {
     let plain = match (header.is_empty(), body.is_empty()) {
@@ -462,7 +480,7 @@ async fn send_composed(
         (false, false) => format!("{}\n\n{}", header, body),
     };
     // 用 Telegram HTML：头部始终加粗（仅转义）；markdown 正文走 to_html，非 markdown 正文仅转义。
-    let html = compose_html(header, body, is_markdown);
+    let html = compose_html(header, body, is_markdown, note);
     match client
         .send_message(&html, Some("HTML"), inline.clone())
         .await
@@ -473,7 +491,7 @@ async fn send_composed(
 }
 
 /// 组装「加粗头部 + 正文」为 Telegram HTML。头部为纯文本（仅转义），正文按 `is_markdown` 决定是否解析。
-fn compose_html(header: &str, body: &str, is_markdown: bool) -> String {
+fn compose_html(header: &str, body: &str, is_markdown: bool, note: bool) -> String {
     let body_html = |b: &str| {
         if is_markdown {
             markdown::to_html(b)
@@ -481,12 +499,16 @@ fn compose_html(header: &str, body: &str, is_markdown: bool) -> String {
             markdown::escape_html(b)
         }
     };
+    let title_tag = if note { "i" } else { "b" };
     match (header.is_empty(), body.is_empty()) {
         (true, true) => "…".to_string(),
-        (false, true) => format!("<b>{}</b>", markdown::escape_html(header)),
+        (false, true) => format!(
+            "<{title_tag}>{}</{title_tag}>",
+            markdown::escape_html(header)
+        ),
         (true, false) => body_html(body),
         (false, false) => format!(
-            "<b>{}</b>\n\n{}",
+            "<{title_tag}>{}</{title_tag}>\n\n{}",
             markdown::escape_html(header),
             body_html(body)
         ),
@@ -518,7 +540,7 @@ async fn handle_event(
             }
             let data = callback.get("data").and_then(Value::as_str).unwrap_or("");
             if data == SUBMIT_CALLBACK {
-                if ctx.select_only && selected.is_empty() {
+                if ctx.select_only && !ctx.note && selected.is_empty() {
                     client
                         .answer_callback_query_alert(
                             callback_id,
@@ -528,7 +550,7 @@ async fn handle_event(
                     return false;
                 }
                 remember_event(processed, identity);
-                let answer = question_answer(selected.clone(), input);
+                let answer = submitted_answer(ctx, selected, input);
                 if !ctx
                     .commit_response(
                         "telegram",
@@ -541,6 +563,10 @@ async fn handle_event(
                 }
                 client.answer_callback_query(callback_id).await;
                 return true;
+            }
+            if ctx.note {
+                client.answer_callback_query(callback_id).await;
+                return false;
             }
             if let Some(index) = data
                 .strip_prefix("toggle:")
@@ -557,7 +583,7 @@ async fn handle_event(
                     client
                         .edit_message_reply_markup(
                             card_message_id,
-                            card_keyboard(options, selected, ctx.lang),
+                            card_keyboard(options, selected, ctx.lang, None),
                         )
                         .await;
                 }
@@ -568,6 +594,9 @@ async fn handle_event(
         TgInbound::Text {
             text, message_id, ..
         } => {
+            if ctx.note {
+                return false;
+            }
             if ctx.select_only {
                 if let Some(reply) = super::conversation::answer_inbound_reply(
                     None,
@@ -636,7 +665,15 @@ pub(crate) const KEYBOARD_ROW_WIDTH: usize = 4;
 /// 单卡片 inline 键盘：选项行（按钮只放字母 A/B/C…，选中加 ✅，每行 4 个）+ 末行「提交」按钮。
 /// 选项全文列在卡片正文里；按钮放字母既规避超长选项显示不全，也让 callback_data 短小。
 /// callback_data 用选项下标（`toggle:{i}`）：Telegram 限制其 ≤ 64 字节。
-fn card_keyboard(options: &[String], selected: &[String], lang: Lang) -> Value {
+fn card_keyboard(
+    options: &[String],
+    selected: &[String],
+    lang: Lang,
+    note_option: Option<&str>,
+) -> Value {
+    if let Some(label) = note_option {
+        return json!({ "inline_keyboard": [[{ "text": label, "callback_data": SUBMIT_CALLBACK }]] });
+    }
     let mut rows: Vec<Value> = Vec::new();
     let mut i = 0;
     while i < options.len() {
@@ -658,4 +695,73 @@ fn card_keyboard(options: &[String], selected: &[String], lang: Lang) -> Value {
         { "text": i18n::tr(lang, "channel.tgSendButton"), "callback_data": SUBMIT_CALLBACK }
     ]));
     json!({ "inline_keyboard": rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telegram_ask_baseline() {
+        for (text, option, expected) in [
+            (
+                "Confirm the change?",
+                "Continue",
+                concat!(
+                    r#"{"keyboard":{"inline_keyboard":[[{"callback_data":"toggle:0","text":"1️⃣"}],[{"callback_data""#,
+                    r#":"submit","text":"↑ Submit"}]]},"text":"<b>❓ Question · Codex</b>\n\nConfirm the change?\n\n1"#,
+                    r#"️⃣ Continue\n\n👇 Pick one option, then tap Submit."}"#,
+                ),
+            ),
+            (
+                "",
+                "Received",
+                concat!(
+                    r#"{"keyboard":{"inline_keyboard":[[{"callback_data":"toggle:0","text":"1️⃣"}],[{"callback_data""#,
+                    r#":"submit","text":"↑ Submit"}]]},"text":"<b>❓ Question · Codex</b>\n\n1️⃣ Received\n\n👇 Pick o"#,
+                    r#"ne option, then tap Submit."}"#,
+                ),
+            ),
+        ] {
+            let options = [crate::models::OptionItem::new(option, false)];
+            let ctx = crate::channels::conversation::presentation_fixture(text, &options);
+            let (header, _, body) = question_text(&ctx, &[option.into()]);
+            let output = json!({
+                "text": compose_html(&header, &body, ctx.is_markdown, false),
+                "keyboard": card_keyboard(&[option.into()], &[], ctx.lang, None),
+            });
+            assert_eq!(output.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_note_has_an_italic_caption_and_one_unnumbered_button() {
+        for (lang, caption, label) in [
+            (Lang::En, "Note · no reply needed", "Received"),
+            (Lang::Zh, "留言 · 无需回复", "已收到"),
+        ] {
+            let options = [crate::models::OptionItem::new(label, false)];
+            let mut ctx = crate::channels::conversation::presentation_fixture("", &options);
+            ctx.note = true;
+            ctx.lang = lang;
+            let (header, content, body) = question_text(&ctx, &[label.into()]);
+            assert!(content.is_empty() && body.is_empty());
+            assert_eq!(
+                compose_html(&header, &body, false, true),
+                format!("<i>{caption}</i>")
+            );
+            assert_eq!(
+                card_keyboard(&[label.into()], &[], lang, ctx.note_option()),
+                json!({"inline_keyboard": [[{"callback_data": "submit", "text": label}]]}),
+            );
+            let answer = submitted_answer(&ctx, &[], "ignored text");
+            assert_eq!(answer.selected_options, [label]);
+            assert!(answer.user_input.is_none());
+            assert_eq!(submitted_label(&ctx), label);
+            assert_eq!(
+                compose_html(&header, submitted_label(&ctx), false, true),
+                format!("<i>{caption}</i>\n\n{label}")
+            );
+        }
+    }
 }

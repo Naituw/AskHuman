@@ -147,6 +147,11 @@ impl Coordinator {
         assert!(self.interjection_source.set(source).is_ok());
     }
 
+    /// The language supplied by the caller when the request was created.
+    pub(crate) fn request_lang(&self) -> Lang {
+        self.lang
+    }
+
     /// Supplies a directive directly to the daemon's outcome tests.
     #[cfg(test)]
     pub fn set_directive(&self, directive: Option<crate::daemon::away::Directive>) {

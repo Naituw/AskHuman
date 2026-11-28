@@ -121,6 +121,29 @@ pub fn build_question_card_with_todo(
     assemble_card(title, elements, true)
 }
 
+/// Use the existing form-submit action for a note's sole choice.
+pub fn build_note_card(caption: &str, label: &str, finalized: bool) -> Value {
+    let caption = json!({
+        "tag": "div",
+        "text": { "tag": "plain_text", "content": caption, "text_size": "notation" },
+    });
+    let form = build_form(
+        &[],
+        &[],
+        None,
+        finalized,
+        true,
+        true,
+        "",
+        "",
+        label,
+        "",
+        "",
+        "",
+    );
+    assemble_card("", vec![caption, form], true)
+}
+
 /// `/msg` 一次性输入卡。正文始终按纯文本渲染，避免待发送内容被解释为卡片 markdown。
 pub fn build_msg_compose_card(
     view: &crate::msg_card::MsgComposeView,
