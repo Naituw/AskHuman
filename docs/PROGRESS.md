@@ -15,6 +15,15 @@
 根因没查；猜测是 runner 一时卡顿，但没有证据。再出现时：取该 job 的日志，在 `ios/Tools/broker-probe` 里 `npm test` 加 CPU 负载复现，看是不是 1 秒 keepalive 与测试夹具的时间余量太小，要修就修测试本身的时间假设。
 连续多次 CI 都没再出现、或找到根因后删除本节。
 
+## 进行中：留言（Agent 发来的、不阻塞的消息，`--async`）——设计已通过，实现计划等用户过目，未开工
+
+2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起，有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 5 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。**目前没有任何功能代码改动。**
+
+下一步：
+- [ ] 用户过目计划，并对需求 §9 里写计划时补的四处默认（静音、关窗、回复模式何时更新、字段名 `agent_note`）点头或改
+- [ ] 在主工作树按计划分期做，每期独立验收、独立提交：P1a 统一插话 → P1b Rust 通路 → P1c 弹窗（最后一步才对 Agent 公开 `--async`）→ P2 iOS → P3 IM → P4 Cursor 汇报迁移；委派出去的实现任务派发前先问用户
+- [ ] 每期做完删掉对应部分；真机、Windows / Linux、真实 Agent 端到端没验的项写在这里
+
 ## 进行中：iOS 设置体验（已全部放出：Pages、公共组、Mac v0.18.0；剩放出后的检查）
 
 用户 2026-11-22 要求全面优化 iOS 渠道的设置界面：打开设置就能完成后续配置（Broker、TestFlight、配对），并能让 Agent 代配。

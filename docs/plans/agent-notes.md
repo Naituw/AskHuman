@@ -1,0 +1,256 @@
+# 计划：留言（Agent 发来的、不需要回答的消息）
+
+> 需求：`docs/specs/agent-notes.md`（决策编号 D1–D23、E1–E8、N1–N16 均指其 §3；本计划的 P1–P4 对应需求 §8 的 ①–④，P1 再分 a / b / c，与需求里的编号无关）。状态：2026-11-28 起草；需求设计已由用户通过（需求 §10 第 5 轮），本计划等用户过目，过目之后才派活。
+> 工作方式：主工作树（`main`），每一期单独验收、单独提交（D23）。
+> 文件名、函数名是起草时读代码得出的；开工时以代码为准，差异记在文末「实施记录」。
+
+## 1. 方案摘要（脱离需求文档也能读懂）
+
+### 1.1 做什么
+
+Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发一条**留言**：Daemon 把它持久保存、立刻给 Agent 一个回执，Agent 接着干活；弹窗和手机上出现一张标着「留言 · 无需回复」的卡。用户点「已收到」就收起；有疑问就在卡里回复（也可以选字加附注、加图片和文件），回复作为**插话**送到 Agent。IM 渠道只有「已收到」。Cursor 的待阅汇报在第四期并入留言。
+
+### 1.2 一条留言走完的路
+
+| 步骤 | 发生什么 | 落点 |
+|---|---|---|
+| 发出 | CLI / MCP 发一个带 `agent_note` 的请求。线上形态是回退形态：一个题干为空的问题 + 唯一选项「已收到」+ `select_only` + `single`，所以旧 Daemon 把它当普通的单选项提问（E2、E3） | `cli/args.rs`、`cli/mod.rs`、`mcp/ask.rs`、`ipc/mod.rs`、`models.rs` |
+| 接收 | Daemon 在离开 / 静音的判断（`away::judge_task`）之后接收：离开模式放行（N2），静音仍然拦下（§1.5）；存成 owned 请求 `note/<id>`，立刻回执 `[async_message_delivered]`；不进 `ask_dedup`（N12） | 新 `daemon/runtime/notes.rs`（由 `cursor_reports.rs` 泛化）；接收点在 `daemon/runtime/mod.rs` 的 `handle_submit_recoverable`，紧挨着现在 `cursor_reports::intercept` 的位置 |
+| 呈现 | 维护循环（每 2 秒）把还没处理的留言作为一个普通请求交给弹窗、手机、IM；弹窗与手机认识 `agent_note`，画成留言卡 | `notes::maintain`、`daemon/request.rs`、各渠道 |
+| 处理 | 没有内容 = 「已收到」：决定记为已确认，Agent 什么都收不到。有内容 = 回复：先投递（§1.3），投递成功才记决定；投递被拒绝，卡片留着，用户可以重试 | 新 `notes::route_reply`，弹窗与 iOS 网关的提交入口调用 |
+| 收尾 | 决定落库 → 历史条目（带「留言」标签与送达方式，N3）→ owned 记录完成 | `Coordinator::try_submit_inner`、`record_history`、`maintain()` |
+
+### 1.3 回复的四条路（D17–D21、N8–N13）
+
+| 会话此刻 | 路 | Agent 读到的 | 落点 |
+|---|---|---|---|
+| 在工作 | 追加进插话队列，下一次调用工具前送达 | `[USER INTERJECTION]` 包装；每条回复一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / `<attachments>` | `InterjectStore::append`（已有）、`prompts::interject_text` |
+| 正卡在另一个 AskHuman 请求上（含 What's next） | 同样先追加进队列；那个请求被回答时队列被取走、并进它的答案，不再等下一次调用工具（D19，对**所有来源的插话**生效） | 答案里的 `[user_interjection]` 区块；JSON 的 `user_interjections` | 新的 Coordinator 钩子（§3）、`output::aggregate_output` / `render_json` |
+| 已空闲 / 已结束，有续聊通道 | 客户端先弹唤醒确认；确认后经原生通道发出、开启新的一轮；Daemon 发送时再核对（D21） | 原生通道各自的包装，内容是同一组标签 | `agent_control::send_with`（控制台与手机给空闲会话发消息用的那条）；没有 `wake` 标志时拒绝 `needsWake` |
+| 已结束 / 没有通道 | 回复框、附注与附件入口停用（D8）；Daemon 兜底拒绝 | — | `agent_control::can_send_with` |
+
+没有第五条路：不在用户没确认的情况下开启新的一轮（D17）。
+
+### 1.4 协议与兼容
+
+- 新增的线上字段都是带默认值的可选字段，不 +1：`TaskRequest.agent_note`、`AskRequest.agent_note`、`ChannelResult.interjections`、弹窗载荷与手机 `AskView` 的 `agent_note` 与回复模式、历史条目的 `agent_note` 与送达方式、`Caps.notes`、弹窗 `ClientMsg::Answer` 与手机 `AnswerSubmit` 上的 `wake`。`PROTOCOL_VERSION` 与 iOS `PROTO` 不动（E3）。**不新增任何 `ClientMsg` / `ServerMsg` 变体**；碰到非加不可的地方停下来问用户（那要 +1）。
+- 恢复存储：不改 SQLite 结构、不动 `SCHEMA_VERSION`（E4）。`agent_note = false` 时 `TaskRequest` 的序列化逐字节不变，`recovery/fixtures/` 不动。owned 记录的 JSON 里要多一个可选字段（见 §4.4 的关窗）不算结构变化；要新增列或表就停下来问用户。
+- 结果文本由 Daemon 渲染，CLI 原样打印（`app::render_result` → `ServerMsg::Final`），所以并进答案不需要新的 CLI 能力位，旧 CLI 也读得到 `[user_interjection]`。
+
+### 1.5 需求没写、计划阶段补的默认（待用户确认，见 §13）
+
+- **字段名**：线上与 Rust 里叫 `agent_note`（Swift 里 `agentNote`），不叫需求里的 `note`：代码里 `note` 已经是附注正文的字段名（`annotations.rs`、iOS 的 `NotesPage`），`request.note` 读不出是留言还是附注。前端列表里的类型名仍然叫「note」。
+- **静音**：需求只写了离开模式放行（N2）。「本会话不再使用」仍然拦下留言，Agent 收到静音回复——静音胜过离开与一切（`special-replies.md` N1）。
+- **关窗**：留言不算在「关闭时要不要取消待答」里；窗口里只剩留言时，关窗不弹对话框。留言不被取消，也不在几秒后自己弹回来（今天的待阅汇报被取消后，维护循环两秒内会重新呈现，留言不沿用这点）；下一条请求到达、或用户从托盘 / 胶囊的待答入口打开时，和其他待答一起带回（N4、N5 的具体做法）。
+- **回复模式的新鲜度**：模式随请求给出，用户激活这张卡时重算，提交时 Daemon 再核对（D21）；不新增 IPC 变体来主动推送（E6 的「变化时更新」改成这个）。做法见 §5.3。
+- **「已收到」与回复的区分**看内容、不比对选项文字：没有文字、图片、文件、附注就是确认。选项文字随语言变，比对它会出错。
+
+## 2. 阶段
+
+| 阶段 | 内容 | 验证 |
+|---|---|---|
+| P1a | 统一插话（D19、D20、N9）：并进答案的钩子、结果与渲染、回看；队列条目多一个可选的回复上下文 | `cargo test`、`cargo clippy`、`cargo fmt --check` |
+| P1b | 留言的 Rust 通路：`agent_note` 数据、CLI 开关、接收与持久、呈现与豁免、回复模式、回复路由与投递、历史（`--agent-help` 与 MCP 暂不公开，见 §4.2） | 同上；安装后手动 `AskHuman --async` 在真实弹窗里以回退形态出现、能点掉 |
+| P1c | 弹窗：列表、标题计数、小窗、留言卡、主按钮三态、唤醒确认、附注、关窗、中英文案；最后一步把 `--agent-help`、`--help` 与 MCP `async` 对 Agent 公开（§5.7） | `vitest`、`vue-tsc`、浏览器里点真实组件、安装后在真实弹窗里点 |
+| P2 | iOS：网关与 `Caps.notes`、Swift 协议与引擎、收件箱行、留言页、底栏、唤醒提示框 | `cargo test`（`ios::`）、`swift test`、`xcodebuild test`（英文与 zh-Hans）、真实 daemon 端到端、iPhone SE 宽度 |
+| P3 | IM：四个渠道的卡片在空题干 + 单选项下显示正常，标题与「已收到」措辞整理 | 各渠道现有测试 + 新增卡片测试；真实渠道发一条要用户同意 |
+| P4 | Cursor 待阅汇报迁到留言（D22）；`away-completion-guidance.md` §9 改写 | `cargo test`；旧汇报仍能读 |
+
+顺序 P1a → P1b → P1c → P2 / P3 → P4；P2 与 P3 互不依赖。P1a 不依赖留言，也会改变今天所有插话的行为（见 §3），所以单独提交、单独说明。
+
+## 3. P1a：统一插话（D19、D20、N8、N9、N13）
+
+目标：队列里有插话、而 Agent 正等着一个 AskHuman 请求（提问或 What's next）的答案时，插话随这个答案送达并从队列拿掉，不再等它下一次调用工具。对所有来源的插话一样（弹窗 composer、手机、IM、快捷插话）。
+
+### 3.1 钩子与结果
+
+- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 在 `daemon/request.rs::create_escalated` 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
+- `try_submit_inner` 里，仅对 `ChannelAction::Send` 且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复若无法排除，写进实施记录。
+- `ChannelResult` 加 `interjections: Vec<Interjection>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）；`Interjection { in_reply_to, message, annotations, attachments }`，`in_reply_to` 对普通插话为空。
+
+### 3.2 队列
+
+`agents/interject.rs`：`InterjectEntry` 加可选字段 `id`、`reply`（`in_reply_to` + 附注），`Persisted`（`interject.json`）读旧文件时缺省为空，老条目没有 id 就不参与对账。`append` 已存在（N8 用它）。`submit`（弹窗 composer 的整体覆盖）只替换普通条目、留着回复条目（N8 的目的就是不丢话）；`clear`（撤回）清空全部；composer 预填只含普通条目。开工前先读 `agent-interject.md` 与 composer 的现有行为确认这三条没有冲突，有冲突记实施记录并回来商量。
+
+### 3.3 排版与输出
+
+- `prompts::interject_text` 改成接受条目列表：每条一组标签，普通条目沿用今天的 `<user_message>`（+ `<attachments>`），回复条目前面加 `<in_reply_to>`、后面加 `<user_annotations>`；包装的首句与末句只写一次。`interject_deny_reason`（拦截工具调用）与 `interject_injection`（Antigravity `PreInvocation`）共用。文案以需求 §4.4 为准；Agent 读到的最终措辞落到代码前先给复核者过目。
+- `cli/output.rs` 的 `aggregate_output` 加 `interjections` 参数，`render_json` 加顶层 `user_interjections`（没有时不出现）；`[user_interjection]` 区块写在整个答案的最后，被回复留言的开头放在区块第一行的 `>` 引用里（N10、N11、N13）。同文件的 `whats_next_reply` 同样把并入的插话接在回复文本后；选了「结束」又带着并入的插话：不批准结束，只把话交给 Agent——它对附注已经有这个判断（`End` 带附注变 `NotesOnly`，`message-annotations.md` D5），插话走同一处。
+- 引用的取法（N11）：留言正文前 200 个字符，换行与连续空白压成一个空格，超出处用「…」。写成一个函数，P1b 的投递也用它。
+- 附注沿用 `annotations.rs` 的清洗与 300 字缩短规则（N13）。
+
+### 3.4 回看
+
+`agents/transcript_full.rs::parse_askhuman_answer` 认识 `[user_interjection]`，否则它的文字会被算进前一个区块；`export/transcript_md.rs`、`transcript_html.rs` 与控制台对话记录里答案区块的渲染，先看 `[user_annotations]` 在这些地方怎么处理，照做。
+
+### 3.5 测试
+
+钩子只对提问与 What's next 生效、对权限 / Stop / 原生请求 / 留言不生效；并进后队列清空、没并进时队列原样；崩溃重放不丢不重（落库后、移除前中断）；`submit` 不冲掉回复条目；文本与 JSON 两种输出（含只有附注、没有文字的条目）；What's next「结束」+ 插话不批准结束；`transcript_full` 的区块切分；旧 `interject.json` 能读。
+
+## 4. P1b：留言的 Rust 通路
+
+### 4.1 数据
+
+`ipc/mod.rs::TaskRequest`、`models.rs::AskRequest` 加 `agent_note: bool`（`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`）。动 `ipc/mod.rs` 之前先读 `docs/overview.md`「IPC 协议号」。`ClientMsg::Answer`（弹窗 → Daemon）与手机的 `AnswerSubmit` 加可选 `wake: bool`（用户确认唤醒后置位）。历史条目加 `agent_note` 与送达方式（插话 / 并进答案 / 唤醒 / 无），都是可选字段。
+
+### 4.2 CLI 与 MCP
+
+- `cli/args.rs::parse_ask`：`AskArgs` 加 `async_note`；消息来自位置参数或 `--stdin`，可带 `-f`；与 `-q`、`-o`、`--select-only`、`--single`、`--output`、`--whats-next`、`--escalate` 同用时报错（写法同 `--whats-next` 的 `cli.whatsNextConflict`，加一条中英文案 `cli.asyncConflict`）。`cli/mod.rs` 约 L764 组装 `TaskRequest` 的地方按回退形态组装（题干为空 + 唯一选项「已收到」+ `select_only` + `single` + `agent_note`），收到回执就退出 0 并打印。
+- `prompts.rs`：回执常量 `[async_message_delivered]` 与文本（N1，英文）。
+- **不在 P1b 对 Agent 公开**：`--agent-help` 的小节、`--help` 里的一行、MCP `ask` 的 `async` 参数与描述都放到 P1c 的最后一步（§5.7）。它们一露面，各处的 Agent 就会开始发留言，而 P1b 装机后弹窗里的留言还只是回退形态的单选项卡。P1b 里 `--async` 只是个没有文档的开关，供测试与手动验证用。
+
+### 4.3 接收与持久
+
+新 `daemon/runtime/notes.rs`，把 `cursor_reports.rs` 的「接收 → owned 持久 → 维护循环呈现」泛化：`PREFIX = "note/"`、`is_note(id)`、`intercept`（`task.agent_note` 且 `native_request_id` 为空；先 `store.owned(key, task)` 落盘再回执，回执里的 id 取 `context.id`，CLI 重连或恢复拿到的是同一个回执）、`maintain()`（`daemon/runtime/mod.rs` 约 L1226 的维护循环里照 `cursor_reports::maintain` 的位置加一行）、`saved_receipt` 的对应物（恢复时直接回执，不重复建卡）。呈现用的任务带 `native_request_id = "note/<id>"`，所以它不会再被 `intercept` 拦、也不算 `is_agent_ask`。
+
+离开模式与静音：`daemon/away.rs` 的 `judge`（`AskFacts` 加 `agent_note`）里，留言在离开模式一律 `Deliver`（不计数、不装饰升级理由），在静音下照常 `Reply` 静音回复。
+
+### 4.4 呈现与豁免（容易漏的一类，逐处核对）
+
+留言卡是 Daemon 替 Agent 持有的请求，Agent 并没有在等它。下面每一处都按 `failure::is_card_id` / `cursor_reports::is_report` 现有的排除点逐个看，需要就把留言排除：
+
+- `marks_session_working` 与 `handle_submit_recoverable` 里刷新会话的 `match`（约 L3018、L3135）：留言卡不能把会话标成「工作中」或刷新活动。**接收那一次** `--async` 调用本身照常算活动（Agent 刚刚调用过工具）。
+- `daemon/request.rs` 的 `RequestEntry::held`（Daemon 替用户持有、没有调用方在等的卡片，今天只有 Agent 失败卡用）：留言卡也登记成 `held`，否则它每挂一天，排空与换新就多等一天（`active_count`），还会给会话套上「工作中兜底超时」的豁免（`in_flight_agent_pids` / `in_flight_agent_session_ids`）。核对 `active_count`、`escalated_waiting` 与这两个 `in_flight_*` 对 `held` 的现有排除对留言都成立。
+- `daemon/request.rs` 的 `RequestRegistry::waiting_for_session`、`in_flight_agent_requests`（`waitingRequestId` / `waitingPreview`）以及其它读 `entry.agent_session_id` 的地方。这几处**不按 `held` 排除**（失败卡就是要让会话显示「等你」），所以要单独把留言排除。**不排除，留言会挡住自己的唤醒**：`agent_control::send_with` 在 `waiting_for_session` 为真时拒绝 `stateChanged`；控制台与手机也会把 Agent 显示成「等你回答」（`ios_agents` 里的 `waiting` 状态）。D19 找「卡在别的请求上」时也不能把留言算进去。
+- `ask_dedup`（N12）：接收在它之前，呈现用的任务带 `native_request_id`，核对它确实不进去。
+- `daemon/request.rs::create_ask`（约 L568–590）：`quick_reply = away::is_agent_ask(&task)` 对呈现用的留言任务是假的（它带 `native_request_id`），`annotatable = quick_reply && !select_only` 因此也是假，所以留言要单列：`annotatable` 在回复模式不是停用时为真，快捷回复（`quick_replies_for`）为空。
+- 关窗（§1.5）：`owned()` 现在对「Waiting 且调用已被取消」会换一个新调用，所以取消后两秒内被重新呈现。留言要的是「关窗不取消、不立刻弹回来、之后带回」：owned 记录里加一个可选的「已收起」标记（`metadata` 里的 JSON 字段，不是表结构），`maintain()` 对它不再提交，等下一条请求到达或用户从入口打开时清掉标记再呈现。**开工前先实测今天关窗后待阅汇报的去向，把方案（含「取消」在 owned 留言上的含义）给复核者审；如果要改变「取消」对 owned 留言的意义，先问用户。**
+
+### 4.5 回复模式
+
+`notes::reply_mode(state, request) -> ReplyMode { Interject, Wake, Off }`：找不到会话 → `Off`；会话在工作或正卡在别的请求上，且 `agent_control::can_send_with(..).ok` → `Interject`；会话空闲 / 已结束且 `can_send_with(..).ok` → `Wake`；其余 → `Off`（附注、附件入口一并停用，D8）。随请求发给客户端（弹窗载荷、手机 `AskView` 的可选字段），客户端只负责画。
+
+### 4.6 回复路由与投递
+
+`notes::route_reply(state, request, &result, wake) -> Result<Route, Reject>`，异步，在提交入口调用 `try_submit_*` **之前**调用：弹窗是 `daemon/runtime/inbox.rs` 处理 `ClientMsg::Answer` 的地方（约 L957，`Answer` 加可选 `wake: bool`）；手机是 `ios/gateway/requests.rs::on_answer_submit`（约 L918，在 `try_answer` 之前）。IM 渠道（`channels/conversation.rs` 等）只会选「已收到」，不经过它：
+
+1. 没有内容 → `Route::Ack`，不投递。
+2. 有内容：按 §4.5 取当下模式。`Interject`：`InterjectStore::append`（条目带 `reply`）→ `Route::Queued`；`Wake`：必须 `wake` 为真，否则 `Reject::NeedsWake`；有 `wake` 就用 `agent_control::send_with` 发出（`message_id = "note-reply/<request_id>"`，同一条重试幂等；文字是一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / `<attachments>` 加各通道现有的包装）→ `Route::Woken`；`Off` → `Reject::Unavailable`。
+3. 竞态（D21）：客户端以为「唤醒」、实际 Agent 已在工作 → 按 `Interject` 送达，不开新一轮；客户端以为「插话」、实际已空闲 → `NeedsWake`，客户端补确认。
+4. 发送被原生通道拒绝或结果未知 → 拒绝，卡片留着；错误文字复用 `agent_control::message_refusal` / `message_unknown`（已有的中英文案）。
+
+`Ok` 才去 `try_submit_*` 记决定，历史里记下 `Route`；`Err` 经弹窗的 `PopupSubmissionAck.error`（字符串，约定码 `needsWake`、`unavailable`，其余是人读的文字）与手机的回答拒绝回到客户端，不新增变体。已知窗口：投递之后、记决定之前崩溃，用户可能再回复一次（重复，不丢）；唤醒靠 `message_id` 幂等。
+
+### 4.7 测试
+
+`--async` 解析与互斥；回执文本；接收后 Daemon 重启仍能呈现、恢复时回执不变；静音拦下、离开放行；会话刷新与 `waiting_for_session` 对留言的豁免（含「留言挂着时唤醒仍能发出」）；`held` 对排空与兜底超时的效果；回复模式在各种会话状态下的取值；四条路各自的排版与队列结果；`NeedsWake` 竞态两个方向；`agent_note=false` 时序列化与恢复夹具逐字节不变；关窗标记。
+
+## 5. P1c：弹窗
+
+### 5.1 列表、计数与小窗（D15、D16、N6）
+
+`src/views/popup/inboxQueue.ts` 的 `inboxKind` 在 `agent_note` 为真时给出「note」；`InboxSidebar.vue` 的行标签（和「权限」「结束确认」同一位置）、没有「稍后」标记、标题「待答 N · 留言 M」（只有留言时「留言 M」）；小窗的圆点数字只数待答，只剩留言时标题叫「留言」、数字是留言条数。托盘 / Dock 角标的计数在 Rust 一侧（`app/tray_menu.rs`、`popup_inbox.rs`），核对它数的是请求而不是类型，留言默认已算进去（N6），不要改成只数待答。
+
+### 5.2 留言卡（D14、D6–D8、N4、N7）
+
+`usePopupCore.ts` 的留言模式：隐藏题干与唯一选项、放开回复框与附件、页脚只有一个主按钮（有附注时多一个「附注 N」，位置按 `replyMenu.css` 的 `order` 排，原型里 `.an-anchor { order: 3 }` 就是这么解决的）。主按钮三态：空 →「已收到」（提交时选中唯一选项，兼容旧 Daemon）；有文字 / 图片 / 文件 / 附注 →「插话」；回复模式是 `Wake` 且有内容 →「唤醒」，点它先弹确认（标题「重新唤醒 Agent？」、正文「它这一轮已经结束了。发送后会开启新的一轮。」、按钮 [取消] [唤醒并发送]），确认后带 `wake` 提交；提交被拒 `needsWake` 时也走这条确认。回复模式 `Off`：回复框、附注、附件入口置灰，按钮仍是「已收到」，不写原因。附注入口沿用现有的 `annotatable` 机制，不另写。`Esc` 只是关窗（N4）。**界面细节对着 `docs/assets/agent-notes/popup-card.jpg` 与 `src/prototype/` 里的原型核对；不要加原型里没有的说明文字。**
+
+### 5.3 回复模式的新鲜度
+
+载荷里带初始模式。用户激活这张卡时（现有的 `PopupFocused` 一类信号）Daemon 重算，经现有的 `AgentResolved` 帧补一个可选字段推给弹窗；提交时 Daemon 再核对（§4.6）。不新增 `ServerMsg` 变体。如果读代码发现做不到，或会变成补丁，停下来问用户（走新变体要 +1）。
+
+### 5.4 关窗
+
+按 §4.4 的结论：关闭对话框的清单（`popup.inbox.consequence`）里不算留言；只剩留言时直接关窗，不弹对话框；关窗不取消留言。
+
+### 5.5 文案（中英）
+
+| 位置 | 中文 | English |
+|---|---|---|
+| 留言标签 | 留言 · 无需回复 | Note · no reply needed |
+| 列表行标签（`popup.inbox.kind.note`） | 留言 | Note |
+| 列表标题 | 待答 N · 留言 M；只有留言时：留言 M | Waiting for answers N · Notes M；only notes: Notes M |
+| 回复框占位 | 回复这条留言 | Reply to this note |
+| 主按钮 | 已收到 / 插话 / 唤醒 | Received / Interject / Wake |
+| 唤醒确认 | 重新唤醒 Agent？ / 它这一轮已经结束了。发送后会开启新的一轮。 / 取消 · 唤醒并发送 | Wake the Agent? / Its turn has ended. Sending starts a new one. / Cancel · Wake and send |
+
+英文是起草稿，P1c 开工时过目；中文以需求为准，不改。
+
+### 5.6 测试与验证
+
+`inboxQueue` 的类型与排序；标题计数（含只剩留言）；三态主按钮与唤醒确认（只有附注、没有文字也是「插话」）；`Off` 时入口停用；页脚只有主按钮与「附注 N」；`needsWake` 之后的确认；关窗不弹对话框。浏览器里点真实组件（`src/prototype/` 的 mock 方式）；安装后在真实弹窗里点。Windows / Linux 本机无法实点，逻辑靠 vitest，实点待验项记进 `docs/PROGRESS.md`。
+
+### 5.7 对 Agent 公开（P1c 的最后一步）
+
+弹窗里的留言卡验完、装到日常环境之后再做：`cli/help.rs` 的 `--agent-help` 新增「Non-blocking message (--async)」一节，中英各一份，文字见需求 §4.4（D3：约束只靠措辞），`--help` 列一行；`mcp/ask.rs` 的 `AskParams` 加 `async`（Rust 字段用 `async_note`，`#[serde(rename = "async")]`），与问题、选项等同用时返回错误，翻译成 `--async` argv，`ask` 的描述多一句（需求 §4.4）。测试：help 与 MCP 描述 / schema 的现有快照与断言一起更新；MCP 带 `async` 的调用得到回执。
+
+## 6. P2：iOS
+
+### 6.1 Mac 一侧（`src-tauri/src/ios/`）
+
+`wire.rs`：`Caps.notes`、`AskView.agent_note` 与回复模式、`AnswerSubmit.wake`，都是可选字段，命名跟该文件现有字段同风格；`views.rs` 填充；`gateway/requests.rs` 的回答入口对 `agent_note` 请求调用 `notes::route_reply`，拒绝时把 `needsWake` / `unavailable` 带回手机；历史视图（`history_view.rs`、`gateway/history.rs`）显示「留言」标签与回复。没有 `Caps.notes` 的手机只会看到回退形态（D10）。**手机没有新的「更新」消息**：回复模式随 `request.new` / `request.full` 带出，用户打开请求页时取到的是最新的，发送时 Daemon 再核对。如果需要新增消息种类（要抬 `PROTO`），停下来问用户。
+
+### 6.2 Swift 一侧（`ios/Packages/AskHumanKit`、`ios/AskHuman`）
+
+协议与解码（`AHProtocol`）、回答的组装（`AnswerComposer` 带 `wake`）、`AHMock` 的留言场景（含只剩留言、不可回复、可唤醒）；收件箱行的「留言」标签；`Views/Request` 里的留言页（淡青色卡、角上标签、回复框、底栏通栏按钮三态，附注沿用回答页的紫色圆钮与长按选字）；唤醒用系统提示框（两个按钮并排）；本地化（`Localizable.xcstrings` 与 `make-catalog.py`，中英）。界面对着 `docs/assets/agent-notes/ios-flow.jpg`、`ios-more.jpg`。
+
+### 6.3 测试
+
+`swift test`：解码与旧 App 回退、`wake` 的编码、引擎对 `needsWake` 的处理；`xcodebuild test`（英文与 zh-Hans）：收件箱行、留言页三态、唤醒提示框、iPhone SE 宽度（375 pt）的底栏；真实 daemon 端到端（`AHE2ETests`，需要已安装的 AskHuman）。不发 TestFlight（P2 做完后问用户要不要发内部构建，走项目技能 `ios-testflight`）。
+
+## 7. P3：IM
+
+读四个渠道的卡片构造（`telegram`、`feishu/card.rs`、`dingtalk`、`slack/select.rs` 及各自的消息格式化）在「题干为空 + 唯一选项」下的实际输出，必要处整理：不留空的题干段、卡片顶部一行「留言 · 无需回复」、按钮写「已收到」；点按钮 = 选唯一选项 = 确认（§1.5 的内容判断）。用各渠道现有的测试夹具与确定性 mock IM 补卡片测试。真实渠道发一条会往用户自己的聊天里发消息，要用户同意，且只发给他自己的会话。
+
+## 8. P4：Cursor 待阅汇报迁移（D22）
+
+`cursor_reports.rs::report_task` 改成产出留言：正文是 Agent 的 Message 与附件，原提问与选项接在最后、不加小标题；去掉「待阅汇报」标题、说明句与升级理由，以及只为它们存在的 i18n 字符串；任务带 `agent_note`，`native_request_id` 的前缀 `cursor-away-report/` 与回执 `[cursor_away_report_saved]` 的文字都不变。已经存下来的旧汇报仍按旧形态显示、能点「已阅」掉（不迁移存量）。`is_report` 与 `is_note` 的各个豁免点合并成一个判断。改写 `docs/specs/away-completion-guidance.md` §9。
+
+测试：新汇报的内容与形态；旧汇报恢复后仍能读；回执文本不变；Stop 之后仍保留（`a_saved_report_survives_stop…` 一类既有用例）。
+
+## 9. 文档同步
+
+- `docs/specs/agent-interject.md`：D6 加修订说明，指向需求 D19 / D20（P1a）。
+- `docs/overview-popup-ui.md`：新增「留言」一节（P1c）；`docs/overview-ios.md`：留言、`Caps.notes`、`AskView.agent_note`、回复模式（P2）。
+- `docs/specs/away-completion-guidance.md` §9（P4）。
+- `docs/specs/mcp.md`：`ask` 的 `async` 参数（P1c 的 §5.7）。
+- `docs/wiki/` 里讲弹窗与 iOS 回答页的页面，若有对应位置各补一句（P1c、P2，中英文）；没有合适位置就不加。
+- `docs/overview.md`：只有「请求」这一层的全局结构变了才改；四期做完后核对一次。
+- `docs/PROGRESS.md`：每期做完删掉对应部分；真机、Windows / Linux、真实 Agent 端到端这些没验的项记在里面。
+- 需求 `docs/specs/agent-notes.md`：与实现不一致的地方改需求。
+
+## 10. 验证清单
+
+- **Rust**：`cargo test --manifest-path src-tauri/Cargo.toml`、`cargo clippy --manifest-path src-tauri/Cargo.toml --jobs 2 --all-targets -- -D warnings`、`cargo fmt --manifest-path src-tauri/Cargo.toml --check`。
+- **前端**：`pnpm run typecheck`、`pnpm test`（`vitest run` 加 `scripts/*.node-test.mjs`）。
+- **Swift**：`cd ios/Packages/AskHumanKit && swift test`；`xcodebuild test`（`docs/overview-ios.md` 的写法，必须前台跑，英文与 zh-Hans 各一遍）；真实 daemon 端到端。
+- **安装与实点**：`./scripts/install.sh` 装到日常环境，之后用新装的 AskHuman 在真实弹窗里点：`AskHuman --async` 出现留言卡、点「已收到」收起；写回复发出后，在当前这个会话里确认收到 `[USER INTERJECTION]`（不调用任何额外模型）；窗口关闭与重新打开后留言还在。实点会在用户的屏幕上弹窗：先告诉用户、请他在场或约好时间，不在他工作时突然弹出。
+- **真实 Agent 端到端**（Claude Code、Codex、Cursor 各一轮，含「唤醒」）会真的调用模型：只在用户授权后做；没做就在实施记录里写明。
+- 每次 `./scripts/install.sh`、`cargo test`、`cargo clippy`、`xcodebuild` 之前先跑 `node scripts/machine-health.mjs`；退出码是 2 就通过 AskHuman 把报告告诉用户并请他腾内存，任务放后台、分短段轮询，说明在等什么，不静默等待。
+
+## 11. 提交
+
+显式路径，Conventional Commits，英文、祈使句、小写开头、不超过 72 字符，带 `Co-authored-by: Cursor <cursoragent@cursor.com>`。只有 `feat` / `fix` 等类型会进用户可见的发布说明，所以只给「用户第一次能用上」的提交写面向用户的主题，其余加 `Release-Note: skip`。
+
+- P1a：`feat(daemon): deliver queued interjections with the answer to a pending question`（面向用户：这改变了今天所有插话的送达时机）。
+- P1b：`feat(daemon,cli): add non-blocking notes with --async`，`Release-Note: skip`。
+- P1c：`feat(popup): show agent notes as a card that needs no reply`（面向用户）。
+- P2：`feat(ios): …` 分协议 / 引擎与界面两个提交，前者 `Release-Note: skip`，后者面向用户。
+- P3：`feat(channels): show agent notes in IM with an acknowledge button`，`Release-Note: skip`。
+- P4：`feat(cursor): send away reports as notes`（面向用户）。
+- 文档：`docs(notes): …`，每期一个。
+- 不推送远端（用户没有要求）。主工作树里有别的会话的未提交改动与 `.agents/skills/` 下的未跟踪文件：一律列显式路径，不用 `git add -A` / `git add -u`，不 `git stash`。
+
+## 12. 风险
+
+- **P1a 改的是今天所有插话**：并进答案的判断范围（只提问与 What's next）与「不丢不重」靠 §3.1 的顺序和测试保证；回归面是弹窗 composer、手机插话、IM 插话、快捷插话四个入口。
+- **留言挡住自己的唤醒**（§4.4）：`waiting_for_session` 是这个功能最容易踩的坑，测试里要有「留言挂着时唤醒仍能发出」。
+- **关窗语义**（§4.4）：今天待阅汇报被取消后两秒内会重新弹出，N5 要的是「留着、不立刻弹回来、之后带回」，需要 owned 记录加一个标记；若实测发现要改「取消」的含义，先问用户。
+- **回复模式过期**：靠激活时重算与提交时核对；窗口期里最坏的结果是多一次唤醒确认，不会在没确认时唤醒（D7）。
+- **新旧混用**（E3）：新 CLI 遇旧 Daemon，留言会退成要点「已收到」才返回的单选项提问，只出现在换代窗口里，已接受。
+- **回退形态的题干为空**：旧弹窗、旧 App 与 IM 看到的是一个没有题干的单选项请求，是否留出一行空白、会不会被某处校验拒绝（今天待阅汇报的题干是「待阅汇报」，不是空的），要实测。P1b 用 `src/prototype/` 的 mock 把回退形态喂给当前的 `PopupView`，P2 对 iOS 的 mock 做同样的事，P3 看四个 IM 渠道；不好看或被拒绝就回来商量，不自作主张给它塞占位文字。
+- **iOS 没有「更新」消息**：回复模式只在打开请求页与发送时核对；要新增消息种类就要抬 `PROTO`，停下来问用户。
+- **投递的恰好一次**：§4.6 的已知窗口（投递后、记决定前崩溃会重复一次回复，不丢）；若发现必须改 SQLite 才能消除，停下来问用户（`SCHEMA_VERSION`）。
+- **主工作树里别的会话的改动**：`xcodebuild` 与 `swift test` 会把别人未提交的 iOS 改动一起编进来；编不过时先看是不是它的问题，不是我的就停下问用户。`Localizable.xcstrings` 与 `make-catalog.py` 若有别人的未提交改动，重新生成目录会把它们的字符串一起带进文件，提交前先问用户怎么拆。
+- **Windows / Linux 无法在本机实点**：只有 macOS；逻辑靠 vitest 与 Rust 测试，实点待验项记进 `docs/PROGRESS.md`。
+
+## 13. 开工前定下的事
+
+1. **工作树**：用户选了**在主工作树做**（需求 §10 第 1 轮 Q7）。主工作树没有启用 Dev Instance，沿用它现有的安装与验收：`./scripts/install.sh` 装到日常环境，之后用新装的 AskHuman；日常讨论、审批与交接仍走正常的 AskHuman 连接。
+2. **待用户确认的默认**（§1.5）：字段名 `agent_note`；静音仍拦下留言；关窗的做法；回复模式的新鲜度做法。它们已写进需求（§3.7 的 E7、E8，§3.8 的 N14–N16）并标了「待确认」，用户点头后去掉标记，不同意的按他的意见改回需求与本计划。
+3. **委派**：实现任务若委派给别的 Agent，每个任务派发前先问用户（模型、强度、工作目录、沙箱与写权限）；每一期做完由复核者自己核对 `git diff` 与测试再提交。
+4. **提交与推送**：显式路径提交，不推送。
+
+## 14. 实施记录
+
+（开工后按期填写：日期、提交、与计划的差异、没验的项。）
