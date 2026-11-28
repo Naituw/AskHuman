@@ -65,7 +65,11 @@ export function sameHit(a: DropHit | null, b: DropHit | null): boolean {
 /** Whether a request has anywhere to put files: confirmations have no answer editor, select-only requests turn it off. */
 export function acceptsFiles(request: PopupInboxRequest): boolean {
   const interaction = request.interaction;
-  return interaction.type === "ask" && !interaction.request.selectOnly && interaction.request.questions.length > 0;
+  if (interaction.type !== "ask") return false;
+  const { request: ask } = interaction;
+  return ask.async
+    ? (ask.replyMode ?? "off") !== "off"
+    : !ask.selectOnly && ask.questions.length > 0;
 }
 
 export interface DropGeometry {

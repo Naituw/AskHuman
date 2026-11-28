@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 页脚区（多根组件）：设置向导提示条 + 三种底部按钮排布（多题导航 / 单题发送 / 确认提交）。
 import { useI18n } from "vue-i18n";
+import { ref, watch } from "vue";
 import { primaryShortcutLabel } from "../../lib/platform";
 import AnnotationChip from "./AnnotationChip.vue";
 import PopupLaterButton from "./PopupLaterButton.vue";
@@ -12,6 +13,12 @@ const cancelShortcut = primaryShortcutLabel("w");
 const previousShortcut = primaryShortcutLabel("[");
 const {
   request,
+  popupActive,
+  isNote,
+  noteAction,
+  showWakeConfirm,
+  dismissWakeConfirm,
+  confirmWake,
   isConfirm,
   isMulti,
   verticalMode,
@@ -41,11 +48,23 @@ const {
   requestConfirmClose,
   armedDirective,
 } = usePopupContext();
+const wakeCancelButton = ref<HTMLButtonElement | null>(null);
+const wakeSendButton = ref<HTMLButtonElement | null>(null);
+let wakeReturnFocus: HTMLElement | null = null;
+watch(wakeCancelButton, (button, previous) => {
+  if (button) {
+    wakeReturnFocus = document.activeElement as HTMLElement | null;
+    button.focus();
+  } else if (previous) {
+    if (popupActive.value && !submitting.value) wakeReturnFocus?.focus({ preventScroll: true });
+    wakeReturnFocus = null;
+  }
+}, { flush: "post" });
 </script>
 
 <template>
   <!-- 设置向导提示条：指向仍有未决问题的向导页（v1：未配置 IM 渠道时的一次性提示）；向导自己的测试提问上不显示 -->
-  <div v-if="setupHint && !request?.setupProbe" class="setup-hint" data-testid="setup-hint">
+  <div v-if="setupHint && !isNote && !request?.setupProbe" class="setup-hint" data-testid="setup-hint">
     <span class="setup-hint-text">{{ t(`popup.setupHint.${setupHint.id}.text`) }}</span>
     <button class="setup-hint-action" type="button" data-testid="setup-hint-action" @click="setupHintAct">
       {{ t(`popup.setupHint.${setupHint.id}.action`) }}
@@ -64,8 +83,41 @@ const {
     </button>
   </div>
 
+  <div v-if="isNote" class="footer note-footer" data-tauri-drag-region>
+    <span class="spacer"></span>
+    <AnnotationChip />
+    <button
+      class="btn note-send"
+      :class="noteAction === 'received' ? 'note-received' : 'btn-primary'"
+      type="button"
+      :disabled="submitting"
+      @click="submit"
+    >
+      <svg v-if="noteAction === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
+      {{ submitting ? t("popup.inbox.sending") : t(`popup.note.${noteAction}`) }}
+      <kbd class="sc">{{ submitKeyLabel }}</kbd>
+    </button>
+    <template v-if="showWakeConfirm">
+      <div class="qr-backdrop" @click="dismissWakeConfirm"></div>
+      <section
+        class="note-wake-confirm"
+        role="alertdialog"
+        aria-modal="true"
+        :aria-label="t('popup.note.wakeTitle')"
+        @keydown.tab.prevent="($event.target === wakeCancelButton ? wakeSendButton : wakeCancelButton)?.focus()"
+      >
+        <h3>{{ t("popup.note.wakeTitle") }}</h3>
+        <p>{{ t("popup.note.wakeDescription") }}</p>
+        <div class="note-wake-actions">
+          <button ref="wakeCancelButton" class="btn" type="button" @click="dismissWakeConfirm">{{ t("common.cancel") }}</button>
+          <button ref="wakeSendButton" class="btn btn-primary" type="button" @click="confirmWake">{{ t("popup.note.wakeSend") }}</button>
+        </div>
+      </section>
+    </template>
+  </div>
+
   <!-- 多问题底部：取消(左) + 上一个/下一个/提交(右) -->
-  <div v-if="!isConfirm && isMulti" class="footer" data-tauri-drag-region>
+  <div v-else-if="!isConfirm && isMulti" class="footer" data-tauri-drag-region>
     <button class="btn" type="button" :disabled="submitting" @click="requestCancel">
       {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
     </button>

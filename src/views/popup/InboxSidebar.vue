@@ -4,15 +4,17 @@
 // It doubles as the small window's list: the window is this column alone (docs/specs/popup-inbox-collapse.md §2.4).
 // Its look in each window form is driven by the page's data attributes on `.inbox-root` (see the styles below).
 import SessionIcon from "../../components/SessionIcon.vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind, inboxTitle } from "./inboxQueue";
 import type { InboxMotion } from "./inboxTransition";
 
-defineProps<{
+const props = defineProps<{
   groups: { path: string; requests: PopupInboxRequest[] }[];
   total: number;
+  noteCount?: number;
   selectedId: string | null;
   visited: ReadonlySet<string>;
   arriving: ReadonlySet<string>;
@@ -40,6 +42,7 @@ const emit = defineEmits<{
   shrink: [];
 }>();
 const { t } = useI18n();
+const heading = computed(() => t(props.total === 0 && props.noteCount ? "popup.inbox.notes" : "popup.inbox.pending"));
 
 function agentLabel(request: PopupInboxRequest) {
   const kind = request.agentKind;
@@ -52,10 +55,13 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 </script>
 
 <template>
-  <aside class="inbox-sidebar" :inert="blocked" :aria-label="t('popup.inbox.pending')">
+  <aside class="inbox-sidebar" :inert="blocked" :aria-label="heading">
     <div class="sb-lift">
       <header class="inbox-heading" data-tauri-drag-region>
-        <span data-tauri-drag-region>{{ t('popup.inbox.pending') }} <span class="inbox-count" data-tauri-drag-region>{{ total }}</span></span>
+        <span data-tauri-drag-region>
+          {{ heading }} <span class="inbox-count" data-tauri-drag-region>{{ total || noteCount || 0 }}</span>
+          <span v-if="total && noteCount" class="inbox-note-count" data-tauri-drag-region>{{ " · " }}{{ t('popup.inbox.notes') }} {{ noteCount }}</span>
+        </span>
         <!-- One slot, two icons: "expand" in the small window, "shrink" in a peek (expanded with nothing left to answer). -->
         <button class="mini-expand" type="button" :aria-label="t('popup.inbox.expand')" :title="t('popup.inbox.expand')" @click="emit('expand')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
@@ -72,7 +78,7 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
               <UnreadRipple :active="!visited.has(request.requestId) && !arriving.has(request.requestId) && !flashed.has(request.requestId)" />
               <span class="inbox-dot" :class="{ unread: !visited.has(request.requestId) && !arriving.has(request.requestId) }" :aria-label="!visited.has(request.requestId) ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><span v-if="inboxKind(request) !== 'ask'" class="inbox-kind">{{ t(`popup.inbox.kind.${inboxKind(request)}`) }}</span>{{ inboxTitle(request) || t('popup.inbox.untitled') }}</strong>
+                <strong><span v-if="inboxKind(request) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(request)">{{ t(`popup.inbox.kind.${inboxKind(request)}`) }}</span>{{ inboxTitle(request) || t('popup.inbox.untitled') }}</strong>
                 <span class="inbox-row-meta" :class="{ 'has-session': !!request.agentSessionTitle?.trim() }">
                   <span class="inbox-row-agent" :title="agentLabel(request)">{{ agentLabel(request) }}</span>
                   <template v-if="request.agentSessionTitle?.trim()">
@@ -88,7 +94,7 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
             </button>
             <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
                  label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
-            <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': secondary.has(request.requestId) }"
+            <button v-if="inboxKind(request) !== 'note'" class="row-flag flag-archive" type="button" :class="{ 'is-secondary': secondary.has(request.requestId) }"
               :aria-label="secondary.has(request.requestId) ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
               :title="secondary.has(request.requestId) ? t('popup.inbox.undoLaterHint') : t('popup.inbox.laterHint')"
               @click="secondary.has(request.requestId) ? emit('unmark', request.requestId) : emit('mark', request.requestId)">
@@ -125,6 +131,8 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 .inbox-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 30px 16px 14px; font-size: 13px; font-weight: 600; user-select: none; }
 .inbox-heading .inbox-count, .inbox-group h2 span { font-variant-numeric: tabular-nums; opacity: .6; }
 .inbox-heading .inbox-count { transition: all calc(var(--ms) * .5) var(--inbox-ease); }
+.inbox-note-count { font-weight: 500; font-size: 12px; color: var(--note-ink); }
+.inbox-root[data-view="collapsed"] .inbox-note-count { color: var(--accent); opacity: .8; }
 .mini-expand, .mini-shrink {
   display: none; align-items: center; justify-content: center; width: 24px; height: 24px; margin: -4px -6px -4px auto;
   padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer;
@@ -167,6 +175,10 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 .inbox-row-content { position: relative; z-index: 1; min-width: 0; flex: 1; transition: opacity 240ms ease; }
 .inbox-row strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; line-height: 1.45; font-weight: 500; padding-right: 18px; }
 .inbox-kind { display: inline-block; vertical-align: 1px; font-size: 9px; line-height: 1.4; font-weight: 400; padding: 1px 4px; border: 1px solid var(--border); border-radius: 3px; margin-right: 5px; color: var(--text-secondary); }
+.inbox-kind[data-kind="note"] {
+  color: var(--note-ink); border-color: color-mix(in srgb, var(--note) 45%, transparent);
+  background: color-mix(in srgb, var(--note) 10%, transparent);
+}
 .inbox-row-meta {
   display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; line-height: 1.5; color: var(--text-secondary); margin-top: 6px;
   max-height: 20px; overflow: hidden;

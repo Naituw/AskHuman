@@ -52,7 +52,9 @@ import type {
   DropLogTarget,
   FileAttachment,
   ImageAttachment,
+  NoteReplyMode,
   PopupInit,
+  PushedAgent,
   PermissionDiffModel,
   PermissionEditIntent,
   Question,
@@ -84,6 +86,7 @@ import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
+import { noteAcknowledgement } from "./noteAcknowledgement";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -166,6 +169,7 @@ export interface PopupScope {
    * The page reads it when the request ends because its caller went away, while the form still exists.
    */
   draftReader?: (reader: (() => DraftSave | null) | null) => void;
+  updateNoteReplyMode?: (mode: NoteReplyMode) => void;
   failed?: (error: string) => void;
   sending?: () => void;
   requestId: string;
@@ -201,6 +205,18 @@ export function usePopupCore(scope?: PopupScope) {
   }));
 
   const request = ref<AskRequest | null>(null);
+  const isNote = computed(() => request.value?.async === true);
+  const noteReplyMode = computed(() => request.value?.replyMode ?? "off");
+  const noteReplyDisabled = computed(() => isNote.value && noteReplyMode.value === "off");
+  const showWakeConfirm = ref(false);
+  function updateNoteReplyMode(mode: NoteReplyMode) {
+    if (!request.value?.async) return;
+    request.value.replyMode = mode;
+    scope?.updateNoteReplyMode?.(mode);
+  }
+  function dismissWakeConfirm() {
+    showWakeConfirm.value = false;
+  }
   const confirmRequest = ref<ConfirmRequest | null>(null);
   const isConfirm = computed(() => confirmRequest.value !== null);
   const confirmChoiceIndex = ref<number | null>(null);
@@ -847,7 +863,8 @@ export function usePopupCore(scope?: PopupScope) {
     () => inputRefs.value[actionQuestionIndex.value] ?? null
   );
   // 严格选择：隐藏补充输入 / 附件区，且必须选中才能提交（D11）。
-  const selectOnly = computed(() => request.value?.selectOnly ?? false);
+  const selectOnly = computed(() => !isNote.value && (request.value?.selectOnly ?? false));
+  const replyAttachmentsDisabled = computed(() => selectOnly.value || noteReplyDisabled.value || showWakeConfirm.value);
   // 单选：选项渲染为 radio，每题恰好一个（D11）。
   const single = computed(() => request.value?.single ?? false);
   // whats-next 提问（spec todo-whats-next D2/D7）：待办已是问题选项本体，折叠区不重复渲染 chip。
@@ -873,7 +890,7 @@ export function usePopupCore(scope?: PopupScope) {
   const todoChosenIds = ref<string[]>([]);
   const todoChosenSnapshots = ref<Record<string, TodoEntry>>({});
   // 点选作答在严格选择（禁自由文本）之外都启用；选中文本恒并入**最后一题**的回答。
-  const todoChipsEnabled = computed(() => !selectOnly.value);
+  const todoChipsEnabled = computed(() => !isNote.value && !selectOnly.value);
   // 跟在最后一个问题后面：折叠的「待办 N」区，项目没有待办时是一个「＋ 添加待办」入口（docs/specs/todo-list-actions.md D7）。
   // 实时队列选项（whats-next / Stop）不显示（待办已是选项本体）；无项目 key（未知 workspace）时无法归属，隐藏；
   // sequential 多题模式只在最后一题的面板显示；开发验证请求（非测试 profile）没有。
@@ -1324,13 +1341,14 @@ export function usePopupCore(scope?: PopupScope) {
 
   // 点「添加图片」：记录目标题后唤起文件选择。
   function pickFiles(qIndex: number) {
+    if (replyAttachmentsDisabled.value) return;
     activateComposer(qIndex);
     pendingPickQ = qIndex;
     fileRef.value?.click();
   }
 
   async function addFiles(files: FileList | File[], qIndex: number) {
-    if (selectOnly.value) return;
+    if (replyAttachmentsDisabled.value) return;
     endOtherComposer(qIndex);
     let added = 0;
     for (const file of Array.from(files)) {
@@ -1417,7 +1435,7 @@ export function usePopupCore(scope?: PopupScope) {
    */
   async function addDroppedPaths(paths: string[], qIndex: number): Promise<DropResult> {
     const result = emptyResult(paths.length);
-    if (selectOnly.value) return { ...result, refused: true };
+    if (replyAttachmentsDisabled.value) return { ...result, refused: true };
     endOtherComposer(qIndex);
     const attachPaths = new Set(attachments.value.map((a) => a.path));
     for (const path of paths) {
@@ -1465,7 +1483,7 @@ export function usePopupCore(scope?: PopupScope) {
   // 粘贴图片：归到当前聚焦的问题（无聚焦则归当前题 active）。
   async function onPaste(e: ClipboardEvent) {
     if (!acceptsInput()) return;
-    if (selectOnly.value) return;
+    if (replyAttachmentsDisabled.value) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -1490,7 +1508,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   // ===== Speech follows the unified action target, not passive scroll position. =====
   const speech = useSpeech({
-    active: popupActive,
+    active: computed(() => popupActive.value && !noteReplyDisabled.value && !showWakeConfirm.value),
     targetQuestion: actionQuestionIndex,
     inputByQ,
     inputRef,
@@ -1914,10 +1932,25 @@ export function usePopupCore(scope?: PopupScope) {
 
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
+    if (isNote.value) {
+      if (showWakeConfirm.value || submitting.value) return;
+      annotations.commitAnnotationDraft();
+      if (noteAction.value === "wake") {
+        submissionError.value = null;
+        showWakeConfirm.value = true;
+        return;
+      }
+    }
     return submitWith();
   }
 
-  async function submitWith(presetText?: string) {
+  function confirmWake() {
+    if (!showWakeConfirm.value) return;
+    dismissWakeConfirm();
+    if (noteAction.value !== "received") return submitWith(undefined, true);
+  }
+
+  async function submitWith(presetText?: string, wake?: boolean) {
     if (submitting.value || !canSubmit.value) return;
     submitting.value = true;
     scope?.sending?.();
@@ -1928,17 +1961,23 @@ export function usePopupCore(scope?: PopupScope) {
       // A note still being typed goes out with the answer rather than being lost (Send was clicked, not Enter).
       annotations.commitAnnotationDraft();
       const notes = annotations.annotationPayload();
-      await submitPopup(
-        {
-          answers: collectAnswers(presetText),
-          directive: quickReply.quickReplyDirective.value,
-          ...(notes.length > 0 ? { annotations: notes } : {}),
-        },
-        scope?.requestId,
-      );
+      const submission = isNote.value && noteAction.value === "received"
+        ? noteAcknowledgement(request.value!)
+        : {
+            answers: collectAnswers(presetText),
+            directive: quickReply.quickReplyDirective.value,
+            ...(notes.length > 0 ? { annotations: notes } : {}),
+          };
+      await submitPopup(submission, scope?.requestId, wake);
     } catch (error) {
-      submissionError.value = String(error);
       submitting.value = false;
+      if (isNote.value && error === "needsWake") {
+        updateNoteReplyMode("wake");
+        showWakeConfirm.value = true;
+      } else if (isNote.value && error === "unavailable") {
+        updateNoteReplyMode("off");
+        submissionError.value = t("popup.note.unavailable");
+      } else submissionError.value = String(error);
     }
   }
 
@@ -2179,6 +2218,7 @@ export function usePopupCore(scope?: PopupScope) {
       matchShortcut(e, speech.speechShortcut.value),
     suspended: () =>
       !acceptsInput() ||
+      isNote.value ||
       showCancelConfirm.value ||
       showConfirmCloseWarning.value ||
       annotationModalOpen.value,
@@ -2196,7 +2236,8 @@ export function usePopupCore(scope?: PopupScope) {
   // the Message above them (`questionAsMessage`). Several questions, What's next and anything the daemon did not mark
   // `annotatable` (confirm cards, IM-only answers, strict choice) offer none.
   const annotationTarget = computed<AnnotationTarget | null>(() => {
-    if (!request.value?.annotatable || isConfirm.value) return null;
+    // A Note's mode can enable annotations after the initial payload had them off.
+    if (isConfirm.value || (!isNote.value && !request.value?.annotatable)) return null;
     if (messageText.value.trim() !== "") return "message";
     if (whatsNext.value || questions.value.length !== 1) return null;
     return questions.value[0].message?.trim() ? "question" : null;
@@ -2208,14 +2249,26 @@ export function usePopupCore(scope?: PopupScope) {
     insertNewline: insertNewlineInFocusedTextarea,
     suspended: () =>
       !acceptsInput() ||
+      noteReplyDisabled.value ||
+      showWakeConfirm.value ||
       showCancelConfirm.value ||
       showConfirmCloseWarning.value ||
       quickReply.quickReplyOpen.value,
     modalOpen: annotationModalOpen,
+    keepDraftOnSuspend: () => isNote.value,
   });
   // Notes count as having something to lose (cancel and close confirm, the shared window's unanswered mark), but not as
   // an answer: they neither fill a question nor satisfy strict choice.
-  const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value);
+  const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
+    (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
+  const noteAction = computed(() => {
+    if (noteReplyDisabled.value || !hasAnyContent.value) return "received";
+    return noteReplyMode.value === "wake" ? "wake" : "interject";
+  });
+  watch(noteReplyDisabled, off => {
+    if (off) { dismissWakeConfirm(); speech.stopListening(); }
+  });
+  watch(acceptsInput, active => { if (!active) dismissWakeConfirm(); });
   // What an abandoned ask of the same session and question left (docs/specs/popup-draft-on-cancel.md D6/D7); it fills
   // only what is still empty, so it never takes anything the user has typed since the card came up.
   const draftLoad = useDraftLoad({
@@ -2369,6 +2422,16 @@ export function usePopupCore(scope?: PopupScope) {
     const mod = primaryModifierPressed(e);
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
+    if (showWakeConfirm.value) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismissWakeConfirm();
+      } else if (mod && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        requestWindowClose();
+      }
+      return;
+    }
     // The todo list's keys (⌘T = add a todo; Enter / Esc typed into the add row) go before find and every business
     // shortcut — an Enter meant for the add row must never send an answer or approve a permission card.
     // The quick-reply menu (⌘K) is modal and goes before it: while it is open ⌘T must not reach past it.
@@ -2479,7 +2542,7 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // 语音输入快捷键（可在设置中自定义；空串=关闭）。
     if (
-      speech.speechSupported.value &&
+      !noteReplyDisabled.value && speech.speechSupported.value &&
       speech.speechShortcut.value &&
       matchShortcut(e, speech.speechShortcut.value)
     ) {
@@ -2499,7 +2562,7 @@ export function usePopupCore(scope?: PopupScope) {
       return;
     }
     // CMD+数字（1-9）：选中/取消当前题对应序号的选项。
-    if (mod && e.key >= "1" && e.key <= "9") {
+    if (!isNote.value && mod && e.key >= "1" && e.key <= "9") {
       const idx = Number(e.key) - 1;
       const opts = actionQuestion.value?.predefinedOptions;
       if (opts && idx < opts.length && idx < OPTION_HOTKEY_MAX) {
@@ -2555,6 +2618,7 @@ export function usePopupCore(scope?: PopupScope) {
     verticalEnabled.value = init.verticalQuestions ?? true;
     const req = interaction.type === "ask" ? interaction.request : null;
     request.value = req;
+    if (req?.async) scope?.updateNoteReplyMode?.(noteReplyMode.value);
     const liveQuestion = req?.whatsNext || req?.todoQueue ? req.questions[0] : null;
     liveStaticOptions = liveQuestion
       ? liveQuestion.predefinedOptions.filter((option) => !option.todoId)
@@ -2844,18 +2908,20 @@ export function usePopupCore(scope?: PopupScope) {
     // `agent-resolved` 后推：先 pull 初值（规避事件早于监听的竞态），再监听实时升级。拿到 pid 才把 badge
     // 升级成「可点 + ↗」（终端类型探测仍要跑进程链 ps，故也在此渲染后异步进行）。旧 daemon 可能随
     // popup_init 直接带 pid → 一并处理。
+    // A Note's reply mode rides on the same push: listen before the pull, so a mode pushed while the pull is in flight
+    // (the card was activated) is never overwritten by the older value the pull returns.
     if (init.agentPid != null) {
       void applyAgentResolved(init.agentKind, init.agentPid, undefined);
     }
-    unlistenAgent = await listen<{
-      requestId?: string;
-      kind?: string | null;
-      pid?: number | null;
-      launchId?: string | null;
-    }>(
+    let modePushed = false;
+    unlistenAgent = await listen<PushedAgent & { requestId?: string }>(
       "agent-resolved",
       (e) => {
         if (scope && e.payload.requestId !== scope.requestId) return;
+        if (e.payload.replyMode !== undefined) {
+          modePushed = true;
+          updateNoteReplyMode(e.payload.replyMode);
+        }
         void applyAgentResolved(
           e.payload.kind,
           e.payload.pid,
@@ -2865,6 +2931,7 @@ export function usePopupCore(scope?: PopupScope) {
     );
     try {
       const r = await popupAgentResolved(scope?.requestId);
+      if (!modePushed && r.replyMode !== undefined) updateNoteReplyMode(r.replyMode);
       if (r.kind || r.pid != null || r.launchId) {
         void applyAgentResolved(r.kind, r.pid, r.launchId);
       }
@@ -2974,7 +3041,7 @@ export function usePopupCore(scope?: PopupScope) {
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
-    nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || submitting.value),
+    nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || showWakeConfirm.value || submitting.value),
     registerNativePreviewSync: scope?.nativePreviewSync,
     // In-page find
     findActive: find.findActive,
@@ -2999,6 +3066,8 @@ export function usePopupCore(scope?: PopupScope) {
     request,
     confirmRequest,
     isConfirm,
+    isNote,
+    noteReplyDisabled,
     loadError,
     // 视图 / 复制
     viewSource,
@@ -3102,6 +3171,10 @@ export function usePopupCore(scope?: PopupScope) {
     canSubmit,
     submitting,
     submit,
+    noteAction,
+    showWakeConfirm,
+    dismissWakeConfirm,
+    confirmWake,
     requestCancel,
     doCancel,
     showCancelConfirm,

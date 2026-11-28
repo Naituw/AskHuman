@@ -8,6 +8,7 @@ const { t } = useI18n();
 const ctx = usePopupContext();
 const {
   request,
+  isNote,
   showDescription,
   questionAsMessage,
   currentQuestion,
@@ -35,18 +36,24 @@ const {
 </script>
 
 <template>
+  <div v-if="isNote" class="note-tag" data-find-skip>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
+    {{ t("popup.note.tag") }}
+  </div>
   <!-- 共享 Message 区（描述 + 附件），仅在有内容时展示，顶部常驻 -->
   <template v-if="showDescription">
     <MarkdownContent
       v-if="messageText && request?.isMarkdown && !viewSource"
       :source="messageText"
       :base-directory="projectPath"
+      :class="{ 'note-message': isNote }"
       data-find-seg="message"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     />
     <pre
       v-else-if="messageText"
       class="plain-body"
+      :class="{ 'note-message': isNote }"
       data-find-seg="message"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     >{{ messageText }}</pre>

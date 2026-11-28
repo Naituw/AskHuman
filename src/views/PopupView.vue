@@ -50,6 +50,7 @@ const {
   request,
   confirmRequest,
   isConfirm,
+  noteReplyDisabled,
   loadError,
   submissionError,
   cmdHeld,
@@ -151,6 +152,7 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
       accept="image/*"
       multiple
       hidden
+      :disabled="noteReplyDisabled"
       @change="onFileChange"
     />
 

@@ -11,9 +11,10 @@ import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
-import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
+import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
 import { answerTransition, transitionClock, type CompletionFeedback, type InboxMotion } from "./popup/inboxTransition";
@@ -115,9 +116,10 @@ let tail = Promise.resolve();
 const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
 const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId)));
-const blocked = computed(() => !!modal.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
+const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 // Whether any request is still waiting; when none is, the expanded window is a "peek" (C27).
-const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
+const hasPrimary = computed(() => requests.value.some(r => inboxKind(r) !== "note" && !secondary.value.has(r.requestId)));
+const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
 // The row follows the click at once, while the body it will show is still fading out.
 const selectedId = computed(() => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : active.value);
 const snapshot = computed(() => requests.value.filter(r => modal.value?.ids.includes(r.requestId)));
@@ -286,6 +288,10 @@ function scopeFor(id: string): PopupScope {
       shrinkWindow,
       restoreFocus: restore => { if (restore) focusRestorers.set(id, restore); else focusRestorers.delete(id); },
       draftReader: reader => { if (reader) draftReaders.set(id, reader); else draftReaders.delete(id); },
+      updateNoteReplyMode: mode => {
+        const interaction = requests.value.find(r => r.requestId === id)?.interaction;
+        if (interaction?.type === "ask") interaction.request.replyMode = mode;
+      },
       failed: () => { failedIds.add(id); settleReady(id); },
       sending: () => {
         const next = nextInboxRequest(ordered.value, id, terminals);
@@ -373,12 +379,12 @@ function collapseState(options: { keep?: string; without?: string } = {}): Inbox
     requests: requests.value
       .filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep))
       .map(r => ({ requestId: r.requestId, project: r.project, sequence: r.sequence,
-        secondary: secondary.value.has(r.requestId), visited: visited.value.has(r.requestId) })),
+        note: inboxKind(r) === "note", secondary: secondary.value.has(r.requestId), visited: visited.value.has(r.requestId) })),
     groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed,
   };
 }
 function newcomer(show: PopupInboxRequest) {
-  return { requestId: show.requestId, project: show.project, sequence: show.sequence, secondary: false, visited: false };
+  return { requestId: show.requestId, project: show.project, sequence: show.sequence, note: inboxKind(show) === "note", secondary: false, visited: false };
 }
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 // The painted side of a window form change: the cross-fade runs for as long as the window animates.
@@ -471,7 +477,8 @@ async function openArrival(id: string, arrival: boolean) {
 function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, true)); }
 function unmarkLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, false)); }
 async function applyMark(id: string, mark: boolean) {
-  if (terminals.has(id) || !requests.value.some(r => r.requestId === id)) return;
+  const request = requests.value.find(r => r.requestId === id);
+  if (!request || terminals.has(id) || inboxKind(request) === "note") return;
   const state = collapseState();
   const outcome = mark ? model.markSecondary(state, id) : model.unmark(state, id);
   if (mark) secondary.value.add(id); else secondary.value.delete(id);
@@ -678,7 +685,7 @@ async function advance(preferred: string | null) {
   const candidates = [preferred, ...ordered.value.map(r => r.requestId)].filter((id): id is string => !!id);
   for (const id of new Set(candidates)) {
     if (!requests.value.some(r => r.requestId === id)) continue;
-    try { await select(id); error.value = ""; return; }
+    try { await select(id); if (!modal.value) error.value = ""; return; }
     catch (e) {
       if (!String(e).includes("no longer pending")) throw e;
       // A batched cancellation or remote answer may finish the chosen successor before its
@@ -687,6 +694,11 @@ async function advance(preferred: string | null) {
     }
   }
   if (!requests.value.length) await finishRound();
+}
+async function shrinkAfterCompletion(resting: string | null) {
+  const previous = active.value;
+  await shrink(resting);
+  if (view.value === "expanded" && resting !== previous) await advance(resting);
 }
 // The request the user was on ended elsewhere and `id` took its place: a light chip over the lower edge of its title bar says
 // so, with where it ended when that is known, and leaves by itself like any notice.
@@ -715,11 +727,20 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     groupHeight: group?.getBoundingClientRect().height ?? 0 };
   advancing.value = true;
   // R4/C22: the next primary request; with only secondary ones left, the user who just answered is taken to the next of them.
-  const candidate = () => {
+  const nextOutcome = () => {
     // The answered request was the open one in an expanded window, even after the body has moved on to a successor.
-    const outcome = model.finish({ ...collapseState({ keep: id }), active: id, view: "expanded" }, id, { engaged: true });
+    return model.finish({ ...collapseState({ keep: id }), active: id, view: "expanded" }, id, { engaged: true });
+  };
+  const candidate = () => {
+    const outcome = nextOutcome();
     return outcome.effect === "switch" || outcome.effect === "expand" ? outcome.state.active : null;
   };
+  async function finishWithoutSuccessor() {
+    const outcome = nextOutcome();
+    removeLocal(id);
+    if (!requests.value.length) await finishRound();
+    else if (outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
+  }
   const first = candidate();
   const preparation = first ? prepareRequest(first, timer) : Promise.resolve();
   try {
@@ -727,7 +748,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     if (disposed) return;
     // Readiness is the only gate; there is no success message or deliberate pause.
     let next = candidate();
-    if (!next) { removeLocal(id); await finishRound(); return; }
+    if (!next) { await finishWithoutSuccessor(); return; }
     await prepareRequest(next, timer);
     if (disposed) return;
     motion.value!.phase = reduced ? "prepare" : "out";
@@ -766,8 +787,8 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     }
     await collapse;
     if (disposed) return;
-    removeLocal(id);
-    if (!next) await finishRound();
+    if (next) removeLocal(id);
+    else await finishWithoutSuccessor();
   } catch (e) {
     // A committed answer cannot be reopened even if preparing its successor fails.
     const preferred = candidate();
@@ -803,10 +824,9 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   removeLocal(id);
   if (modal.value && !snapshot.value.length) modal.value = null;
   if (!requests.value.length) await finishRound();
-  else if (wasActive || !requests.value.some(r => r.requestId === active.value)) {
-    if (outcome.effect === "collapse" || outcome.effect === "mini-resize") await shrink(outcome.state.active);
-    else await advance(outcome.state.active);
-  } else if (outcome.effect === "mini-resize") await shrink(null);
+  else if (!modal.value && outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
+  else if (!modal.value && outcome.effect === "mini-resize") await shrink(outcome.state.active);
+  else if (wasActive || !requests.value.some(r => r.requestId === active.value)) await advance(outcome.state.active);
 }
 function panePhase(id: string) {
   if (swap.value) {
@@ -827,7 +847,7 @@ function collapsingGroup() {
   return requests.value.some(r => r.project === path && !terminals.has(r.requestId)) ? null : path;
 }
 function consequences(items: PopupInboxRequest[]) {
-  const parts = (["ask", "permission", "stop"] as const).map(kind => {
+  const parts = (["ask", "permission", "stop", "note"] as const).map(kind => {
     const n = items.filter(r => inboxKind(r) === kind).length;
     return n ? t(`popup.inbox.consequence.${kind}`, { n }, n) : "";
   }).filter(Boolean);
@@ -836,7 +856,11 @@ function consequences(items: PopupInboxRequest[]) {
   return parts.join(t("popup.inbox.separator"));
 }
 function openClose() {
-  if (!requests.value.length || modal.value || advancing.value) return;
+  if (!requests.value.length || modal.value || cancelBusy.value || advancing.value) return;
+  if (requests.value.every(r => inboxKind(r) === "note" && !drafts.value.has(r.requestId))) {
+    dismissSnapshot(requests.value);
+    return;
+  }
   // The confirmation has no room in the small window: expand onto the request it would open first (spec §2.3).
   if (view.value === "collapsed") {
     void enqueue(async () => {
@@ -861,18 +885,53 @@ function continueAnswering() {
   const saved = active.value && remembered.get(active.value);
   if (saved) saved.element.focus({ preventScroll: true });
 }
-async function cancelSnapshot(all: boolean) {
-  if (!modal.value || cancelBusy.value) return;
-  const ids = (all ? snapshot.value : currentSnapshot.value).map(r => r.requestId);
+function cancelSnapshot(all: boolean) {
+  if (modal.value) dismissSnapshot(all ? snapshot.value : currentSnapshot.value);
+}
+function dismissSnapshot(items: PopupInboxRequest[]) {
+  if (cancelBusy.value) return;
   cancelBusy.value = true; error.value = "";
-  try {
-    // Fixed IDs exclude later arrivals, even when they appear while acknowledgements are pending.
-    for (const id of ids) {
-      if (requests.value.some(r => r.requestId === id)) await cancelPopup(id);
+  void enqueue(async () => {
+    let activeRead = false;
+    try {
+      const read: string[] = [];
+      let failure = "";
+      // Fixed items exclude arrivals during the close. Acknowledgement success means the host has ended that note.
+      for (const { requestId, interaction } of items) {
+        if (terminals.has(requestId) || !requests.value.some(r => r.requestId === requestId)) continue;
+        const note = interaction.type === "ask" && interaction.request.async ? interaction.request : null;
+        try {
+          if (note) {
+            await submitPopup(noteAcknowledgement(note), requestId);
+            terminals.add(requestId);
+            read.push(requestId);
+          } else await cancelPopup(requestId);
+        } catch (e) {
+          failure = String(e);
+          if (!note) break;
+        }
+      }
+      if (!failure) modal.value = null;
+      if (read.length) {
+        const current = active.value;
+        const outcome = current && read.includes(current)
+          ? model.finish(collapseState({ keep: current }), current, { engaged: true })
+          : null;
+        activeRead = outcome !== null;
+        for (const id of read) removeLocal(id);
+        if (!requests.value.length) await finishRound();
+        else if (view.value === "collapsed") await shrink(outcome?.state.active ?? null);
+        else if (outcome) await advance(outcome.state.active);
+      }
+      if (failure) error.value = failure;
+    } finally {
+      cancelBusy.value = false;
+      if (activeRead && !modal.value && active.value && view.value === "expanded") {
+        await nextTick();
+        restoreFocus(active.value);
+      }
     }
-    modal.value = null;
-  } catch (e) { error.value = String(e); }
-  finally { cancelBusy.value = false; }
+  });
 }
 function keydown(event: KeyboardEvent) {
   if (!modal.value || event.isComposing) return;
@@ -980,7 +1039,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :groups="groups" :total="requests.length" :selected-id="look === 'collapsed' ? null : selectedId" :visited="visited" :arriving="arriving" :flashed="flashed" :drafts="drafts" :secondary="secondary" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
+    <InboxSidebar v-if="renderedSidebar" :groups="groups" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :visited="visited" :arriving="arriving" :flashed="flashed" :drafts="drafts" :secondary="secondary" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
       :droppable="droppable" :drop-target="drop.aim.value?.kind === 'row' ? drop.aim.value.id : null" :dwell="drop.dwell.value"
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>

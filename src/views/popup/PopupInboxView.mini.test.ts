@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { PopupInboxRequest } from "../../lib/types";
+import type { AskRequest, PopupInboxRequest } from "../../lib/types";
 import type { PopupScope } from "./usePopupCore";
 
 // The small "pending" window as the page paints and drives it (docs/specs/popup-inbox-collapse.md C13–C17, C24, C27):
@@ -27,10 +27,10 @@ vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"]
 } }) }));
 import PopupInboxView from "../PopupInboxView.vue";
 
-function request(id: string): PopupInboxRequest {
+function request(id: string, patch?: Partial<AskRequest>): PopupInboxRequest {
   return { requestId: id, sequence: id.charCodeAt(0), project: "/project", source: "Codex", lang: "en", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
-      message: { text: "", files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }] } } };
+      message: { text: "", files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }], ...patch } } };
 }
 interface LayoutArgs { sidebar: boolean; collapsed?: { width: number; height: number } }
 interface CommitArgs { revision: number; animation?: { durationMs: number; curve: number[] } }
@@ -40,6 +40,7 @@ const PREFERRED = 260;
 describe("the small window and the body swap", () => {
   let wrapper: VueWrapper;
   let ids: string[];
+  let noteIds: string[];
   let revision: number;
   // Commits wait here while the test looks at the page in the middle of a window change.
   let hold: { promise: Promise<void>; release: () => void } | null;
@@ -53,9 +54,13 @@ describe("the small window and the body swap", () => {
     vi.stubGlobal("CSS", { escape: (s: string) => s });
     vi.stubGlobal("matchMedia", () => ({ get matches() { return reduced; }, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     ids = ["a", "b"];
+    noteIds = [];
     mock.invoke.mockImplementation(async (command: string, args?: LayoutArgs & CommitArgs) => {
       seenLook.push([command, (wrapper?.vm as unknown as Vm | undefined)?.look ?? ""]);
-      if (command === "popup_inbox_init") return { recovered: false, requests: ids.map(request) };
+      if (command === "popup_inbox_init") return { recovered: false, requests: ids.map(id => request(id, noteIds.includes(id) ? {
+        async: true, replyMode: "interject", selectOnly: true, single: true, message: { text: `Note ${id}`, files: [] },
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+      } : undefined)) };
       if (command === "popup_inbox_layout") {
         // A lone request has no Sidebar when expanded, but native knows how wide its list would be.
         const list = args!.sidebar || !!args!.collapsed;
@@ -92,6 +97,32 @@ describe("the small window and the body swap", () => {
   const visible = (id: string) => wrapper.find(`[data-inbox-request="${id}"]`).isVisible();
 
   describe("the form change and its animation", () => {
+    it("counts questions and Notes separately in both window forms, then shrinks when the last ask ends", async () => {
+      noteIds = ["b", "d"];
+      await start("a", "b", "c", "d");
+      const heading = () => wrapper.get(".inbox-heading > span");
+      expect(heading().get(".inbox-count").text()).toBe("2");
+      expect(heading().get(".inbox-note-count").text()).toBe("· Notes 2");
+      expect(wrapper.findAll(".inbox-entry").map(row => row.find(".row-flag").exists())).toEqual([true, false, true, false]);
+      expect(wrapper.findAll('.inbox-kind[data-kind="note"]').map(tag => tag.text())).toEqual(["Note", "Note"]);
+      await later("a");
+      await later("c");
+      expect(attr("data-view")).toBe("collapsed");
+      expect(heading().get(".inbox-count").text()).toBe("2");
+      expect(heading().get(".inbox-note-count").text()).toBe("· Notes 2");
+      await wrapper.get('[data-inbox-row="a"]').trigger("click");
+      await flushPromises();
+      expect(attr("data-view")).toBe("expanded");
+      mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "c", winner: "popup" } });
+      await flushPromises();
+      mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "a", winner: "popup", completion: "sent" } });
+      await flushPromises();
+      expect(attr("data-view")).toBe("collapsed");
+      expect(heading().text()).toBe("Notes 2");
+      expect(heading().get(".inbox-count").text()).toBe("2");
+      expect(heading().find(".inbox-note-count").exists()).toBe(false);
+      expect(calls("popup_inbox_idle")).toHaveLength(0);
+    });
     it("shrinks with the collapse animation to a window as wide as the list", async () => {
       await start("a", "b");
       await later("a"); await later("b");

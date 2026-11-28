@@ -12,6 +12,8 @@ const props = defineProps<{
 const { t } = useI18n();
 const {
   inputByQ,
+  isNote,
+  noteReplyDisabled,
   imagesByQ,
   replyFilesByQ,
   expandedQ,
@@ -88,7 +90,7 @@ function handlePickFiles() {
         <div
           :ref="(el) => setComposerHomeRef(el as HTMLElement | null, qIndex)"
           class="input-wrap"
-          :class="{ 'has-text': hasText }"
+          :class="{ 'has-text': hasText, 'note-reply-disabled': noteReplyDisabled }"
         >
           <textarea
             :ref="(el) => setInputRef(el as HTMLTextAreaElement | null, qIndex)"
@@ -96,7 +98,8 @@ function handlePickFiles() {
             class="textarea"
             :class="{ collapsed: !isExpanded }"
             :rows="collapsible ? 1 : undefined"
-            :placeholder="t('popup.inputPlaceholder')"
+            :placeholder="t(isNote ? 'popup.note.placeholder' : 'popup.inputPlaceholder')"
+            :disabled="noteReplyDisabled"
             @input="onComposerInput(qIndex, $event)"
             @focus="onTextareaFocus(qIndex)"
             @blur="onTextareaBlur(qIndex)"
@@ -116,6 +119,7 @@ function handlePickFiles() {
                 recording: ownsSpeech && speechReady,
               }"
               type="button"
+              :disabled="noteReplyDisabled"
               :title="
                 speechReady && listening
                   ? t('popup.speech.stop') +
@@ -138,6 +142,7 @@ function handlePickFiles() {
             <button
               class="img-btn"
               type="button"
+              :disabled="noteReplyDisabled"
               :title="t('popup.addImage')"
               :aria-label="t('popup.addImage')"
               @mousedown.prevent
