@@ -1593,6 +1593,28 @@ pub struct SessionExchange {
     /// Notes written on passages of the message (a count).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub notes: u64,
+    /// A note the Agent did not wait on (docs/specs/agent-notes.md N3). Its `qs` stay the fallback question
+    /// (empty, one option "Received") that a phone without notes shows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub r#async: bool,
+    /// What the user wrote back to the note; absent when it was only received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_reply: Option<SessionNoteReply>,
+}
+
+/// The reply to a note, as the phone shows it: the words and the counts, never a file name or a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionNoteReply {
+    /// How the reply reached the Agent when it was written.
+    pub delivery: crate::history::NoteDelivery,
+    pub text: String,
+    /// Files and images that went with the reply.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attachments: u64,
+    /// Notes written on passages of the note's message together with the reply.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub notes: u64,
 }
 
 impl SessionExchange {
@@ -2435,6 +2457,8 @@ mod tests {
                 pictures: Vec::new(),
             }],
             notes: 0,
+            r#async: false,
+            note_reply: None,
         }
     }
 
@@ -2528,11 +2552,45 @@ mod tests {
                 pictures: Vec::new(),
             }],
             notes: 0,
+            r#async: false,
+            note_reply: None,
         };
         assert_eq!(
             serde_json::to_value(&bare).unwrap(),
             serde_json::json!({"id": "r", "at": 1, "channel": "away", "message": "", "qs": [{"text": "ok?"}]})
         );
+    }
+
+    /// The note fields of an exchange are additive (docs/specs/agent-notes.md N3): absent for every ordinary
+    /// exchange, read as "not a note" when missing, and the reply travels as words and counts.
+    #[test]
+    fn a_note_exchange_carries_its_reply_as_words_and_counts() {
+        let mut note = exchange(1, 3);
+        note.r#async = true;
+        let received = serde_json::to_value(&note).unwrap();
+        assert_eq!(received["async"], true);
+        assert!(received.get("noteReply").is_none());
+
+        note.note_reply = Some(SessionNoteReply {
+            delivery: crate::history::NoteDelivery::Wake,
+            text: "retry too".into(),
+            attachments: 2,
+            notes: 0,
+        });
+        let body = serde_json::to_value(&note).unwrap();
+        assert_eq!(
+            body["noteReply"],
+            serde_json::json!({"delivery": "wake", "text": "retry too", "attachments": 2})
+        );
+        assert_eq!(
+            serde_json::from_value::<SessionExchange>(body).unwrap(),
+            note
+        );
+
+        let ordinary = serde_json::to_value(exchange(2, 3)).unwrap();
+        assert!(ordinary.get("async").is_none() && ordinary.get("noteReply").is_none());
+        let read: SessionExchange = serde_json::from_value(ordinary).unwrap();
+        assert!(!read.r#async && read.note_reply.is_none());
     }
 
     fn picture(name: &str, thumb: bool) -> AssetRef {
