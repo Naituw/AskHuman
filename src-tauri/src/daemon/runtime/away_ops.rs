@@ -164,7 +164,7 @@ fn auto_reply_history_entry(
         }],
         annotations: Vec::new(),
         draft: None,
-        r#async: false,
+        r#async: task.r#async,
         note_reply: None,
     }
 }
@@ -183,7 +183,7 @@ pub(super) fn finish_with_directive(
         return outcome;
     }
     let request = entry.request();
-    if let Some(op) = directive.to_op(entry.session_key.as_deref()) {
+    if let Some(op) = directive.to_op(entry.away_session_key.as_deref()) {
         apply_away_op(state, &op);
     }
     let lang = Lang::resolve(&entry.show.lang);
@@ -268,6 +268,81 @@ mod tests {
             annotations: Vec::new(),
             interjections: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn agent_note_acknowledgement_applies_away_and_mute_to_its_session() {
+        for kind in [DirectiveKind::Away, DirectiveKind::Mute] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let mut task = quiet_task();
+            task.r#async = true;
+            task.native_request_id = Some("note/test".into());
+            task.questions = vec![crate::models::Question::note_acknowledgement(Lang::En)];
+            let (entry, mut rx) = state.registry.create(task, None);
+            let directive = Directive {
+                kind,
+                scope: Scope::Session,
+                note: None,
+            };
+            assert!(inbox::submit_ask_answer(
+                &state,
+                &entry,
+                answer("Received"),
+                Some(directive),
+                false
+            )
+            .await
+            .unwrap());
+            finish_with_directive(&state, &entry, rx.recv().await.unwrap());
+            assert!(entry.session_key.is_none());
+            let effective = state.away.effective(Some("sid:abc"));
+            match kind {
+                DirectiveKind::Away => assert!(matches!(
+                    effective,
+                    away::Effective::Away {
+                        scope: Scope::Session,
+                        ..
+                    }
+                )),
+                DirectiveKind::Mute => assert!(matches!(effective, away::Effective::Mute { .. })),
+            }
+            assert_eq!(
+                state.away.effective(Some("sid:other")),
+                away::Effective::Normal
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_note_mute_history_is_excluded_from_show_last() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            testutil::run_in_child(
+                module_path!(),
+                "agent_note_mute_history_is_excluded_from_show_last",
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut note = task();
+        note.r#async = true;
+        let mute = AutoReply {
+            kind: AutoKind::Mute,
+            text: "stop".into(),
+        };
+        record_auto_reply(&state, &note, &mute, "muted-note");
+        assert!(crate::history::entry_by_id("muted-note").unwrap().r#async);
+        assert_eq!(
+            crate::history::recent_sends_for_session("claude", "abc", 1).total,
+            0
+        );
+        assert_eq!(
+            crate::history::count_sends_for_session_after("claude", "abc", 0),
+            0
+        );
     }
 
     #[tokio::test]

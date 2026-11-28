@@ -331,9 +331,10 @@ impl Coordinator {
     pub(crate) fn try_submit_note(
         self: &Arc<Self>,
         result: ChannelResult,
+        directive: Option<crate::daemon::away::Directive>,
         reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, None, reply)
+        self.try_submit_inner(result, None, None, directive, reply)
     }
 
     pub(crate) fn recovery(&self) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
@@ -1314,6 +1315,7 @@ mod tests {
         };
         assert!(coordinator.try_submit_note(
             answer_with_notes(ChannelAction::Send, Vec::new()),
+            None,
             Some(reply.clone()),
         ));
         assert!(restored.restore_answer().unwrap());

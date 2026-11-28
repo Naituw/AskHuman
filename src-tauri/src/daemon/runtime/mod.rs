@@ -56,7 +56,7 @@ mod ios_todos;
 mod live_update;
 #[cfg(target_os = "macos")]
 mod macos_gui;
-mod notes;
+pub(super) mod notes;
 mod select;
 mod subs;
 mod task_launch;
@@ -1766,6 +1766,7 @@ impl SessionInterjections {
     ) -> Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>> {
         if task.popup_kind() != crate::ipc::PopupRequestKind::Ask
             || task.native_request_id.is_some()
+            || task.ask_user_question
         {
             return None;
         }
@@ -6099,6 +6100,35 @@ mod tests {
             assert_eq!(
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_note_interjection_stays_queued_for_ask_user_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .interject
+            .append("session", "follow up", Vec::new(), None);
+        let mut task = interject_task(false);
+        let ordinary = super::ask_dedup::coalesce_fingerprint(&task);
+        for takeover in [true, false] {
+            task.ask_user_question = takeover;
+            assert_eq!(
+                super::ask_dedup::coalesce_fingerprint(&task) == ordinary,
+                !takeover
+            );
+            let context = interject_recovery(dir.path(), &task);
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context));
+            assert!(coordinator.try_submit(interject_answer()));
+            assert_eq!(
+                rx.recv().await.unwrap().stdout.contains("follow up"),
+                !takeover
+            );
+            assert_eq!(
+                state.interject.pending_count("session"),
+                usize::from(takeover)
             );
         }
     }

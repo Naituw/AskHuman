@@ -125,6 +125,7 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
         perf_autodismiss: crate::perf::autodismiss(),
         whats_next: false,
         r#async: false,
+        ask_user_question: true,
         escalate: false,
         escalation_reason: None,
     };

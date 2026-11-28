@@ -242,6 +242,9 @@ pub struct TaskRequest {
     /// (`docs/specs/agent-notes.md`). Older CLIs never send it → false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// The Claude AskUserQuestion hook receives a picker decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_user_question: bool,
     /// Legacy request to escalate without a reason. The daemon returns migration guidance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub escalate: bool,

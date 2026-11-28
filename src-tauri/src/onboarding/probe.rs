@@ -239,6 +239,7 @@ pub fn build_task(target: ProbeTarget, nonce: &str, lang: Lang) -> TaskRequest {
         perf_autodismiss: false,
         whats_next: false,
         r#async: false,
+        ask_user_question: false,
         escalate: false,
         escalation_reason: None,
     }

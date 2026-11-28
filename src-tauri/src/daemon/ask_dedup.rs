@@ -108,6 +108,9 @@ fn fingerprint_of(task: &TaskRequest, ignore_todo_queue: bool) -> String {
         crate::models::OutputFormat::Text => "text",
         crate::models::OutputFormat::Json => "json",
     });
+    if task.ask_user_question {
+        feed("askUserQuestion");
+    }
 
     format!("{:x}", hasher.finalize())
 }
@@ -273,6 +276,7 @@ mod tests {
             from_mcp: false,
             whats_next: false,
             r#async: false,
+            ask_user_question: false,
             escalate: false,
             escalation_reason: None,
             perf_id: String::new(),
