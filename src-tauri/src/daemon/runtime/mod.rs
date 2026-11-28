@@ -3081,11 +3081,10 @@ async fn handle_submit_confirm_recoverable(
 /// Whether a submission registers its Agent as working (the "send on demand" bookkeeping). The
 /// daemon's own failure cards never do: a card is a request the daemon holds for a session that has
 /// just failed, and reading it as the Agent working again would take that session out of idle, which
-/// is the moment the card withdraws itself.
+/// is the moment the card withdraws itself. Owned notes have already released their Agent.
 fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&str>) -> bool {
     auto && !from_mcp
         && !crate::agents::failure::is_card_id(native_request_id)
-        && !cursor_reports::is_report(native_request_id)
         && !notes::is_note(native_request_id)
 }
 
@@ -3201,7 +3200,6 @@ async fn handle_submit_recoverable(
     let cwd = Some(task.project.clone()).filter(|s| !s.trim().is_empty());
     let changed = match (kind_env, sid_env.clone(), task.agent_pid) {
         _ if crate::agents::failure::is_card_id(task.native_request_id.as_deref())
-            || cursor_reports::is_report(task.native_request_id.as_deref())
             || notes::is_note(task.native_request_id.as_deref()) =>
         {
             false
@@ -6327,6 +6325,13 @@ mod tests {
         assert!(!marks_session_working(true, false, Some(&card)));
         let feedback = crate::agents::failure::feedback_id("result");
         assert!(!marks_session_working(true, false, Some(&feedback)));
+    }
+
+    #[test]
+    fn an_owned_note_never_registers_its_agent_as_working() {
+        for id in ["note/x", "cursor-away-report/x"] {
+            assert!(!marks_session_working(true, false, Some(id)));
+        }
     }
 
     #[test]

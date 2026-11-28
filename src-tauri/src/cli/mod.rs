@@ -727,7 +727,7 @@ pub fn dispatch() {
                         lang,
                     )]
                 } else if parsed.is_async {
-                    vec![note_question(lang)]
+                    vec![crate::models::Question::note_acknowledgement(lang)]
                 } else {
                     parsed
                         .questions
@@ -891,17 +891,6 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
         lang,
     ));
     true
-}
-
-fn note_question(lang: Lang) -> crate::models::Question {
-    let received = match lang {
-        Lang::Zh => "已收到",
-        Lang::En => "Received",
-    };
-    crate::models::Question::new(
-        String::new(),
-        vec![crate::models::OptionItem::new(received, false)],
-    )
 }
 
 /// Total whats-next option limit, including suggestions, todos, and the final end option.
@@ -1194,7 +1183,7 @@ mod tests {
     #[test]
     fn async_uses_a_localized_acknowledgement_without_advertising_the_flag() {
         for (lang, expected) in [(Lang::En, "Received"), (Lang::Zh, "已收到")] {
-            let question = note_question(lang);
+            let question = crate::models::Question::note_acknowledgement(lang);
             assert!(question.message.is_empty());
             assert_eq!(
                 question.predefined_options,

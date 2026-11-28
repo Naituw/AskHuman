@@ -11,9 +11,9 @@
 ## 字段地图
 
 - `cursorDesktop.endEscalationsWhileAway` 默认 `false`。Cursor 集成里的「离开时汇报后结束」
-  开关让有效离开状态下带理由的升级留成待阅汇报，立即返回结束回执，回来后在当前列表点「已阅」。
+  开关让有效离开状态下带理由的升级留成一条[留言](specs/agent-notes.md)，立即返回结束回执，回来后在当前列表点「已收到」，也可以回复。
   ⚡ 自动待办先执行。普通 ask 和 whats_next 共用此规则，详见
-  [带理由升级 §9](specs/away-completion-guidance.md#9-cursor-离开升级转待阅)。
+  [带理由升级 §9](specs/away-completion-guidance.md#9-cursor-离开升级转留言)。
 - `cursorDesktop.suppressBackgroundCompletionFollowUp`：默认 `false`，字段名沿用；一个开关管 Cursor
   会话防护的四项能力：后台完成续跑拦截、Agents 窗口的运行中会话保护、停滞等待与重试、并行 Agent HTTP/2 连接隔离。
   macOS Cursor 的 CLI/MCP 自动集成有效时，由 Daemon 管理实验性的 Desktop 全局接入；逐窗口、逐守卫原生行为预检

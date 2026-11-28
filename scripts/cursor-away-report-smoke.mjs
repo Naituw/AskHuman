@@ -32,10 +32,11 @@ Object.assign(env, {
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
 const cursor = { ...env, ASKHUMAN_FROM_MCP: "1", ASKHUMAN_MCP_INSTANCE_ID: "private-cursor", ASKHUMAN_MCP_AGENT_KIND: "cursor", ASKHUMAN_MCP_AGENT_SESSION_ID: "private-session" };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const children = new Set(), cards = [], updates = [];
+const children = new Set(), cards = [], messages = [], updates = [];
 let update = 0, message = 0, autoAnswer = true, daemon;
 function answer(card) {
-  for (const callbackData of ["toggle:0", "submit"]) {
+  const callbacks = card.keyboard.flat().map(button => button.callback_data);
+  for (const callbackData of ["toggle:0", "submit"].filter(data => callbacks.includes(data))) {
     const id = ++update;
     updates.push({ update_id: id, callback_query: { id: String(id), data: callbackData, from: { id: 1 }, message: { message_id: card.id, chat: { id: 1 } } } });
   }
@@ -48,6 +49,7 @@ const api = http.createServer(async (request, response) => {
   if (method === "getUpdates") { await sleep(30); result = updates.splice(0); }
   if (method === "sendMessage") {
     result = { message_id: ++message, chat: { id: 1 }, text: body.text };
+    messages.push(body.text);
     if (body.reply_markup?.inline_keyboard?.flat().some(button => button.callback_data === "submit")) {
       const card = { id: message, text: body.text, keyboard: body.reply_markup.inline_keyboard };
       cards.push(card);
@@ -128,16 +130,22 @@ try {
   config.cursorDesktop = { endEscalationsWhileAway: true }; saveConfig(); await sleep(2500);
   autoAnswer = false;
   const attachment = path.join(root, "report.txt"); fs.writeFileSync(attachment, "private evidence");
+  const beforeReport = messages.length;
   receipt(ok(await run(["SAVED REPORT", "-q", "Deploy?", "-o", "Deploy", "-f", attachment, "--escalate", "complete"])));
   await until(() => cards.length === 2, "unread card");
   assert.equal(unread().length, 1);
-  const saved = unread()[0];
-  assert.match(JSON.stringify(saved.task), /SAVED REPORT/);
-  assert.match(JSON.stringify(saved.task), /Deploy\?/);
-  assert.match(JSON.stringify(saved.task), /report.txt/);
-  assert.match(cards.at(-1).text, /Unread report/);
-  const choices = cards.at(-1).keyboard.flat().filter(button => button.callback_data === "toggle:0");
-  assert.equal(choices.length, 1); assert.match(cards.at(-1).text, /Read/);
+  const report = unread()[0].task.task;
+  assert.equal(report.async, true);
+  assert.equal(report.message.text, "SAVED REPORT\n\nDeploy?\n\n- Deploy");
+  assert.equal(report.message.files[0].name, "report.txt");
+  const choices = cards.at(-1).keyboard.flat();
+  assert.equal(choices.length, 1);
+  assert.equal(choices[0].callback_data, "submit");
+  assert.match(choices[0].text, /^(Received|已收到)$/);
+  assert.deepEqual(report.questions.map(q => [q.message, q.predefinedOptions.map(o => o.text)]), [["", [choices[0].text]]]);
+  const rendered = messages.slice(beforeReport).join("\n");
+  assert.match(rendered, /SAVED REPORT/);
+  assert.doesNotMatch(rendered, /Unread report|Escalation reason|待阅汇报|升级理由|\bcomplete\b/);
   console.log("PASS ordinary ask returns before acknowledgement and preserves report content");
 
   config.cursorDesktop.endEscalationsWhileAway = false; saveConfig(); await sleep(2500);
@@ -205,7 +213,7 @@ try {
     await until(() => cards.length === before + 1, `MCP ${name} card`);
     await markRead(cards.at(-1));
   }
-  console.log("PASS trusted MCP ask and whats_next return end receipts before Read");
+  console.log("PASS trusted MCP ask and whats_next return end receipts before acknowledgement");
   await away({ op: "end" });
   autoAnswer = true;
   assert.doesNotMatch(ok(await run(["NORMAL", "-o", "ack", "--escalate", "done"])), /cursor_away_report_saved/);

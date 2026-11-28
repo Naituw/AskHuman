@@ -10,8 +10,9 @@ use anyhow::{Context, Result};
 
 const PREFIX: &str = "note/";
 
+/// Both owned prefixes bypass lifecycle updates. Presentation still uses the stored async flag.
 pub(super) fn is_note(id: Option<&str>) -> bool {
-    id.is_some_and(|id| id.starts_with(PREFIX))
+    id.is_some_and(|id| id.starts_with(PREFIX) || id.starts_with(super::cursor_reports::PREFIX))
 }
 
 fn is_submission(task: &TaskRequest) -> bool {
@@ -389,6 +390,14 @@ mod tests {
     use crate::daemon::recovery::{Call, Event, Outcome, OwnedEffect, Request};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn both_owned_prefixes_share_the_note_exemptions() {
+        assert!(is_note(Some("note/original")));
+        assert!(is_note(Some("cursor-away-report/original")));
+        assert!(!is_note(Some("native:ordinary")));
+        assert!(!is_note(None));
+    }
 
     const RECEIPT: &str = concat!(
         "[async_message_delivered]\n",

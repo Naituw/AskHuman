@@ -1,17 +1,13 @@
-//! Cursor's opt-in away receipt releases the caller while a durable read-only card remains.
+//! Cursor's opt-in away receipt releases the caller while a durable note remains.
 
 use super::*;
 use crate::daemon::away::{AutoKind, AutoReply};
 use crate::daemon::recovery::{RequestContext, Task};
-use crate::models::{EscalationReason, OptionItem, Question};
+use crate::models::{EscalationReason, Question};
 use anyhow::{Context, Result};
 
-const PREFIX: &str = "cursor-away-report/";
+pub(super) const PREFIX: &str = "cursor-away-report/";
 pub(crate) const RECEIPT: &str = "[cursor_away_report_saved]";
-
-pub(super) fn is_report(id: Option<&str>) -> bool {
-    id.is_some_and(|id| id.starts_with(PREFIX))
-}
 
 fn eligible(task: &TaskRequest, enabled: bool, escalated: Option<EscalationReason>) -> bool {
     enabled
@@ -111,48 +107,23 @@ fn receipt(lang: Lang, id: &str) -> String {
 
 fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
     let mut task = original.clone();
-    let (title, hint, reason, question, read) = match Lang::resolve(&task.lang) {
-        Lang::Zh => (
-            "待阅汇报",
-            "汇报已保留，可在方便时阅读并标记已阅。",
-            "升级理由",
-            "原提问",
-            "已阅",
-        ),
-        Lang::En => (
-            "Unread report",
-            "This report is saved for you to read and acknowledge when convenient.",
-            "Escalation reason",
-            "Original question",
-            "Read",
-        ),
-    };
-    let reason_text = original.escalation_reason.as_deref().unwrap_or("").trim();
-    let reason_text = if original.is_markdown {
-        crate::msg_card::escape_markdown(reason_text)
-    } else {
-        reason_text.to_string()
-    };
-    let mut text = format!(
-        "{title}\n\n{hint}\n\n{reason}\n{}\n\n{}",
-        reason_text, original.message.text
-    );
-    for item in &original.questions {
-        text.push_str(&format!("\n\n{question}\n{}", item.message));
-        if !item.predefined_options.is_empty() {
-            text.push('\n');
-        }
-        for option in &item.predefined_options {
-            text.push_str(&format!("\n- {}", option.text));
-        }
+    let mut blocks = vec![std::mem::take(&mut task.message.text)];
+    for question in &original.questions {
+        blocks.push(question.message.clone());
+        blocks.push(
+            question
+                .predefined_options
+                .iter()
+                .map(|option| format!("- {}", option.text))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
     }
-    task.message.text = text;
-    task.questions = vec![Question::new(
-        title.into(),
-        vec![OptionItem::new(read, false)],
-    )];
-    task.source = format!("{} · {title}", original.source);
+    blocks.retain(|block| !block.is_empty());
+    task.message.text = blocks.join("\n\n");
+    task.questions = vec![Question::note_acknowledgement(Lang::resolve(&task.lang))];
     task.native_request_id = Some(key.into());
+    task.r#async = true;
     task.select_only = true;
     task.single = true;
     task.whats_next = false;
@@ -185,6 +156,102 @@ mod tests {
         })).unwrap()
     }
 
+    // Captured from report_task before the note conversion.
+    const LEGACY_REPORT: &str = r#"
+    {
+      "nativeRequestId": "cursor-away-report/one",
+      "message": {
+        "text": "Unread report\n\nThis report is saved for you to read and acknowledge when convenient.\n\nEscalation reason\nThe objective is complete\n\nDone\n\nOriginal question\nDeploy?\n\n- Deploy",
+        "files": [
+          {
+            "path": "/report.md",
+            "name": "report.md",
+            "size": 4,
+            "isImage": false
+          }
+        ]
+      },
+      "questions": [
+        {
+          "message": "Unread report",
+          "predefinedOptions": [
+            {
+              "text": "Read",
+              "recommended": false
+            }
+          ]
+        }
+      ],
+      "isMarkdown": true,
+      "source": "Cursor · Unread report",
+      "lang": "en",
+      "project": "/project",
+      "selectOnly": true,
+      "single": true,
+      "outputFormat": "text",
+      "agentKind": "cursor",
+      "agentSessionId": "session",
+      "callerPid": 0
+    }
+    "#;
+
+    #[test]
+    fn an_old_stored_report_still_presents_its_original_read_choice() {
+        use crate::daemon::recovery::{Request, Store};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("requests.sqlite3");
+        let legacy: TaskRequest = serde_json::from_str(LEGACY_REPORT).unwrap();
+        let key = legacy.native_request_id.as_deref().unwrap();
+        assert!(notes::is_note(Some(key)));
+        assert!(!legacy.r#async);
+        assert_eq!(legacy.questions[0].message, "Unread report");
+        assert_eq!(legacy.questions[0].predefined_options[0].text, "Read");
+        assert!(legacy.select_only && legacy.single);
+
+        let legacy_task = Task::Ask(Box::new(legacy.clone()));
+        {
+            let store = Store::open(&path).unwrap();
+            store.owned(key, &legacy_task).unwrap();
+        }
+        let store = Arc::new(Store::open(&path).unwrap());
+        let mut records = store.owned_records(PREFIX).unwrap();
+        assert_eq!(records.len(), 1);
+        let (_, saved) = records.pop().unwrap();
+        let Task::Ask(task) = saved.task.unwrap() else {
+            panic!("expected a stored report");
+        };
+        assert_eq!(
+            serde_json::to_value(&task).unwrap(),
+            serde_json::from_str::<serde_json::Value>(LEGACY_REPORT).unwrap(),
+        );
+        let request = Request {
+            id: saved.call.id.clone(),
+            task: Task::Ask(task.clone()),
+            show: None,
+            created_at_ms: 1,
+        };
+        store.accept(&request, &saved.call, "legacy").unwrap();
+        let context = RequestContext::new(store, request.id, true);
+        let registry = crate::daemon::request::RequestRegistry::new();
+        let (entry, _) = registry
+            .create_recoverable(*task, None, None, context, None)
+            .unwrap();
+        let ask = entry.show.interaction.ask().unwrap();
+        assert!(!ask.r#async);
+        assert!(!ask.annotatable);
+        assert_eq!(ask.reply_mode, None);
+        assert_eq!(ask.message.text, legacy.message.text);
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].message, "Unread report");
+        assert_eq!(
+            ask.questions[0].predefined_options,
+            [crate::models::OptionItem::new("Read", false)]
+        );
+        assert!(ask.select_only && ask.single);
+        assert_eq!(entry.show.source, "Cursor · Unread report");
+    }
+
     #[test]
     fn only_opted_in_cursor_agent_escalations_qualify() {
         let mut task = task();
@@ -209,24 +276,89 @@ mod tests {
     }
 
     #[test]
-    fn report_keeps_readable_content_and_replaces_actions_with_acknowledgement() {
-        let original = task();
+    fn the_new_report_is_a_localized_note_with_the_original_content_and_session() {
+        for (lang, label) in [("en", "Received"), ("zh", "已收到")] {
+            let mut original = task();
+            original.lang = lang.into();
+            original.whats_next = true;
+            original.agent_pid = Some(42);
+            original.perf_id = "profile".into();
+            original.perf_autodismiss = true;
+            let report = report_task(&original, "cursor-away-report/one");
+
+            assert_eq!(report.message.text, "Done\n\nDeploy?\n\n- Deploy");
+            assert_eq!(report.message.files, original.message.files);
+            assert_eq!(report.is_markdown, original.is_markdown);
+            assert_eq!(report.source, original.source);
+            assert_eq!(report.project, original.project);
+            assert_eq!(report.agent_kind, original.agent_kind);
+            assert_eq!(report.agent_session_id, original.agent_session_id);
+            assert_eq!(report.record_history, original.record_history);
+            assert_eq!(
+                report.native_request_id.as_deref(),
+                Some("cursor-away-report/one")
+            );
+            assert!(report.r#async && report.select_only && report.single);
+            assert_eq!(report.questions.len(), 1);
+            assert_eq!(report.questions[0].message, "");
+            assert_eq!(
+                report.questions[0].predefined_options,
+                [crate::models::OptionItem::new(label, false)]
+            );
+            assert_eq!(report.popup_kind(), ipc::PopupRequestKind::Ask);
+            assert!(!report.whats_next && !report.stop_confirmation && !report.escalate);
+            assert!(report.escalation_reason.is_none());
+            assert_eq!(report.caller_pid, 0);
+            assert_eq!(report.agent_pid, None);
+            assert!(report.perf_id.is_empty() && !report.perf_autodismiss);
+        }
+    }
+
+    #[test]
+    fn its_questions_and_options_append_in_order_without_empty_blocks() {
+        let mut original = task();
+        original.message.text.clear();
+        original.questions[0].message.clear();
+        original.questions[0]
+            .predefined_options
+            .push(crate::models::OptionItem::new("Roll back", false));
+        original
+            .questions
+            .push(Question::new("Any concerns?".into(), Vec::new()));
         let report = report_task(&original, "cursor-away-report/one");
-        assert!(report.message.text.contains("Done"));
-        assert!(report.message.text.contains("The objective is complete"));
-        assert!(report.message.text.contains("Deploy?\n\n- Deploy"));
-        assert_eq!(report.message.files[0].path, "/report.md");
-        assert_eq!(report.questions.len(), 1);
-        assert_eq!(report.questions[0].predefined_options[0].text, "Read");
-        assert!(report.select_only && report.single);
-        assert_eq!(report.popup_kind(), ipc::PopupRequestKind::Ask);
+
+        assert_eq!(
+            report.message.text,
+            "- Deploy\n- Roll back\n\nAny concerns?"
+        );
+        assert_eq!(report.message.files, original.message.files);
+    }
+
+    #[test]
+    fn a_report_note_is_held_and_can_reply_to_its_original_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        state.agents.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            "session",
+            None,
+            None,
+            0,
+        );
+        let report = report_task(&task(), "cursor-away-report/one");
         assert!(!crate::daemon::away::is_agent_ask(&report));
-        assert!(!marks_session_working(
-            true,
-            false,
-            report.native_request_id.as_deref()
-        ));
-        assert_eq!(report.caller_pid, 0);
+        assert!(crate::daemon::ask_dedup::session_key(&report).is_none());
+        let (entry, _) = state.registry.create(report, None);
+        assert!(entry.held);
+        assert!(entry.request().annotatable);
+        assert!(entry.coordinator.records_history());
+        assert_eq!(state.registry.active_count(), 0);
+        assert!(!state.registry.waiting_for_session("session"));
+        assert_eq!(
+            notes::reply_mode(&state, &entry),
+            crate::models::ReplyMode::Interject
+        );
     }
 
     #[test]
@@ -244,7 +376,28 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_report_survives_stop_and_keeps_the_original_receipt_until_read() {
+    fn receipts_match_the_bytes_before_report_notes() {
+        use sha2::{Digest, Sha256};
+
+        for (lang, expected) in [
+            (
+                Lang::En,
+                "84acf022107c189c7ff451c62b825c13f48ad8c952c28609621f128f77963f0e",
+            ),
+            (
+                Lang::Zh,
+                "dea951dd06ff36ee01ac2d5b997d743a02ac9b852bebe3f8759842e507b2f9f1",
+            ),
+        ] {
+            assert_eq!(
+                format!("{:x}", Sha256::digest(receipt(lang, "one"))),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_report_survives_stop_and_keeps_the_original_receipt_until_acknowledged() {
         use crate::daemon::recovery::{Outcome, OwnedEffect, Request, Store};
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("requests.sqlite3");
@@ -267,13 +420,20 @@ mod tests {
         let store = Arc::new(Store::open(&path).unwrap());
         let context = RequestContext::new(store.clone(), "original".into(), true);
         let reply = saved_receipt(&original, Some(&context)).unwrap().unwrap();
-        assert!(reply.text.contains("original"));
+        assert_eq!(reply.text, receipt(Lang::En, "original"));
         let restored = store.owned(&key, &report).unwrap();
         assert_ne!(restored.call.id, first.call.id);
         assert_eq!(
             serde_json::to_value(&restored.task).unwrap(),
             serde_json::to_value(&first.task).unwrap()
         );
+        let Some(Task::Ask(restored_task)) = &restored.task else {
+            panic!("expected a restored report note");
+        };
+        assert!(restored_task.r#async);
+        let choice = &restored_task.questions[0].predefined_options[0].text;
+        assert_eq!(choice, "Received");
+        assert!(restored_task.questions[0].message.is_empty());
         let request = Request {
             id: restored.call.id.clone(),
             task: report.clone(),
@@ -303,14 +463,22 @@ mod tests {
             created_at_ms: 3,
         };
         store.accept(&request, &retry.call, "hash").unwrap();
+        let answer = ChannelResult {
+            action: ChannelAction::Send,
+            answers: vec![crate::models::QuestionAnswer {
+                selected_options: vec![choice.clone()],
+                ..Default::default()
+            }],
+            ..ChannelResult::cancel("popup")
+        };
         store
-            .decide(&request.id, &json!({"answer":{"action":"send"}}))
+            .decide(&request.id, &json!({"answer": answer}))
             .unwrap();
         store
             .finish(
                 &request.id,
                 &Outcome::Ask(RenderOutcome {
-                    stdout: "Read".into(),
+                    stdout: choice.clone(),
                     stderr: None,
                     exit_code: 0,
                 }),
