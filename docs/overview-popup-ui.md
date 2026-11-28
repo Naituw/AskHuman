@@ -300,3 +300,14 @@ Agent 展示完整原生标题、Session ID 及可靠的模型 / 上下文；项
 - **重绘**：Markdown 重新渲染（深浅色、Mermaid 异步完成）会换掉 DOM，所以 `markdown-content-updated` 之后先 `annotations.reapply()` 再 `refreshFind()`；附注增删改、切换「查看源码」之后同样重绘（源码视图下选的是源码文字，高亮按原文匹配，匹配不到就不显示）。查找的 `<mark data-popup-find>` 与附注的 `<mark data-annotation>` 互不清除。
 - **历史**：`HistoryDetail.vue` 显示已发送的附注、「复制为文本」带上（与 Agent 收到的区块同形：`> 原文` 一行加附注，条间空行）；`AskHuman --show-last` 也带。
 - **没在真机上点过的**：Windows 与 Linux（本机只有 macOS，靠 vitest 覆盖修饰键与布局断言）、鼠标拖选多词（computer-use 的拖动在 WKWebView 里不产生选区，实点只用了双击与三击）、真输入法组词，见 `docs/PROGRESS.md`。
+
+## 留言（Agent 不等回答的消息）
+
+规格 `docs/specs/agent-notes.md`，计划与实施记录 `docs/plans/agent-notes.md`，设计期的浏览器原型 `src/prototype/popup-note*.html`（已被产品实现取代，见 `docs/development.md`）。留言是 `AskRequest.async = true` 的请求：Agent 没有在等它。弹窗里它是一张带「留言 · 无需回复」标签的卡，页脚只有一个主按钮。
+
+- **状态**：`usePopupCore.ts` 的 `isNote`（`request.async`）、`noteReplyMode`（`request.replyMode`，缺省按 `off`）、`noteAction`（`received` / `interject` / `wake`）：回复模式是 `off`，或回复框、图片、文件与附注（含还没添加的草稿）都是空的 → `received`；有内容 → `interject`，模式是 `wake` 时 → `wake`。线上的留言仍是「题干为空 + 唯一选项『已收到』」的单选项形态（不认识留言的旧弹窗与 IM 就按它显示），所以 `selectOnly` 对留言不生效，`SequentialPane.vue` 也不画那个题和选项。
+- **提交**：`received` 提交 `noteAcknowledgement(request)`（选中唯一选项、没有文字，Daemon 靠「没有内容」认出它）；`interject` 是普通回答；`wake` 先在页脚开确认气泡（`showWakeConfirm`），确认后 `submitPopup(submission, requestId, true)`——`wake` 只有这一处会置位。Daemon 的拒绝走 `PopupSubmissionAck.error` 的约定码：`needsWake`（模式已变成需要唤醒，补确认气泡）、`unavailable`（现在没法回复，卡片留着，回复框置灰，按钮回到「已收到」），其余是人读的文字。
+- **回复模式的新鲜度**：`popup_agent_resolved` 与 `agent-resolved` 事件带可选的 `replyMode`；监听先于初值的拉取，用户激活这张卡时 Daemon 重算后重发。窗口期里最坏的结果是多一次唤醒确认，不会在没确认时唤醒。
+- **列表与小窗**：`inboxKind` 对 `async` 请求返回 `note`；`InboxSidebar.vue` 的标题是「待答 N · 留言 M」（只剩留言时叫「留言 M」），留言行带「留言」标签、没有「稍后答」旗标；`inboxCollapse.ts` 里留言不算待答（`hasPrimary`、`putAway`、`finish` 都不把它当作下一条要答的），待答的都处理完、只剩留言时窗口缩成小窗。
+- **关窗就算已读**（规格 N15）：`PopupInboxView.vue::openClose`——窗口里只有留言、没有写了一半的回复时直接关；否则照旧弹「如何处理等待回答的请求？」，后果行多一项「N 条留言将标为已读」。「取消全部」与「取消当前请求」对留言提交「已收到」（`dismissSnapshot`），其余请求仍是取消。
+- **颜色**：`tokens.css` 的 `--note` / `--note-ink`（青色，浅色与深色各一组），留言标签、卡片底色、「已收到」按钮与列表里的小标签共用。

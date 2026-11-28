@@ -113,7 +113,9 @@ Current prototypes:
   confirmation, the list counts) over their DOM (`NoteFrame.vue`, `note.css`).
   `popup-note.html?scene=empty|typed|idle|confirm|locked|list|mini|mini-notes&theme=light|dark&w=&h=` is one window;
   `popup-note-board.html?board=card|list&cols=&theme=` lays the scenes out as iframes. `ios-notes.html?board=flow|more`
-  is a static mock of the iPhone states, not product code and not a screenshot.
+  is a static mock of the iPhone states, not product code and not a screenshot. The popup now draws all of this itself
+  (`PopupFooter.vue`, `MessageSection.vue`, `InboxSidebar.vue`), so the overlay copies double it up: treat the popup pages
+  as the historical baseline of the images, and use the real popup or its vitest suites for current behaviour.
 - `popup-todo-actions.html` · `popup-todo-actions-board.html` · `ios-todo-actions.html` — the design-round prototypes
   of complete / delete / add on every todo list of a request page (spec `docs/specs/todo-list-actions.md`; the images in
   `docs/assets/todo-list-actions/` were rendered from them). The popup pages run the real `PopupView` against `mockIPC`
