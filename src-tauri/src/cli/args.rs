@@ -33,6 +33,9 @@ pub struct AskArgs {
     pub single: bool,
     /// 结果输出格式（全局）。
     pub output_format: crate::models::OutputFormat,
+    /// Hidden `--async`: the message is a note the Agent does not wait on
+    /// (`docs/specs/agent-notes.md`); it has no question of its own.
+    pub is_async: bool,
     /// whats-next request (spec todo-whats-next D2): Message is an optional completion report;
     /// the question is fixed, while `-o`/`-o!` supply optional suggested tasks before todos.
     pub whats_next: bool,
@@ -73,6 +76,8 @@ pub fn parse_ask(
     let mut select_only = false;
     let mut single = false;
     let mut output_format = crate::models::OutputFormat::Text;
+    let mut output_explicit = false;
+    let mut is_async = false;
     let mut whats_next = false;
     let mut escalate = false;
     let mut escalation_reason = None;
@@ -137,6 +142,7 @@ pub fn parse_ask(
                 if i + 1 >= args.len() {
                     return Err(tr(lang, "cli.optionMissingValue").replace("{opt}", arg));
                 }
+                output_explicit = true;
                 output_format = match args[i + 1].as_str() {
                     "text" => crate::models::OutputFormat::Text,
                     "json" => crate::models::OutputFormat::Json,
@@ -160,6 +166,10 @@ pub fn parse_ask(
             }
             "--whats-next" => {
                 whats_next = true;
+                i += 1;
+            }
+            "--async" => {
+                is_async = true;
                 i += 1;
             }
             "--escalate" => {
@@ -190,6 +200,20 @@ pub fn parse_ask(
         }
     }
 
+    if is_async {
+        let conflicts = [
+            (seen_question_flag, "-q"),
+            (!lead_options.is_empty(), "-o"),
+            (select_only, "--select-only"),
+            (single, "--single"),
+            (output_explicit, "--output"),
+            (whats_next, "--whats-next"),
+            (escalate || escalation_reason.is_some(), "--escalate"),
+        ];
+        if let Some((_, opt)) = conflicts.into_iter().find(|(present, _)| *present) {
+            return Err(tr(lang, "cli.asyncConflict").replace("{opt}", opt));
+        }
+    }
     crate::daemon::away::validate_escalation_reason(escalation_reason.as_deref(), lang)?;
     // A reason is the new request representation; only an unvalued legacy flag uses the bool.
     escalate &= escalation_reason.is_none();
@@ -218,6 +242,7 @@ pub fn parse_ask(
             select_only: false,
             single: false,
             output_format: crate::models::OutputFormat::Text,
+            is_async: false,
             whats_next: true,
             whats_next_options: lead_options,
             escalate,
@@ -234,7 +259,7 @@ pub fn parse_ask(
     }
 
     // 归一化：无 `-q` 时，第一个参数（含其前置 -o）提升为唯一问题，Message 文本清空。
-    if !seen_question_flag {
+    if !seen_question_flag && !is_async {
         questions.push(QuestionArgs {
             message: std::mem::take(&mut message_text),
             options: lead_options,
@@ -253,6 +278,7 @@ pub fn parse_ask(
         select_only,
         single,
         output_format,
+        is_async,
         whats_next: false,
         whats_next_options: Vec::new(),
         escalate,
@@ -268,6 +294,50 @@ mod tests {
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn async_retains_its_content_as_the_message() {
+        let positional =
+            parse_ask(&v(&["--async", "note", "-f", "proof.md"]), Lang::En, None).unwrap();
+        let piped = parse_ask(
+            &v(&["--stdin", "-f", "proof.md", "--async"]),
+            Lang::En,
+            Some("note".into()),
+        )
+        .unwrap();
+        assert_eq!(positional, piped);
+        assert!(positional.is_async);
+        assert_eq!(positional.message_text, "note");
+        assert_eq!(positional.message_files, ["proof.md"]);
+        assert!(positional.questions.is_empty());
+        assert!(parse_ask(&v(&["--async", "-f", "proof.md"]), Lang::En, None).is_ok());
+        assert!(parse_ask(&v(&["--async"]), Lang::En, None).is_err());
+    }
+
+    #[test]
+    fn async_conflicts_cover_question_shaping_and_escalation_in_both_languages() {
+        let conflicts: &[(&[&str], &str)] = &[
+            (&["-q", "Question"], "-q"),
+            (&["--option!", "Choice"], "-o"),
+            (&["--select-only"], "--select-only"),
+            (&["--single"], "--single"),
+            (&["--output", "text"], "--output"),
+            (&["--output", "json"], "--output"),
+            (&["--whats-next"], "--whats-next"),
+            (&["--escalate"], "--escalate"),
+            (&["--escalate=blocked"], "--escalate"),
+        ];
+        for lang in [Lang::En, Lang::Zh] {
+            for &(flags, option) in conflicts {
+                let mut args = v(&["--async", "note"]);
+                args.extend(v(flags));
+                assert_eq!(
+                    parse_ask(&args, lang, None).unwrap_err(),
+                    crate::i18n::tr(lang, "cli.asyncConflict").replace("{opt}", option),
+                );
+            }
+        }
     }
 
     /// 普通选项（非推荐）。

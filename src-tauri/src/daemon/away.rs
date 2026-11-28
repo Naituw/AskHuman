@@ -318,6 +318,7 @@ pub enum Verdict {
 pub struct AskFacts<'a> {
     pub session_key: Option<&'a str>,
     pub whats_next: bool,
+    pub is_async: bool,
     pub escalate: bool,
     pub escalation_reason: Option<&'a str>,
     pub lang: Lang,
@@ -421,7 +422,17 @@ pub fn sid_key(session_id: &str) -> String {
 /// The session a question belongs to; `None` for callers without a session (they only follow the
 /// global switch, spec N5).
 pub fn session_key_of(task: &TaskRequest) -> Option<String> {
-    super::ask_dedup::session_key(task)
+    let pick = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(sid) = pick(&task.agent_session_id) {
+        return Some(sid_key(&sid));
+    }
+    pick(&task.mcp_instance_id).map(|id| format!("mcp:{id}"))
 }
 
 /// Whether this request is an Agent's own AskHuman question (the only kind the engine acts on).
@@ -544,11 +555,12 @@ impl Inner {
         }
 
         // The user asked this session to ask them: that one question is delivered (spec N2).
-        let requested = key.is_some_and(|k| {
-            self.requested
-                .remove(k)
-                .is_some_and(|armed| now_ms.saturating_sub(armed) <= REQUESTED_ASK_TTL_MS)
-        });
+        let requested = !facts.is_async
+            && key.is_some_and(|k| {
+                self.requested
+                    .remove(k)
+                    .is_some_and(|armed| now_ms.saturating_sub(armed) <= REQUESTED_ASK_TTL_MS)
+            });
 
         match self.state.effective(key) {
             Effective::Normal => (Verdict::Deliver, changed),
@@ -567,6 +579,9 @@ impl Inner {
                 )
             }
             Effective::Away { scope, note, .. } => {
+                if facts.is_async {
+                    return (Verdict::Deliver, changed);
+                }
                 if requested {
                     self.nudges.remove(&counter_key);
                     return (Verdict::Escalated(EscalationReason::Requested), changed);
@@ -792,6 +807,7 @@ impl AwayEngine {
             &AskFacts {
                 session_key: key.as_deref(),
                 whats_next: task.whats_next,
+                is_async: task.r#async,
                 escalate: task.escalate,
                 escalation_reason: task.escalation_reason.as_deref(),
                 lang: Lang::resolve(&task.lang),
@@ -974,6 +990,7 @@ mod tests {
         AskFacts {
             session_key: key,
             whats_next: false,
+            is_async: false,
             escalate: false,
             escalation_reason: None,
             lang: Lang::En,
@@ -1551,6 +1568,35 @@ mod tests {
         task.record_history = true;
         task.native_request_id = Some("failure:cursor:s:r".to_string());
         assert_eq!(e.judge_task(&task, 5), Verdict::Deliver);
+    }
+
+    #[test]
+    fn notes_bypass_away_without_spending_the_next_ask_and_still_respect_mute() {
+        let e = engine();
+        let mut note = sample_task();
+        note.agent_session_id = Some("abc".into());
+        note.r#async = true;
+        start(&e, 1);
+        e.arm_requested_ask("sid:abc", 2);
+        for now in 3..10 {
+            assert_eq!(e.judge_task(&note, now), Verdict::Deliver);
+        }
+        assert_eq!(e.snapshot().global.unwrap().replies, 0);
+        let mut ask = note.clone();
+        ask.r#async = false;
+        assert_eq!(
+            e.judge_task(&ask, 10),
+            Verdict::Escalated(EscalationReason::Requested)
+        );
+        session(&e, "sid:abc", SessionSetting::Away, 11);
+        assert_eq!(e.judge_task(&note, 12), Verdict::Deliver);
+        assert_eq!(e.snapshot().sessions[0].replies, 0);
+        session(&e, "sid:abc", SessionSetting::Mute, 13);
+        let Verdict::Reply(reply) = e.judge_task(&note, 14) else {
+            panic!("a muted note must get the normal automatic reply");
+        };
+        assert_eq!(reply.kind, AutoKind::Mute);
+        assert_eq!(e.snapshot().sessions[0].replies, 1);
     }
 
     #[test]

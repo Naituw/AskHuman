@@ -1571,6 +1571,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unread_note_does_not_block_a_native_wake() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        ended(&state, AgentKind::Cursor, "chat");
+        let note = serde_json::from_value(json!({
+            "message": {"text": "For later"},
+            "questions": [{"message": "", "predefinedOptions": ["Received"]}],
+            "isMarkdown": true, "source": "Cursor", "lang": "en",
+            "agentKind": "cursor", "agentSessionId": "chat",
+            "async": true, "selectOnly": true, "single": true,
+            "nativeRequestId": "note/original"
+        }))
+        .unwrap();
+        let (entry, _waiter) = state.registry.create(note, None);
+        let chat = Chat::new(
+            true,
+            Some(MessageResult::Rejected("nativeUnavailable".into())),
+        );
+        let sent = send_with(&state, message("m1", "chat", "hello"), &chat).await;
+        assert_eq!(sent, InterjectResult::rejected("nativeUnavailable"));
+        // The route's own rejection proves the note did not trigger the waiting-request gate.
+        assert_eq!(chat.sent().len(), 1);
+        assert!(entry.held);
+        assert_eq!(state.registry.in_flight_count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_message_to_an_ended_chat_starts_a_turn_and_brings_the_session_back() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());

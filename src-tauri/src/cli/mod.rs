@@ -84,6 +84,7 @@ const ASK_LEADING_FLAGS: &[&str] = &[
     "--single",
     "--output",
     "--whats-next",
+    "--async",
     "--escalate",
 ];
 
@@ -725,6 +726,8 @@ pub fn dispatch() {
                         &parsed.whats_next_options,
                         lang,
                     )]
+                } else if parsed.is_async {
+                    vec![note_question(lang)]
                 } else {
                     parsed
                         .questions
@@ -773,8 +776,8 @@ pub fn dispatch() {
                     source: crate::models::source_name_for_agent(resolved_agent_kind),
                     lang: lang.code().to_string(),
                     project,
-                    select_only: parsed.select_only,
-                    single: parsed.single,
+                    select_only: parsed.select_only || parsed.is_async,
+                    single: parsed.single || parsed.is_async,
                     output_format: parsed.output_format,
                     record_history: true,
                     stop_confirmation: false,
@@ -793,6 +796,7 @@ pub fn dispatch() {
                     perf_id,
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
+                    r#async: parsed.is_async,
                     escalate: parsed.escalate,
                     escalation_reason: parsed.escalation_reason,
                 };
@@ -885,6 +889,17 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
         lang,
     ));
     true
+}
+
+fn note_question(lang: Lang) -> crate::models::Question {
+    let received = match lang {
+        Lang::Zh => "已收到",
+        Lang::En => "Received",
+    };
+    crate::models::Question::new(
+        String::new(),
+        vec![crate::models::OptionItem::new(received, false)],
+    )
 }
 
 /// Total whats-next option limit, including suggestions, todos, and the final end option.
@@ -1171,6 +1186,19 @@ mod tests {
             agent_kind: None,
             auto: false,
             attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn async_uses_a_localized_acknowledgement_without_advertising_the_flag() {
+        for (lang, expected) in [(Lang::En, "Received"), (Lang::Zh, "已收到")] {
+            let question = note_question(lang);
+            assert!(question.message.is_empty());
+            assert_eq!(
+                question.predefined_options,
+                [crate::models::OptionItem::new(expected, false)]
+            );
+            assert!(!help::agent_help_text(lang).contains("--async"));
         }
     }
 

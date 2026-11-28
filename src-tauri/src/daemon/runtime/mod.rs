@@ -56,6 +56,7 @@ mod ios_todos;
 mod live_update;
 #[cfg(target_os = "macos")]
 mod macos_gui;
+mod notes;
 mod select;
 mod subs;
 mod task_launch;
@@ -1232,6 +1233,9 @@ async fn serve(
                 recovery.repair_surfaces(&state).await;
                 if let Err(error) = cursor_reports::maintain(&state).await {
                     log(&format!("cannot retain Cursor away reports: {error}"));
+                }
+                if let Err(error) = notes::maintain(&state).await {
+                    log(&format!("cannot present retained notes: {error}"));
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -3082,6 +3086,7 @@ fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&
     auto && !from_mcp
         && !crate::agents::failure::is_card_id(native_request_id)
         && !cursor_reports::is_report(native_request_id)
+        && !notes::is_note(native_request_id)
 }
 
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
@@ -3196,7 +3201,8 @@ async fn handle_submit_recoverable(
     let cwd = Some(task.project.clone()).filter(|s| !s.trim().is_empty());
     let changed = match (kind_env, sid_env.clone(), task.agent_pid) {
         _ if crate::agents::failure::is_card_id(task.native_request_id.as_deref())
-            || cursor_reports::is_report(task.native_request_id.as_deref()) =>
+            || cursor_reports::is_report(task.native_request_id.as_deref())
+            || notes::is_note(task.native_request_id.as_deref()) =>
         {
             false
         }
@@ -3246,6 +3252,11 @@ async fn handle_submit_recoverable(
         },
         None => None,
     };
+    if original.is_none()
+        && notes::finish_receipt(&mut w, notes::saved_receipt(&task, recovery.as_deref())).await
+    {
+        return;
+    }
     if original.is_none() {
         match cursor_reports::saved_receipt(&task, recovery.as_deref()) {
             Ok(Some(reply)) => {
@@ -3267,6 +3278,11 @@ async fn handle_submit_recoverable(
             }
         },
     };
+    if original.is_none()
+        && notes::finish_receipt(&mut w, notes::intercept(state, &task, recovery.as_deref())).await
+    {
+        return;
+    }
     if original.is_none() {
         match cursor_reports::intercept(state, &task, escalated, recovery.as_deref()).await {
             Ok(Some(reply)) => {

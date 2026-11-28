@@ -274,6 +274,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "--whats-next cannot be combined with {opt}",
             "--whats-next 不能与 {opt} 同时使用",
         ),
+        "cli.asyncConflict" => pick(
+            lang,
+            "--async cannot be combined with {opt}",
+            "--async 不能与 {opt} 同时使用",
+        ),
 
         // —— whats-next 固定提问（spec todo-whats-next D2）——
         "whatsNext.question" => pick(lang, "What should we do next?", "接下来做什么？"),

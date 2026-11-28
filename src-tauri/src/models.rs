@@ -87,6 +87,10 @@ pub struct AskRequest {
     /// 固定结束句），弹窗折叠待办区不重复渲染 chip。普通提问恒 false（序列化省略）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whats_next: bool,
+    /// The request is a note the Agent does not wait on; the popup draws it as a card that needs no
+    /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#async: bool,
     /// The question's todo options are the project's live queue, not a snapshot taken when the
     /// request was made (`docs/specs/todo-list-actions.md` D10). What's next questions are live
     /// queues too and say so with `whats_next`; this marks a Stop confirmation that has a project.
@@ -161,6 +165,7 @@ impl AskRequest {
             single: false,
             output_format: OutputFormat::Text,
             whats_next: false,
+            r#async: false,
             todo_queue: false,
             escalated: None,
             quick_reply: true,
@@ -931,6 +936,22 @@ impl ChannelResult {
 mod tests {
     use super::*;
     use crate::agents::AgentKind;
+
+    #[test]
+    fn async_ask_uses_the_popup_wire_key_only_when_true() {
+        let mut ask = AskRequest::new(MessagePrompt::default(), Vec::new(), false);
+        let ordinary = serde_json::to_value(&ask).unwrap();
+        assert!(ordinary.get("async").is_none());
+        assert!(
+            !serde_json::from_value::<AskRequest>(ordinary)
+                .unwrap()
+                .r#async
+        );
+        ask.r#async = true;
+        let note = serde_json::to_value(&ask).unwrap();
+        assert_eq!(note["async"], true);
+        assert!(serde_json::from_value::<AskRequest>(note).unwrap().r#async);
+    }
 
     #[test]
     fn result_with_no_interjections_keeps_its_legacy_bytes() {

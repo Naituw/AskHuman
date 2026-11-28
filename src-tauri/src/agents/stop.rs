@@ -512,6 +512,7 @@ pub(crate) fn build_task(
         perf_id: String::new(),
         perf_autodismiss: false,
         whats_next: false,
+        r#async: false,
         escalate: false,
         escalation_reason: None,
     }

@@ -238,6 +238,10 @@ pub struct TaskRequest {
     /// 结果渲染为一段纯文本。旧 CLI 不带 → false（普通提问，行为不变）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whats_next: bool,
+    /// A note: the daemon keeps it and releases the caller at once; nobody waits for a reply
+    /// (`docs/specs/agent-notes.md`). Older CLIs never send it → false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#async: bool,
     /// Legacy request to escalate without a reason. The daemon returns migration guidance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub escalate: bool,
