@@ -15,13 +15,37 @@
 根因没查；猜测是 runner 一时卡顿，但没有证据。再出现时：取该 job 的日志，在 `ios/Tools/broker-probe` 里 `npm test` 加 CPU 负载复现，看是不是 1 秒 keepalive 与测试夹具的时间余量太小，要修就修测试本身的时间假设。
 连续多次 CI 都没再出现、或找到根因后删除本节。
 
-## 进行中：留言（Agent 发来的、不阻塞的消息，`--async`）——设计与计划已通过，按期实现
+## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——六期都已实现并提交（本地，未推送、未装机），真实环境一次都没验
 
 2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起（关掉弹窗窗口也算已读），有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 8 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。
 
-下一步：
-- [ ] 在主工作树按计划分期做，每期独立验收、独立提交：P1a 统一插话 → P1b Rust 通路 → P1c 弹窗（最后一步才对 Agent 公开 `--async`）→ P2 iOS → P3 IM → P4 Cursor 汇报迁移；委派出去的实现任务派发前先问用户
-- [ ] 每期做完删掉对应部分；真机、Windows / Linux、真实 Agent 端到端没验的项写在这里
+2026-11-29 夜里用户睡觉时（授权「全部搞定，包括最后的验证修复提交」），指挥者与实现者把 P1a 统一插话 → P1b Rust 通路 → P1c 弹窗 → P2 iOS（含手机的历史视图）→ P3 IM → P4 Cursor 汇报并入都做完了，各期独立提交在主工作树的本地 `main`（`git log --oneline 0324d42e^..HEAD`，没推送），每期的决定、验证数字与没验的项记在 [计划 §14](plans/agent-notes.md)。只过了确定性测试（Rust 全量、前端、`swift test`、模拟器 UI 测试的留言类中英文），没装机，也还没对 Agent 公开 `--async`。
+
+下一步（都要用户回来、装机之后做）：
+- [ ] 装机（`./scripts/install.sh`）后在真实弹窗里看留言卡：三态按钮（已收到 / 插话 / 唤醒）、回复模式随 Agent 状态变化、关窗算已读、列表标题「待答 N · 留言 M」与小窗；用 `AskHuman --async` 发几条，包括带附件、附注、很长的正文
+- [ ] 真实 Agent 端到端：Agent 在工作时插话、卡在另一个请求上时并进答案、已空闲时唤醒（Claude Code / Codex / Cursor 各一次）；确认唤醒的瞬间 Agent 恰好重新开始工作的竞态
+- [ ] 手机真机：选字附注菜单、唤醒提示框、被 Mac 拒绝后草稿保留、会话线索与「历史」页里的留言、回复模式在打开请求页时刷新
+- [ ] IM 四个渠道的真实渲染，尤其钉钉复用了现有单选卡模板，标题与按钮在真卡上好不好看没看过
+- [ ] Windows / Linux 的作答窗口里的留言卡
+- [ ] 真实弹窗验过之后，对 Agent 公开 `--async`：`--agent-help`、`--help` 与 MCP `ask` 的 `async`（计划 §5.7）
+- [ ] Cursor 离开汇报改成留言后：`scripts/cursor-away-report-smoke.mjs` 已改到新形态但没跑；真实 Cursor 里收到回执能否自然结束本轮、次日回复是否按预期唤醒
+- [ ] 推送前通读一遍这段提交
+
+## 待办：iOS UI 测试里原本就失败的几条（2026-11-29 发现，不是任何新改动引起）
+
+2026-11-29 做留言时跑 iOS 全量 UI 回归（172 条，英文，iPhone 17 Pro Max / iOS 26.2 模拟器），14 条失败；用提交 `07cfeff8` 的 `ios/` 在同一台模拟器上重跑，一模一样地失败，所以早就坏了：
+- `AskHumanBarUITests` 全部 11 条：栏的几何断言对不上（例如默认字号下主按钮旁的圆钮高 54 pt、主按钮只有 50.3 pt，测试要求一样高；大字号下「已答 0/N」计数宽 26–39 pt，测试要求 ≥ 40 pt）。测试文件最后一次改动是 2026-11-08，之后栏的布局改过
+- `testTypingContinuesInTheTaskSheetWhileAnArrivalIsOnScreen`、`testEachQuestionRevealsItsOwnAttachmentEntryPoint`、`testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone`
+另外 `AskHumanWebUITests`（网页渲染类）每次有几条等页面 60 秒没画出来而超时，失败的条目每次不同，是不稳定，不是确定的坏。
+
+- [ ] 弄清每一条是测试过期还是产品回退（用基线构建加 `git bisect` 找到栏的高度是哪次改动变的）；修好后全量回归才能当门禁用
+- [ ] Web 类的超时：看是模拟器负载还是页面确实偶发没画出来
+
+## 待办：`codex-native-title` 节点测试对现在装的 Codex 桌面版失败（2026-11-29 发现，与留言无关）
+
+2026-11-29 跑全量 `pnpm test`，前端 2284 条全过；节点测试只有 `scripts/codex-native-title.node-test.mjs` 的「the installed Codex first-turn gate requests native titles for unnamed default starts」失败：`e.hasLocalHistorySubscription is not a function`。这条测试把本机已装的桌面版（现在是 `/Applications/ChatGPT.app`）里压缩过的首轮标题门 `didStart` 抽出来，用桩的 `manager`（只有 `getConversation`、`getStreamRole`、`getHostId`）跑；新版门里多调了 `manager.hasLocalHistorySubscription()`。留言的提交没动过这个测试或它读的代码，桌面版升级后就会这样。
+
+- [ ] 读新版 `didStart` 怎么用 `hasLocalHistorySubscription`，给桩补上对应的值（并核对门的行为没变——测试断言的就是「未命名的默认启动要请求原生标题」），再确认这个功能在新版桌面版里还成立
 
 ## 进行中：iOS 设置体验（已全部放出：Pages、公共组、Mac v0.18.0；剩放出后的检查）
 

@@ -474,6 +474,16 @@ Daemon 里的又一个渠道：手机上的 AskHuman App 回答问题、看 / �
 - 排队消息被实际读取后向来源 IM 发阅读回执；即时送达、撤回、覆盖或未消费的消息不回执。
 - 手机另有按原生能力开放的空闲消息（错误卡的「要求继续」走同一条原生通道）：macOS Codex Desktop／Cursor Desktop、存活的 Pi Extension，以及 Antigravity App 的空闲／已结束会话（经任一在线 sidecar 的 `agentapi send-message`，没有在线 sidecar 时现建一个无授权的 `askhuman-ctl` 并拉起 App；`agy` 会话没有这条通道；宿主把 `send-message` 的内容当 `SYSTEM_MESSAGE` 交给模型，所以内容前另加固定的 `[USER MESSAGE]` 包装）；由 `daemon/runtime/agent_control.rs` 联合 `agents/control.rs` 处理，普通工具前插话队列不能唤醒空闲 CLI。registry 标为「已结束」的 Cursor Desktop 聊天（一小时无活动的判定，聊天本身还在）只要仍在 Cursor 的会话库里也算数；Mac 控制台对这类聊天走同一个提交服务直发（快照 `canMessage`，见 `docs/specs/agent-lifecycle-results-and-recovery.md` §5.4）。真实新回合开始后，来源手机只登记该轮的一次结果通知。
 - 入口为 Agent 状态窗口、托盘菜单和 IM `/msg`；队列实现位于 `agents/interject.rs`。
+- Agent 正等着一个提问或 What's next 的答案时，队列里的普通插话不再留队：随答案一并送达并从队列拿掉（只对答案先存盘的请求；权限与 Stop 确认的决定不并入，见 `docs/specs/agent-notes.md` D19、N9）。
+
+## 留言（Agent 不等回答的消息，`--async`）
+
+> 需求 `docs/specs/agent-notes.md`，计划与实施记录 `docs/plans/agent-notes.md`；弹窗与手机的实现地图见 `docs/overview-popup-ui.md`「留言」与 `docs/overview-ios.md`。
+
+- 隐藏的 `--async` 把一条消息交给 Daemon，存好就返回回执 `[async_message_delivered]`，Agent 不等回答（MCP `ask` 的 `async` 暂未对 Agent 公开）。线上它是 `AskRequest.async == true` 的 Ask，带「回退形态」：一个题干为空、只有「已收到」的单选项问题（`Question::note_acknowledgement`）；不认识留言的旧弹窗、旧 App 看到的就是它。
+- `daemon/runtime/notes.rs` 把留言存成 daemon-owned call（键 `note/<id>`，在私有恢复存储里），`maintain` 循环（`live_update::maintain_owned_asks`）把它呈现为一个 `held` 请求：不计入「待答」、不算 Agent 在工作；调用方已经走了，Daemon 重启后也会重新呈现。**`notes::is_note(id)` 是唯一的豁免判断**（生命周期登记、「工作中」标记等）：Cursor 离开汇报（键 `cursor-away-report/<id>`，`daemon/runtime/cursor_reports.rs`）也是留言，两个前缀都算；再加这类 owned 请求时认这一个谓词，不要另起一个。
+- 回复就是插话：`notes::reply_mode`（`ReplyMode`：`Interject` Agent 在工作或卡在别的请求上、`Wake` 空闲且有续聊通道、`Off`）随请求带给弹窗与手机，用户激活这张卡时重算；提交时 `notes::route_reply` 再核对一次（没有内容就是「已收到」；`Wake` 必须带 `wake`，否则回 `needsWake`；`Off` 回 `unavailable`），路由结果与决定一次落库（`Coordinator::try_submit_note`）。
+- 各面：弹窗与手机画「留言 · 无需回复」的卡；IM 四个渠道只有一个「已收到」按钮（不收文字回复）；历史条目带 `async` 与 `noteReply`；关掉弹窗窗口算已读。新增的线上字段都是可选的，`PROTOCOL_VERSION` 与手机 `PROTO` 没动。
 
 ## 项目待办 + whats-next
 
