@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::daemon::away::{AutoKind, AutoReply};
-use crate::daemon::recovery::{Event, Outcome, OwnedEffect, RequestContext, Task};
+use crate::daemon::recovery::{RequestContext, Task};
 use crate::models::{EscalationReason, OptionItem, Question};
 use anyhow::{Context, Result};
 
@@ -166,43 +166,8 @@ fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
     task
 }
 
-/// Owned metadata is the unread source. Polling reuses the same call and never starts a daemon
-/// through a client reconnect. Explicit shutdown leaves it waiting for the next ordinary start.
 pub(super) async fn maintain(state: &Arc<ServerState>) -> Result<()> {
-    let Some(runtime) = &state.recovery else {
-        return Ok(());
-    };
-    if runtime.is_restoring()
-        || runtime.suspending.load(Ordering::SeqCst)
-        || state.closing.load(Ordering::SeqCst)
-    {
-        return Ok(());
-    }
-    for (key, record) in runtime.store.owned_records(PREFIX)? {
-        if state.closing.load(Ordering::SeqCst) || runtime.suspending.load(Ordering::SeqCst) {
-            break;
-        }
-        if record.effect != OwnedEffect::Waiting {
-            continue;
-        }
-        let Some(task) = record.task else { continue };
-        let record = runtime.store.owned(&key, &task)?;
-        let events = runtime.submit(&record.call, task, state).await?;
-        let event = events.borrow().clone();
-        if let Some(Event::Final { outcome }) = event {
-            let decided = runtime
-                .store
-                .resume(&record.call, None)?
-                .is_some_and(|call| call.decided);
-            if decided {
-                runtime.store.complete_owned(&key, true)?;
-            } else if !matches!(outcome, Outcome::Cancelled) {
-                // A delivery failure is not an acknowledgement. Renew the owned call next tick.
-                runtime.store.retry_owned(&key)?;
-            }
-        }
-    }
-    Ok(())
+    super::live_update::maintain_owned_asks(state, PREFIX).await
 }
 
 #[cfg(test)]
@@ -280,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_saved_report_survives_stop_and_keeps_the_original_receipt_until_read() {
-        use crate::daemon::recovery::{Request, Store};
+        use crate::daemon::recovery::{Outcome, OwnedEffect, Request, Store};
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("requests.sqlite3");
         let original = task();

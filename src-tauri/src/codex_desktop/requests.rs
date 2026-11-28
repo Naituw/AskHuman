@@ -158,6 +158,7 @@ fn prepare(sid: &str, s: &Session, r: &Value) -> Option<ClientMsg> {
                 perf_id: String::new(),
                 perf_autodismiss: false,
                 whats_next: false,
+                r#async: false,
                 escalate: false,
                 escalation_reason: None,
             }))

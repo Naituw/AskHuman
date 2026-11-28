@@ -25,17 +25,10 @@ const SEP: &str = "\u{1}";
 /// 会话键（spec D1）：真实 agent session 优先，退到 MCP 实例 id；都没有则不参与收敛。
 /// 两类键带前缀，避免不同来源的字符串偶然相等。
 pub fn session_key(task: &TaskRequest) -> Option<String> {
-    let pick = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    if let Some(sid) = pick(&task.agent_session_id) {
-        return Some(format!("sid:{sid}"));
+    if task.r#async {
+        return None;
     }
-    pick(&task.mcp_instance_id).map(|id| format!("mcp:{id}"))
+    super::away::session_key_of(task)
 }
 
 /// 提问指纹（spec D2）：共享 message、附件、每题文本与选项、全局模式位全部逐字一致才相同。
@@ -279,6 +272,7 @@ mod tests {
             caller_pid: 0,
             from_mcp: false,
             whats_next: false,
+            r#async: false,
             escalate: false,
             escalation_reason: None,
             perf_id: String::new(),

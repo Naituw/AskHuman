@@ -11,6 +11,19 @@ use crate::config::{AppConfig, CollaborationStyle};
 use crate::models::{FileAttachment, Interjection};
 
 pub const USER_CONFIRMED_END_TURN_MARKER: &str = "[user_confirmed_end_turn]";
+pub const ASYNC_MESSAGE_DELIVERED_MARKER: &str = "[async_message_delivered]";
+
+pub fn async_message_receipt() -> String {
+    format!(
+        "{ASYNC_MESSAGE_DELIVERED_MARKER}\n{}",
+        concat!(
+            "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
+            "If the user replies, it reaches you as a [USER INTERJECTION] before your next tool call,\n",
+            "or together with the answer to your next AskHuman question.",
+        )
+    )
+}
+
 pub const SUBAGENT_PROTOCOL_RULE: &str =
     "**This protocol does not apply to subagents. If you are a subagent, do not use AskHuman.**";
 pub const SUBAGENT_DELEGATION_RULE: &str =

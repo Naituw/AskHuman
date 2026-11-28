@@ -238,6 +238,7 @@ pub fn build_task(target: ProbeTarget, nonce: &str, lang: Lang) -> TaskRequest {
         perf_id: String::new(),
         perf_autodismiss: false,
         whats_next: false,
+        r#async: false,
         escalate: false,
         escalation_reason: None,
     }

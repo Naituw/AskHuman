@@ -553,19 +553,24 @@ impl RequestRegistry {
             .filter(|s| !s.trim().is_empty());
         // 收敛键一并算好存下，后续合流查找不必重算（spec duplicate-ask-coalescing D1/D2）。
         let session_key = super::ask_dedup::session_key(&task);
-        let fingerprint = super::ask_dedup::fingerprint(&task);
-        let coalesce_fingerprint = super::ask_dedup::coalesce_fingerprint(&task);
-        // What a draft kept from this card is matched on when the same question is asked again
-        // (spec popup-draft-on-cancel D6); only an identifier, never content.
-        let draft_key = Some(crate::history::DraftKey {
-            session_key: session_key.clone(),
-            fingerprint: coalesce_fingerprint.clone(),
-        });
+        let (fingerprint, coalesce_fingerprint, draft_key) = if task.r#async {
+            Default::default()
+        } else {
+            let fingerprint = super::ask_dedup::fingerprint(&task);
+            let coalesce = super::ask_dedup::coalesce_fingerprint(&task);
+            // A kept draft matches the same question through its identifier, never its content.
+            let draft = crate::history::DraftKey {
+                session_key: session_key.clone(),
+                fingerprint: coalesce.clone(),
+            };
+            (fingerprint, coalesce, Some(draft))
+        };
         let popup_kind = task.popup_kind();
-        let quick_reply = super::away::is_agent_ask(&task);
+        let quick_reply = !task.r#async && super::away::is_agent_ask(&task);
         // One of the setup wizard's own test questions (`docs/plans/onboarding.md` §4.1).
         let probe = crate::onboarding::probe::parse_probe_id(task.native_request_id.as_deref());
-        let held = crate::agents::failure::is_card_id(task.native_request_id.as_deref());
+        let held =
+            task.r#async || crate::agents::failure::is_card_id(task.native_request_id.as_deref());
         let quiet_feedback =
             crate::agents::failure::is_feedback_id(task.native_request_id.as_deref());
 
@@ -576,6 +581,7 @@ impl RequestRegistry {
         request.single = task.single;
         request.output_format = task.output_format;
         request.whats_next = task.whats_next;
+        request.r#async = task.r#async;
         // A Stop confirmation of a project lists the project's live todo queue like What's next does
         // (docs/specs/todo-list-actions.md D10); with no project there is no queue to list or add to.
         request.todo_queue =
@@ -610,7 +616,7 @@ impl RequestRegistry {
             },
             // A wizard test question never joins the reply history. The task keeps
             // `record_history` as sent: turning it off would make `popup_kind()` a Stop card.
-            task.record_history && probe.is_none(),
+            task.record_history && !task.r#async && probe.is_none(),
         );
         if let Some(source) = interjection_source {
             coordinator.set_interjection_source(source);
@@ -1052,7 +1058,9 @@ impl RequestRegistry {
     pub fn waiting_for_session(&self, session: &str) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.by_id.values().any(|entry| {
-            entry.agent_session_id.as_deref() == Some(session) && !entry.coordinator.is_finalizing()
+            !entry.request().r#async
+                && entry.agent_session_id.as_deref() == Some(session)
+                && !entry.coordinator.is_finalizing()
         }) || inner
             .confirm_by_id
             .values()
@@ -1068,6 +1076,7 @@ impl RequestRegistry {
             inner
                 .by_id
                 .values()
+                .filter(|entry| !entry.request().r#async)
                 .filter_map(|entry| {
                     entry
                         .agent_session_id
@@ -1495,6 +1504,37 @@ mod tests {
             "agentSessionId": session,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn notes_are_held_and_visible_without_marking_the_agent_as_waiting() {
+        let registry = RequestRegistry::new();
+        let mut note = ask_task(Some("session"), "");
+        note.r#async = true;
+        assert!(super::super::ask_dedup::session_key(&note).is_none());
+        note.native_request_id = Some("note/original".into());
+        note.agent_pid = Some(47);
+        note.select_only = true;
+        note.single = true;
+        let (entry, _rx) = registry.create(note, Some("session".into()));
+        assert!(entry.held);
+        assert!(entry.request().r#async);
+        assert!(!entry.request().quick_reply);
+        assert!(entry.request().quick_replies.is_empty());
+        assert!(!entry.request().annotatable);
+        assert!(!entry.coordinator.records_history());
+        assert!(entry.show.draft_key.is_none());
+        assert!(entry.session_key.is_none());
+        assert_eq!(registry.active_count(), 0);
+        assert_eq!(registry.in_flight_count(), 1);
+        assert_eq!(registry.escalated_waiting(), 0);
+        assert!(registry.in_flight_agent_pids().is_empty());
+        assert!(registry.in_flight_agent_session_ids().is_empty());
+        assert!(registry.in_flight_agent_requests().is_empty());
+        assert!(!registry.waiting_for_session("session"));
+        let (ask, _ask_rx) = registry.create(ask_task(Some("session"), "Question"), None);
+        assert!(registry.waiting_for_session("session"));
+        assert_eq!(registry.in_flight_agent_requests()[0].1, ask.request_id);
     }
 
     #[test]

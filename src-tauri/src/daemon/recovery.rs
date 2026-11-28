@@ -1135,6 +1135,28 @@ mod tests {
         })
     }
 
+    #[test]
+    fn ordinary_task_keeps_the_legacy_recovery_bytes_and_hash() {
+        use sha2::{Digest, Sha256};
+        const LEGACY: &str = concat!(
+            r#"{"kind":"ask","task":{"message":{"text":"","files":[]},"#,
+            r#""questions":[{"message":"Question","predefinedOptions":[]}],"#,
+            r#""isMarkdown":false,"source":"test","lang":"en","project":"","#,
+            r#""selectOnly":false,"single":false,"outputFormat":"text","callerPid":0}}"#,
+        );
+        let request = make_request();
+        let bytes = serde_json::to_vec(&request.task).unwrap();
+        assert_eq!(bytes, LEGACY.as_bytes());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            "70f7e679c008b5a430b364c370862863142b7bff8de2ebde7fec7db34b9770a0"
+        );
+        let mut explicit_false: Value = serde_json::from_str(LEGACY).unwrap();
+        explicit_false["task"]["async"] = json!(false);
+        let task: Task = serde_json::from_value(explicit_false).unwrap();
+        assert_eq!(serde_json::to_vec(&task).unwrap(), bytes);
+    }
+
     #[tokio::test]
     async fn an_im_answer_waits_for_storage_to_recover_before_finishing() {
         use crate::channels::conversation::{MessagingChannel, QuestionCtx, QuestionOutcome};
