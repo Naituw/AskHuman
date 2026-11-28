@@ -19,6 +19,7 @@ use crate::config::DingTalkChannelConfig;
 use crate::dingtalk::card;
 use crate::dingtalk::client::DingTalkClient;
 use crate::dingtalk::router::{DdInbound, DdRouter, RoutedDd};
+use crate::dingtalk::select;
 use crate::dingtalk::textfile::{self, TextAction};
 use crate::i18n::{self, Lang};
 use crate::models::{ImageAttachment, MessagePrompt, QuestionAnswer};
@@ -281,7 +282,7 @@ impl MessagingChannel for DingTalkSession {
         }
         if let Some(answer) = saved.answer.take() {
             if let Some(id) = &saved.message_id {
-                mark_submitted(client, id, ctx.lang).await;
+                finalize_card(client, id, submitted_label(ctx), ctx.note).await;
             }
             return QuestionOutcome::Answered(answer);
         }
@@ -297,23 +298,25 @@ impl MessagingChannel for DingTalkSession {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         events.set_active(Some(&out_track_id), &user_id);
         if saved.message_id.is_none() {
-            let parameters = card::build_card_param_map_with_todo(
-                title,
-                ctx.text,
-                ctx.options,
-                ctx.single,
-                ctx.select_only,
-                i18n::tr(ctx.lang, "channel.dingtalkRecommended"),
-                i18n::tr(ctx.lang, "whatsNext.todoPrefix"),
-                i18n::tr(ctx.lang, "channel.dingtalkTodo"),
-            );
-            if let Err(error) = client
-                .create_and_deliver_card(
-                    &out_track_id,
-                    &template_id,
-                    parameters,
+            let (template_id, parameters, private) = if let Some(label) = ctx.note_option() {
+                (
+                    select::DEFAULT_SELECT_CARD_TEMPLATE_ID,
+                    select::build_note_param_map(
+                        i18n::tr(ctx.lang, "channel.noteCaption"),
+                        ctx.header,
+                        label,
+                    ),
+                    json!({}),
+                )
+            } else {
+                (
+                    template_id.as_str(),
+                    question_parameters(ctx, title),
                     card::build_card_private_map(),
                 )
+            };
+            if let Err(error) = client
+                .create_and_deliver_card(&out_track_id, template_id, parameters, private)
                 .await
             {
                 eprintln!("[dingding] card delivery failed: {error}");
@@ -358,15 +361,8 @@ impl MessagingChannel for DingTalkSession {
                 }
             };
             match event {
-                DdInbound::Card { data, ack } => match card::parse_card_submit(&data) {
-                    Some(reply)
-                        if reply.out_track_id == out_track_id && reply.user_id == user_id =>
-                    {
-                        let answer = QuestionAnswer {
-                            selected_options: restore_selected(reply.selected_indices, ctx.options),
-                            user_input: reply.user_input,
-                            ..Default::default()
-                        };
+                DdInbound::Card { data, ack } => {
+                    if let Some(answer) = card_answer(ctx, &data, &out_track_id, &user_id) {
                         if !ctx
                             .commit_response("dingding", &json!({"submission": answer}), preempt)
                             .await
@@ -374,14 +370,18 @@ impl MessagingChannel for DingTalkSession {
                             let _ = ack.send(json!({}));
                             break;
                         }
-                        let _ = ack.send_and_wait(card::submit_ack_success()).await;
+                        let response = if ctx.note {
+                            json!({})
+                        } else {
+                            card::submit_ack_success()
+                        };
+                        let _ = ack.send_and_wait(response).await;
                         submission = Some(answer);
-                    }
-                    _ => {
+                    } else {
                         let _ = ack.send(json!({}));
                     }
-                },
-                DdInbound::Bot(data) => {
+                }
+                DdInbound::Bot(data) if !ctx.note => {
                     if !bot_message_belongs(&data, &user_id) {
                         continue;
                     }
@@ -425,6 +425,7 @@ impl MessagingChannel for DingTalkSession {
                         });
                     }
                 }
+                DdInbound::Bot(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -436,7 +437,7 @@ impl MessagingChannel for DingTalkSession {
                 .commit_response("dingding", &json!({"answer": answer}), preempt)
                 .await
             {
-                mark_submitted(client, &out_track_id, ctx.lang).await;
+                finalize_card(client, &out_track_id, submitted_label(ctx), ctx.note).await;
                 events.clear_active(Some(&out_track_id), &user_id);
                 return QuestionOutcome::Answered(answer);
             }
@@ -458,13 +459,7 @@ impl MessagingChannel for DingTalkSession {
             }
             _ => i18n::tr(ctx.lang, "channel.ddCancelled").to_string(),
         };
-        let _ = client
-            .update_card_private(
-                &out_track_id,
-                json!({"submit_status": status}),
-                json!({"submitted": "true"}),
-            )
-            .await;
+        finalize_card(client, &out_track_id, &status, ctx.note).await;
         events.clear_active(Some(&out_track_id), &user_id);
         QuestionOutcome::Interrupted
     }
@@ -475,11 +470,61 @@ impl MessagingChannel for DingTalkSession {
     }
 }
 
-async fn mark_submitted(client: &DingTalkClient, id: &str, lang: Lang) {
+fn question_parameters(ctx: &QuestionCtx<'_>, title: &str) -> Value {
+    card::build_card_param_map_with_todo(
+        title,
+        ctx.text,
+        ctx.options,
+        ctx.single,
+        ctx.select_only,
+        i18n::tr(ctx.lang, "channel.dingtalkRecommended"),
+        i18n::tr(ctx.lang, "whatsNext.todoPrefix"),
+        i18n::tr(ctx.lang, "channel.dingtalkTodo"),
+    )
+}
+
+fn card_answer(
+    ctx: &QuestionCtx<'_>,
+    data: &Value,
+    id: &str,
+    user: &str,
+) -> Option<QuestionAnswer> {
+    if ctx.note {
+        let (track, option) = select::parse_select_action(data)?;
+        return (track == id
+            && data["userId"].as_str() == Some(user)
+            && option == select::NOTE_OPTION_ID)
+            .then(|| ctx.note_answer());
+    }
+    let reply = card::parse_card_submit(data)?;
+    if reply.out_track_id != id || reply.user_id != user {
+        return None;
+    }
+    Some(ctx.submitted_answer(
+        restore_selected(reply.selected_indices, ctx.options),
+        reply.user_input,
+    ))
+}
+
+fn submitted_label<'a>(ctx: &'a QuestionCtx<'_>) -> &'a str {
+    ctx.note_option()
+        .unwrap_or_else(|| i18n::tr(ctx.lang, "channel.ddSubmitted"))
+}
+
+async fn finalize_card(client: &DingTalkClient, id: &str, label: &str, note: bool) {
+    if note {
+        if let Err(error) = client
+            .update_card_private(id, select::build_select_final_param_map(label), json!({}))
+            .await
+        {
+            eprintln!("[dingding] failed to finalize note card: {error}");
+        }
+        return;
+    }
     let _ = client
         .update_card_private(
             id,
-            json!({"submit_status": i18n::tr(lang, "channel.ddSubmitted")}),
+            json!({"submit_status": label}),
             json!({"submitted": "true"}),
         )
         .await;
@@ -515,6 +560,9 @@ async fn ask_question_text(
     ctx: &QuestionCtx<'_>,
     preempt: &Preemption,
 ) -> QuestionOutcome {
+    if ctx.note {
+        return QuestionOutcome::Lost;
+    }
     let saved = match ctx.saved::<QuestionProgress>("dingding") {
         Ok(saved) => saved,
         Err(_) => return QuestionOutcome::Lost,
@@ -1003,5 +1051,72 @@ mod tests {
             restore_selected(vec![0, 5], &options),
             vec!["A".to_string()]
         );
+    }
+
+    #[test]
+    fn dingding_ask_baseline() {
+        for (text, option, expected) in [
+            (
+                "Confirm the change?",
+                "Continue",
+                concat!(
+                    r#"{"allow_input":"false","markdown":"Confirm the change?","options":"[{\"id\":0,\"md\":\"<font "#,
+                    r#"sizeToken=common_h5_text_style__font_size>Continue</font>\"}]","single":"true","submit_status"#,
+                    r#"":"","title":"Question · Codex"}"#,
+                ),
+            ),
+            (
+                "",
+                "Received",
+                concat!(
+                    r#"{"allow_input":"false","markdown":"","options":"[{\"id\":0,\"md\":\"<font sizeToken=common_h5"#,
+                    r#"_text_style__font_size>Received</font>\"}]","single":"true","submit_status":"","title":"Quest"#,
+                    r#"ion · Codex"}"#,
+                ),
+            ),
+        ] {
+            let options = [crate::models::OptionItem::new(option, false)];
+            let ctx = crate::channels::conversation::presentation_fixture(text, &options);
+            let output = question_parameters(&ctx, ctx.header);
+            assert_eq!(output.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_note_uses_the_selection_template_and_accepts_only_its_choice() {
+        for (lang, caption, label) in [
+            (Lang::En, "Note · no reply needed", "Received"),
+            (Lang::Zh, "留言 · 无需回复", "已收到"),
+        ] {
+            let options = [OptionItem::new(label, false)];
+            let mut ctx = crate::channels::conversation::presentation_fixture("", &options);
+            ctx.note = true;
+            ctx.lang = lang;
+            let params =
+                select::build_note_param_map(i18n::tr(lang, "channel.noteCaption"), "Codex", label);
+            assert_eq!(params["title"], caption);
+            assert_eq!(params["btn_text"], label);
+            assert_eq!(params["finalized"], "false");
+            assert!(params.get("markdown").is_none());
+            let rows: Value =
+                serde_json::from_str(params["loop_object_list"].as_str().unwrap()).unwrap();
+            assert_eq!(rows, json!([{"option_md": "Codex", "sid": "0"}]));
+            let mut callback = json!({
+                "outTrackId": "note-fixture",
+                "userId": "fixture-user",
+                "value": { "cardPrivateData": { "actionIds": ["select"], "params": { "sid": rows[0]["sid"] } } }
+            });
+            let answer = card_answer(&ctx, &callback, "note-fixture", "fixture-user").unwrap();
+            assert_eq!(answer.selected_options, [label]);
+            assert!(answer.user_input.is_none());
+            assert!(card_answer(&ctx, &callback, "note-other", "fixture-user").is_none());
+            assert!(card_answer(&ctx, &callback, "note-fixture", "other-user").is_none());
+            callback["value"]["cardPrivateData"]["params"]["sid"] = json!("2");
+            assert!(card_answer(&ctx, &callback, "note-fixture", "fixture-user").is_none());
+            assert_eq!(
+                select::build_select_final_param_map(submitted_label(&ctx)),
+                json!({"finalized": "true", "final_label": label}),
+            );
+        }
     }
 }
