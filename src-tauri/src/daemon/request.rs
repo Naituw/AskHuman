@@ -932,6 +932,11 @@ impl RequestRegistry {
         inner.by_id.values().filter(|entry| !entry.held).count() + inner.confirm_by_id.len()
     }
 
+    /// Looks up a live question or note by its request ID.
+    pub fn ask(&self, request_id: &str) -> Option<Arc<RequestEntry>> {
+        self.inner.lock().unwrap().by_id.get(request_id).cloned()
+    }
+
     /// Cards the daemon holds for the user (see `RequestEntry::held`).
     pub fn held_count(&self) -> usize {
         let inner = self.inner.lock().unwrap();

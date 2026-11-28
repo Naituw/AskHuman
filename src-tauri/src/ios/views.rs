@@ -277,6 +277,8 @@ pub fn ask_view(
             todo_queue: request.todo_queue,
             quick_replies: request.quick_replies.clone(),
             annotatable: request.annotatable,
+            r#async: request.r#async,
+            reply_mode: None,
         }),
         confirm: None,
     };
@@ -418,6 +420,8 @@ mod tests {
         assert_eq!(view.project.key, "/Users/me/work/HumanInLoop");
         let ask = view.ask.unwrap();
         assert!(ask.is_markdown && ask.single && !ask.select_only);
+        assert!(!ask.r#async);
+        assert_eq!(ask.reply_mode, None);
         assert_eq!(ask.questions[0].options[1].text, "b");
         assert!(ask.questions[0].options[1].recommended);
         assert!(built.assets.is_empty());
@@ -439,6 +443,17 @@ mod tests {
         let ask = ask_view(&request, &origin(), 0).view.ask.unwrap();
         assert!(ask.annotatable);
         assert_eq!(serde_json::to_value(ask).unwrap()["annotatable"], true);
+    }
+
+    #[test]
+    fn note_views_leave_live_reply_mode_for_the_gateway() {
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        request.r#async = true;
+        request.annotatable = true;
+        request.reply_mode = Some(crate::models::ReplyMode::Wake);
+        let ask = ask_view(&request, &origin(), 0).view.ask.unwrap();
+        assert!(ask.r#async && ask.annotatable);
+        assert_eq!(ask.reply_mode, None);
     }
 
     #[test]

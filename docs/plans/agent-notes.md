@@ -329,3 +329,14 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 附件小方块从 `HistoryDetail.vue` 抽成 `HistoryAttachments.vue`，Agent 的附件与回复的附件共用，逻辑与样式没改（只把对 `images.urls` 的取用改成由父级传入）。
   - 送达方式只有 `插话` 与 `唤醒`：规格 N3 里写的「并进答案」记的是回复那一刻的走法，后来被并进答案也不回头改（见 P1b-2），所以界面上没有第三种。
 - 验证：`vitest` 全量 151 个文件、2284 条通过（新增详情、列表徽标与搜索、附件事实各一组），`vue-tsc` 干净；在浏览器里用真实的 `HistoryView` 加 mock IPC 看了只确认、插话、带附件与附注的唤醒三种条目（中英、浅深色）。没验：真实历史窗口里的原生渲染、回复附件的预览面板与右键菜单、Windows 与 Linux。
+
+### P2-Rust 手机一侧的 Rust 通路（2026-11-29）
+
+- 按计划做的：§6.1。`Caps.notes`、`AskView.async` 与 `replyMode`、`AnswerSubmit.wake`，都是可选字段，缺省时线上字节与今天相同；手机的回答入口对留言先走 `notes::route_reply`（与弹窗同一个路由），再提交决定与回执；被拒绝时回 `invalid` 加 `needsWake` / `unavailable`。回复模式随 `request.new`（内联时）与 `request.get` 的 `request.full` 带出，每次现算，不进内容哈希；推送与收件箱快照只带摘要，不带模式。
+- 与计划的差异（指挥者定）：
+  - 网关 actor 不在回答的路径上等原生发送：对留言，`on_answer_submit` 把路由放进 `spawn_then`，回来再提交决定；同一 `client_msg_id` 的重复提交在路由期间合并为同一次确认（`note_answers_inflight`）；恢复操作的守卫一直持有到决定与回执一起落库。因此 `on_answer_submit`、`on_confirm_decide`、`resolve`、`tick_requests` 不再是 `async`。
+  - 手机路径的回复、回执与决定一次落库：`Coordinator::try_submit_identified` 多收 `note_reply`，与弹窗一样把路由结果写进决定；「已路由的内容不再重复渲染」的清理（回答与附注）挪进 `Coordinator::try_submit_inner`，两条路径共用。
+  - `answer_hash` 只在 `wake` 为真时才算进它：不带 `wake` 的回答哈希与今天逐字节相同（测试钉了一个具体的值），确认唤醒后的重发是另一条日志。
+  - `build_answers` 对纯选项问题拒绝文字与附件的规则对留言放开（留言带的就是回复内容）。
+  - `AskSink` 的 `try_submit` 与 `set_directive` 删了：整条路径只用 `try_submit_identified`，另两个已无调用，`Coordinator::set_directive` 只留给测试。`Reject::into_popup_error` 改名 `into_reason`，两个客户端共用。
+- 验证：全量 `cargo test` 3732 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净。没验：真实手机里的收发、真实 Agent 里的唤醒与插话送达、三种投递（内联 / 紧凑 / 恢复）下的回复模式（只有确定性测试）。手机的历史视图是下一步（P2c）。

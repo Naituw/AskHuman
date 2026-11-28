@@ -47,6 +47,11 @@ pub struct TestHost {
     pub slot: Mutex<SlotInfo>,
     pub agents: Mutex<Vec<AgentView>>,
     pub frames: Mutex<HashMap<String, FrameData>>,
+    pub note_modes: Mutex<HashMap<String, crate::models::ReplyMode>>,
+    /// The scripted answer from the daemon's note router and the requests it received.
+    pub note_route: Mutex<Result<Option<crate::history::NoteReply>, String>>,
+    pub note_route_delay_ms: AtomicU64,
+    pub note_routes: Mutex<Vec<(String, ChannelResult, bool)>>,
     /// What `interject` answers; `None` means "queued, one pending".
     pub interject_result: Mutex<Option<InterjectResult>>,
     pub interject_delay_ms: AtomicU64,
@@ -197,6 +202,10 @@ impl TestHost {
             }),
             agents: Mutex::new(Vec::new()),
             frames: Mutex::new(HashMap::new()),
+            note_modes: Mutex::new(HashMap::new()),
+            note_route: Mutex::new(Ok(None)),
+            note_route_delay_ms: AtomicU64::new(0),
+            note_routes: Mutex::new(Vec::new()),
             interject_result: Mutex::new(None),
             interject_delay_ms: AtomicU64::new(0),
             interject_ids: Mutex::new(Vec::new()),
@@ -344,7 +353,29 @@ impl Host for TestHost {
             lean_agents: true,
             binary: self.binary_supported.load(Ordering::SeqCst),
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
+            notes: true,
         }
+    }
+
+    fn note_reply_mode(&self, request_id: &str) -> Option<crate::models::ReplyMode> {
+        self.note_modes.lock().unwrap().get(request_id).copied()
+    }
+
+    async fn route_note_reply(
+        &self,
+        request_id: &str,
+        result: &ChannelResult,
+        wake: bool,
+    ) -> Result<Option<crate::history::NoteReply>, String> {
+        self.note_routes
+            .lock()
+            .unwrap()
+            .push((request_id.to_owned(), result.clone(), wake));
+        let delay = self.note_route_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        self.note_route.lock().unwrap().clone()
     }
 
     fn preview_maker(&self) -> Arc<dyn crate::ios::preview::PreviewMaker> {
@@ -628,13 +659,15 @@ impl PushClient for FakePusher {
 
 pub struct FakeAsk {
     pub unavailable: AtomicBool,
+    pub recovery: Mutex<Option<Arc<crate::daemon::recovery::RequestContext>>>,
     pub results: Mutex<Vec<ChannelResult>>,
+    pub note_replies: Mutex<Vec<Option<crate::history::NoteReply>>>,
+    pub receipts: Mutex<Vec<crate::daemon::recovery::Receipt>>,
     pub win: AtomicBool,
     pub lost: Mutex<Vec<String>>,
     /// Channel that decided the request; like the real coordinator, unset until somebody did.
     pub decided: Mutex<Option<String>>,
-    /// Every call of `set_directive`, in order: the directive stashed for the answer, then `None`
-    /// when another surface won.
+    /// Directive updates in order: the directive for the answer, then `None` if it lost.
     pub directives: Mutex<Vec<Option<crate::daemon::away::Directive>>>,
 }
 
@@ -642,7 +675,10 @@ impl FakeAsk {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             unavailable: AtomicBool::new(false),
+            recovery: Mutex::new(None),
             results: Mutex::new(Vec::new()),
+            note_replies: Mutex::new(Vec::new()),
+            receipts: Mutex::new(Vec::new()),
             win: AtomicBool::new(true),
             lost: Mutex::new(Vec::new()),
             decided: Mutex::new(None),
@@ -652,14 +688,32 @@ impl FakeAsk {
 }
 
 impl AskSink for FakeAsk {
-    fn try_submit(&self, result: ChannelResult) -> bool {
-        if self.unavailable.load(Ordering::SeqCst) {
-            return false;
+    fn operation(&self) -> Result<Option<crate::daemon::recovery::Operation>, ()> {
+        self.recovery
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|context| context.operation().ok_or(()))
+            .transpose()
+    }
+
+    fn try_submit_identified(
+        &self,
+        result: ChannelResult,
+        receipt: &crate::daemon::recovery::Receipt,
+        directive: Option<crate::daemon::away::Directive>,
+        note_reply: Option<crate::history::NoteReply>,
+    ) -> bool {
+        let carries_directive =
+            directive.is_some() && result.action == crate::models::ChannelAction::Send;
+        if carries_directive {
+            self.directives.lock().unwrap().push(directive);
         }
-        self.results.lock().unwrap().push(result);
-        let won = self.win.load(Ordering::SeqCst);
-        *self.decided.lock().unwrap() = Some(if won { "ios" } else { "popup" }.into());
-        won
+        let accepted = self.submit(result, receipt, note_reply);
+        if !accepted && carries_directive {
+            self.directives.lock().unwrap().push(None);
+        }
+        accepted
     }
 
     fn winner(&self) -> Option<String> {
@@ -669,9 +723,26 @@ impl AskSink for FakeAsk {
     fn surface_lost(&self, reason: &str) {
         self.lost.lock().unwrap().push(reason.to_string());
     }
+}
 
-    fn set_directive(&self, directive: Option<crate::daemon::away::Directive>) {
-        self.directives.lock().unwrap().push(directive);
+impl FakeAsk {
+    fn submit(
+        &self,
+        result: ChannelResult,
+        receipt: &crate::daemon::recovery::Receipt,
+        note_reply: Option<crate::history::NoteReply>,
+    ) -> bool {
+        if self.unavailable.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.results.lock().unwrap().push(result);
+        let won = self.win.load(Ordering::SeqCst);
+        *self.decided.lock().unwrap() = Some(if won { "ios" } else { "popup" }.into());
+        if won {
+            self.note_replies.lock().unwrap().push(note_reply);
+            self.receipts.lock().unwrap().push(receipt.clone());
+        }
+        won
     }
 }
 
@@ -801,6 +872,8 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
             whats_next: false,
             todo_queue: false,
             quick_replies: Vec::new(),
+            r#async: false,
+            reply_mode: None,
             annotatable: false,
         }),
         confirm: None,

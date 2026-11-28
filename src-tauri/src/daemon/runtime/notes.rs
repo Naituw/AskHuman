@@ -181,7 +181,8 @@ pub(super) enum Reject {
 }
 
 impl Reject {
-    pub(super) fn into_popup_error(self) -> String {
+    /// The wire reason shared by both clients, including the two mode corrections.
+    pub(super) fn into_reason(self) -> String {
         match self {
             Self::NeedsWake => "needsWake".into(),
             Self::Unavailable => "unavailable".into(),
@@ -190,7 +191,7 @@ impl Reject {
     }
 }
 
-/// Route the popup's reply before accepting the note's terminal decision.
+/// Route a reply before accepting the note's terminal decision.
 pub(super) async fn route_reply(
     state: &Arc<ServerState>,
     entry: &RequestEntry,
@@ -200,12 +201,13 @@ pub(super) async fn route_reply(
     route_reply_with(state, entry, result, wake, &LiveChats).await
 }
 
-const POPUP_SENDER: &str = "popup";
+// Both surfaces use the original sender key so a wake can be replayed from either surface.
+const NOTE_REPLY_SENDER: &str = "popup";
 const REPLY_PREFIX: &str = "note-reply/";
 
 /// Note replies already include their paths inside the shared attachment block.
 pub(super) fn has_formatted_attachments(message: &agent_control::Message<'_>) -> bool {
-    message.phone == POPUP_SENDER && message.message_id.starts_with(REPLY_PREFIX)
+    message.phone == NOTE_REPLY_SENDER && message.message_id.starts_with(REPLY_PREFIX)
 }
 
 async fn route_reply_with(
@@ -239,7 +241,7 @@ async fn route_reply_with(
 
     let lang = Lang::resolve(&entry.show.lang);
     let message_id = format!("{REPLY_PREFIX}{}", entry.request_id);
-    let id = agent_control::operation_id(POPUP_SENDER, &message_id);
+    let id = agent_control::operation_id(NOTE_REPLY_SENDER, &message_id);
     // A prior wake may already have delivered the reply. An explicit refusal did not.
     let prior_wake = state
         .agent_controls
@@ -318,7 +320,7 @@ async fn route_reply_with(
     let result = agent_control::send_with(
         state,
         agent_control::Message {
-            phone: POPUP_SENDER,
+            phone: NOTE_REPLY_SENDER,
             message_id: &message_id,
             kind: target.kind,
             sid: target.session,

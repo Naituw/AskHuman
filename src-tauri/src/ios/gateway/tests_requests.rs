@@ -93,6 +93,7 @@ fn answer(client_msg_id: &str, request_id: &str, answers: Vec<AnswerItem>) -> wi
         todo_ids: Vec::new(),
         directive: None,
         annotations: Vec::new(),
+        wake: false,
     }
 }
 
@@ -117,6 +118,261 @@ fn deliver_ask(fx: &Fixture, id: &str) -> Arc<FakeAsk> {
         assets: Vec::new(),
     });
     sink
+}
+
+fn deliver_note(fx: &Fixture, id: &str, size: usize) -> Arc<FakeAsk> {
+    let (mut ask, mut view) = sample_ask(id);
+    let original = Arc::make_mut(&mut ask);
+    original.r#async = true;
+    original.annotatable = true;
+    original.select_only = true;
+    original.single = true;
+    original.questions = vec![crate::models::Question::new(
+        String::new(),
+        vec![crate::models::OptionItem::new("Received", false)],
+    )];
+    let display = view.ask.as_mut().unwrap();
+    display.r#async = true;
+    display.annotatable = true;
+    display.select_only = true;
+    display.single = true;
+    display.message.text = "n".repeat(size);
+    display.questions = vec![wire::QuestionView {
+        text: String::new(),
+        options: vec![wire::OptionView {
+            text: "Received".into(),
+            recommended: false,
+            todo: false,
+        }],
+    }];
+    let sink = FakeAsk::new();
+    fx.gateway.deliver(DeliverRequest {
+        view,
+        sink: Sink::Ask(sink.clone()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: Vec::new(),
+    });
+    sink
+}
+
+#[tokio::test(start_paused = true)]
+async fn notes_get_fresh_live_modes_without_changing_content_or_ordinary_views() {
+    use crate::models::ReplyMode::{Interject, Wake};
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    assert!(phone.hello().await.caps.notes);
+    phone.clear_queue();
+    deliver_ask(&fx, "ordinary");
+    let ordinary = phone.recv(t::REQUEST_NEW).await.b["request"].clone();
+    assert!(ordinary["ask"].get("async").is_none());
+    assert!(ordinary["ask"].get("replyMode").is_none());
+    for _ in 0..2 {
+        phone
+            .send(&wire::RequestGet {
+                request_id: "ordinary".into(),
+            })
+            .await;
+        assert_eq!(phone.recv(t::REQUEST_FULL).await.b["request"], ordinary);
+    }
+
+    fx.host
+        .note_modes
+        .lock()
+        .unwrap()
+        .insert("note".into(), Wake);
+    deliver_note(&fx, "note", wire::INLINE_REQUEST_BYTES + 10);
+    let new: wire::RequestNew = phone.recv_body(t::REQUEST_NEW).await;
+    assert!(!new.full);
+    assert!(new.request.ask.as_ref().unwrap().r#async);
+    assert_eq!(new.request.ask.unwrap().reply_mode, Some(Wake));
+    let hash = new.request.content_hash;
+    for mode in [Interject, Wake] {
+        fx.host
+            .note_modes
+            .lock()
+            .unwrap()
+            .insert("note".into(), mode);
+        assert!(!phone.gets(t::REQUEST_NEW, Duration::from_millis(50)).await);
+        phone
+            .send(&wire::RequestGet {
+                request_id: "note".into(),
+            })
+            .await;
+        let full: wire::RequestFull = phone.recv_body(t::REQUEST_FULL).await;
+        assert_eq!(full.request.content_hash, hash);
+        let ask = full.request.ask.unwrap();
+        assert!(ask.r#async && ask.select_only && ask.single && ask.annotatable);
+        assert_eq!(ask.reply_mode, Some(mode));
+        assert_eq!(ask.questions[0].options[0].text, "Received");
+    }
+    phone.clear_queue();
+    phone.hello().await;
+    let snapshot = phone.recv(t::INBOX_SNAPSHOT).await.b;
+    let note = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "note")
+        .unwrap();
+    assert_eq!(note["contentHash"], hash);
+    assert!(note.get("ask").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_legacy_received_answer_acknowledges_the_note_without_a_reply() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    let sink = deliver_note(&fx, "note", 12);
+    let new = phone.recv(t::REQUEST_NEW).await.b;
+    assert_eq!(new["request"]["ask"]["async"], true);
+    assert_eq!(new["request"]["ask"]["replyMode"], "off");
+    let received = answer("ack", "note", vec![item(0, &[0], None)]);
+    assert!(received.to_value().get("wake").is_none());
+    phone.send(&received).await;
+    let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
+    assert_eq!(ack.status, "accepted");
+    assert_eq!(
+        sink.results.lock().unwrap()[0].answers[0].selected_options,
+        ["Received"]
+    );
+    assert_eq!(*sink.note_replies.lock().unwrap(), [None]);
+    assert_eq!(sink.receipts.lock().unwrap()[0].result.body, ack.to_value());
+    let routes = fx.host.note_routes.lock().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert!(!routes[0].2);
+    assert!(routes[0].1.answers[0].user_input.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn note_rejections_finish_the_journal_without_closing_the_card() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    let sink = deliver_note(&fx, "note", 12);
+    phone.recv(t::REQUEST_NEW).await;
+    for (index, (wake, reason)) in [
+        (false, "needsWake"),
+        (false, "unavailable"),
+        (true, "The native channel refused the message."),
+        (true, "Delivery could not be confirmed."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *fx.host.note_route.lock().unwrap() = Err(reason.into());
+        let mut reply = answer(
+            &format!("reply-{index}"),
+            "note",
+            vec![item(0, &[], Some("reply"))],
+        );
+        reply.wake = wake;
+        for _ in 0..2 {
+            phone.send(&reply).await;
+            let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
+            assert_eq!(ack.status, "invalid");
+            assert_eq!(ack.reason.as_deref(), Some(reason));
+        }
+        assert_eq!(fx.host.note_routes.lock().unwrap().len(), index + 1);
+        assert_eq!(fx.host.note_routes.lock().unwrap()[index].2, wake);
+        assert!(sink.results.lock().unwrap().is_empty());
+        phone
+            .send(&wire::RequestGet {
+                request_id: "note".into(),
+            })
+            .await;
+        assert_eq!(
+            phone
+                .recv_body::<wire::RequestFull>(t::REQUEST_FULL)
+                .await
+                .request
+                .id,
+            "note"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_routed_reply_commits_its_route_once_and_leaves_the_actor_responsive() {
+    use crate::daemon::recovery::{RequestContext, Store};
+    use crate::history::{NoteDelivery, NoteReply};
+    for delivery in [NoteDelivery::Interject, NoteDelivery::Wake] {
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone().await;
+        let sink = deliver_note(&fx, "note", 12);
+        let store = Store::open(&fx.dir.path().join("recovery.sqlite3")).unwrap();
+        let context = RequestContext::new(Arc::new(store), "note".into(), false);
+        *sink.recovery.lock().unwrap() = Some(context.clone());
+        phone.recv(t::REQUEST_NEW).await;
+        let routed = NoteReply {
+            delivery,
+            text: "Follow-up".into(),
+            attachments: Vec::new(),
+            annotations: vec![note("the passage", "why?")],
+        };
+        *fx.host.note_route.lock().unwrap() = Ok(Some(routed.clone()));
+        fx.host.note_route_delay_ms.store(2_000, Ordering::SeqCst);
+        // Wake consent may still result in an interjection if the Agent resumed before sending.
+        let mut reply = answer("reply", "note", vec![item(0, &[], Some("Follow-up"))]);
+        reply.annotations = routed.annotations.clone();
+        reply.wake = true;
+        phone.send(&reply).await;
+        assert_eq!(fx.host.note_routes.lock().unwrap().len(), 1);
+        phone.send(&reply).await;
+        phone
+            .send(&wire::RequestGet {
+                request_id: "note".into(),
+            })
+            .await;
+        phone.recv(t::REQUEST_FULL).await;
+        assert!(!context.is_quiescent());
+        assert!(sink.results.lock().unwrap().is_empty());
+        assert_eq!(fx.host.note_routes.lock().unwrap().len(), 1);
+        let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
+        assert_eq!(ack.status, "accepted");
+        assert!(context.is_quiescent());
+        assert_eq!(*sink.note_replies.lock().unwrap(), [Some(routed)]);
+        assert_eq!(sink.receipts.lock().unwrap()[0].result.body, ack.to_value());
+        let replay = async {
+            phone.send(&reply).await;
+            phone.recv_body::<wire::AnswerAck>(t::ANSWER_ACK).await
+        }
+        .await;
+        assert_eq!(replay, ack);
+        let routes = fx.host.note_routes.lock().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].0, "note");
+        assert_eq!(routes[0].1.annotations, reply.annotations);
+        assert!(routes[0].2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_select_only_request_still_rejects_text() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    let (mut ask, mut view) = sample_ask("ordinary");
+    Arc::make_mut(&mut ask).select_only = true;
+    view.ask.as_mut().unwrap().select_only = true;
+    let sink = FakeAsk::new();
+    fx.gateway.deliver(DeliverRequest {
+        view,
+        sink: Sink::Ask(sink.clone()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: Vec::new(),
+    });
+    phone.recv(t::REQUEST_NEW).await;
+    phone
+        .send(&answer("c", "ordinary", vec![item(0, &[], Some("reply"))]))
+        .await;
+    let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
+    assert_eq!(ack.status, "invalid");
+    assert_eq!(
+        ack.reason.as_deref(),
+        Some("this question accepts only the listed options")
+    );
+    assert!(sink.results.lock().unwrap().is_empty());
+    assert!(fx.host.note_routes.lock().unwrap().is_empty());
 }
 
 fn deliver_confirm(fx: &Fixture, id: &str, ttl_ms: i64) -> Arc<FakeConfirm> {
@@ -205,6 +461,7 @@ async fn cancel_is_forwarded_as_a_cancel() {
             todo_ids: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         })
         .await;
     let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
@@ -391,6 +648,7 @@ async fn notes_on_the_message_travel_with_the_answer_but_not_with_a_cancel() {
             todo_ids: Vec::new(),
             directive: None,
             annotations: vec![note("the passage", "why?")],
+            wake: false,
         })
         .await;
     let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
@@ -2024,8 +2282,16 @@ impl super::requests::AskSink for QuietFeedback {
     fn quiet_feedback(&self) -> bool {
         true
     }
-    fn try_submit(&self, answer: crate::models::ChannelResult) -> bool {
-        super::requests::AskSink::try_submit(&*self.0, answer)
+    fn try_submit_identified(
+        &self,
+        answer: crate::models::ChannelResult,
+        receipt: &crate::daemon::recovery::Receipt,
+        directive: Option<crate::daemon::away::Directive>,
+        note_reply: Option<crate::history::NoteReply>,
+    ) -> bool {
+        super::requests::AskSink::try_submit_identified(
+            &*self.0, answer, receipt, directive, note_reply,
+        )
     }
     fn winner(&self) -> Option<String> {
         super::requests::AskSink::winner(&*self.0)

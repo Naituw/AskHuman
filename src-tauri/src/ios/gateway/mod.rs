@@ -77,9 +77,8 @@ use support::{Dedup, Outbox};
 
 // ---------------------------------------------------------------- host
 
-/// What the gateway needs to know about the daemon around it. Everything beyond the first four
-/// methods has a conservative default (nothing to show, nothing allowed), so a host only
-/// implements what it supports.
+/// What the gateway needs to know about the daemon around it. Optional capabilities have
+/// conservative defaults, so a host only implements what it supports.
 // clippy 1.99 reports `double_must_use` on the methods `async_trait` generates; nothing in this
 // trait carries `#[must_use]` itself.
 #[allow(clippy::double_must_use)]
@@ -122,6 +121,15 @@ pub trait Host: Send + Sync + 'static {
     /// Display name of this Mac on the phone.
     fn mac_name(&self) -> String;
     fn caps(&self) -> Caps;
+    /// The current reply mode of a note, independent of its stored content.
+    fn note_reply_mode(&self, request_id: &str) -> Option<crate::models::ReplyMode>;
+    /// Route the note reply before the gateway commits the decision and its receipt.
+    async fn route_note_reply(
+        &self,
+        request_id: &str,
+        result: &crate::models::ChannelResult,
+        wake: bool,
+    ) -> Result<Option<crate::history::NoteReply>, String>;
     /// Whether iOS is the active channel slot and whether the slot follows `/here` automatically.
     fn slot(&self) -> SlotInfo;
 
@@ -987,7 +995,7 @@ impl Actor {
                 resolution,
                 done,
             } => {
-                self.resolve(&request_id, resolution).await;
+                self.resolve(&request_id, resolution);
                 if let Some(done) = done {
                     let _ = done.send(());
                 }
@@ -1333,11 +1341,11 @@ impl Actor {
             }
             t::ANSWER_SUBMIT => {
                 let submit = body!(wire::AnswerSubmit);
-                self.on_answer_submit(phone_id, submit).await;
+                self.on_answer_submit(phone_id, submit);
             }
             t::CONFIRM_DECIDE => {
                 let decide = body!(wire::ConfirmDecide);
-                self.on_confirm_decide(phone_id, decide).await;
+                self.on_confirm_decide(phone_id, decide);
             }
             t::ASSET_GET => match serde_json::from_value::<wire::AssetGet>(plain.b.clone()) {
                 Ok(get) => self.on_asset_get(phone_id, get, wire_len),
@@ -1770,7 +1778,7 @@ impl Actor {
             }
         }
         self.tick_pairing(now).await;
-        self.tick_requests(now).await;
+        self.tick_requests(now);
         self.prune_uploads(now);
         self.tick_slot();
         self.tick_away();

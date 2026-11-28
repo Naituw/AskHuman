@@ -147,8 +147,8 @@ impl Coordinator {
         assert!(self.interjection_source.set(source).is_ok());
     }
 
-    /// Stashes (or, with `None`, drops) the directive of the answer being submitted. Set before the
-    /// race is decided and dropped again by the surface that did not win.
+    /// Supplies a directive directly to the daemon's outcome tests.
+    #[cfg(test)]
     pub fn set_directive(&self, directive: Option<crate::daemon::away::Directive>) {
         *self.directive.lock().unwrap() = directive;
     }
@@ -340,8 +340,9 @@ impl Coordinator {
         result: ChannelResult,
         receipt: &crate::daemon::recovery::Receipt,
         directive: Option<crate::daemon::away::Directive>,
+        note_reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, Some(receipt), directive, None)
+        self.try_submit_inner(result, None, Some(receipt), directive, note_reply)
     }
 
     /// Continue a decision that was saved before the preceding daemon could finish delivery.
@@ -393,6 +394,11 @@ impl Coordinator {
         } else {
             None
         };
+        if note_reply.is_some() {
+            // The routed reply already owns its materialized files and cleaned annotations.
+            result.answers.clear();
+            result.annotations.clear();
+        }
         if request
             .message
             .development
