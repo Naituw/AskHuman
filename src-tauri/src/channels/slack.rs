@@ -306,7 +306,7 @@ impl MessagingChannel for SlackSession {
                 }
             }
         };
-        events.set_active(Some(&message_ts), &user_id);
+        register_card(events, ctx, &message_ts, &user_id);
         let attachments = AttachmentProgress::new(ctx, "slack", &saved);
         let mut downloads = attachments
             .pending()
@@ -411,7 +411,7 @@ impl MessagingChannel for SlackSession {
                         .is_ok();
                     submission = Some(answer);
                 }
-                SlInbound::Message(event) if !ctx.note => {
+                SlInbound::Message(event) => {
                     if event_user(&event) != user_id {
                         continue;
                     }
@@ -456,7 +456,6 @@ impl MessagingChannel for SlackSession {
                         });
                     }
                 }
-                SlInbound::Message(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -958,6 +957,10 @@ fn ext_of(name: &str) -> &str {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
+}
+
+pub(super) fn register_card(events: &RoutedSl, ctx: &QuestionCtx<'_>, card: &str, sender: &str) {
+    events.set_active(Some(card), ctx.loose_message_sender(sender));
 }
 
 #[cfg(test)]

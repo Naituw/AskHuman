@@ -281,7 +281,7 @@ impl MessagingChannel for FeishuSession {
                 }
             },
         };
-        events.set_active(Some(&message_id), &open_id);
+        register_card(events, ctx, &message_id, &open_id);
         let attachments = AttachmentProgress::new(ctx, "feishu", &saved);
         let mut downloads = attachments
             .pending()
@@ -372,7 +372,7 @@ impl MessagingChannel for FeishuSession {
                         }
                     }
                 }
-                FsInbound::Message(event) if !ctx.note => {
+                FsInbound::Message(event) => {
                     if event_open_id(&event) != open_id {
                         continue;
                     }
@@ -406,7 +406,6 @@ impl MessagingChannel for FeishuSession {
                         });
                     }
                 }
-                FsInbound::Message(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -973,6 +972,10 @@ fn ext_of(name: &str) -> &str {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
+}
+
+pub(super) fn register_card(events: &RoutedFs, ctx: &QuestionCtx<'_>, card: &str, sender: &str) {
+    events.set_active(Some(card), ctx.loose_message_sender(sender));
 }
 
 #[cfg(test)]
