@@ -59,6 +59,15 @@ pub enum OutputFormat {
     Json,
 }
 
+/// How a reply to a note can reach its original Agent at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplyMode {
+    Interject,
+    Wake,
+    Off,
+}
+
 /// 一次提问请求：一个共享 Message（描述 + 附件）+ 一组问题（恒 ≥1）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +100,9 @@ pub struct AskRequest {
     /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// The daemon only supplies a reply mode for notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_mode: Option<ReplyMode>,
     /// The question's todo options are the project's live queue, not a snapshot taken when the
     /// request was made (`docs/specs/todo-list-actions.md` D10). What's next questions are live
     /// queues too and say so with `whats_next`; this marks a Stop confirmation that has a project.
@@ -166,6 +178,7 @@ impl AskRequest {
             output_format: OutputFormat::Text,
             whats_next: false,
             r#async: false,
+            reply_mode: None,
             todo_queue: false,
             escalated: None,
             quick_reply: true,

@@ -588,9 +588,9 @@ impl RequestRegistry {
             popup_kind == crate::ipc::PopupRequestKind::Stop && !task.project.trim().is_empty();
         request.escalated = escalated;
         request.quick_reply = quick_reply;
-        // Notes on the message go with an Agent's own questions (spec `message-annotations`
-        // N2); strict-choice takes the listed options only, so it takes no notes either.
-        request.annotatable = quick_reply && !request.select_only;
+        // A note offers annotations whenever its live reply mode allows composing a reply.
+        // Ordinary strict-choice questions still accept listed options only.
+        request.annotatable = task.r#async || (quick_reply && !request.select_only);
         request.setup_probe = probe.is_some();
         request.quick_replies = quick_replies_for(
             &request,
@@ -616,7 +616,7 @@ impl RequestRegistry {
             },
             // A wizard test question never joins the reply history. The task keeps
             // `record_history` as sent: turning it off would make `popup_kind()` a Stop card.
-            task.record_history && !task.r#async && probe.is_none(),
+            task.record_history && probe.is_none(),
         );
         if let Some(source) = interjection_source {
             coordinator.set_interjection_source(source);
@@ -1521,8 +1521,8 @@ mod tests {
         assert!(entry.request().r#async);
         assert!(!entry.request().quick_reply);
         assert!(entry.request().quick_replies.is_empty());
-        assert!(!entry.request().annotatable);
-        assert!(!entry.coordinator.records_history());
+        assert!(entry.request().annotatable);
+        assert!(entry.coordinator.records_history());
         assert!(entry.show.draft_key.is_none());
         assert!(entry.session_key.is_none());
         assert_eq!(registry.active_count(), 0);

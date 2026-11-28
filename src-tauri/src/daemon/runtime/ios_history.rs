@@ -258,6 +258,8 @@ mod tests {
             answers: Vec::new(),
             annotations: Vec::new(),
             draft: None,
+            r#async: false,
+            note_reply: None,
         }
     }
 

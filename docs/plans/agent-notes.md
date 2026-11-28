@@ -295,3 +295,28 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 关窗一次提交多条「已收到」时，某一条失败不拦着其余的：失败的那条留着，关窗对话框保持打开并显示原因。
   - 「添加待办」在所有回复模式下都在（设计图里它就在）。
 - 验证：`vitest` 全量 150 个文件、2275 条通过，`vue-tsc` 干净；在浏览器里用真实的 `PopupView` 与 `InboxSidebar` 加 mock IPC，逐态对照设计图（已收到、插话、唤醒确认、停用与深色、合并窗口、只剩留言的小窗），与图一致。没验：真实弹窗窗口里的原生缩放、标题栏关闭与 ⌘W、真实的回复模式刷新；Windows 与 Linux。
+
+### P1b-1 Rust 通路：接收与呈现（2026-11-29，`f2b2c841`）
+
+- 按计划做的：§4.1 至 §4.4 与对应的 §4.7 测试（隐藏的 `--async`、回执、`notes.rs` 的接收 / 持久 / 维护循环 / 恢复回执、离开与静音、各处豁免与 `held`）；回复模式、回复路由与历史留给 P1b-2。
+- 与计划的差异（指挥者定）：
+  - 没有恢复存储时，`--async` 返回错误（一条警告加退出码 1，不给回执），不退化成会阻塞 Agent 的普通提问；Agent 不会以为留言已送达。
+  - `ask-received` 钩子对留言照常触发（D4：到达方式与普通提问一致）。Worker 原先把它排除了，指挥者改回。
+  - `cursor_reports::maintain` 的循环抽成 `live_update::maintain_owned_asks(state, prefix)`，待阅汇报与留言共用，逻辑没改。
+  - `ask_dedup::session_key` 对留言返回空（留言不参与收敛）；离开引擎原先借它取会话键，现在 `away::session_key_of` 自带实现，行为不变，静音仍按会话拦下留言。
+- 验证：Worker 跑了聚焦测试 887 条，指挥者复跑聚焦 310 条，全部通过；`clippy`、`rustfmt` 干净。全量 `cargo test` 在 P1b-2 之后统一跑。没验：真实弹窗里的回退单选项卡、真实 Daemon 重启后重现。
+
+### P1b-2 Rust 通路：回复模式、回复路由与历史（2026-11-29）
+
+- 按计划做的：§4.5（`notes::reply_mode`，找不到会话 / 无原生通道 / 不支持的 Agent 为 `Off`，工作中或卡在别的请求上为 `Interject`，空闲或已结束为 `Wake`）、§4.6（`notes::route_reply`：没有内容 → `Ack`；`Interject` 入队；`Wake` 必须带 `wake`，否则 `needsWake`；`Off` → `unavailable`；两个方向的竞态）、§4.8 弹窗部分（`ReplyMode`、`AskRequest.replyMode`、`AgentResolved.replyMode`、`ClientMsg::Answer.wake`、Tauri `submit_popup` 的 `wake`），以及需求 N3 的留言历史。都是可选字段，不抬 `PROTOCOL_VERSION`；`wake` 缺省时 `Answer` 的字节与今天逐字节相同。
+- 与计划的差异：
+  - 回复进队列是同步检查点：`InterjectStore::append_with_reply` 返回 `Result`，存盘失败就不入队、卡片留着（不会出现「留言已处理、回复却丢了」）；`InterjectReply` 多一个可选的 `note_id`，旧存盘文件照常读。投递给等待中的 hook 之前先存盘，成功交给 hook 后再存一次把条目去掉。
+  - 回复的原因与「已收到」在同一个决定里落库：`Coordinator::try_submit_note` 把路由结果（`note_reply`）写进恢复库的决定，重启后接着走，历史条目也由它记。
+  - 唤醒靠 `note-reply/<request_id>` 幂等：已有原生回执就直接复用（重试不重发）；明确被拒后 Agent 若回到工作态，下一次提交按插话送达；结果未知则卡片留着、不发第二次。预检被拒（`stateChanged`）且 Agent 已在工作时，退为插话（D21 的第一个方向）。
+  - 历史条目新增可选的 `async` 与 `noteReply`（`delivery`、`text`、`attachments`、`annotations`）。`delivery` 记提交那一刻用的路线，之后即使被并进答案也不回头改；取消的留言不进历史；`recent_sends` 与 `count_sends_after` 不计留言；`--show-last` 不显示。
+  - `prompts::interjection_entry_body` 从 hook 的排版里抽出来，hook 与原生唤醒共用，满足 N13（同一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / 附件）。
+  - 共享弹窗的 `Inbox::activate` 对留言补发 `PopupFocused`，Daemon 因此在用户切到这张卡时重算并重发回复模式（独立弹窗本来就有）。
+  - `annotatable` 对所有留言为真，由回复模式在客户端决定能不能用。
+- 指挥者复核时去掉了 Worker 为「P1b-1 之前存下的留言」加的 `annotatable` 补写（留言从没发布过，没有这样的存量）。
+- 已接受的重复窗口：队列已写入、决定尚未落库时崩溃，重试会再入队一次回复，不会丢（计划 §4.6）。另一个界面在原生唤醒过程中先确认了同一条留言时，由先接受的决定记历史。
+- 验证：全量 `cargo test` 3723 通过、0 失败、12 忽略（另一个测试二进制 15 通过），`clippy --all-targets -D warnings`、`cargo fmt --check` 干净。没验：真实弹窗里的回复模式刷新与提交、真实 Agent 里的唤醒送达、重复窗口。手机一侧（`ios/**`）没动，属于 P2。

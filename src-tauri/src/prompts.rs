@@ -337,21 +337,7 @@ fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
             if index > 0 {
                 prompt.push_str("\n\n");
             }
-            let mut tags = Vec::new();
-            if let Some(quote) = &entry.in_reply_to {
-                tags.push(format!("<in_reply_to>\n{quote}\n</in_reply_to>"));
-            }
-            if entry.in_reply_to.is_none() || !entry.message.is_empty() {
-                tags.push(format!(
-                    "<user_message>\n{}\n</user_message>",
-                    entry.message
-                ));
-            }
-            if !entry.annotations.is_empty() {
-                tags.push(interjection_annotations(&entry.annotations));
-            }
-            prompt.push_str(&tags.join("\n"));
-            push_hook_attachments(&mut prompt, &entry.attachments);
+            prompt.push_str(&interjection_entry_body(entry));
         }
     } else {
         let message = entries
@@ -371,6 +357,26 @@ fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
         "\n\nAdjust your plan if needed. If anything is unclear, ask the user as instructed.",
     );
     prompt
+}
+
+/// A structured entry shared by hooks and the native channel that wakes a session.
+pub(crate) fn interjection_entry_body(entry: &Interjection) -> String {
+    let mut tags = Vec::new();
+    if let Some(quote) = &entry.in_reply_to {
+        tags.push(format!("<in_reply_to>\n{quote}\n</in_reply_to>"));
+    }
+    if entry.in_reply_to.is_none() || !entry.message.is_empty() {
+        tags.push(format!(
+            "<user_message>\n{}\n</user_message>",
+            entry.message
+        ));
+    }
+    if !entry.annotations.is_empty() {
+        tags.push(interjection_annotations(&entry.annotations));
+    }
+    let mut body = tags.join("\n");
+    push_hook_attachments(&mut body, &entry.attachments);
+    body
 }
 
 fn push_hook_attachments(prompt: &mut String, attachments: &[FileAttachment]) {

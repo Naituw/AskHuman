@@ -3874,6 +3874,35 @@ async fn handle_gui(token: String, reader: Reader, w: Writer, state: &Arc<Server
     }
 }
 
+/// Merge popup identity pushed by the process walk with the registered session's identity.
+fn popup_resolved_agent(state: &ServerState, entry: &RequestEntry) -> request::ResolvedAgent {
+    let pushed = entry
+        .resolved_agent
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_default();
+    let registered = entry
+        .agent_session_id
+        .as_deref()
+        .and_then(|session_id| state.agents.focus_identity(session_id));
+    request::ResolvedAgent {
+        kind: pushed.kind.or_else(|| {
+            registered
+                .as_ref()
+                .map(|(kind, _, _)| kind.as_str().to_string())
+        }),
+        pid: pushed
+            .pid
+            .or_else(|| registered.as_ref().and_then(|(_, pid, _)| *pid)),
+        launch_id: pushed.launch_id.or_else(|| {
+            registered
+                .as_ref()
+                .and_then(|(_, _, launch_id)| launch_id.clone())
+        }),
+    }
+}
+
 /// 冷/热弹窗共用的「服务」尾段：登记 `entry.gui` 写端、下发 show、补发 AgentResolved/UpdateState，
 /// 随后读 GUI 答复 / 等取消通知，收尾清空 `entry.gui` 槽并结束写任务（→ Helper EOF 退出）。
 /// 冷路径由 `handle_gui` 在 token 握手后调用；热路径由 `handle_gui_warm` 在被领用后调用。
@@ -3918,38 +3947,19 @@ async fn serve_gui(
 
     // 方案5(b)：若调用方 agent 已异步解析完成（walk 早于本连接），握手即补发 AgentResolved
     // （覆盖「解析早于 helper 连接」竞态；解析晚于连接的情形由 spawn_agent_resolve 自行推送）。
-    let pushed = entry
-        .resolved_agent
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_default();
-    let registered = entry
-        .agent_session_id
-        .as_deref()
-        .and_then(|session_id| state.agents.focus_identity(session_id));
-    let resolved = request::ResolvedAgent {
-        kind: pushed.kind.or_else(|| {
-            registered
-                .as_ref()
-                .map(|(kind, _, _)| kind.as_str().to_string())
-        }),
-        pid: pushed
-            .pid
-            .or_else(|| registered.as_ref().and_then(|(_, pid, _)| *pid)),
-        launch_id: pushed.launch_id.or_else(|| {
-            registered
-                .as_ref()
-                .and_then(|(_, _, launch_id)| launch_id.clone())
-        }),
-    };
-    if resolved.kind.is_some() || resolved.pid.is_some() || resolved.launch_id.is_some() {
-        let _ = gui_tx.send(ServerMsg::AgentResolved {
-            request_id: Some(entry.request_id.clone()),
-            kind: resolved.kind,
-            pid: resolved.pid,
-            launch_id: resolved.launch_id,
-        });
+    if entry.request().r#async {
+        inbox::refresh_note_mode(state, &entry, &gui_tx);
+    } else {
+        let resolved = popup_resolved_agent(state, &entry);
+        if resolved.kind.is_some() || resolved.pid.is_some() || resolved.launch_id.is_some() {
+            let _ = gui_tx.send(ServerMsg::AgentResolved {
+                request_id: Some(entry.request_id.clone()),
+                kind: resolved.kind,
+                pid: resolved.pid,
+                launch_id: resolved.launch_id,
+                reply_mode: None,
+            });
+        }
     }
 
     // 握手即带上当前自更新态（有更新 / 待生效），使弹窗一打开就知道，无需等下次广播。
@@ -3996,6 +4006,7 @@ async fn serve_gui(
                         if request_id == entry.request_id =>
                     {
                         update_popup_focus(state, |focus| focus.claim(&request_id));
+                        inbox::refresh_note_mode(state, &entry, &gui_tx);
                     }
                     Ok(Some(ClientMsg::PopupDismissed { request_id }))
                         if request_id == entry.request_id =>
@@ -4012,6 +4023,7 @@ async fn serve_gui(
                         answers,
                         directive,
                         annotations,
+                        wake,
                         ..
                     })) => {
                         if answer_received {
@@ -4027,7 +4039,19 @@ async fn serve_gui(
                             },
                             ChannelAction::Cancel => ChannelResult::cancel("popup"),
                         };
-                        let won = entry.coordinator.try_submit_with_directive(result, directive);
+                        let won = match inbox::submit_ask_answer(state, &entry, result, directive, wake).await {
+                            Ok(won) => won,
+                            Err(error) => {
+                                if let Err(error) = gui_tx.send(ServerMsg::PopupSubmissionAck {
+                                    request_id: entry.request_id.clone(),
+                                    winner: None,
+                                    error: Some(error),
+                                }) {
+                                    log(&format!("cannot return note rejection: {error}"));
+                                }
+                                continue;
+                            }
+                        };
                         if entry.request().recovery.is_some() {
                             if !won && entry.coordinator.winner_channel_id().is_none() { continue; }
                             let _ = gui_tx.send(ServerMsg::PopupSubmissionAck { request_id: entry.request_id.clone(), winner: entry.coordinator.winner_channel_id(), error: None });
@@ -4648,6 +4672,7 @@ fn spawn_agent_resolve(
                     kind: resolved.kind,
                     pid: resolved.pid,
                     launch_id: resolved.launch_id,
+                    reply_mode: None,
                 });
                 // A trusted session can be available before its Agent family is resolved.
                 if entry.show.agent_kind.is_none() {

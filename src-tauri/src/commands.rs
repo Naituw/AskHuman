@@ -680,6 +680,9 @@ pub struct PushedAgent {
     pub kind: Option<String>,
     pub pid: Option<u32>,
     pub launch_id: Option<String>,
+    /// The last mode supplied for a note; ordinary asks omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_mode: Option<crate::models::ReplyMode>,
 }
 
 static PUSHED_AGENT: std::sync::OnceLock<std::sync::Mutex<PushedAgent>> =
@@ -690,8 +693,10 @@ fn pushed_agent_slot() -> &'static std::sync::Mutex<PushedAgent> {
 }
 
 /// GUI Helper 收到 daemon 的 `AgentResolved` 后写入此缓存（供弹窗挂载拉取初值 + 后续事件实时更新）。
-pub fn set_pushed_agent(agent: PushedAgent) {
+pub fn set_pushed_agent(mut agent: PushedAgent) {
     if let Ok(mut slot) = pushed_agent_slot().lock() {
+        // A later identity-only push still belongs to the same independent popup.
+        agent.reply_mode = agent.reply_mode.or(slot.reply_mode);
         *slot = agent;
     }
 }
@@ -709,6 +714,7 @@ pub fn popup_agent_resolved(
                 .ok_or("shared popup requires a request ID")?,
         )?;
         return Ok(PushedAgent {
+            reply_mode: show.interaction.ask().and_then(|ask| ask.reply_mode),
             kind: show.agent_kind,
             pid: show.agent_pid,
             launch_id: inbox.launch_id(&show.request_id),
@@ -1441,6 +1447,7 @@ pub async fn submit_popup(
     app: AppHandle,
     submission: PopupSubmission,
     request_id: Option<String>,
+    wake: Option<bool>,
 ) -> Result<(), String> {
     if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
         let id = request_id.ok_or("shared popup submission requires a request ID")?;
@@ -1453,6 +1460,7 @@ pub async fn submit_popup(
                     answers: submission.answers,
                     directive: submission.directive,
                     annotations: submission.annotations,
+                    wake: wake.unwrap_or_default(),
                 },
                 crate::app::popup_inbox::CompletionFeedback::Sent,
             )
@@ -1466,6 +1474,7 @@ pub async fn submit_popup(
                 answers: submission.answers,
                 directive: submission.directive,
                 annotations: submission.annotations,
+                wake: wake.unwrap_or_default(),
             })
             .await;
     }
@@ -1583,6 +1592,7 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
                 answers: Vec::new(),
                 directive: None,
                 annotations: Vec::new(),
+                wake: false,
             },
             InteractionRequest::Confirm(request) => {
                 let choice_index = request

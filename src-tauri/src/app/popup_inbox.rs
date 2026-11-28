@@ -227,10 +227,18 @@ impl Inbox {
     }
     pub fn activate(&self, id: &str) -> Result<(), String> {
         let mut state = self.inner.lock().unwrap();
-        if !state.requests.contains_key(id) {
-            return Err("popup request is no longer pending".into());
-        }
+        let show = state
+            .requests
+            .get(id)
+            .ok_or("popup request is no longer pending")?;
+        let note = show.interaction.ask().is_some_and(|ask| ask.r#async);
         state.active = Some(id.to_string());
+        drop(state);
+        if note {
+            self.send(ClientMsg::PopupFocused {
+                request_id: id.to_string(),
+            })?;
+        }
         Ok(())
     }
     pub fn send(&self, message: ClientMsg) -> Result<(), String> {
@@ -515,6 +523,7 @@ impl Inbox {
                 kind,
                 pid,
                 launch_id,
+                reply_mode,
             } => {
                 let mut state = self.inner.lock().unwrap();
                 if let Some(launch) = launch_id.as_ref() {
@@ -523,8 +532,17 @@ impl Inbox {
                 if let Some(show) = state.requests.get_mut(&id) {
                     show.agent_kind = kind.clone().or(show.agent_kind.take());
                     show.agent_pid = pid.or(show.agent_pid);
+                    if let (Some(mode), crate::models::InteractionRequest::Ask(ask)) =
+                        (reply_mode, &mut show.interaction)
+                    {
+                        ask.reply_mode = Some(mode);
+                    }
                     drop(state);
-                    let _ = app.emit("agent-resolved", serde_json::json!({ "requestId": id, "kind": kind, "pid": pid, "launchId": launch_id }));
+                    let mut payload = serde_json::json!({ "requestId": id, "kind": kind, "pid": pid, "launchId": launch_id });
+                    if let Some(mode) = reply_mode {
+                        payload["replyMode"] = serde_json::json!(mode);
+                    }
+                    let _ = app.emit("agent-resolved", payload);
                 }
             }
             ServerMsg::PopupHostIdleAck {
@@ -629,6 +647,7 @@ mod tests {
             answers: vec![],
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         }
     }
     fn key(session: &str) -> DraftKey {
@@ -775,6 +794,35 @@ mod tests {
         assert!(inbox.request("a").is_ok());
         assert!(!inbox.inner.lock().unwrap().submissions.contains_key("a"));
     }
+    #[tokio::test]
+    async fn note_activation_and_rejection_keep_the_exact_popup_contract() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Arc::new(Inbox::new(tx, 1, false));
+        let mut note = show("note");
+        let crate::models::InteractionRequest::Ask(ask) = &mut note.interaction else {
+            panic!("expected an ask");
+        };
+        ask.r#async = true;
+        inbox.inner.lock().unwrap().insert(note);
+        inbox.inner.lock().unwrap().insert(show("ordinary"));
+        inbox.activate("ordinary").unwrap();
+        assert!(rx.try_recv().is_err());
+        inbox.activate("note").unwrap();
+        assert!(
+            matches!(rx.recv().await.unwrap(), ClientMsg::PopupFocused { request_id } if request_id == "note")
+        );
+        for code in ["needsWake", "unavailable"] {
+            let submit = {
+                let inbox = inbox.clone();
+                tokio::spawn(async move { inbox.submit("note", message("note")).await })
+            };
+            rx.recv().await.unwrap();
+            inbox.inner.lock().unwrap().reject("note", code.into());
+            assert_eq!(submit.await.unwrap(), Err(code.into()));
+            assert!(inbox.request("note").is_ok());
+        }
+    }
+
     #[tokio::test]
     async fn acknowledgements_are_per_request_and_unknown_ids_are_rejected() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

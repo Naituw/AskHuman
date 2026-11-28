@@ -348,7 +348,8 @@ pub(super) fn can_send_with(
     }
 }
 
-fn receipt(operation: &Operation) -> InterjectResult {
+/// Convert a saved native operation into the same receipt as its first submission.
+pub(super) fn receipt(operation: &Operation) -> InterjectResult {
     if let Some(started_control) = operation.started_control() {
         InterjectResult {
             status: "delivered",
@@ -420,6 +421,7 @@ pub(super) async fn send_with(
         return InterjectResult::rejected(can.reason.as_deref().unwrap_or("nativeUnavailable"));
     }
     let desktop = crate::codex_desktop::is_desktop_session(rec);
+    let attachments_in_message = super::notes::has_formatted_attachments(&message);
     let operation = Operation {
         id: id.clone(),
         kind: message.kind,
@@ -493,8 +495,10 @@ pub(super) async fn send_with(
             }
         } else if message.kind == AgentKind::Cursor {
             let mut text = operation.text.clone();
-            for file in &operation.files {
-                text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+            if !attachments_in_message {
+                for file in &operation.files {
+                    text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+                }
             }
             match chats.send_cursor(message.sid, &id, &text).await {
                 crate::cursor_desktop::MessageResult::Started(turn_id) => {
@@ -523,8 +527,10 @@ pub(super) async fn send_with(
             }
         } else if message.kind == AgentKind::Antigravity {
             let mut text = operation.text.clone();
-            for file in &operation.files {
-                text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+            if !attachments_in_message {
+                for file in &operation.files {
+                    text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+                }
             }
             // The host shows this to the model as a system message; the wrapper says it is the
             // user's.

@@ -22,8 +22,26 @@ use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct InterjectReply {
+    /// The note's request ID, independent of its displayed quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     pub in_reply_to: String,
     pub annotations: Vec<UserAnnotation>,
+}
+
+impl InterjectReply {
+    /// Normalize note reply context once, before either delivery path uses it.
+    pub(crate) fn new(
+        note_id: Option<String>,
+        note: &str,
+        annotations: Vec<UserAnnotation>,
+    ) -> Self {
+        Self {
+            note_id,
+            in_reply_to: reply_quote(note),
+            annotations: annotations::sanitize(annotations, true),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +95,16 @@ impl InterjectDelivery {
             .iter()
             .map(InterjectEntry::interjection)
             .collect()
+    }
+
+    /// Note replies are checkpointed before transfer to a waiting hook.
+    pub(crate) fn has_note_reply(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            entry
+                .reply
+                .as_ref()
+                .is_some_and(|reply| reply.note_id.is_some())
+        })
     }
 }
 
@@ -287,61 +315,69 @@ impl InterjectStore {
         let _persist = self.persist_lock.lock().unwrap();
         let data = {
             let map = self.inner.lock().unwrap();
-            Persisted {
-                sessions: map
-                    .iter()
-                    .filter(|(_, e)| !e.entries.is_empty())
-                    .map(|(k, e)| {
-                        (
-                            k.clone(),
-                            e.entries.iter().map(|entry| entry.text.clone()).collect(),
-                        )
-                    })
-                    .collect(),
-                attachments: map
-                    .iter()
-                    .filter(|(_, e)| {
-                        !e.entries.is_empty()
-                            && e.entries.iter().any(|entry| !entry.attachments.is_empty())
-                    })
-                    .map(|(k, e)| {
-                        (
-                            k.clone(),
-                            e.entries
-                                .iter()
-                                .map(|entry| entry.attachments.clone())
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-                receipt_channels: map
-                    .iter()
-                    .filter(|(_, e)| !e.entries.is_empty() && !e.receipt_channels.is_empty())
-                    .map(|(k, e)| (k.clone(), e.receipt_channels.clone()))
-                    .collect(),
-                ids: map
-                    .iter()
-                    .filter(|(_, e)| !e.entries.is_empty())
-                    .map(|(k, e)| {
-                        (
-                            k.clone(),
-                            e.entries.iter().map(|entry| entry.id.clone()).collect(),
-                        )
-                    })
-                    .collect(),
-                replies: map
-                    .iter()
-                    .filter(|(_, e)| e.entries.iter().any(|entry| entry.reply.is_some()))
-                    .map(|(k, e)| {
-                        (
-                            k.clone(),
-                            e.entries.iter().map(|entry| entry.reply.clone()).collect(),
-                        )
-                    })
-                    .collect(),
-            }
+            Self::snapshot_for_disk(&map)
         };
-        let json = serde_json::to_string_pretty(&data)?;
+        Self::write_snapshot(path, &data)
+    }
+
+    fn snapshot_for_disk(map: &HashMap<String, Entry>) -> Persisted {
+        Persisted {
+            sessions: map
+                .iter()
+                .filter(|(_, e)| !e.entries.is_empty())
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        e.entries.iter().map(|entry| entry.text.clone()).collect(),
+                    )
+                })
+                .collect(),
+            attachments: map
+                .iter()
+                .filter(|(_, e)| {
+                    !e.entries.is_empty()
+                        && e.entries.iter().any(|entry| !entry.attachments.is_empty())
+                })
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        e.entries
+                            .iter()
+                            .map(|entry| entry.attachments.clone())
+                            .collect(),
+                    )
+                })
+                .collect(),
+            receipt_channels: map
+                .iter()
+                .filter(|(_, e)| !e.entries.is_empty() && !e.receipt_channels.is_empty())
+                .map(|(k, e)| (k.clone(), e.receipt_channels.clone()))
+                .collect(),
+            ids: map
+                .iter()
+                .filter(|(_, e)| !e.entries.is_empty())
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        e.entries.iter().map(|entry| entry.id.clone()).collect(),
+                    )
+                })
+                .collect(),
+            replies: map
+                .iter()
+                .filter(|(_, e)| e.entries.iter().any(|entry| entry.reply.is_some()))
+                .map(|(k, e)| {
+                    (
+                        k.clone(),
+                        e.entries.iter().map(|entry| entry.reply.clone()).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn write_snapshot(path: &Path, data: &Persisted) -> anyhow::Result<()> {
+        let json = serde_json::to_string_pretty(data)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -384,10 +420,42 @@ impl InterjectStore {
         attachments: Vec<FileAttachment>,
         receipt_channel: Option<&str>,
     ) -> usize {
-        self.append_with_reply(session_id, text, attachments, receipt_channel, None)
+        self.append_pending(session_id, text, attachments, receipt_channel, None)
     }
 
+    /// Checkpoint the reply before allowing the note to close or handing it to a hook.
     pub(crate) fn append_with_reply(
+        &self,
+        session_id: &str,
+        text: &str,
+        attachments: Vec<FileAttachment>,
+        reply: InterjectReply,
+    ) -> anyhow::Result<()> {
+        let _persist = self.persist_lock.lock().unwrap();
+        let mut map = self.inner.lock().unwrap();
+        map.entry(session_id.to_owned())
+            .or_default()
+            .entries
+            .push(InterjectEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                text: text.to_owned(),
+                attachments: normalize_attachments(attachments),
+                reply: Some(reply),
+            });
+        let saved = Self::write_snapshot(&self.path, &Self::snapshot_for_disk(&map));
+        let entry = map.get_mut(session_id).unwrap();
+        if saved.is_ok() {
+            Self::try_deliver(entry);
+        } else {
+            entry.entries.pop();
+        }
+        if entry.is_empty() {
+            map.remove(session_id);
+        }
+        saved
+    }
+
+    fn append_pending(
         &self,
         session_id: &str,
         text: &str,
@@ -397,10 +465,6 @@ impl InterjectStore {
     ) -> usize {
         let text = text.trim();
         let attachments = normalize_attachments(attachments);
-        let reply = reply.map(|reply| InterjectReply {
-            in_reply_to: reply_quote(&reply.in_reply_to),
-            annotations: annotations::sanitize(reply.annotations, true),
-        });
         if text.is_empty()
             && attachments.is_empty()
             && reply
@@ -698,6 +762,23 @@ impl InterjectStore {
 mod tests {
     use super::*;
 
+    #[test]
+    fn note_reply_is_not_published_when_its_queue_checkpoint_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("interject.json");
+        std::fs::create_dir(&path).unwrap();
+        let store = InterjectStore::at(path);
+        store.append("session", "ordinary", Vec::new(), None);
+        let reply = InterjectReply::new(Some("note".into()), "Original", Vec::new());
+
+        assert!(store
+            .append_with_reply("session", "reply", Vec::new(), reply)
+            .is_err());
+        let entries = store.snapshot("session");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.message, "ordinary");
+    }
+
     fn attachment(path: &str) -> FileAttachment {
         FileAttachment {
             path: path.into(),
@@ -770,15 +851,12 @@ mod tests {
         let ordinary = attachment("/tmp/ordinary.png");
         let reply_file = attachment("/tmp/reply.png");
         store.append("s", "first", vec![ordinary.clone()], Some("slack"));
-        store.append_with_reply(
+        store.append_pending(
             "s",
             "reply",
             vec![reply_file.clone()],
             None,
-            Some(InterjectReply {
-                in_reply_to: "note".into(),
-                annotations: Vec::new(),
-            }),
+            Some(InterjectReply::new(None, "note", Vec::new())),
         );
         assert_eq!(store.full_text("s"), "first");
         assert_eq!(store.attachments("s"), vec![ordinary]);
@@ -824,18 +902,19 @@ mod tests {
         let path = dir.path().join("interject.json");
         let store = InterjectStore::load_from(&path);
         let quote = format!(" a\n  {}", "界".repeat(205));
-        store.append_with_reply(
+        store.append_pending(
             "s",
             "",
             Vec::new(),
             None,
-            Some(InterjectReply {
-                in_reply_to: quote,
-                annotations: vec![UserAnnotation {
+            Some(InterjectReply::new(
+                Some("note-id".into()),
+                &quote,
+                vec![UserAnnotation {
                     quote: " one\n  line ".into(),
                     note: " why? ".into(),
                 }],
-            }),
+            )),
         );
         store.persist_to(&path).unwrap();
         let snapshot = store.snapshot("s");

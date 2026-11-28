@@ -57,7 +57,7 @@ pub struct Coordinator {
     /// 仍在收尾的落败「消息渠道」数（弹窗瞬时关闭，不计入）。
     pending: Arc<AtomicUsize>,
     /// 已采纳的终态结果（首个 submit 写入）。
-    result: Mutex<Option<(ChannelResult, Vec<String>)>>,
+    result: Mutex<Option<AcceptedAnswer>>,
     /// Where the answer being accepted picks up the messages the human queued for its session.
     interjection_source: OnceLock<Arc<dyn PendingInterjectionSource>>,
     /// 赢家渠道 id（首个 submit 写入；与 `result` 不同，`finish` 不会取走，供作答后更新活跃槽读取）。
@@ -93,6 +93,12 @@ struct Inner {
     outcome_tx: UnboundedSender<RenderOutcome>,
     request: AskRequest,
     channels: Vec<Arc<dyn Channel>>,
+}
+
+struct AcceptedAnswer {
+    result: ChannelResult,
+    interjection_ids: Vec<String>,
+    note_reply: Option<crate::history::NoteReply>,
 }
 
 impl Coordinator {
@@ -305,7 +311,7 @@ impl Coordinator {
     /// request without treating a rejected or stale answer as a new human decision.
     pub fn try_submit(self: &Arc<Self>, result: ChannelResult) -> bool {
         let directive = self.directive.lock().unwrap().clone();
-        self.try_submit_inner(result, None, None, directive)
+        self.try_submit_inner(result, None, None, directive, None)
     }
 
     pub(crate) fn try_submit_with_directive(
@@ -313,7 +319,16 @@ impl Coordinator {
         result: ChannelResult,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, directive)
+        self.try_submit_inner(result, None, None, directive, None)
+    }
+
+    /// Records the note's routed reply with its acknowledgement in one durable decision.
+    pub(crate) fn try_submit_note(
+        self: &Arc<Self>,
+        result: ChannelResult,
+        reply: Option<crate::history::NoteReply>,
+    ) -> bool {
+        self.try_submit_inner(result, None, None, None, reply)
     }
 
     pub(crate) fn recovery(&self) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
@@ -326,7 +341,7 @@ impl Coordinator {
         receipt: &crate::daemon::recovery::Receipt,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, None, Some(receipt), directive)
+        self.try_submit_inner(result, None, Some(receipt), directive, None)
     }
 
     /// Continue a decision that was saved before the preceding daemon could finish delivery.
@@ -348,7 +363,12 @@ impl Coordinator {
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?
             .unwrap_or_default();
-        Ok(self.try_submit_inner(result, Some(ids), None, directive))
+        let note_reply = decision
+            .get("note_reply")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .flatten();
+        Ok(self.try_submit_inner(result, Some(ids), None, directive, note_reply))
     }
 
     fn try_submit_inner(
@@ -357,6 +377,7 @@ impl Coordinator {
         restored_interjection_ids: Option<Vec<String>>,
         receipt: Option<&crate::daemon::recovery::Receipt>,
         directive: Option<crate::daemon::away::Directive>,
+        note_reply: Option<crate::history::NoteReply>,
     ) -> bool {
         let _submission = self.submit_lock.lock().unwrap();
         if self.terminal.is_set() {
@@ -410,6 +431,9 @@ impl Coordinator {
             if !interjection_ids.is_empty() {
                 decision["interjection_ids"] = serde_json::json!(interjection_ids);
             }
+            if let Some(reply) = &note_reply {
+                decision["note_reply"] = serde_json::json!(reply);
+            }
             match context
                 .store
                 .decide_with_receipt(&context.id, &decision, receipt)
@@ -441,7 +465,11 @@ impl Coordinator {
             let dequeue_ids = crate::todos::ids_to_dequeue(&inner.request, &result);
             *self.winner.lock().unwrap() = Some(source.clone());
             *self.winner_action.lock().unwrap() = Some(action);
-            *self.result.lock().unwrap() = Some((result, interjection_ids));
+            *self.result.lock().unwrap() = Some(AcceptedAnswer {
+                result,
+                interjection_ids,
+                note_reply,
+            });
 
             let lang = self.lang;
             let winner = display_name(&source, lang);
@@ -517,6 +545,7 @@ impl Coordinator {
             &inner.request,
             &ChannelResult::cancel(source_channel_id),
             &[],
+            None,
         );
         let reason = Interruption::Cancelled(source);
         for ch in &inner.channels {
@@ -565,7 +594,12 @@ impl Coordinator {
         }
         let request = self.inner.lock().unwrap().request.clone();
         let result = self.result.lock().unwrap().take();
-        let Some((mut result, interjection_ids)) = result else {
+        let Some(AcceptedAnswer {
+            mut result,
+            interjection_ids,
+            note_reply,
+        }) = result
+        else {
             return;
         };
         if let Some(info) = request.message.development.as_deref() {
@@ -589,7 +623,7 @@ impl Coordinator {
             }
         }
         // 旁路写回复历史：最佳努力，绝不影响主流程（stdout / 退出码）。
-        self.record_history(&request, &result, &image_paths);
+        self.record_history(&request, &result, &image_paths, note_reply);
         self.deliver(outcome);
     }
 
@@ -623,12 +657,15 @@ impl Coordinator {
         request: &AskRequest,
         result: &ChannelResult,
         image_paths: &[Vec<String>],
+        note_reply: Option<crate::history::NoteReply>,
     ) {
         #[cfg(test)]
         if let Some(trace) = self.trace.lock().unwrap().as_ref() {
             trace.lock().unwrap().push("history".to_string());
         }
-        if !self.record_history_enabled {
+        if !self.record_history_enabled
+            || (request.r#async && result.action == ChannelAction::Cancel)
+        {
             return;
         }
         // 仅需 history_limit（general）；用 load_without_secrets() 避免每条回答落历史都读钥匙串。
@@ -638,7 +675,13 @@ impl Coordinator {
         if limit == 0 {
             return;
         }
-        let entry = self.history_entry(request, result, image_paths, crate::history::now_ms());
+        let entry = self.history_entry(
+            request,
+            result,
+            image_paths,
+            crate::history::now_ms(),
+            note_reply,
+        );
         crate::history::record(entry, limit);
     }
 
@@ -648,6 +691,7 @@ impl Coordinator {
         result: &ChannelResult,
         image_paths: &[Vec<String>],
         timestamp_ms: i64,
+        note_reply: Option<crate::history::NoteReply>,
     ) -> crate::history::HistoryEntry {
         let answers = match result.action {
             ChannelAction::Cancel => Vec::new(),
@@ -679,6 +723,8 @@ impl Coordinator {
             answers,
             annotations: result.annotations.clone(),
             draft: None,
+            r#async: request.r#async,
+            note_reply,
         }
     }
 }
@@ -785,8 +831,13 @@ mod tests {
             annotations: Vec::new(),
             interjections: Vec::new(),
         };
-        let entry =
-            coordinator.history_entry(&request, &result, &[vec!["/tmp/image.png".into()]], 123);
+        let entry = coordinator.history_entry(
+            &request,
+            &result,
+            &[vec!["/tmp/image.png".into()]],
+            123,
+            None,
+        );
         assert_eq!(entry.timestamp_ms, 123);
         assert_eq!(entry.agent_kind.as_deref(), Some("codex"));
         assert_eq!(entry.agent_session_id.as_deref(), Some("session-1"));
@@ -796,7 +847,7 @@ mod tests {
         assert_eq!(entry.answers[0].files, ["/tmp/file.txt"]);
 
         coordinator.set_agent_kind("cursor".into());
-        let updated = coordinator.history_entry(&request, &result, &[], 124);
+        let updated = coordinator.history_entry(&request, &result, &[], 124, None);
         assert_eq!(updated.agent_kind.as_deref(), Some("cursor"));
         assert_eq!(updated.agent_session_id.as_deref(), Some("session-1"));
     }
@@ -807,7 +858,7 @@ mod tests {
         let request = coordinator.inner.lock().unwrap().request.clone();
         let mut result = ChannelResult::cancel("popup");
         result.answers.push(QuestionAnswer::default());
-        let entry = coordinator.history_entry(&request, &result, &[], 123);
+        let entry = coordinator.history_entry(&request, &result, &[], 123, None);
         assert_eq!(entry.action, ChannelAction::Cancel);
         assert!(entry.answers.is_empty());
         assert_eq!(entry.agent_session_id.as_deref(), Some("session-1"));
@@ -1162,13 +1213,101 @@ mod tests {
         let request = coordinator.inner.lock().unwrap().request.clone();
         let long = "字".repeat(500);
         let result = answer_with_notes(ChannelAction::Send, vec![note(&long, "kept")]);
-        let entry = coordinator.history_entry(&request, &result, &[vec![]], 1);
+        let entry = coordinator.history_entry(&request, &result, &[vec![]], 1, None);
         assert_eq!(entry.annotations.len(), 1);
         // The history keeps the stored quote; only the text block and show-last shorten it.
         assert_eq!(entry.annotations[0].quote.chars().count(), 500);
         let cancelled =
-            coordinator.history_entry(&request, &ChannelResult::cancel("popup"), &[], 2);
+            coordinator.history_entry(&request, &ChannelResult::cancel("popup"), &[], 2, None);
         assert!(cancelled.annotations.is_empty());
+    }
+
+    #[test]
+    fn handled_note_history_preserves_acknowledgements_and_both_delivery_routes() {
+        use crate::history::{NoteDelivery, NoteReply};
+        let coordinator = coordinator();
+        let mut request = coordinator.inner.lock().unwrap().request.clone();
+        request.r#async = true;
+        let result = answer_with_notes(ChannelAction::Send, Vec::new());
+        let ack = coordinator.history_entry(&request, &result, &[], 1, None);
+        assert!(ack.r#async);
+        let wire = serde_json::to_value(ack).unwrap();
+        assert_eq!(wire["async"], true);
+        assert!(wire.get("noteReply").is_none());
+
+        for (delivery, wire_delivery) in [
+            (NoteDelivery::Interject, "interject"),
+            (NoteDelivery::Wake, "wake"),
+        ] {
+            let reply = NoteReply {
+                delivery,
+                text: "Could you explain?".into(),
+                attachments: vec![crate::models::FileAttachment {
+                    path: "/tmp/detail.txt".into(),
+                    name: "detail.txt".into(),
+                    size: 8,
+                    is_image: false,
+                }],
+                annotations: vec![note("original passage", "why?")],
+            };
+            let entry = coordinator.history_entry(&request, &result, &[], 1, Some(reply.clone()));
+            let wire = serde_json::to_value(&entry).unwrap();
+            assert_eq!(wire["noteReply"]["delivery"], wire_delivery);
+            assert_eq!(
+                wire["noteReply"]["attachments"][0]["path"],
+                "/tmp/detail.txt"
+            );
+            assert_eq!(wire["noteReply"]["annotations"][0]["note"], "why?");
+            let back: crate::history::HistoryEntry = serde_json::from_value(wire).unwrap();
+            assert_eq!(back.note_reply, Some(reply));
+        }
+    }
+
+    #[tokio::test]
+    async fn restoring_a_note_decision_keeps_the_routed_reply_for_history() {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+        use crate::history::{NoteDelivery, NoteReply};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recovery.sqlite3");
+        let call = Call::new();
+        let task = serde_json::from_value(serde_json::json!({
+            "message": { "text": "Original note" },
+            "questions": [],
+            "isMarkdown": false, "source": "test", "lang": "en", "async": true
+        }))
+        .unwrap();
+        let saved = Request {
+            id: call.id.clone(),
+            task: Task::Ask(Box::new(task)),
+            show: None,
+            created_at_ms: 1,
+        };
+        let store = Arc::new(Store::open(&path).unwrap());
+        store.accept(&saved, &call, "test-hash").unwrap();
+        let coordinator = coordinator_without_history();
+        let restored = coordinator_without_history();
+        for (holder, store, replay) in [
+            (&coordinator, store, false),
+            (&restored, Arc::new(Store::open(&path).unwrap()), true),
+        ] {
+            let mut inner = holder.inner.lock().unwrap();
+            inner.request.r#async = true;
+            inner.request.recovery = Some(RequestContext::new(store, saved.id.clone(), replay));
+        }
+        let reply = NoteReply {
+            delivery: NoteDelivery::Wake,
+            text: "follow-up".into(),
+            attachments: Vec::new(),
+            annotations: vec![note("Original note", "why?")],
+        };
+        assert!(coordinator.try_submit_note(
+            answer_with_notes(ChannelAction::Send, Vec::new()),
+            Some(reply.clone()),
+        ));
+        assert!(restored.restore_answer().unwrap());
+        let accepted = restored.result.lock().unwrap();
+        assert_eq!(accepted.as_ref().unwrap().note_reply, Some(reply));
     }
 
     #[test]

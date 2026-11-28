@@ -876,6 +876,133 @@ async fn ack<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
+#[tokio::test]
+async fn focused_note_refreshes_the_mode_and_returns_exact_rejection_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let task = serde_json::from_value(serde_json::json!({
+        "message": { "text": "For later" },
+        "questions": [{ "message": "", "predefinedOptions": ["Received"] }],
+        "isMarkdown": false, "source": "test", "lang": "en",
+        "async": true, "nativeRequestId": "note/original",
+        "agentKind": "pi", "agentSessionId": "session"
+    }))
+    .unwrap();
+    let (entry, _outcome) = state.registry.create(task, None);
+    *entry.resolved_agent.lock().unwrap() = Some(request::ResolvedAgent {
+        kind: Some("pi".into()),
+        pid: Some(42),
+        launch_id: Some("launch".into()),
+    });
+    let lease = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        host.enqueue(
+            entry.request_id.clone(),
+            entry.seq,
+            InteractionEntry::Ask(entry.clone()),
+        );
+        host.start().unwrap()
+    };
+    let (server, client) = tokio::io::duplex(8192);
+    let (read, write) = tokio::io::split(server);
+    let server_state = state.clone();
+    let handler = tokio::spawn(async move {
+        handle_popup_host(lease.token, BufReader::new(read), write, &server_state).await;
+    });
+    let (read, mut write) = tokio::io::split(client);
+    let mut reader = ipc::MessageReader::new(BufReader::new(read));
+    loop {
+        if let ServerMsg::Show(show) = next(&mut reader).await {
+            assert_eq!(
+                show.interaction.ask().unwrap().reply_mode,
+                Some(crate::models::ReplyMode::Off)
+            );
+            break;
+        }
+    }
+    let answer = ClientMsg::Answer {
+        request_id: entry.request_id.clone(),
+        action: ChannelAction::Send,
+        answers: vec![crate::models::QuestionAnswer {
+            user_input: Some("reply".into()),
+            ..Default::default()
+        }],
+        directive: None,
+        annotations: Vec::new(),
+        wake: false,
+    };
+    for (mode, expected) in [
+        (crate::models::ReplyMode::Off, "unavailable"),
+        (crate::models::ReplyMode::Wake, "needsWake"),
+    ] {
+        if mode == crate::models::ReplyMode::Wake {
+            state.agents.apply_event(
+                AgentKind::Pi,
+                LifecycleEvent::SessionStart,
+                "session",
+                None,
+                None,
+                0,
+            );
+            state
+                .agent_controls
+                .poll(
+                    "session",
+                    &crate::agents::control::ControlSignal {
+                        generation: uuid::Uuid::new_v4().to_string(),
+                        pid: 42,
+                        idle: true,
+                        operation_id: None,
+                        status: None,
+                        turn_id: None,
+                    },
+                )
+                .unwrap();
+            ipc::write_msg(
+                &mut write,
+                &ClientMsg::PopupFocused {
+                    request_id: entry.request_id.clone(),
+                },
+            )
+            .await
+            .unwrap();
+            loop {
+                if let ServerMsg::AgentResolved {
+                    request_id,
+                    kind,
+                    pid,
+                    launch_id,
+                    reply_mode,
+                } = next(&mut reader).await
+                {
+                    assert_eq!(request_id.as_deref(), Some(entry.request_id.as_str()));
+                    assert_eq!(kind.as_deref(), Some("pi"));
+                    assert_eq!(pid, Some(42));
+                    assert_eq!(launch_id.as_deref(), Some("launch"));
+                    assert_eq!(reply_mode, Some(mode));
+                    break;
+                }
+            }
+        }
+        ipc::write_msg(&mut write, &answer).await.unwrap();
+        loop {
+            if let ServerMsg::PopupSubmissionAck {
+                request_id,
+                winner,
+                error,
+            } = next(&mut reader).await
+            {
+                assert_eq!(request_id, entry.request_id);
+                assert!(winner.is_none());
+                assert_eq!(error.as_deref(), Some(expected));
+                break;
+            }
+        }
+        assert!(!entry.coordinator.is_finalizing());
+    }
+    handler.abort();
+}
+
 async fn fragmented_answer(external_terminal: bool) {
     let state = state();
     let (first, mut first_result) = request(&state);
@@ -930,6 +1057,7 @@ async fn fragmented_answer(external_terminal: bool) {
         }],
         directive: None,
         annotations: Vec::new(),
+        wake: false,
     };
     let mut bytes = serde_json::to_vec(&answer).unwrap();
     bytes.push(b'\n');
@@ -991,6 +1119,7 @@ async fn fragmented_answer(external_terminal: bool) {
             }],
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         },
     )
     .await

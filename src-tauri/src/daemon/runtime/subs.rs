@@ -366,6 +366,8 @@ pub(super) async fn handle_interject_hold(
                     state.interject.persist();
                     broadcast_agents_state(state);
                 }
+            } else if delivery.is_some_and(|delivery| delivery.has_note_reply()) {
+                state.interject.persist();
             }
         }
         _ = wait_cli_eof(&mut reader) => {
