@@ -20,7 +20,7 @@
 html, body { margin: 0; background: #d9dadf; color: var(--label); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
 .board { display: flex; gap: 44px; padding: 26px 30px 40px; align-items: flex-start; width: max-content; }
 .cell { width: 393px; display: flex; flex-direction: column; gap: 16px; }
-.cap { min-height: 112px; padding: 0 6px; font-size: 15px; line-height: 1.45; color: #3a3a3c; }
+.cap { min-height: 132px; padding: 0 6px; font-size: 15px; line-height: 1.45; color: #3a3a3c; }
 .cap b { display: block; margin-bottom: 2px; font-size: 18px; color: #111; }
 
 .phone { position: relative; width: 393px; height: 852px; border-radius: 52px; overflow: hidden; background: var(--bg); box-shadow: 0 0 0 7px #1d1d1f, 0 0 0 8px #4a4a4c, 0 24px 60px rgba(0, 0, 0, .3); }
@@ -50,6 +50,8 @@ html, body { margin: 0; background: #d9dadf; color: var(--label); font-family: -
 .field.off { opacity: .55; }
 .attach { margin-top: 10px; display: flex; align-items: center; gap: 6px; color: var(--blue); font-size: 15px; }
 .attach.off { color: var(--label3); }
+.hl { background: rgba(175, 82, 222, .16); box-shadow: inset 0 -1.5px 0 rgba(175, 82, 222, .75); border-radius: 2px; }
+.bd { display: inline-grid; place-items: center; vertical-align: super; min-width: 15px; height: 15px; margin: 0 1px 0 3px; padding: 0 4px; border-radius: 8px; background: #af52de; color: #fff; font-size: 10px; font-weight: 700; line-height: 1; }
 .todo-add { margin-top: 14px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 17px; color: var(--blue); border: 1px dashed color-mix(in srgb, var(--blue) 50%, transparent); }
 .bar { position: absolute; z-index: 10; left: 16px; right: 16px; bottom: 34px; display: flex; gap: 8px; align-items: center; }
 .pill { height: 52px; padding: 0 18px; display: flex; align-items: center; border-radius: 26px; background: rgba(255, 255, 255, .95); box-shadow: 0 1px 8px rgba(0, 0, 0, .1); font-size: 16px; font-weight: 600; }
@@ -61,8 +63,11 @@ html, body { margin: 0; background: #d9dadf; color: var(--label); font-family: -
 .card.note { background: color-mix(in srgb, var(--note) 9%, #fff); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--note) 26%, transparent); padding: 14px 16px 16px; }
 .tag { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px 0 9px; margin-bottom: 11px; border-radius: 13px; font-size: 13px; font-weight: 600; color: var(--note-ink); background: color-mix(in srgb, var(--note) 15%, transparent); }
 .tag i { font-style: normal; opacity: .55; margin: 0 -1px; }
-/* The bottom bar of a note: one button across, named after what it will do. */
+/* The bottom bar of a note: one button across, named after what it will do. With annotations the round "Annotations"
+   button of the answer bar (message-annotations.md D21) stands beside it. */
 .bar.one .send { flex: 1; }
+.round { position: relative; flex: none; width: 52px; height: 52px; border-radius: 50%; background: rgba(255, 255, 255, .95); box-shadow: 0 1px 8px rgba(0, 0, 0, .1); display: grid; place-items: center; color: #af52de; }
+.round .cnt { position: absolute; top: -3px; right: -3px; min-width: 21px; height: 21px; padding: 0 5px; border-radius: 11px; background: #af52de; color: #fff; border: 2px solid var(--bg); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
 .send.ack { background: color-mix(in srgb, var(--note) 16%, #fff); color: var(--note-ink); box-shadow: 0 0 0 1px color-mix(in srgb, var(--note) 38%, transparent), 0 1px 8px rgba(0, 0, 0, .08); }
 
 /* The system alert of the wake confirmation. */
@@ -117,6 +122,7 @@ const ICON = {
   check: I('<path d="M5 12.5l4.5 4.5L19 7"/>', { w: 17, sw: 2.6 }),
   plus: I('<path d="M12 5v14M5 12h14"/>', { w: 17, sw: 2.2 }),
   clipb: I('<path d="M20 11.2l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>', { w: 18, sw: 1.8 }),
+  note: I('<rect x="4.5" y="3.5" width="15" height="17" rx="3.2"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4"/>', { w: 25, sw: 1.8 }),
   filter: I('<path d="M4 7h16M7 12h10M10 17h4"/>', { w: 22, sw: 2 }),
   tray: I('<path d="M4 13l2.2-7a2 2 0 0 1 1.9-1.4h7.8a2 2 0 0 1 1.9 1.4L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 13h4.5a1 1 0 0 1 1 .8 2.6 2.6 0 0 0 5 0 1 1 0 0 1 1-.8H20"/>', { w: 24, sw: 1.7 }),
   agents: I('<rect x="4" y="5" width="16" height="12" rx="3"/><path d="M9 20h6M12 17v3"/>', { w: 24, sw: 1.7 }),
@@ -144,14 +150,18 @@ const NOTE_MD = `<p>你之前问的「请求超时之后为什么没有自动重
 <li>两周前为了避免重复扣费，这里的自动重试被去掉了，只在幂等的 <code>GET</code> 上保留</li></ul>
 <p>结论：现在的行为是有意的，不是 bug。如果希望 <code>POST /pair</code> 也能重试，要先给它加幂等键。这是一个独立的改动，我先不动，这一轮收尾后再和你确认。</p>`;
 
-const noteCard = () => `<div class="card note"><div class="tag">${ICON.mail}留言<i>·</i>无需回复</div><div class="md">${NOTE_MD}</div></div>`;
+// The passage the user annotated in the reply states: highlighted with its number, as in the answer page.
+const PHRASE = "两周前为了避免重复扣费";
+const NOTE_MD_ANNOTATED = NOTE_MD.replace(PHRASE, `<span class="hl">${PHRASE}<sup class="bd">1</sup></span>`);
+const noteCard = ({ annotated = false } = {}) => `<div class="card note"><div class="tag">${ICON.mail}留言<i>·</i>无需回复</div><div class="md">${annotated ? NOTE_MD_ANNOTATED : NOTE_MD}</div></div>`;
 // The page's todo list ends with the dashed "Add todo" row (TodoAddRow.swift); a note page has it like any request page.
 const replyCard = ({ typed = "", off = false } = {}) =>
   `<div class="card"><div class="field${typed ? " typed" : ""}${off ? " off" : ""}">${typed || "回复这条留言"}</div><div class="attach${off ? " off" : ""}">${ICON.clipb}添加附件</div></div>
   <div class="todo-add">${ICON.plus}添加待办</div>`;
-const noteBar = (label) => `<div class="bar one"><div class="send${label === "已收到" ? " ack" : ""}">${label}</div></div>`;
+const noteBar = (label, { notes = 0 } = {}) =>
+  `<div class="bar one">${notes ? `<div class="round">${ICON.note}<span class="cnt">${notes}</span></div>` : ""}<div class="send${label === "已收到" ? " ack" : ""}">${label}</div></div>`;
 
-const alertSheet = `<div class="dim"></div><div class="alert"><div class="body"><h3>重新唤醒 Agent？</h3><p>它这一轮已经结束了。发送后会开启新的一轮，会产生新的用量。</p></div><div class="btns"><div>取消</div><div>唤醒并发送</div></div></div>`;
+const alertSheet = `<div class="dim"></div><div class="alert"><div class="body"><h3>重新唤醒 Agent？</h3><p>它这一轮已经结束了。发送后会开启新的一轮。</p></div><div class="btns"><div>取消</div><div>唤醒并发送</div></div></div>`;
 
 const REPLY = "幂等键要改几处？不多就顺手做掉。";
 
@@ -188,8 +198,8 @@ const boards = {
   flow: () => [
     cell("<b>① 收件箱：留言是一行，带「留言」标签</b>和提问同在一个列表里，标签用同一种位置与形状（和「确认」「2 个问题」同类）。角标数的是收件箱里有几条，留言算在内。", inbox()),
     cell("<b>② 留言页：回复框是空的，按钮写「已收到」</b>正文在一张淡青色的卡里，角上是「留言 · 无需回复」。底栏只有一个通栏按钮（没有「已回答 N/M」），淡色：点了只是告诉 Agent 你看过。", shell(head + noteCard() + replyCard(), { bar: noteBar("已收到") })),
-    cell("<b>③ 写了回复（或加了附注）：按钮换成「插话」</b>实心的强调色。Agent 还在工作时，这条话在它的下一次工具调用前送到；它正卡在别的提问上时，附在那条提问的答案后面。", shell(head + noteCard() + replyCard({ typed: REPLY }), { bar: noteBar("插话") })),
-    cell("<b>④ Agent 这一轮已结束但能续聊：按钮换成「唤醒」，点它先确认</b>系统提示框，两个按钮并排。发送会开启新的一轮，会产生新的用量；确认后才发出。", shell(head + noteCard() + replyCard({ typed: REPLY }), { bar: noteBar("唤醒"), extra: alertSheet })),
+    cell("<b>③ 写了回复，或加了附注：按钮换成「插话」</b>留言和提问一样，长按选字就能加附注（底栏多一个带条数的圆钮）。Agent 还在工作时，这条话在它的下一次工具调用前送到；它正卡在别的提问上时，附在那条提问的答案后面。", shell(head + noteCard({ annotated: true }) + replyCard({ typed: REPLY }), { bar: noteBar("插话", { notes: 1 }) })),
+    cell("<b>④ Agent 这一轮已结束但能续聊：按钮换成「唤醒」，点它先确认</b>系统提示框，两个按钮并排。发送会开启新的一轮；确认后才发出。", shell(head + noteCard({ annotated: true }) + replyCard({ typed: REPLY }), { bar: noteBar("唤醒", { notes: 1 }), extra: alertSheet })),
   ],
   more: () => [
     cell("<b>⑤ 收不了回复的会话：回复框置灰，按钮仍是「已收到」</b>没有续聊通道（例如 Grok，或认不出的会话）。不写原因；想记下疑问，用每个请求页都有的「添加待办」。", shell(head + noteCard() + replyCard({ off: true }), { bar: noteBar("已收到") })),

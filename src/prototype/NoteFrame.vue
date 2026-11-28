@@ -9,7 +9,8 @@ import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
 import type { PopupInboxRequest } from "../lib/types";
 import { i18n } from "../i18n";
-import { readParams, sidebarRequests, REPLY_TEXT } from "./noteMock";
+import { addAnnotation } from "./annotationDrive";
+import { readParams, sidebarRequests, ANNOTATION, REPLY_TEXT } from "./noteMock";
 import "./replyMenu.css";
 import "./note.css";
 
@@ -84,6 +85,8 @@ onMounted(() => {
   observer = new MutationObserver(probe);
   observer.observe(document.body, { childList: true, subtree: true });
   probe();
+  // A reply scene also carries one annotation on the message (the product's own layer): it counts as something written.
+  if (typed) void addAnnotation(ANNOTATION.phrase, ANNOTATION.text);
 });
 onBeforeUnmount(() => observer?.disconnect());
 </script>
@@ -127,10 +130,10 @@ onBeforeUnmount(() => observer?.disconnect());
         <span class="nt-heading-notes">{{ asks.length ? `· 留言 ${notes.length}` : "" }}</span>
       </Teleport>
 
-      <!-- The confirmation of a wake: a new turn costs. -->
+      <!-- The confirmation of a wake: it starts a new turn the Agent had finished. -->
       <div v-if="scene === 'confirm'" class="nt-confirm" role="alertdialog" aria-labelledby="nt-confirm-title">
         <h3 id="nt-confirm-title">重新唤醒 Agent？</h3>
-        <p>它这一轮已经结束了。发送后会开启新的一轮，会产生新的用量。</p>
+        <p>它这一轮已经结束了。发送后会开启新的一轮。</p>
         <div class="nt-confirm-actions">
           <button class="btn" type="button">取消</button>
           <button class="btn btn-primary" type="button">唤醒并发送</button>
