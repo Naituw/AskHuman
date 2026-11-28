@@ -65,8 +65,8 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 3.1 钩子与结果
 
-- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。`RequestRegistry::create_ask` 拿不到 `ServerState`，不在那里注；在 `daemon/runtime/` 里创建请求的调用处注入（`daemon/runtime/mod.rs` 约 L3303 的 `create_escalated`），**恢复路径（`create_recoverable`）也要注**，否则 Daemon 重启后重放的决定没法按 id 移除队列条目。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
-- `try_submit_inner` 里，仅对 `ChannelAction::Send` 且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复（崩溃落在「决定落库」与「按 id 移除」之间，或同一会话的另一个 hook 恰好在取快照与移除之间把条目取走了）若无法排除，写进实施记录。
+- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。`RequestRegistry::create_ask` 拿不到 `ServerState`，不在那里注；在 `daemon/runtime/` 里创建请求的调用处注入（`daemon/runtime/mod.rs` 约 L3299 的 `create_recoverable`）。**只给走恢复的请求注入**（`ClientMsg::Recover` 通道，新版 CLI 与 MCP 的提问；Daemon 重启后重放的决定靠它按 id 移除队列条目），**不给 `create_escalated` 注**：没有存盘决定的请求（旧版 CLI 经 `ClientMsg::Submit`、恢复通道用不了时、`--development` 中继提问、失败卡）里，先取走插话再把答案写给调用方，卡在中间崩溃或调用方断开就会丢话，所以这一类照旧留队，等下一次 hook 轮询（今天的行为）。2026-11-29 实施中 Worker 发现这一缺口，用户同意这样处理。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
+- `try_submit_inner` 里，仅对 `ChannelAction::Send`、`request.recovery` 有值且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复（崩溃落在「决定落库」与「按 id 移除」之间，或同一会话的另一个 hook 恰好在取快照与移除之间把条目取走了）若无法排除，写进实施记录。
 - **移除之后的副作用与 hook 消费一致**（`daemon/runtime/mod.rs::answer_interject_poll` 的 `PollOutcome::Message` 分支）：`state.interject.persist()`、`broadcast_agents_state`（`pendingInterject` 徽标）、`spawn_read_receipts`（`daemon/runtime/inbound.rs`：给 IM `/msg` 的来源渠道回「已阅读」，手机走 `interject_consumed`）。这些在 Daemon 一侧的来源实现里做（它拿得到 `ServerState`），不放进 `app/` 的 Coordinator。`receipt_channels` 是按会话的一张表，不按条目；队列被取空时整张取走，只取走一部分（取快照之后又有新条目追加）时留着，等剩下的被消费。
 - `ChannelResult` 加 `interjections: Vec<Interjection>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）；`Interjection { in_reply_to, message, annotations, attachments }`，`in_reply_to` 对普通插话为空。
 
@@ -87,7 +87,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 3.5 测试
 
-钩子只对提问与 What's next 生效、对权限 / Stop / 原生请求 / 留言不生效；并进后队列清空、没并进时队列原样；移除之后的副作用（落盘、徽标广播、「已阅读」回执）；崩溃重放不丢不重（落库后、移除前中断）；旧 `interject.json`（没有 `ids`）读入后条目有 id；`submit` 不冲掉回复条目；文本与 JSON 两种输出（含只有附注、没有文字的条目）；What's next「结束」+ 插话不批准结束；`transcript_full` 的区块切分；旧 `interject.json` 能读。
+钩子只对提问与 What's next 生效、对权限 / Stop / 原生请求 / 留言不生效；没有恢复上下文（没有存盘决定）的请求不取快照、不移除、结果里没有 `interjections`；并进后队列清空、没并进时队列原样；移除之后的副作用（落盘、徽标广播、「已阅读」回执）；崩溃重放不丢不重（落库后、移除前中断）；旧 `interject.json`（没有 `ids`）读入后条目有 id；`submit` 不冲掉回复条目；文本与 JSON 两种输出（含只有附注、没有文字的条目）；What's next「结束」+ 插话不批准结束；`transcript_full` 的区块切分；旧 `interject.json` 能读。
 
 ## 4. P1b：留言的 Rust 通路
 
@@ -242,7 +242,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ## 12. 风险
 
-- **P1a 改的是今天所有插话**：并进答案的判断范围（只提问与 What's next）与「不丢不重」靠 §3.1 的顺序和测试保证；回归面是弹窗 composer、手机插话、IM 插话、快捷插话四个入口。
+- **P1a 改的是今天所有插话**：并进答案的判断范围（只提问与 What's next，且只限走恢复、答案先存盘的请求）与「不丢不重」靠 §3.1 的顺序和测试保证；回归面是弹窗 composer、手机插话、IM 插话、快捷插话四个入口。旧版 CLI、恢复通道不可用时的提问不并入，插话照旧留队等下一次 hook 轮询。
 - **留言挡住自己的唤醒**（§4.4）：`waiting_for_session` 是这个功能最容易踩的坑，测试里要有「留言挂着时唤醒仍能发出」。
 - **关窗就算已读会带走没点开的留言**（§5.4，N15，用户已确认）：窗口里所有留言一并标为已读，包括没点开过的；这是「关窗就相当于已读」最直接的读法，也是窗口里还剩留言时能关得掉的唯一做法。P4 之后 Cursor 的待阅汇报也是这个行为（今天关窗是取消，两秒内会重新弹出）。
 - **回复模式过期**：靠激活时重算与提交时核对；窗口期里最坏的结果是多一次唤醒确认，不会在没确认时唤醒（D7）。
@@ -257,7 +257,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 1. **工作树**：用户选了**在主工作树做**（需求 §10 第 1 轮 Q7）。主工作树没有启用 Dev Instance，沿用它现有的安装与验收：`./scripts/install.sh` 装到日常环境，之后用新装的 AskHuman；日常讨论、审批与交接仍走正常的 AskHuman 连接。
 2. **默认**（§1.5）：静音仍拦下留言（N14）、回复模式的新鲜度（E7）、关窗就算已读（N5）与落地细节（N15）、字段名 `async`（N16）、「已收到」与回复按内容区分（E8）都已由用户确认（需求 §10 第 6–8 轮）。
-3. **委派**：实现任务若委派给别的 Agent，每个任务派发前先问用户（模型、强度、工作目录、沙箱与写权限）；每一期做完由复核者自己核对 `git diff` 与测试再提交。
+3. **委派**：实现任务若委派给别的 Agent，每个任务派发前先问用户（模型、强度、工作目录、沙箱与写权限）；每一期做完由复核者自己核对 `git diff` 与测试再提交。**一期之内 Worker 的提问由指挥者自己定、立刻回，不等用户**（2026-11-29 用户明确要求）：计划没说的细节按「不丢用户的话 → 范围之外保持今天的行为 → 改动最小」取舍，事后在汇报里告诉用户；只有拿不准、或会改用户看得见的行为 / 线上形态 / 存储结构时才问。
 4. **提交与推送**：显式路径提交，不推送。
 
 ## 14. 实施记录
