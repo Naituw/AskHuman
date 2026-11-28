@@ -57,6 +57,8 @@ fn exchange(
         pictures: Vec::new(),
         qs,
         notes: 0,
+        r#async: false,
+        note_reply: None,
     }
 }
 

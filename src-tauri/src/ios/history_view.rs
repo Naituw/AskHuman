@@ -18,8 +18,9 @@ use super::crypto;
 use super::preview;
 use super::views::mime_for;
 use super::wire::{
-    AssetRef, SessionExchange, SessionQuestion, HISTORY_INPUT_MAX_CHARS, HISTORY_MESSAGE_MAX_CHARS,
-    HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX, HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES,
+    AssetRef, SessionExchange, SessionNoteReply, SessionQuestion, HISTORY_INPUT_MAX_CHARS,
+    HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX,
+    HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES,
 };
 use crate::history::{HistoryAnswer, HistoryEntry};
 
@@ -77,6 +78,13 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             .map(|(index, question)| question_of(&question.message, entry.answers.get(index)))
             .collect(),
         notes: entry.annotations.len() as u64,
+        r#async: entry.r#async,
+        note_reply: entry.note_reply.as_ref().map(|reply| SessionNoteReply {
+            delivery: reply.delivery,
+            text: clip(&reply.text, HISTORY_INPUT_MAX_CHARS),
+            attachments: reply.attachments.len() as u64,
+            notes: reply.annotations.len() as u64,
+        }),
     }
 }
 
@@ -349,6 +357,51 @@ mod tests {
             "a passage",
             "why?",
         ] {
+            assert!(!json.contains(leaked), "{leaked} is on the wire");
+        }
+    }
+
+    #[test]
+    fn a_note_keeps_its_reply_as_words_and_counts() {
+        use crate::history::{NoteDelivery, NoteReply};
+
+        let mut note = entry();
+        note.r#async = true;
+        let received = exchange_of(&note);
+        assert!(received.r#async && received.note_reply.is_none());
+        assert!(!exchange_of(&entry()).r#async);
+
+        note.note_reply = Some(NoteReply {
+            delivery: NoteDelivery::Wake,
+            text: "语".repeat(HISTORY_INPUT_MAX_CHARS + 3),
+            attachments: vec![
+                FileAttachment {
+                    path: "/Users/me/secret/log.txt".into(),
+                    name: "log.txt".into(),
+                    size: 3,
+                    is_image: false,
+                },
+                FileAttachment {
+                    path: "/tmp/shot.png".into(),
+                    name: "shot.png".into(),
+                    size: 4,
+                    is_image: true,
+                },
+            ],
+            annotations: vec![UserAnnotation {
+                quote: "a passage".into(),
+                note: "why?".into(),
+            }],
+        });
+        let exchange = exchange_of(&note);
+        let reply = exchange.note_reply.as_ref().unwrap();
+        assert_eq!(reply.delivery, NoteDelivery::Wake);
+        assert_eq!(reply.text.chars().count(), HISTORY_INPUT_MAX_CHARS);
+        assert!(reply.text.ends_with('…'));
+        assert_eq!((reply.attachments, reply.notes), (2, 1));
+
+        let json = serde_json::to_string(&exchange).unwrap();
+        for leaked in ["/Users", "/tmp", "log.txt", "shot.png", "a passage", "why?"] {
             assert!(!json.contains(leaked), "{leaked} is on the wire");
         }
     }
