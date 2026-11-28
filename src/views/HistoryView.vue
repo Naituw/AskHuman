@@ -126,6 +126,17 @@ function haystackOf(e: HistoryEntry): string {
     for (const f of a.files) parts.push(fileName(f));
   };
   for (const a of e.answers) takeAnswer(a);
+  // A note is found by its own word, and by what the user wrote back to it.
+  if (e.async) {
+    parts.push(t("history.note"));
+    const reply = e.noteReply;
+    if (reply) {
+      parts.push(t(`history.noteRoute.${reply.delivery}`));
+      if (reply.text) parts.push(reply.text);
+      for (const f of reply.attachments) parts.push(f.name);
+      for (const note of reply.annotations) parts.push(note.note);
+    }
+  }
   // What was typed in an abandoned ask is found by its words too: with no new question to take it, this is how it
   // comes back (docs/specs/popup-draft-on-cancel.md D8). The word "draft" lists the entries that kept one.
   const draft = draftOf(e);
@@ -1035,6 +1046,7 @@ onBeforeUnmount(() => {
             <div class="entry-top">
               <span class="badge" :class="e.action">{{ channelName(e.channel) }}</span>
               <span v-if="agentLabelOf(e)" class="agent-badge">{{ agentLabelOf(e) }}</span>
+              <span v-if="e.async" class="note-badge">{{ t("history.note") }}</span>
               <span
                 v-if="draftOf(e)"
                 class="draft-badge"
@@ -1605,6 +1617,18 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   color: var(--text-secondary);
+}
+/* A note the Agent did not wait on (docs/specs/agent-notes.md N3), in the teal of its card. */
+.note-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--note) 16%, transparent);
+  color: var(--note-ink);
 }
 /* An abandoned ask that kept what the user had typed (docs/specs/popup-draft-on-cancel.md D8); dimmer once a new
    question has taken it. */

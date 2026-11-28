@@ -98,6 +98,19 @@ describe("attachmentFactsOf", () => {
     expect([...facts.replyExts].sort()).toEqual(["jpg", "pdf", "png"]);
   });
 
+  it("counts the files of a reply to a note as reply attachments", () => {
+    const e = entry("a", ["/q/one.md"]);
+    e.async = true;
+    e.noteReply = {
+      delivery: "interject", text: "see", annotations: [],
+      attachments: [{ path: "/r/blob", name: "log.TXT", size: 1, isImage: false }, { path: "/r/shot.png", name: "", size: 1, isImage: true }],
+    };
+    const facts = attachmentFactsOf(e);
+    expect(facts.question).toBe(1);
+    expect(facts.reply).toBe(2);
+    expect([...facts.replyExts].sort()).toEqual(["png", "txt"]);
+  });
+
   it("keeps the two kinds apart but unions them for the all-source view", () => {
     const e = entry("a", ["/q/one.md"], [answer(["/i/a.png"], ["/f/notes.md"])]);
     const facts = attachmentFactsOf(e);

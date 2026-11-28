@@ -75,6 +75,7 @@ export function attachmentFactsOf(entry: HistoryEntry): AttachmentFacts {
   for (const answer of entry.answers ?? []) {
     replyNames.push(...(answer.images ?? []), ...(answer.files ?? []));
   }
+  for (const file of entry.noteReply?.attachments ?? []) replyNames.push(file.name || file.path);
   if (!questionNames.length && !replyNames.length) return NO_ATTACHMENTS;
   const questionExts = distinctExts(questionNames);
   const replyExts = distinctExts(replyNames);

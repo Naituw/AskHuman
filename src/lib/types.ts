@@ -739,6 +739,21 @@ export interface HistoryEntry {
    * that kept one. Never part of `answers`, which keeps meaning "what was sent".
    */
   draft?: HistoryDraft | null;
+  /** A note the Agent did not wait on (docs/specs/agent-notes.md N3); absent on every other entry. */
+  async?: boolean;
+  /** What the user wrote back to a note, with the route it took; absent when the note was only received. */
+  noteReply?: NoteReply | null;
+}
+
+/** How a reply to a note reached its Agent: queued behind the work in progress, or by starting a new turn. */
+export type NoteDelivery = "interject" | "wake";
+
+/** The reply to a note. The route is the one of the moment of the reply, even if the Agent merged it into an answer later. */
+export interface NoteReply {
+  delivery: NoteDelivery;
+  text: string;
+  attachments: FileAttachment[];
+  annotations: UserAnnotation[];
 }
 
 /** The unsent content of an ask whose caller went away, kept on its cancel entry. */

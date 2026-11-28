@@ -6,6 +6,7 @@ import type {
   HistoryEntry,
   HistorySessionGroup,
   HistorySessionRef,
+  NoteReply,
 } from "./types";
 
 /** Default caller source name (backend `models::DEFAULT_SOURCE_NAME`). */
@@ -49,6 +50,11 @@ export function customSourceOf(e: HistoryEntry, agentLabel: string): string {
   if (!s || s === DEFAULT_SOURCE_NAME) return "";
   if (agentLabel && s.toLowerCase() === agentLabel.trim().toLowerCase()) return "";
   return s;
+}
+
+/** The reply the user wrote to a note, or null for an ordinary entry and for a note that was only received. */
+export function noteReplyOf(e: HistoryEntry): NoteReply | null {
+  return e.async ? (e.noteReply ?? null) : null;
 }
 
 /** The unsent content a cancelled ask kept (docs/specs/popup-draft-on-cancel.md D8), or null. */

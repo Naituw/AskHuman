@@ -311,3 +311,4 @@ Agent 展示完整原生标题、Session ID 及可靠的模型 / 上下文；项
 - **列表与小窗**：`inboxKind` 对 `async` 请求返回 `note`；`InboxSidebar.vue` 的标题是「待答 N · 留言 M」（只剩留言时叫「留言 M」），留言行带「留言」标签、没有「稍后答」旗标；`inboxCollapse.ts` 里留言不算待答（`hasPrimary`、`putAway`、`finish` 都不把它当作下一条要答的），待答的都处理完、只剩留言时窗口缩成小窗。
 - **关窗就算已读**（规格 N15）：`PopupInboxView.vue::openClose`——窗口里只有留言、没有写了一半的回复时直接关；否则照旧弹「如何处理等待回答的请求？」，后果行多一项「N 条留言将标为已读」。「取消全部」与「取消当前请求」对留言提交「已收到」（`dismissSnapshot`），其余请求仍是取消。
 - **颜色**：`tokens.css` 的 `--note` / `--note-ink`（青色，浅色与深色各一组），留言标签、卡片底色、「已收到」按钮与列表里的小标签共用。
+- **历史**（规格 N3）：`HistoryDetail.vue` 对 `async` 条目不画那个空题与「已收到」选项，meta 行带「留言」标签，状态条写「由 … 处理」；只确认过的显示「已收到」小标，回复过的显示「回复」块——送达方式（插话 / 唤醒，取自 `HistoryEntry.noteReply.delivery`，是回复那一刻的走法）、文字、附件与附注，「复制为文本」同样只带这些。回复的附件排在 Agent 的附件之后编号，与后端 `AttachmentIndex` 的顺序一致（`useHistoryPreview.attachments`），附件筛选与搜索也算上它们；列表行带「留言」小标签，搜索认「留言」「插话」「唤醒」和回复的文字。附件小方块抽成 `HistoryAttachments.vue`，Agent 的附件与回复的附件共用。
