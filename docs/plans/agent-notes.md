@@ -65,13 +65,14 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 3.1 钩子与结果
 
-- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 在 `daemon/request.rs::create_escalated` 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
-- `try_submit_inner` 里，仅对 `ChannelAction::Send` 且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复若无法排除，写进实施记录。
+- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。`RequestRegistry::create_ask` 拿不到 `ServerState`，不在那里注；在 `daemon/runtime/` 里创建请求的调用处注入（`daemon/runtime/mod.rs` 约 L3303 的 `create_escalated`），**恢复路径（`create_recoverable`）也要注**，否则 Daemon 重启后重放的决定没法按 id 移除队列条目。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
+- `try_submit_inner` 里，仅对 `ChannelAction::Send` 且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复（崩溃落在「决定落库」与「按 id 移除」之间，或同一会话的另一个 hook 恰好在取快照与移除之间把条目取走了）若无法排除，写进实施记录。
+- **移除之后的副作用与 hook 消费一致**（`daemon/runtime/mod.rs::answer_interject_poll` 的 `PollOutcome::Message` 分支）：`state.interject.persist()`、`broadcast_agents_state`（`pendingInterject` 徽标）、`spawn_read_receipts`（`daemon/runtime/inbound.rs`：给 IM `/msg` 的来源渠道回「已阅读」，手机走 `interject_consumed`）。这些在 Daemon 一侧的来源实现里做（它拿得到 `ServerState`），不放进 `app/` 的 Coordinator。`receipt_channels` 是按会话的一张表，不按条目；队列被取空时整张取走，只取走一部分（取快照之后又有新条目追加）时留着，等剩下的被消费。
 - `ChannelResult` 加 `interjections: Vec<Interjection>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）；`Interjection { in_reply_to, message, annotations, attachments }`，`in_reply_to` 对普通插话为空。
 
 ### 3.2 队列
 
-`agents/interject.rs`：`InterjectEntry` 加可选字段 `id`、`reply`（`in_reply_to` + 附注），`Persisted`（`interject.json`）读旧文件时缺省为空，老条目没有 id 就不参与对账。`append` 已存在（N8 用它）。`submit`（弹窗 composer 的整体覆盖）只替换普通条目、留着回复条目（N8 的目的就是不丢话）；`clear`（撤回）清空全部；composer 预填只含普通条目。开工前先读 `agent-interject.md` 与 composer 的现有行为确认这三条没有冲突，有冲突记实施记录并回来商量。
+`agents/interject.rs`：`InterjectEntry` 加 `id`、可选的 `reply`（`in_reply_to` + 附注）；`Persisted`（`interject.json`）按现有的「与 `sessions` 按下标对齐」的写法多存 `ids` 与 `replies`，都带 `#[serde(default)]`，旧文件读得进来；旧条目没有 id，读入时补一个，这样并进答案之后按 id 移除对它们同样有效。`append` 已存在（N8 用它）。`submit`（弹窗 composer 的整体覆盖）只替换普通条目、留着回复条目（N8 的目的就是不丢话）；`clear`（撤回）清空全部；composer 预填只含普通条目。开工前先读 `agent-interject.md` 与 composer 的现有行为确认这三条没有冲突，有冲突记实施记录并回来商量。
 
 ### 3.3 排版与输出
 
@@ -86,7 +87,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 3.5 测试
 
-钩子只对提问与 What's next 生效、对权限 / Stop / 原生请求 / 留言不生效；并进后队列清空、没并进时队列原样；崩溃重放不丢不重（落库后、移除前中断）；`submit` 不冲掉回复条目；文本与 JSON 两种输出（含只有附注、没有文字的条目）；What's next「结束」+ 插话不批准结束；`transcript_full` 的区块切分；旧 `interject.json` 能读。
+钩子只对提问与 What's next 生效、对权限 / Stop / 原生请求 / 留言不生效；并进后队列清空、没并进时队列原样；移除之后的副作用（落盘、徽标广播、「已阅读」回执）；崩溃重放不丢不重（落库后、移除前中断）；旧 `interject.json`（没有 `ids`）读入后条目有 id；`submit` 不冲掉回复条目；文本与 JSON 两种输出（含只有附注、没有文字的条目）；What's next「结束」+ 插话不批准结束；`transcript_full` 的区块切分；旧 `interject.json` 能读。
 
 ## 4. P1b：留言的 Rust 通路
 
