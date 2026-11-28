@@ -12,7 +12,7 @@ import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/in
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
 import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
-import { isMac, primaryShortcutLabel } from "../lib/platform";
+import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
@@ -271,7 +271,7 @@ const drop = useInboxDrop({
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
-    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, active: computed(() => active.value === id), blocked, pin,
+    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, active: computed(() => view.value === "expanded" && active.value === id), blocked, pin,
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
@@ -455,10 +455,19 @@ function collapseOnLeave() {
 // Focus can hop between two windows of the process in a blink; only leaving for longer than this counts as leaving.
 const LEAVE_GRACE_MS = 200;
 let leaving: ReturnType<typeof setTimeout> | null = null;
-function appActivity(active: boolean) {
-  appActive.value = active;
+function appActivity(inForeground: boolean) {
+  appActive.value = inForeground;
   if (leaving) { clearTimeout(leaving); timers.delete(leaving); leaving = null; }
-  if (active) return;
+  if (inForeground) {
+    void enqueue(async () => {
+      const selected = requests.value.find(r => r.requestId === active.value);
+      if (!appActive.value || view.value !== "expanded" || !selected || inboxKind(selected) !== "note" || terminals.has(selected.requestId)) return;
+      await popupInboxActivate(selected.requestId);
+      // Activation hides the native attachment preview before switching cards.
+      await nativePreviewSync.get(selected.requestId)?.();
+    });
+    return;
+  }
   const timer = leaving = setTimeout(() => {
     timers.delete(timer); leaving = null;
     if (!disposed) collapseOnLeave();
@@ -858,7 +867,7 @@ function consequences(items: PopupInboxRequest[]) {
 function openClose() {
   if (!requests.value.length || modal.value || cancelBusy.value || advancing.value) return;
   if (requests.value.every(r => inboxKind(r) === "note" && !drafts.value.has(r.requestId))) {
-    dismissSnapshot(requests.value);
+    dismissSnapshot([...requests.value]);
     return;
   }
   // The confirmation has no room in the small window: expand onto the request it would open first (spec §2.3).
@@ -934,7 +943,13 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
   });
 }
 function keydown(event: KeyboardEvent) {
-  if (!modal.value || event.isComposing) return;
+  if (event.isComposing) return;
+  if (view.value === "collapsed" && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
+    event.preventDefault();
+    if (!blocked.value) openClose();
+    return;
+  }
+  if (!modal.value) return;
   if (event.key === "Escape") { event.preventDefault(); continueAnswering(); }
   if (event.key === "Tab") {
     const buttons = [...(root.value?.querySelectorAll<HTMLButtonElement>(".inbox-close-dialog button:not(:disabled)") ?? [])];

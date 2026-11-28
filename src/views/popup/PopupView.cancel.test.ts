@@ -141,6 +141,38 @@ describe("the Cancel button of a request in the merged window", () => {
     expect(calls("cancel_popup")).toEqual([{ requestId: undefined }]);
   });
 
+  describe("on a note", () => {
+    const received = { requestId: undefined, submission: { answers: [{ selectedOptions: ["Received"], userInput: "", images: [], files: [] }] } };
+    beforeEach(() => {
+      interaction = (id) => ({ ...base,
+        interaction: { type: "ask", request: { id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true,
+          single: true, outputFormat: "json", message: { text: "Heads up", files: [] },
+          questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }] } },
+      }) as PopupInit;
+    });
+
+    it("counts closing a standalone popup as reading it, never as cancelling it", async () => {
+      await mountRequest("solo", false);
+      windowClose();
+      await flushPromises();
+      expect(calls("cancel_popup")).toEqual([]);
+      expect(calls("submit_popup")).toEqual([received]);
+    });
+
+    it("asks before discarding a drafted reply, then still counts the note as read", async () => {
+      const note = await mountRequest("solo", false);
+      await note.wrapper.find("textarea").setValue("unsent reply");
+      windowClose();
+      await flushPromises();
+      expect(note.wrapper.find(".confirm-overlay").exists()).toBe(true);
+      expect(calls("submit_popup")).toEqual([]);
+      await note.wrapper.find(".confirm-overlay .btn-danger").trigger("click");
+      await flushPromises();
+      expect(calls("cancel_popup")).toEqual([]);
+      expect(calls("submit_popup")).toEqual([received]);
+    });
+  });
+
   describe("on a permission request", () => {
     beforeEach(() => { interaction = permission; });
 

@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import type { PopupInboxRequest } from "../../lib/types";
+import type { MessagePrompt, PopupInboxRequest } from "../../lib/types";
 import type { PopupScope } from "./usePopupCore";
 const mock = vi.hoisted(() => ({ invoke: vi.fn(), nativeSync: vi.fn(async (_id?: string) => {}), heldReady: new Set<string>(), scopes: new Map<string, PopupScope>(), handlers: new Map<string, (event: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke }));
@@ -27,10 +27,10 @@ function request(id: string, project = "/project"): PopupInboxRequest {
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
       message: { text: "", files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }] } } };
 }
-function note(id: string): PopupInboxRequest {
+function note(id: string, message: MessagePrompt = { text: `Note ${id}`, files: [] }): PopupInboxRequest {
   return { ...request(id), interaction: { type: "ask", request: {
     id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "json",
-    message: { text: `Note ${id}`, files: [] }, questions: [{ message: "", predefinedOptions: [{ text: "Wire label", recommended: false }] }],
+    message, questions: [{ message: "", predefinedOptions: [{ text: "Wire label", recommended: false }] }],
   } } };
 }
 function emit(name: string, payload: unknown) { mock.handlers.get(name)!({ payload }); }
@@ -88,6 +88,23 @@ describe("shared popup navigation", () => {
       expect(wrapper.get(".inbox-error").text()).toBe("acknowledgement unavailable");
       expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["b"]);
       expect(wrapper.find('[data-inbox-request="b"]').isVisible()).toBe(true);
+    });
+
+    it("acknowledges only the notes present when close was queued behind a layout", async () => {
+      setup([note("a"), note("b")]);
+      await start();
+      let release!: () => void;
+      mock.nativeSync.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+      emit("popup-inbox-reconcile", undefined);
+      await flushPromises();
+      emit("popup-inbox-show", request("q"));
+      await close();
+      expect(calls("submit_popup")).toEqual([]);
+      release();
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual(["a", "b"].map(requestId => ({ requestId, submission: ack })));
+      expect(calls("cancel_popup")).toEqual([]);
+      expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["q"]);
     });
 
     it("describes both effects and leaves later arrivals outside Cancel all", async () => {
@@ -175,6 +192,15 @@ describe("shared popup navigation", () => {
     expect(rows[0].find(".inbox-kind").exists()).toBe(false);
     expect(rows[1].find(".inbox-session-title").exists()).toBe(false);
     expect(rows[1].find(".inbox-kind").text()).toBe("Finish task");
+  });
+  it("titles an attachment-only note with its first filename", async () => {
+    await start();
+    const files = ["proof_v1.md", "details.txt"].map(name => ({ name, path: `/tmp/${name}`, size: 1, isImage: false }));
+    emit("popup-inbox-show", note("n", { text: "", files }));
+    await flushPromises();
+    const row = wrapper.get('[data-inbox-row="n"]');
+    expect(row.get("strong").text()).toContain("proof_v1.md");
+    expect(row.attributes("title")).toBe("proof_v1.md");
   });
   it("enriches only the matching request without remounting its draft and ignores late titles", async () => {
     await start();

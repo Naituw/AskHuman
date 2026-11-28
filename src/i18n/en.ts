@@ -1571,6 +1571,7 @@ export default {
     },
     channel: {
       popup: "Popup",
+      ios: "iPhone",
       dingding: "DingTalk",
       feishu: "Feishu",
       telegram: "Telegram",

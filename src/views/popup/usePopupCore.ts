@@ -188,7 +188,8 @@ let composerDockSeq = 0;
 export function usePopupCore(scope?: PopupScope) {
   const popupActive = computed(() => !scope || scope.active.value);
   const acceptsInput = () => popupActive.value && !scope?.blocked.value;
-  const submissionError = ref<string | null>(null);
+  const noteUnavailable = Symbol("note unavailable");
+  const submissionError = ref<string | typeof noteUnavailable | null>(null);
   let disposed = false;
   async function listen<T = unknown>(event: string, handler: (event: TauriEvent<T>) => void): Promise<UnlistenFn> {
     const off = await listenEvent<T>(event, handler);
@@ -212,6 +213,7 @@ export function usePopupCore(scope?: PopupScope) {
   function updateNoteReplyMode(mode: NoteReplyMode) {
     if (!request.value?.async) return;
     request.value.replyMode = mode;
+    if (mode !== "off" && submissionError.value === noteUnavailable) submissionError.value = null;
     scope?.updateNoteReplyMode?.(mode);
   }
   function dismissWakeConfirm() {
@@ -1976,7 +1978,7 @@ export function usePopupCore(scope?: PopupScope) {
         showWakeConfirm.value = true;
       } else if (isNote.value && error === "unavailable") {
         updateNoteReplyMode("off");
-        submissionError.value = t("popup.note.unavailable");
+        submissionError.value = noteUnavailable;
       } else submissionError.value = String(error);
     }
   }
@@ -2156,7 +2158,7 @@ export function usePopupCore(scope?: PopupScope) {
     messageText,
     viewSource,
     attachments,
-    questions,
+    questions: computed(() => isNote.value ? [] : questions.value),
     questionAsMessage,
     liveTodoOptions,
     todoPrefix: computed(() => t("popup.todos.optionPrefix")),
@@ -2363,7 +2365,8 @@ export function usePopupCore(scope?: PopupScope) {
     showCancelConfirm.value = false;
     try {
       todoActions.flushTodoCompletes();
-      await cancelPopup(scope?.requestId);
+      if (request.value?.async) await submitPopup(noteAcknowledgement(request.value), scope?.requestId);
+      else await cancelPopup(scope?.requestId);
     } catch (error) {
       submissionError.value = String(error);
       submitting.value = false;
@@ -3037,7 +3040,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   return {
     popupActive,
-    submissionError,
+    submissionError: computed(() => submissionError.value === noteUnavailable ? t("popup.note.unavailable") : submissionError.value),
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
