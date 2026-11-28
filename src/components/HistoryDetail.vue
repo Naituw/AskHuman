@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "./MarkdownContent.vue";
+import HistoryAttachments from "./HistoryAttachments.vue";
 import { useLocalImageUrls } from "../lib/localImageUrls";
 import { openPath } from "../lib/ipc";
 import type { HistoryAnswer, HistoryEntry } from "../lib/types";
@@ -10,6 +11,7 @@ import {
   customSourceOf,
   draftOf as draftOfEntry,
   historySessionOf,
+  noteReplyOf,
   shortSessionId,
   workspaceNameOf,
 } from "../lib/history";
@@ -61,6 +63,7 @@ const sessionPlainText = computed(() => {
 });
 const hasMeta = computed(
   () =>
+    isNote.value ||
     !!agentLabel.value ||
     !!customSource.value ||
     !!sessionLabel.value ||
@@ -73,6 +76,13 @@ function openWorkspace() {
 
 const isMulti = computed(() => props.entry.questions.length > 1);
 const isCancel = computed(() => props.entry.action === "cancel");
+// A note is what the Agent did not wait on (docs/specs/agent-notes.md N3). Its question is an empty one with the single
+// option "Received", the way clients that do not know notes show it, so the detail leaves the question out and tells
+// what became of the note instead.
+const isNote = computed(() => props.entry.async === true);
+const noteReply = computed(() => noteReplyOf(props.entry));
+const shownQuestions = computed(() => (isNote.value ? [] : props.entry.questions));
+const shownAnnotations = computed(() => (isNote.value ? noteReply.value?.annotations : props.entry.annotations) ?? []);
 
 const showMessage = computed(
   () =>
@@ -88,6 +98,7 @@ function channelName(id: string): string {
 
 const statusText = computed(() => {
   const ch = channelName(props.entry.channel);
+  if (isNote.value) return t("history.statusNoteHandled", { channel: ch });
   return isCancel.value
     ? t("history.statusCancelled", { channel: ch })
     : t("history.statusSubmitted", { channel: ch });
@@ -142,7 +153,8 @@ function buildPlainText(): string {
     for (const f of e.message.files) lines.push(`- ${f.name}`);
   }
 
-  e.questions.forEach((q, i) => {
+  if (isNote.value) lines.push(...noteLines());
+  else e.questions.forEach((q, i) => {
     lines.push("");
     lines.push(
       isMulti.value
@@ -169,14 +181,27 @@ function buildPlainText(): string {
     lines.push(...replyLines(a));
   });
 
-  if (e.annotations?.length) {
+  if (shownAnnotations.value.length) {
     lines.push("", t("history.copyAnnotations"));
-    lines.push(...annotationLines(e.annotations));
+    lines.push(...annotationLines(shownAnnotations.value));
   }
 
   if (draft.value) lines.push("", ...draftLines());
 
   return lines.join("\n");
+}
+
+/** What became of a note, as the lines a copy holds: that it was received, or the reply and the way it went. */
+function noteLines(): string[] {
+  const reply = noteReply.value;
+  if (!reply) return ["", t("history.noteReceived")];
+  const lines = ["", t("history.copyNoteReply", { route: t(`history.noteRoute.${reply.delivery}`) })];
+  if (reply.text.trim()) lines.push(reply.text.trimEnd());
+  if (reply.attachments.length) {
+    lines.push(t("history.copyReplyFiles"));
+    for (const file of reply.attachments) lines.push(`- ${file.path}`);
+  }
+  return lines;
 }
 
 /** The reply text, pictures and files of one answer (or draft), as the lines a copy holds. */
@@ -268,32 +293,11 @@ function open(path: string) {
   openPath(path).catch(() => {});
 }
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 // —— 附件交互与弹窗完全一致：单击 / 空格在窗口内展开与收起预览，方向键切换，右键菜单，拖出 ——
 // 状态与行为来自历史窗口唯一的预览控制器（useHistoryPreview）；预览面板在 HistoryView 的右栏。
 const { attach: preview } = useHistoryPreviewContext();
 const attachments = computed(() => props.entry.message.files);
-const {
-  selectedFile,
-  missing,
-  refusedDrag,
-  setAttRef,
-  selectFile,
-  openFile,
-  onAttachmentContextMenu,
-  onAttachmentDragStart,
-  selectReplyImage,
-  replyPreviewQuestion,
-  selectedReplyImage,
-  browserActionError,
-  browserErrorFile,
-  browserErrorIndex,
-} = preview;
+const { selectReplyImage, replyPreviewQuestion, selectedReplyImage } = preview;
 
 onMounted(() => {
   void preview.loadDragIcons();
@@ -303,6 +307,7 @@ const imagePaths = computed(() => [
   ...props.entry.answers.flatMap(answer => answer.images),
   ...(draft.value?.answers ?? []).flatMap(answer => answer.images),
   ...props.entry.message.files.filter(file => file.isImage).map(file => file.path),
+  ...(noteReply.value?.attachments ?? []).filter(file => file.isImage).map(file => file.path),
 ]);
 const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true });
 const thumbs = images.urls;
@@ -346,6 +351,7 @@ const thumbs = images.urls;
 
     <!-- Source meta: agent family / session / custom source name / workspace -->
     <div v-if="hasMeta" class="meta-row">
+      <span v-if="isNote" class="meta-chip note-chip">{{ t("history.note") }}</span>
       <span v-if="agentLabel" class="meta-chip">{{ agentLabel }}</span>
       <span
         v-if="sessionLabel"
@@ -377,56 +383,28 @@ const thumbs = images.urls;
       />
       <pre v-else-if="entry.message.text" class="plain-body">{{ entry.message.text }}</pre>
 
-      <div v-if="attachments.length" class="attachments">
-        <div class="att-caption">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-          </svg>
-          <span>{{ t("history.attachments", { n: attachments.length }) }}</span>
-        </div>
-        <div class="att-list">
-          <div
-            v-for="(file, i) in attachments"
-            :key="file.path"
-            :ref="(el) => setAttRef(el as Element | null, i)"
-            class="attachment"
-            :data-attachment-index="i"
-            :class="{ selected: selectedFile === i, missing: missing.has(file.path) }"
-            tabindex="0"
-            draggable="true"
-            :title="file.path"
-            @click="selectFile(i, $event)"
-            @dragstart="onAttachmentDragStart(file, $event)"
-            @contextmenu="onAttachmentContextMenu(file, i, $event)"
-          >
-            <span :ref="el => images.observe(el, file.path)" class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
-              <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" loading="lazy" decoding="async" @error="images.fail(file.path, $event)" />
-              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 3v4a1 1 0 0 0 1 1h4" />
-                <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
-              </svg>
-            </span>
-            <span class="att-meta">
-              <span class="att-name">{{ file.name }}</span>
-              <span class="att-size">{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
-            </span>
-          </div>
-        </div>
-        <!-- Opening in the browser failed for a file the panel is not showing: say so here, as the popup does. -->
-        <div v-if="browserActionError && browserErrorFile && browserErrorIndex !== selectedFile" class="attachment-browser-error" role="alert">
-          <span>{{ browserErrorFile.name }} — {{ t(`popup.preview.${browserActionError}`) }}</span>
-          <button type="button" @click="openFile(browserErrorFile)">{{ t("popup.preview.openOriginal") }}</button>
-        </div>
-        <!-- A drag of a file that is gone is refused: say why, as the popup does. -->
-        <div v-if="refusedDrag" class="attachment-browser-error" role="alert">
-          <span>{{ refusedDrag.name }} — {{ t("popup.preview.missing") }}</span>
-        </div>
-      </div>
+      <HistoryAttachments v-if="attachments.length" :files="attachments" :offset="0" :images="images" :thumbs="thumbs" />
     </template>
+
+    <!-- A note: what became of it. A reply keeps the way it reached the Agent. -->
+    <div v-if="isNote" class="q-block note-outcome" :class="{ 'with-divider': showMessage }" data-note-outcome>
+      <template v-if="noteReply">
+        <div class="q-header">
+          <span class="q-label">{{ t("history.reply") }}</span>
+          <span class="note-route">{{ t(`history.noteRoute.${noteReply.delivery}`) }}</span>
+        </div>
+        <pre v-if="noteReply.text.trim()" class="reply-text">{{ noteReply.text }}</pre>
+        <HistoryAttachments v-if="noteReply.attachments.length" :files="noteReply.attachments" :offset="attachments.length" :images="images" :thumbs="thumbs" />
+      </template>
+      <p v-else class="note-received">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+        {{ t("history.noteReceived") }}
+      </p>
+    </div>
 
     <!-- Per-question + answer (read-only). Cancelled requests still show the original prompt. -->
     <div
-      v-for="(q, i) in entry.questions"
+      v-for="(q, i) in shownQuestions"
       :key="i"
       class="q-block"
       :class="{ 'with-divider': showMessage || isMulti || i > 0 }"
@@ -557,9 +535,9 @@ const thumbs = images.urls;
     </div>
 
     <!-- Notes written on the Agent's text together with this reply (docs/specs/message-annotations.md D23) -->
-    <div v-if="entry.annotations?.length" class="q-block with-divider annotations">
+    <div v-if="shownAnnotations.length" class="q-block with-divider annotations">
       <div class="q-header"><span class="annotations-label">{{ t("history.annotations") }}</span></div>
-      <div v-for="(note, i) in entry.annotations" :key="i" class="annotation">
+      <div v-for="(note, i) in shownAnnotations" :key="i" class="annotation">
         <span class="annotation-num">{{ i + 1 }}</span>
         <div class="annotation-body">
           <div class="annotation-quote">{{ note.quote }}</div>
@@ -701,93 +679,6 @@ const thumbs = images.urls;
   white-space: pre-wrap;
   word-break: break-word;
 }
-/* Attachments */
-.attachments {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.att-caption {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  color: var(--text-secondary);
-}
-.att-caption svg {
-  width: 13px;
-  height: 13px;
-}
-.att-list {
-  display: flex;
-  flex-flow: row wrap;
-  gap: 8px;
-}
-.attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  max-width: 100%;
-  padding: 5px 12px 5px 5px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--control-bg);
-  cursor: default;
-  outline: none;
-  box-shadow: var(--clickable-shadow);
-}
-.attachment:hover {
-  background: var(--control-hover-bg);
-}
-.attachment.selected,
-.attachment:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-.att-icon {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  border-radius: 50%;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-.att-icon.is-image {
-  border-radius: 7px;
-  background: var(--card-bg);
-}
-.att-icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.att-icon svg {
-  width: 15px;
-  height: 15px;
-}
-.att-meta {
-  display: inline-flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 1px;
-}
-.att-name {
-  font-size: 13px;
-  color: var(--text-primary);
-  max-width: 200px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.att-size {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
 /* Question block */
 .q-block {
   display: flex;
@@ -904,6 +795,40 @@ const thumbs = images.urls;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text-primary);
   font-size: 12px;
+}
+/* A note and what became of it: the teal of the note card, in the chip and on the route the reply took. */
+.note-chip {
+  color: var(--note-ink);
+  background: color-mix(in srgb, var(--note) 14%, transparent);
+}
+.note-route {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--note-ink);
+  background: color-mix(in srgb, var(--note) 14%, transparent);
+}
+.note-received {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--note-ink);
+  background: color-mix(in srgb, var(--note) 14%, transparent);
+}
+.note-received svg {
+  width: 12px;
+  height: 12px;
 }
 /* Notes written on the Agent's text */
 .annotations-label {

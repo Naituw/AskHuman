@@ -54,7 +54,11 @@ export function useHistoryPreview(deps: {
   // The preview follows this, not `deps.entry`: it moves to a new entry only after the panel has collapsed.
   const owner = shallowRef<HistoryEntry | null>(deps.entry.value);
   const ownerId = computed(() => historyOwnerId(owner.value?.id));
-  const attachments = computed<FileAttachment[]>(() => owner.value?.message.files ?? []);
+  // The backend lists the files of a history record in this order: the Agent's, then those of a reply to a note.
+  const attachments = computed<FileAttachment[]>(() => [
+    ...(owner.value?.message.files ?? []),
+    ...(owner.value?.noteReply?.attachments ?? []),
+  ]);
   const replyCache = new Map<string, ImageAttachment>();
   const replyImages = shallowRef<ImageAttachment[][]>(replyImagesOf(owner.value, replyCache));
   const loader = createLocalImageLoader();

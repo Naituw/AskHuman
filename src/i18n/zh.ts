@@ -1492,6 +1492,10 @@ export default {
     selectHint: "选择一条记录查看详情。",
     statusSubmitted: "由 {channel} 提交",
     statusCancelled: "由 {channel} 取消",
+    statusNoteHandled: "由 {channel} 处理",
+    note: "留言",
+    noteReceived: "已收到",
+    noteRoute: { interject: "插话", wake: "唤醒" },
     unanswered: "未作答",
     questionIndexed: "问题 {i}/{n}",
     question: "问题",
@@ -1511,6 +1515,7 @@ export default {
     annotations: "附注",
     copyAnnotations: "附注：",
     copySession: "会话：{session}",
+    copyNoteReply: "回复（{route}）：",
     // 被取消时没来得及提交的内容（调用方断开或 daemon 停止；docs/specs/popup-draft-on-cancel.md D8）。
     draft: "草稿",
     draftNote: "取消时未提交的内容",

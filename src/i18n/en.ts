@@ -1515,6 +1515,10 @@ export default {
     selectHint: "Select an entry to view its details.",
     statusSubmitted: "Submitted via {channel}",
     statusCancelled: "Cancelled via {channel}",
+    statusNoteHandled: "Handled via {channel}",
+    note: "Note",
+    noteReceived: "Received",
+    noteRoute: { interject: "Interjected", wake: "Woke the Agent" },
     unanswered: "Not answered",
     questionIndexed: "Question {i}/{n}",
     question: "Question",
@@ -1534,6 +1538,7 @@ export default {
     annotations: "Annotations",
     copyAnnotations: "Annotations:",
     copySession: "Session: {session}",
+    copyNoteReply: "Reply ({route}):",
     // What was typed but not submitted when the ask was cancelled (its caller went away or the daemon stopped;
     // docs/specs/popup-draft-on-cancel.md D8).
     draft: "Draft",

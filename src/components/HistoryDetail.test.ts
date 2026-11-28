@@ -154,6 +154,91 @@ describe("HistoryDetail", () => {
     });
   });
 
+  describe("a note the Agent did not wait on (docs/specs/agent-notes.md N3)", () => {
+    // How clients that do not know notes show one: an empty question with the single option "Received".
+    const fallback = { questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }] };
+    const received = () => baseEntry({
+      id: "note-received", async: true, message: { text: "The pairing timeout is a TimeoutError.", files: [] }, ...fallback,
+      answers: [{ selectedOptions: ["Received"], userInput: null, images: [], files: [] }],
+    });
+    const replied = () => baseEntry({
+      id: "note-replied", async: true, ...fallback,
+      message: { text: "Report attached.", files: [{ path: "/tmp/report.md", name: "report.md", size: 12, isImage: false }] },
+      answers: [],
+      noteReply: {
+        delivery: "wake", text: "Please retry writes too.",
+        attachments: [{ path: "/tmp/retry.log", name: "retry.log", size: 2048, isImage: false }],
+        annotations: [{ quote: "TimeoutError", note: "Which timeout?" }],
+      },
+    });
+
+    it("tags it and says it was received instead of showing the empty question", () => {
+      const { wrapper } = mountDetail(received());
+      expect(wrapper.get(".note-chip").text()).toBe("Note");
+      expect(wrapper.get(".status-text").text()).toBe("Handled via Popup");
+      expect(wrapper.get(".note-received").text()).toBe("Received");
+      expect(wrapper.find(".option").exists()).toBe(false);
+      expect(wrapper.find(".unanswered").exists()).toBe(false);
+      expect(wrapper.find(".note-route").exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("keeps an ordinary entry without the tag", () => {
+      const { wrapper } = mountDetail(baseEntry({ id: "plain", questions: [{ message: "Go ahead?", predefinedOptions: [] }] }));
+      expect(wrapper.find(".note-chip").exists()).toBe(false);
+      expect(wrapper.find(".note-outcome").exists()).toBe(false);
+      expect(wrapper.get(".status-text").text()).toBe("Submitted via Popup");
+      wrapper.unmount();
+    });
+
+    it("shows the reply with the way it went, its files and its annotations", () => {
+      const { wrapper } = mountDetail(replied());
+      expect(wrapper.find(".note-received").exists()).toBe(false);
+      expect(wrapper.get(".note-route").text()).toBe("Woke the Agent");
+      expect(wrapper.get(".note-outcome .reply-text").text()).toBe("Please retry writes too.");
+      expect(wrapper.findAll(".attachment").map(chip => chip.get(".att-name").text())).toEqual(["report.md", "retry.log"]);
+      expect(wrapper.findAll(".attachment").map(chip => chip.attributes("data-attachment-index"))).toEqual(["0", "1"]);
+      expect(wrapper.get(".annotation-quote").text()).toBe("TimeoutError");
+      expect(wrapper.get(".annotation .reply-text").text()).toBe("Which timeout?");
+      wrapper.unmount();
+    });
+
+    it("lets the preview address a reply file after the files the Agent sent", async () => {
+      const { wrapper, preview } = mountDetail(replied());
+      await flushPromises();
+      click(wrapper.findAll(".attachment")[1].element);
+      await flushPromises();
+      expect(preview.attach.selectedFile.value).toBe(1);
+      expect(wrapper.findAll(".attachment").map(chip => chip.classes("selected"))).toEqual([false, true]);
+      wrapper.unmount();
+    });
+
+    it("copies what became of it as text", async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      const { wrapper } = mountDetail(replied());
+      await wrapper.get(".copy-btn").trigger("click");
+      await flushPromises();
+      const text = String((writeText.mock.calls[0] as unknown[])[0]);
+      expect(text).toContain("Reply (Woke the Agent):\nPlease retry writes too.\nReply files:\n- /tmp/retry.log");
+      expect(text.endsWith("Annotations:\n> TimeoutError\nWhich timeout?")).toBe(true);
+      expect(text).not.toContain("Question");
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+    });
+
+    it("copies a note that was only received as such", async () => {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      const { wrapper } = mountDetail(received());
+      await wrapper.get(".copy-btn").trigger("click");
+      await flushPromises();
+      expect(String((writeText.mock.calls[0] as unknown[])[0]).endsWith("The pairing timeout is a TimeoutError.\n\nReceived")).toBe(true);
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+    });
+  });
+
   it("routes stored Markdown prompts through the shared Mermaid component", () => {
     const entry: HistoryEntry = baseEntry({
       id: "mermaid-history",
