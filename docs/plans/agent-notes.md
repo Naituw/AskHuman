@@ -77,7 +77,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 ### 3.3 排版与输出
 
 - `prompts::interject_text` 改成接受条目列表：每条一组标签，普通条目沿用今天的 `<user_message>`（+ `<attachments>`），回复条目前面加 `<in_reply_to>`、后面加 `<user_annotations>`；包装的首句与末句只写一次。`interject_deny_reason`（拦截工具调用）与 `interject_injection`（Antigravity `PreInvocation`）共用。文案以需求 §4.4 为准；Agent 读到的最终措辞落到代码前先给复核者过目。
-- `cli/output.rs` 的 `aggregate_output` 加 `interjections` 参数，`render_json` 加顶层 `user_interjections`（没有时不出现）；`[user_interjection]` 区块写在整个答案的最后，被回复留言的开头放在区块第一行的 `>` 引用里（N10、N11、N13）。同文件的 `whats_next_reply` 同样把并入的插话接在回复文本后；选了「结束」又带着并入的插话：不批准结束，只把话交给 Agent——它对附注已经有这个判断（`End` 带附注变 `NotesOnly`，`message-annotations.md` D5），插话走同一处。
+- `cli/output.rs` 的 `aggregate_output` 加 `interjections` 参数，`render_json` 加顶层 `user_interjections`（没有时不出现）；`[user_interjection]` 区块写在答案正文与附注之后，被回复留言的开头放在区块第一行的 `>` 引用里（N10、N11、N13）；离开 / 静音指令带来的 `[status]` 说明仍在最后，和它跟在 `[user_annotations]` 之后的顺序一样。同文件的 `whats_next_reply` 同样把并入的插话接在回复文本后；选了「结束」又带着并入的插话：不批准结束，只把话交给 Agent——它对附注已经有这个判断（`End` 带附注变 `NotesOnly`，`message-annotations.md` D5），插话走同一处。
 - 引用的取法（N11）：留言正文前 200 个字符，换行与连续空白压成一个空格，超出处用「…」。写成一个函数，P1b 的投递也用它。
 - 附注沿用 `annotations.rs` 的清洗与 300 字缩短规则（N13）。
 
@@ -274,4 +274,14 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ## 14. 实施记录
 
-（开工后按期填写：日期、提交、与计划的差异、没验的项。）
+按期填写：日期、提交、与计划的差异、没验的项。
+
+### P1a：统一插话（2026-11-29，`0324d42e`）
+
+- 按计划做的：只给 `create_recoverable` 注入；快照 → 随决定落库 → 答案渲染成功后按 id 移除；composer 只改普通条目、撤回清全部；`InterjectState.entries` 对 composer 只数普通条目，IM 回显、手机与 Agent 控制台仍看全部。
+- 与计划的差异（指挥者当场定的）：
+  - 钩子帧 `ServerMsg::InterjectDecision` 加了可选的 `interjections`。原帧只有拍平后的 `text` / `attachments`，hook 拿不到条目边界、回复引用与附注，按条排版做不了。它是带默认值的可选字段：不抬 `PROTOCOL_VERSION`，`text` / `attachments` 照旧填充，旧 hook 读得懂；新 hook 遇旧 Daemon 回退到旧字段。只有普通条目时 hook 输出与今天逐字节相同（有金标准测试），有条目带回复上下文时才按条分组。
+  - 离开 / 静音指令的 `[status]` 说明排在 `[user_interjection]` 区块之后（见 §3.3），没有为这个顺序另设机制。
+  - `interject.json` 的写入加了串行锁（两个持久化调用方并发时旧快照不会盖掉新快照），写失败改为打日志（原先静默）；旧文件里没有 id 的条目，id 由内容确定性生成（`legacy-…`），重启后仍对得上已存盘决定里记的 id。
+- 已接受的重复窗口：崩溃落在「决定落库」与「按 id 移除」之间，或同一会话的 hook 恰好在取快照与移除之间把条目取走，一条插话会送达两次，不会丢；取快照之后追加的条目不受影响。
+- 验证：全量 `cargo test` 3701 通过、0 失败，`cargo clippy --all-targets -D warnings` 与 `rustfmt --check` 干净。没验：真实 Agent 里的送达、IM 与手机上的已读回执。
