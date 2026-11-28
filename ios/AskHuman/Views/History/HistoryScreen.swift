@@ -1,6 +1,5 @@
 import SwiftUI
 import AHCore
-import AHMarkdown
 import AHProtocol
 import AHStore
 
@@ -152,21 +151,13 @@ extension HistoryEntry {
 
     /// Title of the Agent session that asked, when the Mac told one.
     var sessionTitle: String? { SessionTitle.clean(request.sessionTitle) }
-
-    var headline: String {
-        if let ask {
-            let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let source = message.isEmpty ? (ask.questions.first?.text ?? "") : message
-            return MarkdownParser.plainText(source)
-        }
-        return request.confirm?.title ?? ""
-    }
 }
 
 private struct HistoryRow: View {
     let entry: HistoryEntry
 
     var body: some View {
+        let isNote = entry.ask?.isNote == true
         HStack(alignment: .top, spacing: 12) {
             AgentBadge(agent: entry.request.agent, size: 34, spoken: entry.sessionTitle != nil)
             VStack(alignment: .leading, spacing: 3) {
@@ -185,8 +176,11 @@ private struct HistoryRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text(entry.headline).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                Text(entry.headline).font(.subheadline).foregroundStyle(.secondary).lineLimit(isNote ? 1 : 2)
                 HStack(spacing: 4) {
+                    if isNote {
+                        Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+                    }
                     Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
                         .foregroundStyle(entry.outcome.color)
                     // The project is on the first line unless the title took its place.
@@ -195,6 +189,7 @@ private struct HistoryRow: View {
                     }
                 }
                 .font(.caption)
+                .lineLimit(isNote ? 1 : nil)
             }
         }
         .padding(.vertical, 4)

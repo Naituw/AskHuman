@@ -95,6 +95,24 @@ final class SessionThreadTests: XCTestCase {
         XCTAssertEqual(script.calls[1], Script.Call(ms: oldest.at, id: oldest.id, limit: 8))
     }
 
+    func testANoteKeepsItsReplyAndWorksAsAPagingCursor() async {
+        let older = SessionExchange(id: "old", at: 10, channel: "popup", message: "Before", qs: [])
+        let note = SessionExchange(
+            id: "note", at: 20, channel: "ios", message: "Report", qs: [SessionQuestion(text: "")],
+            isNote: true, noteReply: SessionNoteReply(delivery: .wake, text: "Follow-up")
+        )
+        let newer = SessionExchange(id: "new", at: 30, channel: "popup", message: "After", qs: [])
+        let script = Script(held: [newer, note, older])
+        let thread = thread(script, pageSize: 2)
+
+        await thread.loadMore()
+        XCTAssertEqual(thread.items, [note, newer])
+        await thread.loadMore()
+        XCTAssertEqual(thread.items, [older, note, newer])
+        XCTAssertEqual(script.calls[1], Script.Call(ms: note.at, id: note.id, limit: 2))
+        XCTAssertTrue(thread.reachedStart)
+    }
+
     func testOnceTheStartIsReachedNothingIsAskedAgain() async {
         let script = Script(held: TestMac.exchanges(3))
         let thread = thread(script)

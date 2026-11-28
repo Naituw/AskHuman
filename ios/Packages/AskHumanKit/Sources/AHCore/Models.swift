@@ -1,4 +1,5 @@
 import Foundation
+import AHMarkdown
 import AHProtocol
 import AHStore
 
@@ -178,6 +179,19 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
         self.receivedAt = receivedAt
         self.unread = unread
         self.state = state
+    }
+}
+
+extension HistoryEntry {
+    public var headline: String {
+        guard let ask = request.ask else { return request.confirm?.title ?? "" }
+        let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ask.isNote {
+            let firstLine = String(message.prefix { !$0.isNewline })
+            let headline = ask.isMarkdown ? MarkdownParser.plainText(firstLine) : firstLine
+            return headline.isEmpty ? (ask.message.files.first?.name ?? request.agent.label) : headline
+        }
+        return MarkdownParser.plainText(message.isEmpty ? (ask.questions.first?.text ?? "") : message)
     }
 }
 

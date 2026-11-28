@@ -97,6 +97,43 @@ final class SessionHistoryWireTests: XCTestCase {
         XCTAssertEqual(try AHJSON.tree(SessionHistory(reqId: "h", agentKey: "k"))["more"], .bool(false), "always sent")
     }
 
+    func testOrdinaryHistoryFixtureKeepsTheSameBytesWithoutNoteFields() throws {
+        let samples = try XCTUnwrap(Fixtures.json("messages.json")["samples"] as? [[String: Any]])
+        let sample = try XCTUnwrap(samples.first { $0["type"] as? String == SessionHistory.type && $0["name"] as? String == "page" })
+        let fixture = try XCTUnwrap(sample["body"])
+        let bytes = try JSONSerialization.data(withJSONObject: fixture, options: [.sortedKeys, .withoutEscapingSlashes])
+        let page = try AHJSON.decoder.decode(SessionHistory.self, from: bytes)
+        XCTAssertTrue(page.items.allSatisfy { !$0.isNote && $0.noteReply == nil })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        XCTAssertEqual(try encoder.encode(page), bytes)
+    }
+
+    func testNoteExchangesRoundTripWithOrWithoutReplyContent() throws {
+        let data = Data("""
+            [
+              {"id":"a","at":1,"channel":"ios","message":"Report","qs":[{"text":"","selected":["Received"]}],"async":true},
+              {"id":"b","at":2,"channel":"ios","message":"Report","qs":[{"text":""}],"async":true,
+               "noteReply":{"delivery":"interject","text":"Follow-up","attachments":2,"notes":1}},
+              {"id":"c","at":3,"channel":"ios","message":"Report","qs":[{"text":""}],"async":true,
+               "noteReply":{"delivery":"wake","text":"Try again"}}
+            ]
+            """.utf8)
+        let notes = try AHJSON.decoder.decode([SessionExchange].self, from: data)
+        XCTAssertTrue(notes.allSatisfy(\.isNote))
+        XCTAssertNil(notes[0].noteReply)
+        XCTAssertEqual(notes[1].noteReply, SessionNoteReply(delivery: .interject, text: "Follow-up", attachments: 2, notes: 1))
+        XCTAssertEqual(notes[2].noteReply, SessionNoteReply(delivery: .wake, text: "Try again"))
+        XCTAssertEqual(try AHJSON.tree(notes), try AHJSON.decoder.decode(JSONValue.self, from: data))
+    }
+
+    func testUnknownNoteDeliveryIsKeptAsTheOriginalWireString() throws {
+        let json = Data(#"{"delivery":"future-route","text":""}"#.utf8)
+        let reply = try AHJSON.decoder.decode(SessionNoteReply.self, from: json)
+        XCTAssertEqual(reply.delivery, .unknown("future-route"))
+        XCTAssertEqual(try AHJSON.tree(reply), try AHJSON.decoder.decode(JSONValue.self, from: json))
+    }
+
     func testTheLimitsAreTheMacs() {
         // `SESSION_HISTORY_*` and `HISTORY_*` in `src-tauri/src/ios/wire.rs`.
         XCTAssertEqual(Wire.sessionHistoryPage, 8)

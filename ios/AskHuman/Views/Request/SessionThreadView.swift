@@ -183,14 +183,15 @@ private struct SessionExchangeCard: View {
 
     var body: some View {
         let pictures = HistoryPictures(exchange)
+        let segmented = exchange.isNote || !pictures.isEmpty
         VStack(alignment: .leading, spacing: 8) {
-            if pictures.isEmpty {
-                Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
+            if segmented {
+                segmentedContent(pictures)
+            } else {
+                heading
                 if !exchange.message.isEmpty { message }
                 questions(pictures)
                 if expanded { extras(pictures) }
-            } else {
-                pictureContent(pictures)
             }
         }
         .card()
@@ -198,7 +199,7 @@ private struct SessionExchangeCard: View {
         .opacity(automatic ? 0.6 : 1)
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
-        .modifier(CardSpeech(segmented: !pictures.isEmpty, label: spoken, expanded: expanded, toggle: toggle))
+        .modifier(CardSpeech(segmented: segmented, label: spoken, expanded: expanded, toggle: toggle))
         .accessibilityIdentifier("session-exchange")
         .historyPictureOpening(macId: macId, pictures: pictures.all, tapped: $tapped)
     }
@@ -207,12 +208,11 @@ private struct SessionExchangeCard: View {
         withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
     }
 
-    /// A card with pictures is not one spoken stop: its pictures are buttons of their own, so the text around them is read
-    /// in pieces (the head, each question), in the order it is drawn.
+    /// A card with pictures exposes their buttons. A note also exposes its result as a separate spoken stop.
     @ViewBuilder
-    private func pictureContent(_ pictures: HistoryPictures) -> some View {
+    private func segmentedContent(_ pictures: HistoryPictures) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
+            heading
             if !exchange.message.isEmpty { message }
         }
         .accessibilityElement(children: .ignore)
@@ -222,10 +222,10 @@ private struct SessionExchangeCard: View {
         .accessibilityAction { toggle() }
         if expanded {
             if !pictures.message.isEmpty { HistoryPictureGrid(pictures: pictures.message) { tapped = $0 } }
-        } else {
+        } else if !pictures.isEmpty {
             HistoryPictureStrip(pictures: pictures.all) { tapped = $0 }
         }
-        questions(pictures)
+        if exchange.isNote { noteResponse } else { questions(pictures) }
         if expanded { extras(pictures) }
     }
 
@@ -235,6 +235,18 @@ private struct SessionExchangeCard: View {
         var parts = [SessionTime.label(exchange.at), SessionChannel.name(exchange.channel)]
         if automatic { parts.append(String(localized: "Automatic reply")) }
         return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var heading: some View {
+        if exchange.isNote {
+            HStack(spacing: 6) {
+                Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
+                Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+            }
+        } else {
+            Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     // MARK: message
@@ -343,6 +355,31 @@ private struct SessionExchangeCard: View {
 
     // MARK: what was attached
 
+    @ViewBuilder
+    private var noteResponse: some View {
+        if let reply = exchange.noteReply {
+            let counts = [
+                reply.attachments > 0 ? String(localized: "\(reply.attachments) attachments") : nil,
+                reply.notes > 0 ? String(localized: "\(reply.notes) annotations") : nil,
+            ].compactMap { $0 }.joined(separator: " · ")
+            let block = HistoryNoteReply(text: reply.text, delivery: reply.delivery, expanded: expanded, textFont: .subheadline) {
+                if !counts.isEmpty {
+                    Label { Text(verbatim: counts) } icon: { Image(systemName: "paperclip") }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            let replySpoken = reply.text.isEmpty ? String(localized: "Your reply") : String(localized: "Reply: \(reply.text)")
+            let label = [replySpoken, block.deliveryLabel, counts.isEmpty ? nil : counts].compactMap { $0 }.joined(separator: ". ")
+            block
+                .modifier(SpokenStop(label: label, enabled: true))
+                .accessibilityIdentifier("session-note-reply")
+        } else {
+            HistoryNoteReceived()
+                .accessibilityIdentifier("session-note-received")
+        }
+    }
+
     /// What went with the answer and is not shown as a picture: the images that came without one (an older Mac, or past the
     /// twelve it describes), and the files.
     @ViewBuilder
@@ -375,7 +412,7 @@ private struct SessionExchangeCard: View {
 
     /// What VoiceOver reads for the head of the card: when, where, and the message.
     private var headSpoken: String {
-        var parts = [header]
+        var parts = exchange.isNote ? [String(localized: "Note"), header] : [header]
         if !exchange.message.isEmpty {
             parts.append(exchange.markdown ? MarkdownParser.plainText(exchange.message) : exchange.message)
         }

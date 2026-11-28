@@ -1653,6 +1653,41 @@ public struct SessionQuestion: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A reply to a note in the Mac's session history.
+public struct SessionNoteReply: Codable, Equatable, Hashable, Sendable {
+    public enum Delivery: RawRepresentable, Codable, Equatable, Hashable, Sendable {
+        case interject, wake, unknown(String)
+
+        public init(rawValue: String) {
+            switch rawValue {
+            case "interject": self = .interject
+            case "wake": self = .wake
+            default: self = .unknown(rawValue)
+            }
+        }
+
+        public var rawValue: String {
+            switch self {
+            case .interject: return "interject"
+            case .wake: return "wake"
+            case .unknown(let value): return value
+            }
+        }
+    }
+
+    public var delivery: Delivery
+    public var text: String
+    @OmitZero public var attachments: UInt64
+    @OmitZero public var notes: UInt64
+
+    public init(delivery: Delivery, text: String, attachments: UInt64 = 0, notes: UInt64 = 0) {
+        self.delivery = delivery
+        self.text = text
+        self.attachments = attachments
+        self.notes = notes
+    }
+}
+
 /// One entry of the Mac's history: an ask and how it was answered. Its `id` is the request's id.
 public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: String
@@ -1673,10 +1708,18 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     public var qs: [SessionQuestion]
     /// Notes written on passages of the message (a count).
     @OmitZero public var notes: UInt64
+    @OmitFalse public var isNote: Bool
+    public var noteReply: SessionNoteReply?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, at, channel, markdown, message, attachments, pictures, qs, notes, noteReply
+        case isNote = "async"
+    }
 
     public init(
         id: String, at: Int64, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
-        pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0
+        pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
+        isNote: Bool = false, noteReply: SessionNoteReply? = nil
     ) {
         self.id = id
         self.at = at
@@ -1687,6 +1730,8 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         self.pictures = pictures
         self.qs = qs
         self.notes = notes
+        self.isNote = isNote
+        self.noteReply = noteReply
     }
 }
 

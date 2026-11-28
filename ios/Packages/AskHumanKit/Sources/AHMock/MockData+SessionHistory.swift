@@ -11,6 +11,7 @@ extension MockData {
     public static let longSessionKey = "claude:mock-long-session"
     public static let shortSessionKey = "codex:mock-short-session"
     public static let emptySessionKey = "cursor:mock-empty-session"
+    static let notesSessionKey = "claude:mock-notes-session"
     /// Two pages of eight and a few over: the third pull finds the start.
     public static let longSessionCount = 23
     public static let shortSessionCount = 3
@@ -78,6 +79,29 @@ extension MockData {
         ]
         if withPictures { all[picturesSessionKey] = picturesSessionExchanges(now: now) }
         return all
+    }
+
+    static func sessionNotesInbox(now: Date) -> [InboxItem] {
+        let request = sessionHistoryAsk(id: "req-history-notes", key: notesSessionKey, title: "Review the pairing changes", now: now)
+        return items([(homeMacId, "Home MacBook Pro", request, true, -30)], now: now)
+    }
+
+    static func sessionNoteExchanges(now: Date) -> [SessionExchange] {
+        func note(_ id: String, minutesAgo: Int64, _ message: String, reply: SessionNoteReply? = nil) -> SessionExchange {
+            SessionExchange(
+                id: id, at: ms(now) - minutesAgo * 60_000, channel: "ios", markdown: true, message: message,
+                qs: [SessionQuestion(text: "", selected: reply == nil ? ["Received"] : [])],
+                isNote: true, noteReply: reply
+            )
+        }
+        return [
+            note("ex-note-wake", minutesAgo: 2, "The pairing tests passed.", reply: .init(delivery: .wake, text: "Please run them again.")),
+            note(
+                "ex-note-interject", minutesAgo: 4, "The **timeout** is unchanged.",
+                reply: .init(delivery: .interject, text: "Keep the timeout.\nUse the two logs.\nRecheck tomorrow.", attachments: 2, notes: 1)
+            ),
+            note("ex-note-received", minutesAgo: 6, "The logs are ready to review."),
+        ]
     }
 
     /// The `index`-th exchange, newest first, of a session of `count`. Every kind of exchange is among them: Markdown,
