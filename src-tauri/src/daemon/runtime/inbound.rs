@@ -218,7 +218,7 @@ pub(super) fn has_active_question_on(state: &Arc<ServerState>, channel_id: &str)
         .registry
         .in_flight_entries()
         .iter()
-        .any(|e| e.coordinator.has_channel(channel_id));
+        .any(|e| !e.request().r#async && e.coordinator.has_channel(channel_id));
     ask || state
         .registry
         .in_flight_confirm_entries()
@@ -2905,6 +2905,63 @@ mod help_transport_tests {
             bytes.extend_from_slice(&buffer[..count]);
         }
         String::from_utf8(bytes[header_end..header_end + content_length].to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_note_alone_leaves_plain_text_to_inbound_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::config::TelegramChannelConfig {
+            enabled: true,
+            bot_token: "test-token".into(),
+            chat_id: "123".into(),
+            api_base_url: format!("http://{}", listener.local_addr().unwrap()),
+        };
+        let router = TgRouter::connect(&config).await.unwrap();
+        router.pause().await;
+        let channel = Arc::new(crate::channels::telegram::TelegramChannel::shared(
+            config.clone(),
+            router,
+        ));
+        {
+            let mut settings = state.config.lock().unwrap();
+            settings.channels.auto_activation = false;
+            settings.channels.telegram = config;
+        }
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "For later"},
+            "questions": [{"message": "", "predefinedOptions": ["Received"]}],
+            "isMarkdown": false, "source": "test", "lang": "en", "async": true
+        }))
+        .unwrap();
+        let (note, _) = state.registry.create(task.clone(), None);
+        note.coordinator.register(channel.clone());
+        let (ask, _) = state.registry.create(
+            TaskRequest {
+                r#async: false,
+                ..task
+            },
+            None,
+        );
+        ask.coordinator.register(channel);
+        assert!(has_active_question_on(&state, "telegram"));
+        state.registry.remove(&ask.request_id);
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tx.send(read_request(&mut stream).await).unwrap();
+            let body = r#"{"ok":true,"result":{"message_id":1}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        handle_inbound(&state, "telegram", Some("hello")).await;
+        let reply: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert!(reply["text"].as_str().unwrap().contains("/status"));
     }
 
     #[tokio::test]

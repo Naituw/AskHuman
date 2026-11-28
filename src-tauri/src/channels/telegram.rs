@@ -284,7 +284,7 @@ async fn ask_question(
         finalize_card(client, id, &header, &content, submitted_label(ctx), ctx).await;
         return QuestionOutcome::Answered(answer);
     }
-    events.set_active(client.chat_id(), id);
+    register_card(events, ctx, id, client.chat_id());
     loop {
         let event = if preempt.is_handoff() {
             match events.try_recv() {
@@ -695,6 +695,14 @@ fn card_keyboard(
         { "text": i18n::tr(lang, "channel.tgSendButton"), "callback_data": SUBMIT_CALLBACK }
     ]));
     json!({ "inline_keyboard": rows })
+}
+
+pub(super) fn register_card(events: &RoutedTg, ctx: &QuestionCtx<'_>, id: i64, chat_id: i64) {
+    if ctx.note {
+        events.set_card_route(id);
+    } else {
+        events.set_active(chat_id, id);
+    }
 }
 
 #[cfg(test)]

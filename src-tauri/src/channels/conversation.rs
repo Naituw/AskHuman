@@ -162,6 +162,15 @@ pub struct QuestionCtx<'a> {
 }
 
 impl QuestionCtx<'_> {
+    /// An empty sender registers only the card's button callbacks on the IM router.
+    pub(super) fn loose_message_sender<'a>(&self, sender: &'a str) -> &'a str {
+        if self.note {
+            ""
+        } else {
+            sender
+        }
+    }
+
     pub(super) fn note_option(&self) -> Option<&str> {
         self.note.then(|| self.options[0].text.as_str())
     }

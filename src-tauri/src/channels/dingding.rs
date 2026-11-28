@@ -296,7 +296,7 @@ impl MessagingChannel for DingTalkSession {
             .message_id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        events.set_active(Some(&out_track_id), &user_id);
+        register_card(events, ctx, &out_track_id, &user_id);
         if saved.message_id.is_none() {
             let (template_id, parameters, private) = if let Some(label) = ctx.note_option() {
                 (
@@ -381,7 +381,7 @@ impl MessagingChannel for DingTalkSession {
                         let _ = ack.send(json!({}));
                     }
                 }
-                DdInbound::Bot(data) if !ctx.note => {
+                DdInbound::Bot(data) => {
                     if !bot_message_belongs(&data, &user_id) {
                         continue;
                     }
@@ -425,7 +425,6 @@ impl MessagingChannel for DingTalkSession {
                         });
                     }
                 }
-                DdInbound::Bot(_) => {}
             }
         }
         if let Some(mut answer) = submission {
@@ -1025,6 +1024,10 @@ fn ext_of(name: &str) -> &str {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
+}
+
+pub(super) fn register_card(events: &RoutedDd, ctx: &QuestionCtx<'_>, card: &str, sender: &str) {
+    events.set_active(Some(card), ctx.loose_message_sender(sender));
 }
 
 #[cfg(test)]

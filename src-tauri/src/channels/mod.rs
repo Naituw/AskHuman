@@ -11,6 +11,9 @@ pub mod popup;
 pub mod slack;
 pub mod telegram;
 
+#[cfg(test)]
+mod routing_tests;
+
 use crate::app::coordinator::Coordinator;
 use crate::models::AskRequest;
 use std::sync::atomic::{AtomicBool, Ordering};
