@@ -20,7 +20,7 @@
 2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起，有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 5 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。**目前没有任何功能代码改动。**
 
 下一步：
-- [ ] 用户过目计划，并对需求 §9 里写计划时补的四处默认（静音、关窗、回复模式何时更新、字段名 `agent_note`）点头或改
+- [ ] 用户过目改过的计划，并对需求 §9 里还没定的两处（关窗的落地细节 N15、「已收到」与回复按内容区分 E8）点头或改
 - [ ] 在主工作树按计划分期做，每期独立验收、独立提交：P1a 统一插话 → P1b Rust 通路 → P1c 弹窗（最后一步才对 Agent 公开 `--async`）→ P2 iOS → P3 IM → P4 Cursor 汇报迁移；委派出去的实现任务派发前先问用户
 - [ ] 每期做完删掉对应部分；真机、Windows / Linux、真实 Agent 端到端没验的项写在这里
 
