@@ -274,6 +274,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "--whats-next cannot be combined with {opt}",
             "--whats-next 不能与 {opt} 同时使用",
         ),
+        "note.saveReplyFailed" => pick(
+            lang,
+            "Cannot save note reply: {error}",
+            "无法保存留言回复：{error}",
+        ),
         "cli.asyncConflict" => pick(
             lang,
             "--async cannot be combined with {opt}",

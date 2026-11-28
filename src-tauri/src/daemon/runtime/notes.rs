@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 const PREFIX: &str = "note/";
 
 /// Both owned prefixes bypass lifecycle updates. Presentation still uses the stored async flag.
-pub(super) fn is_note(id: Option<&str>) -> bool {
+pub(in crate::daemon) fn is_note(id: Option<&str>) -> bool {
     id.is_some_and(|id| id.starts_with(PREFIX) || id.starts_with(super::cursor_reports::PREFIX))
 }
 
@@ -241,17 +241,26 @@ async fn route_reply_with(
     }
 
     let lang = Lang::resolve(&entry.show.lang);
-    let message_id = format!("{REPLY_PREFIX}{}", entry.request_id);
-    let id = agent_control::operation_id(NOTE_REPLY_SENDER, &message_id);
-    // A prior wake may already have delivered the reply. An explicit refusal did not.
-    let prior_wake = state
-        .agent_controls
-        .existing(&id)
-        .map_err(|error| {
+    let existing = |id: &str| {
+        state.agent_controls.existing(id).map_err(|error| {
             log(&format!("cannot read note wake receipt: {error}"));
             Reject::Message(agent_control::message_unknown(lang))
-        })?
-        .filter(|operation| operation.status != "rejected");
+        })
+    };
+    let base = format!("{REPLY_PREFIX}{}", entry.request_id);
+    let mut message_id = base.clone();
+    let mut attempt = 1;
+    // Each confirmed attempt has a stable native ID across surfaces and restarts. Only a
+    // definitive refusal spends that ID without delivering anything.
+    let (id, prior_wake) = loop {
+        let id = agent_control::operation_id(NOTE_REPLY_SENDER, &message_id);
+        let prior = existing(&id)?;
+        if !prior.as_ref().is_some_and(|op| op.status == "rejected") {
+            break (id, prior);
+        }
+        attempt += 1;
+        message_id = format!("{base}/{attempt}");
+    };
     let target = if let Some(operation) = &prior_wake {
         let receipt = agent_control::receipt(operation);
         if receipt.status != "delivered" {
@@ -302,7 +311,7 @@ async fn route_reply_with(
         .as_ref()
         .filter(|target| target.mode == ReplyMode::Interject)
     {
-        return queue_reply(state, target.session, reply, context);
+        return queue_reply(state, target.session, reply, context, lang);
     }
 
     let body = crate::prompts::interjection_entry_body(&Interjection {
@@ -339,18 +348,11 @@ async fn route_reply_with(
     let reason = result.reason.as_deref().unwrap_or("controlUnknown");
     // A preflight refusal leaves no native receipt. If work resumed, the queue is now safe.
     if reason == "stateChanged"
-        && state
-            .agent_controls
-            .existing(&id)
-            .map_err(|error| {
-                log(&format!("cannot read note wake receipt: {error}"));
-                Reject::Message(agent_control::message_unknown(lang))
-            })?
-            .is_none()
+        && existing(&id)?.is_none()
         && self::target(state, entry, chats)
             .is_some_and(|target| target.mode == ReplyMode::Interject)
     {
-        return queue_reply(state, target.session, reply, context);
+        return queue_reply(state, target.session, reply, context, lang);
     }
     Err(native_rejection(reason, lang))
 }
@@ -368,6 +370,7 @@ fn queue_reply(
     session: &str,
     mut reply: NoteReply,
     context: InterjectReply,
+    lang: Lang,
 ) -> std::result::Result<Route, Reject> {
     state
         .interject
@@ -376,7 +379,10 @@ fn queue_reply(
             log(&format!(
                 "cannot save note reply for interjection: {error:#}"
             ));
-            Reject::Message(format!("Cannot save note reply: {error:#}"))
+            Reject::Message(
+                crate::i18n::tr(lang, "note.saveReplyFailed")
+                    .replace("{error}", &format!("{error:#}")),
+            )
         })?;
     broadcast_agents_state(state);
     reply.delivery = NoteDelivery::Interject;
@@ -665,6 +671,86 @@ mod tests {
             attachments: reply.attachments.clone(),
         });
         assert_eq!(message, &block);
+    }
+
+    #[tokio::test]
+    async fn agent_note_wake_after_a_refusal_gets_one_new_native_attempt() {
+        use crate::cursor_desktop::MessageResult;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.closing.store(true, Ordering::SeqCst);
+        let kind = AgentKind::Cursor;
+        let note = card(&state, kind, "session");
+        event(&state, kind, LifecycleEvent::SessionStart, "session");
+        event(&state, kind, LifecycleEvent::TurnEnd, "session");
+        let answer = answer(Some("follow up"));
+        let refused = Chats::new(true, Some(MessageResult::Rejected("notFound".into())));
+        assert!(route_reply_with(&state, &note, &answer, true, &refused)
+            .await
+            .is_err());
+        let reopened = Chats::new(true, Some(MessageResult::Started("next".into())));
+        let delivered = route_reply_with(&state, &note, &answer, true, &reopened)
+            .await
+            .unwrap();
+        assert!(matches!(delivered, Route::Woken(_)));
+        let restarted = test_state(dir.path());
+        assert_eq!(
+            route_reply_with(&restarted, &note, &answer, true, &reopened)
+                .await
+                .unwrap(),
+            delivered
+        );
+        let calls = reopened.sent.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_ne!(refused.sent.lock().unwrap()[0].1, calls[0].1);
+    }
+
+    #[test]
+    fn agent_note_legacy_cursor_report_leaves_idle_reply_mode_at_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let kind = AgentKind::Cursor;
+        event(&state, kind, LifecycleEvent::SessionStart, "session");
+        event(&state, kind, LifecycleEvent::TurnEnd, "session");
+        let legacy: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Unread report"}, "questions": [],
+            "isMarkdown": true, "source": "Cursor", "lang": "en",
+            "nativeRequestId": "cursor-away-report/one", "agentKind": "cursor",
+            "agentSessionId": "session"
+        }))
+        .unwrap();
+        state.registry.create(legacy, None);
+        let note = card(&state, kind, "session");
+        assert_eq!(
+            target(&state, &note, &Chats::new(true, None)).unwrap().mode,
+            ReplyMode::Wake
+        );
+        assert!(state.registry.in_flight_agent_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_note_queue_failure_uses_the_request_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        std::fs::create_dir(dir.path().join("interject.json")).unwrap();
+        event(
+            &state,
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "session",
+        );
+        for (lang, prefix) in [("zh", "无法保存留言回复"), ("en", "Cannot save note reply")]
+        {
+            let mut note = task();
+            note.lang = lang.into();
+            note.native_request_id = Some("note/test".into());
+            let (entry, _) = state.registry.create(note, None);
+            let reason = route_reply(&state, &entry, &answer(Some("follow up")), false)
+                .await
+                .unwrap_err()
+                .into_reason();
+            assert!(reason.starts_with(prefix), "{reason}");
+        }
     }
 
     #[tokio::test]

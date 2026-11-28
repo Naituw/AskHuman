@@ -461,6 +461,7 @@ async fn forward(
         perf_autodismiss: false,
         whats_next: false,
         r#async: false,
+        ask_user_question: false,
         escalate: false,
         escalation_reason: None,
     };

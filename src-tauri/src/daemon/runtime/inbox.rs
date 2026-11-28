@@ -405,7 +405,7 @@ pub(super) async fn submit_ask_answer(
         .await
         .map_err(notes::Reject::into_reason)?
         .into_reply();
-    Ok(entry.coordinator.try_submit_note(result, reply))
+    Ok(entry.coordinator.try_submit_note(result, directive, reply))
 }
 
 /// Resolve display metadata off the request critical path in either popup mode.

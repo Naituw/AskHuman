@@ -797,6 +797,7 @@ pub fn dispatch() {
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
                     r#async: parsed.is_async,
+                    ask_user_question: false,
                     escalate: parsed.escalate,
                     escalation_reason: parsed.escalation_reason,
                 };

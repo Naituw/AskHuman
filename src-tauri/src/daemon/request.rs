@@ -47,6 +47,8 @@ pub struct RequestEntry {
     /// 重复提问收敛用的会话键与提问指纹（spec duplicate-ask-coalescing D1/D2）：
     /// 同键同合流指纹的后续调用合流到本请求，不再弹第二张卡。会话键为 None 时不参与收敛。
     pub session_key: Option<String>,
+    /// Session addressed by an away or mute directive, including on a note.
+    pub away_session_key: Option<String>,
     /// Strict fingerprint of the original ask; the replay cache stores and compares this one (D5).
     pub fingerprint: String,
     /// Fingerprint a repeated call must match to attach to this card while it is still waiting
@@ -71,6 +73,8 @@ pub struct RequestEntry {
     /// caller waiting for an answer. It survives a daemon replacement through its own record, so a
     /// drain does not wait for it (`docs/specs/agent-failure-inbox.md` §5.1).
     pub held: bool,
+    /// Includes retained reports whose original presentation predates the async flag.
+    is_note: bool,
     /// Feedback for an already handled click is visible in the inbox without another push.
     pub quiet_feedback: bool,
     /// CLI 断开 / 请求结束时通知 GUI 连接处理器收尾。
@@ -553,6 +557,7 @@ impl RequestRegistry {
             .filter(|s| !s.trim().is_empty());
         // 收敛键一并算好存下，后续合流查找不必重算（spec duplicate-ask-coalescing D1/D2）。
         let session_key = super::ask_dedup::session_key(&task);
+        let away_session_key = super::away::session_key_of(&task);
         let (fingerprint, coalesce_fingerprint, draft_key) = if task.r#async {
             Default::default()
         } else {
@@ -569,8 +574,8 @@ impl RequestRegistry {
         let quick_reply = !task.r#async && super::away::is_agent_ask(&task);
         // One of the setup wizard's own test questions (`docs/plans/onboarding.md` §4.1).
         let probe = crate::onboarding::probe::parse_probe_id(task.native_request_id.as_deref());
-        let held =
-            task.r#async || crate::agents::failure::is_card_id(task.native_request_id.as_deref());
+        let is_note = super::server_impl::notes::is_note(task.native_request_id.as_deref());
+        let held = is_note || crate::agents::failure::is_card_id(task.native_request_id.as_deref());
         let quiet_feedback =
             crate::agents::failure::is_feedback_id(task.native_request_id.as_deref());
 
@@ -675,6 +680,7 @@ impl RequestRegistry {
             show,
             agent_session_id,
             session_key,
+            away_session_key,
             fingerprint,
             coalesce_fingerprint,
             waiters: AtomicUsize::new(1),
@@ -685,6 +691,7 @@ impl RequestRegistry {
             gui_connected: AtomicBool::new(false),
             gui_ready: AtomicBool::new(false),
             held,
+            is_note,
             quiet_feedback,
             cancel: Arc::new(Notify::new()),
         });
@@ -1063,7 +1070,7 @@ impl RequestRegistry {
     pub fn waiting_for_session(&self, session: &str) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.by_id.values().any(|entry| {
-            !entry.request().r#async
+            !entry.is_note
                 && entry.agent_session_id.as_deref() == Some(session)
                 && !entry.coordinator.is_finalizing()
         }) || inner
@@ -1081,7 +1088,7 @@ impl RequestRegistry {
             inner
                 .by_id
                 .values()
-                .filter(|entry| !entry.request().r#async)
+                .filter(|entry| !entry.is_note)
                 .filter_map(|entry| {
                     entry
                         .agent_session_id
