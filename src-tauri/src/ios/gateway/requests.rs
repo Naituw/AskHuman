@@ -3,7 +3,7 @@
 //! Mac has been idle long enough, see `docs/specs/ios-alert-timing.md`), answers coming back, and
 //! the resolved/expired bookkeeping (plan §4.4–§4.6).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Actor, TodoPick};
 use crate::daemon::away::{Directive, DirectiveKind, Scope};
+use crate::history::NoteReply;
 use crate::ios::envelope;
 use crate::ios::push::PushOutcome;
 use crate::ios::store::{JournalEntry, JournalLookup, JournalResult};
@@ -23,7 +24,8 @@ use crate::ios::wire::{
     PUSH_PREVIEW_MAX_CHARS, PUSH_SESSION_MAX_CHARS,
 };
 use crate::models::{
-    AskRequest, ChannelAction, ChannelResult, ImageAttachment, QuestionAnswer, TodoSelection,
+    AskRequest, ChannelAction, ChannelResult, ImageAttachment, QuestionAnswer, ReplyMode,
+    TodoSelection,
 };
 use base64::Engine;
 
@@ -48,32 +50,18 @@ pub trait AskSink: Send + Sync + 'static {
     fn quiet_feedback(&self) -> bool {
         false
     }
-    /// Submits the answer; `true` when this submission decided the request.
-    fn try_submit(&self, result: ChannelResult) -> bool;
+    /// Commits the decision, including any routed note reply, with the phone's receipt.
     fn try_submit_identified(
         &self,
         result: ChannelResult,
-        _receipt: &crate::daemon::recovery::Receipt,
+        receipt: &crate::daemon::recovery::Receipt,
         directive: Option<crate::daemon::away::Directive>,
-    ) -> bool {
-        let carries_directive = directive.is_some() && result.action == ChannelAction::Send;
-        if carries_directive {
-            self.set_directive(directive);
-        }
-        let accepted = self.try_submit(result);
-        if !accepted && carries_directive {
-            self.set_directive(None);
-        }
-        accepted
-    }
+        note_reply: Option<NoteReply>,
+    ) -> bool;
     /// Channel that decided the request, once it is decided.
     fn winner(&self) -> Option<String>;
     /// The surface can no longer reach a phone; the request keeps waiting elsewhere.
     fn surface_lost(&self, reason: &str);
-    /// Stashes (or, with `None`, drops) the directive that came with the answer about to be
-    /// submitted; the daemon applies it only if that answer wins the request. Sinks of requests
-    /// that cannot carry one ignore it.
-    fn set_directive(&self, _directive: Option<crate::daemon::away::Directive>) {}
 }
 
 /// The confirmation side of a request.
@@ -197,6 +185,8 @@ struct Recent {
 pub(crate) struct Requests {
     pub pending: Vec<Pending>,
     recent: VecDeque<Recent>,
+    /// Repeats of a reply already being routed share its eventual acknowledgement.
+    note_answers_inflight: HashSet<String>,
 }
 
 impl Requests {
@@ -435,6 +425,9 @@ fn answer_hash(submit: &AnswerSubmit) -> String {
     if !submit.annotations.is_empty() {
         canonical["annotations"] = json!(submit.annotations);
     }
+    if submit.wake {
+        canonical["wake"] = json!(true);
+    }
     short_hash(&serde_json::to_vec(&canonical).expect("answer serializes"))
 }
 
@@ -502,6 +495,15 @@ fn decide_hash(decide: &ConfirmDecide) -> String {
 
 // ---------------------------------------------------------------- actor side
 
+type AnswerStatus = (&'static str, Option<String>);
+
+struct PreparedAnswer {
+    sink: Arc<dyn AskSink>,
+    result: ChannelResult,
+    directive: Option<Directive>,
+    route_note: bool,
+}
+
 impl Actor {
     pub(crate) fn inbox_snapshot(&self) -> wire::InboxSnapshot {
         wire::InboxSnapshot {
@@ -520,6 +522,18 @@ impl Actor {
         self.rt
             .get(phone_id)
             .is_some_and(|rt| rt.online && rt.foreground && rt.hello_at.is_some())
+    }
+
+    /// Mode is live presentation metadata and never enters the stored content hash.
+    fn with_note_reply_mode(&self, mut view: RequestView) -> RequestView {
+        if let Some(ask) = view.ask.as_mut().filter(|ask| ask.r#async) {
+            ask.reply_mode = Some(
+                self.host
+                    .note_reply_mode(&view.id)
+                    .unwrap_or(ReplyMode::Off),
+            );
+        }
+        view
     }
 
     pub(super) async fn deliver(&mut self, req: DeliverRequest) {
@@ -581,7 +595,7 @@ impl Actor {
                     phone_id,
                     &wire::RequestNew {
                         rev,
-                        request,
+                        request: self.with_note_reply_mode(request),
                         full: inline,
                     },
                 );
@@ -833,7 +847,7 @@ impl Actor {
 
     pub(super) fn on_request_get(&mut self, phone_id: &str, request_id: &str) {
         if let Some(pending) = self.requests.find(request_id) {
-            let request = pending.view.clone();
+            let request = self.with_note_reply_mode(pending.view.clone());
             self.send(phone_id, &wire::RequestFull { request });
             return;
         }
@@ -915,11 +929,11 @@ impl Actor {
         Some(lookup)
     }
 
-    pub(super) async fn on_answer_submit(&mut self, phone_id: &str, submit: AnswerSubmit) {
+    pub(super) fn on_answer_submit(&mut self, phone_id: &str, submit: AnswerSubmit) {
         if !self.inbox_ready() {
             return;
         }
-        let _operation = match self
+        let operation = match self
             .requests
             .find(&submit.request_id)
             .map(|pending| pending.sink.operation())
@@ -950,6 +964,13 @@ impl Actor {
             );
             return;
         }
+        if self
+            .requests
+            .note_answers_inflight
+            .contains(&submit.client_msg_id)
+        {
+            return;
+        }
         let receipt = crate::daemon::recovery::Receipt {
             phone_id: phone_id.to_string(),
             client_msg_id: submit.client_msg_id.clone(),
@@ -966,7 +987,50 @@ impl Actor {
             },
             at_ms: self.now(),
         };
-        let (status, reason) = self.try_answer(phone_id, &submit, &receipt);
+        let prepared = match self.prepare_answer(phone_id, &submit) {
+            Ok(prepared) => prepared,
+            Err(status) => return self.finish_answer(phone_id, &submit, status),
+        };
+        if !prepared.route_note {
+            let status = self.try_answer(&submit, &receipt, prepared, None);
+            return self.finish_answer(phone_id, &submit, status);
+        }
+        self.requests
+            .note_answers_inflight
+            .insert(submit.client_msg_id.clone());
+        let host = self.host.clone();
+        let phone_id = phone_id.to_owned();
+        let request_id = submit.request_id.clone();
+        let wake = submit.wake;
+        self.spawn_then(
+            async move {
+                let reply = host
+                    .route_note_reply(&request_id, &prepared.result, wake)
+                    .await;
+                (prepared, reply)
+            },
+            move |actor, (prepared, reply)| {
+                // Live update must wait for the routed reply and decision to reach the same boundary.
+                let _operation = operation;
+                actor
+                    .requests
+                    .note_answers_inflight
+                    .remove(&submit.client_msg_id);
+                let status = match reply {
+                    Ok(reply) => actor.try_answer(&submit, &receipt, prepared, reply),
+                    Err(reason) => ("invalid", Some(reason)),
+                };
+                actor.finish_answer(&phone_id, &submit, status);
+            },
+        );
+    }
+
+    fn finish_answer(
+        &mut self,
+        phone_id: &str,
+        submit: &AnswerSubmit,
+        (status, reason): AnswerStatus,
+    ) {
         if status == "retry" {
             return;
         }
@@ -982,12 +1046,11 @@ impl Actor {
             self.resolve(
                 &submit.request_id,
                 Resolution::AnsweredByPhone(phone_id.to_string()),
-            )
-            .await;
+            );
         }
     }
 
-    pub(super) async fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
+    pub(super) fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
         if !self.inbox_ready() {
             return;
         }
@@ -1054,8 +1117,7 @@ impl Actor {
             self.resolve(
                 &decide.request_id,
                 Resolution::AnsweredByPhone(phone_id.to_string()),
-            )
-            .await;
+            );
         }
     }
 
@@ -1181,24 +1243,20 @@ impl Actor {
         }
     }
 
-    fn try_answer(
+    fn prepare_answer(
         &mut self,
         phone_id: &str,
         submit: &AnswerSubmit,
-        receipt: &crate::daemon::recovery::Receipt,
-    ) -> (&'static str, Option<String>) {
+    ) -> Result<PreparedAnswer, AnswerStatus> {
         let Some(pending) = self.requests.find(&submit.request_id) else {
-            return self.closed_status(&submit.request_id);
+            return Err(self.closed_status(&submit.request_id));
         };
         let (Sink::Ask(sink), Some(ask)) = (&pending.sink, &pending.ask) else {
-            return ("invalid", Some("not a question".into()));
+            return Err(("invalid", Some("not a question".into())));
         };
         let (sink, ask) = (sink.clone(), ask.clone());
         let project_key = pending.view.project.key.clone();
-        let directive = match directive_of(submit) {
-            Ok(directive) => directive,
-            Err(reason) => return ("invalid", Some(reason)),
-        };
+        let directive = directive_of(submit).map_err(|reason| ("invalid", Some(reason)))?;
         let result = match submit.action.as_str() {
             "cancel" => ChannelResult::cancel("ios"),
             "send" => match self.build_answers(phone_id, &ask, &project_key, submit) {
@@ -1210,11 +1268,38 @@ impl Actor {
                     annotations: submit.annotations.clone(),
                     interjections: Vec::new(),
                 },
-                Err(reason) => return ("invalid", Some(reason)),
+                Err(reason) => return Err(("invalid", Some(reason))),
             },
-            _ => return ("invalid", Some("unknown action".into())),
+            _ => return Err(("invalid", Some("unknown action".into()))),
         };
-        if sink.try_submit_identified(result, receipt, directive) {
+        let route_note = ask.r#async && result.action == ChannelAction::Send;
+        if route_note {
+            if let Some(winner) = sink.winner() {
+                return Err(("lost", Some(winner)));
+            }
+        }
+        Ok(PreparedAnswer {
+            sink,
+            result,
+            directive,
+            route_note,
+        })
+    }
+
+    fn try_answer(
+        &mut self,
+        submit: &AnswerSubmit,
+        receipt: &crate::daemon::recovery::Receipt,
+        prepared: PreparedAnswer,
+        note_reply: Option<NoteReply>,
+    ) -> AnswerStatus {
+        let PreparedAnswer {
+            sink,
+            result,
+            directive,
+            ..
+        } = prepared;
+        if sink.try_submit_identified(result, receipt, directive, note_reply) {
             self.finish_reply_uploads(submit);
             ("accepted", None)
         } else {
@@ -1307,7 +1392,7 @@ impl Actor {
                 }
             }
             let has_attachments = !item.images.is_empty() || !item.files.is_empty();
-            if ask.select_only && (text.is_some() || has_attachments) {
+            if ask.select_only && !ask.r#async && (text.is_some() || has_attachments) {
                 return Err("this question accepts only the listed options".into());
             }
             answers[item.q] = QuestionAnswer {
@@ -1407,7 +1492,7 @@ impl Actor {
 
     // ------------------------------------------------------------ resolution and timers
 
-    pub(super) async fn resolve(&mut self, request_id: &str, resolution: Resolution) {
+    pub(super) fn resolve(&mut self, request_id: &str, resolution: Resolution) {
         let Some(position) = self
             .requests
             .pending
@@ -1487,7 +1572,7 @@ impl Actor {
         }
     }
 
-    pub(super) async fn tick_requests(&mut self, now: i64) {
+    pub(super) fn tick_requests(&mut self, now: i64) {
         // Expired confirmations the daemon did not report.
         let expired: Vec<String> = self
             .requests
@@ -1497,7 +1582,7 @@ impl Actor {
             .map(|p| p.view.id.clone())
             .collect();
         for id in expired {
-            self.resolve(&id, Resolution::Expired).await;
+            self.resolve(&id, Resolution::Expired);
         }
 
         // Surfaces that stayed unreachable.
@@ -1571,6 +1656,7 @@ mod tests {
             todo_ids: Vec::new(),
             directive: None,
             annotations,
+            wake: false,
         }
     }
 
@@ -1589,6 +1675,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(answer_hash(&plain), before);
+        assert_eq!(answer_hash(&plain), "cf0bc218bb488110");
 
         let note = |text: &str| UserAnnotation {
             quote: "passage".into(),
@@ -1598,5 +1685,13 @@ mod tests {
         assert_ne!(one, before);
         assert_ne!(one, answer_hash(&submit(vec![note("other")])));
         assert_eq!(one, answer_hash(&submit(vec![note("why?")])));
+    }
+
+    #[test]
+    fn confirming_wake_changes_the_journal_identity() {
+        let mut answer = submit(Vec::new());
+        assert_eq!(answer_hash(&answer), "cf0bc218bb488110");
+        answer.wake = true;
+        assert_ne!(answer_hash(&answer), "cf0bc218bb488110");
     }
 }

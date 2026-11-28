@@ -381,7 +381,7 @@ pub(super) fn refresh_note_mode(
 pub(super) async fn submit_ask_answer(
     state: &Arc<ServerState>,
     entry: &Arc<RequestEntry>,
-    mut result: ChannelResult,
+    result: ChannelResult,
     directive: Option<crate::daemon::away::Directive>,
     wake: bool,
 ) -> Result<bool, String> {
@@ -403,13 +403,8 @@ pub(super) async fn submit_ask_answer(
     };
     let reply = notes::route_reply(state, entry, &result, wake)
         .await
-        .map_err(notes::Reject::into_popup_error)?
+        .map_err(notes::Reject::into_reason)?
         .into_reply();
-    if reply.is_some() {
-        // The routed payload already owns materialized files and cleaned annotations.
-        result.answers.clear();
-        result.annotations.clear();
-    }
     Ok(entry.coordinator.try_submit_note(result, reply))
 }
 

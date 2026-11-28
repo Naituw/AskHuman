@@ -175,7 +175,33 @@ impl Host for DaemonHost {
             lean_agents: true,
             binary: true,
             asset_preview: true,
+            notes: true,
         }
+    }
+
+    fn note_reply_mode(&self, request_id: &str) -> Option<crate::models::ReplyMode> {
+        let state = self.state.upgrade()?;
+        let entry = state.registry.ask(request_id)?;
+        Some(notes::reply_mode(&state, &entry))
+    }
+
+    async fn route_note_reply(
+        &self,
+        request_id: &str,
+        result: &ChannelResult,
+        wake: bool,
+    ) -> Result<Option<crate::history::NoteReply>, String> {
+        let Some((state, entry)) = self
+            .state
+            .upgrade()
+            .and_then(|state| state.registry.ask(request_id).map(|entry| (state, entry)))
+        else {
+            return Err(notes::Reject::Unavailable.into_reason());
+        };
+        notes::route_reply(&state, &entry, result, wake)
+            .await
+            .map(notes::Route::into_reply)
+            .map_err(notes::Reject::into_reason)
     }
 
     fn agents(&self) -> Vec<wire::AgentView> {
@@ -632,6 +658,146 @@ pub(super) fn ios_session_ref(
 mod tests {
     use super::*;
     use crate::ios::gateway::testkit::Fixture;
+
+    #[tokio::test]
+    async fn a_phone_note_reply_is_queued_and_committed_with_its_receipt() {
+        use crate::daemon::recovery::{Call, Receipt, Request, RequestContext, Store, Task};
+        use crate::history::NoteDelivery;
+        use crate::ios::store::{JournalLookup, JournalResult};
+        use crate::ios::wire::Msg;
+        use crate::models::{ChannelAction, QuestionAnswer, ReplyMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let host = DaemonHost {
+            state: Arc::downgrade(&state),
+            computer_name: "Test Mac".into(),
+            projects: ProjectCache::default(),
+        };
+        assert!(host.caps().notes);
+        let store = Arc::new(Store::open(&dir.path().join("recovery.sqlite3")).unwrap());
+        let call = Call::new();
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "The original note"},
+            "questions": [{"message": "", "predefinedOptions": ["Received"]}],
+            "isMarkdown": true, "source": "Pi", "lang": "en",
+            "async": true, "selectOnly": true, "single": true, "recordHistory": false,
+            "nativeRequestId": "note/original", "agentKind": "pi", "agentSessionId": "session"
+        }))
+        .unwrap();
+        let saved = Request {
+            id: call.id.clone(),
+            task: Task::Ask(Box::new(task.clone())),
+            show: None,
+            created_at_ms: 1,
+        };
+        store.accept(&saved, &call, "task-hash").unwrap();
+        let context = RequestContext::new(store.clone(), saved.id.clone(), false);
+        let (entry, _) = state
+            .registry
+            .create_recoverable(task, None, None, context, None)
+            .unwrap();
+        assert_eq!(host.note_reply_mode(&saved.id), Some(ReplyMode::Off));
+        let result = ChannelResult {
+            action: ChannelAction::Send,
+            answers: vec![QuestionAnswer {
+                user_input: Some("Follow-up".into()),
+                ..Default::default()
+            }],
+            annotations: vec![crate::annotations::UserAnnotation {
+                quote: "passage".into(),
+                note: "why?".into(),
+            }],
+            ..ChannelResult::cancel("ios")
+        };
+        state.agents.apply_event(
+            AgentKind::Pi,
+            LifecycleEvent::SessionStart,
+            "session",
+            None,
+            None,
+            0,
+        );
+        state
+            .agent_controls
+            .poll(
+                "session",
+                &crate::agents::control::ControlSignal {
+                    generation: uuid::Uuid::new_v4().to_string(),
+                    pid: 42,
+                    idle: true,
+                    operation_id: None,
+                    status: None,
+                    turn_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(host.note_reply_mode(&saved.id), Some(ReplyMode::Wake));
+        assert_eq!(
+            host.route_note_reply(&saved.id, &result, false).await,
+            Err("needsWake".into()),
+        );
+        assert!(state.interject.snapshot("session").is_empty());
+
+        state.agents.apply_event(
+            AgentKind::Pi,
+            LifecycleEvent::TurnStart,
+            "session",
+            None,
+            None,
+            0,
+        );
+        assert_eq!(host.note_reply_mode(&saved.id), Some(ReplyMode::Interject));
+        // Confirming a wake on an older view must not start another turn once the Agent is working.
+        let reply = host
+            .route_note_reply(&saved.id, &result, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.delivery, NoteDelivery::Interject);
+        let snapshot = state.interject.snapshot("session");
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(
+            snapshot[0].1.in_reply_to.as_deref(),
+            Some("The original note")
+        );
+        assert_eq!(snapshot[0].1.message, "Follow-up");
+        assert_eq!(snapshot[0].1.annotations, result.annotations);
+
+        let ack = wire::AnswerAck {
+            client_msg_id: "phone-answer".into(),
+            request_id: saved.id.clone(),
+            status: "accepted".into(),
+            reason: None,
+        };
+        let receipt = Receipt {
+            phone_id: "phone".into(),
+            client_msg_id: ack.client_msg_id.clone(),
+            hash: "answer-hash".into(),
+            result: JournalResult {
+                msg_type: wire::t::ANSWER_ACK.into(),
+                body: ack.to_value(),
+            },
+            at_ms: 1,
+        };
+        assert!(entry.coordinator.try_submit_identified(
+            result,
+            &receipt,
+            None,
+            Some(reply.clone())
+        ));
+        let stored = store.request(&saved.id).unwrap().unwrap().decision.unwrap();
+        let answer: ChannelResult = serde_json::from_value(stored["answer"].clone()).unwrap();
+        assert!(answer.answers.is_empty() && answer.annotations.is_empty());
+        assert_eq!(stored["note_reply"], serde_json::to_value(reply).unwrap());
+        let JournalLookup::Replay(Some(replayed)) = store
+            .receipt(&ack.client_msg_id, "phone", "answer-hash")
+            .unwrap()
+        else {
+            panic!("the decision must retain the phone receipt");
+        };
+        assert_eq!(replayed.body, ack.to_value());
+    }
 
     /// Settings the channel counts as complete; two hosts give two different connections.
     fn configure(state: &ServerState, enabled: bool, host: &str) {

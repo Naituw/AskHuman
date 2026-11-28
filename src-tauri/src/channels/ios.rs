@@ -121,26 +121,20 @@ impl AskSink for CoordSink {
         result: ChannelResult,
         receipt: &crate::daemon::recovery::Receipt,
         directive: Option<crate::daemon::away::Directive>,
+        note_reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.0.try_submit_identified(result, receipt, directive)
+        self.0
+            .try_submit_identified(result, receipt, directive, note_reply)
     }
     fn quiet_feedback(&self) -> bool {
         self.1
     }
-    fn try_submit(&self, result: ChannelResult) -> bool {
-        self.0.try_submit(result)
-    }
-
     fn winner(&self) -> Option<String> {
         self.0.winner_channel_id()
     }
 
     fn surface_lost(&self, reason: &str) {
         self.0.surface_lost(CHANNEL_ID, reason);
-    }
-
-    fn set_directive(&self, directive: Option<crate::daemon::away::Directive>) {
-        self.0.set_directive(directive);
     }
 }
 

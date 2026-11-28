@@ -315,6 +315,9 @@ pub struct Caps {
     /// then asks for the original. Left out when false, like `binary`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub asset_preview: bool,
+    /// The Mac serves non-blocking notes and routes replies to them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub notes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,6 +583,12 @@ pub struct AskView {
     /// send it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub annotatable: bool,
+    /// A non-blocking note. Older phones show its single fallback option.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub r#async: bool,
+    /// The live reply mode, attached to outgoing views of notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_mode: Option<crate::models::ReplyMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,6 +803,9 @@ pub struct AnswerSubmit {
     /// absent from older phones and when the user wrote none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    /// The user confirmed that this reply may start a new Agent turn.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wake: bool,
 }
 msg!(AnswerSubmit, t::ANSWER_SUBMIT);
 
@@ -2151,6 +2163,7 @@ mod tests {
             lean_agents,
             binary: false,
             asset_preview: false,
+            notes: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2182,6 +2195,54 @@ mod tests {
         assert_eq!(compressible, expected);
     }
 
+    #[test]
+    fn non_blocking_note_fields_preserve_legacy_wire_shapes() {
+        let mut caps: Caps = serde_json::from_value(serde_json::json!({
+            "newTask": true, "interject": true, "watch": true
+        }))
+        .unwrap();
+        assert!(!caps.notes);
+        assert!(serde_json::to_value(&caps).unwrap().get("notes").is_none());
+        caps.notes = true;
+        assert_eq!(serde_json::to_value(&caps).unwrap()["notes"], true);
+
+        let legacy = serde_json::json!({
+            "isMarkdown": true, "message": {"text": "The report", "files": []},
+            "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}],
+            "selectOnly": true, "single": true,
+        });
+        let mut ask: AskView = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!ask.r#async);
+        assert_eq!(ask.reply_mode, None);
+        assert_eq!(serde_json::to_value(&ask).unwrap(), legacy);
+        ask.r#async = true;
+        for (mode, expected) in [
+            (crate::models::ReplyMode::Interject, "interject"),
+            (crate::models::ReplyMode::Wake, "wake"),
+            (crate::models::ReplyMode::Off, "off"),
+        ] {
+            ask.reply_mode = Some(mode);
+            let body = serde_json::to_value(&ask).unwrap();
+            assert_eq!(body["async"], true);
+            assert_eq!(body["replyMode"], expected);
+            assert_eq!(serde_json::from_value::<AskView>(body).unwrap(), ask);
+        }
+
+        let legacy = serde_json::json!({
+            "clientMsgId": "c", "requestId": "r", "action": "send", "answers": [],
+        });
+        let mut submit: AnswerSubmit = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!submit.wake);
+        assert_eq!(submit.to_value(), legacy);
+        submit.wake = true;
+        assert_eq!(submit.to_value()["wake"], true);
+        assert!(
+            serde_json::from_value::<AnswerSubmit>(submit.to_value())
+                .unwrap()
+                .wake
+        );
+    }
+
     /// Notes on the message are additive (docs/specs/message-annotations.md E1): absent from
     /// older peers, never sent when there is nothing to say, and read as "no" when missing.
     #[test]
@@ -2202,6 +2263,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            notes: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2225,6 +2287,7 @@ mod tests {
             todo_ids: Vec::new(),
             directive: None,
             annotations,
+            wake: false,
         };
         assert!(submit(Vec::new()).to_value().get("annotations").is_none());
         let with = submit(vec![crate::annotations::UserAnnotation {
@@ -2312,6 +2375,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            notes: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2523,6 +2587,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview: false,
+            notes: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -2668,6 +2733,7 @@ mod tests {
             lean_agents: false,
             binary: false,
             asset_preview,
+            notes: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
