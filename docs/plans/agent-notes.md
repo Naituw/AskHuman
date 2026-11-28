@@ -350,3 +350,13 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 渠道层的 `QuestionCtx` 多一个 `note`；`AttachmentProgress::new` 对留言忽略存盘里的附件（留言收不了回复附件）。
   - 普通提问的输出逐字节不变：改动前先在四个渠道各钉了「普通提问」与「空题干单选项」两个基线（`*_ask_baseline`），改后仍通过。
 - 验证：全量 `cargo test` 3743 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净；没有真实发送。没验：四个真实渠道里的渲染与点击（钉钉选择卡「一行来源名加按钮」的样子尤其要看）。
+
+### P4 Cursor 待阅汇报并入留言（2026-11-29）
+
+- 按计划做的：§8。`report_task` 产出留言：任务带 `async` 与回退形态，正文是 Agent 的 Message 与附件，原提问与选项接在最后、不加小标题；去掉标题、说明句、升级理由与来源后缀，以及只为它们存在的字符串。存储键前缀 `cursor-away-report/` 与回执 `[cursor_away_report_saved]` 的文字不变（回执哈希在测试里钉死）。旧汇报（旧形态任务）仍能读回、显示、点「已阅」，用迁移前抓下的任务 JSON 做测试。`is_report` 删除，`notes::is_note` 认两个前缀，是唯一的豁免判断。`away-completion-guidance.md` §9 改写并加 §9.2，设置页文案改成「留言」「已收到」。
+- 与计划的差异（指挥者定）：
+  - 回退形态的构造（`Question::note_acknowledgement(lang)`）从 CLI 挪到 `models.rs`，`--async` 与汇报共用。
+  - 汇报的 `record_history` 沿用原请求的设置，被确认后与别的留言一样进历史。
+  - 回执文字里仍写「待阅汇报」「已阅」：它只给 Agent 看，计划定为不动。
+- 已接受的变化：关掉弹窗窗口对汇报从「取消（两秒内重新弹出）」变成「已读」，也就是 N15 的统一行为。
+- 验证：全量 `cargo test` 3749 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净；`vitest` 的设置页测试与 `vue-tsc` 通过。没验：`scripts/cursor-away-report-smoke.mjs` 改了断言但没重跑（要已安装的程序与私有 daemon）；真实 Cursor 里的回复与自然结束。

@@ -237,6 +237,15 @@ impl Question {
             predefined_options,
         }
     }
+
+    /// A note's single acknowledgement option, also readable by older clients.
+    pub(crate) fn note_acknowledgement(lang: crate::i18n::Lang) -> Self {
+        let received = match lang {
+            crate::i18n::Lang::Zh => "已收到",
+            crate::i18n::Lang::En => "Received",
+        };
+        Self::new(String::new(), vec![OptionItem::new(received, false)])
+    }
 }
 
 /// 单个预定义选项：文本 + 是否为提问方（AI）的推荐答案。

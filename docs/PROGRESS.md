@@ -310,9 +310,9 @@ Mac 端：此前 `./scripts/install.sh` 被会话历史开发中的 `RequestView
 2026-11-09 已完成主树实现并安装，开关位于 Cursor 集成，默认关闭。
 真实 CLI/MCP 私有回归已验证提前回执、当前列表待阅、已阅、关停恢复、设置关闭及结束离开后的保留、⚡ 优先和来源隔离。
 Rust 2925 passed / 11 ignored，前端 1799 passed，Node 209 passed / 21 skipped，严格 clippy 与安装通过。
-契约和证据见 [带理由升级 §9](specs/away-completion-guidance.md#9-cursor-离开升级转待阅)。
+契约和证据见 [带理由升级 §9](specs/away-completion-guidance.md#9-cursor-离开升级转留言)。
 
-下一步在用户实际启用后，观察真实 Cursor 收到回执能否自然结束本轮，次日可在当前列表阅读并点已阅。
+下一步在用户实际启用后，观察真实 Cursor 收到回执能否自然结束本轮，次日可在当前列表点「已收到」或直接回复（2026-11-29 起汇报是留言，见 §9）。
 本轮未另外启动真实模型会话，确定性验证中的 Cursor 来源来自私有绑定夹具。
 
 ## 待日常关机观察 作答宿主静默退出

@@ -1977,7 +1977,7 @@ export default {
   cursorDesktop: {
     awayReport: {
       title: "End after reporting while away",
-      hint: "Off by default. When Cursor escalates with a reason while you are away, save an unread report and immediately tell it to end the turn. Mark it Read in the current list when you return. Automatic todos run first. Both completion and blocker reports are retained.",
+      hint: "Off by default. When Cursor escalates with a reason while you are away, save it as a note and immediately tell it to end the turn. Mark it Received in the current list when you return, or reply to it. Automatic todos run first. Both completion and blocker reports are retained.",
     },
     title: "Cursor session protection (experimental)",
     hint: "Protects all local Cursor Desktop chats. Send a message to continue after a background completion. Await still works. In the Agents window, a running chat keeps its messages in memory to reduce the risk of mistaken archiving. Compatible windows wait 5 minutes for inbound messages, allow consecutive stall retries within a 10-minute window, and isolate concurrent Agent HTTP/2 streams on separate connections. Requires AskHuman to remain running. Terminal CLI is not covered.",
