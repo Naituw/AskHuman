@@ -56,7 +56,7 @@ struct InboxRow: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        switch item.state {
+        switch item.noteReplyRejection == nil ? item.state : .pending {
         case .sending:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
@@ -88,10 +88,12 @@ struct InboxRow: View {
             _ = confirm
         }
         if let ask = item.view?.ask {
-            if ask.questions.count > 1 {
+            if ask.isNote {
+                result.append(Flag(id: "note", text: "Note", symbol: "envelope", tint: NoteAppearance.ink))
+            } else if ask.questions.count > 1 {
                 result.append(Flag(id: "count", text: "\(ask.questions.count) questions", symbol: "list.number", tint: .secondary))
             }
-            if ask.selectOnly {
+            if ask.selectOnly && !ask.isNote {
                 result.append(Flag(id: "selectOnly", text: "Choose only", symbol: "checklist", tint: .secondary))
             }
             // No flag for a recommended option: that is a property of the option (the page of the request marks

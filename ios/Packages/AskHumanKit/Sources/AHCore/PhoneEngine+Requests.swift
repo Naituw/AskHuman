@@ -272,12 +272,19 @@ extension PhoneEngine {
     public func markSeen(macId: String, requestId: String) async {
         let key = CachedRequest.key(macId, requestId)
         guard var runtime = requests[key] else { return }
-        if runtime.cached.unread {
-            runtime.cached.unread = false
-            requests[key] = runtime
+        let refreshNote = runtime.cached.view?.ask?.isNote == true && macs[macId]?.sync == .synced
+        if refreshNote, case .failed(_, let reason) = runtime.state, NoteReplyRejection(rawValue: reason) != nil {
+            // Opening the page starts a fresh read of the mode; the previous refusal belonged to the last visit.
+            runtime.state = .pending
+        }
+        let wasUnread = runtime.cached.unread
+        runtime.cached.unread = false
+        requests[key] = runtime
+        if wasUnread {
             persistRequest(key)
         }
         await tellSeen(macId, requestId: requestId)
+        if refreshNote { await fetchFull(macId, requestId: requestId) }
         publish()
     }
 
@@ -294,7 +301,7 @@ extension PhoneEngine {
 
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
-        directive: AnswerDirective?, annotations: [AnnotationItem]
+        directive: AnswerDirective?, annotations: [AnnotationItem], wake: Bool
     ) async throws -> String {
         let key = CachedRequest.key(macId, requestId)
         guard let runtime = requests[key], runtime.cached.view?.ask != nil else { throw BackendError.unknownRequest }
@@ -303,7 +310,7 @@ extension PhoneEngine {
         let clientMsgId = Bytes.newMsgId()
         let submit = AnswerSubmit(
             clientMsgId: clientMsgId, requestId: requestId, action: action, answers: answers, todoIds: todoIds,
-            directive: directive, annotations: annotations
+            directive: directive, annotations: annotations, wake: wake
         )
         let body = try AHJSON.tree(submit)
         return await enqueue(
@@ -402,6 +409,12 @@ extension PhoneEngine {
 
     func onAnswerAck(_ macId: String, _ ack: AnswerAck) async {
         guard let item = outbox[ack.clientMsgId], item.macId == macId else { return }
+        let key = CachedRequest.key(macId, item.subject ?? "")
+        if ack.status == "invalid", let rejection = ack.reason.flatMap(NoteReplyRejection.init(rawValue:)),
+           requests[key]?.cached.view?.ask?.isNote == true {
+            requests[key]?.cached.view?.ask?.replyMode = rejection.mode.rawValue
+            persistRequest(key)
+        }
         let submit = try? AHJSON.value(AnswerSubmit.self, from: item.body)
         resolveSubmission(
             item, status: ack.status, reason: ack.reason, answers: submit?.answers ?? [],

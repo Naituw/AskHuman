@@ -62,7 +62,7 @@ public final class AnswerComposer {
         // A single-choice live queue (older Macs' What's next, every Stop confirmation) takes one task.
         todoIds = ask.selectOnly ? [] : Array((draft?.todoIds ?? []).prefix(ask.listsTodoQueue && ask.single ? 1 : Wire.maxPickedTodos))
         // Notes belong to a request that offered them: the Mac would drop them from any other.
-        let restored = ask.annotatable ? Self.restoredAnnotations(draft?.annotations ?? []) : []
+        let restored = ask.annotatable || ask.isNote ? Self.restoredAnnotations(draft?.annotations ?? []) : []
         annotations = restored
         nextAnnotationId = (restored.map(\.id).max() ?? 0) + 1
         answers = ask.questions.indices.map { index in
@@ -72,7 +72,9 @@ public final class AnswerComposer {
             let optionCount = ask.questions[index].options.count
             answer.selected = answer.selected.filter { $0 >= 0 && $0 < optionCount }
             if ask.single, answer.selected.count > 1 { answer.selected = Array(answer.selected.prefix(1)) }
-            if ask.selectOnly {
+            if ask.isNote {
+                answer.selected = []
+            } else if ask.selectOnly {
                 answer.text = ""
                 answer.attachments = []
             }
@@ -88,7 +90,7 @@ public final class AnswerComposer {
 
     // MARK: rules
 
-    public var selectOnly: Bool { ask.selectOnly }
+    public var selectOnly: Bool { ask.selectOnly && !ask.isNote }
     public var single: Bool { ask.single }
     /// The option that ends the conversation in a request that lists the project's live todo queue (the last one, when it
     /// is not a todo): What's next's "end" and a Stop confirmation's "end conversation".
@@ -287,7 +289,7 @@ public final class AnswerComposer {
 
     /// Whether one more note may be written: the Mac offered notes for this request, and there is room.
     /// Whether the phone can show the message for selecting is for the screen to know.
-    public var canAddAnnotation: Bool { ask.annotatable && !annotationLimitReached }
+    public var canAddAnnotation: Bool { (ask.annotatable || ask.isNote) && !annotationLimitReached }
 
     public func annotation(id: Int) -> DraftAnnotation? { annotations.first { $0.id == id } }
 
@@ -453,6 +455,31 @@ public final class AnswerComposer {
 
     // MARK: sending
 
+    public enum NoteAction: Equatable, Sendable {
+        case received, interject, wake
+    }
+
+    public func noteAction(mode: NoteReplyMode, allowsAnnotations: Bool) -> NoteAction {
+        let reply = answers[0]
+        let hasContent = !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !reply.attachments.isEmpty || (allowsAnnotations && !annotations.isEmpty)
+        guard hasContent else { return .received }
+        switch mode {
+        case .off: return .received
+        case .interject: return .interject
+        case .wake: return .wake
+        }
+    }
+
+    public func noteSubmission(
+        action: NoteAction, uploads: [String: String], allowsAnnotations: Bool
+    ) -> (answers: [AnswerItem], annotations: [AnnotationItem], wake: Bool) {
+        if action == .received { return ([AnswerItem(q: 0, sel: [0])], [], false) }
+        // The question exists on the wire for older phones. A reply never selects its option.
+        let content = items(uploads: uploads).filter { $0.text != nil || !$0.images.isEmpty || !$0.files.isEmpty }
+        return (content, allowsAnnotations ? annotationItems : [], action == .wake)
+    }
+
     /// The wire answers: one item per answered question, with the upload ids of its attachments. With a quick reply
     /// (D18) every question that has no answer yet gets it as its text; the answered ones stay as they are.
     public func items(uploads: [String: String], fillingWith quickReply: String? = nil) -> [AnswerItem] {
@@ -471,7 +498,7 @@ public final class AnswerComposer {
                 guard let uploadId = uploads[attachment.id] else { continue }
                 if attachment.isImage { images.append(uploadId) } else { files.append(uploadId) }
             }
-            return AnswerItem(q: index, sel: answer.selected.sorted(), text: text.isEmpty ? nil : text, images: images, files: files)
+            return AnswerItem(q: index, sel: ask.isNote ? [] : answer.selected.sorted(), text: text.isEmpty ? nil : text, images: images, files: files)
         }
     }
 

@@ -23,7 +23,7 @@ public enum MockData {
     public static func macs(
         now: Date = Date(), link: MacLink = .online, knowTodos: Bool = true, pickTodos: Bool = false, awayMode: Bool = false,
         annotations: Bool = false, sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
-        assetPreviewMacs: Set<String> = []
+        assetPreviewMacs: Set<String> = [], notes: Bool = false
     ) -> [MacState] {
         [
             MacState(
@@ -31,7 +31,8 @@ public enum MockData {
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
-                    historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId)
+                    historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
+                    notes: notes
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
@@ -544,6 +545,30 @@ public enum MockData {
             (homeMacId, "Home MacBook Pro", whatsNextAsk(now: now), false, -3_000),
             (officeMacId, "Office iMac", stopConfirm(now: now), false, -7_200),
         ], now: now)
+    }
+
+    static func noteInbox(_ modes: [NoteReplyMode], now: Date) -> [InboxItem] {
+        items(modes.enumerated().map { index, mode in
+            let id = "req-note-\(mode.rawValue)"
+            let title: String
+            switch mode {
+            case .interject: title = "Pairing timeout findings"
+            case .wake: title = "Release checklist"
+            case .off: title = "Session report"
+            }
+            let offset = -TimeInterval(index * 10)
+            let view = RequestView(
+                id: id, kind: "ask", createdAt: ms(now.addingTimeInterval(offset)), agent: codex,
+                project: ProjectRef(key: "proj-humaninloop", name: "HumanInLoop"), sessionTitle: title,
+                source: "codex", contentHash: hash(id),
+                ask: AskView(
+                    isMarkdown: true, message: MessageView(text: "The pairing timeout is reported as a `TimeoutError`.\n\nRetries remain enabled for reads.", files: []),
+                    questions: [QuestionView(text: "", options: [OptionView(text: "Received", recommended: false)])],
+                    selectOnly: true, single: true, annotatable: mode != .off, isNote: true, replyMode: mode.rawValue
+                )
+            )
+            return (homeMacId, "Home MacBook Pro", view, true, offset)
+        }, now: now)
     }
 
     /// Two long questions, both unread: the migration plan and a copy of it for another table.

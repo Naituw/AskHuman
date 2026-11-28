@@ -2492,6 +2492,16 @@
         }
       }
     },
+    "Interject" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插话"
+          }
+        }
+      }
+    },
     "Interrupted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2588,6 +2598,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已忽略。"
+          }
+        }
+      }
+    },
+    "Its turn has ended. Sending starts a new one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它这一轮已经结束了。发送后会开启新的一轮。"
           }
         }
       }
@@ -3352,6 +3372,16 @@
         }
       }
     },
+    "Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言"
+          }
+        }
+      }
+    },
     "Note (optional)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3368,6 +3398,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "给 Agent 的备注（可选）"
+          }
+        }
+      }
+    },
+    "Note · no reply needed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言 · 无需回复"
           }
         }
       }
@@ -4427,6 +4467,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新排序"
+          }
+        }
+      }
+    },
+    "Reply to this note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回复这条留言"
           }
         }
       }
@@ -6091,6 +6141,16 @@
         }
       }
     },
+    "This note cannot receive a reply right now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条留言目前无法接收回复。"
+          }
+        }
+      }
+    },
     "This phone" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6689,6 +6749,36 @@
         }
       }
     },
+    "Wake" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "唤醒"
+          }
+        }
+      }
+    },
+    "Wake and send" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "唤醒并发送"
+          }
+        }
+      }
+    },
+    "Wake the Agent?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新唤醒 Agent？"
+          }
+        }
+      }
+    },
     "When on, the Agent runs this todo by itself after it finishes the task before it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -6998,6 +7088,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不到 1 分钟"
+          }
+        }
+      }
+    },
+    "note.received" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Received"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已收到"
           }
         }
       }

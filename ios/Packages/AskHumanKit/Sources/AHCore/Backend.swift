@@ -42,7 +42,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func forgetAll() async
 
     // requests
-    /// The request was opened in the UI: clears the unread flag and tells the Mac.
+    /// The request was opened in the UI: clears the unread flag and tells the Mac. For a note, also refreshes its reply mode.
     func markSeen(macId: String, requestId: String) async
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
@@ -50,7 +50,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// `annotations` are the notes written on passages of the message, in reading order.
     func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
-        directive: AnswerDirective?, annotations: [AnnotationItem]
+        directive: AnswerDirective?, annotations: [AnnotationItem], wake: Bool
     ) async throws -> String
     func submitConfirm(macId: String, requestId: String, wireIndex: Int?, dismiss: Bool, input: String?) async throws -> String
     /// Sends a failed submission again under the same client message id.
@@ -156,6 +156,17 @@ public extension RemoteBackend {
 }
 
 extension RemoteBackend {
+    /// An answer that does not ask to start a new Agent turn.
+    public func submitAnswer(
+        macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
+        directive: AnswerDirective?, annotations: [AnnotationItem]
+    ) async throws -> String {
+        try await submitAnswer(
+            macId: macId, requestId: requestId, action: action, answers: answers, todoIds: todoIds,
+            directive: directive, annotations: annotations, wake: false
+        )
+    }
+
     /// An answer that picks no todos and carries no directive or notes.
     public func submitAnswer(macId: String, requestId: String, action: String, answers: [AnswerItem]) async throws -> String {
         try await submitAnswer(

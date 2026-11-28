@@ -57,6 +57,13 @@ public actor MockBackend: RemoteBackend {
         /// one that offers notes, one the Mac sent as plain text, one from a Mac that has none, and one whose message is
         /// taller than the screen.
         case annotations
+        /// An interjectable note beside the usual questions and confirmations.
+        case notes
+        case noteInterject
+        case noteWake
+        case noteOff
+        /// An inbox with one note for each reply mode.
+        case notesOnly
         /// Macs that take notes and eight requests that have no message: a short question, a long one, a strict choice, plain
         /// text, a Mac without notes, What's next, two questions, and (for contrast) one with a message. The phone shows a
         /// request that is one question (and not What's next) with the question in the message area.
@@ -73,6 +80,13 @@ public actor MockBackend: RemoteBackend {
         /// docs/specs/ios-attachment-traffic.md): five pictures, two with a preview, one too small for one, one whose preview
         /// cannot be opened, and one whose file fails at the first try.
         case previews
+
+        var servesNotes: Bool {
+            switch self {
+            case .notes, .noteInterject, .noteWake, .noteOff, .notesOnly: return true
+            default: return false
+            }
+        }
     }
 
     /// A submission as the mock received it (for tests).
@@ -90,6 +104,7 @@ public actor MockBackend: RemoteBackend {
         public var directive: AnswerDirective?
         /// Notes written on passages of the message that went with the answer.
         public var annotations: [AnnotationItem] = []
+        public var wake = false
     }
 
     public nonisolated let states: AsyncStream<EngineState>
@@ -249,7 +264,8 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .direct, .sessionHistory, .historyPictures, .previews:
+             .todoPick, .away, .awayOn, .annotations, .notes, .noteInterject, .noteWake, .noteOff, .notesOnly,
+             .direct, .sessionHistory, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
             case .single: inbox = MockData.inbox(now: date).filter { $0.requestId == "req-select" }
@@ -261,6 +277,11 @@ public actor MockBackend: RemoteBackend {
             case .links: inbox = MockData.linksOnly(now: date)
             case .gallery: inbox = MockData.galleryOnly(now: date)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
+            case .notes: inbox = MockData.noteInbox([.interject], now: date) + MockData.inbox(now: date)
+            case .noteInterject: inbox = MockData.noteInbox([.interject], now: date)
+            case .noteWake: inbox = MockData.noteInbox([.wake], now: date)
+            case .noteOff: inbox = MockData.noteInbox([.off], now: date)
+            case .notesOnly: inbox = MockData.noteInbox([.interject, .wake, .off], now: date)
             case .direct: inbox = MockData.directInbox(now: date)
             case .sessionHistory: inbox = MockData.sessionHistoryInbox(now: date)
             case .historyPictures: inbox = MockData.historyPicturesInbox(now: date)
@@ -275,10 +296,12 @@ public actor MockBackend: RemoteBackend {
                 phase: .connected(via: "tcp"), foreground: true,
                 macs: MockData.macs(
                     now: date, knowTodos: scenario != .outdated, pickTodos: scenario == .todoPick,
-                    awayMode: scenario == .away || scenario == .awayOn, annotations: scenario == .annotations || scenario == .direct,
+                    awayMode: scenario == .away || scenario == .awayOn,
+                    annotations: scenario == .annotations || scenario == .direct || scenario.servesNotes,
                     sessionHistoryMacs: scenario == .sessionHistory || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
-                    assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : []
+                    assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
+                    notes: scenario.servesNotes
                 ), inbox: inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,
@@ -507,15 +530,30 @@ public actor MockBackend: RemoteBackend {
 
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String], directive: AnswerDirective?,
-        annotations: [AnnotationItem]
+        annotations: [AnnotationItem], wake: Bool
     ) async throws -> String {
         let index = try inboxIndex(macId: macId, requestId: requestId, kind: "ask")
         // As on the Mac, a cancellation drops the notes.
         let notes = action == "cancel" ? [] : annotations
         submissions.append(Submission(
             macId: macId, requestId: requestId, action: action, answers: answers, wireIndex: nil, dismiss: false, input: nil,
-            todoIds: todoIds, directive: action == "cancel" ? nil : directive, annotations: notes
+            todoIds: todoIds, directive: action == "cancel" ? nil : directive, annotations: notes, wake: wake
         ))
+        if let ask = state.inbox[index].view?.ask, ask.isNote,
+           !notes.isEmpty || answers.contains(where: { $0.text != nil || !$0.images.isEmpty || !$0.files.isEmpty }) {
+            let rejection: NoteReplyRejection?
+            switch ask.noteReplyMode {
+            case .off: rejection = .unavailable
+            case .wake where !wake: rejection = .needsWake
+            default: rejection = nil
+            }
+            if let rejection {
+                return try await settle(
+                    index: index, outcome: .answered, answers: answers, annotations: notes,
+                    choice: nil, input: nil, refusal: rejection.rawValue
+                )
+            }
+        }
         if action != "cancel", let directive { applyDirective(directive, macId: macId, request: state.inbox[index]) }
         // The Mac looks the picked todos up before it takes the answer: when one is gone it refuses all of it.
         let refused = action == "send" && !todoIds.isEmpty

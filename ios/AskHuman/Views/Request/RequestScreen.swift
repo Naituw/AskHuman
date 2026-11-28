@@ -31,7 +31,23 @@ struct RequestScreen: View {
 
     private var hasMore: Bool {
         guard let item = store.displayItem(id: id) else { return false }
-        return item.view?.ask != nil || item.view?.confirm?.dismissIndex != nil || history != nil
+        let hasNoteRemoval = item.view?.ask?.isNote == true && store.canRemoveForNow(item)
+        return canCancel(item) || item.view?.confirm?.dismissIndex != nil || history != nil || hasNoteRemoval
+    }
+
+    private func canCancel(_ item: InboxItem) -> Bool { item.view?.ask?.isNote == false }
+
+    private struct Opening: Equatable {
+        let id: String
+        let canRefreshNote: Bool
+    }
+
+    private var opening: Opening {
+        // A cached note opened during reconnection can ask for its current mode once the Mac answers.
+        let canRefreshNote = store.item(id: id).map {
+            $0.view?.ask?.isNote == true && store.state.requestConnection(macId: $0.macId) == .ready
+        } ?? false
+        return Opening(id: id, canRefreshNote: canRefreshNote)
     }
 
     var body: some View {
@@ -108,7 +124,7 @@ struct RequestScreen: View {
             confirmDismiss = false
             if store.removalPrompt == old { store.removalPrompt = nil }
         }
-        .task(id: id) {
+        .task(id: opening) {
             if let item = store.item(id: id) { await store.opened(item) }
         }
     }
@@ -139,7 +155,7 @@ struct RequestScreen: View {
                         // is left is to take the request off the list for now.
                         Button("Remove for now", systemImage: "minus.circle") { store.removalPrompt = id }
                             .accessibilityIdentifier("request-menu-remove")
-                    } else if item.view?.ask != nil {
+                    } else if canCancel(item) {
                         Button("Cancel request", systemImage: "xmark.circle", role: .destructive) { confirmCancel = true }
                             .disabled(store.finished[id] != nil || !store.isOnline(macId: item.macId))
                     } else if item.view?.confirm?.dismissIndex != nil {
