@@ -22,7 +22,9 @@ export function inboxTitle(request: PopupInboxRequest): string {
   const interaction = request.interaction;
   const text = interaction.type === "confirm" ? interaction.request.title
     : interaction.request.questions[0]?.message || interaction.request.message.text;
-  return text.replace(/[#*_`\[\]>]/g, "").replace(/\s+/g, " ").trim();
+  const title = text.replace(/[#*_`\[\]>]/g, "").replace(/\s+/g, " ").trim();
+  if (!title && interaction.type === "ask" && interaction.request.async) return interaction.request.message.files[0]?.name ?? "";
+  return title;
 }
 export function inboxKind(request: PopupInboxRequest) {
   if (request.interaction.type === "ask" && request.interaction.request.async) return "note";

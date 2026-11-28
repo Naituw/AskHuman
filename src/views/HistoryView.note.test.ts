@@ -18,6 +18,7 @@ vi.mock("../lib/ipc", () => ({
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "", projectName: "" })),
   resolveHistorySessionTitles: vi.fn(async () => []),
   fileIconDataUrl: vi.fn(async () => ""),
+  attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   openPath: vi.fn(async () => {}),
   readImageDataUrl: vi.fn(async () => ""),
   showAttachmentMenu: vi.fn(async () => {}),
@@ -54,7 +55,7 @@ describe("HistoryView notes", () => {
       entryOf("ask", "Pairing question"),
     ];
   });
-  afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.replaceChildren(); });
+  afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
   it("tags a note in the list and leaves an ordinary entry alone", async () => {
     const view = await mountHistory();
@@ -72,5 +73,29 @@ describe("HistoryView notes", () => {
     await search.setValue("note");
     await flushPromises();
     expect(view.findAll(".entry").map(row => row.find(".entry-summary").text())).toEqual(["Pairing report"]);
+  });
+
+  it("titles an attachment-only note with its first filename", async () => {
+    const files = ["proof_v1.md", "details.txt"].map(name => ({ name, path: `/tmp/${name}`, size: 1, isImage: false }));
+    mocks.entries = [entryOf("note", "", { async: true, message: { text: "", files },
+      questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }] })];
+    const view = await mountHistory();
+    expect(view.get(".entry-summary").text()).toBe("proof_v1.md");
+  });
+
+  it.each([
+    ["en", "iPhone", "Handled via iPhone"],
+    ["zh", "手机", "由 手机 处理"],
+  ] as const)("names the iOS channel in the %s list, status and copied entry", async (locale, label, status) => {
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    mocks.entries = [entryOf("note", "Pairing report", { async: true, channel: "ios" })];
+    const view = await mountHistory();
+    i18n.global.locale.value = locale;
+    await view.get(".entry").trigger("click");
+    expect(view.get(".entry .badge").text()).toBe(label);
+    expect(view.get(".status-text").text()).toBe(status);
+    await view.get(".status-banner .copy-btn").trigger("click");
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(status));
   });
 });

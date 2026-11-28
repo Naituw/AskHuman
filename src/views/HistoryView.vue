@@ -470,7 +470,8 @@ function summaryOf(entry: HistoryEntry): string {
   const message = entry.message.text.trim();
   if (message) return firstLine(message);
   const question = entry.questions.find((item) => item.message.trim());
-  return question ? firstLine(question.message) : "";
+  if (question) return firstLine(question.message);
+  return entry.async ? entry.message.files[0]?.name ?? "" : "";
 }
 
 function firstLine(value: string): string {

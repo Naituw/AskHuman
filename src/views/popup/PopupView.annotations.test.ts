@@ -19,10 +19,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: 
   mocks.events.set(name, handler);
   return () => mocks.events.delete(name);
 } }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn() }) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: vi.fn() }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
 import PopupView from "../PopupView.vue";
+import PopupInboxView from "../PopupInboxView.vue";
 
 // jsdom has no CSS.escape, which the in-page find uses to address its segments.
 if (typeof globalThis.CSS === "undefined") {
@@ -174,6 +175,77 @@ describe("notes on the Agent's text", () => {
   }
 
   describe("Agent Notes", () => {
+    async function mountNoteInbox(mode: NoteReplyMode) {
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+      const items = ["a", "b"].map((id, sequence) => {
+        const interaction = agentNote(mode).interaction!;
+        interaction.request.id = id;
+        return { requestId: id, sequence, project: base.project, source: "Codex", lang: "en", createdAtMs: 1, interaction };
+      });
+      const normal = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(async (command: string, args?: { requestId: string }) => {
+        if (command === "popup_inbox_init") return { recovered: false, requests: items };
+        if (command === "popup_inbox_layout") return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
+        if (command === "popup_init") return { ...base, popupSubmitKey: "enter",
+          interaction: items.find(item => item.requestId === args!.requestId)!.interaction };
+        if (command === "popup_inbox_activate") {
+          mocks.events.get("agent-resolved")?.({ payload: { requestId: args!.requestId, ...resolvedAgent } });
+          return;
+        }
+        return normal(command, args);
+      });
+      const w = mount(PopupInboxView, { attachTo: document.body,
+        global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
+      wrappers.push(w);
+      await flushPromises();
+      return w;
+    }
+
+    it("lets Enter open the focused small-window row without sending the hidden draft", async () => {
+      const w = await mountNoteInbox("interject");
+      const draft = w.get<HTMLTextAreaElement>('[data-inbox-request="a"] textarea');
+      await draft.setValue("still editing");
+      await w.get(".mini-shrink").trigger("click");
+      await flushPromises();
+      expect(w.attributes("data-view")).toBe("collapsed");
+      const row = w.get<HTMLButtonElement>('[data-inbox-row="b"]').element;
+      row.focus();
+      // jsdom does not synthesize a button's default click for Enter.
+      if (press(row, { key: "Enter" })) row.click();
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual([]);
+      expect(w.attributes("data-view")).toBe("expanded");
+      expect(w.get('[data-inbox-request="b"]').isVisible()).toBe(true);
+      expect(draft.element.value).toBe("still editing");
+    });
+
+    it("keeps the window close shortcut available in the small window", async () => {
+      const w = await mountNoteInbox("interject");
+      await answerBox(w).setValue("still editing");
+      vi.setSystemTime(Date.now() + 1000);
+      await w.get(".mini-shrink").trigger("click");
+      await flushPromises();
+      press(window, { key: "w", ...PRIMARY });
+      await flushPromises();
+      expect(w.get(".inbox-close-dialog").text()).toContain("1 unsubmitted draft will be discarded");
+      expect(calls("submit_popup")).toEqual([]);
+    });
+
+    it("refreshes the selected note when the shared window returns to the foreground", async () => {
+      const w = await mountNoteInbox("off");
+      const draft = w.get<HTMLTextAreaElement>('[data-inbox-request="a"] textarea');
+      expect(draft.element.disabled).toBe(true);
+      mocks.events.get("popup-app-active")!({ payload: false });
+      resolvedAgent = { replyMode: "interject" };
+      mocks.invoke.mockClear();
+      mocks.events.get("popup-app-active")!({ payload: true });
+      await flushPromises();
+      expect(calls("popup_inbox_activate")).toEqual([{ requestId: "a" }]);
+      expect(draft.element.disabled).toBe(false);
+      await draft.setValue("Follow up");
+      expect(w.get(".note-send").text()).toContain("Interject");
+    });
+
     async function mountWithDrop() {
       const dropReceiver = vi.fn<NonNullable<PopupScope["dropReceiver"]>>();
       const w = await mountPopup({
@@ -219,6 +291,40 @@ describe("notes on the Agent's text", () => {
         }),
       })]);
       expect(calls("submit_popup")[0]).not.toHaveProperty("wake");
+    });
+
+    it.each([
+      ["title bar", false], ["shortcut", false],
+      ["title bar", true], ["shortcut", true],
+    ] as const)("acknowledges a standalone note closed by %s (draft: %s)", async (closeBy, hasDraft) => {
+      interaction = () => agentNote("interject");
+      const w = await mountPopup();
+      if (hasDraft) await answerBox(w).setValue("unfinished");
+      if (closeBy === "title bar") mocks.events.get("popup-close-requested")!({ payload: undefined });
+      else press(window, { key: "w", ...PRIMARY });
+      await flushPromises();
+      expect(w.find(".confirm-overlay").exists()).toBe(hasDraft);
+      if (hasDraft) {
+        expect(calls("submit_popup")).toEqual([]);
+        expect(calls("cancel_popup")).toEqual([]);
+        await w.get(".confirm-actions .btn-danger").trigger("click");
+      }
+      expect(calls("submit_popup")).toEqual([{
+        requestId: undefined, submission: { answers: [{ selectedOptions: [ACK_OPTION], userInput: "", images: [], files: [] }] },
+      }]);
+      expect(calls("cancel_popup")).toEqual([]);
+    });
+
+    it("finds visible note text and excludes the hidden acknowledgement option", async () => {
+      interaction = () => agentNote("interject");
+      const w = await mountPopup();
+      press(window, { key: "f", ...PRIMARY });
+      await flushPromises();
+      const search = w.get(".popup-find-input");
+      await search.setValue("migration");
+      expect(w.get(".popup-find-count").text()).toBe("1/1");
+      await search.setValue(ACK_OPTION);
+      expect(w.get(".popup-find-count").text()).toBe("0/0");
     });
 
     it.each([
@@ -356,6 +462,21 @@ describe("notes on the Agent's text", () => {
       expect(w.get(".popup-submission-error").text()).toContain(message);
       expect(w.get(".note-send").text()).toContain(action);
       expect(w.find('[role="alertdialog"]').exists()).toBe(false);
+      expect(answerBox(w).element.value).toBe("Follow up");
+    });
+
+    it("clears the unavailable warning when a refresh makes the note replyable again", async () => {
+      interaction = () => agentNote("interject");
+      submitError = "unavailable";
+      const w = await mountPopup();
+      await answerBox(w).setValue("Follow up");
+      await w.get(".note-send").trigger("click");
+      await flushPromises();
+      expect(w.get(".popup-submission-error").text()).toContain(en.popup.note.unavailable);
+      mocks.events.get("agent-resolved")!({ payload: { replyMode: "interject" } });
+      await flushPromises();
+      expect(w.find(".popup-submission-error").exists()).toBe(false);
+      expect(w.get(".note-send").text()).toContain("Interject");
       expect(answerBox(w).element.value).toBe("Follow up");
     });
   });

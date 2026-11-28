@@ -1547,6 +1547,7 @@ export default {
     },
     channel: {
       popup: "弹窗",
+      ios: "手机",
       dingding: "钉钉",
       feishu: "飞书",
       slack: "Slack",
