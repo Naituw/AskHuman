@@ -692,6 +692,8 @@ mod tests {
             }],
             annotations: Vec::new(),
             draft: None,
+            r#async: false,
+            note_reply: None,
         }
     }
 

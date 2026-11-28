@@ -747,6 +747,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         output_format: Default::default(),
         whats_next: false,
         r#async: false,
+        reply_mode: None,
         todo_queue: false,
         escalated: None,
         quick_reply: true,

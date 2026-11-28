@@ -296,6 +296,7 @@ impl GuiBridge {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         });
     }
 
@@ -311,6 +312,7 @@ impl GuiBridge {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         });
     }
 
@@ -1335,12 +1337,14 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                                 kind,
                                                 pid,
                                                 launch_id,
+                                                reply_mode,
                                             })) => {
                                                 use tauri::Emitter;
                                                 let payload = crate::commands::PushedAgent {
                                                     kind,
                                                     pid,
                                                     launch_id,
+                                                    reply_mode,
                                                 };
                                                 crate::commands::set_pushed_agent(payload.clone());
                                                 let _ = app_handle.emit("agent-resolved", payload);

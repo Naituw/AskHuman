@@ -129,6 +129,30 @@ pub struct HistoryEntry {
     /// `popup-draft-on-cancel`). Omitted otherwise, so older entries and older builds are unaffected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<HistoryDraft>,
+    /// A non-blocking note that the user has handled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#async: bool,
+    /// Acknowledgements carry no reply. Replies retain their original delivery route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_reply: Option<NoteReply>,
+}
+
+/// The route used when the user responded, before any later queue consumption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteDelivery {
+    Interject,
+    Wake,
+}
+
+/// A delivered note reply with displayable attachment metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteReply {
+    pub delivery: NoteDelivery,
+    pub text: String,
+    pub attachments: Vec<FileAttachment>,
+    pub annotations: Vec<crate::annotations::UserAnnotation>,
 }
 
 /// Aggregated project info for the history window's project picker.
@@ -439,7 +463,7 @@ fn recent_sends_at(
 ) -> RecentSends {
     let mut matching: Vec<HistoryEntry> = read_all_at(path)
         .into_iter()
-        .filter(|entry| entry.action == ChannelAction::Send && predicate(entry))
+        .filter(|entry| !entry.r#async && entry.action == ChannelAction::Send && predicate(entry))
         .collect();
     matching.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp_ms));
     let total = matching.len();
@@ -521,7 +545,10 @@ fn count_sends_after_at(
     read_all_at(path)
         .into_iter()
         .filter(|entry| {
-            entry.action == ChannelAction::Send && entry.timestamp_ms > after_ms && predicate(entry)
+            !entry.r#async
+                && entry.action == ChannelAction::Send
+                && entry.timestamp_ms > after_ms
+                && predicate(entry)
         })
         .count()
 }
@@ -660,7 +687,13 @@ impl AttachmentIndex {
             self.entries = Some(
                 read_all_at(path)
                     .into_iter()
-                    .map(|entry| (entry.id, entry.message.files))
+                    .map(|entry| {
+                        let mut files = entry.message.files;
+                        if let Some(reply) = entry.note_reply {
+                            files.extend(reply.attachments);
+                        }
+                        (entry.id, files)
+                    })
                     .collect(),
             );
             self.source = Some((path.to_path_buf(), print));
@@ -738,7 +771,42 @@ mod tests {
             answers: Vec::new(),
             annotations: Vec::new(),
             draft: None,
+            r#async: false,
+            note_reply: None,
         }
+    }
+
+    #[test]
+    fn handled_notes_are_visible_in_history_but_skipped_by_show_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let ordinary = entry("ask", "/p", 1);
+        let legacy = serde_json::to_value(&ordinary).unwrap();
+        assert!(legacy.get("async").is_none());
+        assert!(legacy.get("noteReply").is_none());
+        let back: HistoryEntry = serde_json::from_value(legacy).unwrap();
+        assert!(!back.r#async);
+        assert!(back.note_reply.is_none());
+        record_at(&path, ordinary, 10);
+        let mut note = entry("note", "/p", 2);
+        note.r#async = true;
+        note.note_reply = Some(NoteReply {
+            delivery: NoteDelivery::Interject,
+            text: "reply".into(),
+            attachments: vec![attachment("/tmp/reply.txt")],
+            annotations: Vec::new(),
+        });
+        record_at(&path, note, 10);
+        assert_eq!(load_at(&path, Some("/p"), false)[0].id, "note");
+        assert_eq!(
+            recent_sends_for_project_at(&path, "/p", 1).entries[0].id,
+            "ask"
+        );
+        assert_eq!(count_sends_after_at(&path, 0, |_| true), 1);
+        assert_eq!(
+            AttachmentIndex::new().lookup(&path, "note").unwrap()[0].path,
+            "/tmp/reply.txt"
+        );
     }
 
     #[test]

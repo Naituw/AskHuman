@@ -1,7 +1,11 @@
 //! A durable note releases its caller before the user acknowledges the card.
 
+use super::agent_control::{LiveChats, NativeChat};
 use super::*;
+use crate::agents::interject::InterjectReply;
 use crate::daemon::recovery::{RequestContext, Task};
+use crate::history::{NoteDelivery, NoteReply};
+use crate::models::{Interjection, ReplyMode};
 use anyhow::{Context, Result};
 
 const PREFIX: &str = "note/";
@@ -105,6 +109,277 @@ pub(super) async fn maintain(state: &Arc<ServerState>) -> Result<()> {
     super::live_update::maintain_owned_asks(state, PREFIX).await
 }
 
+/// The reply mode uses the live session's capabilities, including work blocked on another card.
+pub(super) fn reply_mode(state: &Arc<ServerState>, entry: &RequestEntry) -> ReplyMode {
+    target(state, entry, &LiveChats).map_or(ReplyMode::Off, |target| target.mode)
+}
+
+struct Target<'a> {
+    session: &'a str,
+    kind: AgentKind,
+    mode: ReplyMode,
+}
+
+fn target<'a>(
+    state: &Arc<ServerState>,
+    entry: &'a RequestEntry,
+    chats: &impl NativeChat,
+) -> Option<Target<'a>> {
+    let session = entry.agent_session_id.as_deref()?;
+    let snapshot = state.agents.snapshot();
+    let family = entry.agent_family();
+    let mut record = snapshot
+        .as_array()?
+        .iter()
+        .find(|record| {
+            record["sessionId"] == session
+                && family.is_none_or(|kind| record["kind"] == kind.as_str())
+        })?
+        .clone();
+    let kind = record["kind"].as_str().and_then(AgentKind::parse)?;
+    // Waiting on a question is still work, even if the last lifecycle event said idle.
+    if state.registry.waiting_for_session(session) {
+        record["state"] = serde_json::Value::String("working".into());
+    }
+    let can_send =
+        agent_control::can_send_with(state, &record, &|kind, sid| chats.available(kind, sid));
+    let mode = match (can_send.ok, record["state"].as_str()) {
+        (true, Some("working")) => ReplyMode::Interject,
+        (true, Some("idle" | "ended")) => ReplyMode::Wake,
+        _ => ReplyMode::Off,
+    };
+    Some(Target {
+        session,
+        kind,
+        mode,
+    })
+}
+
+/// The acknowledgement records only the route actually used during this submission.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    Ack,
+    Queued(NoteReply),
+    Woken(NoteReply),
+}
+
+impl Route {
+    pub(super) fn into_reply(self) -> Option<NoteReply> {
+        match self {
+            Self::Ack => None,
+            Self::Queued(reply) | Self::Woken(reply) => Some(reply),
+        }
+    }
+}
+
+/// Validation errors keep the reply draft on the card.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reject {
+    NeedsWake,
+    Unavailable,
+    Message(String),
+}
+
+impl Reject {
+    pub(super) fn into_popup_error(self) -> String {
+        match self {
+            Self::NeedsWake => "needsWake".into(),
+            Self::Unavailable => "unavailable".into(),
+            Self::Message(text) => text,
+        }
+    }
+}
+
+/// Route the popup's reply before accepting the note's terminal decision.
+pub(super) async fn route_reply(
+    state: &Arc<ServerState>,
+    entry: &RequestEntry,
+    result: &ChannelResult,
+    wake: bool,
+) -> std::result::Result<Route, Reject> {
+    route_reply_with(state, entry, result, wake, &LiveChats).await
+}
+
+const POPUP_SENDER: &str = "popup";
+const REPLY_PREFIX: &str = "note-reply/";
+
+/// Note replies already include their paths inside the shared attachment block.
+pub(super) fn has_formatted_attachments(message: &agent_control::Message<'_>) -> bool {
+    message.phone == POPUP_SENDER && message.message_id.starts_with(REPLY_PREFIX)
+}
+
+async fn route_reply_with(
+    state: &Arc<ServerState>,
+    entry: &RequestEntry,
+    result: &ChannelResult,
+    wake: bool,
+    chats: &impl NativeChat,
+) -> std::result::Result<Route, Reject> {
+    let text = result
+        .answers
+        .iter()
+        .filter_map(|answer| answer.user_input.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut paths: Vec<_> = result
+        .answers
+        .iter()
+        .flat_map(|answer| answer.files.clone())
+        .collect();
+    let images: Vec<_> = result
+        .answers
+        .iter()
+        .flat_map(|answer| answer.images.clone())
+        .collect();
+    if text.is_empty() && paths.is_empty() && images.is_empty() && result.annotations.is_empty() {
+        return Ok(Route::Ack);
+    }
+
+    let lang = Lang::resolve(&entry.show.lang);
+    let message_id = format!("{REPLY_PREFIX}{}", entry.request_id);
+    let id = agent_control::operation_id(POPUP_SENDER, &message_id);
+    // A prior wake may already have delivered the reply. An explicit refusal did not.
+    let prior_wake = state
+        .agent_controls
+        .existing(&id)
+        .map_err(|error| {
+            log(&format!("cannot read note wake receipt: {error}"));
+            Reject::Message(agent_control::message_unknown(lang))
+        })?
+        .filter(|operation| operation.status != "rejected");
+    let target = if let Some(operation) = &prior_wake {
+        let receipt = agent_control::receipt(operation);
+        if receipt.status != "delivered" {
+            return Err(native_rejection(
+                receipt.reason.as_deref().unwrap_or("controlUnknown"),
+                lang,
+            ));
+        }
+        None
+    } else {
+        let target = target(state, entry, chats).ok_or(Reject::Unavailable)?;
+        match target.mode {
+            ReplyMode::Off => return Err(Reject::Unavailable),
+            ReplyMode::Wake if !wake => return Err(Reject::NeedsWake),
+            _ => Some(target),
+        }
+    };
+
+    let context = InterjectReply::new(
+        Some(entry.request_id.clone()),
+        &entry.request().message.text,
+        result.annotations.clone(),
+    );
+    let attachments = if let Some(operation) = &prior_wake {
+        operation.files.clone()
+    } else {
+        if !images.is_empty() {
+            let staging_id = format!("note-reply-{}", uuid::Uuid::new_v4());
+            paths.extend(
+                crate::cli::image_writer::save(&images, &staging_id, 0, lang)
+                    .map_err(|error| Reject::Message(error.to_string()))?,
+            );
+        }
+        crate::cli::file_attachment::resolve(&paths, lang).map_err(Reject::Message)?
+    };
+    if text.is_empty() && attachments.is_empty() && context.annotations.is_empty() {
+        return Err(Reject::Message(agent_control::message_refusal(
+            "empty", lang,
+        )));
+    }
+    let reply = NoteReply {
+        delivery: NoteDelivery::Wake,
+        text,
+        attachments,
+        annotations: context.annotations.clone(),
+    };
+    if let Some(target) = target
+        .as_ref()
+        .filter(|target| target.mode == ReplyMode::Interject)
+    {
+        return queue_reply(state, target.session, reply, context);
+    }
+
+    let body = crate::prompts::interjection_entry_body(&Interjection {
+        in_reply_to: Some(context.in_reply_to.clone()),
+        message: reply.text.clone(),
+        annotations: reply.annotations.clone(),
+        attachments: reply.attachments.clone(),
+    });
+    let Some(target) = target else {
+        return if prior_wake.is_some_and(|operation| operation.text == body) {
+            Ok(Route::Woken(reply))
+        } else {
+            Err(Reject::Message(agent_control::message_unknown(lang)))
+        };
+    };
+    let result = agent_control::send_with(
+        state,
+        agent_control::Message {
+            phone: POPUP_SENDER,
+            message_id: &message_id,
+            kind: target.kind,
+            sid: target.session,
+            text: &body,
+            files: reply.attachments.clone(),
+            expected_result_id: None,
+            continuation_instruction: None,
+        },
+        chats,
+    )
+    .await;
+    if result.status == "delivered" {
+        return Ok(Route::Woken(reply));
+    }
+    let reason = result.reason.as_deref().unwrap_or("controlUnknown");
+    // A preflight refusal leaves no native receipt. If work resumed, the queue is now safe.
+    if reason == "stateChanged"
+        && state
+            .agent_controls
+            .existing(&id)
+            .map_err(|error| {
+                log(&format!("cannot read note wake receipt: {error}"));
+                Reject::Message(agent_control::message_unknown(lang))
+            })?
+            .is_none()
+        && self::target(state, entry, chats)
+            .is_some_and(|target| target.mode == ReplyMode::Interject)
+    {
+        return queue_reply(state, target.session, reply, context);
+    }
+    Err(native_rejection(reason, lang))
+}
+
+fn native_rejection(reason: &str, lang: Lang) -> Reject {
+    Reject::Message(if reason == "controlUnknown" {
+        agent_control::message_unknown(lang)
+    } else {
+        agent_control::message_refusal(reason, lang)
+    })
+}
+
+fn queue_reply(
+    state: &Arc<ServerState>,
+    session: &str,
+    mut reply: NoteReply,
+    context: InterjectReply,
+) -> std::result::Result<Route, Reject> {
+    state
+        .interject
+        .append_with_reply(session, &reply.text, reply.attachments.clone(), context)
+        .map_err(|error| {
+            log(&format!(
+                "cannot save note reply for interjection: {error:#}"
+            ));
+            Reject::Message(format!("Cannot save note reply: {error:#}"))
+        })?;
+    broadcast_agents_state(state);
+    reply.delivery = NoteDelivery::Interject;
+    Ok(Route::Queued(reply))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +434,266 @@ mod tests {
             panic!("expected the note receipt");
         };
         (request_id, stdout, exit_code)
+    }
+
+    struct Chats {
+        available: bool,
+        result: Mutex<Option<crate::cursor_desktop::MessageResult>>,
+        sent: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl Chats {
+        fn new(available: bool, result: Option<crate::cursor_desktop::MessageResult>) -> Self {
+            Self {
+                available,
+                result: Mutex::new(result),
+                sent: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl NativeChat for Chats {
+        fn available(&self, kind: AgentKind, _: &str) -> bool {
+            kind == AgentKind::Cursor && self.available
+        }
+
+        async fn send_cursor(
+            &self,
+            session: &str,
+            id: &str,
+            text: &str,
+        ) -> crate::cursor_desktop::MessageResult {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((session.into(), id.into(), text.into()));
+            self.result
+                .lock()
+                .unwrap()
+                .take()
+                .expect("expected at most one native send")
+        }
+
+        async fn send_antigravity(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> agent_control::AntigravitySend {
+            panic!("unexpected Antigravity send")
+        }
+    }
+
+    fn card(state: &Arc<ServerState>, kind: AgentKind, session: &str) -> Arc<RequestEntry> {
+        let mut note = task();
+        note.agent_kind = Some(kind.as_str().into());
+        note.agent_session_id = Some(session.into());
+        note.native_request_id = Some("note/test".into());
+        state.registry.create(note, None).0
+    }
+
+    fn event(state: &ServerState, kind: AgentKind, event: LifecycleEvent, session: &str) {
+        state
+            .agents
+            .apply_event(kind, event, session, None, None, 0);
+    }
+
+    fn answer(text: Option<&str>) -> ChannelResult {
+        ChannelResult {
+            action: ChannelAction::Send,
+            answers: vec![crate::models::QuestionAnswer {
+                selected_options: vec!["Received".into()],
+                user_input: text.map(str::to_owned),
+                ..Default::default()
+            }],
+            ..ChannelResult::cancel("popup")
+        }
+    }
+
+    #[test]
+    fn note_mode_follows_work_waiting_and_native_availability() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let claude = AgentKind::Claude;
+        let cursor = AgentKind::Cursor;
+        let note = card(&state, claude, "claude");
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Off);
+        event(&state, claude, LifecycleEvent::SessionStart, "claude");
+        event(&state, claude, LifecycleEvent::TurnStart, "claude");
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Interject);
+        event(&state, claude, LifecycleEvent::TurnEnd, "claude");
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Off);
+
+        let mut ask = task();
+        ask.r#async = false;
+        ask.agent_session_id = Some("claude".into());
+        let (blocking, _) = state.registry.create(ask, None);
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Interject);
+        state.registry.remove(&blocking.request_id);
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Off);
+
+        let note = card(&state, cursor, "cursor");
+        event(&state, cursor, LifecycleEvent::SessionStart, "cursor");
+        event(&state, cursor, LifecycleEvent::TurnEnd, "cursor");
+        for lifecycle in [LifecycleEvent::TurnEnd, LifecycleEvent::SessionEnd] {
+            event(&state, cursor, lifecycle, "cursor");
+            assert_eq!(
+                target(&state, &note, &Chats::new(true, None)).unwrap().mode,
+                ReplyMode::Wake
+            );
+            assert_eq!(
+                target(&state, &note, &Chats::new(false, None))
+                    .unwrap()
+                    .mode,
+                ReplyMode::Off
+            );
+        }
+        let note = card(&state, AgentKind::Grok, "grok");
+        event(&state, AgentKind::Grok, LifecycleEvent::TurnStart, "grok");
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Off);
+    }
+
+    #[tokio::test]
+    async fn note_routes_ack_queue_and_both_wake_confirmation_races() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let chats = Chats::new(true, None);
+        let kind = AgentKind::Cursor;
+        let note = card(&state, kind, "session");
+        assert_eq!(
+            route_reply_with(&state, &note, &answer(Some(" \t ")), false, &chats).await,
+            Ok(Route::Ack)
+        );
+        assert_eq!(
+            route_reply_with(&state, &note, &answer(Some("reply")), true, &chats).await,
+            Err(Reject::Unavailable)
+        );
+        event(&state, kind, LifecycleEvent::SessionStart, "session");
+        event(&state, kind, LifecycleEvent::TurnEnd, "session");
+        assert_eq!(
+            route_reply_with(&state, &note, &answer(Some("reply")), false, &chats).await,
+            Err(Reject::NeedsWake)
+        );
+        assert_eq!(state.interject.pending_count("session"), 0);
+
+        event(&state, kind, LifecycleEvent::TurnStart, "session");
+        let mut annotated = answer(None);
+        annotated
+            .annotations
+            .push(crate::annotations::UserAnnotation {
+                quote: " before\n now ".into(),
+                note: " why? ".into(),
+            });
+        let Route::Queued(reply) = route_reply_with(&state, &note, &annotated, true, &chats)
+            .await
+            .unwrap()
+        else {
+            panic!("working Agent should receive a queued reply");
+        };
+        assert_eq!(reply.delivery, NoteDelivery::Interject);
+        assert!(reply.text.is_empty());
+        assert_eq!(reply.annotations[0].quote, "before now");
+        let entries = state.interject.snapshot("session");
+        assert_eq!(entries[0].1.in_reply_to.as_deref(), Some("For later"));
+        assert_eq!(entries[0].1.annotations, reply.annotations);
+        assert!(chats.sent.lock().unwrap().is_empty());
+        let stored: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("interject.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["replies"]["session"][0]["note_id"], note.request_id);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_wake_reuses_the_native_receipt_and_the_hook_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        // The control store goes to the fixture; suppress mutation of the live Agent store.
+        state.closing.store(true, Ordering::SeqCst);
+        let kind = AgentKind::Cursor;
+        let note = card(&state, kind, "session");
+        event(&state, kind, LifecycleEvent::SessionStart, "session");
+        event(&state, kind, LifecycleEvent::TurnEnd, "session");
+        let chats = Chats::new(
+            true,
+            Some(crate::cursor_desktop::MessageResult::Started("next".into())),
+        );
+        let mut answer = answer(Some(" follow up "));
+        let file = dir.path().join("answer.txt");
+        std::fs::write(&file, "proof").unwrap();
+        answer.answers[0].files.push(file.to_string_lossy().into());
+        let sent = route_reply_with(&state, &note, &answer, true, &chats)
+            .await
+            .unwrap();
+        let Route::Woken(reply) = &sent else {
+            panic!("expected native delivery")
+        };
+        assert_eq!(reply.delivery, NoteDelivery::Wake);
+        assert_eq!(reply.attachments.len(), 1);
+        event(&state, kind, LifecycleEvent::TurnStart, "session");
+        assert_eq!(
+            route_reply_with(&state, &note, &answer, false, &chats)
+                .await
+                .unwrap(),
+            sent
+        );
+        assert!(state.interject.snapshot("session").is_empty());
+        let calls = chats.sent.lock().unwrap();
+        let [(session, id, message)] = calls.as_slice() else {
+            panic!("expected one native send")
+        };
+        assert_eq!(session, "session");
+        assert_eq!(
+            id,
+            &agent_control::operation_id("popup", &format!("note-reply/{}", note.request_id))
+        );
+        let block = crate::prompts::interjection_entry_body(&Interjection {
+            in_reply_to: Some("For later".into()),
+            message: "follow up".into(),
+            annotations: Vec::new(),
+            attachments: reply.attachments.clone(),
+        });
+        assert_eq!(message, &block);
+    }
+
+    #[tokio::test]
+    async fn wake_refusals_and_unknown_delivery_keep_the_card_pending() {
+        use crate::cursor_desktop::MessageResult;
+        for (native, expected, refused) in [
+            (
+                MessageResult::Rejected("nativeUnavailable".into()),
+                agent_control::message_refusal("nativeUnavailable", Lang::En),
+                true,
+            ),
+            (
+                MessageResult::Unknown,
+                agent_control::message_unknown(Lang::En),
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let kind = AgentKind::Cursor;
+            let note = card(&state, kind, "session");
+            event(&state, kind, LifecycleEvent::SessionStart, "session");
+            event(&state, kind, LifecycleEvent::TurnEnd, "session");
+            let chats = Chats::new(true, Some(native));
+            assert_eq!(
+                route_reply_with(&state, &note, &answer(Some("reply")), true, &chats).await,
+                Err(Reject::Message(expected.clone()))
+            );
+            assert!(!note.coordinator.is_finalizing());
+            assert_eq!(state.interject.pending_count("session"), 0);
+            event(&state, kind, LifecycleEvent::TurnStart, "session");
+            let retry =
+                route_reply_with(&state, &note, &answer(Some("reply")), false, &chats).await;
+            if refused {
+                assert!(matches!(retry, Ok(Route::Queued(_))));
+            } else {
+                assert_eq!(retry, Err(Reject::Message(expected)));
+            }
+            assert_eq!(chats.sent.lock().unwrap().len(), 1);
+        }
     }
 
     #[tokio::test]

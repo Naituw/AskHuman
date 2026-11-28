@@ -666,6 +666,9 @@ pub enum ClientMsg {
         /// same protocol number neither sends nor is sent anything new.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         annotations: Vec<crate::annotations::UserAnnotation>,
+        /// The user confirmed starting another Agent turn to deliver a note reply.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wake: bool,
     },
     /// GUI Helper submits a structured confirmation choice. `choice_index` is mapped through the
     /// daemon-owned request ledger; GUI-provided action ids are never accepted.
@@ -999,6 +1002,9 @@ pub enum ServerMsg {
         pid: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch_id: Option<String>,
+        /// The latest reply mode for an activated note card.
+        #[serde(default, rename = "replyMode", skip_serializing_if = "Option::is_none")]
+        reply_mode: Option<crate::models::ReplyMode>,
     },
     /// Agent 注册表全量快照（D→状态窗口订阅者，spec D20）。变化时推 + 周期心跳推。
     /// `agents` 为记录数组，前端按类型分组、按状态排序渲染。
@@ -1926,6 +1932,7 @@ mod tests {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         };
         assert!(!serde_json::to_string(&msg).unwrap().contains("directive"));
 
@@ -1939,6 +1946,7 @@ mod tests {
                 note: Some("back at 3".into()),
             }),
             annotations: Vec::new(),
+            wake: false,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(
@@ -1966,6 +1974,7 @@ mod tests {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            wake: false,
         };
         assert!(!serde_json::to_string(&none)
             .unwrap()
@@ -1980,6 +1989,7 @@ mod tests {
                 quote: "the passage".into(),
                 note: "why?".into(),
             }],
+            wake: false,
         };
         let json = serde_json::to_string(&some).unwrap();
         assert!(json.contains(r#""annotations":[{"quote":"the passage","note":"why?"}]"#));
@@ -1987,6 +1997,40 @@ mod tests {
             panic!("not an answer");
         };
         assert_eq!(annotations[0].note, "why?");
+    }
+
+    #[test]
+    fn answer_wake_preserves_legacy_bytes_and_round_trips_opt_in() {
+        let legacy = r#"{"type":"answer","request_id":"r1","action":"send","answers":[]}"#;
+        let answer: ClientMsg = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(answer, ClientMsg::Answer { wake: false, .. }));
+        assert_eq!(serde_json::to_string(&answer).unwrap(), legacy);
+        let explicit = legacy.replace("\"answers\":[]", "\"answers\":[],\"wake\":true");
+        let answer: ClientMsg = serde_json::from_str(&explicit).unwrap();
+        assert!(matches!(answer, ClientMsg::Answer { wake: true, .. }));
+        assert_eq!(serde_json::to_string(&answer).unwrap(), explicit);
+    }
+
+    #[test]
+    fn agent_resolved_reply_mode_is_additive_and_lowercase() {
+        let legacy = r#"{"type":"agentResolved","request_id":"r1","kind":"claude","pid":42}"#;
+        let resolved: ServerMsg = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            resolved,
+            ServerMsg::AgentResolved {
+                reply_mode: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&resolved).unwrap(), legacy);
+        let frame = ServerMsg::AgentResolved {
+            request_id: Some("r1".into()),
+            kind: None,
+            pid: None,
+            launch_id: None,
+            reply_mode: Some(crate::models::ReplyMode::Wake),
+        };
+        assert_eq!(serde_json::to_value(frame).unwrap()["replyMode"], "wake");
     }
 
     /// The away operation and its reply keep a stable wire shape (tray, CLI and phone share it).

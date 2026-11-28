@@ -332,6 +332,11 @@ pub(super) fn show_entry(
     let mut show = entry.show().clone();
     show.sequence = entry.seq();
     if let InteractionEntry::Ask(entry) = entry {
+        if let crate::models::InteractionRequest::Ask(ask) = &mut show.interaction {
+            if ask.r#async {
+                ask.reply_mode = Some(notes::reply_mode(state, entry));
+            }
+        }
         if let Some(resolved) = entry.resolved_agent.lock().unwrap().as_ref() {
             show.agent_kind = resolved.kind.clone().or(show.agent_kind);
             show.agent_pid = resolved.pid.or(show.agent_pid);
@@ -349,6 +354,63 @@ pub(super) fn show_entry(
     }
     let _ = tx.send(ServerMsg::Show(show));
     refresh_session_title(entry, tx, state);
+}
+
+/// Refresh a note only when its popup becomes active.
+pub(super) fn refresh_note_mode(
+    state: &Arc<ServerState>,
+    entry: &RequestEntry,
+    tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>,
+) {
+    if !entry.request().r#async || entry.coordinator.is_finalizing() {
+        return;
+    }
+    let resolved = super::popup_resolved_agent(state, entry);
+    if let Err(error) = tx.send(ServerMsg::AgentResolved {
+        request_id: Some(entry.request_id.clone()),
+        kind: resolved.kind,
+        pid: resolved.pid,
+        launch_id: resolved.launch_id,
+        reply_mode: Some(notes::reply_mode(state, entry)),
+    }) {
+        log(&format!("cannot refresh note reply mode: {error}"));
+    }
+}
+
+/// Route a note on either popup transport. Ordinary submissions keep their existing path.
+pub(super) async fn submit_ask_answer(
+    state: &Arc<ServerState>,
+    entry: &Arc<RequestEntry>,
+    mut result: ChannelResult,
+    directive: Option<crate::daemon::away::Directive>,
+    wake: bool,
+) -> Result<bool, String> {
+    if !entry.request().r#async || result.action != ChannelAction::Send {
+        return Ok(entry
+            .coordinator
+            .try_submit_with_directive(result, directive));
+    }
+    if entry.coordinator.is_finalizing() {
+        return Ok(false);
+    }
+    let _operation = if let Some(context) = &entry.request().recovery {
+        let Some(operation) = context.operation() else {
+            return Ok(false);
+        };
+        Some(operation)
+    } else {
+        None
+    };
+    let reply = notes::route_reply(state, entry, &result, wake)
+        .await
+        .map_err(notes::Reject::into_popup_error)?
+        .into_reply();
+    if reply.is_some() {
+        // The routed payload already owns materialized files and cleaned annotations.
+        result.answers.clear();
+        result.annotations.clear();
+    }
+    Ok(entry.coordinator.try_submit_note(result, reply))
 }
 
 /// Resolve display metadata off the request critical path in either popup mode.
@@ -956,6 +1018,7 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                 answers,
                 directive,
                 annotations,
+                wake,
             } => {
                 let entry = state.popup_inbox.lock().unwrap().get(&request_id);
                 if entry
@@ -967,7 +1030,9 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                 }
                 let (winner, error) = match entry {
                     Some(InteractionEntry::Ask(entry)) => {
-                        let won = entry.coordinator.try_submit_with_directive(
+                        let won = match submit_ask_answer(
+                            state,
+                            &entry,
                             ChannelResult {
                                 action,
                                 answers,
@@ -976,7 +1041,22 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                                 interjections: Vec::new(),
                             },
                             directive,
-                        );
+                            wake,
+                        )
+                        .await
+                        {
+                            Ok(won) => won,
+                            Err(error) => {
+                                if let Err(error) = tx.send(ServerMsg::PopupSubmissionAck {
+                                    request_id,
+                                    winner: None,
+                                    error: Some(error),
+                                }) {
+                                    log(&format!("cannot return note rejection: {error}"));
+                                }
+                                continue;
+                            }
+                        };
                         if !won
                             && entry.request().recovery.is_some()
                             && entry.coordinator.winner_channel_id().is_none()
@@ -1069,7 +1149,13 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                 });
                 prune_inbox(state);
             }
-            ClientMsg::PopupFocused { .. } | ClientMsg::PopupDismissed { .. } => {}
+            ClientMsg::PopupFocused { request_id } => {
+                let entry = state.popup_inbox.lock().unwrap().get(&request_id);
+                if let Some(InteractionEntry::Ask(entry)) = entry {
+                    refresh_note_mode(state, &entry, &tx);
+                }
+            }
+            ClientMsg::PopupDismissed { .. } => {}
             _ => {}
         }
     };
