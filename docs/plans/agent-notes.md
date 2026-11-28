@@ -341,6 +341,26 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - `AskSink` 的 `try_submit` 与 `set_directive` 删了：整条路径只用 `try_submit_identified`，另两个已无调用，`Coordinator::set_directive` 只留给测试。`Reject::into_popup_error` 改名 `into_reason`，两个客户端共用。
 - 验证：全量 `cargo test` 3732 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净。没验：真实手机里的收发、真实 Agent 里的唤醒与插话送达、三种投递（内联 / 紧凑 / 恢复）下的回复模式（只有确定性测试）。手机的历史视图是下一步（P2c）。
 
+### P2-Swift 手机一侧的 Swift：留言卡（2026-11-29，`74886b26`）
+
+- 按计划做的：§6.2。协议与解码（`Caps.notes`、`AskView.async` 与回复模式、`AnswerSubmit.wake`、`AnswerAck.invalid` 的 `needsWake` / `unavailable`）、`AnswerComposer` 的 `noteAction` / `noteSubmission`、引擎对被拒绝的处理与回复模式的刷新（打开请求页时经 `request.seen` 与 `request.get` 取）、`AHMock` 的留言场景（`notes`、`noteInterject`、`noteWake`、`noteOff`、`notesOnly`）、收件箱行的「留言」标签、`Views/Request` 的留言页（淡青色卡与角标、回复框、底栏 `NoteActionBar` 三态，附注沿用回答页的紫色圆钮）、本地化（中英）。
+- 与计划的差异（指挥者定）：
+  - 一个提交，没有拆成「协议 / 引擎」与「界面」两个：两者互相依赖，分开编不过。带 `Release-Note: skip`（`--async` 还没对 Agent 公开）。
+  - 唤醒确认用系统 `.alert`；iOS 26 的英文文案下系统把两个按钮上下叠放，不是计划里的并排。UI 测试只断言它出现，不断言排版。
+  - 「已收到」在线上是 `AnswerItem(q: 0, sel: [0])`，回复是 `sel: []` 加内容；`wake` 只在确认后的那次发送里为真。
+  - `NoteActionBar` 的按钮行保留 `.fixedSize(horizontal: false, vertical: true)`（与 `SendBar` 一样），去掉后行会撑满底栏被给的高度。
+  - `WebPage.pushNotes` 的守卫不再要求 `page.notes != nil`：回复模式变成 `off` 时 `notes` 传 nil，页面要收回已画的高亮。
+  - iPhone SE（375 pt）宽度的底栏：提交时没测（本机没有这个模拟器）；之后建了一台临时的 iPhone SE（第三代，iOS 26.2）模拟器，`testThe375PointBarFitsWithAnnotations` 通过，截图也看过（附注圆钮、「插话」按钮与标签栏都放得下），用完删了。
+- 验证：`swift test` 全包通过；留言界面的 UI 测试类英文与简体中文都通过；全量 UI 回归（172 条，英文）有 14 条失败加 Web 类的几条超时。同一批用基线（这个提交之前的 `ios/`）在同一台模拟器上重跑：14 条一模一样地失败（`AskHumanBarUITests` 全部 11 条，`testTypingContinuesInTheTaskSheetWhileAnArrivalIsOnScreen`、`testEachQuestionRevealsItsOwnAttachmentEntryPoint`、`testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone`），不是这次的改动；Web 类基线与改后都有几条等页面 60 秒没画出来的超时，每次失败的条目不同，是不稳定。这些都记进了 `docs/PROGRESS.md`。没验：真机（选字附注菜单、唤醒提示框、草稿保留）。
+
+### P2c 手机的历史视图（2026-11-29，Mac 一侧 `122e3b52`）
+
+- 按计划做的：§6.1 / §6.2 里关于历史的部分。Mac 一侧：会话历史的一条往来多两个可选字段，`async` 与 `noteReply`（`delivery`：`interject | wake`，回复文字，附件与附注只带个数，不带文件名与路径），非留言、没回复的往来线上字节不变。Swift 一侧：`SessionExchange.isNote`（线上叫 `async`）与 `SessionNoteReply`（未知的 `delivery` 原样保留）；会话线索里的留言是淡青色的块，带「留言」标签，只确认过的显示「已收到」小标，回复过的显示「你的回复」、送达方式（「插话」/「唤醒 Agent」）和附件、附注个数；「历史」页的列表行带「留言」标签，详情页画留言卡加「已收到」小标或回复块（本机历史里的回复没有送达方式，不显示）；`HistoryEntry.headline` 对留言取首行（没有文字时用第一个文件名，再没有用 Agent 名）。
+- 与计划的差异（指挥者定）：
+  - `HistoryEntry.headline` 放进 `AHCore`（原来在列表视图里），为的是能单测；代价是 `AHCore` 依赖了 `AHMarkdown`。
+  - 英文下的 UI 测试一度失败，原因是断言写成「没有别的 `Received` 静态文本」，而小标本身的无障碍树里就有一个内层的 `Received`；改成「叫这个名字的静态文本恰好一个」，并让中英文都用本地化后的词比（原来中文下这条断言什么也没查）。界面没有改。
+- 验证：`swift test` 全包 572 条通过（80 条端到端按设计跳过）；留言界面的 UI 测试类英文与简体中文各 8 条，7 条通过、1 条（375 pt）在 iPhone 17 Pro Max 上按设计跳过，另在临时 iPhone SE 模拟器上通过；英文截图（历史行、两种详情、会话线索）看过。没验：真机；Mac 上真实的会话历史（只有确定性测试与 Mock）。
+
 ### P3 IM：留言卡（2026-11-29）
 
 - 按计划做的：§7。Telegram、飞书、钉钉、Slack 对留言（`async` 请求：题干为空加唯一选项）画只有一个按钮的卡：顶部一行「留言 · 无需回复」（`channel.noteCaption`），按钮写唯一选项的文字（「已收到」），点它就是选了那个选项；留言的文字与附件仍走各渠道现有的消息发送，头部是「来自 X 的消息」。留言卡不收文字回复（D9）。确认后卡片保留顶部那一行：Telegram 改成「说明行 + 已收到」，飞书按钮置灰，Slack 换成一行静态文字，钉钉走选择卡的终态。

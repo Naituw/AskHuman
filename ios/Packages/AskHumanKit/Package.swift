@@ -36,7 +36,7 @@ let package = Package(
                 .product(name: "CocoaMQTTWebSocket", package: "CocoaMQTT"),
             ]
         ),
-        .target(name: "AHCore", dependencies: ["AHProtocol", "AHStore", "AHTransport"]),
+        .target(name: "AHCore", dependencies: ["AHProtocol", "AHStore", "AHTransport", "AHMarkdown"]),
         .target(name: "AHMarkdown"),
         .target(name: "AHMock", dependencies: ["AHProtocol", "AHStore", "AHCore"]),
         .testTarget(name: "AHProtocolTests", dependencies: ["AHProtocol"]),

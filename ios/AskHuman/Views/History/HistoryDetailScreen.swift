@@ -80,8 +80,11 @@ struct HistoryDetailScreen: View {
         let pictures = HistoryPictures(exchange)
         // The images the Mac described are shown as pictures; the other files, and any image it did not describe, stay names.
         let rows = Self.namesLeft(of: ask.message.files, after: pictures.message.count)
-        if !message.isEmpty || !ask.message.files.isEmpty {
+        if ask.isNote || !message.isEmpty || !ask.message.files.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
+                if ask.isNote {
+                    Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+                }
                 if !message.isEmpty {
                     if ask.isMarkdown { WebMarkdownView(text: message) } else { Text(verbatim: message).textSelection(.enabled) }
                 }
@@ -93,47 +96,12 @@ struct HistoryDetailScreen: View {
                     Text("Only the file names are kept on this phone.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .card()
+            .card(tint: ask.isNote ? .teal : nil)
         }
-        ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
-            let answer = entry.answers.first { $0.q == index }
-            VStack(alignment: .leading, spacing: 10) {
-                if ask.questions.count > 1 { Text("Question \(index + 1)").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                if ask.isMarkdown { MarkdownView(text: question.text, baseFont: .body.weight(.semibold)) } else { Text(verbatim: question.text).font(.body.weight(.semibold)) }
-                ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
-                    let chosen = answer?.sel.contains(optionIndex) == true
-                    HStack(spacing: 8) {
-                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(chosen ? Color.accentColor : Color(.tertiaryLabel))
-                        Text(verbatim: option.text).fontWeight(chosen ? .semibold : .regular).foregroundStyle(chosen ? .primary : .secondary)
-                    }
-                }
-                if let text = answer?.text, !text.isEmpty {
-                    Divider()
-                    Text(verbatim: text).font(.body).textSelection(.enabled)
-                }
-                // The pictures of what this phone answered (the Mac's record of another channel's answer is not shown here).
-                let replyPictures = answer == nil ? [] : pictures.replies(of: index)
-                if !replyPictures.isEmpty {
-                    HistoryPictureGrid(pictures: replyPictures, idPrefix: "history-picture-q\(index)") { tapped = $0 }
-                }
-                let unshownImages = max(0, (answer?.images.count ?? 0) - replyPictures.count)
-                if let answer, unshownImages > 0 || !answer.files.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Image(systemName: "paperclip")
-                        VStack(alignment: .leading, spacing: 2) {
-                            if unshownImages > 0 { Text("\(unshownImages) images attached") }
-                            if !answer.files.isEmpty { Text("\(answer.files.count) files attached") }
-                        }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                }
-                if answer == nil, entry.outcome == .answered {
-                    Text("Not answered").font(.footnote).foregroundStyle(.tertiary)
-                }
-            }
-            .card()
+        if ask.isNote {
+            noteResponse(pictures)
+        } else {
+            questionCards(ask, pictures: pictures)
         }
         // What was written on the message, as it went with the answer (docs/specs/message-annotations.md D23).
         if !entry.annotations.isEmpty {
@@ -151,6 +119,71 @@ struct HistoryDetailScreen: View {
                 }
             }
             .card()
+        }
+    }
+
+    @ViewBuilder
+    private func noteResponse(_ pictures: HistoryPictures) -> some View {
+        let answer = entry.answers.first
+        let text = answer?.text ?? ""
+        if !text.isEmpty || answer?.images.isEmpty == false || answer?.files.isEmpty == false || !entry.annotations.isEmpty {
+            HistoryNoteReply(text: text) {
+                replyAttachments(answer, pictures: pictures, index: 0)
+            }
+            .card()
+            .accessibilityIdentifier("history-note-reply")
+        } else {
+            HistoryNoteReceived()
+                .accessibilityIdentifier("history-note-received")
+        }
+    }
+
+    @ViewBuilder
+    private func questionCards(_ ask: AskView, pictures: HistoryPictures) -> some View {
+        ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
+            let answer = entry.answers.first { $0.q == index }
+            VStack(alignment: .leading, spacing: 10) {
+                if ask.questions.count > 1 { Text("Question \(index + 1)").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                if ask.isMarkdown { MarkdownView(text: question.text, baseFont: .body.weight(.semibold)) } else { Text(verbatim: question.text).font(.body.weight(.semibold)) }
+                ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
+                    let chosen = answer?.sel.contains(optionIndex) == true
+                    HStack(spacing: 8) {
+                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(chosen ? Color.accentColor : Color(.tertiaryLabel))
+                        Text(verbatim: option.text).fontWeight(chosen ? .semibold : .regular).foregroundStyle(chosen ? .primary : .secondary)
+                    }
+                }
+                if let text = answer?.text, !text.isEmpty {
+                    Divider()
+                    Text(verbatim: text).font(.body).textSelection(.enabled)
+                }
+                replyAttachments(answer, pictures: pictures, index: index)
+                if answer == nil, entry.outcome == .answered {
+                    Text("Not answered").font(.footnote).foregroundStyle(.tertiary)
+                }
+            }
+            .card()
+        }
+    }
+
+    @ViewBuilder
+    private func replyAttachments(_ answer: AnswerItem?, pictures: HistoryPictures, index: Int) -> some View {
+        // The pictures of what this phone answered (the Mac's record of another channel's answer is not shown here).
+        let replyPictures = answer == nil ? [] : pictures.replies(of: index)
+        if !replyPictures.isEmpty {
+            HistoryPictureGrid(pictures: replyPictures, idPrefix: "history-picture-q\(index)") { tapped = $0 }
+        }
+        let unshownImages = max(0, (answer?.images.count ?? 0) - replyPictures.count)
+        if let answer, unshownImages > 0 || !answer.files.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "paperclip")
+                VStack(alignment: .leading, spacing: 2) {
+                    if unshownImages > 0 { Text("\(unshownImages) images attached") }
+                    if !answer.files.isEmpty { Text("\(answer.files.count) files attached") }
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
     }
 

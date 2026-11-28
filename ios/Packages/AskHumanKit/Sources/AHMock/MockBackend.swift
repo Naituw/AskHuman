@@ -72,6 +72,8 @@ public actor MockBackend: RemoteBackend {
         /// four sessions: one with 23 exchanges, one with 3, one with none, a request that names no session, and one on the Mac
         /// that cannot read history. `demo` keeps its requests as they are: it is the page without an entry.
         case sessionHistory
+        /// A short thread with a received note and replies by interject and wake.
+        case sessionNotes
         /// `sessionHistory` with a Home MacBook Pro that also describes the pictures of the exchanges
         /// (`caps.historyPictures`), a session whose exchanges carry pictures of every kind (docs/specs/
         /// ios-history-pictures.md), and a finished request of the History tab whose pictures the Mac still has.
@@ -83,7 +85,7 @@ public actor MockBackend: RemoteBackend {
 
         var servesNotes: Bool {
             switch self {
-            case .notes, .noteInterject, .noteWake, .noteOff, .notesOnly: return true
+            case .notes, .noteInterject, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
             default: return false
             }
         }
@@ -265,7 +267,7 @@ public actor MockBackend: RemoteBackend {
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .away, .awayOn, .annotations, .notes, .noteInterject, .noteWake, .noteOff, .notesOnly,
-             .direct, .sessionHistory, .historyPictures, .previews:
+             .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
             case .single: inbox = MockData.inbox(now: date).filter { $0.requestId == "req-select" }
@@ -284,6 +286,7 @@ public actor MockBackend: RemoteBackend {
             case .notesOnly: inbox = MockData.noteInbox([.interject, .wake, .off], now: date)
             case .direct: inbox = MockData.directInbox(now: date)
             case .sessionHistory: inbox = MockData.sessionHistoryInbox(now: date)
+            case .sessionNotes: inbox = MockData.sessionNotesInbox(now: date)
             case .historyPictures: inbox = MockData.historyPicturesInbox(now: date)
             case .previews: inbox = MockData.previewsOnly(now: date)
             case .todoPick: inbox = MockData.todoPickInbox(now: date)
@@ -298,7 +301,7 @@ public actor MockBackend: RemoteBackend {
                     now: date, knowTodos: scenario != .outdated, pickTodos: scenario == .todoPick,
                     awayMode: scenario == .away || scenario == .awayOn,
                     annotations: scenario == .annotations || scenario == .direct || scenario.servesNotes,
-                    sessionHistoryMacs: scenario == .sessionHistory || scenario == .historyPictures ? [MockData.homeMacId] : [],
+                    sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures].contains(scenario) ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     notes: scenario.servesNotes
@@ -358,6 +361,7 @@ public actor MockBackend: RemoteBackend {
         }
         state = initial
         if scenario == .sessionHistory { sessionHistories = MockData.sessionHistories(now: date) }
+        if scenario == .sessionNotes { sessionHistories = [MockData.notesSessionKey: MockData.sessionNoteExchanges(now: date)] }
         if scenario == .historyPictures { sessionHistories = MockData.sessionHistories(now: date, withPictures: true) }
         if scenario == .previews { failingOriginals = [MockData.flakyOriginalAssetId] }
         let sample = MockData.todoSample(now: date)

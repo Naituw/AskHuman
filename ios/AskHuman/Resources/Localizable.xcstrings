@@ -444,6 +444,62 @@
     "%llu" : {
       "shouldTranslate" : false
     },
+    "%llu annotations" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu annotation"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu annotations"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%llu 条附注"
+          }
+        }
+      }
+    },
+    "%llu attachments" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu attachment"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu attachments"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%llu 个附件"
+          }
+        }
+      }
+    },
     "%llu queued" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2502,6 +2558,16 @@
         }
       }
     },
+    "Interjected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插话"
+          }
+        }
+      }
+    },
     "Interrupted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4477,6 +4543,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回复这条留言"
+          }
+        }
+      }
+    },
+    "Reply: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回复：%@"
           }
         }
       }
@@ -6839,6 +6915,16 @@
         }
       }
     },
+    "Woke the Agent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已唤醒 Agent"
+          }
+        }
+      }
+    },
     "Working" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7005,6 +7091,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的回答"
+          }
+        }
+      }
+    },
+    "Your reply" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的回复"
           }
         }
       }
