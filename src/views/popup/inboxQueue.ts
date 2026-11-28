@@ -25,5 +25,6 @@ export function inboxTitle(request: PopupInboxRequest): string {
   return text.replace(/[#*_`\[\]>]/g, "").replace(/\s+/g, " ").trim();
 }
 export function inboxKind(request: PopupInboxRequest) {
+  if (request.interaction.type === "ask" && request.interaction.request.async) return "note";
   return request.kind ?? (request.interaction.type === "confirm" ? "permission" : "ask");
 }

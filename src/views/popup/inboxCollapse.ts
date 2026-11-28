@@ -11,6 +11,7 @@ export interface CollapseRequest {
   project: string;
   /** Arrival order, as `PopupInboxRequest.sequence`. */
   sequence: number;
+  note?: boolean;
   /** R1: secondary = "not answering this right now". Display only; never cancels or answers. */
   secondary: boolean;
   /** The body has been shown at least once, which clears the unread dot and ripple (R7). */
@@ -47,7 +48,7 @@ export function orderedRequests(state: Pick<InboxState, "requests" | "groupOrder
 }
 
 export function hasPrimary(state: InboxState): boolean {
-  return state.requests.some(r => !r.secondary);
+  return state.requests.some(r => !r.note && !r.secondary);
 }
 
 /** Target when the small window is clicked: last opened → first unread → first in list order. */
@@ -102,7 +103,7 @@ export function putAway(state: InboxState): Outcome {
   const id = state.active;
   if (id === null || state.view === "collapsed") return none(state);
   const marked = setFlags(state, id, { secondary: true });
-  const excluded = new Set(marked.requests.filter(r => r.secondary).map(r => r.requestId));
+  const excluded = new Set(marked.requests.filter(r => r.note || r.secondary).map(r => r.requestId));
   const next = nextInboxRequest(orderedRequests(marked), id, excluded);
   if (next !== null) return { state: show(marked, next), effect: "switch", closed: false };
   return { state: patch(marked, { view: "collapsed" }), effect: "collapse", closed: false };
@@ -153,7 +154,8 @@ export function collapseWindow(state: InboxState): Outcome {
  * the window collapses / stays small. `state` still contains `id`.
  */
 export function finish(state: InboxState, id: string, options: { engaged?: boolean } = {}): Outcome {
-  if (!state.requests.some(r => r.requestId === id)) return none(state);
+  const finished = state.requests.find(r => r.requestId === id);
+  if (!finished) return none(state);
   const before = orderedRequests(state);
   const survivors = state.requests.filter(r => r.requestId !== id);
   const removed = patch(state, {
@@ -163,10 +165,18 @@ export function finish(state: InboxState, id: string, options: { engaged?: boole
   if (!survivors.length) {
     return { state: patch(removed, { active: null, view: "expanded" }), effect: null, closed: true };
   }
+  if (!finished.note && survivors.every(r => r.note)) {
+    const active = state.active === id ? defaultOpenTarget(removed) : state.active;
+    return {
+      state: patch(removed, { active, view: "collapsed" }),
+      effect: state.view === "collapsed" ? "mini-resize" : "collapse",
+      closed: false,
+    };
+  }
   if (state.active !== id) {
     return { state: removed, effect: state.view === "collapsed" ? "mini-resize" : null, closed: false };
   }
-  const excluded = new Set([id, ...survivors.filter(r => r.secondary).map(r => r.requestId)]);
+  const excluded = new Set([id, ...survivors.filter(r => r.note || r.secondary).map(r => r.requestId)]);
   const next = nextInboxRequest(before, id, excluded);
   if (next !== null) {
     const shown = show(removed, next);

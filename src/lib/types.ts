@@ -1,12 +1,15 @@
 import type { AntigravityLaunchStatus, CodexLaunchStatus, CursorLaunchStatus } from "./ipc";
 
 export type OutputFormat = "text" | "json";
+export type NoteReplyMode = "interject" | "wake" | "off";
 
 export interface AskRequest {
   id: string;
   isMarkdown: boolean;
   message: MessagePrompt;
   questions: Question[];
+  async?: boolean;
+  replyMode?: NoteReplyMode;
   /** 严格选择：禁用自由文本 / 回复附件，只能勾选预设项（全局）。 */
   selectOnly: boolean;
   /** 单选：每题恰好一个选择（默认多选，全局）。 */
@@ -1582,6 +1585,7 @@ export interface PushedAgent {
   kind?: string | null;
   pid?: number | null;
   launchId?: string | null;
+  replyMode?: NoteReplyMode;
 }
 
 /** Agent 集成模式（三态互斥）。 */

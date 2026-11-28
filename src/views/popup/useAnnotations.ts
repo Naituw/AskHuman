@@ -45,6 +45,7 @@ export interface AnnotationDeps {
   insertNewline: () => void;
   /** The popup cannot take input right now (hidden, behind another dialog, a confirm modal or popover is up). */
   suspended: () => boolean;
+  keepDraftOnSuspend?: () => boolean;
   /** Written here, read by the todo popover and the quick-reply menu: they stay shut while an editor or list is open. */
   modalOpen: Ref<boolean>;
 }
@@ -319,7 +320,8 @@ export function useAnnotations(deps: AnnotationDeps) {
   watch(deps.suspended, suspended => {
     if (!suspended) return;
     pending.value = null;
-    closeEditor(false);
+    if (deps.keepDraftOnSuspend?.()) commitOpenDraft();
+    else closeEditor(false);
     closeList(false);
   });
 

@@ -116,8 +116,8 @@ export const popupAgentResolved = (requestId?: string) =>
 /** Report that popup content is ready; daemon authorizes foreground or background presentation. */
 export const popupShowWindow = (requestId?: string) => invoke<void>("popup_show_window", { requestId });
 
-export const submitPopup = (submission: PopupSubmission, requestId?: string) =>
-  invoke<void>("submit_popup", { submission, requestId });
+export const submitPopup = (submission: PopupSubmission, requestId?: string, wake?: boolean) =>
+  invoke<void>("submit_popup", { submission, requestId, ...(wake ? { wake } : {}) });
 
 /** Turn global away mode off (the escalation banner and the quick-reply menu; docs/specs/special-replies.md D21). */
 export const awayEnd = () => invoke<void>("away_end");

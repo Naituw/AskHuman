@@ -27,6 +27,12 @@ function request(id: string, project = "/project"): PopupInboxRequest {
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
       message: { text: "", files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }] } } };
 }
+function note(id: string): PopupInboxRequest {
+  return { ...request(id), interaction: { type: "ask", request: {
+    id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "json",
+    message: { text: `Note ${id}`, files: [] }, questions: [{ message: "", predefinedOptions: [{ text: "Wire label", recommended: false }] }],
+  } } };
+}
 function emit(name: string, payload: unknown) { mock.handlers.get(name)!({ payload }); }
 describe("shared popup navigation", () => {
   let wrapper: VueWrapper;
@@ -46,6 +52,87 @@ describe("shared popup navigation", () => {
     wrapper = mount(PopupInboxView, { attachTo: document.body, global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
     await flushPromises();
   }
+  describe("closing a window with Notes", () => {
+    const calls = (name: string) => mock.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
+    const ack = { answers: [{ selectedOptions: ["Wire label"], userInput: "", images: [], files: [] }] };
+    const close = async () => { emit("popup-inbox-close", undefined); await flushPromises(); };
+    function setup(items: PopupInboxRequest[], rejected?: string) {
+      mock.invoke.mockImplementation(async (command: string, args?: { requestId: string }) => {
+        if (command === "popup_inbox_init") return { recovered: false, requests: items };
+        if (command === "popup_inbox_layout") return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
+        if (command === "submit_popup") {
+          if (rejected === args!.requestId) throw "acknowledgement unavailable";
+          emit("popup-inbox-terminal", { requestId: args!.requestId, winner: "popup", completion: "sent" });
+        }
+        if (command === "cancel_popup") emit("popup-inbox-terminal", { requestId: args!.requestId, winner: "popup" });
+      });
+    }
+
+    it("acknowledges every note without asking, including an unopened note", async () => {
+      setup([note("a"), note("b")]);
+      await start();
+      expect(wrapper.find('[data-form-id="b"]').exists()).toBe(false);
+      await close();
+      expect(wrapper.find(".inbox-close-dialog").exists()).toBe(false);
+      expect(calls("submit_popup")).toEqual(["a", "b"].map(requestId => ({ requestId, submission: ack })));
+      expect(calls("cancel_popup")).toEqual([]);
+      expect(calls("popup_inbox_idle")).toHaveLength(1);
+    });
+
+    it("keeps the failed note, acknowledges the rest, and shows the close error", async () => {
+      setup([note("a"), note("b"), note("c")], "b");
+      await start();
+      await close();
+      expect(calls("submit_popup").map(args => args.requestId)).toEqual(["a", "b", "c"]);
+      expect(calls("popup_inbox_idle")).toHaveLength(0);
+      expect(wrapper.get(".inbox-error").text()).toBe("acknowledgement unavailable");
+      expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["b"]);
+      expect(wrapper.find('[data-inbox-request="b"]').isVisible()).toBe(true);
+    });
+
+    it("describes both effects and leaves later arrivals outside Cancel all", async () => {
+      setup([note("a"), request("b")]);
+      await start();
+      await close();
+      expect(wrapper.get(".inbox-close-dialog").text()).toContain("1 question will be canceled; 1 note will be marked as read");
+      emit("popup-inbox-show", note("c"));
+      await flushPromises();
+      expect(wrapper.get(".inbox-close-new").text()).toContain("1 newly arrived request");
+      await wrapper.get(".inbox-cancel").trigger("click");
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual([{ requestId: "a", submission: ack }]);
+      expect(calls("cancel_popup")).toEqual([{ requestId: "b" }]);
+      expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["c"]);
+    });
+
+    it("acknowledges only the current note for Cancel current request", async () => {
+      setup([note("a"), request("b"), note("c")]);
+      await start();
+      await close();
+      const current = wrapper.get(".inbox-close-dialog button:nth-last-child(2)");
+      expect(current.text()).toContain("1 note will be marked as read");
+      await current.trigger("click");
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual([{ requestId: "a", submission: ack }]);
+      expect(calls("cancel_popup")).toEqual([]);
+      expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["b", "c"]);
+    });
+
+    it("confirms when a note has a draft and keeps it if the user continues", async () => {
+      setup([note("a"), note("b")]);
+      await start();
+      await wrapper.get('[data-form-id="a"]').setValue("Keep this reply");
+      mock.scopes.get("a")!.draft("a", true);
+      await close();
+      expect(wrapper.get(".inbox-close-dialog").text()).toContain("2 notes will be marked as read; 1 unsubmitted draft will be discarded");
+      await wrapper.get(".inbox-continue").trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".inbox-close-dialog").exists()).toBe(false);
+      expect(wrapper.get<HTMLTextAreaElement>('[data-form-id="a"]').element.value).toBe("Keep this reply");
+      expect(calls("submit_popup")).toEqual([]);
+      expect(calls("cancel_popup")).toEqual([]);
+    });
+  });
   it("describes a reopened window without claiming a draft was lost", async () => {
     mock.invoke.mockImplementation(async (command: string) => {
       if (command === "popup_inbox_init") return { recovered: true, requests: [request("a")] };

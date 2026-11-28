@@ -7,12 +7,18 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import { desktopPlatform, primaryShortcutLabel } from "../../lib/platform";
-import type { PopupInit } from "../../lib/types";
+import type { NoteReplyMode, PopupInit } from "../../lib/types";
 import type { PopupScope } from "./usePopupCore";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  events: new Map<string, (event: { payload: unknown }) => void>(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+  mocks.events.set(name, handler);
+  return () => mocks.events.delete(name);
+} }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn() }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
@@ -43,17 +49,30 @@ function ask(id: string, patch: Record<string, unknown> = {}): PopupInit {
   } as PopupInit;
 }
 
+const ACK_OPTION = "Wire label";
+function agentNote(replyMode?: NoteReplyMode, annotatable = true) {
+  return ask("a", {
+    async: true, replyMode, annotatable, single: true, selectOnly: true,
+    questions: [{ message: "", predefinedOptions: [{ text: ACK_OPTION, recommended: false }] }],
+  });
+}
+
 describe("notes on the Agent's text", () => {
   const wrappers: VueWrapper[] = [];
   let interaction: () => PopupInit;
   let overrides: Record<string, unknown>;
   let scrolled: Element[];
+  let resolvedAgent: { replyMode?: NoteReplyMode };
+  let submitError: string | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.events.clear();
     interaction = () => ask("a");
     overrides = {};
     scrolled = [];
+    resolvedAgent = {};
+    submitError = undefined;
     // Date only: the page keeps ⌘/Ctrl+W inert for a moment after a form appears, and the tests move past it.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => { queueMicrotask(() => f(0)); return 1; });
@@ -73,8 +92,10 @@ describe("notes on the Agent's text", () => {
     mocks.invoke.mockImplementation(async (command: string) => {
       switch (command) {
         case "popup_init": return { ...interaction(), ...overrides };
-        case "popup_agent_resolved": return {};
+        case "popup_agent_resolved": return resolvedAgent;
+        case "submit_popup": if (submitError) throw submitError; return;
         case "popup_update_state": return { available: false, pending: false };
+        case "popup_drop_read_image": return "data:image/png;base64,cG5n";
         case "speech_available": return false;
         case "todos_list": return [];
         default: return false;
@@ -151,6 +172,193 @@ describe("notes on the Agent's text", () => {
     await editor(w).find(".btn-primary").trigger("click");
     await flushPromises();
   }
+
+  describe("Agent Notes", () => {
+    async function mountWithDrop() {
+      const dropReceiver = vi.fn<NonNullable<PopupScope["dropReceiver"]>>();
+      const w = await mountPopup({
+        requestId: "a", active: ref(true), blocked: ref(false), ready: vi.fn(), close: vi.fn(), draft: vi.fn(),
+        preview: async () => ({ revision: 1, side: "closed", mainWidth: 560, mainHeight: 620 }),
+        dropReceiver,
+      });
+      return { w, receiver: dropReceiver.mock.lastCall![0]! };
+    }
+    it("draws the Note and acknowledges with the single wire option and no reply", async () => {
+      interaction = () => agentNote("interject");
+      const w = await mountPopup();
+      expect(w.get(".note-tag").text()).toBe("Note · no reply needed");
+      expect(w.get(".note-message").text()).toContain("The migration drops");
+      expect(answerBox(w).attributes("placeholder")).toBe("Reply to this note");
+      expect(w.find(".q-header").exists()).toBe(false);
+      expect(w.find(".question-pane .options").exists()).toBe(false);
+      expect(w.findAll(".footer button")).toHaveLength(1);
+      expect(w.get(".note-received").text()).toContain("Received");
+      await w.get(".note-received").trigger("click");
+      expect(calls("submit_popup")).toEqual([{
+        requestId: undefined,
+        submission: { answers: [{ selectedOptions: [ACK_OPTION], userInput: "", images: [], files: [] }] },
+      }]);
+    });
+
+    it("interjects with an annotation alone and puts its chip before the primary action", async () => {
+      interaction = () => agentNote("interject");
+      const w = await mountPopup();
+      await addNote(w, "rewrites the cache", "Which cache?");
+      expect(answerBox(w).element.value).toBe("");
+      expect(w.findAll(".footer button").map(button => button.classes())).toEqual([
+        expect.arrayContaining(["an-chip"]),
+        expect.arrayContaining(["note-send", "btn-primary"]),
+      ]);
+      expect(w.get(".an-chip").attributes("aria-label")).toBe("Annotations 1");
+      expect(w.get(".note-send").text()).toContain("Interject");
+      await w.get(".note-send").trigger("click");
+      expect(calls("submit_popup")).toEqual([expect.objectContaining({
+        submission: expect.objectContaining({
+          answers: [{ selectedOptions: [], userInput: "", images: [], files: [] }],
+          annotations: [{ quote: "rewrites the cache", note: "Which cache?" }],
+        }),
+      })]);
+      expect(calls("submit_popup")[0]).not.toHaveProperty("wake");
+    });
+
+    it.each([
+      ["/tmp/attachment.txt", { images: [], files: ["/tmp/attachment.txt"] }],
+      ["/tmp/attachment.png", { images: [{
+        data: "data:image/png;base64,cG5n", mediaType: "image/png", filename: "attachment.png",
+      }], files: [] }],
+    ])("interjects with %s alone", async (path, attached) => {
+      interaction = () => agentNote("interject");
+      const { w, receiver } = await mountWithDrop();
+      await receiver.acceptDrop([path], 0);
+      await flushPromises();
+      expect(w.get(".note-send").text()).toContain("Interject");
+      await w.get(".note-send").trigger("click");
+      expect(calls("submit_popup")[0]).toMatchObject({
+        submission: { answers: [{ selectedOptions: [], userInput: "", ...attached }] },
+      });
+    });
+
+    it("requires confirmation to wake, and keeps the draft when the confirmation is canceled", async () => {
+      interaction = () => agentNote("wake");
+      const w = await mountPopup();
+      expect(w.get(".note-send").text()).toContain("Received");
+      await answerBox(w).setValue("Follow up");
+      expect(w.get(".note-send").text()).toContain("Wake");
+      press(answerBox(w).element, { key: "Enter", ...PRIMARY });
+      await flushPromises();
+      const dialog = () => w.get('[role="alertdialog"]');
+      expect(dialog().text()).toContain("Its turn has ended. Sending starts a new one.");
+      expect(calls("submit_popup")).toEqual([]);
+      expect(document.activeElement).toBe(dialog().get("button").element);
+      await dialog().get("button").trigger("click");
+      expect(w.find('[role="alertdialog"]').exists()).toBe(false);
+      expect(answerBox(w).element.value).toBe("Follow up");
+      await w.get(".note-send").trigger("click");
+      await dialog().get(".btn-primary").trigger("click");
+      expect(calls("submit_popup")).toEqual([expect.objectContaining({
+        wake: true,
+        submission: expect.objectContaining({
+          answers: [{ selectedOptions: [], userInput: "Follow up", images: [], files: [] }],
+        }),
+      })]);
+    });
+
+    it("uses pushed modes and the initial AgentResolved snapshot while preserving the reply", async () => {
+      interaction = () => agentNote("off", false);
+      resolvedAgent = { replyMode: "interject" };
+      const { w, receiver } = await mountWithDrop();
+      await answerBox(w).setValue("Follow up");
+      await addNote(w, "rewrites the cache", "Which cache?");
+      expect(w.get(".note-send").text()).toContain("Interject");
+      const resolve = (requestId: string, replyMode?: NoteReplyMode) =>
+        mocks.events.get("agent-resolved")!({ payload: { requestId, replyMode } });
+      resolve("b", "off");
+      resolve("a");
+      await flushPromises();
+      expect(w.get(".note-send").text()).toContain("Interject");
+      resolve("a", "wake");
+      await flushPromises();
+      expect(w.get(".note-send").text()).toContain("Wake");
+      resolve("a", "off");
+      await flushPromises();
+      expect(w.get(".note-send").text()).toContain("Received");
+      expect(answerBox(w).element.value).toBe("Follow up");
+      expect(chip(w).element.disabled).toBe(true);
+      expect(w.get<HTMLButtonElement>(".img-btn").element.disabled).toBe(true);
+      expect(answerBox(w).element.disabled).toBe(true);
+      expect(await receiver.acceptDrop(["/tmp/attachment.txt"], 0)).toMatchObject({ refused: true });
+      await select("The migration");
+      expect(fab(w).exists()).toBe(false);
+      await w.get(".note-received").trigger("click");
+      expect(calls("submit_popup")[0]).toMatchObject({
+        submission: { answers: [{ selectedOptions: [ACK_OPTION], userInput: "", images: [], files: [] }] },
+      });
+      expect(calls("submit_popup")[0]).not.toHaveProperty("submission.annotations");
+    });
+
+    it("disables the editor, attachment and annotation entries if the mode is missing", async () => {
+      interaction = () => agentNote();
+      const w = await mountPopup();
+      expect(w.get(".note-send").text()).toContain("Received");
+      expect(answerBox(w).element.disabled).toBe(true);
+      expect(w.get<HTMLButtonElement>(".img-btn").element.disabled).toBe(true);
+      await select("rewrites the cache");
+      expect(fab(w).exists()).toBe(false);
+      expect(w.find('[role="alert"]').exists()).toBe(false);
+    });
+
+    it("keeps a draft annotation when a pushed mode disables replies", async () => {
+      interaction = () => agentNote("interject");
+      const w = await mountPopup();
+      await select("rewrites the cache");
+      await fab(w).trigger("click");
+      await editorInput(w).setValue("Which cache?");
+      expect(w.get(".note-send").text()).toContain("Interject");
+      mocks.events.get("agent-resolved")!({ payload: { replyMode: "off" } });
+      await flushPromises();
+      expect(editor(w).exists()).toBe(false);
+      expect(chip(w).element.disabled).toBe(true);
+      mocks.events.get("agent-resolved")!({ payload: { replyMode: "interject" } });
+      await flushPromises();
+      expect(w.get(".note-send").text()).toContain("Interject");
+      await w.get(".note-send").trigger("click");
+      expect(calls("submit_popup")[0]).toMatchObject({
+        submission: { annotations: [{ quote: "rewrites the cache", note: "Which cache?" }] },
+      });
+    });
+
+    it("asks again for consent after needsWake, then resubmits with wake", async () => {
+      interaction = () => agentNote("interject");
+      submitError = "needsWake";
+      const w = await mountPopup();
+      await answerBox(w).setValue("Follow up");
+      await w.get(".note-send").trigger("click");
+      await flushPromises();
+      expect(w.get('[role="alertdialog"]').attributes("aria-label")).toBe("Wake the Agent?");
+      expect(w.get(".note-send").text()).toContain("Wake");
+      const [first] = calls("submit_popup") as Record<string, unknown>[];
+      expect(first).not.toHaveProperty("wake");
+      submitError = undefined;
+      await w.get(".note-wake-confirm .btn-primary").trigger("click");
+      expect(calls("submit_popup")).toEqual([first, { ...first, wake: true }]);
+    });
+
+    it.each([
+      ["unavailable", en.popup.note.unavailable, "Received"],
+      ["details: needsWake", "details: needsWake", "Interject"],
+    ])("keeps the card and shows a submit error for %s", async (error, message, action) => {
+      interaction = () => agentNote("interject");
+      submitError = error;
+      const w = await mountPopup();
+      await answerBox(w).setValue("Follow up");
+      await w.get(".note-send").trigger("click");
+      await flushPromises();
+      expect(w.get(".popup-submission-error").text()).toContain(message);
+      expect(w.get(".note-send").text()).toContain(action);
+      expect(w.find('[role="alertdialog"]').exists()).toBe(false);
+      expect(answerBox(w).element.value).toBe("Follow up");
+    });
+  });
 
   describe("which requests offer them", () => {
     it("lets the Message be annotated", async () => {

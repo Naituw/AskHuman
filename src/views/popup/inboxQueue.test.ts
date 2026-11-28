@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
-import { inboxGroups, inboxTitle, nextInboxRequest } from "./inboxQueue";
+import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./inboxQueue";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
   return { requestId: id, project, sequence, lang: "en", source: "Codex", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
@@ -24,4 +24,15 @@ describe("request inbox navigation", () => {
     expect(nextInboxRequest([a], "a", new Set(["a"]))).toBeNull();
   });
   it("uses a readable question summary instead of raw Markdown", () => { expect(inboxTitle(a)).toBe("Choose a layout"); });
+  it("derives the Note kind from the async request and keeps it in arrival order", () => {
+    const note = request("note", a.project, 2.5);
+    if (note.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    note.kind = "ask";
+    note.interaction.request.async = true;
+    note.interaction.request.questions[0].message = "";
+    expect(inboxKind(note)).toBe("note");
+    expect(inboxKind(a)).toBe("ask");
+    expect(inboxTitle(note)).toBe("context");
+    expect(inboxGroups([c, note, a], [a.project])[0].requests).toEqual([a, note, c]);
+  });
 });
