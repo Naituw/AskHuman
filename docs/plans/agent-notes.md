@@ -105,6 +105,8 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 新 `daemon/runtime/notes.rs`，把 `cursor_reports.rs` 的「接收 → owned 持久 → 维护循环呈现」泛化：`PREFIX = "note/"`、`is_note(id)`、`intercept`（`task.r#async` 且 `native_request_id` 为空；先 `store.owned(key, task)` 落盘再回执，回执里的 id 取 `context.id`，CLI 重连或恢复拿到的是同一个回执）、`maintain()`（`daemon/runtime/mod.rs` 约 L1226 的维护循环里照 `cursor_reports::maintain` 的位置加一行）、`saved_receipt` 的对应物（恢复时直接回执，不重复建卡）。呈现用的任务带 `native_request_id = "note/<id>"`，所以它不会再被 `intercept` 拦、也不算 `is_agent_ask`。
 
+**回执的写法**：不用 `finish_auto_reply`——它会记一条 away / mute 的自动回复历史、动离开模式的计数，`auto_reply_output` 还会套一层 `[status]`，三样对留言都不对。接收点另写一个只发 `Accepted` + `Final { stdout: <回执原文>, exit_code: 0 }` 的小函数；回执原文就是需求 §4.4 的那段（以 `[async_message_delivered]` 开头），不套 `[status]`、没有 JSON 形态（`--async` 与 `--output` 互斥）；接收时不记历史——留言的历史条目在它被处理完成时由 `Coordinator::record_history` 记（§4.6、N3）。静音下的 `Reply` 才是真的自动回复，仍走 `finish_auto_reply`。
+
 离开模式与静音：`daemon/away.rs` 的 `judge`（`AskFacts` 加 `is_async`）里，留言在离开模式一律 `Deliver`（不计数、不装饰升级理由），在静音下照常 `Reply` 静音回复。
 
 ### 4.4 呈现与豁免（容易漏的一类，逐处核对）
@@ -136,6 +138,16 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 ### 4.7 测试
 
 `--async` 解析与互斥；回执文本；接收后 Daemon 重启仍能呈现、恢复时回执不变；静音拦下、离开放行；会话刷新与 `waiting_for_session` 对留言的豁免（含「留言挂着时唤醒仍能发出」）；`held` 对排空与兜底超时的效果；回复模式在各种会话状态下的取值；四条路各自的排版与队列结果；`NeedsWake` 竞态两个方向；`async=false` 时序列化与恢复夹具逐字节不变，`async=true` 序列化出来的键是 `async`。
+
+### 4.8 线上约定（Rust 一侧与前端并行实现时共用）
+
+弹窗前端（P1c）可以和 Rust 通路（P1b）同时做，靠这一节对齐；两边都按它写测试，字段名与取值不得各自发挥：
+
+- 弹窗拿到的请求（`models::AskRequest` → 前端 `src/lib/types.ts` 的同名类型）：`async: boolean`（线上名就是 `async`，为 false 时不出现）、`replyMode: "interject" | "wake" | "off"`（只有 `async` 为真的请求才带；老 Daemon 既不带 `async` 也不带它，弹窗里就是一张普通的单选项提问，不用特殊处理；`async` 为真而没有 `replyMode` 时前端按 `off` 处理）。
+- 回复模式的刷新：`ServerMsg::AgentResolved` 加可选字段 `replyMode`（取值同上，只对留言请求出现）；前端经现有的 `popupAgentResolved(requestId)` 与 `agent-resolved` 事件拿到，用户激活这张卡时 Daemon 重算后重发。
+- 回答：`ClientMsg::Answer` 加 `wake: boolean`（缺省 false）；弹窗宿主的 Tauri 命令 `submit_popup` 与 `lib/ipc.ts::submitPopup` 加可选参数 `wake`，只有用户在唤醒确认框里确认后才为真。
+- 拒绝：`PopupSubmissionAck.error` 里的约定码 `needsWake`（回复模式已变成需要唤醒，前端补确认框）与 `unavailable`（现在没法回复，卡片留着），其余是人读的文字；前端按这两个字符串精确匹配。
+- 留言的「已收到」：提交时选中唯一选项、没有文字——与今天任何单选项提问的提交一样，Daemon 一侧靠「没有内容」认出它（§1.5）。
 
 ## 5. P1c：弹窗
 
