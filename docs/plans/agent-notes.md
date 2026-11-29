@@ -193,7 +193,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 5.7 对 Agent 公开（P1c 的最后一步）
 
-（2026-11-29 完成，见 §14「公开前的收尾」。）弹窗里的留言卡验完、装到日常环境之后再做：`cli/help.rs` 的 `--agent-help` 新增「Non-blocking message (--async)」一节，中英各一份，文字见需求 §4.4（D3：约束只靠措辞），`--help` 列一行；`mcp/ask.rs` 的 `AskParams` 加 `r#async`（schemars 生成的属性名必须是 `async`，测试里断言；若它不去掉 `r#`，改用普通字段名加 `#[serde(rename = "async")]`），与问题、选项等同用时返回错误，翻译成 `--async` argv，`ask` 的描述多一句（需求 §4.4）。测试：help 与 MCP 描述 / schema 的现有快照与断言一起更新；MCP 带 `async` 的调用得到回执。
+（2026-11-29 完成，见 §14「公开前的收尾」。）弹窗里的留言卡验完、装到日常环境之后再做：`cli/help.rs` 的 `--agent-help` 新增「Non-blocking message (--async)」一节，中英各一份，文字见需求 §4.4（D3、D13：只说用途，不列禁止项），`--help` 列一行；`mcp/ask.rs` 的 `AskParams` 加 `r#async`（schemars 生成的属性名必须是 `async`，测试里断言；若它不去掉 `r#`，改用普通字段名加 `#[serde(rename = "async")]`），与问题、选项等同用时返回错误，翻译成 `--async` argv，`ask` 的描述多一句（需求 §4.4）。测试：help 与 MCP 描述 / schema 的现有快照与断言一起更新；MCP 带 `async` 的调用得到回执。
 
 ## 6. P2：iOS
 

@@ -279,27 +279,17 @@ pub fn agent_help_text(lang: Lang) -> String {
             );
             out.push("  suggestions. Takes no -q (the question is fixed).".to_string());
             out.push(String::new());
-            // docs/specs/agent-notes.md §4.4: the limits rest on this wording alone.
+            // docs/specs/agent-notes.md §4.4: says what the flag is for; the parser rejects the options
+            // that cannot go with it, so they are not listed here.
             out.push("Non-blocking message (--async):".to_string());
             out.push(format!(
                 "  {prog} --async \"<message>\" [-f \"<file>\" ...] [--stdin]"
             ));
             out.push(
-                "  Use only for a message the user does not need to answer or decide on, e.g. answering a question"
+                "  Tell the user something while you keep working: a finding, an interim result, an answer to an"
                     .to_string(),
             );
-            out.push(
-                "  they asked earlier while more work is queued. It returns immediately; do not wait for a reply."
-                    .to_string(),
-            );
-            out.push(
-                "  Not for asking questions, requesting decisions or reporting task completion (use a normal"
-                    .to_string(),
-            );
-            out.push(
-                "  question or --whats-next). Takes no -q/-o/--select-only/--single/--output."
-                    .to_string(),
-            );
+            out.push("  earlier question. Returns immediately; no reply is expected.".to_string());
             out.push(String::new());
             out.push("Away mode:".to_string());
             out.push(
@@ -381,14 +371,9 @@ pub fn agent_help_text(lang: Lang) -> String {
                 "  {prog} --async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"
             ));
             out.push(
-                "  仅用于用户不需要回答或决定的消息，例如在还有后续工作排队时回答用户先前提出的问题。"
+                "  在继续工作的同时告诉用户一件事：发现、阶段性结果、对先前问题的回答。立即返回，不期待回复。"
                     .to_string(),
             );
-            out.push(
-                "  立即返回，不要等待回复。不要用于提问、请求决策或报告任务完成（请用普通提问或 --whats-next）。"
-                    .to_string(),
-            );
-            out.push("  不接受 -q/-o/--select-only/--single/--output。".to_string());
             out.push(String::new());
             out.push("离开模式:".to_string());
             out.push("  AskHuman 会在自动回复中说明如何继续，以及何时可以升级。".to_string());
@@ -644,18 +629,16 @@ mod tests {
     }
 
     #[test]
-    fn agent_help_limits_async_messages_to_notes_that_need_no_answer() {
-        // docs/specs/agent-notes.md §4.4: this section is the only thing that keeps an Agent from using
-        // --async to ask something or to report completion, so every limit has to be in the text.
+    fn agent_help_says_what_async_messages_are_for() {
+        // docs/specs/agent-notes.md §4.4: the section says what the flag is for and what it does. It lists
+        // no prohibitions and no option limits: the parser rejects the options that cannot go with --async.
         let en = agent_help_text(Lang::En);
         assert!(en.contains("Non-blocking message (--async):"));
         assert!(en.contains("--async \"<message>\" [-f \"<file>\" ...] [--stdin]"));
-        assert!(en.contains("does not need to answer or decide on"));
-        assert!(en.contains("It returns immediately; do not wait for a reply."));
-        assert!(en.contains(
-            "Not for asking questions, requesting decisions or reporting task completion"
-        ));
-        assert!(en.contains("Takes no -q/-o/--select-only/--single/--output."));
+        assert!(en.contains("Tell the user something while you keep working"));
+        assert!(en.contains("Returns immediately; no reply is expected."));
+        assert!(!en.contains("Not for asking questions"));
+        assert!(!en.contains("Takes no -q/-o/--select-only"));
         let handoff = en
             .find("End-of-task handoff (--whats-next):")
             .expect("handoff section");
@@ -668,10 +651,10 @@ mod tests {
         let zh = agent_help_text(Lang::Zh);
         assert!(zh.contains("非阻塞留言（--async）:"));
         assert!(zh.contains("--async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"));
-        assert!(zh.contains("用户不需要回答或决定"));
-        assert!(zh.contains("立即返回，不要等待回复"));
-        assert!(zh.contains("不要用于提问、请求决策或报告任务完成"));
-        assert!(zh.contains("不接受 -q/-o/--select-only/--single/--output"));
+        assert!(zh.contains("在继续工作的同时告诉用户一件事"));
+        assert!(zh.contains("立即返回，不期待回复"));
+        assert!(!zh.contains("不要用于提问"));
+        assert!(!zh.contains("不接受 -q/-o/--select-only"));
         let handoff = zh
             .find("任务完成后的交接（--whats-next）:")
             .expect("handoff section");
