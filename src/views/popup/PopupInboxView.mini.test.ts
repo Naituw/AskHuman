@@ -97,31 +97,73 @@ describe("the small window and the body swap", () => {
   const visible = (id: string) => wrapper.find(`[data-inbox-request="${id}"]`).isVisible();
 
   describe("the form change and its animation", () => {
-    it("counts questions and Notes separately in both window forms, then shrinks when the last ask ends", async () => {
+    it("counts questions and Notes separately in both window forms; a Note is put away like a question (C48)", async () => {
       noteIds = ["b", "d"];
       await start("a", "b", "c", "d");
       const heading = () => wrapper.get(".inbox-heading > span");
       expect(heading().get(".inbox-count").text()).toBe("2");
       expect(heading().get(".inbox-note-count").text()).toBe("· Notes 2");
-      expect(wrapper.findAll(".inbox-entry").map(row => row.find(".row-flag").exists())).toEqual([true, false, true, false]);
+      // Every row has the "answer later" flag, a Note's too.
+      expect(wrapper.findAll(".inbox-entry").map(row => row.find(".row-flag").exists())).toEqual([true, true, true, true]);
       expect(wrapper.findAll('.inbox-kind[data-kind="note"]').map(tag => tag.text())).toEqual(["Note", "Note"]);
+      // With the questions put away the Notes still hold the window open: only putting them away shrinks it.
       await later("a");
       await later("c");
+      expect(attr("data-view")).toBe("expanded");
+      expect(attr("data-primary")).toBe("yes");
+      expect(visible("b")).toBe(true);
+      await later("b");
+      expect(attr("data-view")).toBe("expanded");
+      expect(visible("d")).toBe(true);
+      await later("d");
       expect(attr("data-view")).toBe("collapsed");
       expect(heading().get(".inbox-count").text()).toBe("2");
       expect(heading().get(".inbox-note-count").text()).toBe("· Notes 2");
+      // The last question ends while the user is on it: the Notes, put away, are what is left to go on with (C22).
       await wrapper.get('[data-inbox-row="a"]').trigger("click");
       await flushPromises();
       expect(attr("data-view")).toBe("expanded");
       mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "c", winner: "popup" } });
       await flushPromises();
       mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "a", winner: "popup", completion: "sent" } });
-      await flushPromises();
-      expect(attr("data-view")).toBe("collapsed");
+      await settle();
+      expect(attr("data-view")).toBe("expanded");
+      expect(visible("b")).toBe(true);
       expect(heading().text()).toBe("Notes 2");
-      expect(heading().get(".inbox-count").text()).toBe("2");
       expect(heading().find(".inbox-note-count").exists()).toBe(false);
       expect(calls("popup_inbox_idle")).toHaveLength(0);
+    });
+    it("shows the next Note at once when the last question ends, instead of shrinking (C48)", async () => {
+      noteIds = ["b", "d"];
+      await start("a", "b", "c", "d");
+      mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "c", winner: "popup" } });
+      await flushPromises();
+      mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "a", winner: "popup", completion: "sent" } });
+      await settle();
+      expect(attr("data-view")).toBe("expanded");
+      expect(visible("b")).toBe(true);
+      expect(layouts().every(args => !args.collapsed)).toBe(true);
+      // The same when the question ends on another channel while nobody is looking at the window.
+      mock.handlers.get("popup-app-active")?.({ payload: false });
+      await tick(500);
+      expect(attr("data-view")).toBe("expanded");
+    });
+    it("shows the Note that arrives into a small window, and keeps it when the question there ends (C48)", async () => {
+      noteIds = ["b"];
+      await start("a");
+      await later("a");
+      expect(attr("data-view")).toBe("collapsed");
+      mock.handlers.get("popup-inbox-show")!({ payload: request("b", {
+        async: true, replyMode: "interject", selectOnly: true, single: true, message: { text: "Note b", files: [] },
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+      }) });
+      await settle();
+      expect(attr("data-view")).toBe("expanded");
+      expect(visible("b")).toBe(true);
+      mock.handlers.get("popup-inbox-terminal")!({ payload: { requestId: "a", winner: "slack" } });
+      await settle();
+      expect(attr("data-view")).toBe("expanded");
+      expect(visible("b")).toBe(true);
     });
     it("shrinks with the collapse animation to a window as wide as the list", async () => {
       await start("a", "b");

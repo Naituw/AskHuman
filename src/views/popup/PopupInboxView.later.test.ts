@@ -21,16 +21,23 @@ function request(id: string): PopupInboxRequest {
       message: { text: `Question ${id}`, files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }] } } };
 }
 
+// A Note as the daemon hands it to the popup: the empty question with the one option is the wire fallback the new form hides.
+function note(id: string): PopupInboxRequest {
+  return { requestId: id, sequence: id.charCodeAt(0), project: "/project", source: "Codex", lang: "en", createdAtMs: 1,
+    interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: true, single: true, outputFormat: "text", async: true,
+      replyMode: "interject", message: { text: `Note ${id}`, files: [] },
+      questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }] } } };
+}
+
 describe("answer later in real shared popup forms", () => {
   beforeAll(() => markdownReady);
   afterEach(() => vi.unstubAllGlobals());
 
-  async function open() {
+  async function open(requests: PopupInboxRequest[] = [request("a"), request("b")]) {
     vi.stubGlobal("CSS", { escape: (value: string) => value });
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    const requests = [request("a"), request("b")];
     invoke.mockReset();
     invoke.mockImplementation(async (command: string, args: { requestId?: string; collapsed?: unknown }) => {
       if (command === "popup_inbox_init") return { recovered: false, requests };
@@ -91,6 +98,39 @@ describe("answer later in real shared popup forms", () => {
 
   it("does nothing when the navbar's shrink icon is used while a request is waiting", async () => {
     const wrapper = await open();
+    try {
+      await wrapper.get('[data-inbox-request="a"] .nav-shrink').trigger("click"); await flushPromises();
+      expect(layouts()).toEqual([]);
+      expect(wrapper.attributes("data-view")).toBe("expanded");
+    } finally { wrapper.unmount(); }
+  });
+
+  // A Note waits like a question (docs/specs/agent-notes.md N4, popup-inbox-collapse.md C48): it holds the window open until
+  // it is put away, and "answer later" is the same button with the same words.
+  it("puts a Note aside from its footer like a question, and shrinks once every request is away", async () => {
+    const wrapper = await open([note("a"), note("b")]);
+    try {
+      expect(wrapper.attributes("data-view")).toBe("expanded");
+      expect(wrapper.findAll(".inbox-entry .row-flag")).toHaveLength(2);
+      const laterA = () => wrapper.get('[data-inbox-request="a"] .btn-later');
+      expect(laterA().text()).toBe("Answer later");
+      await laterA().trigger("click"); await flushPromises();
+      expect(wrapper.get('[data-inbox-request="b"]').isVisible()).toBe(true);
+      expect(wrapper.get('[data-inbox-request="a"] .btn-later').text()).toBe("Undo answer later");
+      expect(wrapper.get('[data-inbox-row="a"]').classes()).toContain("secondary");
+      expect(wrapper.attributes("data-view")).toBe("expanded");
+      await wrapper.get('[data-inbox-request="b"] .btn-later').trigger("click"); await flushPromises();
+      expect(layouts()[layouts().length - 1].collapsed).toBeTruthy();
+      expect(wrapper.attributes("data-view")).toBe("collapsed");
+      // Its mark can be undone from the small window like any other.
+      await wrapper.get('[data-inbox-row="a"] + .row-flag').trigger("click"); await flushPromises();
+      expect(wrapper.attributes("data-view")).toBe("expanded");
+      expect(wrapper.get('[data-inbox-request="a"] .btn-later').text()).toBe("Answer later");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("does not shrink a window whose Note has not been put away, whatever the navbar's shrink icon is told", async () => {
+    const wrapper = await open([note("a"), note("b")]);
     try {
       await wrapper.get('[data-inbox-request="a"] .nav-shrink').trigger("click"); await flushPromises();
       expect(layouts()).toEqual([]);

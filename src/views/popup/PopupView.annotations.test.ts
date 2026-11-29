@@ -202,12 +202,20 @@ describe("notes on the Agent's text", () => {
       return w;
     }
 
+    // A Note waits like a question (docs/specs/agent-notes.md N4): the footer's "answer later" puts it away, and the
+    // window becomes the small one once every request is away.
+    async function putNotesAway(w: VueWrapper) {
+      for (const id of ["a", "b"]) {
+        await w.get(`[data-inbox-request="${id}"] .btn-later`).trigger("click");
+        await flushPromises();
+      }
+    }
+
     it("lets Enter open the focused small-window row without sending the hidden draft", async () => {
       const w = await mountNoteInbox("interject");
       const draft = w.get<HTMLTextAreaElement>('[data-inbox-request="a"] textarea');
       await draft.setValue("still editing");
-      await w.get(".mini-shrink").trigger("click");
-      await flushPromises();
+      await putNotesAway(w);
       expect(w.attributes("data-view")).toBe("collapsed");
       const row = w.get<HTMLButtonElement>('[data-inbox-row="b"]').element;
       row.focus();
@@ -224,8 +232,8 @@ describe("notes on the Agent's text", () => {
       const w = await mountNoteInbox("interject");
       await answerBox(w).setValue("still editing");
       vi.setSystemTime(Date.now() + 1000);
-      await w.get(".mini-shrink").trigger("click");
-      await flushPromises();
+      await putNotesAway(w);
+      expect(w.attributes("data-view")).toBe("collapsed");
       press(window, { key: "w", ...PRIMARY });
       await flushPromises();
       expect(w.get(".inbox-close-dialog").text()).toContain("1 unsubmitted draft will be discarded");

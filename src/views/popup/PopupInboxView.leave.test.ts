@@ -32,22 +32,32 @@ function request(id: string): PopupInboxRequest {
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
       message: { text: "", files: [] }, questions: [{ message: `Request ${id}`, predefinedOptions: [] }] } } };
 }
+// A Note as the daemon hands it to the popup (the form for it is the page's own; here only the request matters).
+function note(id: string): PopupInboxRequest {
+  const asked = request(id);
+  if (asked.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+  Object.assign(asked.interaction.request, { async: true, replyMode: "interject", selectOnly: true, single: true,
+    message: { text: `Note ${id}`, files: [] },
+    questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }] });
+  return asked;
+}
 function emit(name: string, payload: unknown) { mock.handlers.get(name)!({ payload }); }
 interface LayoutArgs { sidebar: boolean; collapsed?: { width: number; height: number } }
 
 describe("leaving AskHuman (C23, R11)", () => {
   let wrapper: VueWrapper;
   let ids: string[];
+  let notes: string[];
   let revision: number;
   // What native says about the application's activation when the page asks; a promise lets a test answer later.
   let nativeState: boolean | undefined | Promise<boolean> | Error;
   beforeEach(() => {
-    ids = ["a", "b"]; revision = 0; nativeState = undefined;
+    ids = ["a", "b"]; notes = []; revision = 0; nativeState = undefined;
     mock.handlers.clear(); mock.invoke.mockReset(); mock.scopes.clear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubGlobal("CSS", { escape: (s: string) => s });
     mock.invoke.mockImplementation(async (command: string, args?: LayoutArgs) => {
-      if (command === "popup_inbox_init") return { recovered: false, requests: ids.map(request) };
+      if (command === "popup_inbox_init") return { recovered: false, requests: ids.map(id => notes.includes(id) ? note(id) : request(id)) };
       if (command === "popup_app_active") { if (nativeState instanceof Error) throw nativeState; return nativeState; }
       if (command === "popup_inbox_layout") {
         return { revision: ++revision, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0, limited: false, collapsed: !!args?.collapsed };
@@ -205,6 +215,27 @@ describe("leaving AskHuman (C23, R11)", () => {
       await tick(500);
       expect(layouts()).toEqual([]);
       expect(visible("a")).toBe(true);
+    });
+
+    // A Note is a request like any other (C48): it keeps the window open until it is put away, and only then is it a peek.
+    it("stays open while a Note is waiting", async () => {
+      notes = ["a", "b"];
+      await start("a", "b");
+      await later("b");
+      mock.invoke.mockClear();
+      emit("popup-app-active", false);
+      await tick(500);
+      expect(layouts()).toEqual([]);
+      expect(visible("a")).toBe(true);
+    });
+
+    it("shrinks a peek of Notes that were put away, like any other peek", async () => {
+      notes = ["a", "b"];
+      await peek();
+      emit("popup-app-active", false);
+      await tick(200);
+      expect(small()).toBe(true);
+      expect(marked()).toBe(2);
     });
 
     it("leaves a window that is already small alone", async () => {

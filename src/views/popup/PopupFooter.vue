@@ -83,7 +83,9 @@ watch(wakeCancelButton, (button, previous) => {
     </button>
   </div>
 
+  <!-- A note has nothing to cancel, but like any request it can wait: "answer later" sits where a question's does. -->
   <div v-if="isNote" class="footer note-footer" data-tauri-drag-region>
+    <PopupLaterButton />
     <span class="spacer"></span>
     <AnnotationChip />
     <button
