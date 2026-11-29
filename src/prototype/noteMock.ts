@@ -79,7 +79,8 @@ function noteRequest(id: string, text: string): AskRequest & { note: boolean } {
     single: true,
     outputFormat: "json",
     quickReply: false,
-    annotatable: true,
+    // The daemon never marks a note annotatable: a build that predates notes would write on the fallback form.
+    annotatable: false,
     note: true,
   };
 }

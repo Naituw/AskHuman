@@ -164,6 +164,16 @@ final class NotesPageTests: XCTestCase {
         XCTAssertNil(form(annotatable(false)).annotationOffer(for: selected))
     }
 
+    func testANoteIsOfferedPassageNotesAlthoughItsFallbackFormIsNotAnnotatable() {
+        // The Mac never marks a note `annotatable`: a client from before notes would write on the fallback form.
+        let note = AskView(
+            isMarkdown: true, message: MessageView(text: "the message", files: []),
+            questions: [QuestionView(text: "", options: [OptionView(text: "Received", recommended: false)])],
+            selectOnly: true, single: true, annotatable: false, isNote: true, replyMode: NoteReplyMode.interject.rawValue
+        )
+        XCTAssertEqual(form(note).annotationOffer(for: selected), .add(selected))
+    }
+
     func testAPassageThatIsANoteIsOfferedForEditing() throws {
         let notes = form(annotatable())
         let note = try XCTUnwrap(notes.addAnnotation(start: 12, end: 17, quote: "users", note: "why"))

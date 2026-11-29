@@ -564,7 +564,8 @@ public enum MockData {
                 ask: AskView(
                     isMarkdown: true, message: MessageView(text: "The pairing timeout is reported as a `TimeoutError`.\n\nRetries remain enabled for reads.", files: []),
                     questions: [QuestionView(text: "", options: [OptionView(text: "Received", recommended: false)])],
-                    selectOnly: true, single: true, annotatable: mode != .off, isNote: true, replyMode: mode.rawValue
+                    // A note is never marked `annotatable`: a client that does not know notes would write on its fallback form.
+                    selectOnly: true, single: true, annotatable: false, isNote: true, replyMode: mode.rawValue
                 )
             )
             return (homeMacId, "Home MacBook Pro", view, true, offset)

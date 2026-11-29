@@ -266,13 +266,21 @@ public struct CachedRequest: Codable, Equatable, Sendable, Identifiable {
     /// Nothing was sent, so the request is still waiting on the Mac; the draft stays in the draft store. The next inbox
     /// snapshot of its Mac brings the request back if it is still there. Files written before this existed have `false`.
     public var removedForNow: Bool
+    /// The model of the wire this app had when `view` was read from the Mac. A view an older app stored lost the fields
+    /// that app did not know (a note's `async` and reply mode), and the Mac's content hash cannot tell, so the engine reads
+    /// again what was stored under an older model (`PhoneEngine.onInboxSnapshot`). Files written before this existed have 0.
+    public var model: Int
+
+    /// Raise this when `RequestView` gains a field that a stored view has to carry, so that views stored by the app before
+    /// are read again once. A request that arrives or is read again is stored under the current model.
+    public static let currentModel = 1
 
     public var id: String { Self.key(macId, requestId) }
     public static func key(_ macId: String, _ requestId: String) -> String { "\(macId)/\(requestId)" }
 
     public init(
         macId: String, requestId: String, summary: RequestSummary, view: RequestView? = nil, receivedAt: Date,
-        unread: Bool = true, acked: Bool = false, removedForNow: Bool = false
+        unread: Bool = true, acked: Bool = false, removedForNow: Bool = false, model: Int = CachedRequest.currentModel
     ) {
         self.macId = macId
         self.requestId = requestId
@@ -282,6 +290,7 @@ public struct CachedRequest: Codable, Equatable, Sendable, Identifiable {
         self.unread = unread
         self.acked = acked
         self.removedForNow = removedForNow
+        self.model = model
     }
 
     public init(from decoder: Decoder) throws {
@@ -294,6 +303,7 @@ public struct CachedRequest: Codable, Equatable, Sendable, Identifiable {
         unread = try c.decode(Bool.self, forKey: .unread)
         acked = try c.decode(Bool.self, forKey: .acked)
         removedForNow = try c.decodeIfPresent(Bool.self, forKey: .removedForNow) ?? false
+        model = try c.decodeIfPresent(Int.self, forKey: .model) ?? 0
     }
 }
 

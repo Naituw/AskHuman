@@ -117,7 +117,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 - `daemon/request.rs` 的 `RequestEntry::held`（Daemon 替用户持有、没有调用方在等的卡片，今天只有 Agent 失败卡用）：留言卡也登记成 `held`，否则它每挂一天，排空与换新就多等一天（`active_count`），还会给会话套上「工作中兜底超时」的豁免（`in_flight_agent_pids` / `in_flight_agent_session_ids`）。核对 `active_count`、`escalated_waiting` 与这两个 `in_flight_*` 对 `held` 的现有排除对留言都成立。
 - `daemon/request.rs` 的 `RequestRegistry::waiting_for_session`、`in_flight_agent_requests`（`waitingRequestId` / `waitingPreview`）以及其它读 `entry.agent_session_id` 的地方。这几处**不按 `held` 排除**（失败卡就是要让会话显示「等你」），所以要单独把留言排除。**不排除，留言会挡住自己的唤醒**：`agent_control::send_with` 在 `waiting_for_session` 为真时拒绝 `stateChanged`；控制台与手机也会把 Agent 显示成「等你回答」（`ios_agents` 里的 `waiting` 状态）。D19 找「卡在别的请求上」时也不能把留言算进去。
 - `ask_dedup`（N12）：接收在它之前，呈现用的任务带 `native_request_id`，核对它确实不进去。
-- `daemon/request.rs::create_ask`（约 L568–590）：`quick_reply = away::is_agent_ask(&task)` 对呈现用的留言任务是假的（它带 `native_request_id`），`annotatable = quick_reply && !select_only` 因此也是假，所以留言要单列：`annotatable` 在回复模式不是停用时为真，快捷回复（`quick_replies_for`）为空。
+- `daemon/request.rs::create_ask`（约 L568–590）：`quick_reply = away::is_agent_ask(&task)` 对呈现用的留言任务是假的（它带 `native_request_id`），`annotatable = quick_reply && !select_only` 因此也是假，快捷回复（`quick_replies_for`）也为空。留言的 `annotatable` 原先单列为「回复模式不是停用时为真」，2026-11-29 改为一律不标（§14「公开前的收尾」）：回退形态上标着它，旧弹窗、旧手机会在上面写附注。
 - 关窗（§1.5、§5.4）：关窗是**提交「已收到」**，不是取消，所以 Daemon 这一侧没有特殊处理，也**不要改 `owned()`**：`owned()` 对「Waiting 且调用已被取消」会换一个新调用，今天待阅汇报被取消后两秒内重新呈现就是它；窗口崩溃或被强行结束而没来得及提交的留言，照这个行为重新呈现是对的。
 
 ### 4.5 回复模式
@@ -316,7 +316,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 历史条目新增可选的 `async` 与 `noteReply`（`delivery`、`text`、`attachments`、`annotations`）。`delivery` 记提交那一刻用的路线，之后即使被并进答案也不回头改；取消的留言不进历史；`recent_sends` 与 `count_sends_after` 不计留言；`--show-last` 不显示。
   - `prompts::interjection_entry_body` 从 hook 的排版里抽出来，hook 与原生唤醒共用，满足 N13（同一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / 附件）。
   - 共享弹窗的 `Inbox::activate` 对留言补发 `PopupFocused`，Daemon 因此在用户切到这张卡时重算并重发回复模式（独立弹窗本来就有）。
-  - `annotatable` 对所有留言为真，由回复模式在客户端决定能不能用。
+  - `annotatable` 对所有留言为真，由回复模式在客户端决定能不能用。（2026-11-29 改为一律不标，见 §14「公开前的收尾」。）
 - 指挥者复核时去掉了 Worker 为「P1b-1 之前存下的留言」加的 `annotatable` 补写（留言从没发布过，没有这样的存量）。
 - 已接受的重复窗口：队列已写入、决定尚未落库时崩溃，重试会再入队一次回复，不会丢（计划 §4.6）。另一个界面在原生唤醒过程中先确认了同一条留言时，由先接受的决定记历史。
 - 验证：全量 `cargo test` 3723 通过、0 失败、12 忽略（另一个测试二进制 15 通过），`clippy --all-targets -D warnings`、`cargo fmt --check` 干净。没验：真实弹窗里的回复模式刷新与提交、真实 Agent 里的唤醒送达、重复窗口。手机一侧（`ios/**`）没动，属于 P2。

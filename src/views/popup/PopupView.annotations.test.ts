@@ -51,7 +51,8 @@ function ask(id: string, patch: Record<string, unknown> = {}): PopupInit {
 }
 
 const ACK_OPTION = "Wire label";
-function agentNote(replyMode?: NoteReplyMode, annotatable = true) {
+// The daemon never marks a note `annotatable`: a popup from before notes would write on its fallback form.
+function agentNote(replyMode?: NoteReplyMode, annotatable = false) {
   return ask("a", {
     async: true, replyMode, annotatable, single: true, selectOnly: true,
     questions: [{ message: "", predefinedOptions: [{ text: ACK_OPTION, recommended: false }] }],
