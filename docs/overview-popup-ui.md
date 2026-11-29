@@ -153,7 +153,8 @@ Windows / Linux 的实机补验清单见 `PROGRESS.md`。
   只有 `frame` 变小）；`Geometry.drift` 抵消「以小窗为锚展开」造成的正文位移，加上小窗被拖动后的 `moved` / `reset`，保证下一轮窗口位置不漂移；
   `ignores_resize()` 让小窗的 resize 事件不进尺寸偏好。
   macOS 由 `popup_canvas.rs` → `swift/PopupCollapse.swift` 的显示链路逐帧动画窗口 frame 与固定画布，页面同时交叉淡化列表与正文
-  （`--ms` 驱动，减少动态效果时即时）。Windows / Linux 没有固定画布，由 `popup_canvas::instant` 立即改尺寸与位置（缩小先降最小
+  （`--ms` 驱动，减少动态效果时即时）。运行按时间结束而不依赖最后一帧：显示器不出帧（休眠、锁屏）时 display link 一个 tick 都不来，
+  由截止时间（时长 + 250ms）放置最终帧并报告（根因与验证见 spec §6.12，`scripts/popup-collapse-stall-check.sh`）。Windows / Linux 没有固定画布，由 `popup_canvas::instant` 立即改尺寸与位置（缩小先降最小
   尺寸、变形后禁用缩放边缘，展开相反），页面是 CSS grid，单请求的列表绝对定位、不占网格列；这条路径在 macOS 上也被编译，
   但尚未在真实的 Windows / Linux 上验证。
 - **激活与切走缩回**：「用户在 AskHuman」是进程级状态。macOS 由 `popup_activation.rs` + `swift/PopupActivation.swift` 观察

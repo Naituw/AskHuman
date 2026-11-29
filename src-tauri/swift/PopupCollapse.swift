@@ -112,6 +112,8 @@ private final class CollapseRun: NSObject {
 
     var displayLink: AnyObject?
     var fallbackTimer: Timer?
+    /// Ends the run at its end time even when no frame ever arrives (see `startDeadline`).
+    var deadline: Timer?
     var origin: CFTimeInterval = -1
     var wallStart = CACurrentMediaTime()
     var from = NSRect.zero
@@ -235,6 +237,21 @@ private final class CollapseRun: NSObject {
             return
         }
         startClock()
+        startDeadline()
+    }
+
+    /// The animation is time-based, so it also has to end by time. A display link only ticks while its display
+    /// scans out: with the display asleep (the Mac idle or locked) no tick ever arrives, so a run that waits for
+    /// "the last tick" never completes. Its caller then waits for a window change that only lands much later, when
+    /// the display wakes, long after the page gave up and returned to its previous state. The deadline places the
+    /// final frame and reports exactly as the last tick would; the display link merely supplies the frames between.
+    private func startDeadline() {
+        let grace = 0.25
+        let timer = Timer(timeInterval: params.durationMs / 1000 + grace, repeats: false) { [weak self] _ in
+            self?.complete()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        deadline = timer
     }
 
     private func startClock() {
@@ -259,6 +276,8 @@ private final class CollapseRun: NSObject {
         displayLink = nil
         fallbackTimer?.invalidate()
         fallbackTimer = nil
+        deadline?.invalidate()
+        deadline = nil
     }
 
     @available(macOS 14.0, *)
