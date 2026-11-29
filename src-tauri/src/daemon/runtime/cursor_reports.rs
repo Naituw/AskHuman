@@ -3,7 +3,7 @@
 use super::*;
 use crate::daemon::away::{AutoKind, AutoReply};
 use crate::daemon::recovery::{RequestContext, Task};
-use crate::models::{EscalationReason, Question};
+use crate::models::{EscalationReason, OptionItem, Question};
 use anyhow::{Context, Result};
 
 pub(super) const PREFIX: &str = "cursor-away-report/";
@@ -45,12 +45,10 @@ pub(super) async fn intercept(
     escalated: Option<EscalationReason>,
     context: Option<&RequestContext>,
 ) -> Result<Option<AutoReply>> {
+    let config = state.config_snapshot();
     if !eligible(
         task,
-        state
-            .config_snapshot()
-            .cursor_desktop
-            .end_escalations_while_away,
+        config.cursor_desktop.end_escalations_while_away,
         escalated,
     ) {
         return Ok(None);
@@ -85,9 +83,10 @@ pub(super) async fn intercept(
     let key = format!("{PREFIX}{id}");
     // Commit the unread source before acknowledging the original caller. The maintenance loop
     // submits it independently, including after a crash between this commit and presentation.
-    runtime
-        .store
-        .owned(&key, &Task::Ask(Box::new(report_task(task, &key))))?;
+    // A note only while the Agent-notes switch is on (docs/specs/agent-notes.md D24); off keeps
+    // the "Unread report" card this feature always had.
+    let report = saved_report(config.experimental.agent_notes, task, &key);
+    runtime.store.owned(&key, &Task::Ask(Box::new(report)))?;
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
         text: receipt(lang, &id),
@@ -103,6 +102,16 @@ fn receipt(lang: Lang, id: &str) -> String {
         "{RECEIPT}\n{id}\n\n{text}\n{}",
         crate::prompts::USER_CONFIRMED_END_TURN_MARKER
     )
+}
+
+/// The task a saved report is stored and presented as: a note while the Agent-notes switch is on,
+/// the card it was before notes existed while it is off (docs/specs/agent-notes.md D24).
+fn saved_report(notes: bool, original: &TaskRequest, key: &str) -> TaskRequest {
+    if notes {
+        report_task(original, key)
+    } else {
+        legacy_report_task(original, key)
+    }
 }
 
 fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
@@ -122,8 +131,62 @@ fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
     blocks.retain(|block| !block.is_empty());
     task.message.text = blocks.join("\n\n");
     task.questions = vec![Question::note_acknowledgement(Lang::resolve(&task.lang))];
-    task.native_request_id = Some(key.into());
     task.r#async = true;
+    held(task, key)
+}
+
+/// The report as it was before notes existed: a read-only card titled "Unread report" that carries
+/// the escalation reason and offers one "Read" choice. Used while the Agent-notes switch is off.
+fn legacy_report_task(original: &TaskRequest, key: &str) -> TaskRequest {
+    let mut task = original.clone();
+    let (title, hint, reason, question, read) = match Lang::resolve(&task.lang) {
+        Lang::Zh => (
+            "待阅汇报",
+            "汇报已保留，可在方便时阅读并标记已阅。",
+            "升级理由",
+            "原提问",
+            "已阅",
+        ),
+        Lang::En => (
+            "Unread report",
+            "This report is saved for you to read and acknowledge when convenient.",
+            "Escalation reason",
+            "Original question",
+            "Read",
+        ),
+    };
+    let reason_text = original.escalation_reason.as_deref().unwrap_or("").trim();
+    let reason_text = if original.is_markdown {
+        crate::msg_card::escape_markdown(reason_text)
+    } else {
+        reason_text.to_string()
+    };
+    let mut text = format!(
+        "{title}\n\n{hint}\n\n{reason}\n{}\n\n{}",
+        reason_text, original.message.text
+    );
+    for item in &original.questions {
+        text.push_str(&format!("\n\n{question}\n{}", item.message));
+        if !item.predefined_options.is_empty() {
+            text.push('\n');
+        }
+        for option in &item.predefined_options {
+            text.push_str(&format!("\n- {}", option.text));
+        }
+    }
+    task.message.text = text;
+    task.questions = vec![Question::new(
+        title.into(),
+        vec![OptionItem::new(read, false)],
+    )];
+    task.source = format!("{} · {title}", original.source);
+    held(task, key)
+}
+
+/// What every saved report shares: held under its key, one choice to make, and cut loose from the
+/// call that produced it.
+fn held(mut task: TaskRequest, key: &str) -> TaskRequest {
+    task.native_request_id = Some(key.into());
     task.select_only = true;
     task.single = true;
     task.whats_next = false;
@@ -250,6 +313,36 @@ mod tests {
         );
         assert!(ask.select_only && ask.single);
         assert_eq!(entry.show.source, "Cursor · Unread report");
+    }
+
+    #[test]
+    fn with_notes_off_the_report_is_the_card_it_was_before_notes() {
+        // docs/specs/agent-notes.md D24: the same task the old builder produced, which is also the
+        // stored form an old report has, so presenting it is the path the test above proves.
+        let off = saved_report(false, &task(), "cursor-away-report/one");
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            serde_json::from_str::<serde_json::Value>(LEGACY_REPORT).unwrap(),
+        );
+        assert!(!off.r#async);
+
+        let mut zh = task();
+        zh.lang = "zh".into();
+        let off = saved_report(false, &zh, "cursor-away-report/one");
+        assert_eq!(off.questions[0].message, "待阅汇报");
+        assert_eq!(off.questions[0].predefined_options[0].text, "已阅");
+        assert_eq!(off.source, "Cursor · 待阅汇报");
+        assert!(off.message.text.starts_with("待阅汇报\n\n汇报已保留"));
+        assert!(off
+            .message
+            .text
+            .contains("升级理由\nThe objective is complete"));
+
+        // With the switch on it is the note, and the two differ in exactly what the switch owns.
+        let on = saved_report(true, &task(), "cursor-away-report/one");
+        assert!(on.r#async);
+        assert_eq!(on.message.text, "Done\n\nDeploy?\n\n- Deploy");
+        assert_eq!(on.questions[0].predefined_options[0].text, "Received");
     }
 
     #[test]

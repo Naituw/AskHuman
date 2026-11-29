@@ -422,6 +422,9 @@ impl ServerState {
 fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
+    // Agent notes are off by default for users; the tests of what notes add run with them on, and
+    // the ones about the switch turn it off themselves.
+    config.experimental.agent_notes = true;
     Arc::new(ServerState {
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
@@ -1760,11 +1763,14 @@ struct SessionInterjections {
 }
 
 impl SessionInterjections {
+    /// `None` while the Agent-notes switch is off (docs/specs/agent-notes.md D24): queued messages
+    /// then wait for the Agent's next tool call, as they did before answers carried them.
     fn for_task(
         state: &Arc<ServerState>,
         task: &TaskRequest,
     ) -> Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>> {
-        if task.popup_kind() != crate::ipc::PopupRequestKind::Ask
+        if !state.config_snapshot().experimental.agent_notes
+            || task.popup_kind() != crate::ipc::PopupRequestKind::Ask
             || task.native_request_id.is_some()
             || task.ask_user_question
         {
@@ -6131,6 +6137,40 @@ mod tests {
                 usize::from(takeover)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn with_notes_off_an_answer_does_not_carry_queued_messages() {
+        // docs/specs/agent-notes.md D24: off is the behavior from before answers carried them.
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .interject
+            .append("session", "queued text", Vec::new(), None);
+        assert!(super::SessionInterjections::for_task(&state, &interject_task(false)).is_some());
+
+        state.config.lock().unwrap().experimental.agent_notes = false;
+        for whats_next in [false, true] {
+            let task = interject_task(whats_next);
+            assert!(super::SessionInterjections::for_task(&state, &task).is_none());
+            let context = interject_recovery(dir.path(), &task);
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context.clone()));
+            assert!(coordinator.try_submit(interject_answer()));
+            let stdout = rx.recv().await.unwrap().stdout;
+            assert!(!stdout.contains("[user_interjection]"), "{stdout}");
+            assert!(!stdout.contains("queued text"), "{stdout}");
+            // Still queued, for the hook that delivers it at the Agent's next tool call.
+            assert_eq!(state.interject.pending_count("session"), 1);
+            let saved = context
+                .store
+                .request(&context.id)
+                .unwrap()
+                .unwrap()
+                .decision
+                .unwrap();
+            assert!(saved["answer"].get("interjections").is_none());
+        }
+        assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

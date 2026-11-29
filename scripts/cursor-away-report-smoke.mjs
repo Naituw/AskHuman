@@ -109,12 +109,13 @@ async function start() {
   await until(() => ipc({ type: "status" }, "status"), "daemon startup");
 }
 const ok = result => { assert.equal(result.code, 0, result.stderr); return result.stdout; };
-function records() {
-  const result = spawnSync("sqlite3", [path.join(data, "state/requests.sqlite3"), "SELECT payload FROM metadata WHERE key LIKE 'owned/cursor-away-report/%' ORDER BY key"], { encoding: "utf8" });
+// Owned requests stored under `owned/<prefix>/`: Cursor away reports, or an Agent's own notes (`note`).
+function records(prefix = "cursor-away-report") {
+  const result = spawnSync("sqlite3", [path.join(data, "state/requests.sqlite3"), `SELECT payload FROM metadata WHERE key LIKE 'owned/${prefix}/%' ORDER BY key`], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim().split("\n").filter(Boolean).map(JSON.parse);
 }
-const unread = () => records().filter(record => record.effect === "waiting");
+const unread = (prefix) => records(prefix).filter(record => record.effect === "waiting");
 const receipt = output => assert.match(output, /\[cursor_away_report_saved\][\s\S]*\[user_confirmed_end_turn\]/);
 async function markRead(card) {
   answer(card);
@@ -130,9 +131,36 @@ try {
   config.cursorDesktop = { endEscalationsWhileAway: true }; saveConfig(); await sleep(2500);
   autoAnswer = false;
   const attachment = path.join(root, "report.txt"); fs.writeFileSync(attachment, "private evidence");
+
+  // Agent notes are off unless switched on (docs/specs/agent-notes.md D24): the report is the
+  // "Unread report" card it was before notes existed, with one Read choice.
+  receipt(ok(await run(["SAVED REPORT", "-q", "Deploy?", "-o", "Deploy", "-f", attachment, "--escalate", "complete"])));
+  await until(() => cards.length === 2, "unread card with notes off");
+  assert.equal(unread().length, 1);
+  const saved = unread()[0];
+  assert.notEqual(saved.task.task.async, true);
+  assert.match(JSON.stringify(saved.task), /SAVED REPORT/);
+  assert.match(JSON.stringify(saved.task), /Deploy\?/);
+  assert.match(JSON.stringify(saved.task), /report.txt/);
+  assert.match(cards.at(-1).text, /Unread report/);
+  const readChoices = cards.at(-1).keyboard.flat().filter(button => button.callback_data === "toggle:0");
+  assert.equal(readChoices.length, 1); assert.match(cards.at(-1).text, /Read/);
+  await markRead(cards.at(-1));
+  console.log("PASS notes off keeps the Unread report card with its Read choice");
+
+  // An Agent cannot send a note while the switch is off: `--async` is an unknown option like any other,
+  // and nothing is stored.
+  const refused = await run(["PRIVATE NOTE", "--async"]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /unknown option: --async/);
+  assert.doesNotMatch(refused.stdout + refused.stderr, /async_message_delivered/);
+  assert.equal(records("note").length, 0);
+  console.log("PASS notes off refuse --async as an unknown option");
+
+  config.experimental = { agentNotes: true }; saveConfig(); await sleep(2500);
   const beforeReport = messages.length;
   receipt(ok(await run(["SAVED REPORT", "-q", "Deploy?", "-o", "Deploy", "-f", attachment, "--escalate", "complete"])));
-  await until(() => cards.length === 2, "unread card");
+  await until(() => cards.length === 3, "unread card");
   assert.equal(unread().length, 1);
   const report = unread()[0].task.task;
   assert.equal(report.async, true);
@@ -156,7 +184,7 @@ try {
   assert.equal(unread().length, 1); await sleep(500);
   assert.ok(!fs.existsSync(path.join(data, "daemon.sock")), "owned reports must not auto-start a stopped daemon");
   await start();
-  await until(() => cards.length === 3, "restored unread card");
+  await until(() => cards.length === 4, "restored unread card");
   assert.equal(unread().length, 1);
   await markRead(cards.at(-1));
   console.log("PASS unread survives caller exit, disabled preference, away ending and daemon stop/start");
@@ -171,7 +199,7 @@ try {
   const next = ok(await run(["--whats-next", "--escalate", "done"]));
   assert.match(next, /PRIVATE AUTOMATIC WORK/); assert.doesNotMatch(next, /cursor_away_report_saved/);
   receipt(ok(await run(["--whats-next", "QUEUE COMPLETE", "--escalate", "done"])));
-  await until(() => unread().length === 1 && cards.length === 4, "post-todo report");
+  await until(() => unread().length === 1 && cards.length === 5, "post-todo report");
   await markRead(cards.at(-1));
   console.log("PASS automatic todos precede reports for ask and whats_next");
 
@@ -218,7 +246,25 @@ try {
   autoAnswer = true;
   assert.doesNotMatch(ok(await run(["NORMAL", "-o", "ack", "--escalate", "done"])), /cursor_away_report_saved/);
   assert.equal(unread().length, 0);
-  console.log(`PASS normal-mode isolation; private evidence ${root}`);
+  console.log("PASS normal-mode isolation");
+
+  // With the switch on an Agent's own note is stored, shown with one Received button, and gone once received.
+  autoAnswer = false;
+  const beforeNote = cards.length, messagesBeforeNote = messages.length;
+  const delivered = ok(await run(["PRIVATE NOTE", "--async"]));
+  assert.match(delivered, /^\[async_message_delivered\]/);
+  await until(() => cards.length === beforeNote + 1, "note card");
+  assert.equal(unread("note").length, 1);
+  const noteChoices = cards.at(-1).keyboard.flat();
+  assert.equal(noteChoices.length, 1);
+  assert.equal(noteChoices[0].callback_data, "submit");
+  assert.match(noteChoices[0].text, /^(Received|已收到)$/);
+  // The channel sends the note's text first and then the card that carries the label and the button.
+  assert.match(cards.at(-1).text, /Note · no reply needed|留言 · 无需回复/);
+  assert.match(messages.slice(messagesBeforeNote).join("\n"), /PRIVATE NOTE/);
+  answer(cards.at(-1));
+  await until(() => unread("note").length === 0, "note acknowledgement");
+  console.log(`PASS notes on store an Agent's note, show Received and clear it; private evidence ${root}`);
 } finally {
   for (const process of children) process.kill("SIGTERM");
   await sleep(300); for (const process of children) process.kill("SIGKILL");

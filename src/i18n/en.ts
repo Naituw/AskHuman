@@ -473,6 +473,9 @@ export default {
         newerState: "The sync data comes from a newer AskHuman. Update this Mac first.",
         failed: "Failed: {e}",
       },
+      agentNotesTitle: "Agent notes",
+      agentNotesDesc:
+        "Let Agents send you notes that need no answer (AskHuman --async, or async: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. Off by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",
       verticalQuestionsTitle: "Show multiple questions vertically",
       verticalQuestionsDesc:
         "When several questions are asked, list them all vertically at once (active question highlighted, switch by scroll/hover, keyboard navigation). When off, falls back to the classic one-question-at-a-time view with previous/next.",

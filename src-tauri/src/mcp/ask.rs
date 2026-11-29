@@ -464,6 +464,9 @@ pub struct AskServer {
     /// registered, so AskHuman looks exactly like an integration that is not installed. Decided
     /// once at process start; Codex fixes a server's tool catalog after the connection is made.
     hidden: bool,
+    /// Whether the `ask` tool offers `async` (Agent notes, docs/specs/agent-notes.md D24). Decided
+    /// once at process start for the same reason as `hidden`.
+    notes: bool,
     mcp_instance_id: String,
     project: String,
     // Resolve once before updates unlink the running image. On Linux, current_exe()
@@ -502,20 +505,103 @@ fn this_process_is_delegated_exec() -> bool {
     )
 }
 
+/// The sentence of the `ask` description that offers `async`; it is the last one.
+const ASK_ASYNC_SENTENCE: &str = " Set `async: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.";
+
+/// Whether this MCP process offers `async` on `ask`. Unit tests run wherever the developer runs
+/// them, so the real config must never decide what their server offers.
+fn this_process_offers_notes() -> bool {
+    cfg!(test) || crate::config::AppConfig::agent_notes_enabled()
+}
+
+/// What `ask` checks before it starts the CLI child. With notes off `async` is not part of this
+/// tool, so it is not judged as a note: the call is checked like one that never mentioned it, and
+/// the CLI child then refuses `--async` as the unknown option it is (docs/specs/agent-notes.md D24).
+fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
+    let has_questions = params
+        .questions
+        .as_ref()
+        .map(|q| !q.is_empty())
+        .unwrap_or(false);
+    let has_message = params
+        .message
+        .as_ref()
+        .map(|m| !m.trim().is_empty())
+        .unwrap_or(false);
+    if notes && params.r#async == Some(true) {
+        // A note is not a question. The CLI rejects the same combinations, but saying so here shows the
+        // Agent the reason instead of a bare exit code from the child process.
+        let has_files = params
+            .files
+            .as_ref()
+            .map(|f| !f.is_empty())
+            .unwrap_or(false);
+        let has_escalation = params
+            .escalate
+            .as_ref()
+            .and_then(EscalationInput::argument_value)
+            .is_some();
+        if has_questions || has_escalation {
+            return Err(McpError::invalid_params(
+                "`async` sends a note that needs no answer, so it cannot be combined with `questions` or `escalate`",
+                None,
+            ));
+        }
+        if !has_message && !has_files {
+            return Err(McpError::invalid_params(
+                "`async` requires `message` or `files`",
+                None,
+            ));
+        }
+    } else if !has_questions && !has_message {
+        return Err(McpError::invalid_params(
+            "ask requires `message` or at least one entry in `questions`",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// Takes `async` out of the `ask` tool: the property and the closing sentence of the description.
+/// What is left is the tool as it was before notes existed (docs/specs/agent-notes.md D24).
+fn withdraw_async(router: &mut ToolRouter<AskServer>) {
+    let Some(route) = router.map.get_mut("ask") else {
+        return;
+    };
+    if let Some(description) = route.attr.description.as_deref() {
+        if let Some(rest) = description.strip_suffix(ASK_ASYNC_SENTENCE) {
+            route.attr.description = Some(rest.to_string().into());
+        }
+    }
+    let mut schema = (*route.attr.input_schema).clone();
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("async");
+    }
+    route.attr.input_schema = std::sync::Arc::new(schema);
+}
+
 #[tool_router(router = tool_router)]
 impl AskServer {
     pub fn new() -> Self {
-        Self::with_visibility(this_process_is_delegated_exec())
+        Self::with_features(
+            this_process_is_delegated_exec(),
+            this_process_offers_notes(),
+        )
     }
 
-    fn with_visibility(hidden: bool) -> Self {
+    fn with_features(hidden: bool, notes: bool) -> Self {
+        let mut tool_router = if hidden {
+            ToolRouter::new()
+        } else {
+            Self::tool_router()
+        };
+        if !notes {
+            withdraw_async(&mut tool_router);
+        }
         Self {
-            tool_router: if hidden {
-                ToolRouter::new()
-            } else {
-                Self::tool_router()
-            },
+            tool_router,
             hidden,
+            notes,
             mcp_instance_id: uuid::Uuid::new_v4().to_string(),
             project: crate::development::session::active()
                 .ok()
@@ -574,47 +660,7 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
         if let Some(blocked) = codex_thread_guard(&context.meta, "ask") {
             return Ok(blocked);
         }
-        let has_questions = params
-            .questions
-            .as_ref()
-            .map(|q| !q.is_empty())
-            .unwrap_or(false);
-        let has_message = params
-            .message
-            .as_ref()
-            .map(|m| !m.trim().is_empty())
-            .unwrap_or(false);
-        if params.r#async == Some(true) {
-            // A note is not a question. The CLI rejects the same combinations, but saying so here shows the
-            // Agent the reason instead of a bare exit code from the child process.
-            let has_files = params
-                .files
-                .as_ref()
-                .map(|f| !f.is_empty())
-                .unwrap_or(false);
-            let has_escalation = params
-                .escalate
-                .as_ref()
-                .and_then(EscalationInput::argument_value)
-                .is_some();
-            if has_questions || has_escalation {
-                return Err(McpError::invalid_params(
-                    "`async` sends a note that needs no answer, so it cannot be combined with `questions` or `escalate`",
-                    None,
-                ));
-            }
-            if !has_message && !has_files {
-                return Err(McpError::invalid_params(
-                    "`async` requires `message` or `files`",
-                    None,
-                ));
-            }
-        } else if !has_questions && !has_message {
-            return Err(McpError::invalid_params(
-                "ask requires `message` or at least one entry in `questions`",
-                None,
-            ));
-        }
+        check_ask_params(&params, self.notes)?;
 
         let public_arguments = ask_arguments_value(&params);
         let binding = self
@@ -2020,7 +2066,7 @@ mod tests {
     #[tokio::test]
     async fn delegated_exec_server_advertises_no_tools_and_no_instructions() -> anyhow::Result<()> {
         let (initialized, listed) =
-            initialize_and_list_tools(AskServer::with_visibility(true)).await?;
+            initialize_and_list_tools(AskServer::with_features(true, true)).await?;
         assert_eq!(
             listed.pointer("/result/tools"),
             Some(&json!([])),
@@ -2043,7 +2089,7 @@ mod tests {
     #[tokio::test]
     async fn interactive_server_keeps_every_tool_and_its_instructions() -> anyhow::Result<()> {
         let (initialized, listed) =
-            initialize_and_list_tools(AskServer::with_visibility(false)).await?;
+            initialize_and_list_tools(AskServer::with_features(false, true)).await?;
         let names: Vec<&str> = listed["result"]["tools"]
             .as_array()
             .expect("tools array")
@@ -2378,7 +2424,7 @@ mod tests {
             ]
         );
         // The CLI reads the same argv back as a note that has no question of its own.
-        let parsed = crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None).unwrap();
+        let parsed = crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None, true).unwrap();
         assert!(parsed.is_async);
         assert_eq!(parsed.message_files, vec!["/tmp/a.png"]);
         assert_eq!(
@@ -2818,7 +2864,7 @@ mod tests {
             .unwrap();
             for argv in [build_argv(&ask), build_whats_next_argv(&next)] {
                 let parsed =
-                    crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None).unwrap();
+                    crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None, true).unwrap();
                 assert_eq!(parsed.escalation_reason.as_deref(), reason);
                 assert_eq!(parsed.escalate, legacy);
             }
@@ -2928,6 +2974,83 @@ mod tests {
         assert!(description.contains(
             "Set `async: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately."
         ));
+        // The sentence the switch withdraws is the last one, exactly as `ASK_ASYNC_SENTENCE` has it.
+        assert!(description.ends_with(ASK_ASYNC_SENTENCE), "{description}");
+    }
+
+    #[test]
+    fn with_notes_off_ask_is_the_tool_from_before_notes_existed() {
+        // docs/specs/agent-notes.md D24: no `async` property, no closing sentence, nothing else moved.
+        let on = AskServer::with_features(false, true);
+        let off = AskServer::with_features(false, false);
+        assert!(!off.notes && on.notes);
+
+        let on_tool = on.tool_router.get("ask").unwrap();
+        let off_tool = off.tool_router.get("ask").unwrap();
+        let on_description = on_tool.description.clone().unwrap_or_default();
+        let off_description = off_tool.description.clone().unwrap_or_default();
+        assert_eq!(
+            off_description,
+            on_description.strip_suffix(ASK_ASYNC_SENTENCE).unwrap()
+        );
+        assert!(!off_description.contains("async"), "{off_description}");
+        assert!(off_description.ends_with("returned as image content."));
+
+        let on_schema = Value::Object((*on_tool.input_schema).clone());
+        let off_schema = Value::Object((*off_tool.input_schema).clone());
+        assert!(on_schema.pointer("/properties/async").is_some());
+        assert!(off_schema.pointer("/properties/async").is_none());
+        // Every other property is what it was, so the only difference is the one the switch owns.
+        let mut without_async = on_schema.clone();
+        without_async["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("async");
+        assert_eq!(off_schema, without_async);
+        assert!(!off_schema.to_string().contains("async"), "{off_schema}");
+
+        // The other tools are untouched, including the hidden catalog of a delegated run.
+        for name in [
+            "whats_next",
+            "show_last",
+            "todo_add",
+            "todo_list",
+            "todo_update",
+        ] {
+            assert_eq!(
+                serde_json::to_value(on.tool_router.get(name).unwrap()).unwrap(),
+                serde_json::to_value(off.tool_router.get(name).unwrap()).unwrap(),
+                "{name}"
+            );
+        }
+        assert!(AskServer::with_features(true, false)
+            .tool_router
+            .list_all()
+            .is_empty());
+    }
+
+    #[test]
+    fn with_notes_off_async_is_not_checked_as_a_note() {
+        // A call that names `async` is not turned into a note's own error ("cannot be combined with
+        // `questions`" and the like): it is judged like a call that never mentioned it, and the CLI
+        // child then refuses the flag as an unknown option.
+        let with_questions = params(json!({ "async": true, "questions": [{ "question": "Q?" }] }));
+        let with_message = params(json!({ "async": true, "message": "FYI" }));
+        let files_only = params(json!({ "async": true, "files": ["/tmp/a.png"] }));
+        assert!(check_ask_params(&with_questions, false).is_ok());
+        assert!(check_ask_params(&with_message, false).is_ok());
+        // Nothing to ask without `async`: the ordinary rule, not the note's.
+        let error = check_ask_params(&files_only, false).unwrap_err();
+        assert!(
+            error.message.contains("ask requires `message`"),
+            "{error:?}"
+        );
+
+        // With notes on the same calls are judged as notes.
+        let error = check_ask_params(&with_questions, true).unwrap_err();
+        assert!(error.message.contains("cannot be combined"), "{error:?}");
+        assert!(check_ask_params(&with_message, true).is_ok());
+        assert!(check_ask_params(&files_only, true).is_ok());
     }
 
     #[test]
