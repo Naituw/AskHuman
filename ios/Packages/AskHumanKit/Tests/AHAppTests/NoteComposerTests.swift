@@ -11,7 +11,7 @@ final class NoteComposerTests: XCTestCase {
             ask: AskView(
                 isMarkdown: true, message: MessageView(text: "The report", files: []),
                 questions: [question("", "已收到")], selectOnly: true, single: true,
-                annotatable: mode != .off, isNote: true, replyMode: mode.rawValue
+                annotatable: false, isNote: true, replyMode: mode.rawValue
             ),
             drafts: drafts
         )

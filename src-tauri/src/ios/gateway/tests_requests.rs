@@ -124,7 +124,8 @@ fn deliver_note(fx: &Fixture, id: &str, size: usize) -> Arc<FakeAsk> {
     let (mut ask, mut view) = sample_ask(id);
     let original = Arc::make_mut(&mut ask);
     original.r#async = true;
-    original.annotatable = true;
+    // The daemon never marks a note annotatable (a phone from before notes would write on the fallback form).
+    original.annotatable = false;
     original.select_only = true;
     original.single = true;
     original.questions = vec![crate::models::Question::new(
@@ -133,7 +134,7 @@ fn deliver_note(fx: &Fixture, id: &str, size: usize) -> Arc<FakeAsk> {
     )];
     let display = view.ask.as_mut().unwrap();
     display.r#async = true;
-    display.annotatable = true;
+    display.annotatable = false;
     display.select_only = true;
     display.single = true;
     display.message.text = "n".repeat(size);
@@ -202,7 +203,7 @@ async fn notes_get_fresh_live_modes_without_changing_content_or_ordinary_views()
         let full: wire::RequestFull = phone.recv_body(t::REQUEST_FULL).await;
         assert_eq!(full.request.content_hash, hash);
         let ask = full.request.ask.unwrap();
-        assert!(ask.r#async && ask.select_only && ask.single && ask.annotatable);
+        assert!(ask.r#async && ask.select_only && ask.single && !ask.annotatable);
         assert_eq!(ask.reply_mode, Some(mode));
         assert_eq!(ask.questions[0].options[0].text, "Received");
     }

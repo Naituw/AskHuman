@@ -195,6 +195,22 @@ final class AppStoreTests: XCTestCase {
         XCTAssertEqual(store.history.first?.annotations, notes)
     }
 
+    func testANoteTakesAnnotationsOnlyFromAMacThatRoutesNoteReplies() async throws {
+        await make(.notes)
+        let note = try item("req-note-interject")
+        XCTAssertEqual(note.view?.ask?.annotatable, false, "a client from before notes must not be invited to write on the fallback form")
+        XCTAssertTrue(store.noteAllowsAnnotations(note))
+
+        // The same note, kept by the phone while it is connected to a Mac that was downgraded (no `caps.notes`).
+        var downgraded = note
+        downgraded.macId = MockData.officeMacId
+        XCTAssertFalse(store.state.macs.first { $0.id == downgraded.macId }?.caps.notes ?? true)
+        XCTAssertFalse(store.noteAllowsAnnotations(downgraded))
+
+        // A question is not a note, whatever its Mac offers.
+        XCTAssertFalse(store.noteAllowsAnnotations(try item("req-select")))
+    }
+
     func testAnAnswerWithoutNotesSendsNone() async throws {
         await make()
         let select = try item("req-select")

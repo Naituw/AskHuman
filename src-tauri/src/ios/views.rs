@@ -449,10 +449,11 @@ mod tests {
     fn note_views_leave_live_reply_mode_for_the_gateway() {
         let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
         request.r#async = true;
-        request.annotatable = true;
+        // The daemon never marks a note annotatable; a phone that knows notes decides from `async`.
+        request.annotatable = false;
         request.reply_mode = Some(crate::models::ReplyMode::Wake);
         let ask = ask_view(&request, &origin(), 0).view.ask.unwrap();
-        assert!(ask.r#async && ask.annotatable);
+        assert!(ask.r#async && !ask.annotatable);
         assert_eq!(ask.reply_mode, None);
     }
 

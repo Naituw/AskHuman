@@ -2238,7 +2238,8 @@ export function usePopupCore(scope?: PopupScope) {
   // the Message above them (`questionAsMessage`). Several questions, What's next and anything the daemon did not mark
   // `annotatable` (confirm cards, IM-only answers, strict choice) offer none.
   const annotationTarget = computed<AnnotationTarget | null>(() => {
-    // A Note's mode can enable annotations after the initial payload had them off.
+    // The daemon never marks a note `annotatable`: its fallback form would invite a popup from before notes to write on
+    // it. A note offers annotations because it is a note; its live reply mode decides whether they can be written.
     if (isConfirm.value || (!isNote.value && !request.value?.annotatable)) return null;
     if (messageText.value.trim() !== "") return "message";
     if (whatsNext.value || questions.value.length !== 1) return null;

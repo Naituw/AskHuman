@@ -593,9 +593,11 @@ impl RequestRegistry {
             popup_kind == crate::ipc::PopupRequestKind::Stop && !task.project.trim().is_empty();
         request.escalated = escalated;
         request.quick_reply = quick_reply;
-        // A note offers annotations whenever its live reply mode allows composing a reply.
-        // Ordinary strict-choice questions still accept listed options only.
-        request.annotatable = task.r#async || (quick_reply && !request.select_only);
+        // A note is never marked annotatable. Its fallback form is a single-option question, and a popup or
+        // phone from before notes would offer annotations on it and send them with "Received", which this side
+        // routes as a reply it cannot wake an idle Agent for. A client that knows notes decides from `async` and
+        // the live reply mode. Ordinary strict-choice questions still accept listed options only.
+        request.annotatable = quick_reply && !request.select_only;
         request.setup_probe = probe.is_some();
         request.quick_replies = quick_replies_for(
             &request,
@@ -1533,7 +1535,8 @@ mod tests {
         assert!(entry.request().r#async);
         assert!(!entry.request().quick_reply);
         assert!(entry.request().quick_replies.is_empty());
-        assert!(entry.request().annotatable);
+        // A client from before notes would offer annotations on the fallback form (see `create`).
+        assert!(!entry.request().annotatable);
         assert!(entry.coordinator.records_history());
         assert!(entry.show.draft_key.is_none());
         assert!(entry.session_key.is_none());

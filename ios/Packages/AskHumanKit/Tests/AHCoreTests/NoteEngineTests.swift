@@ -145,6 +145,42 @@ final class NoteEngineTests: XCTestCase {
         XCTAssertNotEqual(second.clientMsgId, first.clientMsgId)
     }
 
+    /// An app from before notes stored the note without what it did not know, and the Mac's hash for the request has not
+    /// changed: the note must be read again once, or it stays the single-option fallback form for good.
+    func testANoteStoredByAnOlderAppIsReadAgainOnceToGetItsReplyBox() async throws {
+        let h = Harness()
+        await h.pair()
+        let note = await deliverNote(h)
+        await h.engine.setForeground(false)
+        var stored = try XCTUnwrap(h.store.cachedRequests().first)
+        XCTAssertEqual(stored.model, CachedRequest.currentModel, "a request read by this app is stored under its model")
+        stored.view?.ask?.isNote = false
+        stored.view?.ask?.replyMode = nil
+        stored.model = 0
+        h.store.saveRequest(stored)
+        let asked = h.mac.count(RequestGet.type)
+
+        let engine2 = PhoneEngine(
+            vault: h.vault, store: h.store, broker: h.broker.makeClient(), clock: h.clock, relay: FakeRelay(),
+            config: EngineConfig(
+                deviceName: "Test iPhone", appVersion: "1.0", bundleId: "b", pushEnv: "dev", allowPlainLoopback: false,
+                assetDirectory: h.root.appendingPathComponent("assets2")
+            )
+        )
+        await engine2.start()
+        let restored = await engine2.snapshot().inbox.first
+        XCTAssertEqual(restored?.view?.ask?.isNote, false, "what the older app stored is the fallback form")
+        await engine2.setForeground(true)
+        await eventually("the note was read again") { await engine2.snapshot().inbox.first?.view?.ask?.noteReplyMode == .interject }
+        XCTAssertEqual(h.mac.count(RequestGet.type), asked + 1)
+        XCTAssertEqual(h.store.cachedRequests().first { $0.requestId == note.id }?.model, CachedRequest.currentModel)
+
+        // Read under this model, it is left alone by the next snapshot.
+        await h.mac.sendInboxSnapshot(to: h.phoneId)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(h.mac.count(RequestGet.type), asked + 1)
+    }
+
     func testUnavailableKeepsTheNoteAndReceivesTheLatestModeWhenOpenedAgain() async throws {
         let h = Harness()
         await h.pair()

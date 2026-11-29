@@ -133,9 +133,11 @@ extension AnswerComposer {
     }
 
     /// What the selection menu offers for `selection`; `nil` when there is nothing to offer: no selection, or a request
-    /// whose Mac did not offer notes (`AskView.annotatable`).
+    /// whose Mac did not offer notes (`AskView.annotatable`). A note (`AskView.async`) is never marked `annotatable`, so
+    /// that a client which does not know notes cannot write on its fallback form; whether a note takes them is the
+    /// page's call (`AppStore.noteAllowsAnnotations`).
     public func annotationOffer(for selection: NotesPage.Selection?) -> NotesPage.Offer? {
-        guard ask.annotatable, let selection else { return nil }
+        guard ask.annotatable || ask.isNote, let selection else { return nil }
         // A passage that is already a note is edited, whatever the form holds: that adds none.
         if let id = selection.overlapId, annotation(id: id) != nil { return .edit(id: id) }
         if annotationLimitReached { return .full }

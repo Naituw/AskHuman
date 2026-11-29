@@ -351,7 +351,8 @@ mod tests {
         assert!(crate::daemon::ask_dedup::session_key(&report).is_none());
         let (entry, _) = state.registry.create(report, None);
         assert!(entry.held);
-        assert!(entry.request().annotatable);
+        // A note is never marked annotatable, so a client from before notes cannot annotate its fallback form.
+        assert!(entry.request().r#async && !entry.request().annotatable);
         assert!(entry.coordinator.records_history());
         assert_eq!(state.registry.active_count(), 0);
         assert!(!state.registry.waiting_for_session("session"));

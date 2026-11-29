@@ -42,7 +42,11 @@ extension PhoneEngine {
                     if case .pending = runtime.state { runtime.cached.unread = true }
                     store.saveRequest(runtime.cached)
                 }
-                if runtime.cached.view?.contentHash != summary.contentHash { fetch.append(summary.id) }
+                // A view an older app stored lost the fields that app did not know (a note's `async` and reply mode), and the
+                // Mac's hash cannot tell: what was stored under an older model is read again, once.
+                if runtime.cached.view?.contentHash != summary.contentHash || runtime.cached.model < CachedRequest.currentModel {
+                    fetch.append(summary.id)
+                }
                 requests[key] = runtime
             } else {
                 var cached = CachedRequest(macId: macId, requestId: summary.id, summary: summary, receivedAt: now)
@@ -98,7 +102,10 @@ extension PhoneEngine {
         let summary = summarize(view)
         if var existing = requests[key] {
             existing.cached.summary = summary
-            if message.full { existing.cached.view = view }
+            if message.full {
+                existing.cached.view = view
+                existing.cached.model = CachedRequest.currentModel
+            }
             requests[key] = existing
         } else {
             let cached = CachedRequest(
@@ -121,6 +128,7 @@ extension PhoneEngine {
         let key = CachedRequest.key(macId, view.id)
         guard var runtime = requests[key] else { return }
         runtime.cached.view = view
+        runtime.cached.model = CachedRequest.currentModel
         runtime.cached.summary = summarize(view, size: runtime.cached.summary.size)
         requests[key] = runtime
         persistRequest(key)

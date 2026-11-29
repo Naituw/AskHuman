@@ -740,8 +740,12 @@ public final class AppStore {
         }
     }
 
+    /// A note takes annotations when its Mac takes both notes on messages and note replies. The note itself is never
+    /// marked `annotatable`: a client that does not know notes would write on its fallback form and get the reply
+    /// taken for an answer. A Mac that was downgraded after the note arrived no longer routes replies, so it says no.
     public func noteAllowsAnnotations(_ item: InboxItem) -> Bool {
-        item.view?.ask?.annotatable == true && state.macs.first { $0.id == item.macId }?.caps.annotations == true
+        guard item.view?.ask?.isNote == true, let caps = state.macs.first(where: { $0.id == item.macId })?.caps else { return false }
+        return caps.notes && caps.annotations
     }
 
     public func composer(for item: InboxItem) -> AnswerComposer? {
