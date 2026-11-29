@@ -342,9 +342,8 @@ pub struct AskParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub escalate: Option<EscalationInput>,
-    /// Set to true to send `message` (and `files`) as a non-blocking note that needs no answer; it
-    /// returns immediately. Use it only for a message the human does not need to answer or decide on,
-    /// not for questions, decisions or task completion. Takes no `questions` or `escalate`.
+    /// Send `message` (and `files`) as a note while you keep working: returns immediately, no reply
+    /// expected.
     #[serde(default, rename = "async")]
     pub r#async: Option<bool>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
@@ -2899,8 +2898,8 @@ mod tests {
 
     #[test]
     fn ask_offers_async_as_a_non_blocking_note() {
-        // docs/specs/agent-notes.md §4.4: the property is named `async`, and both the tool description and
-        // the property description say a note needs no answer and returns immediately.
+        // docs/specs/agent-notes.md §4.4: the property is named `async`; the tool description says a note
+        // needs no answer and returns immediately, and the property description says what it is for.
         let server = AskServer::new();
         let tool = server.tool_router.get("ask").unwrap();
         let schema = Value::Object((*tool.input_schema).clone());
@@ -2917,8 +2916,10 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(property.contains("non-blocking note that needs no answer"));
-        assert!(property.contains("not for questions, decisions or task completion"));
+        assert_eq!(
+            property,
+            "Send `message` (and `files`) as a note while you keep working: returns immediately, no reply expected."
+        );
         assert!(schema
             .get("required")
             .is_none_or(|required| !required.to_string().contains("async")));

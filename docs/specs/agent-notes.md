@@ -46,7 +46,7 @@ Cursor 的离开汇报（待阅汇报）本质上就是留言：Agent 发一份�
 |---|---|---|---|
 | D1 | 功能 | Agent 可以发一条留言：发出即返回、不等回复；内容只有 Message 与附件。弹窗和 iOS 把它显示成一张「无需回复」的卡 | 用户提出（原话 §10）。让 Agent 在有后续任务时能把结论先告诉你，又不拖慢它 |
 | D2 | 名称 | 中文「留言」，英文 Note；卡片标签「留言 · 无需回复」，确认按钮「已收到」。Agent 侧的开关仍叫 `--async`（MCP：`ask` 加 `async: true`） | 用户觉得「异步消息」过于技术（第 2 轮批注），选了「留言」（第 3 轮 Q1）；`--async` 只有 Agent 看，它读到「不阻塞」最直接，第 4 轮选了保留（备选 `--note`） |
-| D3 | 防滥用 | 宽松：不设次数上限，不加设置开关，不提供静音；只在 `--agent-help` 里写明「只用于不需要用户回答或决策的消息」 | 用户定（第 1 轮 Q3 选宽松；他对「数量上限」的追问是：长会话里很容易超过 3 条，所以不设上限） |
+| D3 | 防滥用 | 宽松：不设次数上限，不加设置开关，不提供静音；`--agent-help` 里只写这个选项是做什么的（继续工作的同时告诉用户一件事），不列禁止项 | 用户定（第 1 轮 Q3 选宽松；他对「数量上限」的追问是：长会话里很容易超过 3 条，所以不设上限）。原先写的是「只用于不需要用户回答或决策的消息」加一串「不要用于…」；2026-11-29 提示词审核时用户采用只说用途的短版（第 9 轮） |
 | D4 | 到达方式 | 和普通提问一样：弹窗展开并置前、桌面气泡；iOS 推送也和普通提问一样，中继不改 | 用户定（第 1 轮 Q4、Q5：「异步只是异步而已，和普通的没太大区别」） |
 | D5 | 回复框与附注 | 弹窗和 iOS 的留言卡都有回复框，也能加图片和文件；留言的正文和普通提问一样可以选字加**附注**（弹窗选中文字出「添加附注」，iOS 长按选字；页脚的「附注 N」、原文的高亮与编号都沿用 `message-annotations.md`）。什么都不写、只点「已收到」是最常见的用法 | 用户定（第 2 轮 Q1：「我觉得还可以有回复框」「当我做了附注……就变成插话」；第 4 轮 Q1 追问「这个消息支持附注对吧？」，答复：支持，图里补画了）。有疑问当场问，是这个功能存在的原因；附注是对着正文某一段问，比整段回复更准 |
 | D6 | 主按钮随状态变 | 回复框是空的 → 「已收到」，淡色描边，点了 Agent 什么都收不到；写了字、或加了附注 / 附件 → 「插话」，实心强调色；Agent 这一轮已结束、有续聊通道 → 「唤醒」，点它先弹确认（D7）。状态表见 §4.1 | 用户定（第 2 轮 Q1：「发送按钮做区分，本来正常是已收到。当我做了附注，或者是写了回复，就变成插话。然后如果是已经空闲的，你再帮我想一个词」）；词「唤醒」是第 3 轮 Q2 选的 |
@@ -61,7 +61,7 @@ Cursor 的离开汇报（待阅汇报）本质上就是留言：Agent 发一份�
 |---|---|---|---|
 | D11 | 调用 | `AskHuman --async "<message>" [-f <文件> ...] [--stdin]`；MCP 在 `ask` 上传 `async: true`、`message`、可选 `files`。与 `-q`、`-o`、`--select-only`、`--single`、`--output`、`--whats-next`、`--escalate` 同用时报错 | 留言没有问题和选项，这些参数无从谈起；与 `--whats-next` 的互斥规则同一个写法（`cli/args.rs`） |
 | D12 | 立即返回 | Daemon **持久接收**留言后立刻返回回执，不等任何人看；回执文本见 §4.4。重启或即时换新后留言仍在 | 沿用 Cursor 待阅汇报的做法（owned 请求，`daemon/runtime/cursor_reports.rs`），不新造机制 |
-| D13 | `--agent-help` | 新增一小节「Non-blocking message (--async)」（中英各一份），MCP `ask` 的描述多一句；措辞见 §4.4 | D3：约束只靠措辞 |
+| D13 | `--agent-help` | 新增一小节「Non-blocking message (--async)」（中英各一份），MCP `ask` 的描述多一句；措辞见 §4.4 | D3：只说用途，不列禁止项 |
 
 ### 3.3 弹窗
 
@@ -184,13 +184,15 @@ or together with the answer to your next AskHuman question.
 ```
 Non-blocking message (--async):
   AskHuman --async "<message>" [-f "<file>" ...] [--stdin]
-  Use only for a message the user does not need to answer or decide on, e.g. answering a question
-  they asked earlier while more work is queued. It returns immediately; do not wait for a reply.
-  Not for asking questions, requesting decisions or reporting task completion (use a normal
-  question or --whats-next). Takes no -q/-o/--select-only/--single/--output.
+  Tell the user something while you keep working: a finding, an interim result, an answer to an
+  earlier question. Returns immediately; no reply is expected.
 ```
 
-MCP `ask` 的描述多一句：`Set async: true to send message (and files) as a non-blocking note that needs no answer; it returns immediately.`
+中文版：`在继续工作的同时告诉用户一件事：发现、阶段性结果、对先前问题的回答。立即返回，不期待回复。`
+
+MCP `ask` 的描述多一句（沿用）：`Set async: true to send message (and files) as a non-blocking note that needs no answer; it returns immediately.` 参数 `async` 自己的说明：``Send `message` (and `files`) as a note while you keep working: returns immediately, no reply expected.``
+
+这一节只说这个选项做什么，不列禁止项，也不列选项限制（2026-11-29 提示词审核，用户采用短版；见 §10 第 9 轮）。`--async` 与 `-q` / `-o` / `--select-only` / `--single` / `--output`（MCP 里与 `questions`、`escalate`）同用，由解析直接报错拒绝，所以帮助里不必再写。
 
 **回复送达（Agent 在工作）**：现有的插话包装，多一段被回复留言的开头：
 
@@ -340,3 +342,11 @@ Adjust your plan if needed. If anything is unclear, ask the user as instructed.
 - Q1 关窗就算已读的落地做法（N15）：可以。Q2 「已收到」与回复按有没有内容区分（E8）：可以。
 - Q3 计划本身：通过。
 - Q4 P1a 怎么做：选「派给 Codex Worker」（`gpt-6.2-sol` + `xhigh`，默认速度档，主工作树，`workspace-write` 加 `--write`，只改 P1a 范围内的 Rust 源码与测试，不碰 git）。
+
+**第 9 轮**（2026-11-29，公开 `--async` 前的提示词审核；用户的要求：「本功能提示词相关改动需要给我审核，包括不限于 rules agent help mcp desc 等等」）：
+
+- 先给的两份改写都被否：一份在受管规则之外加了「完成报告只放进 whats-next」一类的防御性说法（「这个提示词充满了防御规则，啰里八嗦」「你改 async 为什么要改原来的规则？」），一份只给了一句话。之后列出这个功能 Agent 看得到的全部文字（11 处，含中英），逐条审核。
+- `--agent-help` 的 `--async` 一节、MCP 参数 `async` 的说明：采用短版，只说这个选项做什么，不列禁止项与选项限制 → D3、D13、§4.4。
+- `[user_interjection]` 区块要不要写进 `--agent-help` / MCP 描述：不加（回执已经说了回复会作为插话到达）。
+- 其余文字（回执、插话包装、唤醒正文、MCP 与 CLI 的报错、`--help` 里的一行、`ask` 描述末句）：维持现状。
+- 「`--async` 立即返回之后不能结束任务、结束之前的最后一问必须是阻塞的」要不要在某处写明：分析过回执、定义处、受管规则，用户选「都不加」，并说不要画蛇添足（受管规则里本来就写着：没有 `--whats-next` 返回「批准结束」就不能结束）。
