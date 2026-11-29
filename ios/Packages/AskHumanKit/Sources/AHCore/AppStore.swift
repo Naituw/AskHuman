@@ -818,6 +818,7 @@ public final class AppStore {
     public func send(
         _ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
     ) async throws {
+        if noteAction != nil && composer.isSending { return }
         submissionNavigationEpochs[item.id] = requestNavigationEpoch
         clearRequestError(for: item.id)
         composer.isSending = true
@@ -830,7 +831,10 @@ public final class AppStore {
         let attachments = noteAction == .received ? [] : composer.answers.flatMap(\.attachments)
         for (index, attachment) in attachments.enumerated() {
             let data = try Data(contentsOf: composer.url(of: attachment))
-            let source = UploadSource(name: attachment.name, mime: attachment.mime, data: data, isImage: attachment.isImage)
+            let source = UploadSource(
+                name: attachment.name, mime: attachment.mime, data: data, isImage: attachment.isImage,
+                draftAttachmentId: noteAction == nil ? nil : attachment.id
+            )
             let total = Double(attachments.count)
             let base = Double(index)
             uploads[attachment.id] = try await backend.upload(

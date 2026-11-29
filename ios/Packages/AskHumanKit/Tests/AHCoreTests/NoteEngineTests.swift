@@ -1,5 +1,5 @@
 import XCTest
-import AHProtocol
+@testable import AHProtocol
 import AHStore
 @testable import AHCore
 
@@ -49,6 +49,100 @@ final class NoteEngineTests: XCTestCase {
         XCTAssertEqual(submitted.clientMsgId, second)
         XCTAssertEqual(submitted.answers, reply)
         XCTAssertTrue(submitted.wake)
+    }
+
+    @MainActor
+    func testMainButtonRetriesTheSameNoteAndAttachmentUnderTheOriginalID() async throws {
+        let h = Harness()
+        await h.pair()
+        let note = await deliverNote(h)
+        let item = try unwrap(await h.state().firstInbox)
+        let app = AppStore(backend: h.engine, drafts: h.store)
+        let composer = try XCTUnwrap(app.composer(for: item))
+        composer.setText("Follow-up", question: 0)
+        _ = try composer.addAttachment(name: "log.txt", mime: "text/plain", data: Data([42]), isImage: false, question: 0)
+        h.mac.ignoreAnswers = true
+        try await app.send(composer, item: item, noteAction: .interject)
+        let first = try XCTUnwrap(h.store.outboxItems().first)
+        await h.advance(until: { await h.state().firstInbox?.state == .failed(clientMsgId: first.id, reason: "timeout") })
+
+        h.mac.ignoreAnswers = false
+        let failed = try unwrap(await h.state().firstInbox)
+        try await app.send(composer, item: failed, noteAction: .interject)
+        await eventually("confirmed retry") { await h.state().inbox.isEmpty }
+        let received = try XCTUnwrap(h.mac.answer(for: note.id))
+        XCTAssertEqual(received, try AHJSON.value(AnswerSubmit.self, from: first.body))
+        XCTAssertEqual(h.mac.count(UploadBegin.type), 1)
+    }
+
+    func testLateRejectionDoesNotReplaceTheEditedReply() async throws {
+        try await checkLateAck(status: "invalid", reason: "needsWake")
+        try await checkLateAck(status: "lost", reason: nil)
+    }
+
+    private func checkLateAck(status: String, reason: String?) async throws {
+        let h = Harness()
+        await h.pair()
+        let note = await deliverNote(h)
+        h.mac.ignoreAnswers = true
+        let first = try await h.engine.submitAnswer(macId: h.mac.macId, requestId: note.id, action: "send", answers: [AnswerItem(q: 0, text: "First")])
+        await h.advance(until: { await h.state().firstInbox?.state == .failed(clientMsgId: first, reason: "timeout") })
+        let second = try await h.engine.submitAnswer(macId: h.mac.macId, requestId: note.id, action: "send", answers: [AnswerItem(q: 0, text: "Edited")])
+        XCTAssertNotEqual(first, second)
+        let ack = AnswerAck(clientMsgId: first, requestId: note.id, status: status, reason: reason)
+        await h.mac.sendDown(ack, to: h.phoneId)
+        await eventually("only the edited reply is outstanding") { h.store.outboxItems().map(\.id) == [second] }
+        let item = try unwrap(await h.state().firstInbox)
+        guard case .sending(let id, _) = item.state else { return XCTFail("The edited reply is still awaiting acknowledgement") }
+        XCTAssertEqual(id, second)
+        XCTAssertEqual(item.view?.ask?.noteReplyMode, .interject)
+    }
+
+    func testResolvedBeforeLostAckDoesNotRecordOurReceivedSelection() async throws {
+        let h = Harness()
+        await h.pair()
+        let note = await deliverNote(h)
+        h.mac.ignoreAnswers = true
+        let id = try await h.engine.submitAnswer(
+            macId: h.mac.macId, requestId: note.id, action: "send", answers: [AnswerItem(q: 0, sel: [0])]
+        )
+        await h.mac.resolve(note.id, how: "answered", by: nil)
+        let lost = AnswerAck(clientMsgId: id, requestId: note.id, status: "lost", reason: nil)
+        await h.mac.sendDown(lost, to: h.phoneId)
+        await eventually("finished") { await h.state().inbox.isEmpty }
+        let entry = try unwrap(await h.engine.history().first)
+        XCTAssertEqual(entry.outcome, .answeredElsewhere)
+        XCTAssertTrue(entry.answers.isEmpty)
+    }
+
+    @MainActor
+    func testSendAgainAfterUnknownInvalidKeepsTheDraftAndRequiresNewWakeConsent() async throws {
+        let h = Harness()
+        await h.pair()
+        let note = await deliverNote(h)
+        let item = try unwrap(await h.state().firstInbox)
+        let app = AppStore(backend: h.engine, drafts: h.store)
+        let composer = try XCTUnwrap(app.composer(for: item))
+        composer.setText("Keep this reply", question: 0)
+        h.mac.answerStatus = "invalid"
+        try await app.send(composer, item: item, noteAction: .wake)
+        await eventually("rejected") {
+            if case .failed(_, "bad answer") = await h.state().firstInbox?.state { return true }
+            return false
+        }
+        let first = try XCTUnwrap(h.mac.answer(for: note.id))
+        XCTAssertTrue(first.wake)
+        XCTAssertTrue(h.store.outboxItems().isEmpty)
+        XCTAssertEqual(composer.answers[0].text, "Keep this reply")
+
+        h.mac.answerStatus = "accepted"
+        let failed = try unwrap(await h.state().firstInbox)
+        try await app.retry(failed)
+        await eventually("accepted the new attempt") { await h.state().inbox.isEmpty }
+        let second = try XCTUnwrap(h.mac.answer(for: note.id))
+        XCTAssertEqual(second.answers, first.answers)
+        XCTAssertFalse(second.wake)
+        XCTAssertNotEqual(second.clientMsgId, first.clientMsgId)
     }
 
     func testUnavailableKeepsTheNoteAndReceivesTheLatestModeWhenOpenedAgain() async throws {

@@ -158,6 +158,11 @@ extension PhoneEngine {
         var choice: String?
         var input: String?
         if outcome == .answered, let item = outbox.values.first(where: { $0.macId == macId && $0.subject == message.requestId }) {
+            if requests[key]?.cached.view?.ask?.isNote == true {
+                // An anonymous resolution does not identify our envelope. The answer ack records who won.
+                if message.by != nil { finish(key, outcome: outcome, by: message.by) }
+                return
+            }
             if let submit = try? AHJSON.value(AnswerSubmit.self, from: item.body) {
                 answers = submit.answers
                 annotations = submit.annotations
@@ -307,11 +312,22 @@ extension PhoneEngine {
         guard let runtime = requests[key], runtime.cached.view?.ask != nil else { throw BackendError.unknownRequest }
         guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
         if case .sending = runtime.state { throw BackendError.invalid("This request is already being sent.") }
-        let clientMsgId = Bytes.newMsgId()
-        let submit = AnswerSubmit(
-            clientMsgId: clientMsgId, requestId: requestId, action: action, answers: answers, todoIds: todoIds,
+        var submit = AnswerSubmit(
+            clientMsgId: "", requestId: requestId, action: action, answers: answers, todoIds: todoIds,
             directive: directive, annotations: annotations, wake: wake
         )
+        if runtime.cached.view?.ask?.isNote == true {
+            for item in outbox.values where item.macId == macId && item.subject == requestId {
+                submit.clientMsgId = item.clientMsgId
+                if try AHJSON.tree(submit) == item.body {
+                    requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: clock.now())
+                    await transmit(item)
+                    return item.clientMsgId
+                }
+            }
+        }
+        let clientMsgId = Bytes.newMsgId()
+        submit.clientMsgId = clientMsgId
         let body = try AHJSON.tree(submit)
         return await enqueue(
             OutboxItem(clientMsgId: clientMsgId, macId: macId, kind: .answer, subject: requestId, type: AnswerSubmit.type, body: body, createdAt: clock.now())
@@ -336,6 +352,7 @@ extension PhoneEngine {
         store.saveOutbox(item)
         if let subject = item.subject {
             let key = CachedRequest.key(item.macId, subject)
+            requests[key]?.rejectedNote = nil
             requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: item.createdAt)
         }
         publish()
@@ -351,7 +368,10 @@ extension PhoneEngine {
         outbox[item.clientMsgId] = current
         store.saveOutbox(current)
         if let subject = item.subject {
-            requests[CachedRequest.key(item.macId, subject)]?.state = .sending(clientMsgId: item.clientMsgId, since: clock.now())
+            let key = CachedRequest.key(item.macId, subject)
+            if requests[key]?.state.submissionId == item.clientMsgId {
+                requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: clock.now())
+            }
         }
         let plain = Plain(t: item.type, ts: clock.nowMs(), b: item.body)
         let sent = await send(plain, to: item.macId)
@@ -377,14 +397,25 @@ extension PhoneEngine {
         store.saveOutbox(item)
         if let subject = item.subject {
             let key = CachedRequest.key(item.macId, subject)
-            if requests[key] != nil { requests[key]?.state = .failed(clientMsgId: clientMsgId, reason: reason) }
+            if requests[key]?.state.submissionId == clientMsgId {
+                requests[key]?.state = .failed(clientMsgId: clientMsgId, reason: reason)
+            }
         }
     }
 
     public func retrySubmission(clientMsgId: String) async throws {
-        guard let item = outbox[clientMsgId] else { throw BackendError.unknownRequest }
-        guard macs[item.macId]?.sync == .synced else { throw BackendError.macOffline }
-        await transmit(item)
+        if let item = outbox[clientMsgId] {
+            guard macs[item.macId]?.sync == .synced else { throw BackendError.macOffline }
+            await transmit(item)
+        } else {
+            guard let runtime = requests.values.first(where: { $0.state.submissionId == clientMsgId }),
+                  let rejected = runtime.rejectedNote, rejected.clientMsgId == clientMsgId else { throw BackendError.unknownRequest }
+            // The Mac can journal an invalid result. This is a new send and has no wake consent of its own.
+            _ = try await submitAnswer(
+                macId: runtime.cached.macId, requestId: rejected.requestId, action: rejected.action, answers: rejected.answers,
+                todoIds: rejected.todoIds, directive: rejected.directive, annotations: rejected.annotations, wake: false
+            )
+        }
     }
 
     public func discardSubmission(clientMsgId: String) async {
@@ -394,13 +425,9 @@ extension PhoneEngine {
         }
         // The request goes back to being answerable, whether or not the submission was still queued
         // (a rejected one is already gone from the outbox).
-        for (key, runtime) in requests {
-            switch runtime.state {
-            case .sending(let id, _), .failed(let id, _):
-                if id == clientMsgId { requests[key]?.state = .pending }
-            case .pending:
-                break
-            }
+        for (key, runtime) in requests where runtime.state.submissionId == clientMsgId {
+            requests[key]?.state = .pending
+            requests[key]?.rejectedNote = nil
         }
         publish()
     }
@@ -410,12 +437,15 @@ extension PhoneEngine {
     func onAnswerAck(_ macId: String, _ ack: AnswerAck) async {
         guard let item = outbox[ack.clientMsgId], item.macId == macId else { return }
         let key = CachedRequest.key(macId, item.subject ?? "")
-        if ack.status == "invalid", let rejection = ack.reason.flatMap(NoteReplyRejection.init(rawValue:)),
-           requests[key]?.cached.view?.ask?.isNote == true {
-            requests[key]?.cached.view?.ask?.replyMode = rejection.mode.rawValue
-            persistRequest(key)
-        }
         let submit = try? AHJSON.value(AnswerSubmit.self, from: item.body)
+        if ack.status == "invalid", requests[key]?.state.submissionId == item.clientMsgId, requests[key]?.cached.view?.ask?.isNote == true {
+            if let rejection = ack.reason.flatMap(NoteReplyRejection.init(rawValue:)) {
+                requests[key]?.cached.view?.ask?.replyMode = rejection.mode.rawValue
+                persistRequest(key)
+            } else {
+                requests[key]?.rejectedNote = submit
+            }
+        }
         resolveSubmission(
             item, status: ack.status, reason: ack.reason, answers: submit?.answers ?? [],
             annotations: submit?.annotations ?? [], cancelled: submit?.action == "cancel"
@@ -449,13 +479,20 @@ extension PhoneEngine {
                 confirmChoice: confirmChoice, confirmInput: confirmInput
             )
         case "lost":
+            if requests[key]?.cached.view?.ask?.isNote == true,
+               let active = requests[key]?.state.submissionId, active != item.id, outbox[active] != nil {
+                // A later submission from this phone may have won. Its ack decides the local history.
+                outbox[item.id] = nil
+                store.removeOutbox(item.id)
+                return
+            }
             finish(key, outcome: .answeredElsewhere, by: nil)
         case "expired":
             finish(key, outcome: .expired, by: nil)
         default:
             outbox[item.clientMsgId] = nil
             store.removeOutbox(item.clientMsgId)
-            if requests[key] != nil {
+            if requests[key]?.state.submissionId == item.clientMsgId {
                 requests[key]?.state = .failed(clientMsgId: item.clientMsgId, reason: reason ?? status)
             }
         }

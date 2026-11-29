@@ -85,6 +85,33 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    func testTodoDraftOnANoteTakesOverTheBottomBar() {
+        launch("noteInterject", open: "req-note-interject")
+        let row = element("todo-add-row")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        let field = element("todo-add-field")
+        field.tap()
+        field.typeText("Check the timeout")
+        let add = element("add-todo-button")
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertFalse(element("note-action").exists)
+        element("discard-todo-button").tap()
+        app.alerts.buttons[localized("Keep editing", "继续编辑")].tap()
+        XCTAssertEqual(field.value as? String, "Check the timeout")
+        add.tap()
+        let received = action("Received", "已收到")
+        XCTAssertFalse(add.exists)
+        received.tap()
+        XCTAssertTrue(app.staticTexts[localized("All caught up", "已全部处理")].waitForExistence(timeout: 10))
+        app.tabBars.buttons[localized("Todos", "待办")].tap()
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'todo-project-' AND label CONTAINS 'HumanInLoop'")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Check the timeout'")).firstMatch.waitForExistence(timeout: 10))
+    }
+
     func testWakeCanBeCancelledAndRequiresConfirmation() {
         launch("noteWake", open: "req-note-wake")
         _ = action("Received", "已收到")
@@ -138,6 +165,27 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertGreaterThan(primary.frame.width, 240)
         annotations.tap()
         XCTAssertTrue(app.navigationBars[localized("Annotations · 2", "附注 · 2 条")].waitForExistence(timeout: 10))
+    }
+
+    func testOpenAnnotationEditorStopsAcceptingChangesWhenRepliesTurnOff() {
+        launch("noteOffInBackground", open: "req-note-interject", extra: ["-AHNotes", "1"])
+        let annotations = element("annotations-button")
+        XCTAssertTrue(annotations.waitForExistence(timeout: 10))
+        annotations.tap()
+        let row = element("annotation-row-0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        app.buttons[localized("Edit", "编辑")].tap()
+        let save = element("annotation-commit")
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.isEnabled)
+        element("annotation-field").tap()
+        element("annotation-field").typeText(" edited")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        app.activate()
+        _ = action("Received", "已收到")
+        XCTAssertFalse(save.exists)
     }
 
     func testTheSessionThreadShowsReceivedInterjectedAndWokenNotes() {
@@ -213,6 +261,18 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Received"].exists)
         XCTAssertFalse(app.staticTexts[localized("Interjected", "插话")].exists)
         shot("history-detail-reply")
+    }
+
+    func testNoteEndedOnTheMacHasNoReceivedPill() {
+        launch("notes", open: "req-note-interject", extra: ["-AHEndAfter", "1", "-AHEndHow", "answered", "-AHEndBy", "Popup"])
+        XCTAssertTrue(element("finished-notice").waitForExistence(timeout: 10))
+        app.tabBars.buttons[localized("History", "历史")].tap()
+        let row = element("history-row-req-note-interject")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.staticTexts[localized("Note", "留言")].waitForExistence(timeout: 5))
+        XCTAssertFalse(element("history-note-received").exists)
+        XCTAssertFalse(element("history-note-reply").exists)
     }
 
     private func openNoteHistory() -> XCUIElement {

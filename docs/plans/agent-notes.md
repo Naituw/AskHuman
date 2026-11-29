@@ -65,7 +65,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 3.1 钩子与结果
 
-- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。`RequestRegistry::create_ask` 拿不到 `ServerState`，不在那里注；在 `daemon/runtime/` 里创建请求的调用处注入（`daemon/runtime/mod.rs` 约 L3299 的 `create_recoverable`）。**只给走恢复的请求注入**（`ClientMsg::Recover` 通道，新版 CLI 与 MCP 的提问；Daemon 重启后重放的决定靠它按 id 移除队列条目），**不给 `create_escalated` 注**：没有存盘决定的请求（旧版 CLI 经 `ClientMsg::Submit`、恢复通道用不了时、`--development` 中继提问、失败卡）里，先取走插话再把答案写给调用方，卡在中间崩溃或调用方断开就会丢话，所以这一类照旧留队，等下一次 hook 轮询（今天的行为）。2026-11-29 实施中 Worker 发现这一缺口，用户同意这样处理。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
+- `Coordinator`（`app/coordinator.rs`）里没有 `ServerState.interject`，所以由 Daemon 注入一个「待并入插话来源」（trait object，写法同 `set_directive`）。`RequestRegistry::create_ask` 拿不到 `ServerState`，不在那里注；在 `daemon/runtime/` 里创建请求的调用处注入（`daemon/runtime/mod.rs` 约 L3299 的 `create_recoverable`）。**只给走恢复的请求注入**（`ClientMsg::Recover` 通道，新版 CLI 与 MCP 的提问；Daemon 重启后重放的决定靠它按 id 移除队列条目），**不给 `create_escalated` 注**：没有存盘决定的请求（旧版 CLI 经 `ClientMsg::Submit`、恢复通道用不了时、`--development` 中继提问、失败卡）里，先取走插话再把答案写给调用方，卡在中间崩溃或调用方断开就会丢话，所以这一类照旧留队，等下一次 hook 轮询（今天的行为）。2026-11-29 实施中 Worker 发现这一缺口，用户同意这样处理。只给 **AskHuman 提问与 What's next** 设置；权限确认、Stop 确认、带 `native_request_id` 的原生请求、带 `askUserQuestion` 的 Claude 接管请求、留言本身都不设（N9：这些答案是交给 hook 或原生通道的决定，不读文字）。
 - `try_submit_inner` 里，仅对 `ChannelAction::Send`、`request.recovery` 有值且 `!persisted`：**先取快照、不取走** → 写进 `result.interjections` → 随决定落库（`decide_with_receipt`；`decision.answer` 已经带着，`restore_answer` 重放时 `persisted = true`，直接用落库的那份）→ `terminal.try_set` 成功后，按条目 id 从队列移除并持久化。重放时也按 id 移除，且幂等。结果：崩溃发生在任何两步之间，一条插话要么并进了答案、要么还留在队列里，不会两处都没有（丢话）；极窄窗口里的重复（崩溃落在「决定落库」与「按 id 移除」之间，或同一会话的另一个 hook 恰好在取快照与移除之间把条目取走了）若无法排除，写进实施记录。
 - **移除之后的副作用与 hook 消费一致**（`daemon/runtime/mod.rs::answer_interject_poll` 的 `PollOutcome::Message` 分支）：`state.interject.persist()`、`broadcast_agents_state`（`pendingInterject` 徽标）、`spawn_read_receipts`（`daemon/runtime/inbound.rs`：给 IM `/msg` 的来源渠道回「已阅读」，手机走 `interject_consumed`）。这些在 Daemon 一侧的来源实现里做（它拿得到 `ServerState`），不放进 `app/` 的 Coordinator。`receipt_channels` 是按会话的一张表，不按条目；队列被取空时整张取走，只取走一部分（取快照之后又有新条目追加）时留着，等剩下的被消费。
 - `ChannelResult` 加 `interjections: Vec<Interjection>`（`#[serde(default, skip_serializing_if = "Vec::is_empty")]`）；`Interjection { in_reply_to, message, annotations, attachments }`，`in_reply_to` 对普通插话为空。
@@ -129,7 +129,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 `notes::route_reply(state, request, &result, wake) -> Result<Route, Reject>`，异步，在提交入口调用 `try_submit_*` **之前**调用：弹窗是 `daemon/runtime/inbox.rs` 处理 `ClientMsg::Answer` 的地方（约 L957，`Answer` 加可选 `wake: bool`）；手机是 `ios/gateway/requests.rs::on_answer_submit`（约 L918，在 `try_answer` 之前）。IM 渠道（`channels/conversation.rs` 等）只会选「已收到」，不经过它：
 
 1. 没有内容 → `Route::Ack`，不投递。
-2. 有内容：按 §4.5 取当下模式。`Interject`：`InterjectStore::append`（条目带 `reply`）→ `Route::Queued`；`Wake`：必须 `wake` 为真，否则 `Reject::NeedsWake`；有 `wake` 就用 `agent_control::send_with` 发出（`message_id = "note-reply/<request_id>"`，同一条重试幂等；文字是一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / `<attachments>` 加各通道现有的包装）→ `Route::Woken`；`Off` → `Reject::Unavailable`。
+2. 有内容：按 §4.5 取当下模式。`Interject`：`InterjectStore::append`（条目带 `reply`）→ `Route::Queued`；`Wake`：必须 `wake` 为真，否则 `Reject::NeedsWake`；有 `wake` 就用 `agent_control::send_with` 发出（首次使用 `note-reply/<request_id>`，原生通道明确拒绝后再次确认才使用下一尝试的键；文字是一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / `<attachments>` 加各通道现有的包装）→ `Route::Woken`；`Off` → `Reject::Unavailable`。
 3. 竞态（D21）：客户端以为「唤醒」、实际 Agent 已在工作 → 按 `Interject` 送达，不开新一轮；客户端以为「插话」、实际已空闲 → `NeedsWake`，客户端补确认。
 4. 发送被原生通道拒绝或结果未知 → 拒绝，卡片留着；错误文字复用 `agent_control::message_refusal` / `message_unknown`（已有的中英文案）。
 
@@ -312,7 +312,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 - 与计划的差异：
   - 回复进队列是同步检查点：`InterjectStore::append_with_reply` 返回 `Result`，存盘失败就不入队、卡片留着（不会出现「留言已处理、回复却丢了」）；`InterjectReply` 多一个可选的 `note_id`，旧存盘文件照常读。投递给等待中的 hook 之前先存盘，成功交给 hook 后再存一次把条目去掉。
   - 回复的原因与「已收到」在同一个决定里落库：`Coordinator::try_submit_note` 把路由结果（`note_reply`）写进恢复库的决定，重启后接着走，历史条目也由它记。
-  - 唤醒靠 `note-reply/<request_id>` 幂等：已有原生回执就直接复用（重试不重发）；明确被拒后 Agent 若回到工作态，下一次提交按插话送达；结果未知则卡片留着、不发第二次。预检被拒（`stateChanged`）且 Agent 已在工作时，退为插话（D21 的第一个方向）。
+  - 唤醒靠 `note-reply/<request_id>` 幂等：已送达的原生回执直接复用；明确被拒后，Agent 仍空闲时再次确认会使用新的原生操作 ID，回到工作态时则按插话送达；结果未知则卡片留着、不发第二次。预检被拒（`stateChanged`）且 Agent 已在工作时，退为插话（D21 的第一个方向）。
   - 历史条目新增可选的 `async` 与 `noteReply`（`delivery`、`text`、`attachments`、`annotations`）。`delivery` 记提交那一刻用的路线，之后即使被并进答案也不回头改；取消的留言不进历史；`recent_sends` 与 `count_sends_after` 不计留言；`--show-last` 不显示。
   - `prompts::interjection_entry_body` 从 hook 的排版里抽出来，hook 与原生唤醒共用，满足 N13（同一组 `<in_reply_to>` / `<user_message>` / `<user_annotations>` / 附件）。
   - 共享弹窗的 `Inbox::activate` 对留言补发 `PopupFocused`，Daemon 因此在用户切到这张卡时重算并重发回复模式（独立弹窗本来就有）。
@@ -359,7 +359,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 - 与计划的差异（指挥者定）：
   - `HistoryEntry.headline` 放进 `AHCore`（原来在列表视图里），为的是能单测；代价是 `AHCore` 依赖了 `AHMarkdown`。
   - 英文下的 UI 测试一度失败，原因是断言写成「没有别的 `Received` 静态文本」，而小标本身的无障碍树里就有一个内层的 `Received`；改成「叫这个名字的静态文本恰好一个」，并让中英文都用本地化后的词比（原来中文下这条断言什么也没查）。界面没有改。
-- 验证：`swift test` 全包 572 条通过（80 条端到端按设计跳过）；留言界面的 UI 测试类英文与简体中文各 8 条，7 条通过、1 条（375 pt）在 iPhone 17 Pro Max 上按设计跳过，另在临时 iPhone SE 模拟器上通过；英文截图（历史行、两种详情、会话线索）看过。没验：真机；Mac 上真实的会话历史（只有确定性测试与 Mock）。
+- 验证：`swift test` 各包通过、0 失败（Transport 14、Store 40、Protocol 90、Markdown 16、Core 362、App 572；端到端 80 条按设计跳过）；留言界面的 UI 测试类英文与简体中文各 8 条，7 条通过、1 条（375 pt）在 iPhone 17 Pro Max 上按设计跳过，另在临时 iPhone SE 模拟器上通过；英文截图（历史行、两种详情、会话线索）看过。没验：真机；Mac 上真实的会话历史（只有确定性测试与 Mock）。
 
 ### P3 IM：留言卡（2026-11-29）
 
@@ -380,3 +380,21 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 回执文字里仍写「待阅汇报」「已阅」：它只给 Agent 看，计划定为不动。
 - 已接受的变化：关掉弹窗窗口对汇报从「取消（两秒内重新弹出）」变成「已读」，也就是 N15 的统一行为。
 - 验证：全量 `cargo test` 3749 通过、0 失败、12 忽略，`clippy --all-targets -D warnings`、`cargo fmt --check` 干净；`vitest` 的设置页测试与 `vue-tsc` 通过。没验：`scripts/cursor-away-report-smoke.mjs` 改了断言但没重跑（要已安装的程序与私有 daemon）；真实 Cursor 里的回复与自然结束。
+
+### 实现后的独立评审与修正（2026-11-29）
+
+- 做法：六期都提交后，开四个只读的评审线程（Codex `gpt-6.2-astra`，推理强度 xhigh），各读一块并只找缺陷：守护进程与 IPC（P1a、P1b、P4）、IM 渠道与手机网关（P3 与 P2 的 Rust 一侧）、弹窗与历史窗口前端、iOS App 与 `AskHumanKit`。共 43 条发现，去重后 38 条。指挥者逐条判断，要修的交给各评审线程接着改，每条带回归测试。
+- 修了 20 条：
+  - 守护进程：
+    - Claude 的 `AskUserQuestion` 选择器只转发答案与附注，排队的插话并进它的答案就丢了。`TaskRequest` 新增 `ask_user_question`（缺省不序列化，序列化哈希不变），`SessionInterjections::for_task` 与去重指纹都认它，插话留在队列里等下一次工具调用。
+    - Cursor 唤醒被明确拒绝后，重开聊天再确认唤醒拿到的还是旧的拒绝。原生操作号改成每次尝试一个（`note-reply/<请求>`、`…/2`、`…/3`，跳过已被拒绝的），重试真的发出去，同一次尝试仍然幂等。
+    - 升级前留下的旧 Cursor 汇报（`async=false`）还在时，同会话的新留言把空闲会话当成「Agent 在工作」。`waiting_for_session` 与在途计数不再算它。
+    - 被静音拦下的留言写进历史时带 `async`，不再顶掉 `--show-last` 里真正回答过的问题。
+    - 留言附带的离开 / 静音指令改用会话键 `away_session_key`（留言没有去重键，「仅本会话」原先被当成全局）。
+    - 队列写盘失败的提示用请求语言。
+  - IM：留言卡不再抢普通提问的文字与附件路由，只登记按钮回调；`has_active_question_on` 不再把只有留言算成有提问在等，所以只有留言时文字能得到入站引导。Telegram 里对留言卡的显式「回复」仍路由到这张卡并被忽略（卡不收文字，D9），没有为它改 `telegram/router.rs`。
+  - 弹窗：只含留言的窗口关闭时，布局动画期间到达的提问不再被当成取消；小窗里 Enter 不再发送被隐藏的草稿，⌘/Ctrl+W 仍交给收件箱；独立窗口模式下关窗（⌘/Ctrl+W、标题栏）也算已读；窗口回到前台时刷新当前留言的回复模式，刷新后清掉过期的「不能回复」；Find 不统计被隐藏的回退选项；只有附件的留言用第一个文件名当标题；Mac 历史里手机处理的留言显示渠道名，不再是「未知」。
+  - iOS：待办草稿在留言页由底栏主按钮添加；超时后再点主按钮用原来的消息号重试，不再开出第二个并发提交；迟到的拒绝不会盖掉已改的回复；Mac 上已结束的留言不再在本机历史里画「已收到」；未知的 `invalid` 原因之后「再发一次」可用；回复被关掉时已打开的附注编辑器不再可写。
+- 没修的 18 条（极窄的竞态、只在旧版客户端上出现、与普通提问共有、或要先做设计决定）逐条记在 [`docs/PROGRESS.md`](../PROGRESS.md) 的留言一节；对 Agent 公开 `--async` 之前建议先处理其中三条旧客户端兼容的。
+- 与计划的差异（指挥者定）：§3.1 加了「`ask_user_question` 的任务不并插话」，§4.6 的唤醒幂等改成按尝试编号，§14 的唤醒一条随之改写。更正：P2c 记录里写的「`swift test` 全包 572 条」其实是最后一个包（App）的合计，已改成各包的数字。
+- 验证：（待补）

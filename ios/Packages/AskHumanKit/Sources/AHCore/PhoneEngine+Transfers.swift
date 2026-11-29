@@ -449,6 +449,12 @@ extension PhoneEngine {
     ) async throws -> String {
         guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
         guard requests[CachedRequest.key(macId, requestId)] != nil else { throw BackendError.unknownRequest }
+        if let id = source.draftAttachmentId {
+            for item in outbox.values where item.macId == macId && item.subject == requestId && item.kind == .answer {
+                let submit = try AHJSON.value(AnswerSubmit.self, from: item.body)
+                if submit.answers.contains(where: { $0.files.contains(id) || $0.images.contains(id) }) { return id }
+            }
+        }
         return try await performUpload(macId: macId, scope: UploadScope(requestId: requestId), source: source, progress: progress)
     }
 
@@ -459,7 +465,7 @@ extension PhoneEngine {
         guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
         guard !source.data.isEmpty, source.data.count <= Wire.maxAssetBytes else { throw BackendError.tooLarge }
 
-        let uploadId = Bytes.newId()
+        let uploadId = source.draftAttachmentId ?? Bytes.newId()
         var completed = false
         uploadOwners[uploadId] = macId
         uploadMailboxes[uploadId] = UploadMailbox()

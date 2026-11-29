@@ -41,6 +41,7 @@ struct AnswerScreen: View {
             let finished = store.endedNotice(for: item.id)
             let ended = finished != nil
             let busy = composer.isSending || sending
+            let addsTodo = picker?.hasDraft == true && !busy && !ended
             let noteMode = item.noteReplyRejection?.mode ?? ask.noteReplyMode
             let noteAllowsAnnotations = noteMode != .off && store.noteAllowsAnnotations(item)
             ScrollViewReader { proxy in
@@ -105,7 +106,7 @@ struct AnswerScreen: View {
                 .modifier(SwipeScrollLock(coordinator: swipes))
                 .scrollDismissesKeyboard(.interactively)
                 .actionBar {
-                    if ask.isNote {
+                    if ask.isNote && !addsTodo {
                         NoteActionBar(
                             composer: composer, action: composer.noteAction(mode: noteMode, allowsAnnotations: noteAllowsAnnotations),
                             allowsAnnotations: noteAllowsAnnotations, busy: busy, ended: ended,
@@ -115,9 +116,9 @@ struct AnswerScreen: View {
                         )
                     } else {
                         SendBar(
-                            item: item, composer: composer, moreBelow: tracker.moreBelow, ended: ended,
+                            item: item, composer: composer, moreBelow: !ask.isNote && tracker.moreBelow, ended: ended,
                             connection: store.state.requestConnection(macId: item.macId),
-                            picker: picker,
+                            picker: picker, addsTodo: addsTodo, allowsAnnotations: !ask.isNote || noteAllowsAnnotations,
                             onSend: { send(composer) },
                             onAddTodo: { addTodo(picker, proxy: proxy) },
                             onQuickReply: { reply in send(composer, quickReply: reply) },
@@ -171,6 +172,9 @@ struct AnswerScreen: View {
                 // The note being written on a passage of the message (or changed).
                 .sheet(item: Binding(get: { annotations.editing }, set: { annotations.editing = $0 }), onDismiss: { annotations.closed() }) { edit in
                     AnnotationEditorSheet(edit: edit, composer: composer, host: annotations)
+                }
+                .onChange(of: noteMode) { _, mode in
+                    if ask.isNote && mode == .off { annotations.editing = nil }
                 }
                 // The list of notes. A row that leads on (to the editor, or to the passage) is carried out once the sheet is
                 // gone, from here: a sheet cannot start another one, nor a scroll, while it is still leaving.
@@ -865,6 +869,8 @@ private struct SendBar: View {
     let ended: Bool
     let connection: RequestConnection
     let picker: RequestTodoPicker?
+    let addsTodo: Bool
+    let allowsAnnotations: Bool
     let onSend: () -> Void
     let onAddTodo: () -> Void
     /// A quick reply of the bar menu: sends the form with it.
@@ -881,7 +887,6 @@ private struct SendBar: View {
     /// At the accessibility text sizes the buttons go under the text: side by side they would leave
     /// the words a few letters of width.
     private var stacked: Bool { typeSize.isAccessibilitySize }
-    private var addsTodo: Bool { (picker?.hasDraft ?? false) && !ended && !busy }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -901,7 +906,7 @@ private struct SendBar: View {
                     controls
                 }
             }
-            .annotationBadge(count: composer.annotations.count)
+            .annotationBadge(count: composer.annotations.count, dimmed: !allowsAnnotations)
         }
         .pageMargins()
         .padding(.vertical, 10)
@@ -992,7 +997,7 @@ private struct SendBar: View {
         // Sending waits until the last question was on screen; until then the button leads
         // there. After that "Send" takes the main place, and "Next" stays beside it while there
         // are questions below the screen, as the popup's "Next" does until it reaches the last.
-        if store.offersDirectives(for: item) {
+        if !composer.ask.isNote, store.offersDirectives(for: item) {
             DirectiveMenu(composer: composer, disabled: ended || busy || addsTodo, canSend: enabled, onQuickReply: onQuickReply,
                           fillsRow: BottomBar.floats)
         }
@@ -1000,7 +1005,7 @@ private struct SendBar: View {
         // drawn natively) stay in the answer, and so does the way to them.
         if !composer.annotations.isEmpty {
             AnnotationBarButton(count: composer.annotations.count, action: onAnnotations)
-                .disabled(ended || sendingState)
+                .disabled(ended || sendingState || !allowsAnnotations)
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
         }
         if composer.hasReachedEnd, moreBelow {
@@ -1199,7 +1204,7 @@ private struct SendBar: View {
         if ended { return ("This request has ended.", .secondary, nil) }
         if let notice = connectionNotice { return (notice.text, notice.color, notice.action == nil ? nil : .removeForNow) }
         if sendingState { return ("Waiting for your Mac to confirm…", .secondary, nil) }
-        if composer.hasReachedEnd, composer.blockedReason == .needsSelection {
+        if !composer.ask.isNote, composer.hasReachedEnd, composer.blockedReason == .needsSelection {
             return ("Choose an option for every question.", .secondary, composer.firstWithoutSelection != nil ? .jump : nil)
         }
         return nil

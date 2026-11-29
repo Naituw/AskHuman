@@ -474,7 +474,7 @@ Daemon 里的又一个渠道：手机上的 AskHuman App 回答问题、看 / �
 - 排队消息被实际读取后向来源 IM 发阅读回执；即时送达、撤回、覆盖或未消费的消息不回执。
 - 手机另有按原生能力开放的空闲消息（错误卡的「要求继续」走同一条原生通道）：macOS Codex Desktop／Cursor Desktop、存活的 Pi Extension，以及 Antigravity App 的空闲／已结束会话（经任一在线 sidecar 的 `agentapi send-message`，没有在线 sidecar 时现建一个无授权的 `askhuman-ctl` 并拉起 App；`agy` 会话没有这条通道；宿主把 `send-message` 的内容当 `SYSTEM_MESSAGE` 交给模型，所以内容前另加固定的 `[USER MESSAGE]` 包装）；由 `daemon/runtime/agent_control.rs` 联合 `agents/control.rs` 处理，普通工具前插话队列不能唤醒空闲 CLI。registry 标为「已结束」的 Cursor Desktop 聊天（一小时无活动的判定，聊天本身还在）只要仍在 Cursor 的会话库里也算数；Mac 控制台对这类聊天走同一个提交服务直发（快照 `canMessage`，见 `docs/specs/agent-lifecycle-results-and-recovery.md` §5.4）。真实新回合开始后，来源手机只登记该轮的一次结果通知。
 - 入口为 Agent 状态窗口、托盘菜单和 IM `/msg`；队列实现位于 `agents/interject.rs`。
-- Agent 正等着一个提问或 What's next 的答案时，队列里的普通插话不再留队：随答案一并送达并从队列拿掉（只对答案先存盘的请求；权限与 Stop 确认的决定不并入，见 `docs/specs/agent-notes.md` D19、N9）。
+- Agent 正等着一个提问或 What's next 的答案时，队列里的普通插话不再留队：随答案一并送达并从队列拿掉（只对答案先存盘的请求；权限与 Stop 确认、Claude 的 `AskUserQuestion` 选择器的决定不并入，后者只转发答案，并进去的话会丢；见 `docs/specs/agent-notes.md` D19、N9）。
 
 ## 留言（Agent 不等回答的消息，`--async`）
 

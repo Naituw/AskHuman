@@ -60,6 +60,8 @@ public actor MockBackend: RemoteBackend {
         /// An interjectable note beside the usual questions and confirmations.
         case notes
         case noteInterject
+        /// The note stops accepting replies while the app is in the background.
+        case noteOffInBackground
         case noteWake
         case noteOff
         /// An inbox with one note for each reply mode.
@@ -85,7 +87,7 @@ public actor MockBackend: RemoteBackend {
 
         var servesNotes: Bool {
             switch self {
-            case .notes, .noteInterject, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
+            case .notes, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
             default: return false
             }
         }
@@ -125,6 +127,8 @@ public actor MockBackend: RemoteBackend {
     var state: EngineState
     private var entries: [HistoryEntry]
     let latency: Double
+    private let noteOffInBackground: Bool
+
     /// Real seconds until the `syncing` scenario turns into the demo; `nil` keeps it syncing.
     let syncDelay: Double?
     let now: @Sendable () -> Date
@@ -261,12 +265,13 @@ public actor MockBackend: RemoteBackend {
         eventOut = eventContinuation
         self.latency = latency
         self.syncDelay = scenario == .syncing ? syncDelay : nil
+        self.noteOffInBackground = scenario == .noteOffInBackground
         self.now = now
         let date = now()
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .notes, .noteInterject, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .away, .awayOn, .annotations, .notes, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
@@ -280,7 +285,7 @@ public actor MockBackend: RemoteBackend {
             case .gallery: inbox = MockData.galleryOnly(now: date)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
             case .notes: inbox = MockData.noteInbox([.interject], now: date) + MockData.inbox(now: date)
-            case .noteInterject: inbox = MockData.noteInbox([.interject], now: date)
+            case .noteInterject, .noteOffInBackground: inbox = MockData.noteInbox([.interject], now: date)
             case .noteWake: inbox = MockData.noteInbox([.wake], now: date)
             case .noteOff: inbox = MockData.noteInbox([.off], now: date)
             case .notesOnly: inbox = MockData.noteInbox([.interject, .wake, .off], now: date)
@@ -404,6 +409,9 @@ public actor MockBackend: RemoteBackend {
 
     public func setForeground(_ foreground: Bool) async {
         state.foreground = foreground
+        if noteOffInBackground, !foreground, let index = state.inbox.firstIndex(where: { seen.contains($0.requestId) }) {
+            state.inbox[index].view?.ask?.replyMode = NoteReplyMode.off.rawValue
+        }
         publish()
     }
 
