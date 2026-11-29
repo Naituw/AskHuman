@@ -132,7 +132,7 @@ struct HistoryDetailScreen: View {
             }
             .card()
             .accessibilityIdentifier("history-note-reply")
-        } else {
+        } else if entry.outcome == .answered, entry.by == nil, answer?.sel == [0] {
             HistoryNoteReceived()
                 .accessibilityIdentifier("history-note-received")
         }

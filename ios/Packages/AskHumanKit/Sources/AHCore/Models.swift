@@ -361,12 +361,15 @@ public enum BackendError: Error, Sendable, Equatable, LocalizedError {
 
 /// A file the user attached to a reply (read from the photo library, camera or files app).
 public struct UploadSource: Sendable, Equatable {
+    /// A note attachment keeps its draft identity when the same submission is retried.
+    public var draftAttachmentId: String?
     public var name: String
     public var mime: String
     public var data: Data
     public var isImage: Bool
 
-    public init(name: String, mime: String, data: Data, isImage: Bool) {
+    public init(name: String, mime: String, data: Data, isImage: Bool, draftAttachmentId: String? = nil) {
+        self.draftAttachmentId = draftAttachmentId
         self.name = name
         self.mime = mime
         self.data = data
