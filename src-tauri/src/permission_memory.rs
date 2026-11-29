@@ -627,7 +627,8 @@ fn mcp_permanent_channel(tool_name: &str, cwd: &str, codex_home: &Path) -> McpPe
 // ===== Built-in AskHuman self-call whitelist (D49) =====
 
 /// Flags a whitelisted ask-style invocation may use (each takes a following value,
-/// except `--stdin`). Any other `-`-prefixed token fails toward the popup.
+/// except `--stdin` and `--async`). Any other `-`-prefixed token fails toward the popup.
+/// `--async` sends a note the human only reads, so it needs no approval of its own.
 const SELF_CALL_ASK_FLAGS: &[&str] = &[
     "-q",
     "--question",
@@ -638,6 +639,7 @@ const SELF_CALL_ASK_FLAGS: &[&str] = &[
     "-f",
     "--file",
     "--stdin",
+    "--async",
 ];
 /// `--whats-next` additionally rejects `-q` (its question is fixed).
 const SELF_CALL_WHATS_NEXT_FLAGS: &[&str] = &[
@@ -2161,6 +2163,10 @@ mod tests {
             "继续"
         ]));
         assert!(ok(&["-q", "要继续部署吗？", "-o!", "继续", "-o", "停止"]));
+        // A note is ask-style too: it only shows the human a message, whichever side the flag is on.
+        assert!(ok(&["原因已经找到，正在修复。", "--async"]));
+        assert!(ok(&["--async", "Found the cause", "-f", "proof.md"]));
+        assert!(ok(&["--async", "--stdin"]));
 
         assert!(!ok(&[]));
         assert!(!ok(&["--agent-help", "extra"]));

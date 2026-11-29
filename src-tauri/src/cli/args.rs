@@ -33,7 +33,7 @@ pub struct AskArgs {
     pub single: bool,
     /// 结果输出格式（全局）。
     pub output_format: crate::models::OutputFormat,
-    /// Hidden `--async`: the message is a note the Agent does not wait on
+    /// `--async`: the message is a note the Agent does not wait on
     /// (`docs/specs/agent-notes.md`); it has no question of its own.
     pub is_async: bool,
     /// whats-next request (spec todo-whats-next D2): Message is an optional completion report;

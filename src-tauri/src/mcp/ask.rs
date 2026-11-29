@@ -342,6 +342,11 @@ pub struct AskParams {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub escalate: Option<EscalationInput>,
+    /// Set to true to send `message` (and `files`) as a non-blocking note that needs no answer; it
+    /// returns immediately. Use it only for a message the human does not need to answer or decide on,
+    /// not for questions, decisions or task completion. Takes no `questions` or `escalate`.
+    #[serde(default, rename = "async")]
+    pub r#async: Option<bool>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
     #[schemars(skip)]
     session_token: Option<String>,
@@ -552,7 +557,8 @@ The reply is plain text in labeled blocks: `[selected_options]`, `[user_input]`,
 of files the human attached), `[user_annotations]` (the human's notes on passages of your message: \
 a quoted passage `> …` followed by the note), and `[status]` (present on cancel or for a replayed \
 earlier answer — follow its instructions). Answers to multiple questions come back grouped under `# Q1`, `# Q2`, \
-… separated by `---`. Images the human attaches are also returned as image content.",
+… separated by `---`. Images the human attaches are also returned as image content. Set `async: true` \
+to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.",
         // Truthful hints that also let Codex-style clients skip per-call approval
         // (their default treats missing destructive/open_world hints as true):
         // asking the operator destroys nothing and reaches no external world.
@@ -579,7 +585,32 @@ earlier answer — follow its instructions). Answers to multiple questions come 
             .as_ref()
             .map(|m| !m.trim().is_empty())
             .unwrap_or(false);
-        if !has_questions && !has_message {
+        if params.r#async == Some(true) {
+            // A note is not a question. The CLI rejects the same combinations, but saying so here shows the
+            // Agent the reason instead of a bare exit code from the child process.
+            let has_files = params
+                .files
+                .as_ref()
+                .map(|f| !f.is_empty())
+                .unwrap_or(false);
+            let has_escalation = params
+                .escalate
+                .as_ref()
+                .and_then(EscalationInput::argument_value)
+                .is_some();
+            if has_questions || has_escalation {
+                return Err(McpError::invalid_params(
+                    "`async` sends a note that needs no answer, so it cannot be combined with `questions` or `escalate`",
+                    None,
+                ));
+            }
+            if !has_message && !has_files {
+                return Err(McpError::invalid_params(
+                    "`async` requires `message` or `files`",
+                    None,
+                ));
+            }
+        } else if !has_questions && !has_message {
             return Err(McpError::invalid_params(
                 "ask requires `message` or at least one entry in `questions`",
                 None,
@@ -1279,6 +1310,10 @@ pub(crate) fn ask_arguments_value(params: &AskParams) -> Value {
     {
         object.insert("escalate".into(), value);
     }
+    // Only a true flag is public: `false` and an omitted flag are the same call.
+    if params.r#async == Some(true) {
+        object.insert("async".into(), Value::Bool(true));
+    }
     Value::Object(object)
 }
 
@@ -1441,6 +1476,10 @@ fn build_argv(params: &AskParams) -> Vec<String> {
         if !message.trim().is_empty() {
             argv.push(message.clone());
         }
+    }
+
+    if params.r#async == Some(true) {
+        argv.push("--async".to_string());
     }
 
     if let Some(questions) = params.questions.as_ref() {
@@ -1862,6 +1901,85 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn async_note_rejects_questions_escalation_and_an_empty_note_before_spawning(
+    ) -> anyhow::Result<()> {
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            AskServer::new()
+                .serve(server_transport)
+                .await?
+                .waiting()
+                .await?;
+            anyhow::Ok(())
+        });
+        let (read, mut write) = tokio::io::split(client_transport);
+        let mut reader = BufReader::new(read);
+        send_json(
+            &mut write,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": { "name": "askhuman-test", "version": "0" }
+                }
+            }),
+        )
+        .await;
+        assert!(read_response(&mut reader, 1).await.get("result").is_some());
+        send_json(
+            &mut write,
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )
+        .await;
+
+        // Each of these fails in the handler's validation, so no AskHuman child process is started.
+        for (offset, (arguments, reason)) in [
+            (
+                json!({ "async": true, "message": "FYI", "questions": [{ "question": "Q?" }] }),
+                "cannot be combined",
+            ),
+            (
+                json!({ "async": true, "message": "FYI", "escalate": "why" }),
+                "cannot be combined",
+            ),
+            (json!({ "async": true }), "requires `message` or `files`"),
+            (
+                json!({ "async": true, "message": "  ", "files": [] }),
+                "requires `message` or `files`",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = offset as i64 + 2;
+            send_json(
+                &mut write,
+                json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "ask", "arguments": arguments }
+                }),
+            )
+            .await;
+            let response = read_response(&mut reader, id).await;
+            assert_eq!(
+                response.pointer("/error/code"),
+                Some(&json!(-32602)),
+                "{arguments}"
+            );
+            let message = response
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(message.contains(reason), "{message}");
+        }
+
+        drop(write);
+        drop(reader);
+        server_task.await??;
+        Ok(())
+    }
+
     /// Run `initialize` + `tools/list` against a server and return both results.
     async fn initialize_and_list_tools(server: AskServer) -> anyhow::Result<(Value, Value)> {
         let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
@@ -2240,6 +2358,72 @@ mod tests {
                 "-f",
                 "/tmp/a.png",
             ]
+        );
+    }
+
+    #[test]
+    fn argv_async_note_is_the_message_with_the_flag_and_its_files() {
+        let note = params(json!({
+            "message": "The cache key was stale; fixing it next.",
+            "async": true,
+            "files": ["/tmp/a.png"]
+        }));
+        let argv = build_argv(&note);
+        assert_eq!(
+            argv,
+            vec![
+                "The cache key was stale; fixing it next.",
+                "--async",
+                "-f",
+                "/tmp/a.png"
+            ]
+        );
+        // The CLI reads the same argv back as a note that has no question of its own.
+        let parsed = crate::cli::args::parse_ask(&argv, crate::i18n::Lang::En, None).unwrap();
+        assert!(parsed.is_async);
+        assert_eq!(parsed.message_files, vec!["/tmp/a.png"]);
+        assert_eq!(
+            parsed.message_text,
+            "The cache key was stale; fixing it next."
+        );
+
+        // Files alone are a note too, and `false` is the same call as an omitted flag.
+        let files_only = params(json!({ "async": true, "files": ["/tmp/a.png"] }));
+        assert_eq!(build_argv(&files_only), vec!["--async", "-f", "/tmp/a.png"]);
+        let ordinary = params(json!({ "message": "Continue?", "async": false }));
+        assert_eq!(build_argv(&ordinary), vec!["Continue?"]);
+    }
+
+    #[test]
+    fn async_is_public_in_the_hook_fingerprint_only_when_true() {
+        let note = params(json!({ "message": "FYI", "async": true }));
+        assert_eq!(
+            ask_arguments_value(&note),
+            json!({ "message": "FYI", "async": true })
+        );
+        for ordinary in [
+            json!({ "message": "FYI" }),
+            json!({ "message": "FYI", "async": false }),
+        ] {
+            assert_eq!(
+                ask_arguments_value(&params(ordinary)),
+                json!({ "message": "FYI" })
+            );
+        }
+        // A hook that sees the raw tool input hashes the same shape the MCP handler does.
+        let raw = json!({ "message": "FYI", "async": true });
+        assert_eq!(
+            crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
+            Some(crate::context_binding::canonical_arguments_sha256(
+                &ask_arguments_value(&note)
+            ))
+        );
+        assert_ne!(
+            crate::context_binding::canonical_tool_arguments_sha256("ask", &raw),
+            crate::context_binding::canonical_tool_arguments_sha256(
+                "ask",
+                &json!({ "message": "FYI" })
+            )
         );
     }
 
@@ -2711,6 +2895,38 @@ mod tests {
             assert!(description.contains(marker), "{marker}");
         }
         assert!(description.contains("# Q1"));
+    }
+
+    #[test]
+    fn ask_offers_async_as_a_non_blocking_note() {
+        // docs/specs/agent-notes.md §4.4: the property is named `async`, and both the tool description and
+        // the property description say a note needs no answer and returns immediately.
+        let server = AskServer::new();
+        let tool = server.tool_router.get("ask").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert!(schema
+            .pointer("/properties/async/type")
+            .unwrap()
+            .to_string()
+            .contains("boolean"));
+        // Doc comments keep their line breaks, so compare with the whitespace collapsed.
+        let property = schema
+            .pointer("/properties/async/description")
+            .and_then(Value::as_str)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(property.contains("non-blocking note that needs no answer"));
+        assert!(property.contains("not for questions, decisions or task completion"));
+        assert!(schema
+            .get("required")
+            .is_none_or(|required| !required.to_string().contains("async")));
+
+        let description = tool.description.clone().unwrap_or_default();
+        assert!(description.contains(
+            "Set `async: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately."
+        ));
     }
 
     #[test]
