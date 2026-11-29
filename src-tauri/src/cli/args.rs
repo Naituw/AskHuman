@@ -61,11 +61,15 @@ pub struct AskArgs {
 /// `stdin_message`：`Some` 表示命令行含 `--stdin`（值为已读好的 stdin 内容）；
 /// `None` 表示未给 `--stdin`。
 ///
+/// `notes`：留言开关（`experimental.agentNotes`，docs/specs/agent-notes.md D24）。关闭时
+/// `--async` 不存在——和任何未知选项一样报错，与留言出现之前的行为一致。
+///
 /// 失败时返回按 `lang` 本地化的错误描述。
 pub fn parse_ask(
     args: &[String],
     lang: crate::i18n::Lang,
     stdin_message: Option<String>,
+    notes: bool,
 ) -> Result<AskArgs, String> {
     use crate::i18n::tr;
     let mut message_text = String::new();
@@ -168,7 +172,7 @@ pub fn parse_ask(
                 whats_next = true;
                 i += 1;
             }
-            "--async" => {
+            "--async" if notes => {
                 is_async = true;
                 i += 1;
             }
@@ -298,12 +302,18 @@ mod tests {
 
     #[test]
     fn async_retains_its_content_as_the_message() {
-        let positional =
-            parse_ask(&v(&["--async", "note", "-f", "proof.md"]), Lang::En, None).unwrap();
+        let positional = parse_ask(
+            &v(&["--async", "note", "-f", "proof.md"]),
+            Lang::En,
+            None,
+            true,
+        )
+        .unwrap();
         let piped = parse_ask(
             &v(&["--stdin", "-f", "proof.md", "--async"]),
             Lang::En,
             Some("note".into()),
+            true,
         )
         .unwrap();
         assert_eq!(positional, piped);
@@ -311,8 +321,30 @@ mod tests {
         assert_eq!(positional.message_text, "note");
         assert_eq!(positional.message_files, ["proof.md"]);
         assert!(positional.questions.is_empty());
-        assert!(parse_ask(&v(&["--async", "-f", "proof.md"]), Lang::En, None).is_ok());
-        assert!(parse_ask(&v(&["--async"]), Lang::En, None).is_err());
+        assert!(parse_ask(&v(&["--async", "-f", "proof.md"]), Lang::En, None, true).is_ok());
+        assert!(parse_ask(&v(&["--async"]), Lang::En, None, true).is_err());
+    }
+
+    #[test]
+    fn async_does_not_exist_while_notes_are_off() {
+        // Docs/specs/agent-notes.md D24: with the switch off the parser answers exactly as it does
+        // for any option it does not know, so an Agent that still remembers --async learns nothing new.
+        for lang in [Lang::En, Lang::Zh] {
+            for args in [
+                v(&["--async", "note"]),
+                v(&["note", "--async"]),
+                v(&["--async", "-f", "proof.md"]),
+            ] {
+                assert_eq!(
+                    parse_ask(&args, lang, None, false).unwrap_err(),
+                    crate::i18n::tr(lang, "cli.unknownOptionColon").replace("{opt}", "--async"),
+                );
+            }
+        }
+        // Everything else parses as before.
+        let ask = parse_ask(&v(&["-q", "Continue?", "-o", "Yes"]), Lang::En, None, false).unwrap();
+        assert!(!ask.is_async);
+        assert_eq!(ask.questions.len(), 1);
     }
 
     #[test]
@@ -333,7 +365,7 @@ mod tests {
                 let mut args = v(&["--async", "note"]);
                 args.extend(v(flags));
                 assert_eq!(
-                    parse_ask(&args, lang, None).unwrap_err(),
+                    parse_ask(&args, lang, None, true).unwrap_err(),
                     crate::i18n::tr(lang, "cli.asyncConflict").replace("{opt}", option),
                 );
             }
@@ -353,12 +385,12 @@ mod tests {
 
     // 解析逻辑与语言无关：测试统一用英文（源语言）。
     fn pa(args: &[String]) -> Result<AskArgs, String> {
-        parse_ask(args, Lang::En, None)
+        parse_ask(args, Lang::En, None, true)
     }
 
     // 带 stdin 内容（模拟命令行含 --stdin、内容已由 IO 层读好）。
     fn pas(args: &[String], stdin: &str) -> Result<AskArgs, String> {
-        parse_ask(args, Lang::En, Some(stdin.to_string()))
+        parse_ask(args, Lang::En, Some(stdin.to_string()), true)
     }
 
     #[test]

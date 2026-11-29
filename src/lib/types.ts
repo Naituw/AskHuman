@@ -1184,6 +1184,11 @@ export interface ExperimentalConfig {
   enabled: boolean;
   /** 多问题弹窗纵向同时显示所有问题（默认开；关 = 旧版一次一题）。 */
   verticalQuestions: boolean;
+  /**
+   * Agent 留言（`AskHuman --async`，docs/specs/agent-notes.md D24）。默认关；关 = 留言出现之前的行为。
+   * 与 `enabled`（只决定是否显示「实验」Tab）互相独立。
+   */
+  agentNotes: boolean;
 }
 
 /** iCloud todo sync settings (the on/off switch is a marker file, not config; spec todo-sync §8). */

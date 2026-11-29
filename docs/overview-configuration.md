@@ -11,7 +11,8 @@
 ## 字段地图
 
 - `cursorDesktop.endEscalationsWhileAway` 默认 `false`。Cursor 集成里的「离开时汇报后结束」
-  开关让有效离开状态下带理由的升级留成一条[留言](specs/agent-notes.md)，立即返回结束回执，回来后在当前列表点「已收到」，也可以回复。
+  开关让有效离开状态下带理由的升级留成一条[留言](specs/agent-notes.md)，立即返回结束回执，回来后在当前列表点「已收到」，也可以回复
+  （「Agent 留言」总开关 `experimental.agentNotes` 关着时，它留成旧的「待阅汇报」卡，点「已阅」）。
   ⚡ 自动待办先执行。普通 ask 和 whats_next 共用此规则，详见
   [带理由升级 §9](specs/away-completion-guidance.md#9-cursor-离开升级转留言)。
 - `cursorDesktop.suppressBackgroundCompletionFollowUp`：默认 `false`，字段名沿用；一个开关管 Cursor
@@ -43,7 +44,8 @@
 - `agentTasks.enabled`：是否允许从手机（iPhone App 的「新任务」）/ IM（`/new`）创建电脑端 Agent 任务（设置里叫「允许从手机 / IM 创建 Agent 任务」），默认 `false`；允许会强制 `daemonLifecycle=keepalive` 并同步 daemon 登录项。它是全局一项，设置里有两处入口，效果相同：每个已启用的远程渠道卡片（Telegram / 钉钉 / 飞书 / Slack / iOS App）底部的开关，以及「高级」Tab；`AskHuman setup` 向导（GUI 在远程回答之后有一屏确认页，只问允不允许，用一张渠道 → Agent 的示意图说明「允许后，你选的这些渠道就能远程创建这些 Agent 的任务」，不检查现在能不能启动；没配远程渠道也会出现，因为这项设置不属于任何渠道；文字版是同一个问题）也能允许（`docs/specs/onboarding.md` D25）。「能不能启动」只有一个判定（`integrations/agent_start.rs`）：Agent CLI 就绪，或 Codex 桌面 App / Cursor Agents 窗口路线可用；手机、IM 与「高级」页的就绪矩阵读它，向导不读。
 - `agentTasks.permissionPrompt`：`ask|agent-default|yolo`，默认 `ask`
 - `agentTasks.cursorMax.{policy, plan}`：Cursor Max 模式控制。`policy` 为 `enforce-off`（默认，创建任务时强制关闭 Max）或 `inherit`（沿用 Cursor 当前设置，不干预）；`plan` 为 `auto`（默认，读 Cursor 的本地数据判断）、`legacy` 或 `token-based`（新计划无 Max，全部隐藏且不干预）；每次启动读取，改后立即生效
-- `experimental.enabled`：显示实验区，默认 `false`（当前实验区里是 iCloud 待办同步卡；iOS 渠道不受它控制，2026-11-22 起它的卡片、`channel ios …`、`channel list` 与帮助都对所有人可用）
+- `experimental.enabled`：显示实验区，默认 `false`（当前实验区里是「Agent 留言」开关与 iCloud 待办同步卡；iOS 渠道不受它控制，2026-11-22 起它的卡片、`channel ios …`、`channel list` 与帮助都对所有人可用）
+- `experimental.agentNotes`：Agent 留言（`AskHuman --async`，MCP `ask` 的 `async: true`）的总开关，默认 `false`，设置「实验」页第一张卡「Agent 留言」。与 `experimental.enabled`（只管实验页显不显示）互相独立：显式写 `agentNotes: true` 而不开实验页也生效。关闭时 AskHuman 等于 v0.18.2：Agent 不会被告知有 `--async`、解析按未知选项拒绝它、Cursor 离开汇报用旧的「待阅汇报」卡、排队的插话不并进答案；只管创建，已有的留言照常显示与回复。CLI / MCP 读盘（`AppConfig::agent_notes_enabled()`，不碰钥匙串），Daemon 读热加载的快照；MCP 的工具目录在会话开始时固定，所以对 MCP 只影响之后新开的会话（规格 [agent-notes D24](specs/agent-notes.md)）
 - `experimental.verticalQuestions`：多问题纵向同时显示全部问题，默认 `true`（设置「通用」Tab 可关回旧版一次一题；配置键沿用 `experimental.` 前缀）。2026-10-17 起出厂默认由关改为开：新配置与缺该字段的旧配置跟随新默认，已落盘的显式值（含 `false`）不迁移
 
 ## 读取入口

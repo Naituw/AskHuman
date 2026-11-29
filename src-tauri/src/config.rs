@@ -617,6 +617,11 @@ pub struct ExperimentalConfig {
     /// 多问题弹窗是否「纵向同时显示所有问题」（默认开 = 按顺序纵向平铺全部问题；关 = 旧版「一次一题 + 上/下一步」）。
     /// 只有新配置和缺该字段的旧配置走默认；已落盘的显式值（含 `false`）保持不变。
     pub vertical_questions: bool,
+    /// Agent notes (`--async`, docs/specs/agent-notes.md D24): default off. Off means AskHuman
+    /// behaves as before notes existed: Agents are not told about `--async`, the parser refuses it,
+    /// Cursor away reports keep their old card and queued messages wait for the next tool call.
+    /// Independent of `enabled`, which only shows the Experimental tab.
+    pub agent_notes: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -625,7 +630,16 @@ impl Default for ExperimentalConfig {
             enabled: false,
             // 老配置缺该字段时（容器级 `#[serde(default)]` 回退到此）按开处理。
             vertical_questions: true,
+            agent_notes: false,
         }
+    }
+}
+
+impl AppConfig {
+    /// Whether Agents may send notes. Read straight from the config file for the processes that
+    /// have no daemon state (the CLI and the MCP server); it never touches the keychain.
+    pub fn agent_notes_enabled() -> bool {
+        Self::load_without_secrets().experimental.agent_notes
     }
 }
 
@@ -1279,6 +1293,30 @@ mod tests {
         let roundtrip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&explicit_off).unwrap()).unwrap();
         assert!(!roundtrip.experimental.vertical_questions);
+    }
+
+    #[test]
+    fn agent_notes_are_off_unless_switched_on_and_independent_of_the_experimental_tab() {
+        // Factory default and every older config: off.
+        assert!(!AppConfig::default().experimental.agent_notes);
+        let no_section: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!no_section.experimental.agent_notes);
+        let no_field: AppConfig =
+            serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
+        assert!(no_field.experimental.enabled && !no_field.experimental.agent_notes);
+
+        // The switch is its own key: it neither needs nor implies the tab switch.
+        let on: AppConfig =
+            serde_json::from_str(r#"{"experimental":{"agentNotes":true}}"#).unwrap();
+        assert!(on.experimental.agent_notes && !on.experimental.enabled);
+        let roundtrip: AppConfig =
+            serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(roundtrip.experimental.agent_notes);
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["experimental"]["agentNotes"], true);
+
+        // The sibling defaults are untouched.
+        assert!(on.experimental.vertical_questions);
     }
 
     #[test]

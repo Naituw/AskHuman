@@ -88,6 +88,19 @@ const ASK_LEADING_FLAGS: &[&str] = &[
     "--escalate",
 ];
 
+/// Whether the Agent-notes switch is on (`experimental.agentNotes`, docs/specs/agent-notes.md D24).
+/// Read when asked, so a help text or an error always reflects the switch as it is now.
+fn notes_on() -> bool {
+    crate::config::AppConfig::agent_notes_enabled()
+}
+
+/// Whether `flag` starts an ask when it comes first. `--async` only exists while notes are on, so
+/// with the switch off it is rejected like any other unknown option (the config is read only when
+/// that flag actually shows up).
+fn is_ask_leading_flag(flag: &str) -> bool {
+    ASK_LEADING_FLAGS.contains(&flag) && (flag != "--async" || notes_on())
+}
+
 /// 入口分发：在创建任何窗口前按 argv 分流。
 pub fn dispatch() {
     let mut cursor_args = std::env::args_os().skip(1);
@@ -163,7 +176,7 @@ pub fn dispatch() {
             "{}\n",
             i18n::tr(lang, "cli.seeAgentHelp").replace("{prog}", &help::program_name())
         );
-        print_line(&help::help_text(lang));
+        print_line(&help::help_text(lang, notes_on()));
         // A person at a terminal who has not connected any Agent yet gets one line pointing to
         // `setup`; an Agent's call (no terminal) never sees it. The exit code stays 1.
         setup_cmd::print_welcome_if_due(lang);
@@ -242,7 +255,7 @@ pub fn dispatch() {
             }
         }
         "--help" | "-h" => {
-            print_line(&help::help_text(lang));
+            print_line(&help::help_text(lang, notes_on()));
             exit(0);
         }
         "--version" | "-v" => {
@@ -250,7 +263,7 @@ pub fn dispatch() {
             exit(0);
         }
         "--agent-help" => {
-            print_line(&help::agent_help_text(lang));
+            print_line(&help::agent_help_text(lang, notes_on()));
             exit(0);
         }
         "--show-last" => {
@@ -664,7 +677,7 @@ pub fn dispatch() {
         // 由 `parse_ask` 给出精确错误（如缺少问题内容、选项需在问题之后）。
         first
             if first.starts_with('-')
-                && !ASK_LEADING_FLAGS.contains(&first)
+                && !is_ask_leading_flag(first)
                 && !first.starts_with("--escalate=") =>
         {
             eprintln!(
@@ -672,7 +685,7 @@ pub fn dispatch() {
                 i18n::err_prefix(lang),
                 i18n::tr(lang, "cli.unknownOption").replace("{opt}", first)
             );
-            print_line(&help::agent_help_text(lang));
+            print_line(&help::agent_help_text(lang, notes_on()));
             exit(1);
         }
         _ => match parse_ask_with_stdin(&argv[1..], lang) {
@@ -809,7 +822,7 @@ pub fn dispatch() {
             }
             Err(e) => {
                 eprintln!("{}{}\n", i18n::err_prefix(lang), e);
-                print_line(&help::agent_help_text(lang));
+                print_line(&help::agent_help_text(lang, notes_on()));
                 exit(1);
             }
         },
@@ -1125,7 +1138,9 @@ fn parse_ask_with_stdin(args: &[String], lang: Lang) -> Result<args::AskArgs, St
     } else {
         None
     };
-    args::parse_ask(args, lang, stdin_message)
+    // The switch only matters to a command line that carries `--async`; the others never read it.
+    let notes = !args.iter().any(|a| a == "--async") || notes_on();
+    args::parse_ask(args, lang, stdin_message, notes)
 }
 
 /// 读取标准输入作为 Message 文本（`--stdin`）。
@@ -1208,6 +1223,7 @@ mod tests {
                 ],
                 lang,
                 Some("stdin".to_string()),
+                true,
             )
             .err()
             .unwrap_or_default();
