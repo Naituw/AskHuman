@@ -130,10 +130,15 @@ extension PhoneEngine {
         await sendPushHandle(to: macId)
         // The Mac forgets who watches its todos with the connection.
         await reopenTodoWatch(macId)
+        // The ledger goes along with the handshake only when this Mac has not had it for a while (or at all, in this
+        // process); a session inside the interval leaves it pending for the timer.
         if ack.caps.trafficUsage {
-            trafficSentAt[macId] = nil
             trafficPending.insert(macId)
-            await flushTraffic(macId)
+            if trafficDue(macId) {
+                await flushTraffic(macId)
+            } else {
+                scheduleTraffic(macId)
+            }
         }
     }
 
@@ -211,6 +216,7 @@ extension PhoneEngine {
         cancelTimer("traffic." + macId)
         trafficPending.remove(macId)
         trafficSentAt[macId] = nil
+        trafficAskedAt[macId] = nil
         lastRepairAt[macId] = nil
         vault.removePairing(macId: macId)
         store.forget(macId: macId)

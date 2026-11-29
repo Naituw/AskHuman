@@ -141,7 +141,12 @@ struct AnswerScreen: View {
                         withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("todo-\(key)", anchor: .center) }
                     }
                 }
-                .onDisappear { picker?.clearTransient() }
+                // The queue follows the Mac's comings and goings only while this page is the one on screen.
+                .onAppear { picker?.setOnScreen(true) }
+                .onDisappear {
+                    picker?.clearTransient()
+                    picker?.setOnScreen(false)
+                }
                 // The Mac refused the answer because a picked todo is gone: the queue is read again (and what
                 // is gone is let go of), and the notice says what to do.
                 .onChange(of: item.state) { _, state in

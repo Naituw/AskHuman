@@ -12,6 +12,10 @@ class E2ECase: XCTestCase {
     var mac: MacInstance!
     var phone: E2EPhone!
 
+    /// How long the phone leaves between two ledger updates to the same Mac (`EngineConfig.trafficInterval`); a test of
+    /// what is forwarded between Macs shortens it.
+    var trafficInterval: TimeInterval { EngineConfig.defaultTrafficInterval }
+
     override func setUp() async throws {
         environment = try E2EEnvironment.current()
         if environment.usesRealServices {
@@ -20,7 +24,7 @@ class E2ECase: XCTestCase {
             broker = try await LocalBroker(environment: environment)
         }
         mac = try await MacInstance(environment: environment, broker: broker)
-        phone = E2EPhone(bundleId: environment.phoneBundleId)
+        phone = E2EPhone(bundleId: environment.phoneBundleId, trafficInterval: trafficInterval)
     }
 
     override func tearDown() async throws {

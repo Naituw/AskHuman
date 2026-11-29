@@ -1,6 +1,11 @@
 use super::*;
 use crate::ios::traffic::{broker_id, merge, month_start, DeviceKind, TrafficRecord};
 
+/// The least time between two ledger sends to the same phone that nothing asked for (docs/specs/ios-traffic.md). The
+/// ledger is a running total whose only readers are a monthly reminder and a usage page, so it does not follow the
+/// traffic; a phone that opens the usage page asks for a fresh one (`wire::TrafficSync::want`).
+pub(super) const TRAFFIC_MIN_INTERVAL_MS: i64 = 30 * 60_000;
+
 impl Actor {
     pub(super) fn current_traffic(&self) -> Traffic {
         if self.store.state.traffic.month == month_of(self.now()) {
@@ -256,6 +261,19 @@ impl Actor {
             }
         }
         self.persist_traffic();
+        // The phone asked (its usage page is open, or it just started and may have lost its counters): answer now,
+        // whether or not the merge changed anything. The answer does not ask in turn.
+        if sync.want {
+            self.send_traffic(phone_id);
+        }
+    }
+
+    /// Whether the phone has not been sent the ledger for `TRAFFIC_MIN_INTERVAL_MS` (or at all since the daemon started).
+    pub(super) fn traffic_due(&self, phone_id: &str, now: i64) -> bool {
+        self.rt.get(phone_id).is_some_and(|rt| {
+            rt.traffic_sent_at
+                .is_none_or(|at| now - at >= TRAFFIC_MIN_INTERVAL_MS)
+        })
     }
 
     pub(super) fn send_traffic(&mut self, phone_id: &str) {
@@ -272,6 +290,7 @@ impl Actor {
                 phone_id,
                 &wire::TrafficSync {
                     records: batch.to_vec(),
+                    want: false,
                 },
             );
         }
@@ -290,11 +309,10 @@ impl Actor {
             .live_phones()
             .into_iter()
             .filter(|id| {
-                self.rt.get(id).is_some_and(|rt| {
-                    rt.traffic_sync
-                        && rt.traffic_pending
-                        && rt.traffic_sent_at.is_none_or(|at| now - at >= 60_000)
-                })
+                self.rt
+                    .get(id)
+                    .is_some_and(|rt| rt.traffic_sync && rt.traffic_pending)
+                    && self.traffic_due(id, now)
             })
             .collect();
         // Keep pending for peers that have not reached their next update slot yet.

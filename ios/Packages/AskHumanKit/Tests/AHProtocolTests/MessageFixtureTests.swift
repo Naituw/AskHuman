@@ -31,6 +31,38 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertEqual(seen, Set(MessageRegistry.all.map { $0.type }))
     }
 
+    /// `traffic.usage` is not in the registry the test above walks, so its samples are their own list: each decodes into the
+    /// typed model and encodes back to the same JSON value, with `want` omitted when false.
+    func testTrafficUsageSamplesRoundTrip() throws {
+        let fx = try Fixtures.json("messages.json")
+        let samples = try XCTUnwrap(fx["trafficUsageSamples"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(samples.count, 3)
+        var names = Set<String>()
+        for sample in samples {
+            let name = try XCTUnwrap(sample["name"] as? String)
+            XCTAssertEqual(sample["type"] as? String, TrafficSync.type, name)
+            let data = try JSONSerialization.data(withJSONObject: sample["body"] as Any)
+            let body = try AHJSON.decoder.decode(JSONValue.self, from: data)
+            let sync = try AHJSON.decoder.decode(TrafficSync.self, from: data)
+            XCTAssertEqual(try AHJSON.tree(sync), body, name)
+            switch name {
+            case "update": XCTAssertTrue(!sync.want && !sync.records.isEmpty, name)
+            case "update-that-asks": XCTAssertTrue(sync.want && !sync.records.isEmpty, name)
+            case "request": XCTAssertTrue(sync.want && sync.records.isEmpty, name)
+            default: XCTFail("a sample without an expectation: \(name)")
+            }
+            names.insert(name)
+        }
+        XCTAssertEqual(names.count, samples.count, "duplicate sample name")
+    }
+
+    func testTheAskOfATrafficUpdateIsOmittedWhenItIsNotMade() throws {
+        XCTAssertEqual(try AHJSON.tree(TrafficSync(records: [])), .object(["records": .array([])]))
+        XCTAssertEqual(try AHJSON.tree(TrafficSync(records: [], want: true)), .object(["records": .array([]), "want": .bool(true)]))
+        let old = try AHJSON.decoder.decode(TrafficSync.self, from: Data(#"{"records":[]}"#.utf8))
+        XCTAssertFalse(old.want, "an update from before the field is a plain update")
+    }
+
     func testUnknownTypesAndBadShapesAreRejected() {
         XCTAssertNil(MessageRegistry.normalize(type: "nope", body: .object([:])))
         guard case .failure = MessageRegistry.normalize(type: "answer.ack", body: .object(["status": .string("accepted")]))! else {

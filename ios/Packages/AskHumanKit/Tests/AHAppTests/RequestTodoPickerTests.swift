@@ -686,6 +686,7 @@ final class RequestTodoPickerTests: XCTestCase {
     func testTheQueueStaysOnScreenWhileTheMacIsAwayAndIsReadAgainWhenItIsBack() async throws {
         await make()
         let picker = try await loaded("req-migration")
+        picker.setOnScreen(true)
         let composer = try composer(of: "req-migration")
         await backend.setLink(.macOffline, for: home)
         await eventually("the Mac to be seen going") { self.app.state.macs.first { $0.id == self.home }?.link == .macOffline }
@@ -696,6 +697,61 @@ final class RequestTodoPickerTests: XCTestCase {
         await backend.simulateTodoGone(macId: home, projectKey: projectKey, todoId: "todo-pick-7")
         await backend.setLink(.online, for: home)
         await eventually("the queue to be read again when the Mac is back") { picker.count == 6 }
+    }
+
+    /// The Mac goes and comes back, with a todo of the project gone meanwhile, and the page of a request that is not open
+    /// reads nothing: the request waits in the inbox, and nobody looks at its list.
+    private func macComesBackWithATodoGone() async {
+        await backend.setLink(.macOffline, for: home)
+        await eventually("the Mac to be seen going") { self.app.state.macs.first { $0.id == self.home }?.link == .macOffline }
+        await backend.simulateTodoGone(macId: home, projectKey: projectKey, todoId: "todo-pick-7")
+        await backend.setLink(.online, for: home)
+        await eventually("the Mac to be seen back") { self.app.state.macs.first { $0.id == self.home }?.link == .online }
+        // Long enough for a read that was started (the mock Mac takes about a tenth of a second to answer).
+        try? await Task.sleep(for: .milliseconds(400))
+    }
+
+    func testAPageThatIsNotOnScreenDoesNotReadItsQueueWhenTheMacComesBack() async throws {
+        await make()
+        let picker = try await loaded("req-migration")
+        picker.setOnScreen(true)
+        picker.setOnScreen(false)
+        await macComesBackWithATodoGone()
+        XCTAssertEqual(picker.count, 7, "nobody was looking: the queue was not read")
+        XCTAssertEqual(picker.phase, .loaded)
+        XCTAssertTrue(picker.isVisible, "what was read stays as it was")
+    }
+
+    func testAPageThatOpensReadsTheQueueAndThenFollowsTheMacAgain() async throws {
+        await make()
+        let picker = try await loaded("req-migration")
+        await macComesBackWithATodoGone()
+        XCTAssertEqual(picker.count, 7)
+
+        // The page opens: the screen reads the queue, and from here the picker follows the Mac.
+        picker.setOnScreen(true)
+        await picker.load()
+        XCTAssertEqual(picker.count, 6)
+        await backend.simulateTodoGone(macId: home, projectKey: projectKey, todoId: "todo-pick-6")
+        await backend.setLink(.macOffline, for: home)
+        await eventually("the Mac to be seen going") { self.app.state.macs.first { $0.id == self.home }?.link == .macOffline }
+        await backend.setLink(.online, for: home)
+        await eventually("the queue to be read again when the Mac is back") { picker.count == 5 }
+    }
+
+    func testAPickThatWentWhilePageWasNotOnScreenIsLetGoOfWhenItOpens() async throws {
+        await make()
+        let picker = try await loaded("req-migration")
+        let composer = try composer(of: "req-migration")
+        picker.toggle("todo-pick-2")
+        picker.toggle("todo-pick-7")
+        XCTAssertEqual(composer.todoIds, ["todo-pick-2", "todo-pick-7"])
+        await macComesBackWithATodoGone()
+        XCTAssertEqual(composer.todoIds, ["todo-pick-2", "todo-pick-7"], "nothing looked at the queue, so the pick is still there")
+
+        picker.setOnScreen(true)
+        await picker.load()
+        XCTAssertEqual(composer.todoIds, ["todo-pick-2"], "reading the queue lets go of the todo that is gone")
     }
 
     func testAnUnansweredReadFallsBackToWhatTheQuestionCarries() async throws {

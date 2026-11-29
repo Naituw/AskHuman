@@ -15,10 +15,16 @@ public struct EngineConfig: Sendable {
     public var allowPlainLoopback: Bool
     /// Where downloaded attachments are kept.
     public var assetDirectory: URL
+    /// The least time between two ledger sends to the same Mac that nothing asked for (docs/specs/ios-traffic.md). The
+    /// ledger is a running total whose only readers are a monthly reminder and a usage page, so it does not follow the
+    /// traffic; the usage page asks the Macs for a fresh one when it opens (`refreshTraffic`). Tests shorten it.
+    public var trafficInterval: TimeInterval
+
+    public static let defaultTrafficInterval: TimeInterval = 30 * 60
 
     public init(
         deviceName: String, appVersion: String, bundleId: String, pushEnv: String, allowPlainLoopback: Bool,
-        assetDirectory: URL
+        assetDirectory: URL, trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval
     ) {
         self.deviceName = deviceName
         self.appVersion = appVersion
@@ -26,6 +32,7 @@ public struct EngineConfig: Sendable {
         self.pushEnv = pushEnv
         self.allowPlainLoopback = allowPlainLoopback
         self.assetDirectory = assetDirectory
+        self.trafficInterval = trafficInterval
     }
 }
 
@@ -90,7 +97,12 @@ public actor PhoneEngine: RemoteBackend {
     var trafficLedger = TrafficLedger()
     var trafficStorageIssue = false
     var trafficPending: Set<String> = []
+    /// When each Mac was last sent this phone's ledger by this process. It outlives the Macs' handshakes: the ledger is
+    /// not sent at every session, only when `EngineConfig.trafficInterval` has passed. Empty for a Mac until the first send.
     var trafficSentAt: [String: Date] = [:]
+    /// When each Mac was last asked for its records (`refreshTraffic`), so that a page that is opened again and again
+    /// asks once a minute at most.
+    var trafficAskedAt: [String: Date] = [:]
     var announcedPhoneTraffic: [String: TrafficRecord] = [:]
     var pairingFlow: PairingFlow?
     /// Latest presence of every Mac device seen on this connection (also those not paired yet).
