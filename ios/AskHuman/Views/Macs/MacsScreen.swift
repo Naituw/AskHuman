@@ -150,6 +150,11 @@ private struct MacsList: View {
         }
         .onChange(of: deviceName) { _, _ in }
         .onDisappear { saveDeviceName() }
+        // The usage section is part of this page. The Macs do not send their records on every session, so they are asked
+        // when the page opens, and again when one of them becomes ready while it is open.
+        .task(id: store.macs.filter { $0.link == .online && $0.caps.trafficUsage }.map(\.id)) {
+            await store.refreshTraffic()
+        }
     }
 
     @ViewBuilder

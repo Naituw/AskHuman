@@ -23,4 +23,10 @@ extension AppStore {
         guard let stats = trafficThisMonth, let shown = trafficReminder else { return }
         closedTrafficReminder = ClosedTrafficReminder(month: stats.month, gigabytes: shown.gigabytes)
     }
+
+    /// The usage page is on screen: asks the Macs for their records now, so what it shows is as new as they can say
+    /// (`RemoteBackend.refreshTraffic`).
+    public func refreshTraffic() async {
+        await backend.refreshTraffic()
+    }
 }

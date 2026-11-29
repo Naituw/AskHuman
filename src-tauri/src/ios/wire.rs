@@ -2891,5 +2891,10 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct TrafficSync {
     pub records: Vec<super::traffic::TrafficRecord>,
+    /// The sender asks the receiver to answer with its own records now, instead of at its next update slot
+    /// (docs/specs/ios-traffic.md). Only a phone sets it, and a reply never carries it. A peer from before this
+    /// field ignores it and answers on its own schedule.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub want: bool,
 }
 msg!(TrafficSync, "traffic.usage");

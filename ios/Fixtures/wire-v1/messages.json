@@ -345,5 +345,16 @@
     {"type": "asset.get", "name": "preview", "body": {"assetId": "a1", "from": 0, "count": 4, "variant": "preview"}},
     {"type": "asset.chunk", "name": "preview-first", "body": {"assetId": "a1", "index": 0, "total": 1, "size": 77000, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "variant": "preview", "data": "AAEC"}},
     {"type": "asset.chunk", "name": "original-instead", "body": {"assetId": "a1", "index": 0, "total": 3, "size": 400000, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "variant": "original", "data": "AAEC"}}
+  ],
+  "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
+  "trafficUsageSamples": [
+    {"type": "traffic.usage", "name": "update", "body": {"records": [
+      {"deviceKind": "mac", "broker": "broker.example.com", "macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "updatedAt": 1792900000000, "macName": "Home Mac", "month": "2026-11", "bytesIn": 1200, "bytesOut": 3400, "msgsIn": 5, "msgsOut": 9},
+      {"deviceKind": "phone", "recordedFrom": 1792000000000, "uncertain": true, "broker": "broker.example.com", "macId": "3qjxfkln6hdpmcvbtzaswe4r5y", "updatedAt": 1792900001000, "macName": "Wutian iPhone", "month": "2026-11", "bytesIn": 70000, "bytesOut": 8000, "msgsIn": 80, "msgsOut": 12}
+    ]}},
+    {"type": "traffic.usage", "name": "update-that-asks", "body": {"want": true, "records": [
+      {"deviceKind": "phone", "broker": "broker.example.com", "macId": "3qjxfkln6hdpmcvbtzaswe4r5y", "updatedAt": 1792900001000, "month": "2026-11", "bytesIn": 70000, "bytesOut": 8000, "msgsIn": 80, "msgsOut": 12}
+    ]}},
+    {"type": "traffic.usage", "name": "request", "body": {"records": [], "want": true}}
   ]
 }

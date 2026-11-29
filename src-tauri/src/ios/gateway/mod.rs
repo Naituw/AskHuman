@@ -620,6 +620,9 @@ pub(crate) struct PhoneRt {
     /// Time of the last accepted `hello` of the current online session.
     pub hello_at: Option<i64>,
     pub traffic_sync: bool,
+    /// When this phone was last sent the usage ledger. It outlives the phone's `hello`s: the ledger is not sent at every
+    /// session, only when `TRAFFIC_MIN_INTERVAL_MS` has passed (docs/specs/ios-traffic.md). Empty until the first send
+    /// since the daemon started.
     pub traffic_sent_at: Option<i64>,
     pub traffic_pending: bool,
     /// The phone said in its last `hello` that it merges lean watch frames (`wire::Hello::lean_watch`).
@@ -1590,7 +1593,6 @@ impl Actor {
         if let Some(rt) = self.rt.get_mut(phone_id) {
             rt.hello_at = Some(now);
             rt.traffic_sync = hello.traffic_usage && caps.traffic_usage;
-            rt.traffic_sent_at = None;
             rt.lean_watch = hello.lean_watch;
             rt.lean_agents = hello.lean_agents && caps.lean_agents;
             rt.compression = hello.compression;
@@ -1616,7 +1618,11 @@ impl Actor {
         };
         self.send(phone_id, &ack);
         self.send_snapshots(phone_id);
-        self.send_traffic(phone_id);
+        // The ledger only goes along when the phone has not had it for a while. Otherwise it waits for the tick (the
+        // hello itself already marked it pending), or for the phone to ask.
+        if self.traffic_due(phone_id, self.now()) {
+            self.send_traffic(phone_id);
+        }
     }
 
     /// The current state of every stream, as the phone gets it after `hello`.

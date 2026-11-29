@@ -42,16 +42,32 @@ extension PhoneEngine {
         }
     }
 
+    /// How long after a send that did not go out the next try is made. The interval is far too long for that.
+    static let trafficRetryDelay: TimeInterval = 60
+    /// The least time between two requests for a Mac's records (`refreshTraffic`).
+    static let trafficAskInterval: TimeInterval = 60
+
     func scheduleTraffic(_ macId: String) {
         guard timers["traffic." + macId] == nil else { return }
-        let delay = max(0, 60 - clock.now().timeIntervalSince(trafficSentAt[macId] ?? .distantPast))
+        let delay = max(0, config.trafficInterval - clock.now().timeIntervalSince(trafficSentAt[macId] ?? .distantPast))
         after("traffic." + macId, delay) { engine in await engine.flushTraffic(macId) }
+    }
+
+    /// Whether this Mac has not been sent the ledger for `trafficInterval` (or at all, since the process started).
+    func trafficDue(_ macId: String) -> Bool {
+        guard let sentAt = trafficSentAt[macId] else { return true }
+        return clock.now().timeIntervalSince(sentAt) >= config.trafficInterval
     }
 
     func flushTraffic(_ macId: String) async {
         guard foreground, trafficPending.contains(macId), let mac = macs[macId],
               mac.sync.isHandshaken, mac.caps?.trafficUsage == true, let settings = activeSettings else { return }
         trafficPending.remove(macId)
+        // The first update a Mac gets from this process asks it to answer at once. A phone that lost its counters (it was
+        // reinstalled, or restored from an old backup) gets the Mac's copy of them back in this round, and not when the
+        // Mac's interval is over; every later update of the process leaves the Mac to its own schedule.
+        let previous = trafficSentAt[macId]
+        let asks = previous == nil
         trafficSentAt[macId] = clock.now()
         let records = trafficLedger.records(broker: TrafficRecord.brokerId(settings.host), month: Self.month(clock.now())).map { record in
             if record.kind == "phone", record.macId == vault.phoneId() {
@@ -59,13 +75,30 @@ extension PhoneEngine {
             }
             return record
         }
-        for start in stride(from: 0, to: records.count, by: 128) {
-            let batch = Array(records[start..<min(start + 128, records.count)])
-            if !(await send(TrafficSync(records: batch), to: macId)) {
+        var batches = stride(from: 0, to: records.count, by: 128).map { Array(records[$0..<min($0 + 128, records.count)]) }
+        if batches.isEmpty, asks { batches = [[]] }
+        for (index, batch) in batches.enumerated() {
+            if !(await send(TrafficSync(records: batch, want: asks && index == batches.count - 1), to: macId)) {
+                // It did not go out: it is still due (the stamp goes back), and is tried again soon, in place of the timer
+                // that the failed publication itself has just armed for a whole interval.
                 trafficPending.insert(macId)
-                scheduleTraffic(macId)
+                trafficSentAt[macId] = previous
+                after("traffic." + macId, Self.trafficRetryDelay) { engine in await engine.flushTraffic(macId) }
                 return
             }
+        }
+        // The Mac has been asked: a usage page that opens right after need not ask again.
+        if asks { trafficAskedAt[macId] = clock.now() }
+    }
+
+    /// Asks every Mac that keeps the ledger for its records now (`TrafficSync.want`), except those asked less than a
+    /// minute ago: the usage page is open. What this phone itself sends, and when, is not touched.
+    public func refreshTraffic() async {
+        guard foreground else { return }
+        for (id, mac) in macs.sorted(by: { $0.key < $1.key }) where mac.sync.isHandshaken && mac.caps?.trafficUsage == true {
+            if let asked = trafficAskedAt[id], clock.now().timeIntervalSince(asked) < Self.trafficAskInterval { continue }
+            trafficAskedAt[id] = clock.now()
+            _ = await send(TrafficSync(records: [], want: true), to: id)
         }
     }
 

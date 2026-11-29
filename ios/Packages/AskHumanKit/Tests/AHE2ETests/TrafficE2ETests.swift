@@ -4,6 +4,9 @@ import AHStore
 import AHCore
 
 final class TrafficE2ETests: E2ECase {
+    /// Short, so that what the phone forwards from one Mac to the other does not wait half an hour for its slot.
+    override var trafficInterval: TimeInterval { 2 }
+
     func testTwoRealDaemonsExchangeTheirLedgerThroughThePhone() async throws {
         try await pair()
         let other = try await MacInstance(environment: environment, broker: broker, macName: "Office Mac")
@@ -21,14 +24,19 @@ final class TrafficE2ETests: E2ECase {
         }
         await phone.engine.finishPairing()
         await eventually("both Mac counters on phone") { await self.phone.state().brokerTraffic?.records.count == 3 }
-        await phone.engine.setForeground(false)
-        await phone.engine.setForeground(true)
-        await eventually("both daemons hold the union") {
-            let first = (try? await self.mac.status())?["usageRecords"] as? [[String: Any]]
-            let second = (try? await other.status())?["usageRecords"] as? [[String: Any]]
-            return first?.count == 3 && second?.count == 3
-        }
+        // No new session is forced: each Mac was handed what the phone had when it was first sent the ledger, and the
+        // phone forwards what it learned later to the other Mac at the next slot of that Mac.
+        let macIds = Set(phone.vault.pairings().map(\.macId))
+        XCTAssertEqual(macIds.count, 2)
         let firstMac = try XCTUnwrap(mac)
+        await eventually("both daemons hold the union") {
+            for instance in [firstMac, other] {
+                let records = (try? await instance.status())?["usageRecords"] as? [[String: Any]]
+                let owners = Set((records ?? []).compactMap { $0["macId"] as? String })
+                guard records?.count == 3, macIds.isSubset(of: owners) else { return false }
+            }
+            return true
+        }
         for instance in [firstMac, other] {
             let status = try await instance.status()
             let counters = try XCTUnwrap(status["traffic"] as? [String: Any])
@@ -44,5 +52,36 @@ final class TrafficE2ETests: E2ECase {
         XCTAssertEqual(before, 3)
         let after = await phone.state().brokerTraffic?.records.count
         XCTAssertEqual(after, 3)
+    }
+
+    /// A phone that has lost its counters (a reinstall, a restored backup) is paired still, and the Mac handed its ledger
+    /// over with the last handshake and does not again within half an hour. The first update of the new process asks
+    /// for it (`TrafficSync.want`), and the Mac answers at once.
+    func testAPhoneThatLostItsLedgerIsGivenTheMacsAtOnce() async throws {
+        try await pair()
+        let old = try XCTUnwrap(phone)
+        let macId = try unwrap(await old.state().macs.first?.id)
+        await eventually("the Mac's counters on the phone") {
+            await old.state().brokerTraffic?.records.contains { $0.macId == macId } == true
+        }
+        await eventually("this phone's counters on the Mac") {
+            let records = (try? await self.mac.status())?["usageRecords"] as? [[String: Any]]
+            return records?.contains { $0["deviceKind"] as? String == "phone" } == true
+        }
+        await old.engine.setForeground(false)
+        await eventually("the phone to leave") {
+            let phones = (try? await self.mac.jsonArray(["channel", "ios", "devices", "--json"])) ?? []
+            return phones.first?["online"] as? Bool == false
+        }
+
+        // The pairing is in the Keychain (the secrets), the counters were in files that are gone.
+        phone = E2EPhone(secrets: old.secrets, trafficInterval: trafficInterval)
+        await phone.engine.start()
+        await phone.engine.setForeground(true)
+        await eventually("the pairing to be back online") { await self.phone.state().macs.first?.link == .online }
+        await eventually("the Mac's counters, asked for at once") {
+            await self.phone.state().brokerTraffic?.records.contains { $0.macId == macId } == true
+        }
+        withExtendedLifetime(old) {}
     }
 }

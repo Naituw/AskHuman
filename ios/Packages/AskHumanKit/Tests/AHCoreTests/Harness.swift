@@ -21,7 +21,10 @@ final class Harness: @unchecked Sendable {
     private var collected: [EngineEvent] = []
     private var eventTask: Task<Void, Never>?
 
-    init(relay: FakeRelay = FakeRelay(), collectEvents: Bool = true) {
+    init(
+        relay: FakeRelay = FakeRelay(), collectEvents: Bool = true,
+        trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval
+    ) {
         self.relay = relay
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ah-core-\(UUID().uuidString)")
         phone = broker.makeClient()
@@ -31,7 +34,8 @@ final class Harness: @unchecked Sendable {
             vault: vault, store: store, broker: phone, clock: clock, relay: relay,
             config: EngineConfig(
                 deviceName: "Test iPhone", appVersion: "1.0", bundleId: "com.example.app", pushEnv: "dev",
-                allowPlainLoopback: false, assetDirectory: root.appendingPathComponent("assets")
+                allowPlainLoopback: false, assetDirectory: root.appendingPathComponent("assets"),
+                trafficInterval: trafficInterval
             )
         )
         mac = TestMac(broker: broker, user: "u1", clock: clock)

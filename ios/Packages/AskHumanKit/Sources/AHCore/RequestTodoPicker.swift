@@ -104,6 +104,8 @@ public final class RequestTodoPicker {
     @ObservationIgnored private let backend: RemoteBackend
     @ObservationIgnored private let now: @Sendable () -> Date
     private var mac: MacState?
+    /// Whether the request page is on screen (`setOnScreen`).
+    @ObservationIgnored private var onScreen = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var queue: [PendingWrite] = []
     @ObservationIgnored private var drainer: Task<Void, Never>?
@@ -127,11 +129,19 @@ public final class RequestTodoPicker {
     }
 
     /// The Macs have been heard from: what can be picked follows them. A Mac that came back, or that has just
-    /// told what it can do, is asked again.
+    /// told what it can do, is asked again, when the page is on screen. A page that is not (the request waits in the
+    /// inbox, another one is open) reads the queue when it opens, and a pick whose todo has gone since is refused by the
+    /// Mac and let go of (`Wire.todoGone`): reading for a list nobody is looking at would be a request to every Mac that
+    /// comes back, for each request that was ever opened.
     public func update(mac next: MacState?) {
         let couldBefore = canLoad
         mac = next
-        if !couldBefore, canLoad { reload() }
+        if onScreen, !couldBefore, canLoad { reload() }
+    }
+
+    /// The request page is on screen: its queue follows the Mac's comings and goings (`update(mac:)`).
+    public func setOnScreen(_ on: Bool) {
+        onScreen = on
     }
 
     // MARK: what is offered

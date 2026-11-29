@@ -46,5 +46,12 @@ public struct TrafficRecord: Codable, Equatable, Sendable {
 public struct TrafficSync: WireMessage {
     public static let type = "traffic.usage"
     public var records: [TrafficRecord]
-    public init(records: [TrafficRecord]) { self.records = records }
+    /// The sender asks the receiver to answer with its own records now, instead of at its next update slot
+    /// (docs/specs/ios-traffic.md). Only a phone sets it, and a reply never carries it. A Mac from before this field
+    /// ignores it and answers on its own schedule.
+    @OmitFalse public var want: Bool
+    public init(records: [TrafficRecord], want: Bool = false) {
+        self.records = records
+        self.want = want
+    }
 }

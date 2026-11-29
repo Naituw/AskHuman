@@ -139,6 +139,11 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
     // push
     func updatePushToken(_ token: Data?) async
+
+    // traffic
+    /// Asks the Macs that keep the usage ledger for their records now: the usage page is on screen, and what it shows
+    /// should be as new as they can say (docs/specs/ios-traffic.md). The answers land in `EngineState.brokerTraffic`.
+    func refreshTraffic() async
 }
 
 public extension RemoteBackend {

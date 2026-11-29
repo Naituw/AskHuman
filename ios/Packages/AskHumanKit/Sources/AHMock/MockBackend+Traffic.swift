@@ -24,4 +24,7 @@ extension MockBackend {
         )
         publish()
     }
+
+    /// The demo Macs keep no usage ledger of their own, so there is nothing to ask them for.
+    public func refreshTraffic() async {}
 }

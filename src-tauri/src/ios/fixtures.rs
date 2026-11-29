@@ -735,6 +735,40 @@ fn messages_fixture_round_trips_through_the_typed_models() {
     );
 }
 
+/// `traffic.usage` is not in the registry the test above walks, so its samples are their own list: each decodes into the
+/// typed model and encodes back to the same JSON value, with `want` omitted when false.
+#[test]
+fn traffic_usage_fixture_round_trips_through_the_typed_model() {
+    let text =
+        std::fs::read_to_string(fixture_path("messages.json")).expect("messages fixture exists");
+    let root: Value = serde_json::from_str(&text).expect("messages fixture is valid JSON");
+    let samples = root["trafficUsageSamples"]
+        .as_array()
+        .expect("trafficUsageSamples array");
+    assert!(samples.len() >= 3);
+    let mut seen = BTreeSet::new();
+    for sample in samples {
+        assert_eq!(sample["type"], <wire::TrafficSync as wire::Msg>::TYPE);
+        let name = sample["name"].as_str().expect("sample name");
+        let body = &sample["body"];
+        let sync: wire::TrafficSync = serde_json::from_value(body.clone())
+            .unwrap_or_else(|e| panic!("{name}: body does not decode: {e}"));
+        assert_eq!(
+            &serde_json::to_value(&sync).unwrap(),
+            body,
+            "{name}: re-encoded body differs"
+        );
+        match name {
+            "update" => assert!(!sync.want && !sync.records.is_empty()),
+            "update-that-asks" => assert!(sync.want && !sync.records.is_empty()),
+            "request" => assert!(sync.want && sync.records.is_empty()),
+            other => panic!("a sample without an expectation: {other}"),
+        }
+        seen.insert(name.to_string());
+    }
+    assert_eq!(seen.len(), samples.len(), "duplicate sample name");
+}
+
 #[test]
 fn unknown_message_types_and_bad_bodies_are_rejected() {
     assert!(wire::normalize("nope", &json!({})).is_none());

@@ -18,7 +18,8 @@ final class E2EPhone: @unchecked Sendable {
 
     init(
         deviceName: String = "E2E iPhone", bundleId: String = "com.example.e2e", secrets: MemorySecretStore = MemorySecretStore(),
-        root: URL? = nil, broker: BrokerClient = MQTTBrokerClient()
+        root: URL? = nil, broker: BrokerClient = MQTTBrokerClient(),
+        trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval
     ) {
         self.root = root ?? FileManager.default.temporaryDirectory.appendingPathComponent("ah-e2e-phone-\(UUID().uuidString.prefix(8))")
         self.secrets = secrets
@@ -28,7 +29,7 @@ final class E2EPhone: @unchecked Sendable {
             vault: vault, store: store, broker: broker,
             config: EngineConfig(
                 deviceName: deviceName, appVersion: "e2e", bundleId: bundleId, pushEnv: "dev", allowPlainLoopback: true,
-                assetDirectory: self.root.appendingPathComponent("assets")
+                assetDirectory: self.root.appendingPathComponent("assets"), trafficInterval: trafficInterval
             )
         )
         eventTask = Task { [engine, weak self] in
