@@ -59,7 +59,7 @@ AskHuman 的 iOS 渠道用一个 MQTT broker 在 Mac 和 iPhone 之间中转消�
 
 - 每月免费：**100 万连接分钟、1 GB 流量**（所有流入和流出部署的公网流量；一条消息发布和投递各算一次）、100 万规则动作（AskHuman 用不到）。超出后的价格：连接 ¥8 / 百万分钟，流量 ¥1.5 / GB（官方价目，[产品计费](https://docs.emqx.com/zh/cloud/latest/price/pricing.html)）。
 - 看用量：部署的「概览」页显示本月连接分钟和流量，统计间隔 1 小时，显示会滞后约 1 小时；用到免费额度的 75% 时，EMQX 会给账号邮箱发提醒（[部署相关问题](https://docs.emqx.com/zh/cloud/latest/faq/deploy.html)）。
-- AskHuman 自己也显示本月流量（本机统计，Mac 设置页和手机的「Mac」页），每到接近一个 GB 时提醒一次。附件是流量的大头：手机打开一张约 2 MB 的大图，在 broker 上要计约 7 MB。
+- AskHuman 自己也显示本月流量（本机统计，Mac 设置页和手机的「Mac」页），每到接近一个 GB 时提醒一次。附件是流量的大头：手机打开一张约 2 MB 的大图，先收预览，在 broker 上约计 0.2 MB；再点「原图」合计约 4.4 MB（没升级的旧版本约 7 MB）。
 
 ### 缺点
 

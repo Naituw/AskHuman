@@ -59,7 +59,7 @@ Compatibility suite (Cloud Serverless, Hangzhou, 2026-11-21): all required check
 
 - Free every month: **1 million connection minutes and 1 GB of traffic** (all public traffic into and out of the deployment; one message counts once when published and once when delivered), plus 1 million rule actions (AskHuman does not use them). Beyond that: ¥8 per million connection minutes and ¥1.5 per GB (official prices, [billing](https://docs.emqx.com/en/cloud/latest/price/pricing.html)).
 - Where to look: the deployment's "Overview" page shows this month's connection minutes and traffic, counted hourly, so it lags about an hour; at 75% of the free allowance EMQX emails the account ([deployment FAQ](https://docs.emqx.com/zh/cloud/latest/faq/deploy.html), Chinese).
-- AskHuman shows this month's traffic too (counted on this device: the Mac settings page and the phone's "Macs" page) and reminds you near each whole GB. Attachments are the big part: opening a picture of about 2 MB on the phone counts about 7 MB at the broker.
+- AskHuman shows this month's traffic too (counted on this device: the Mac settings page and the phone's "Macs" page) and reminds you near each whole GB. Attachments are the big part: opening a picture of about 2 MB on the phone counts about 0.2 MB at the broker as a preview, and about 4.4 MB in total if you also tap "Original" (about 7 MB on versions without previews).
 
 ### Drawbacks
 
