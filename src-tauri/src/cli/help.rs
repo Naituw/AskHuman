@@ -48,6 +48,7 @@ pub fn help_text(lang: Lang) -> String {
             "  --select-only           Choice only: forbid free text/attachments (each question must have options)".to_string(),
             "  --output <text|json>    Output format (default: text)".to_string(),
             "  --whats-next            Ask \"what should we do next?\" with optional suggested tasks and project todos (see --agent-help)".to_string(),
+            "  --async                 Send a message the user does not need to answer; returns at once (see --agent-help)".to_string(),
             "  --escalate <reason>      Escalate with a reason; use only as instructed by an away reply".to_string(),
             String::new(),
             "Management:".to_string(),
@@ -93,6 +94,7 @@ pub fn help_text(lang: Lang) -> String {
             "  --select-only           严格选择：禁用自由文本/附件（每题必须有选项）".to_string(),
             "  --output <text|json>    输出格式（默认 text）".to_string(),
             "  --whats-next            提问「接下来做什么？」，可附建议任务，本项目待办也作为选项（见 --agent-help）".to_string(),
+            "  --async                 发送无需回答的留言，立即返回（见 --agent-help）".to_string(),
             "  --escalate <理由>        带理由升级提问；仅按离开自动回复的指引使用".to_string(),
             String::new(),
             "管理:".to_string(),
@@ -277,6 +279,28 @@ pub fn agent_help_text(lang: Lang) -> String {
             );
             out.push("  suggestions. Takes no -q (the question is fixed).".to_string());
             out.push(String::new());
+            // docs/specs/agent-notes.md §4.4: the limits rest on this wording alone.
+            out.push("Non-blocking message (--async):".to_string());
+            out.push(format!(
+                "  {prog} --async \"<message>\" [-f \"<file>\" ...] [--stdin]"
+            ));
+            out.push(
+                "  Use only for a message the user does not need to answer or decide on, e.g. answering a question"
+                    .to_string(),
+            );
+            out.push(
+                "  they asked earlier while more work is queued. It returns immediately; do not wait for a reply."
+                    .to_string(),
+            );
+            out.push(
+                "  Not for asking questions, requesting decisions or reporting task completion (use a normal"
+                    .to_string(),
+            );
+            out.push(
+                "  question or --whats-next). Takes no -q/-o/--select-only/--single/--output."
+                    .to_string(),
+            );
+            out.push(String::new());
             out.push("Away mode:".to_string());
             out.push(
                 "  AskHuman's automatic reply explains how to continue and when to escalate."
@@ -351,6 +375,20 @@ pub fn agent_help_text(lang: Lang) -> String {
                     .to_string(),
             );
             out.push("  选项，因为结束项已内置。无建议时省略。不接受 -q（问题固定）。".to_string());
+            out.push(String::new());
+            out.push("非阻塞留言（--async）:".to_string());
+            out.push(format!(
+                "  {prog} --async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"
+            ));
+            out.push(
+                "  仅用于用户不需要回答或决定的消息，例如在还有后续工作排队时回答用户先前提出的问题。"
+                    .to_string(),
+            );
+            out.push(
+                "  立即返回，不要等待回复。不要用于提问、请求决策或报告任务完成（请用普通提问或 --whats-next）。"
+                    .to_string(),
+            );
+            out.push("  不接受 -q/-o/--select-only/--single/--output。".to_string());
             out.push(String::new());
             out.push("离开模式:".to_string());
             out.push("  AskHuman 会在自动回复中说明如何继续，以及何时可以升级。".to_string());
@@ -603,6 +641,50 @@ mod tests {
         assert!(zh.contains("任务完成后的交接（--whats-next）"));
         assert!(zh.contains("仅在当前任务完全完成后运行"));
         assert!(zh.contains("不要添加结束/停止\n  选项，因为结束项已内置"));
+    }
+
+    #[test]
+    fn agent_help_limits_async_messages_to_notes_that_need_no_answer() {
+        // docs/specs/agent-notes.md §4.4: this section is the only thing that keeps an Agent from using
+        // --async to ask something or to report completion, so every limit has to be in the text.
+        let en = agent_help_text(Lang::En);
+        assert!(en.contains("Non-blocking message (--async):"));
+        assert!(en.contains("--async \"<message>\" [-f \"<file>\" ...] [--stdin]"));
+        assert!(en.contains("does not need to answer or decide on"));
+        assert!(en.contains("It returns immediately; do not wait for a reply."));
+        assert!(en.contains(
+            "Not for asking questions, requesting decisions or reporting task completion"
+        ));
+        assert!(en.contains("Takes no -q/-o/--select-only/--single/--output."));
+        let handoff = en
+            .find("End-of-task handoff (--whats-next):")
+            .expect("handoff section");
+        let note = en
+            .find("Non-blocking message (--async):")
+            .expect("note section");
+        let away = en.find("Away mode:").expect("away section");
+        assert!(handoff < note && note < away, "{en}");
+
+        let zh = agent_help_text(Lang::Zh);
+        assert!(zh.contains("非阻塞留言（--async）:"));
+        assert!(zh.contains("--async \"<消息>\" [-f \"<文件>\" ...] [--stdin]"));
+        assert!(zh.contains("用户不需要回答或决定"));
+        assert!(zh.contains("立即返回，不要等待回复"));
+        assert!(zh.contains("不要用于提问、请求决策或报告任务完成"));
+        assert!(zh.contains("不接受 -q/-o/--select-only/--single/--output"));
+        let handoff = zh
+            .find("任务完成后的交接（--whats-next）:")
+            .expect("handoff section");
+        let note = zh.find("非阻塞留言（--async）:").expect("note section");
+        let away = zh.find("离开模式:").expect("away section");
+        assert!(handoff < note && note < away, "{zh}");
+
+        for lang in [Lang::En, Lang::Zh] {
+            assert!(
+                help_text(lang).contains("  --async "),
+                "--help lists the flag"
+            );
+        }
     }
 
     #[test]

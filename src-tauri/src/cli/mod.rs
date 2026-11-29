@@ -1182,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn async_uses_a_localized_acknowledgement_without_advertising_the_flag() {
+    fn async_uses_a_localized_acknowledgement() {
         for (lang, expected) in [(Lang::En, "Received"), (Lang::Zh, "已收到")] {
             let question = crate::models::Question::note_acknowledgement(lang);
             assert!(question.message.is_empty());
@@ -1190,7 +1190,6 @@ mod tests {
                 question.predefined_options,
                 [crate::models::OptionItem::new(expected, false)]
             );
-            assert!(!help::agent_help_text(lang).contains("--async"));
         }
     }
 

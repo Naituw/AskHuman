@@ -99,7 +99,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 - `cli/args.rs::parse_ask`：`AskArgs` 加 `is_async`；消息来自位置参数或 `--stdin`，可带 `-f`；与 `-q`、`-o`、`--select-only`、`--single`、`--output`、`--whats-next`、`--escalate` 同用时报错（写法同 `--whats-next` 的 `cli.whatsNextConflict`，加一条中英文案 `cli.asyncConflict`）。`cli/mod.rs` 约 L764 组装 `TaskRequest` 的地方按回退形态组装（题干为空 + 唯一选项「已收到」+ `select_only` + `single` + `async`），收到回执就退出 0 并打印。
 - `prompts.rs`：回执常量 `[async_message_delivered]` 与文本（N1，英文）。
-- **不在 P1b 对 Agent 公开**：`--agent-help` 的小节、`--help` 里的一行、MCP `ask` 的 `async` 参数与描述都放到 P1c 的最后一步（§5.7）。它们一露面，各处的 Agent 就会开始发留言，而 P1b 装机后弹窗里的留言还只是回退形态的单选项卡。P1b 里 `--async` 只是个没有文档的开关，供测试与手动验证用。
+- **不在 P1b 对 Agent 公开**：`--agent-help` 的小节、`--help` 里的一行、MCP `ask` 的 `async` 参数与描述都放到 P1c 的最后一步（§5.7）。它们一露面，各处的 Agent 就会开始发留言，而 P1b 装机后弹窗里的留言还只是回退形态的单选项卡。P1b 里 `--async` 只是个没有文档的开关，供测试与手动验证用。（2026-11-29 已公开，见 §5.7 与 §14「公开前的收尾」。）
 
 ### 4.3 接收与持久
 
@@ -193,7 +193,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 
 ### 5.7 对 Agent 公开（P1c 的最后一步）
 
-弹窗里的留言卡验完、装到日常环境之后再做：`cli/help.rs` 的 `--agent-help` 新增「Non-blocking message (--async)」一节，中英各一份，文字见需求 §4.4（D3：约束只靠措辞），`--help` 列一行；`mcp/ask.rs` 的 `AskParams` 加 `r#async`（schemars 生成的属性名必须是 `async`，测试里断言；若它不去掉 `r#`，改用普通字段名加 `#[serde(rename = "async")]`），与问题、选项等同用时返回错误，翻译成 `--async` argv，`ask` 的描述多一句（需求 §4.4）。测试：help 与 MCP 描述 / schema 的现有快照与断言一起更新；MCP 带 `async` 的调用得到回执。
+（2026-11-29 完成，见 §14「公开前的收尾」。）弹窗里的留言卡验完、装到日常环境之后再做：`cli/help.rs` 的 `--agent-help` 新增「Non-blocking message (--async)」一节，中英各一份，文字见需求 §4.4（D3：约束只靠措辞），`--help` 列一行；`mcp/ask.rs` 的 `AskParams` 加 `r#async`（schemars 生成的属性名必须是 `async`，测试里断言；若它不去掉 `r#`，改用普通字段名加 `#[serde(rename = "async")]`），与问题、选项等同用时返回错误，翻译成 `--async` argv，`ask` 的描述多一句（需求 §4.4）。测试：help 与 MCP 描述 / schema 的现有快照与断言一起更新；MCP 带 `async` 的调用得到回执。
 
 ## 6. P2：iOS
 
