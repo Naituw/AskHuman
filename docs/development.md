@@ -72,6 +72,10 @@ Current prototypes:
   that needs a real app switch (S15 hands the activation to Finder); `--burst` / `--video` / the interactive mode keep
   the normal active window. Anything that takes the focus must be agreed with the user first. To prove a run is silent,
   poll `lsappinfo front` while it runs: the front app must stay the one you started from.
+  `./scripts/popup-collapse-stall-check.sh` (about 10 seconds, a few small windows, no focus taken, no cargo build)
+  checks the one thing the demo cannot: that a collapse run still ends by its own deadline when the display never ticks
+  (asleep, locked). It compiles the product driver with `src-tauri/swift/verify/main.swift`, which pauses every window
+  display link to simulate that; pass an older copy of `PopupCollapse.swift` to see it fail (spec §6.12).
 - `popup-session-title.html` — where the Agent session title shows inside the popup (spec
   `docs/specs/popup-session-info.md`). Every cell is an iframe running the **real** `PopupView` against `mockIPC`
   (`sessionTitleMock.ts`). The chosen placement, the title strip (`strip`), now ships in `PopupNavbar`, so that cell is
