@@ -117,8 +117,8 @@ const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
 const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId)));
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
-// Whether any request is still waiting; when none is, the expanded window is a "peek" (C27).
-const hasPrimary = computed(() => requests.value.some(r => inboxKind(r) !== "note" && !secondary.value.has(r.requestId)));
+// Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
+const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
 const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
 // The row follows the click at once, while the body it will show is still fading out.
 const selectedId = computed(() => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : active.value);
@@ -379,12 +379,12 @@ function collapseState(options: { keep?: string; without?: string } = {}): Inbox
     requests: requests.value
       .filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep))
       .map(r => ({ requestId: r.requestId, project: r.project, sequence: r.sequence,
-        note: inboxKind(r) === "note", secondary: secondary.value.has(r.requestId), visited: visited.value.has(r.requestId) })),
+        secondary: secondary.value.has(r.requestId), visited: visited.value.has(r.requestId) })),
     groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed,
   };
 }
 function newcomer(show: PopupInboxRequest) {
-  return { requestId: show.requestId, project: show.project, sequence: show.sequence, note: inboxKind(show) === "note", secondary: false, visited: false };
+  return { requestId: show.requestId, project: show.project, sequence: show.sequence, secondary: false, visited: false };
 }
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 // The painted side of a window form change: the cross-fade runs for as long as the window animates.
@@ -487,7 +487,7 @@ function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMar
 function unmarkLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, false)); }
 async function applyMark(id: string, mark: boolean) {
   const request = requests.value.find(r => r.requestId === id);
-  if (!request || terminals.has(id) || inboxKind(request) === "note") return;
+  if (!request || terminals.has(id)) return;
   const state = collapseState();
   const outcome = mark ? model.markSecondary(state, id) : model.unmark(state, id);
   if (mark) secondary.value.add(id); else secondary.value.delete(id);

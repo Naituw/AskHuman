@@ -94,7 +94,7 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
             </button>
             <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
                  label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
-            <button v-if="inboxKind(request) !== 'note'" class="row-flag flag-archive" type="button" :class="{ 'is-secondary': secondary.has(request.requestId) }"
+            <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': secondary.has(request.requestId) }"
               :aria-label="secondary.has(request.requestId) ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
               :title="secondary.has(request.requestId) ? t('popup.inbox.undoLaterHint') : t('popup.inbox.laterHint')"
               @click="secondary.has(request.requestId) ? emit('unmark', request.requestId) : emit('mark', request.requestId)">
