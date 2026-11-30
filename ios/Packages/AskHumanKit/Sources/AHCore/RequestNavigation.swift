@@ -4,6 +4,7 @@ import Foundation
 public struct RequestNavigation: Equatable, Sendable {
     public let filter: InboxFilter
     public private(set) var ids: [String]
+    private var aliases: [String: String] = [:]
 
     public init(filter: InboxFilter, ids: [String], current: String) {
         self.filter = filter
@@ -14,15 +15,31 @@ public struct RequestNavigation: Equatable, Sendable {
 
     public mutating func append(_ incoming: [String]) {
         var seen = Set(ids)
-        ids.append(contentsOf: incoming.filter { seen.insert($0).inserted })
+        let additions = incoming.filter { aliases[$0] == nil && seen.insert($0).inserted }
+        ids.append(contentsOf: additions)
+    }
+
+    /// The page occupies the position of its entry. Members that had a row before their full request
+    /// arrived give up that position. Their aliases last for this queue, even after they finish.
+    public mutating func registerPage(_ entry: String, members: [String]) {
+        let page = aliases[entry] ?? entry
+        let folded = Set(members.map { aliases[$0] ?? $0 }).subtracting([page])
+        for (member, previous) in aliases where folded.contains(previous) { aliases[member] = page }
+        for member in folded { aliases[member] = page }
+        ids.removeAll { folded.contains($0) }
+        if !ids.contains(page) { ids.append(page) }
     }
 
     public func neighbor(of current: String, direction: Int, live: Set<String>) -> String? {
-        guard let position = ids.firstIndex(of: current), direction != 0 else { return nil }
+        guard let position = ids.firstIndex(of: aliases[current] ?? current), direction != 0 else { return nil }
         let step = direction < 0 ? -1 : 1
         var index = position + step
         while ids.indices.contains(index) {
-            if live.contains(ids[index]) { return ids[index] }
+            let entry = ids[index]
+            if live.contains(entry) { return entry }
+            // The entry ended but its page may still be openable through another live request.
+            let survivors = aliases.lazy.filter { $0.value == entry && live.contains($0.key) }
+            if let member = survivors.map(\.key).min() { return member }
             index += step
         }
         return nil

@@ -32,6 +32,30 @@ final class RequestNavigationTests: XCTestCase {
         XCTAssertNil(queue.neighbor(of: "home/same", direction: -1, live: live))
     }
 
+    func testMembersFoldAtThePageEntryAndAliasArrivalsDoNotAppendAnotherPosition() {
+        var queue = RequestNavigation(filter: .all, ids: ["late", "before", "anchor", "after"], current: "late")
+        queue.registerPage("anchor", members: ["anchor", "late"])
+        queue.registerPage("late", members: ["anchor", "late", "new"])
+        queue.append(["new", "late", "other"])
+        XCTAssertEqual(queue.ids, ["before", "anchor", "after", "other"])
+        let live: Set<String> = ["before", "anchor", "new", "after"]
+        XCTAssertEqual(queue.neighbor(of: "late", direction: -1, live: live), "before")
+        XCTAssertEqual(queue.neighbor(of: "new", direction: 1, live: live), "after")
+        XCTAssertEqual(queue.neighbor(of: "before", direction: 1, live: live), "anchor")
+    }
+
+    func testPageRemainsReachableUntilItsLastMemberLeaves() {
+        var queue = RequestNavigation(filter: .all, ids: ["before", "anchor", "after"], current: "anchor")
+        queue.registerPage("anchor", members: ["anchor", "middle", "last"])
+        let surviving: Set<String> = ["before", "last", "after"]
+        XCTAssertEqual(queue.neighbor(of: "before", direction: 1, live: surviving), "last")
+        XCTAssertEqual(queue.neighbor(of: "last", direction: -1, live: surviving), "before")
+        let ended: Set<String> = ["before", "after"]
+        XCTAssertEqual(queue.neighbor(of: "before", direction: 1, live: ended), "after")
+        XCTAssertEqual(queue.neighbor(of: "last", direction: 1, live: ended), "after")
+        XCTAssertEqual(queue.ids, ["before", "anchor", "after"])
+    }
+
     func testListEntryCapturesFilterAndAppendsOnlyMatchingArrivals() async throws {
         await make()
         store.filter = .asks
