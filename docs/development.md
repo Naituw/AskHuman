@@ -135,13 +135,16 @@ Current prototypes:
   `popup-note-group.html?scene=before|page|editing|done|two|mini&theme=light|dark&w=&h=` is one window (`before` is
   today's three rows); `variant=ghost|dock|inline` picks where the reply field sits: `ghost` (a quiet "reply to this"
   row per card) was chosen, `dock` and `inline` (with their `reply` and `pick` scenes) were rejected. `ios-note-group.html?board=flow`
-  is a static mock of the iPhone states, not product code and not a screenshot. While the spec is unimplemented these
-  are the only picture of the design; once the group page ships, prefer the real popup and its vitest suites.
-- `popup-note-group-live.html` — the same window with **nothing injected**: the real `PopupInboxView` and real cores with
-  `noteGroupsStage.enabled` on, so one session's notes show as the group page the product is building (plan
-  `docs/plans/agent-note-groups.md`; backend `noteGroupLiveMock.ts`). `?n=3&long=1&files=1&company=1&theme=dark`
-  (`n` notes of one session, long texts so that the page scrolls, two attached files on note 2, another session and a
-  question for company). `window.__ng` records the IPC calls and can add or end a note.
+  is a static mock of the iPhone states, not product code and not a screenshot. The desktop group page has shipped, so
+  for the popup trust the real window and its vitest suites (the injected copies in `popup-note-group.html` are only the
+  baseline of the images); the iPhone page is still only this mock.
+- `popup-note-group-live.html` — the same window with **nothing injected**: the real `PopupInboxView` and real cores
+  showing one session's notes as the group page (plan `docs/plans/agent-note-groups.md`; backend `noteGroupLiveMock.ts`,
+  which answers the IPC calls the way the host does, so sending, failing and ending work). Use it to look at the real
+  layout in a browser (jsdom has none): `?n=3&long=1&files=1&company=1&theme=dark` (`n` notes of one session, long texts
+  so that the page scrolls, two attached files on note 2, another session and a question for company; `wake=2,3` makes
+  those notes need a wake). `window.__ng` records the IPC calls (`calls`, `sent`) and can add or end a note (`add`,
+  `end`), slow the host down (`latency`), turn a note away (`failing`) or put the session to sleep (`sleeping`).
 
 **Workflow:** iterate UI ideas on the prototype first (cheap, instant feedback, user can review
 in a browser), get the design confirmed, then port to the real views. Keep the prototype in

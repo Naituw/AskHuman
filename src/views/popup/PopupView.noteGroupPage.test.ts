@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import { desktopPlatform } from "../../lib/platform";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
-import { noteGroupsStage } from "./noteGroups";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -82,7 +81,6 @@ describe("a note group page at work", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.events.clear();
-    noteGroupsStage.enabled = true;
     items = [noteRequest("n1"), noteRequest("n2"), noteRequest("n3")];
     turnedAway = new Map();
     held = new Map();
@@ -129,7 +127,6 @@ describe("a note group page at work", () => {
     wrappers.splice(0).forEach((w) => { try { w.unmount(); } catch { /* already unmounted */ } });
     document.body.innerHTML = "";
     window.getSelection()?.removeAllRanges();
-    noteGroupsStage.enabled = false;
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -294,6 +291,30 @@ describe("a note group page at work", () => {
       expect(replyState("n3")).toBe("quiet");
       await openField("n3");
       expect(box("n3").value).toBe("");
+    });
+
+    it("tells assistive technology what its controls do: the row and the pencil open the field, and the bubble is a button of its own", async () => {
+      await mountInbox();
+      expect(reply("n1").querySelector("[data-reply-primary]")!.getAttribute("aria-expanded")).toBe("false");
+      await type("n3", "keep this one");
+      press(box("n3"), { key: "Escape" });
+      await flushPromises();
+      expect(reply("n3").querySelector("[data-reply-primary]")!.getAttribute("aria-expanded")).toBe("false");
+      const bubble = reply("n3").querySelector<HTMLElement>(".ng-bubble-text")!;
+      expect(bubble.getAttribute("role")).toBe("button");
+      expect(bubble.tabIndex).toBe(0);
+      // Enter and Space on the bubble open the field the way a press on it does.
+      for (const key of ["Enter", " "]) {
+        // Vue skips a handler for an event stamped before the handler was attached; the clock here is frozen, so move it on.
+        vi.setSystemTime(Date.now() + 1000);
+        press(bubble, { key });
+        await flushPromises();
+        expect(replyState("n3"), key).toBe("typing");
+        expect(box("n3").value).toBe("keep this one");
+        press(box("n3"), { key: "Escape" });
+        await flushPromises();
+        expect(replyState("n3")).toBe("waiting");
+      }
     });
 
     it("dictates into the card the focus is in, and opening a field elsewhere ends it there", async () => {

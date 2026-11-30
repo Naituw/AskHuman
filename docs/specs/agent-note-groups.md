@@ -1,6 +1,6 @@
 # 需求：留言分组——同一会话连续的几条留言，在一页里处理
 
-> 状态：**已定稿（2026-11-30，第 5 轮评审通过）**。§3.1 的 G1–G9 是你定的（原话见 §10）；§3.2 的 H1–H17 里，H3、H5、H7、H10 的相关处你在第 5 轮点过头（§9），其余是我补的默认，每一期验收时再给你看实物。
+> 状态：**已定稿（2026-11-30，第 5 轮评审通过）；弹窗端（计划 P0–P4）已实现，iOS（P5）未开始**。§3.1 的 G1–G9 是你定的（原话见 §10）；§3.2 的 H1–H17 里，H3、H5、H7、H10 的相关处你在第 5 轮点过头（§9），其余是我补的默认，每一期验收时再给你看实物。
 > 关联计划：`docs/plans/agent-note-groups.md`。
 > 前置资料：`docs/specs/agent-notes.md`（留言本身；本需求在它之上改「几条留言怎么摆」，被改到的条款见 §3.3）、`docs/specs/popup-request-inbox.md`（共享作答窗口与列表）、`docs/specs/popup-inbox-collapse.md`（小窗与「稍后回答」）、`docs/specs/message-annotations.md`（附注）、`docs/specs/ios-answer-flow.md`（手机回答页）。
 > 界面稿：`docs/assets/agent-notes/group-*.jpg`；浏览器原型 `src/prototype/popup-note-group.html`、`ios-note-group.html`（见 `docs/development.md`）。**弹窗图里，左边的列表与右边的标题栏、消息卡、输入框、页脚是真实的 `PopupView` 与 `InboxSidebar` 在原型里跑出来的；组页上叠的卡头、回复位、虚线气泡是我在原型里叠画的（产品里由真实组件负责）；原型没接「稍后回答」，所以页脚左边没有这个按钮，产品里有。iOS 图是用 HTML 画的示意，不是真机截图。**

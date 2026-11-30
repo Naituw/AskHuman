@@ -93,6 +93,18 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(label(sidebar({ locale: "zh" })).text()).toBe("留言 ×3");
     });
 
+    it("gives a screen reader the count in words, and keeps the \"×3\" the eye reads out of what it hears", () => {
+      const row = (w: VueWrapper, id = "n1") => w.get(`[data-inbox-row="${id}"]`);
+      expect(row(sidebar()).get(".inbox-kind").attributes("aria-hidden")).toBe("true");
+      expect(row(sidebar()).get(".inbox-sr-only").text()).toBe("3 notes:");
+      expect(row(sidebar({ locale: "zh" })).get(".inbox-sr-only").text()).toBe("共 3 条留言：");
+      // The words stand where the label stands, before the title, so they are read first.
+      expect(row(sidebar()).get("strong").element.firstElementChild!.getAttribute("data-kind")).toBe("note");
+      expect(row(sidebar()).get("strong").element.children[1].className).toBe("inbox-sr-only");
+      // A row that stands for one request has none of it.
+      expect(row(sidebar(), "q1").find(".inbox-sr-only").exists()).toBe(false);
+    });
+
     it("takes its words from the newest note, and the session's title from the newest note that has one", () => {
       const w = sidebar();
       const row = w.get('[data-inbox-row="n1"]');
@@ -375,6 +387,10 @@ describe("a session's notes as one row of the Sidebar", () => {
       return { entry: document.querySelector(".inbox-entry")!, title: document.querySelector("strong")! };
     }
     afterEach(() => { document.body.innerHTML = ""; });
+
+    it("keeps the words for a screen reader out of the row's layout", () => {
+      expect(css).toMatch(/\.inbox-sr-only\s*\{[^}]*position:\s*absolute[^}]*width:\s*1px[^}]*height:\s*1px[^}]*overflow:\s*hidden[^}]*clip-path:\s*inset\(50%\)/);
+    });
 
     it("has two thin sheets under it, drawn behind the row and out of the pointer's way", () => {
       expect(css).toMatch(/\.inbox-entry\.is-group::before,\s*\.inbox-entry\.is-group::after\s*\{[^}]*z-index:\s*-1[^}]*pointer-events:\s*none/);

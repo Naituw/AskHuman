@@ -13,7 +13,7 @@ import {
   type NoteGroupNoteList,
   type NoteGroupPort,
 } from "./noteGroupLink";
-import { groupNotes, noteGroupsStage, type NoteGroup } from "./noteGroups";
+import { groupNotes, type NoteGroup } from "./noteGroups";
 
 export function useNoteGroup(deps: {
   requests: Readonly<Ref<readonly PopupInboxRequest[]>>;
@@ -32,9 +32,7 @@ export function useNoteGroup(deps: {
   /** The check on a card that holds nothing: take just this note as received. */
   acknowledge?: (id: string) => void;
 }) {
-  /** The groups among any list of requests (the model asks it of the requests that have not ended). */
-  const among = (list: readonly PopupInboxRequest[]): NoteGroup[] => noteGroupsStage.enabled ? groupNotes(list) : [];
-  const groups = computed<NoteGroup[]>(() => among(deps.requests.value));
+  const groups = computed<NoteGroup[]>(() => groupNotes(deps.requests.value));
   const byMember = computed(() => {
     const map = new Map<string, NoteGroup>();
     for (const group of groups.value) for (const member of group.members) map.set(member, group);
@@ -445,5 +443,5 @@ export function useNoteGroup(deps: {
     };
   }
 
-  return { groups, among, groupOf, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, keepPlace };
+  return { groups, groupOf, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, keepPlace };
 }

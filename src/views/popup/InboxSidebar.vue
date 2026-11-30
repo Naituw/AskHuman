@@ -149,7 +149,7 @@ function sessionTitle(row: Row) {
               <UnreadRipple :active="isUnread(row) && !isArriving(row) && !isFlashed(row)" />
               <span class="inbox-dot" :class="{ unread: isUnread(row) && !isArriving(row) }" :aria-label="isUnread(row) ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><span v-if="row.folded" class="inbox-kind" data-kind="note">{{ t('popup.inbox.noteGroup', { n: row.members.length }) }}</span><span v-else-if="inboxKind(face(row)) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(face(row))">{{ t(`popup.inbox.kind.${inboxKind(face(row))}`) }}</span>{{ inboxTitle(face(row)) || t('popup.inbox.untitled') }}</strong>
+                <strong><template v-if="row.folded"><span class="inbox-kind" data-kind="note" aria-hidden="true">{{ t('popup.inbox.noteGroup', { n: row.members.length }) }}</span><span class="inbox-sr-only">{{ t('popup.inbox.noteGroupLabel', { n: row.members.length }) }}</span></template><span v-else-if="inboxKind(face(row)) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(face(row))">{{ t(`popup.inbox.kind.${inboxKind(face(row))}`) }}</span>{{ inboxTitle(face(row)) || t('popup.inbox.untitled') }}</strong>
                 <span class="inbox-row-meta" :class="{ 'has-session': !!sessionTitle(row) }">
                   <span class="inbox-row-agent" :title="agentLabel(face(row))">{{ agentLabel(face(row)) }}</span>
                   <template v-if="sessionTitle(row)">
@@ -326,8 +326,12 @@ function sessionTitle(row: Row) {
 .inbox-entry.is-group::after { left: 14px; right: 14px; bottom: -8px; opacity: .6; }
 .inbox-entry.is-group.is-selected::before { background: color-mix(in srgb, #2685e8 9%, var(--bg)); border-color: color-mix(in srgb, #2685e8 22%, transparent); }
 .inbox-entry.is-group.is-selected::after { background: color-mix(in srgb, #2685e8 6%, var(--bg)); border-color: color-mix(in srgb, #2685e8 16%, transparent); opacity: 1; }
-/* The label reads as a count more than as a kind. */
+/* The label reads as a count more than as a kind. A screen reader gets the count in words instead of "×3". */
 .inbox-entry.is-group .inbox-kind { font-weight: 600; letter-spacing: .01em; }
+.inbox-sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
 /* Two icons share the end of the title, and a set aside row's label stands next to them. */
 .inbox-entry.is-group .inbox-row strong { padding-right: 46px; }
 .inbox-root[data-view="expanded"]:not([data-measure]) .inbox-entry.is-group .inbox-row.secondary strong { padding-right: 114px; }
