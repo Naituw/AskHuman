@@ -249,6 +249,12 @@ public final class AnswerComposer {
         changed()
     }
 
+    /// Clears the reply slot of a note. Passage annotations have their own editor.
+    public func clearReply() {
+        setText("", question: 0)
+        for attachment in answers[0].attachments { removeAttachment(id: attachment.id, question: 0) }
+    }
+
     /// Stores the bytes of a new attachment next to the draft and lists it under the question.
     @discardableResult
     public func addAttachment(name: String, mime: String, data: Data, isImage: Bool, question: Int) throws -> DraftAttachment {

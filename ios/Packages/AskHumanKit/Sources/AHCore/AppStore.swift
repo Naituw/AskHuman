@@ -152,6 +152,12 @@ public final class AppStore {
     /// While the group page is being built, production opens each note on its own.
     public var groupsNotes = false
     public private(set) var noteVisit: NoteVisit?
+    public private(set) var notePageBusy = false
+    @ObservationIgnored var notePageTask: Task<NotePageSendResult, Never>? {
+        didSet { notePageBusy = notePageTask != nil }
+    }
+    @ObservationIgnored var noteMemberWaiter: NoteMemberWaiter?
+    @ObservationIgnored var noteBatchBackgrounded = false
 
     /// Ids (`macId/requestId`) of the requests pushed on the inbox stack. A request that leaves the
     /// stack is closed: its draft is saved, or dropped when the request is over.
@@ -310,6 +316,7 @@ public final class AppStore {
     }
 
     public func setForeground(_ foreground: Bool) async {
+        if !foreground, notePageBusy { noteBatchBackgrounded = true }
         Diagnostics.note("store", foreground ? "foreground" : "background")
         if foreground {
             if arrivalPresentationBegan == nil { arrivalPresentationBegan = .now }
@@ -394,8 +401,13 @@ public final class AppStore {
         noteDiagnostics(of: next)
         state = next
         hasState = true
+        if !next.foreground, notePageBusy { noteBatchBackgrounded = true }
         noteVisit?.reconcile(inbox: next.inbox, removedForNow: next.removedForNowIds) { composers[$0]?.hasContent == true }
         syncNoteVisit()
+        if let waiter = noteMemberWaiter, !next.macs.contains(where: { $0.id == waiter.macId }) {
+            // Unpairing deletes the outbox and its timer, so this member can no longer get an ack.
+            waiter.resolve(.stopped(id: waiter.id, reason: BackendError.unknownMac.localizedDescription))
+        }
         // The dialog says the Mac is offline: it goes with that (the Mac came back, or the request ended).
         if let id = removalPrompt, !(item(id: id).map(canRemoveForNow) ?? false) { removalPrompt = nil }
         todos.update(macs: next.macs, foreground: next.foreground)
@@ -426,7 +438,12 @@ public final class AppStore {
             navigation.append(arrivals)
             if navigation != requestNavigation { requestNavigation = navigation }
         }
-        for key in composers.keys where !live.contains(key) && !inboxPath.contains(key) {
+        var openForms = Set(inboxPath)
+        if let visit = noteVisit {
+            openForms.formUnion(visit.members.map(\.id))
+            openForms.insert(visit.lastReadable.id)
+        }
+        for key in composers.keys where !live.contains(key) && !openForms.contains(key) {
             composers[key]?.discard()
             composers[key] = nil
         }
@@ -481,10 +498,20 @@ public final class AppStore {
             presentArrivals()
         case .requestFinished(let macId, let requestId, let outcome, let by):
             let key = CachedRequest.key(macId, requestId)
+            let accepted = by == nil && (outcome == .answered || outcome == .cancelled || outcome == .dismissed)
+            if noteMemberWaiter?.id == key { noteMemberWaiter?.resolve(.finished) }
+            var pageID = inboxPath.contains(key) ? key : nil
             // A snapshot can remove a group member before its finish arrives. Its retained item still names the group.
             if let visit = noteVisit,
                visit.contains(key) || (visit.key != nil && displayItem(id: key).flatMap(NoteGroupKey.init) == visit.key) {
                 noteVisit?.markFinished(key)
+                if noteVisit?.isEmpty == true {
+                    // A single snapshot can remove several cards before their finish events arrive.
+                    pageID = finished[visit.id] == nil ? visit.id : nil
+                } else {
+                    pageID = nil
+                    if accepted { sentTick += 1 }
+                }
             }
             let submissionEpoch = submissionNavigationEpochs.removeValue(forKey: key)
             pendingArrivals[key] = nil
@@ -492,20 +519,25 @@ public final class AppStore {
             Diagnostics.note(
                 "store", "request finished (\(outcome.rawValue)), page open: \(inboxPath.contains(key)), on top: \(inboxPath.last == key)"
             )
-            if inboxPath.contains(key) {
-                finished[key] = FinishedRequest(outcome: outcome, by: by, at: Date())
+            if let pageID {
+                finished[pageID] = FinishedRequest(outcome: outcome, by: by, at: Date())
                 // Our own submission went through: move on.
-                if by == nil, outcome == .answered || outcome == .cancelled || outcome == .dismissed,
+                if accepted,
                    submissionEpoch == nil || submissionEpoch == requestNavigationEpoch,
                    let sent = retained[key]?.item, case .sending = sent.state {
-                    advance(from: key, outcome: outcome)
+                    advance(from: pageID, outcome: outcome)
                 } else {
                     // The strip starts counting only after the reader can see it.
-                    prepareEndedCountdown(for: key)
+                    prepareEndedCountdown(for: pageID)
                 }
             }
             if case .request(let bannerMac, let bannerId)? = banner?.kind, bannerMac == macId, bannerId == requestId {
                 banner = nil
+            }
+        case .submissionFailed(let macId, let requestId, let reason):
+            let key = CachedRequest.key(macId, requestId)
+            if noteMemberWaiter?.id == key {
+                noteMemberWaiter?.resolve(reason == NoteReplyRejection.needsWake.rawValue ? .needsWake : .stopped(id: key, reason: reason))
             }
         case .macUnpaired(let macId, let macName):
             pendingArrivals = pendingArrivals.filter { $0.value.macId != macId }
@@ -598,6 +630,10 @@ public final class AppStore {
     public func noteVisit(for id: String) -> NoteVisit? {
         noteVisit?.id == id ? noteVisit : nil
     }
+
+    public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
+    public func collapseNoteSlot() { noteVisit?.collapse() }
+    public func clearNoteReply(_ item: InboxItem) { composer(for: item)?.clearReply() }
 
     /// A push may open the detail before its full request identifies it as a note.
     private func syncNoteVisit() {
@@ -821,6 +857,14 @@ public final class AppStore {
 
     /// The form left the screen: save, and forget the in-memory state of finished requests.
     public func closed(id: String) {
+        if let visit = noteVisit(for: id) {
+            let cards = Set(visit.members.map(\.id)).union([visit.lastReadable.id])
+            for card in cards where card != id { closeForm(id: card) }
+        }
+        closeForm(id: id)
+    }
+
+    private func closeForm(id: String) {
         hints[id] = nil
         if removalPrompt == id { removalPrompt = nil }
         composers[id]?.flush()

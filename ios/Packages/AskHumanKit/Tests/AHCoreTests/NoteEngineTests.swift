@@ -23,6 +23,9 @@ final class NoteEngineTests: XCTestCase {
         )
         await h.mac.sendDown(ack, to: h.phoneId)
         await eventually("note rejection") { await h.state().firstInbox?.noteReplyRejection == reason }
+        await eventually("note rejection event") {
+            h.events.contains(.submissionFailed(macId: h.mac.macId, requestId: note.id, reason: reason.rawValue))
+        }
     }
 
     func testNeedsWakeIsNotRetriedUntilThePhoneSubmitsWithConsent() async throws {
@@ -49,6 +52,16 @@ final class NoteEngineTests: XCTestCase {
         XCTAssertEqual(submitted.clientMsgId, second)
         XCTAssertEqual(submitted.answers, reply)
         XCTAssertTrue(submitted.wake)
+        await eventually("accepted event") {
+            h.events.contains(.requestFinished(macId: h.mac.macId, requestId: note.id, outcome: .answered, by: nil))
+        }
+        let failures = h.events.filter {
+            if case .submissionFailed = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(failures, [
+            .submissionFailed(macId: h.mac.macId, requestId: note.id, reason: "needsWake")
+        ])
     }
 
     @MainActor
@@ -65,6 +78,9 @@ final class NoteEngineTests: XCTestCase {
         try await app.send(composer, item: item, noteAction: .interject)
         let first = try XCTUnwrap(h.store.outboxItems().first)
         await h.advance(until: { await h.state().firstInbox?.state == .failed(clientMsgId: first.id, reason: "timeout") })
+        await eventually("ack timeout event") {
+            h.events.contains(.submissionFailed(macId: h.mac.macId, requestId: note.id, reason: "timeout"))
+        }
 
         h.mac.ignoreAnswers = false
         let failed = try unwrap(await h.state().firstInbox)
@@ -131,6 +147,9 @@ final class NoteEngineTests: XCTestCase {
             return false
         }
         let first = try XCTUnwrap(h.mac.answer(for: note.id))
+        await eventually("invalid answer event") {
+            h.events.contains(.submissionFailed(macId: h.mac.macId, requestId: note.id, reason: "bad answer"))
+        }
         XCTAssertTrue(first.wake)
         XCTAssertTrue(h.store.outboxItems().isEmpty)
         XCTAssertEqual(composer.answers[0].text, "Keep this reply")

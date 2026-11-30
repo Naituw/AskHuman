@@ -955,13 +955,13 @@ final class AppStoreTests: XCTestCase {
     }
 }
 
-private extension MockBackend {
+extension MockBackend {
     func replaceInboxForTest(_ items: [InboxItem]) {
         state.inbox = items
         publish()
     }
 
-    func replaceTrafficForTest(_ traffic: TrafficStats) {
+    fileprivate func replaceTrafficForTest(_ traffic: TrafficStats) {
         state.traffic = traffic
         publish()
     }
