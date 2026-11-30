@@ -30,6 +30,7 @@ const {
   onOpenWorkspace,
   popupTimeRel,
   popupTimeAbs,
+  onGroupPage,
   updateAvailable,
   updatePending,
   updateLatest,
@@ -128,8 +129,9 @@ usePopupWindowTitle(sessionTitle, popupActive);
       <span v-if="headerSuffix" class="brand-title brand-suffix">{{
         headerSuffix
       }}</span>
+      <!-- On a note group page every card says when its note came, so the oldest one's time would only mislead. -->
       <span
-        v-if="popupTimeRel"
+        v-if="popupTimeRel && !onGroupPage"
         class="brand-time"
         :title="popupTimeAbs"
         >· {{ popupTimeRel }}</span

@@ -25,6 +25,8 @@ import PopupOverlays from "./popup/PopupOverlays.vue";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
 import AnnotationLayer from "./popup/AnnotationLayer.vue";
 import NoteGroupStack from "./popup/NoteGroupStack.vue";
+import NoteGroupCardHead from "./popup/NoteGroupCardHead.vue";
+import NoteReplySlot from "./popup/NoteReplySlot.vue";
 import "./popup/popup.css";
 
 const props = defineProps<{ scope?: PopupScope }>();
@@ -57,6 +59,7 @@ const {
   cmdHeld,
   flashing,
   verticalMode,
+  onGroupPage,
   dropHint,
   dropNotice,
   contentRef,
@@ -136,7 +139,7 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
     <DraftNotice v-if="!isConfirm" />
     <FindBar v-if="findActive && findScope === 'question'" />
     <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
-    <p v-if="submissionError" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
+    <p v-if="submissionError && !onGroupPage" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
     <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
     <p v-if="dropNotice" class="drop-notice" :data-level="dropNotice.level" :role="dropNotice.level === 'warn' ? 'alert' : 'status'">{{ dropNotice.text }}</p>
     <div
@@ -152,12 +155,19 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
         <!-- On a note group page the shell draws a slot for every card; the cards' pieces go there, from every member, the shell's own included. -->
         <NoteGroupStack v-if="isGroupShell && group" :group="group" />
         <Teleport :to="cardSlot" :disabled="!cardSlot">
-          <MessageSection />
-          <QuestionCards v-if="verticalMode" />
-          <SequentialPane v-else />
+          <template v-if="onGroupPage">
+            <NoteGroupCardHead />
+            <MessageSection />
+            <NoteReplySlot />
+          </template>
+          <template v-else>
+            <MessageSection />
+            <QuestionCards v-if="verticalMode" />
+            <SequentialPane v-else />
+          </template>
         </Teleport>
-        <!-- 待办下拉区：跟在最后一个问题后面（sequential 多题时仅最后一题面板显示） -->
-        <TodoSection v-if="!cardSlot && (!request?.message.development || !!request?.message.development?.testProfile)" />
+        <!-- 待办下拉区：跟在最后一个问题后面（sequential 多题时仅最后一题面板显示）。A note group page has one, at its end, the shell's. -->
+        <TodoSection v-if="(!cardSlot || isGroupShell) && (!request?.message.development || !!request?.message.development?.testProfile)" />
       </template>
     </div>
 

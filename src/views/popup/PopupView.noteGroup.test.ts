@@ -67,15 +67,12 @@ describe("a session's notes as one page", () => {
   const wrappers: VueWrapper[] = [];
   let items: PopupInboxRequest[];
   let scrolled: Element[];
-  let debug: ReturnType<typeof vi.spyOn>;
-
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.events.clear();
     noteGroupsStage.enabled = true;
     items = [noteRequest("n1"), noteRequest("n2"), noteRequest("n3")];
     scrolled = [];
-    debug = vi.spyOn(console, "debug").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => { queueMicrotask(() => f(0)); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -114,7 +111,6 @@ describe("a session's notes as one page", () => {
     document.body.innerHTML = "";
     window.getSelection()?.removeAllRanges();
     noteGroupsStage.enabled = false;
-    debug.mockRestore();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -140,7 +136,7 @@ describe("a session's notes as one page", () => {
     expect(cards()).toEqual(["n1", "n2", "n3"]);
     for (const id of ["n1", "n2", "n3"]) {
       expect(slot(id)!.querySelector("[data-annotation-root]")?.textContent).toContain(TEXTS[id].slice(0, 20));
-      expect(slot(id)!.querySelector("textarea")).not.toBeNull();
+      expect(slot(id)!.querySelector("[data-note-reply]")).not.toBeNull();
     }
     // The cards are the shell's: they sit in the one scroll area the shell draws.
     const content = document.querySelector('[data-inbox-request="n1"] .content')!;
@@ -161,7 +157,6 @@ describe("a session's notes as one page", () => {
   });
 
   const root = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-annotation-root]")!;
-  const sendKeyLog = () => debug.mock.calls.filter(([line]: unknown[]) => String(line).startsWith("[note-group] send key")).map(([, where]: unknown[]) => where);
 
   function textNodeWith(from: HTMLElement, needle: string): { node: Text; index: number } {
     const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
@@ -234,13 +229,22 @@ describe("a session's notes as one page", () => {
       press(again, { key: "Enter", ...PRIMARY });
       await flushPromises();
       expect(slot("n2")!.querySelectorAll("mark.an-mark")).toHaveLength(1);
-      expect(sendKeyLog()).toEqual([]);
+      expect(calls("submit_popup")).toEqual([]);
     });
   });
 
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
   const box = (id: string) => slot(id)!.querySelector<HTMLTextAreaElement>("textarea")!;
+  const reply = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-note-reply]")!;
+  const replyState = (id: string) => reply(id).dataset.replyState;
+  /** A press on the reply row (or on a waiting reply's edit button) opens the card's field. */
+  async function openField(id: string) {
+    reply(id).querySelector<HTMLElement>("[data-reply-primary]")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await flushPromises();
+  }
+  /** Opens a card's reply field, as a press on its row does, then types into it. */
   async function type(id: string, text: string) {
+    if (replyState(id) !== "typing") await openField(id);
     const area = box(id);
     area.focus();
     area.value = text;
@@ -285,7 +289,8 @@ describe("a session's notes as one page", () => {
       const area = await type("n3", "ni");
       press(area, { key: "Enter", ...PRIMARY, isComposing: true, keyCode: 229 });
       await flushPromises();
-      expect(sendKeyLog()).toEqual([]);
+      expect(replyState("n3")).toBe("typing");
+      expect(calls("submit_popup")).toEqual([]);
     });
   });
 
@@ -334,17 +339,14 @@ describe("a session's notes as one page", () => {
   });
 
   describe("P0 · 5 · the send key", () => {
-    it("reaches the page exactly once from a reply field, from a card's text, and from nowhere", async () => {
+    it("is handled once, by the page: a reply being typed is finished, once, and nothing is sent", async () => {
       await mountInbox();
       const area = await type("n2", "typed");
       press(area, { key: "Enter", ...PRIMARY });
-      expect(sendKeyLog()).toEqual(["n2"]);
-      press(root("n1"), { key: "Enter", ...PRIMARY });
-      expect(sendKeyLog()).toEqual(["n2", "n1"]);
-      (document.activeElement as HTMLElement | null)?.blur();
-      press(document.body, { key: "Enter", ...PRIMARY });
-      expect(sendKeyLog()).toEqual(["n2", "n1", "page"]);
-      // Nothing was sent: the stand-in only records.
+      await flushPromises();
+      // One handling: the reply is finished (it waits as a bubble), and a second handling would have sent the page.
+      expect(replyState("n2")).toBe("waiting");
+      expect(box("n2").value).toBe("typed");
       expect(calls("submit_popup")).toEqual([]);
     });
   });
@@ -403,7 +405,7 @@ describe("a session's notes as one page", () => {
 
     it("keeps the tab order of the cards", async () => {
       await mountInbox();
-      const order = Array.from(document.querySelectorAll<HTMLElement>(".note-group-slot textarea"));
+      const order = Array.from(document.querySelectorAll<HTMLElement>(".note-group-slot [data-reply-primary], .note-group-slot textarea"));
       expect(order.map((el) => el.closest<HTMLElement>("[data-note-card]")!.dataset.noteCard)).toEqual(["n1", "n2", "n3"]);
     });
   });

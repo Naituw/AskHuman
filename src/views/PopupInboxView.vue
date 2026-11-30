@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -97,7 +97,8 @@ const advancing = ref(false);
 const continueButton = ref<HTMLButtonElement | null>(null);
 const root = ref<HTMLElement | null>(null);
 const scopes = new Map<string, PopupScope>();
-const readyIds = new Set<string>();
+// Reactive: a note that arrives while a group page is open joins it once its core can show its card.
+const readyIds = reactive(new Set<string>());
 const failedIds = new Set<string>();
 const preparedIds = ref(new Set<string>());
 const readyWaiters = new Map<string, Set<() => void>>();
@@ -110,6 +111,10 @@ const motion = ref<InboxMotion | null>(null);
 const swap = ref<{ from: string; incoming: string; phase: "out" | "prepare" | "in" } | null>(null);
 let clock: ReturnType<typeof transitionClock> | null = null;
 const terminals = new Set<string>();
+// The notes of a group page that is being sent (docs/specs/agent-note-groups.md H7). Their cards stay on the page until the
+// last of them has gone, so that the page leaves as one; `submitted` says every note of the page has been handed to the host.
+let paging: { ids: readonly string[]; submitted: boolean } | null = null;
+let pagingCompletion: CompletionFeedback | null = null;
 const listeners: UnlistenFn[] = [];
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const remembered = new Map<string, { element: HTMLElement; start?: number; end?: number }>();
@@ -118,7 +123,14 @@ let tail = Promise.resolve();
 const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
 // A session's notes can be one page (docs/specs/agent-note-groups.md): the controller says which requests form a group and which group's page is open.
-const noteGroup = useNoteGroup({ requests, active, expanded: computed(() => look.value === "expanded") });
+const noteGroup = useNoteGroup({
+  requests, active, expanded: computed(() => look.value === "expanded"),
+  ready: id => readyIds.has(id),
+  ended: id => terminals.has(id),
+  beginSend: ids => { paging = { ids, submitted: false }; pagingCompletion = null; },
+  endSend: outcome => settlePaging(outcome),
+  acknowledge: id => acknowledgeNote(id),
+});
 /** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
 function rowMembers(id: string) {
   return (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || !terminals.has(member));
@@ -133,7 +145,12 @@ const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "no
 const selectedId = computed(() => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : active.value);
 const snapshot = computed(() => requests.value.filter(r => modal.value?.ids.includes(r.requestId)));
 const newAfterModal = computed(() => requests.value.filter(r => !modal.value?.ids.includes(r.requestId)).length);
-const currentSnapshot = computed(() => snapshot.value.filter(r => r.requestId === modal.value?.current));
+// "Current" is what the window shows: a group's page is all of its notes.
+const currentSnapshot = computed(() => {
+  const current = modal.value?.current;
+  const page = current ? noteGroup.groupOf(current)?.members ?? [current] : [];
+  return snapshot.value.filter(r => page.includes(r.requestId));
+});
 function later(fn: () => void, ms: number) {
   const timer = setTimeout(() => { timers.delete(timer); if (!disposed) fn(); }, ms);
   timers.add(timer);
@@ -223,11 +240,15 @@ async function prepareRequest(id: string, timer: ReturnType<typeof transitionClo
 function restoreFocus(id: string) {
   const saved = remembered.get(id);
   if (saved?.element.isConnected) {
-    saved.element.focus({ preventScroll: true });
+    noteGroup.focusBack(saved.element);
     if (saved.element instanceof HTMLTextAreaElement || saved.element instanceof HTMLInputElement) {
       if (saved.start !== undefined) saved.element.setSelectionRange(saved.start, saved.end ?? saved.start);
     }
-  } else focusRestorers.get(id)?.();
+  } else {
+    // On a group page the field that takes the focus is the open card's, whichever note that is.
+    const page = noteGroup.page.value;
+    focusRestorers.get(page?.anchor === id ? noteGroup.openId.value ?? id : id)?.();
+  }
 }
 // Files dragged over the window (docs/specs/popup-inbox-collapse.md C28–C32): one window-level controller routes them to any
 // request. Each request's core lends it a receiver, and shows what the pointer would drop onto in the request.
@@ -706,6 +727,12 @@ async function add(show: PopupInboxRequest, arrival = true) {
       ?? show.agentSessionTitle ?? requests.value[existing].agentSessionTitle };
     if (!earlyArrivals.delete(show.requestId)) return;
   } else append(show);
+  // A note that joins the page that is open is on it at once: its card is drawn at the page's end when its core can show it,
+  // nothing else moves, and the host is told the page has one more note (H2). It needs no pointing out in the list.
+  if (noteGroup.page.value?.members.includes(show.requestId) && !terminals.has(show.requestId)) {
+    visited.value.add(show.requestId);
+    if (active.value) await activateNotes(active.value);
+  }
   if (active.value === null) await select(show.requestId);
   // C4: the small window opens onto the newcomer (a primary request); an expanded one keeps its body (D7).
   const target = view.value === "collapsed" ? model.arrive(collapseState({ without: show.requestId }), newcomer(show)).state.active : null;
@@ -795,6 +822,9 @@ function tellEnded(id: string, source: string) {
 // `ended` is set when the request left because it ended elsewhere (nothing was sent from here, `completion` is null): the
 // user is taken on at once, without the answer's animation, and the card that takes over tells what happened.
 async function completed(id: string, completion: CompletionFeedback | null, ended?: { source: string }) {
+  // A page that has been answered leaves with all of its notes at once; a request that is in no group leaves alone.
+  const leaving = (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || terminals.has(member));
+  const removeAnswered = () => leaving.forEach(removeLocal);
   // The answer's own transition takes over from a body swap that is still fading in.
   swap.value = null;
   const timer = transitionClock(); clock = timer;
@@ -819,7 +849,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
   };
   async function finishWithoutSuccessor() {
     const outcome = nextOutcome();
-    removeLocal(id);
+    removeAnswered();
     if (!requests.value.length) await finishRound();
     else if (outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
   }
@@ -869,12 +899,12 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     }
     await collapse;
     if (disposed) return;
-    if (next) removeLocal(id);
+    if (next) removeAnswered();
     else await finishWithoutSuccessor();
   } catch (e) {
     // A committed answer cannot be reopened even if preparing its successor fails.
     const preferred = candidate();
-    removeLocal(id);
+    removeAnswered();
     if (active.value === id) active.value = null;
     if (!disposed && (!active.value || terminals.has(active.value))) await advance(preferred);
     throw e;
@@ -886,9 +916,67 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     }
   }
 }
+// A note of the group page that is open ends: handled elsewhere, taken as received on its own, or taken back by the Agent.
+// Its card leaves, and nothing else on the page moves (docs/specs/agent-note-groups.md H14). The oldest note's page is the
+// shell, so when that note goes the next one's page takes over, with the page scrolled and the field focused as they were;
+// the notes that had ended before it leave together with it, so that the page never rests on a request that is gone.
+// Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
+async function leavePage(id: string, winner: string): Promise<boolean> {
+  const page = noteGroup.page.value;
+  if (!page?.members.includes(id) || paging?.ids.includes(id)) return false;
+  const held = (member: string) => paging?.ids.includes(member) === true;
+  const staying = page.members.filter(member => !terminals.has(member) || held(member));
+  if (!staying.length) return false;
+  const gone = page.members.filter(member => terminals.has(member) && !held(member));
+  const told = winner !== "popup" && gone.some(member => drafts.value.has(member));
+  const reanchor = gone.includes(active.value ?? "");
+  const place = reanchor ? noteGroup.keepPlace(active.value!) : null;
+  if (reanchor) { active.value = staying[0]; lastBrowsed = staying[0]; }
+  gone.forEach(removeLocal);
+  if (modal.value && !snapshot.value.length) modal.value = null;
+  await nextTick();
+  place?.();
+  if (reanchor) {
+    if (told) tellEnded(staying[0], winner);
+    // The host's "current request" is the page's oldest note, and it names the others that share the page.
+    try { await popupInboxActivate(staying[0], staying); }
+    catch (e) { if (!String(e).includes("no longer pending")) throw e; }
+    if (previewWanted()) await geometry();
+  } else if (told && active.value) tellEnded(active.value, winner);
+  return true;
+}
+// The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.
+function settlePaging(outcome: "all" | "stopped") {
+  const sent = paging;
+  if (!sent) return;
+  if (outcome === "all") { sent.submitted = true; void enqueue(finishPage); return; }
+  // Stopped at a note that could not go: the notes that went leave the page, that one and the ones after it stay.
+  paging = null;
+  void enqueue(async () => {
+    for (const id of sent.ids) if (terminals.has(id) && requests.value.some(r => r.requestId === id)) await leavePage(id, "popup");
+  });
+}
+async function finishPage() {
+  const sent = paging;
+  if (!sent?.submitted || !sent.ids.every(id => terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
+  paging = null;
+  const completion = pagingCompletion;
+  pagingCompletion = null;
+  const anchor = active.value;
+  if (anchor && requests.value.some(r => r.requestId === anchor)) await completed(anchor, completion);
+  else for (const id of sent.ids) removeLocal(id);
+  if (modal.value && !snapshot.value.length) modal.value = null;
+}
 async function terminal(id: string, winner: string, completion?: CompletionFeedback) {
   terminals.add(id);
   if (!requests.value.some(r => r.requestId === id)) return;
+  // A note of the page that is being sent: its card stays until the whole page has gone.
+  if (paging?.ids.includes(id)) {
+    if (completion) pagingCompletion = completion;
+    await finishPage();
+    return;
+  }
+  if (await leavePage(id, winner)) return;
   const wasActive = active.value === id;
   if (wasActive && winner === "popup" && completion && !modal.value) {
     await completed(id, completion); return;
@@ -965,13 +1053,19 @@ function continueAnswering() {
   if (cancelBusy.value) return;
   modal.value = null; error.value = "";
   const saved = active.value && remembered.get(active.value);
-  if (saved) saved.element.focus({ preventScroll: true });
+  if (saved) noteGroup.focusBack(saved.element);
 }
 function cancelSnapshot(all: boolean) {
   if (modal.value) dismissSnapshot(all ? snapshot.value : currentSnapshot.value);
 }
 // "All received" on a folded row (docs/specs/agent-note-groups.md H3): each note is marked received on its own, as closing the
 // window does (N5). A note that holds a reply, an annotation or a file keeps it from being one click: the content would be lost.
+// The check on a card that holds nothing (H4): this note alone is taken as received, and its card leaves the page.
+function acknowledgeNote(id: string) {
+  const request = requests.value.find(r => r.requestId === id);
+  if (blocked.value || !request || drafts.value.has(id)) return;
+  dismissSnapshot([request]);
+}
 function acknowledgeRow(id: string) {
   const members = rowMembers(noteGroup.rowOf(id));
   if (blocked.value || members.length < 2 || members.some(member => drafts.value.has(member))) return;
@@ -1001,13 +1095,16 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
         }
       }
       if (!failure) modal.value = null;
-      if (read.length) {
+      // A note taken off a page that stays leaves just its card (H14); the rest are removed like any request.
+      const left: string[] = [];
+      for (const id of read) if (!await leavePage(id, "popup")) left.push(id);
+      if (left.length) {
         const current = active.value;
-        const outcome = current && read.includes(current)
+        const outcome = current && left.includes(current)
           ? model.finish(collapseState({ keep: current }), current, { engaged: true })
           : null;
         activeRead = outcome !== null;
-        for (const id of read) removeLocal(id);
+        for (const id of left) removeLocal(id);
         if (!requests.value.length) await finishRound();
         else if (view.value === "collapsed") await shrink(outcome?.state.active ?? null);
         else if (outcome) await advance(outcome.state.active);

@@ -98,6 +98,8 @@ export default {
       wakeDescription: "Its turn has ended. Sending starts a new one.",
       wakeSend: "Wake and send",
       unavailable: "This note cannot receive a reply right now.",
+      // A note group page (docs/specs/agent-note-groups.md): names only, no sentences (G8).
+      cardTag: "Note", reply: "Reply to this one", done: "Done", edit: "Edit", clear: "Remove this reply", ackOne: "Receive only this one", receivedAll: "Received all",
     },
     loading: "Loading…",
     // What to tell the user when dropped files did not get attached (docs/specs/popup-inbox-collapse.md §6.9).
