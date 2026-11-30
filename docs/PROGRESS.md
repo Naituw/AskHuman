@@ -3,11 +3,6 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
-## 待决定：远端多出一个 `ios-testflight-21` 标签
-
-2026-11-25 发 v0.18.2 后发现 `origin` 上有标签 `ios-testflight-21`（附注标签对象 `fbacef02`，指向 `a5379ab0`）；这类 TestFlight 基线标签本应只留本地（见 `docs/development.md` 的 Release 与 ios-testflight 技能），
-不是这次推送带上去的（这次只推了 `v0.18.2`），来历没查。删除是对远端的写操作，要用户点头：`git push origin :refs/tags/ios-testflight-21`（本地的同名标签不受影响）。
-
 ## 待观察：CI 的 `broker-probe` keepalive 用例偶发失败
 
 2026-11-24 发版提交的 [CI 45462154650](https://github.com/Naituw/AskHuman/actions/runs/45462154650) 里，`ios/Tools/broker-probe` 的 job 第一次失败：compliant-broker 套件的四个用例同时报
