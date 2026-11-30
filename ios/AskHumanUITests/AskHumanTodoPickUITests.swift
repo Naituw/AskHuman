@@ -148,9 +148,11 @@ final class AskHumanTodoPickUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
     }
 
-    /// Moves the page up until a tap in the middle of the field reaches it (see `AnswerBarSupport.swift`).
+    /// Moves the page until a tap in the middle of the field reaches it, clear of the bars over the page (see
+    /// `AnswerBarSupport.swift`). A field that cannot be put there fails here, not a minute later in `typeText`.
     private func liftAboveTheBar(_ field: XCUIElement) {
         for _ in 0..<4 where !app.isTappable(field) { app.lift(field) }
+        XCTAssertTrue(app.isTappable(field), "a tap in the middle of \(field.identifier) reaches it")
     }
 
     private func answered(_ n: Int, of total: Int) -> String {
