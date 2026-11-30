@@ -187,6 +187,22 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// One line in the daemon log about a session the registry ended, revived or let go idle, with the reason. A session that
+/// is missing from the Agents list of a phone or of the console, or shown as ended while its chat is still open, is
+/// diagnosed from the reason given here: the lists show what the registry says and nothing records why it said it.
+fn note(line: std::fmt::Arguments<'_>) {
+    eprintln!("[askhuman-daemon {}] agents: {line}", now_secs());
+}
+
+/// `{kind}:{first 8 characters of the session id}`, enough to tell sessions apart in the daemon log.
+fn tag(rec: &AgentRecord) -> String {
+    format!(
+        "{}:{}",
+        rec.kind.as_str(),
+        rec.session_id.chars().take(8).collect::<String>()
+    )
+}
+
 /// Start an active interval if the record is not already accumulating time.
 fn start_active(rec: &mut AgentRecord, now: u64) -> bool {
     if rec.active_since.is_some() {
@@ -302,6 +318,10 @@ impl AgentRegistry {
             // 复核存活：有 pid 且已死 → 结束；无 pid 留给 TTL。
             if let Some(pid) = rec.pid {
                 if !pid_alive(pid) {
+                    note(format_args!(
+                        "{} ended at start: its process {pid} is gone",
+                        tag(&rec)
+                    ));
                     stop_active(&mut rec, now);
                     rec.state = AgentState::Ended;
                     rec.ended_at = Some(now);
@@ -569,6 +589,12 @@ impl AgentRegistry {
                 r.pid == Some(pid) && r.session_id != session_id
             });
             for mut r in rotated {
+                note(format_args!(
+                    "{} ended: process {pid} now belongs to {}:{}",
+                    tag(&r),
+                    kind.as_str(),
+                    session_id.chars().take(8).collect::<String>()
+                ));
                 stop_active(&mut r, now);
                 r.state = AgentState::Ended;
                 r.ended_at = Some(now);
@@ -583,6 +609,14 @@ impl AgentRegistry {
             Some(i) => {
                 let r = &mut inner.active[i];
                 if pid.is_some() {
+                    if r.pid != pid {
+                        note(format_args!(
+                            "{} watched through process {:?} instead of {:?}",
+                            tag(r),
+                            pid,
+                            r.pid
+                        ));
+                    }
                     r.pid = pid;
                 }
                 if cwd.is_some() {
@@ -602,6 +636,10 @@ impl AgentRegistry {
                     .position(|r| r.session_id == session_id && r.kind == kind)
                 {
                     let mut r = inner.ended.remove(pos).expect("position is valid");
+                    note(format_args!(
+                        "{} came back: an event arrived after it had ended",
+                        tag(&r)
+                    ));
                     r.state = AgentState::Idle;
                     r.ended_at = None;
                     r.active_since = None;
@@ -614,6 +652,12 @@ impl AgentRegistry {
                     r.last_activity = now;
                     inner.active.push(r);
                 } else {
+                    note(format_args!(
+                        "{}:{} begins, watched through process {:?}",
+                        kind.as_str(),
+                        session_id.chars().take(8).collect::<String>(),
+                        pid
+                    ));
                     let seq = inner.alloc_seq();
                     inner.active.push(AgentRecord {
                         failure_retention: None,
@@ -757,6 +801,10 @@ impl AgentRegistry {
             }
             LifecycleEvent::SessionEnd => {
                 let mut r = inner.active.remove(idx);
+                note(format_args!(
+                    "{} ended: the agent said its session ended",
+                    tag(&r)
+                ));
                 r.pending_turn_result = None;
                 if let Some(turn_id) = r.active_turn_id.take() {
                     if r.last_turn_result.is_none() {
@@ -1042,6 +1090,16 @@ impl AgentRegistry {
         });
         let changed = !dead.is_empty();
         for mut r in dead {
+            note(format_args!(
+                "{} ended: its process {} is gone (it was {})",
+                tag(&r),
+                r.pid.unwrap_or(0),
+                if r.state == AgentState::Working {
+                    "working"
+                } else {
+                    "idle"
+                }
+            ));
             stop_active(&mut r, now);
             r.state = AgentState::Ended;
             r.ended_at = Some(now);
@@ -1061,6 +1119,11 @@ impl AgentRegistry {
         });
         let changed = !expired.is_empty() || before != inner.ended.len();
         for mut r in expired {
+            note(format_args!(
+                "{} ended: nothing from it for {} s and it has no process to watch",
+                tag(&r),
+                now.saturating_sub(r.last_activity)
+            ));
             let active_end = r.last_activity.min(now);
             stop_active(&mut r, active_end);
             r.state = AgentState::Ended;
@@ -1122,6 +1185,11 @@ impl AgentRegistry {
         for r in inner.active.iter_mut() {
             if r.state == AgentState::Working && now.saturating_sub(r.last_activity) > timeout_secs
             {
+                note(format_args!(
+                    "{} idle: it was working but silent for {} s",
+                    tag(r),
+                    now.saturating_sub(r.last_activity)
+                ));
                 let active_end = r.last_activity.min(now);
                 stop_active(r, active_end);
                 r.state = AgentState::Idle;
