@@ -9,15 +9,17 @@ struct AnnotationEditorSheet: View {
     let edit: AnnotationEdit
     let composer: AnswerComposer
     let host: AnnotationHost
+    var showsSendHint: Bool
 
     @State private var text: String
     @State private var confirmDiscard = false
     @FocusState private var focused: Bool
 
-    init(edit: AnnotationEdit, composer: AnswerComposer, host: AnnotationHost) {
+    init(edit: AnnotationEdit, composer: AnswerComposer, host: AnnotationHost, showsSendHint: Bool = true) {
         self.edit = edit
         self.composer = composer
         self.host = host
+        self.showsSendHint = showsSendHint
         // A note that is changed starts from what it says.
         if case .existing(let id) = edit.target {
             _text = State(initialValue: composer.annotation(id: id)?.note ?? "")
@@ -76,10 +78,12 @@ struct AnnotationEditorSheet: View {
                         .onChange(of: text) { _, new in
                             if new.count > Wire.maxNoteChars { text = String(new.prefix(Wire.maxNoteChars)) }
                         }
-                    Text("Sent to the Agent with your answer.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
+                    if showsSendHint {
+                        Text("Sent to the Agent with your answer.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
                     if let existing {
                         Button("Delete annotation", role: .destructive) { delete(existing) }
                             .padding(.horizontal, 4)

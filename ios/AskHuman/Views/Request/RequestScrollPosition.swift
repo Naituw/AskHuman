@@ -22,6 +22,7 @@ struct RequestScrollPosition: UIViewRepresentable {
     /// Changes whenever the person asks for something that moves the page by itself (the session history from
     /// the menu): a position still waiting to be restored is then given up, like it is on a drag.
     var intent = 0
+    var members: [String] = []
 
     func makeCoordinator() -> Coordinator { Coordinator(id: id, store: store, intent: intent) }
     func makeUIView(context: Context) -> RequestScrollAttachment {
@@ -30,6 +31,7 @@ struct RequestScrollPosition: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: RequestScrollAttachment, context: Context) {
+        context.coordinator.setMembers(members)
         context.coordinator.setIntent(intent)
         context.coordinator.setReady(ready)
         context.coordinator.attach(view)
@@ -52,12 +54,27 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var restoredSize = CGSize.zero
         private var queued = false
         private var intent: Int
+        private var members: [String] = []
 
         init(id: String, store: AppStore, intent: Int) {
             self.id = id
             self.store = store
             self.intent = intent
             restoring = store.requestReadPosition(for: id)
+        }
+
+        /// When a card above the reader disappears, preserve the visible card and its distance
+        /// from the top using the same geometry as a return visit. Appending below needs no scroll.
+        func setMembers(_ next: [String]) {
+            guard next != members else { return }
+            let previous = members
+            members = next
+            guard let position = store.requestReadPosition(for: id),
+                  let old = previous.firstIndex(of: position.anchor), let new = next.firstIndex(of: position.anchor),
+                  previous[..<old] != next[..<new] || (previous.count == 1) != (next.count == 1)
+            else { return }
+            restoring = position
+            expectedOffset = nil
         }
 
         func setIntent(_ value: Int) {

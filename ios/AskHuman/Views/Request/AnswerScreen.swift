@@ -469,6 +469,8 @@ struct MessageCard: View {
     let macId: String
     /// Where notes on the message are kept and written; used when the Mac takes notes for this request.
     let notes: MessageNotes?
+    var showsNoteChip = true
+    var allowsWeb = true
     /// The message has been laid out (see `WebMarkdownView`); said at once when it needs no page.
     var onSettled: () -> Void = {}
 
@@ -487,12 +489,18 @@ struct MessageCard: View {
         let text = Self.text(of: ask)
         if ask.isNote || !text.isEmpty || !ask.message.files.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                if ask.isNote {
+                if ask.isNote && showsNoteChip {
                     Chip(text: "Note · no reply needed", systemImage: "envelope", tint: NoteAppearance.ink)
                 }
                 if !text.isEmpty {
                     if ask.isMarkdown {
-                        WebMarkdownView(text: text, onSettled: onSettled, notes: notes)
+                        if allowsWeb {
+                            WebMarkdownView(text: text, onSettled: onSettled, notes: notes)
+                        } else {
+                            MarkdownView(text: text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .onAppear(perform: onSettled)
+                        }
                     } else {
                         Text(verbatim: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -594,6 +602,7 @@ struct ReplyEditor: View {
     let placeholder: String
     var focus: Binding<Int?>
     let inputReveal: InputRevealTarget
+    var onFinish: (() -> Void)?
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -604,7 +613,8 @@ struct ReplyEditor: View {
                 if active { focus.wrappedValue = index }
                 else if focus.wrappedValue == index { focus.wrappedValue = nil }
             }),
-            lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal
+            lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal,
+            onFinish: onFinish, hasFinishAttachments: !composer.answers[index].attachments.isEmpty
         )
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { if enabled { focus.wrappedValue = index } })
@@ -810,6 +820,8 @@ struct SendBar: View {
     let picker: RequestTodoPicker?
     let addsTodo: Bool
     let allowsAnnotations: Bool
+    var pageAnnotationCount: Int?
+    private var annotationCount: Int { pageAnnotationCount ?? composer.annotations.count }
     let onSend: () -> Void
     let onAddTodo: () -> Void
     /// A quick reply of the bar menu: sends the form with it.
@@ -845,14 +857,14 @@ struct SendBar: View {
                     controls
                 }
             }
-            .annotationBadge(count: composer.annotations.count, dimmed: !allowsAnnotations)
+            .annotationBadge(count: annotationCount, dimmed: !allowsAnnotations)
         }
         .pageMargins()
         .padding(.vertical, 10)
         .classicBarBacking()
         .animation(.snappy(duration: 0.25), value: composer.hasReachedEnd)
         .animation(.snappy(duration: 0.25), value: moreBelow)
-        .animation(.snappy(duration: 0.25), value: composer.annotations.isEmpty)
+        .animation(.snappy(duration: 0.25), value: annotationCount == 0)
         .animation(.snappy(duration: 0.25), value: composer.directive?.kind)
         .animation(.snappy(duration: 0.25), value: addsTodo)
         // Inline confirmation dialogs hide the cancel button; an alert keeps both choices visible.
@@ -942,8 +954,8 @@ struct SendBar: View {
         }
         // Only once there is a note, and for as long as there is: notes the message page cannot take any more (it was
         // drawn natively) stay in the answer, and so does the way to them.
-        if !composer.annotations.isEmpty {
-            AnnotationBarButton(count: composer.annotations.count, action: onAnnotations)
+        if annotationCount > 0 {
+            AnnotationBarButton(count: annotationCount, action: onAnnotations)
                 .disabled(ended || sendingState || !allowsAnnotations)
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
         }

@@ -43,6 +43,7 @@ ZH = {
     "Note · no reply needed": "留言 · 无需回复",
     "Reply to this note": "回复这条留言",
     "note.received": "已收到",
+    "All received": "全部已收到",
     "Your reply": "你的回复",
     "Interjected": "插话",
     "Woke the Agent": "已唤醒 Agent",

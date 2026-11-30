@@ -60,6 +60,7 @@ public actor MockBackend: RemoteBackend {
         /// An interjectable note beside the usual questions and confirmations.
         case notes
         case noteInterject
+        case noteGroup, noteGroupMixed, noteGroupSingle
         /// The note stops accepting replies while the app is in the background.
         case noteOffInBackground
         case noteWake
@@ -87,7 +88,7 @@ public actor MockBackend: RemoteBackend {
 
         var servesNotes: Bool {
             switch self {
-            case .notes, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
+            case .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
             default: return false
             }
         }
@@ -274,7 +275,7 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .notes, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .away, .awayOn, .annotations, .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
@@ -287,6 +288,8 @@ public actor MockBackend: RemoteBackend {
             case .links: inbox = MockData.linksOnly(now: date)
             case .gallery: inbox = MockData.galleryOnly(now: date)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
+            case .noteGroupSingle: inbox = Array(MockData.noteGroupInbox(mixed: false, now: date).prefix(1))
+            case .noteGroup, .noteGroupMixed: inbox = MockData.noteGroupInbox(mixed: scenario == .noteGroupMixed, now: date)
             case .notes: inbox = MockData.noteInbox([.interject], now: date) + MockData.inbox(now: date)
             case .noteInterject, .noteOffInBackground: inbox = MockData.noteInbox([.interject], now: date)
             case .noteWake: inbox = MockData.noteInbox([.wake], now: date)
@@ -820,6 +823,14 @@ public actor MockBackend: RemoteBackend {
         }
         publish()
         if !eventBeforeState && notify { eventOut.yield(arrival) }
+    }
+
+    public func simulateNoteGroupArrival() {
+        let item = MockData.groupNote(number: 5, mode: .interject, minutesAgo: 0, text: "The timeout review is ready.", now: now())
+        state.inbox.insert(item, at: 0)
+        refreshCounts()
+        publish()
+        if state.foreground { eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId)) }
     }
 
     public func setUnreachable(_ macIds: Set<String>) {

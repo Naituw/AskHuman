@@ -168,7 +168,6 @@ public final class AppStore {
             // Another page, or none: the countdown was for the page that left.
             if (endedCountdown?.id ?? pendingEndedCountdownId) != inboxPath.last { stopEndedCountdown() }
             for id in Set(oldValue).subtracting(inboxPath) { closed(id: id) }
-            syncNoteVisit()
             if let open = inboxPath.last {
                 if requestNavigation == nil { beginRequestNavigation(filter: filter, current: open) }
                 finishRequestArrival(id: open)
@@ -176,6 +175,7 @@ public final class AppStore {
                 requestNavigation = nil
                 requestReadPositions.removeAll()
             }
+            syncNoteVisit()
         }
     }
     public private(set) var requestNavigation: RequestNavigation?
@@ -232,6 +232,8 @@ public final class AppStore {
     /// Runs the change of page that the strip makes (its button, or its countdown running out) the way the app layer
     /// wants it drawn. Without it the change is made as it is.
     @ObservationIgnored public var animatePageMove: (@MainActor (_ change: () -> Void) -> Void)?
+    /// Formats a submission error in the app’s language. Package clients can use the error’s own description.
+    @ObservationIgnored public var describeError: (@MainActor (any Error) -> String)?
     /// Whether something is over the request page, or the reader is typing on it (a sheet, an alert, the keyboard).
     /// Set by the app layer, which can ask UIKit. Nothing counts down over it, and the page is not moved from under it.
     @ObservationIgnored public var pageIsCovered: (@MainActor () -> Bool)?
@@ -643,6 +645,10 @@ public final class AppStore {
         }
         if noteVisit?.id != id {
             noteVisit = NoteVisit(opener: opener, inbox: state.inbox, grouped: groupsNotes)
+        }
+        if let visit = noteVisit, visit.members.contains(where: { $0.id != id }), var navigation = requestNavigation {
+            navigation.registerPage(id, members: visit.members.map(\.id))
+            if navigation != requestNavigation { requestNavigation = navigation }
         }
     }
 

@@ -547,6 +547,35 @@ public enum MockData {
         ], now: now)
     }
 
+    static func groupNote(number: Int, mode: NoteReplyMode, minutesAgo: Int, text: String, now: Date) -> InboxItem {
+        let id = "req-note-group-\(number)"
+        let offset = -TimeInterval(minutesAgo * 60)
+        let view = RequestView(
+            id: id, kind: "ask", createdAt: ms(now.addingTimeInterval(offset)), agent: codex,
+            project: ProjectRef(key: "proj-humaninloop", name: "HumanInLoop"), sessionTitle: "Refactor pairing timeouts",
+            agentKey: "codex:pairing-timeouts", source: "codex", contentHash: hash(id),
+            ask: AskView(isMarkdown: true, message: MessageView(text: text, files: []),
+                         questions: [QuestionView(text: "", options: [OptionView(text: "Received", recommended: false)])],
+                         selectOnly: true, single: true, isNote: true, replyMode: mode.rawValue)
+        )
+        return items([(homeMacId, "Home MacBook Pro", view, true, offset)], now: now)[0]
+    }
+
+    static func noteGroupInbox(mixed: Bool, now: Date) -> [InboxItem] {
+        var notes = [
+            groupNote(number: 1, mode: .interject, minutesAgo: 6,
+                      text: "On it. I will go through the timeout branch of `PairingClient` first.", now: now),
+            groupNote(number: 2, mode: mixed ? .wake : .interject, minutesAgo: 3,
+                      text: "Done going through it:\n\n- A timeout throws `TimeoutError` directly.\n- Automatic retry was dropped to avoid duplicate charges.", now: now),
+            groupNote(number: 3, mode: mixed ? .off : .interject, minutesAgo: 1,
+                      text: "Conclusion: this is intended, not a bug. Retrying `POST /pair` needs an idempotency key first. I will leave it as is.", now: now)
+        ]
+        if mixed {
+            notes.append(groupNote(number: 4, mode: .interject, minutesAgo: 0, text: "The read retries are unchanged.", now: now))
+        }
+        return notes + items([(homeMacId, "Home MacBook Pro", migrationAsk(now: now), true, -95)], now: now)
+    }
+
     static func noteInbox(_ modes: [NoteReplyMode], now: Date) -> [InboxItem] {
         items(modes.enumerated().map { index, mode in
             let id = "req-note-\(mode.rawValue)"

@@ -42,12 +42,11 @@ struct RequestScreen: View {
         let canRefreshNote: Bool
     }
 
-    private var opening: Opening {
-        // A cached note opened during reconnection can ask for its current mode once the Mac answers.
-        let canRefreshNote = store.item(id: id).map {
-            $0.view?.ask?.isNote == true && store.state.requestConnection(macId: $0.macId) == .ready
-        } ?? false
-        return Opening(id: id, canRefreshNote: canRefreshNote)
+    private var opening: [Opening] {
+        let cards = store.noteVisit(for: id)?.members ?? [store.item(id: id)].compactMap { $0 }
+        return cards.map { item in
+            Opening(id: item.id, canRefreshNote: item.view?.ask?.isNote == true && store.state.requestConnection(macId: item.macId) == .ready)
+        }
     }
 
     var body: some View {
@@ -124,8 +123,14 @@ struct RequestScreen: View {
             confirmDismiss = false
             if store.removalPrompt == old { store.removalPrompt = nil }
         }
-        .task(id: opening) {
-            if let item = store.item(id: id) { await store.opened(item) }
+        .background {
+            // Independent tasks keep a new card from refreshing the mode (and clearing a rejection) on its siblings.
+            ForEach(opening, id: \.id) { card in
+                Color.clear.task(id: card) {
+                    if let item = store.item(id: card.id) { await store.opened(item) }
+                }
+            }
+            .allowsHitTesting(false)
         }
     }
 
@@ -480,6 +485,7 @@ private struct LoadingRequest: View {
 /// Who asks, about which project, on which Mac, and when.
 struct RequestHeader: View {
     let item: InboxItem
+    var showsDate = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -511,9 +517,11 @@ struct RequestHeader: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
-                Text(item.createdAt, format: .dateTime.month().day().hour().minute())
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                if showsDate {
+                    Text(item.createdAt, format: .dateTime.month().day().hour().minute())
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             Spacer(minLength: 0)
         }
