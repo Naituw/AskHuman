@@ -1746,6 +1746,7 @@ mark.popup-find-hit-current,
   flex: 1 1 auto; min-width: 0; padding-top: 2px; font-size: 13px; line-height: 1.55; color: var(--text-primary); cursor: default;
   white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden;
 }
+.ng-bubble-text:focus-visible { outline: none; border-radius: 6px; box-shadow: var(--focus-ring); }
 .ng-bubble-actions { flex: none; display: inline-flex; gap: 1px; }
 /* The list of notes on passages names the card each group of rows belongs to. */
 .an-card { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 6px 10px 2px; font-size: 11px; color: var(--text-tertiary); }

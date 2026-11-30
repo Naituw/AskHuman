@@ -3,12 +3,6 @@
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind } from "./inboxQueue";
 
-/**
- * Staged delivery (docs/plans/agent-note-groups.md §2): while the phases are being built the page behaves as it does today.
- * P4 turns it on and deletes it with its branches. It is an object so that tests and the prototype can switch it on.
- */
-export const noteGroupsStage = { enabled: false };
-
 export interface NoteGroup {
   key: string;
   /** The oldest note: its page is the group's shell, and it stands for the row. */

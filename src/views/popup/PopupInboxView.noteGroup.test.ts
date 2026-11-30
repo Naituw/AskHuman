@@ -5,8 +5,6 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
-import { noteGroupsStage } from "./noteGroups";
-
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   events: new Map<string, (event: { payload: unknown }) => void>(),
@@ -59,7 +57,6 @@ describe("a session's notes in the inbox list", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.events.clear();
-    noteGroupsStage.enabled = true;
     items = [question("q1", 0), note("n1"), note("n2"), note("n3")];
     initGate = new Map();
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -96,7 +93,6 @@ describe("a session's notes in the inbox list", () => {
   afterEach(() => {
     wrappers.splice(0).forEach(w => { try { w.unmount(); } catch { /* already unmounted */ } });
     document.body.innerHTML = "";
-    noteGroupsStage.enabled = false;
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -148,17 +144,12 @@ describe("a session's notes in the inbox list", () => {
       expect(document.querySelector(".inbox-group h2 span")!.textContent).toBe("4");
     });
 
-    it("keeps a session's notes apart from another session's, and lists every note while the stage switch is off", async () => {
+    it("keeps a session's notes apart from another session's", async () => {
       items = [question("q1", 0), note("n1"), note("n2"), note("o1", "s2", 5), note("o2", "s2", 6)];
       await mountInbox();
       expect(rows()).toEqual(["q1", "n1", "o1"]);
       expect(entry("n1").dataset.noteGroup).toBe("2");
       expect(entry("o1").dataset.noteGroup).toBe("2");
-      wrappers.splice(0).forEach(w => w.unmount());
-      noteGroupsStage.enabled = false;
-      await mountInbox();
-      expect(rows()).toEqual(["q1", "n1", "n2", "o1", "o2"]);
-      expect(document.querySelectorAll(".is-group")).toHaveLength(0);
     });
   });
 

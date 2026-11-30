@@ -14,7 +14,7 @@ import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "
 import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
-import { noteGroupsStage } from "./popup/noteGroups";
+import { groupNotes } from "./popup/noteGroups";
 import { useNoteGroup } from "./popup/useNoteGroup";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
@@ -305,7 +305,7 @@ function scopeFor(id: string): PopupScope {
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || noteGroup.page.value?.members.includes(id) === true)),
-      group: noteGroupsStage.enabled ? noteGroup.linkFor(id) : undefined,
+      group: noteGroup.linkFor(id),
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
@@ -426,7 +426,7 @@ async function geometry(arrival = false, form: Form = {}) {
 // notes folded under another, and putting a group away looks past all of its notes.
 function collapseState(options: { keep?: string; without?: string } = {}): InboxState {
   const live = requests.value.filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep));
-  const folded = new Map(noteGroup.among(live).map(group => [group.anchor, group.members] as const));
+  const folded = new Map(groupNotes(live).map(group => [group.anchor, group.members] as const));
   const covered = new Set([...folded.values()].flatMap(members => members.slice(1)));
   return {
     requests: live.filter(r => !covered.has(r.requestId)).map(r => {
@@ -931,6 +931,8 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   const told = winner !== "popup" && gone.some(member => drafts.value.has(member));
   const reanchor = gone.includes(active.value ?? "");
   const place = reanchor ? noteGroup.keepPlace(active.value!) : null;
+  // The window holds the panel column while a card of the page wants it, and the card that had it may be among the gone.
+  const heldPanel = previewWanted();
   if (reanchor) { active.value = staying[0]; lastBrowsed = staying[0]; }
   gone.forEach(removeLocal);
   if (modal.value && !snapshot.value.length) modal.value = null;
@@ -941,8 +943,10 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
     // The host's "current request" is the page's oldest note, and it names the others that share the page.
     try { await popupInboxActivate(staying[0], staying); }
     catch (e) { if (!String(e).includes("no longer pending")) throw e; }
-    if (previewWanted()) await geometry();
   } else if (told && active.value) tellEnded(active.value, winner);
+  // A panel that stays follows the page's new oldest note (its layout is the window's); with none left to hold it, the
+  // column goes back. A page whose panel was not touched leaves the window as it is.
+  if (previewWanted() ? reanchor : heldPanel) await geometry();
   return true;
 }
 // The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.

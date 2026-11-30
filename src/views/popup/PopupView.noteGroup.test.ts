@@ -7,8 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import { desktopPlatform } from "../../lib/platform";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
-import { noteGroupsStage } from "./noteGroups";
-
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   // jsdom's FileReader finishes after an unknown number of event-loop turns, so a pasted picture is read by a stand-in
@@ -70,7 +68,6 @@ describe("a session's notes as one page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.events.clear();
-    noteGroupsStage.enabled = true;
     items = [noteRequest("n1"), noteRequest("n2"), noteRequest("n3")];
     scrolled = [];
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -110,7 +107,6 @@ describe("a session's notes as one page", () => {
     wrappers.splice(0).forEach((w) => { try { w.unmount(); } catch { /* already unmounted */ } });
     document.body.innerHTML = "";
     window.getSelection()?.removeAllRanges();
-    noteGroupsStage.enabled = false;
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -147,13 +143,6 @@ describe("a session's notes as one page", () => {
     items = [noteRequest("n1"), noteRequest("n2"), noteRequest("other", "s2", 4), noteRequest("n3", null, 5)];
     await mountInbox();
     expect(cards()).toEqual(["n1", "n2"]);
-  });
-
-  it("changes nothing while the stage switch is off", async () => {
-    noteGroupsStage.enabled = false;
-    await mountInbox();
-    expect(cards()).toEqual([]);
-    expect(document.querySelector('[data-inbox-request="n1"] .content .note-message')).not.toBeNull();
   });
 
   const root = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-annotation-root]")!;
@@ -511,6 +500,37 @@ describe("a session's notes as one page", () => {
       expect(panels()).toHaveLength(1);
       expect(panelName()).toBe("trace.log");
       expect(shell("n2").contains(panels()[0])).toBe(true);
+      expect(lastLayout().preview).toBe(true);
+    });
+
+    it("gives the column back when the card that held the panel is the oldest note and leaves", async () => {
+      filesOf("n1", ["first.log"]);
+      await mountInbox();
+      await open("n1", 0);
+      expect(lastLayout().preview).toBe(true);
+      await emitEnd("n1");
+      expect(cards()).toEqual(["n2", "n3"]);
+      expect(panels()).toHaveLength(0);
+      expect(lastLayout().preview).toBe(false);
+    });
+
+    it("gives the column back when the card that held the panel is a later note and leaves", async () => {
+      await mountInbox();
+      await open("n2", 0);
+      expect(lastLayout().preview).toBe(true);
+      await emitEnd("n2");
+      expect(cards()).toEqual(["n1", "n3"]);
+      expect(panels()).toHaveLength(0);
+      expect(lastLayout().preview).toBe(false);
+    });
+
+    it("leaves the window alone when a card that held no panel leaves", async () => {
+      await mountInbox();
+      await open("n2", 0);
+      const before = layoutCalls().length;
+      await emitEnd("n3");
+      expect(panels()).toHaveLength(1);
+      expect(layoutCalls().length).toBe(before);
       expect(lastLayout().preview).toBe(true);
     });
   });

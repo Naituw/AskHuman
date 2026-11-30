@@ -66,6 +66,7 @@ function onFocusOut(event: FocusEvent) {
       class="ng-ghost"
       type="button"
       :disabled="noteReplyDisabled"
+      aria-expanded="false"
       data-reply-primary
       @mousedown="pressOpen"
       @click="pressOpen"
@@ -75,13 +76,14 @@ function onFocusOut(event: FocusEvent) {
     </button>
     <div v-else-if="state === 'waiting'" class="ng-bubble-row">
       <svg class="ng-bubble-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-      <div class="ng-bubble-text" @mousedown="pressOpen">{{ words }}</div>
+      <div class="ng-bubble-text" role="button" tabindex="0" aria-expanded="false" @mousedown="pressOpen" @keydown.enter.prevent="open" @keydown.space.prevent="open">{{ words }}</div>
       <span class="ng-bubble-actions">
         <button
           class="ng-ico"
           type="button"
           :title="t('popup.note.edit')"
           :aria-label="t('popup.note.edit')"
+          aria-expanded="false"
           data-reply-primary
           @mousedown="pressOpen"
           @click="pressOpen"
