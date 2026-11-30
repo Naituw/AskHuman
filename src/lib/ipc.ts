@@ -82,7 +82,9 @@ import type {
 
 export const popupInit = (requestId?: string) => invoke<PopupInit>("popup_init", { requestId });
 export const popupInboxInit = () => invoke<PopupInboxSnapshot>("popup_inbox_init");
-export const popupInboxActivate = (requestId: string) => invoke<void>("popup_inbox_activate", { requestId });
+/** `page`: the other requests shown on the same page as `requestId` (a session's notes); they are as active as it is. */
+export const popupInboxActivate = (requestId: string, page?: readonly string[]) =>
+  invoke<void>("popup_inbox_activate", page ? { requestId, page } : { requestId });
 export const popupInboxIdle = () => invoke<void>("popup_inbox_idle");
 /**
  * The reply to a `popup-inbox-terminal` event that carries `keepDraft` (the caller went away): what the card held, or

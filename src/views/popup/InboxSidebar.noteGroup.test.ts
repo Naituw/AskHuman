@@ -1,0 +1,398 @@
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { createI18n } from "vue-i18n";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import en from "../../i18n/en";
+import zh from "../../i18n/zh";
+import type { PopupInboxRequest } from "../../lib/types";
+import { createCascade, styleBlock } from "./cssCascade.testkit";
+import InboxSidebar from "./InboxSidebar.vue";
+import sidebarSource from "./InboxSidebar.vue?raw";
+import { groupNotes } from "./noteGroups";
+
+// A session's notes as one row of the list (docs/specs/agent-note-groups.md H3), through the real Sidebar.
+const PROJECT = "/work/app";
+
+function request(id: string, sequence: number, patch: Partial<PopupInboxRequest> = {}, text = `Note ${id}`): PopupInboxRequest {
+  return {
+    requestId: id, sequence, project: PROJECT, source: "Codex", lang: "en", createdAtMs: 1,
+    agentKind: "codex", agentSessionId: "s1", agentSessionTitle: null,
+    interaction: { type: "ask", request: {
+      id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "json",
+      message: { text, files: [] }, questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+    } },
+    ...patch,
+  };
+}
+function question(id: string, sequence: number): PopupInboxRequest {
+  const base = request(id, sequence);
+  if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+  return { ...base, agentSessionId: "other", interaction: { type: "ask", request: { ...base.interaction.request, async: false, questions: [{ message: `Question ${id}`, predefinedOptions: [] }] } } };
+}
+
+interface Options {
+  requests?: PopupInboxRequest[];
+  visited?: string[];
+  drafts?: string[];
+  secondary?: string[];
+  arriving?: string[];
+  flashed?: string[];
+  selectedId?: string | null;
+  grouped?: boolean;
+  locale?: "en" | "zh";
+}
+
+describe("a session's notes as one row of the Sidebar", () => {
+  const wrappers: VueWrapper[] = [];
+  afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); });
+
+  const defaults = () => [question("q1", 1), request("n1", 2), request("n2", 3), request("n3", 4, { agentSessionTitle: "Fix the cache" }, "Third note: the rollback script is ready")];
+
+  function sidebar(options: Options = {}) {
+    const requests = options.requests ?? defaults();
+    const wrapper = mount(InboxSidebar, {
+      attachTo: document.body,
+      props: {
+        groups: [{ path: PROJECT, requests }],
+        noteGroups: options.grouped === false ? [] : groupNotes(requests),
+        total: requests.filter(r => r.interaction.type === "ask" && !r.interaction.request.async).length,
+        noteCount: requests.filter(r => r.interaction.type === "ask" && r.interaction.request.async).length,
+        selectedId: options.selectedId ?? null,
+        visited: new Set(options.visited ?? []),
+        arriving: new Set(options.arriving ?? []),
+        flashed: new Set(options.flashed ?? []),
+        drafts: new Set(options.drafts ?? []),
+        secondary: new Set(options.secondary ?? []),
+        blocked: false,
+        motion: null,
+        collapsingGroup: null,
+      },
+      global: { plugins: [createI18n({ legacy: false, locale: options.locale ?? "en", messages: { en, zh } })] },
+    });
+    wrappers.push(wrapper);
+    return wrapper;
+  }
+  const rows = (w: VueWrapper) => w.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"));
+  const entry = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`).element.closest(".inbox-entry")!;
+
+  describe("what the row shows", () => {
+    it("is one row for the session, standing at its oldest note, next to the rows that are not notes", () => {
+      const w = sidebar();
+      expect(rows(w)).toEqual(["q1", "n1"]);
+      expect(w.find('[data-inbox-row="n2"]').exists()).toBe(false);
+      expect(w.find('[data-inbox-row="n3"]').exists()).toBe(false);
+      expect(entry(w, "n1").classList.contains("is-group")).toBe(true);
+      expect(entry(w, "n1").getAttribute("data-note-group")).toBe("3");
+      expect(entry(w, "q1").classList.contains("is-group")).toBe(false);
+      expect(entry(w, "q1").hasAttribute("data-note-group")).toBe(false);
+    });
+
+    it("says how many notes it stands for where a note's label stands, in the language of the window", () => {
+      const label = (w: VueWrapper) => w.get('[data-inbox-row="n1"] .inbox-kind');
+      expect(label(sidebar()).text()).toBe("Notes ×3");
+      expect(label(sidebar()).attributes("data-kind")).toBe("note");
+      expect(label(sidebar({ locale: "zh" })).text()).toBe("留言 ×3");
+    });
+
+    it("takes its words from the newest note, and the session's title from the newest note that has one", () => {
+      const w = sidebar();
+      const row = w.get('[data-inbox-row="n1"]');
+      expect(row.get("strong").text()).toContain("Third note: the rollback script is ready");
+      expect(row.get("strong").text()).not.toContain("Note n1");
+      expect(row.attributes("title")).toBe("Third note: the rollback script is ready");
+      expect(row.get(".inbox-session-title").text()).toBe("Fix the cache");
+    });
+
+    it("counts requests for the project, not rows (the row's ×3 adds two)", () => {
+      const w = sidebar();
+      expect(w.get(".inbox-group h2 span").text()).toBe("4");
+      expect(w.get(".inbox-note-count").text()).toContain("Notes 3");
+    });
+
+    it("lists notes one by one when nothing groups them", () => {
+      const w = sidebar({ grouped: false });
+      expect(rows(w)).toEqual(["q1", "n1", "n2", "n3"]);
+      expect(w.findAll(".is-group")).toHaveLength(0);
+      expect(w.get('[data-inbox-row="n2"] .inbox-kind').text()).toBe("Note");
+    });
+
+    it("keeps a group out of the list when its oldest note is not listed, or only one of its notes is", () => {
+      const requests = defaults();
+      const groups = groupNotes(requests);
+      const w = mount(InboxSidebar, {
+        props: {
+          groups: [{ path: PROJECT, requests: requests.filter(r => r.requestId !== "n1" && r.requestId !== "n3") }],
+          noteGroups: groups, total: 1, noteCount: 1, selectedId: null,
+          visited: new Set<string>(), arriving: new Set<string>(), flashed: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>(),
+          blocked: false, motion: null, collapsingGroup: null,
+        },
+        global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] },
+      });
+      wrappers.push(w);
+      expect(rows(w)).toEqual(["q1", "n2"]);
+      expect(w.findAll(".is-group")).toHaveLength(0);
+    });
+  });
+
+  describe("what the row says for the whole group", () => {
+    it("is unread while any note has not been seen, and quiet once all have", () => {
+      const row = (w: VueWrapper) => w.get('[data-inbox-row="n1"]');
+      const some = sidebar({ visited: ["q1", "n1", "n2"] });
+      expect(row(some).classes()).toContain("unread");
+      expect(row(some).find(".inbox-dot.unread").exists()).toBe(true);
+      const all = sidebar({ visited: ["q1", "n1", "n2", "n3"] });
+      expect(row(all).classes()).not.toContain("unread");
+      expect(row(all).find(".inbox-dot.unread").exists()).toBe(false);
+    });
+
+    it("keeps the arrival's dot and flash for a note that is still on its way to the row", () => {
+      const arriving = sidebar({ visited: ["q1", "n1", "n2"], arriving: ["n3"] });
+      expect(arriving.get('[data-inbox-row="n1"]').find(".inbox-dot.unread").exists()).toBe(false);
+      const flashed = sidebar({ visited: ["q1", "n1", "n2"], flashed: ["n3"] });
+      expect(flashed.get('[data-inbox-row="n1"]').classes()).toContain("flash");
+    });
+
+    it("shows the draft marker when any note holds unsent content", () => {
+      expect(sidebar().find('[data-inbox-row="n1"] em').exists()).toBe(false);
+      expect(sidebar({ drafts: ["n2"] }).get('[data-inbox-row="n1"] em').text()).toBe("Draft");
+    });
+
+    it("is set aside only once every note is, so one note that came later brings the row back", () => {
+      const row = (w: VueWrapper) => w.get('[data-inbox-row="n1"]');
+      const flag = (w: VueWrapper) => entry(w, "n1").querySelector<HTMLElement>(".flag-archive")!;
+      const mixed = sidebar({ secondary: ["n1", "n2"] });
+      expect(row(mixed).classes()).not.toContain("secondary");
+      expect(flag(mixed).classList.contains("is-secondary")).toBe(false);
+      const all = sidebar({ secondary: ["n1", "n2", "n3"] });
+      expect(row(all).classes()).toContain("secondary");
+      expect(flag(all).classList.contains("is-secondary")).toBe(true);
+    });
+
+    it("is the open row whichever of its notes is the open one", () => {
+      const w = sidebar({ selectedId: "n2" });
+      expect(w.get('[data-inbox-row="n1"]').classes()).toContain("selected");
+      expect(w.get('[data-inbox-row="n1"]').attributes("aria-current")).toBe("true");
+      expect(entry(w, "n1").classList.contains("is-selected")).toBe(true);
+      expect(w.get('[data-inbox-row="q1"]').classes()).not.toContain("selected");
+    });
+  });
+
+  describe("what can be done with the row", () => {
+    const flags = (w: VueWrapper) => entry(w, "n1").querySelectorAll<HTMLElement>(".row-flag");
+
+    it("opens the group page from a click, by the id that stands for the row", async () => {
+      const w = sidebar();
+      await w.get('[data-inbox-row="n1"]').trigger("click");
+      expect(w.emitted("choose")).toEqual([["n1"]]);
+    });
+
+    it("offers answer later for the whole row and all received, later being the last icon as it is on every row", () => {
+      const w = sidebar();
+      const [ack, later] = Array.from(flags(w));
+      expect(flags(w)).toHaveLength(2);
+      expect(ack.classList.contains("flag-ack")).toBe(true);
+      expect(ack.getAttribute("aria-label")).toBe("All received");
+      expect(later.classList.contains("flag-archive")).toBe(true);
+      expect(later.getAttribute("title")).toContain("these notes");
+    });
+
+    it("sets the whole group aside and brings it back by the id that stands for the row", async () => {
+      const w = sidebar();
+      await entry(w, "n1").querySelector<HTMLElement>(".flag-archive")!.click();
+      expect(w.emitted("mark")).toEqual([["n1"]]);
+      const away = sidebar({ secondary: ["n1", "n2", "n3"] });
+      await entry(away, "n1").querySelector<HTMLElement>(".flag-archive")!.click();
+      expect(away.emitted("unmark")).toEqual([["n1"]]);
+    });
+
+    it("clears every note with one click on all received", async () => {
+      const w = sidebar();
+      await entry(w, "n1").querySelector<HTMLElement>(".flag-ack")!.click();
+      expect(w.emitted("acknowledge")).toEqual([["n1"]]);
+    });
+
+    it("does not offer all received once any note holds content, so a click cannot lose a reply", () => {
+      const w = sidebar({ drafts: ["n3"] });
+      expect(entry(w, "n1").querySelector(".flag-ack")).toBeNull();
+      expect(flags(w)).toHaveLength(1);
+    });
+
+    it("gives a row that is not a group the one icon it always had", () => {
+      const w = sidebar();
+      expect(entry(w, "q1").querySelectorAll(".row-flag")).toHaveLength(1);
+      expect(entry(w, "q1").querySelector(".flag-ack")).toBeNull();
+      expect(entry(w, "q1").querySelector(".flag-archive")!.getAttribute("title")).not.toContain("these notes");
+    });
+  });
+
+  describe("the right-click menu", () => {
+    const menu = () => document.querySelector<HTMLElement>(".inbox-row-menu");
+    const items = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".inbox-row-menu [role='menuitem']"));
+    const labels = () => items().map(item => item.textContent!.trim());
+    function rightClick(target: Element, init: MouseEventInit = {}) {
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50, ...init });
+      target.dispatchEvent(event);
+      return event;
+    }
+    const open = async (options: Options = {}) => {
+      const w = sidebar(options);
+      const event = rightClick(w.get('[data-inbox-row="n1"]').element);
+      await w.vm.$nextTick();
+      return { w, event };
+    };
+
+    it("opens at the pointer on a folded row, with the actions of the hover icons, and keeps the browser's own menu away", async () => {
+      const { event } = await open();
+      expect(event.defaultPrevented).toBe(true);
+      expect(menu()).not.toBeNull();
+      expect(menu()!.getAttribute("role")).toBe("menu");
+      expect(labels()).toEqual(["Answer later", "All received"]);
+      expect(menu()!.style.left).toBe("40px");
+      expect(menu()!.style.top).toBe("50px");
+      expect(document.activeElement).toBe(items()[0]);
+    });
+
+    it("is left to the browser on a row that is not a folded group", async () => {
+      const w = sidebar();
+      const event = rightClick(w.get('[data-inbox-row="q1"]').element);
+      await w.vm.$nextTick();
+      expect(event.defaultPrevented).toBe(false);
+      expect(menu()).toBeNull();
+    });
+
+    it("sets the group aside by the id that stands for the row, and closes", async () => {
+      const { w } = await open();
+      items()[0].click();
+      await w.vm.$nextTick();
+      expect(w.emitted("mark")).toEqual([["n1"]]);
+      expect(menu()).toBeNull();
+    });
+
+    it("offers to undo for a group that is set aside", async () => {
+      const { w } = await open({ secondary: ["n1", "n2", "n3"] });
+      expect(labels()[0]).toBe("Undo answer later");
+      items()[0].click();
+      await w.vm.$nextTick();
+      expect(w.emitted("unmark")).toEqual([["n1"]]);
+    });
+
+    it("clears every note by the id that stands for the row", async () => {
+      const { w } = await open();
+      items()[1].click();
+      await w.vm.$nextTick();
+      expect(w.emitted("acknowledge")).toEqual([["n1"]]);
+      expect(menu()).toBeNull();
+    });
+
+    it("does not offer all received once a note holds content", async () => {
+      await open({ drafts: ["n2"] });
+      expect(labels()).toEqual(["Answer later"]);
+    });
+
+    it("goes with Esc, and the page behind does not see that key", async () => {
+      const behind = vi.fn();
+      window.addEventListener("keydown", behind);
+      try {
+        const { w } = await open();
+        const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        document.body.dispatchEvent(esc);
+        await w.vm.$nextTick();
+        expect(menu()).toBeNull();
+        expect(behind).not.toHaveBeenCalled();
+        // With no menu open the key reaches the page again.
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        expect(behind).toHaveBeenCalledTimes(1);
+      } finally { window.removeEventListener("keydown", behind); }
+    });
+
+    it("moves between its items with the arrow keys", async () => {
+      await open();
+      const arrow = (key: string) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      arrow("ArrowDown");
+      expect(document.activeElement).toBe(items()[1]);
+      arrow("ArrowDown");
+      expect(document.activeElement).toBe(items()[0]);
+      arrow("ArrowUp");
+      expect(document.activeElement).toBe(items()[1]);
+    });
+
+    it("goes when something else is pressed, and stays for a press inside it", async () => {
+      const { w } = await open();
+      menu()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      await w.vm.$nextTick();
+      expect(menu()).not.toBeNull();
+      document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      await w.vm.$nextTick();
+      expect(menu()).toBeNull();
+    });
+
+    it("goes when the list scrolls, the window is resized, or the window loses focus", async () => {
+      for (const [target, type] of [[document, "scroll"], [window, "resize"], [window, "blur"]] as const) {
+        const { w } = await open();
+        target.dispatchEvent(new Event(type, { bubbles: false }));
+        await w.vm.$nextTick();
+        expect(menu(), type).toBeNull();
+        w.unmount();
+        wrappers.splice(wrappers.indexOf(w), 1);
+      }
+    });
+
+    it("goes with its row, and when the window is busy", async () => {
+      const { w } = await open();
+      await w.setProps({ blocked: true });
+      expect(menu()).toBeNull();
+      await w.setProps({ blocked: false });
+      expect(menu()).toBeNull();
+      rightClick(w.get('[data-inbox-row="n1"]').element);
+      await w.vm.$nextTick();
+      expect(menu()).not.toBeNull();
+      await w.setProps({ groups: [{ path: PROJECT, requests: [question("q1", 1)] }], noteGroups: [] });
+      expect(menu()).toBeNull();
+    });
+
+    it("slides back inside a small window when the pointer was near its edge", async () => {
+      const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 150, bottom: 80, width: 150, height: 80, toJSON: () => ({}) });
+      vi.stubGlobal("innerWidth", 240);
+      vi.stubGlobal("innerHeight", 140);
+      try {
+        const w = sidebar();
+        rightClick(w.get('[data-inbox-row="n1"]').element, { clientX: 230, clientY: 130 });
+        await flushPromises();
+        expect(menu()!.style.left).toBe("82px");
+        expect(menu()!.style.top).toBe("52px");
+      } finally { box.mockRestore(); vi.unstubAllGlobals(); }
+    });
+  });
+
+  describe("how the row is drawn", () => {
+    const css = styleBlock(sidebarSource);
+    const cascade = createCascade(css, { ":hover": ".is-hovered" });
+    function drawn(form: "expanded" | "collapsed" | "measuring", kind: "group" | "single" = "group") {
+      const attributes = form === "measuring" ? 'data-view="expanded" data-measure' : `data-view="${form}"`;
+      document.body.innerHTML = `
+        <div class="inbox-root" ${attributes} data-primary="yes" data-sidebar="on">
+          <div class="inbox-entry${kind === "group" ? " is-group" : ""}"><button class="inbox-row"><strong>Title</strong></button></div>
+        </div>`;
+      return { entry: document.querySelector(".inbox-entry")!, title: document.querySelector("strong")! };
+    }
+    afterEach(() => { document.body.innerHTML = ""; });
+
+    it("has two thin sheets under it, drawn behind the row and out of the pointer's way", () => {
+      expect(css).toMatch(/\.inbox-entry\.is-group::before,\s*\.inbox-entry\.is-group::after\s*\{[^}]*z-index:\s*-1[^}]*pointer-events:\s*none/);
+      expect(css).toMatch(/\.inbox-entry\.is-group::before\s*\{[^}]*bottom:\s*-4px/);
+      expect(css).toMatch(/\.inbox-entry\.is-group::after\s*\{[^}]*bottom:\s*-8px/);
+      expect(cascade(drawn("expanded").entry, "isolation")).toBe("isolate");
+    });
+
+    it("leaves room for the sheets below it, the same in the small window and in its measuring pass", () => {
+      for (const form of ["expanded", "collapsed", "measuring"] as const) expect(cascade(drawn(form).entry, "margin-bottom"), form).toBe("9px");
+      expect(cascade(drawn("expanded", "single").entry, "margin-bottom")).toBeUndefined();
+    });
+
+    it("keeps its title clear of two icons, in the small window's measuring pass as in the small window", () => {
+      const padding = (form: "expanded" | "collapsed" | "measuring") => cascade(drawn(form).title, "padding-right");
+      expect(padding("collapsed")).toBe("46px");
+      expect(padding("measuring")).toBe(padding("collapsed"));
+      expect(cascade(drawn("expanded", "single").title, "padding-right")).toBe("18px");
+    });
+  });
+});

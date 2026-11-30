@@ -51,6 +51,10 @@ struct Inner {
     requests: HashMap<String, ShowPayload>,
     terminal: HashSet<String>,
     active: Option<String>,
+    /// The other requests on the active one's page (a session's notes shown together): while the
+    /// page is open they are as current as `active` is, so each card on it can preview and open
+    /// its own attachments.
+    page: HashSet<String>,
     submissions: HashMap<String, PendingSubmission>,
     presented: bool,
     launch_ids: HashMap<String, String>,
@@ -101,6 +105,7 @@ impl Inner {
         if self.active.as_deref() == Some(id) {
             self.active = None;
         }
+        self.page.remove(id);
         if self.focus.as_deref() == Some(id) {
             self.focus = None;
         }
@@ -220,18 +225,33 @@ impl Inbox {
     }
     pub fn active(&self, id: &str) -> bool {
         let state = self.inner.lock().unwrap();
-        state.presented && state.active.as_deref() == Some(id) && state.requests.contains_key(id)
+        state.presented
+            && state.requests.contains_key(id)
+            && (state.active.as_deref() == Some(id) || state.page.contains(id))
     }
     pub fn presented(&self) -> bool {
         self.inner.lock().unwrap().presented
     }
+    /// The tests' shorthand for activating a request that shares its page with none.
+    #[cfg(test)]
     pub fn activate(&self, id: &str) -> Result<(), String> {
+        self.activate_page(id, &[])
+    }
+    /// Makes `id` the active request. `page` names the other requests shown on the same page: they
+    /// are active with it until another request is activated. A request that is no longer pending
+    /// cannot share the page.
+    pub fn activate_page(&self, id: &str, page: &[String]) -> Result<(), String> {
         let mut state = self.inner.lock().unwrap();
         let show = state
             .requests
             .get(id)
             .ok_or("popup request is no longer pending")?;
         let note = show.interaction.ask().is_some_and(|ask| ask.r#async);
+        state.page = page
+            .iter()
+            .filter(|member| state.requests.contains_key(member.as_str()))
+            .cloned()
+            .collect();
         state.active = Some(id.to_string());
         drop(state);
         if note {
@@ -252,6 +272,7 @@ impl Inbox {
             return false;
         }
         state.active = None;
+        state.page.clear();
         state.presented = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
@@ -711,6 +732,88 @@ mod tests {
         assert!(inbox.activate("a").is_err());
         assert!(inbox.snapshot().requests.is_empty());
     }
+    fn presented_inbox(ids: &[&str]) -> Inbox {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let mut state = inbox.inner.lock().unwrap();
+        for id in ids {
+            state.insert(show(id));
+        }
+        state.presented = true;
+        drop(state);
+        inbox
+    }
+    fn names(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// A session's notes are shown on one page, and each card on it previews and opens its own
+    /// attachments: every request on the page is as current as the one the page was opened by.
+    #[test]
+    fn every_request_on_the_open_page_is_active() {
+        let inbox = presented_inbox(&["a", "b", "c", "other"]);
+        inbox.activate_page("a", &names(&["a", "b", "c"])).unwrap();
+        for id in ["a", "b", "c"] {
+            assert!(inbox.active(id), "{id} is on the page");
+        }
+        assert!(
+            !inbox.active("other"),
+            "a request off the page stays inactive"
+        );
+        assert!(!inbox.active("missing"));
+    }
+
+    #[test]
+    fn activating_a_request_alone_ends_the_page() {
+        let inbox = presented_inbox(&["a", "b", "c"]);
+        inbox.activate_page("a", &names(&["a", "b", "c"])).unwrap();
+        inbox.activate("b").unwrap();
+        assert!(inbox.active("b"));
+        assert!(!inbox.active("a"));
+        assert!(!inbox.active("c"));
+        inbox.activate_page("a", &names(&["a", "b"])).unwrap();
+        inbox.activate_page("c", &[]).unwrap();
+        assert!(inbox.active("c"));
+        assert!(!inbox.active("a") && !inbox.active("b"));
+    }
+
+    #[test]
+    fn a_request_that_ended_leaves_the_page_and_the_rest_stay() {
+        let inbox = presented_inbox(&["a", "b", "c"]);
+        inbox.activate_page("a", &names(&["a", "b", "c"])).unwrap();
+        assert!(inbox.inner.lock().unwrap().finish("b", "popup").is_some());
+        assert!(!inbox.active("b"));
+        assert!(!inbox.inner.lock().unwrap().page.contains("b"));
+        assert!(inbox.active("a") && inbox.active("c"));
+        // The request the page was opened by may end too: the others are still on the page.
+        assert!(inbox.inner.lock().unwrap().finish("a", "popup").is_some());
+        assert!(!inbox.active("a"));
+        assert!(inbox.active("c"));
+    }
+
+    #[test]
+    fn only_a_pending_request_can_share_the_page() {
+        let inbox = presented_inbox(&["a", "b"]);
+        inbox
+            .activate_page("a", &names(&["a", "b", "ghost"]))
+            .unwrap();
+        assert!(!inbox.active("ghost"));
+        assert!(!inbox.inner.lock().unwrap().page.contains("ghost"));
+        assert!(inbox.activate_page("ghost", &names(&["a"])).is_err());
+        // A refused activation changes nothing.
+        assert!(inbox.active("a") && inbox.active("b"));
+    }
+
+    #[test]
+    fn nothing_is_active_while_the_window_is_not_presented() {
+        let inbox = presented_inbox(&["a", "b"]);
+        inbox.activate_page("a", &names(&["a", "b"])).unwrap();
+        inbox.inner.lock().unwrap().presented = false;
+        assert!(!inbox.active("a") && !inbox.active("b"));
+        inbox.inner.lock().unwrap().presented = true;
+        assert!(inbox.active("a") && inbox.active("b"));
+    }
+
     #[test]
     fn completion_feedback_requires_a_local_committed_answer() {
         for (winner, completion, expected) in [

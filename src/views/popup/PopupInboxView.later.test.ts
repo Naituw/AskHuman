@@ -123,7 +123,7 @@ describe("answer later in real shared popup forms", () => {
       expect(layouts()[layouts().length - 1].collapsed).toBeTruthy();
       expect(wrapper.attributes("data-view")).toBe("collapsed");
       // Its mark can be undone from the small window like any other.
-      await wrapper.get('[data-inbox-row="a"] + .row-flag').trigger("click"); await flushPromises();
+      await wrapper.get('[data-inbox-row="a"] + .row-flags .row-flag').trigger("click"); await flushPromises();
       expect(wrapper.attributes("data-view")).toBe("expanded");
       expect(wrapper.get('[data-inbox-request="a"] .btn-later').text()).toBe("Answer later");
     } finally { wrapper.unmount(); }

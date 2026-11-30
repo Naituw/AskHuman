@@ -4,15 +4,19 @@
 // It doubles as the small window's list: the window is this column alone (docs/specs/popup-inbox-collapse.md §2.4).
 // Its look in each window form is driven by the page's data attributes on `.inbox-root` (see the styles below).
 import SessionIcon from "../../components/SessionIcon.vue";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind, inboxTitle } from "./inboxQueue";
+import type { NoteGroup } from "./noteGroups";
 import type { InboxMotion } from "./inboxTransition";
 
 const props = defineProps<{
   groups: { path: string; requests: PopupInboxRequest[] }[];
+  /** The notes of one session that the list shows as one row each (docs/specs/agent-note-groups.md H3). */
+  noteGroups?: readonly NoteGroup[];
   total: number;
   noteCount?: number;
   selectedId: string | null;
@@ -36,6 +40,8 @@ const emit = defineEmits<{
   remember: [];
   mark: [id: string];
   unmark: [id: string];
+  /** "All received" on a folded row: the id is the row's. */
+  acknowledge: [id: string];
   /** The small window's way back to the expanded one. */
   expand: [];
   /** A peek's way back to the small window. */
@@ -52,6 +58,71 @@ function agentLabel(request: PopupInboxRequest) {
   return label === key ? kind : label;
 }
 function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || t("popup.inbox.unknownProject"); }
+
+// A row is one request, or a session's notes folded into one (docs/specs/agent-note-groups.md H3). It is listed where its
+// oldest note is, carries that note's id, and says what the whole group says: unread if any note is unseen, a draft if any
+// holds unsent content, set aside once every note is. The project's number still counts requests, not rows.
+interface Row {
+  /** The request id that stands for the row: the single request, or the group's oldest note. */
+  id: string;
+  /** Every request of the row, oldest first. */
+  members: PopupInboxRequest[];
+  folded: boolean;
+}
+const listing = computed(() => {
+  const byId = new Map(props.groups.flatMap(group => group.requests).map(request => [request.requestId, request] as const));
+  const folded = new Map<string, PopupInboxRequest[]>();
+  const covered = new Set<string>();
+  for (const group of props.noteGroups ?? []) {
+    const members = group.members.map(id => byId.get(id)).filter((member): member is PopupInboxRequest => !!member);
+    // A group whose oldest note is not listed (or that shrank to one) is not a row of its own: its notes stand alone.
+    if (members.length < 2 || members[0].requestId !== group.anchor) continue;
+    folded.set(group.anchor, members);
+    for (const member of members.slice(1)) covered.add(member.requestId);
+  }
+  return props.groups.map(group => ({
+    path: group.path,
+    count: group.requests.length,
+    rows: group.requests.filter(request => !covered.has(request.requestId)).map<Row>(request => {
+      const members = folded.get(request.requestId);
+      return { id: request.requestId, members: members ?? [request], folded: !!members };
+    }),
+  }));
+});
+const any = (row: Row, test: (id: string) => boolean) => row.members.some(member => test(member.requestId));
+const isSelected = (row: Row) => props.selectedId !== null && any(row, id => id === props.selectedId);
+const isUnread = (row: Row) => any(row, id => !props.visited.has(id));
+const isArriving = (row: Row) => any(row, id => props.arriving.has(id));
+const isFlashed = (row: Row) => any(row, id => props.flashed.has(id));
+const isDraft = (row: Row) => any(row, id => props.drafts.has(id));
+const canDrop = (row: Row) => any(row, id => props.droppable?.has(id) === true);
+const isSecondary = (row: Row) => row.members.every(member => props.secondary.has(member.requestId));
+/** The request whose words the row shows: a group's newest note. */
+const face = (row: Row) => row.members[row.members.length - 1];
+
+// A folded row has a right-click menu with the actions of its hover icons (H3). Other rows keep what a right click does today.
+const menu = ref<{ id: string; x: number; y: number } | null>(null);
+const menuRow = computed(() => listing.value.flatMap(group => group.rows).find(row => row.folded && row.id === menu.value?.id));
+function openMenu(event: MouseEvent, row: Row) {
+  if (!row.folded || props.blocked) return;
+  event.preventDefault();
+  menu.value = { id: row.id, x: event.clientX, y: event.clientY };
+}
+// The menu belongs to the row it opened on: when the row goes (all received, one note left) or the window is busy, it goes too.
+watch([menuRow, () => props.blocked], ([row, blocked]) => { if (!row || blocked) menu.value = null; });
+function chooseFromMenu(act: (row: Row) => void) {
+  const row = menuRow.value;
+  menu.value = null;
+  if (row) act(row);
+}
+/** The session's title, from the newest note that has one. */
+function sessionTitle(row: Row) {
+  for (let i = row.members.length - 1; i >= 0; i--) {
+    const title = row.members[i].agentSessionTitle?.trim();
+    if (title) return title;
+  }
+  return "";
+}
 </script>
 
 <template>
@@ -71,43 +142,51 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
         </button>
       </header>
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
-        <section v-for="group in groups" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
-          <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.requests.length }}</span></h2>
-          <div v-for="request in group.requests" :key="request.requestId" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === request.requestId && motion.phase !== 'waiting' && !motion.reduced }" :style="motion?.from === request.requestId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined">
-            <button class="inbox-row" :data-inbox-row="request.requestId" :class="{ selected: request.requestId === selectedId, secondary: secondary.has(request.requestId), flash: flashed.has(request.requestId) && motion?.from !== request.requestId, unread: !visited.has(request.requestId), 'can-drop': droppable?.has(request.requestId), 'drop-target': dropTarget === request.requestId, dwelling: dwell?.id === request.requestId }" :style="dwell?.id === request.requestId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="request.requestId === selectedId ? 'true' : undefined" :title="inboxTitle(request)" @click="emit('choose', request.requestId)">
-              <UnreadRipple :active="!visited.has(request.requestId) && !arriving.has(request.requestId) && !flashed.has(request.requestId)" />
-              <span class="inbox-dot" :class="{ unread: !visited.has(request.requestId) && !arriving.has(request.requestId) }" :aria-label="!visited.has(request.requestId) ? t('popup.inbox.unread') : undefined"></span>
+        <section v-for="group in listing" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
+          <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.count }}</span></h2>
+          <div v-for="row in group.rows" :key="row.id" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.id && motion.phase !== 'waiting' && !motion.reduced, 'is-group': row.folded, 'is-selected': isSelected(row) }" :style="motion?.from === row.id ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="row.folded ? row.members.length : undefined" @contextmenu="openMenu($event, row)">
+            <button class="inbox-row" :data-inbox-row="row.id" :class="{ selected: isSelected(row), secondary: isSecondary(row), flash: isFlashed(row) && motion?.from !== row.id, unread: isUnread(row), 'can-drop': canDrop(row), 'drop-target': dropTarget === row.id, dwelling: dwell?.id === row.id }" :style="dwell?.id === row.id ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(face(row))" @click="emit('choose', row.id)">
+              <UnreadRipple :active="isUnread(row) && !isArriving(row) && !isFlashed(row)" />
+              <span class="inbox-dot" :class="{ unread: isUnread(row) && !isArriving(row) }" :aria-label="isUnread(row) ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><span v-if="inboxKind(request) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(request)">{{ t(`popup.inbox.kind.${inboxKind(request)}`) }}</span>{{ inboxTitle(request) || t('popup.inbox.untitled') }}</strong>
-                <span class="inbox-row-meta" :class="{ 'has-session': !!request.agentSessionTitle?.trim() }">
-                  <span class="inbox-row-agent" :title="agentLabel(request)">{{ agentLabel(request) }}</span>
-                  <template v-if="request.agentSessionTitle?.trim()">
+                <strong><span v-if="row.folded" class="inbox-kind" data-kind="note">{{ t('popup.inbox.noteGroup', { n: row.members.length }) }}</span><span v-else-if="inboxKind(face(row)) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(face(row))">{{ t(`popup.inbox.kind.${inboxKind(face(row))}`) }}</span>{{ inboxTitle(face(row)) || t('popup.inbox.untitled') }}</strong>
+                <span class="inbox-row-meta" :class="{ 'has-session': !!sessionTitle(row) }">
+                  <span class="inbox-row-agent" :title="agentLabel(face(row))">{{ agentLabel(face(row)) }}</span>
+                  <template v-if="sessionTitle(row)">
                     <span class="inbox-source-separator" aria-hidden="true">/</span>
-                    <span class="inbox-session" :title="request.agentSessionTitle">
+                    <span class="inbox-session" :title="sessionTitle(row)">
                       <SessionIcon />
-                      <span class="inbox-session-title" :title="request.agentSessionTitle">{{ request.agentSessionTitle }}</span>
+                      <span class="inbox-session-title" :title="sessionTitle(row)">{{ sessionTitle(row) }}</span>
                     </span>
                   </template>
-                  <em v-if="drafts.has(request.requestId)">{{ t('popup.inbox.draft') }}</em>
+                  <em v-if="isDraft(row)">{{ t('popup.inbox.draft') }}</em>
                 </span>
               </span>
             </button>
-            <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
-                 label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
-            <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': secondary.has(request.requestId) }"
-              :aria-label="secondary.has(request.requestId) ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
-              :title="secondary.has(request.requestId) ? t('popup.inbox.undoLaterHint') : t('popup.inbox.laterHint')"
-              @click="secondary.has(request.requestId) ? emit('unmark', request.requestId) : emit('mark', request.requestId)">
-              <span class="fa-stack">
-                <span class="fa-put"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg></span>
-                <span class="fa-state"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg>{{ t('popup.inbox.laterLabel') }}</span>
-                <span class="fa-undo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="m9 15 3-3 3 3" /><path d="M12 12v9" /></svg>{{ t('popup.inbox.undoLater') }}</span>
-              </span>
-            </button>
+            <div class="row-flags">
+              <!-- A folded row can be cleared in one go, unless one of its notes already holds a reply, an annotation or a file. -->
+              <button v-if="row.folded && !isDraft(row)" class="row-flag flag-ack" type="button" :aria-label="t('popup.inbox.ackAll')" :title="t('popup.inbox.ackAll')" @click="emit('acknowledge', row.id)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5" /><path d="m22 10-7.5 7.5L13 16" /></svg>
+              </button>
+              <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
+                   label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
+              <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': isSecondary(row) }"
+                :aria-label="isSecondary(row) ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
+                :title="isSecondary(row) ? t('popup.inbox.undoLaterHint') : t(row.folded ? 'popup.inbox.laterHintGroup' : 'popup.inbox.laterHint')"
+                @click="isSecondary(row) ? emit('unmark', row.id) : emit('mark', row.id)">
+                <span class="fa-stack">
+                  <span class="fa-put"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg></span>
+                  <span class="fa-state"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg>{{ t('popup.inbox.laterLabel') }}</span>
+                  <span class="fa-undo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="m9 15 3-3 3 3" /><path d="M12 12v9" /></svg>{{ t('popup.inbox.undoLater') }}</span>
+                </span>
+              </button>
+            </div>
           </div>
         </section>
       </nav>
     </div>
+    <InboxRowMenu v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="isSecondary(menuRow)" :can-acknowledge="!isDraft(menuRow)"
+      @close="menu = null" @later="chooseFromMenu(row => isSecondary(row) ? emit('unmark', row.id) : emit('mark', row.id))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.id))" />
   </aside>
 </template>
 
@@ -200,8 +279,10 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
    measured while the root still reads "expanded", so the measuring pass must not leave this room (it would wrap titles
    that fit in the small window and make the window too tall). */
 .inbox-root[data-view="expanded"]:not([data-measure]) .inbox-row.secondary strong { padding-right: 90px; }
+/* The row's flags sit together at the end of its title; the answer-later box is always the last of them, so it stays put. */
+.row-flags { position: absolute; right: 6px; top: 7px; z-index: 3; display: flex; align-items: center; gap: 2px; }
 .row-flag {
-  position: absolute; right: 6px; top: 7px; z-index: 3; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  position: relative; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
   display: grid; place-items: center; background: transparent; color: var(--text-secondary); cursor: pointer; opacity: 0; transition: opacity 120ms ease;
 }
 .inbox-entry:hover .row-flag, .row-flag:focus-visible { opacity: 1; }
@@ -234,6 +315,25 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 .inbox-root[data-view="collapsed"] .row-flag.flag-archive.is-secondary { opacity: 0; background: transparent; }
 .inbox-root[data-view="collapsed"] .inbox-entry:hover .row-flag.flag-archive.is-secondary,
 .inbox-root[data-view="collapsed"] .row-flag.flag-archive.is-secondary:focus-visible { opacity: 1; background: color-mix(in srgb, var(--accent) 14%, var(--surface-overlay)); }
+/* A session's notes folded into one row (docs/specs/agent-note-groups.md H3): two thin sheets under it read as a pile. Their
+   size does not depend on the window form, so the small window's measuring pass sees the same row. */
+.inbox-entry.is-group { isolation: isolate; margin-bottom: 9px; }
+.inbox-entry.is-group::before, .inbox-entry.is-group::after {
+  content: ""; position: absolute; z-index: -1; height: 7px; box-sizing: border-box; border-radius: 0 0 8px 8px; pointer-events: none;
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg)); border: .5px solid color-mix(in srgb, var(--text-primary) 13%, transparent); border-top: 0;
+}
+.inbox-entry.is-group::before { left: 7px; right: 7px; bottom: -4px; }
+.inbox-entry.is-group::after { left: 14px; right: 14px; bottom: -8px; opacity: .6; }
+.inbox-entry.is-group.is-selected::before { background: color-mix(in srgb, #2685e8 9%, var(--bg)); border-color: color-mix(in srgb, #2685e8 22%, transparent); }
+.inbox-entry.is-group.is-selected::after { background: color-mix(in srgb, #2685e8 6%, var(--bg)); border-color: color-mix(in srgb, #2685e8 16%, transparent); opacity: 1; }
+/* The label reads as a count more than as a kind. */
+.inbox-entry.is-group .inbox-kind { font-weight: 600; letter-spacing: .01em; }
+/* Two icons share the end of the title, and a set aside row's label stands next to them. */
+.inbox-entry.is-group .inbox-row strong { padding-right: 46px; }
+.inbox-root[data-view="expanded"]:not([data-measure]) .inbox-entry.is-group .inbox-row.secondary strong { padding-right: 114px; }
+/* "All received" lies over the small window's title end like the undo button does: it is filled the same way, and above the fade. */
+.row-flag.flag-ack { z-index: 1; }
+.inbox-root[data-view="collapsed"] .row-flag.flag-ack { background: color-mix(in srgb, var(--accent) 14%, var(--surface-overlay)); color: var(--accent); }
 .inbox-sidebar[inert] { pointer-events: none; }
 @keyframes inbox-row-arrival {
   0%, 100% { box-shadow: inset 0 0 0 100px #2685e800; }

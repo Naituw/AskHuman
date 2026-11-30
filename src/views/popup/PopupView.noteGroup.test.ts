@@ -11,6 +11,9 @@ import { noteGroupsStage } from "./noteGroups";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  // jsdom's FileReader finishes after an unknown number of event-loop turns, so a pasted picture is read by a stand-in
+  // that finishes in microtasks, which `flushPromises` always outlasts.
+  read: vi.fn(async () => "data:image/png;base64,cG5n"),
   events: new Map<string, (event: { payload: unknown }) => void>(),
   drag: { handler: null as null | ((event: { payload: unknown }) => void) },
 }));
@@ -25,6 +28,10 @@ vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDr
   return () => {};
 } }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
+vi.mock("../../lib/theme", async (original) => ({
+  ...(await original<typeof import("../../lib/theme")>()),
+  fileToDataUrl: mocks.read,
+}));
 import PopupInboxView from "../PopupInboxView.vue";
 
 // jsdom has no CSS.escape, which the in-page find uses to address its segments.
@@ -176,6 +183,7 @@ describe("a session's notes as one page", () => {
     selection.removeAllRanges();
     selection.addRange(range);
     document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    // The layer reads the final selection on a zero-delay timer after the release; a timer that is set after it fires after it.
     await new Promise((resolve) => setTimeout(resolve, 10));
     await flushPromises();
   }
@@ -250,7 +258,6 @@ describe("a session's notes as one page", () => {
     });
     Object.defineProperty(event, "clipboardData", { value: { items: clips } });
     window.dispatchEvent(event);
-    await new Promise((resolve) => setTimeout(resolve, 10));
     await flushPromises();
   };
   const thumbs = (id: string) => slot(id)!.querySelectorAll(".thumb").length;
@@ -306,7 +313,6 @@ describe("a session's notes as one page", () => {
       // jsdom has no layout: whatever is under the pointer is the page's body.
       (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => document.querySelector(".inbox-body .content");
       mocks.drag.handler!({ payload: { type: "drop", paths: ["/tmp/report.pdf"], position: { x: 300, y: 300 } } });
-      await new Promise((resolve) => setTimeout(resolve, 20));
       await flushPromises();
     }
 
@@ -353,14 +359,10 @@ describe("a session's notes as one page", () => {
       input.value = "note:";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await flushPromises();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      await flushPromises();
       const hits = Array.from(document.querySelectorAll<HTMLElement>("[data-popup-find]"));
       expect(hits.map((hit) => hit.closest<HTMLElement>("[data-note-card]")!.dataset.noteCard)).toEqual(["n1", "n2", "n3"]);
       expect(document.querySelector(".popup-find-count")?.textContent).toContain("1/3");
       press(input, { key: "Enter" });
-      await flushPromises();
-      await new Promise((resolve) => setTimeout(resolve, 10));
       await flushPromises();
       const current = document.querySelector<HTMLElement>(".popup-find-hit-current");
       expect(current?.closest<HTMLElement>("[data-note-card]")?.dataset.noteCard).toBe("n2");
@@ -418,7 +420,7 @@ describe("a session's notes as one page", () => {
     const layoutCalls = () => calls("popup_inbox_layout") as { preview: boolean }[];
     const lastLayout = () => { const all = layoutCalls(); return all[all.length - 1]; };
     const shell = (id = "n1") => document.querySelector<HTMLElement>(`[data-inbox-request="${id}"] .popup-shell`)!;
-    const settle = async () => { await flushPromises(); await new Promise((resolve) => setTimeout(resolve, 10)); await flushPromises(); };
+    const settle = async () => { await flushPromises(); };
     async function open(id: string, index: number) { pill(id, index).click(); await settle(); }
 
     beforeEach(() => {
@@ -513,8 +515,6 @@ describe("a session's notes as one page", () => {
 
   async function emitEnd(id: string) {
     emit("popup-inbox-terminal", { requestId: id, winner: "agent", completion: "sent" });
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 20));
     await flushPromises();
   }
 });
