@@ -61,7 +61,7 @@ struct NotePage: View {
                             .background(RequestReadingAnchor(name: "request-top"))
                             .background(RequestScrollPosition(id: visit.id, store: store, ready: cards.allSatisfy {
                                 settledIDs.contains($0.id) || !awaitsWeb($0)
-                            }, intent: history?.thread.intent ?? 0, members: store.groupsNotes ? cards.map(\.id) : []))
+                            }, intent: history?.thread.intent ?? 0, members: visit.isGroup ? cards.map(\.id) : []))
                             .requestRoom(history)
                     }
                     .background { if let history { ThreadScrollHook(history: history) } }

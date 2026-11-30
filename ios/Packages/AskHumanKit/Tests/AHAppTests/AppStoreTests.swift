@@ -83,7 +83,7 @@ final class AppStoreTests: XCTestCase {
         XCTAssertNil(store.displayItem(id: note.id))
     }
 
-    func testOnlyAGroupedVisitAdmitsANewcomerAndKeepsTheReplyBeingWritten() async throws {
+    func testVisitAdmitsANewcomerAndKeepsTheReplyBeingWritten() async throws {
         await make(.noteInterject)
         let opener = groupNote("opener", at: 1, macId: MockData.homeMacId)
         let second = groupNote("second", at: 2, macId: opener.macId)
@@ -91,14 +91,9 @@ final class AppStoreTests: XCTestCase {
         await backend.replaceInboxForTest([opener])
         await eventually { self.store.item(id: opener.id) == opener }
         store.openFromList(opener.id)
-        XCTAssertFalse(store.groupsNotes)
         await backend.replaceInboxForTest([second, opener])
         await eventually { self.store.item(id: second.id) == second }
-        XCTAssertEqual(store.noteVisit?.members, [opener])
-
-        store.inboxPath = []
-        store.groupsNotes = true
-        store.openFromList(opener.id)
+        XCTAssertEqual(store.noteVisit?.members, [opener, second])
         XCTAssertEqual(store.noteVisit?.expandedID, second.id)
         let composer = try XCTUnwrap(store.composer(for: second))
         composer.setText("Keep writing here", question: 0)
@@ -110,6 +105,57 @@ final class AppStoreTests: XCTestCase {
         await eventually { self.store.noteVisit?.terminalIDs.contains(second.id) == true }
         XCTAssertEqual(store.noteVisit?.members, [opener, third])
         XCTAssertNil(store.noteVisit?.expandedID)
+    }
+
+    func testOpeningAnotherLiveMemberKeepsTheVisitSlotQueueAndReadingPosition() async throws {
+        await make(.noteGroup)
+        let anchor = try item("req-note-group-1"), middle = try item("req-note-group-2"), newest = try item("req-note-group-3")
+        store.openNotification(macId: middle.macId, rid: middle.requestId, kind: "ask")
+        XCTAssertEqual(store.inboxPath, [middle.id])
+        XCTAssertEqual(store.noteVisit?.expandedID, newest.id)
+        store.openNoteSlot(anchor.id)
+        let position = RequestReadPosition(anchor: anchor.id, distance: 5, fallback: 100)
+        store.saveRequestReadPosition(position, for: middle.id)
+        let queue = store.requestNavigation
+        XCTAssertEqual(queue?.ids, [try item("req-migration").id, anchor.id])
+        store.openFromList(anchor.id)
+        store.open(macId: newest.macId, requestId: newest.requestId)
+        store.tab = .agents
+        store.openNotification(macId: anchor.macId, rid: anchor.requestId, kind: "ask")
+        XCTAssertEqual(store.tab, .inbox)
+        XCTAssertEqual(store.inboxPath, [middle.id])
+        XCTAssertEqual(store.noteVisit?.expandedID, anchor.id)
+        XCTAssertEqual(store.requestReadPosition(for: middle.id), position)
+        XCTAssertEqual(store.requestNavigation, queue)
+        XCTAssertEqual(store.pendingCount, 4)
+    }
+
+    func testNotificationForANewSessionNoteCanLeaveAnEndedVisit() async throws {
+        await make(.noteGroup)
+        let opener = try item("req-note-group-1")
+        store.openFromList(opener.id)
+        for card in try XCTUnwrap(store.noteVisit).members {
+            await backend.simulateFinishedElsewhere(requestId: card.requestId, macId: card.macId)
+        }
+        await eventually { self.store.endedNotice(for: opener.id) != nil && self.store.noteVisit?.isEmpty == true }
+        await backend.simulateNoteGroupArrival()
+        await eventually { self.store.state.inbox.contains { $0.requestId == "req-note-group-5" } }
+        XCTAssertTrue(try XCTUnwrap(store.noteVisit).isEmpty)
+        let newcomer = try item("req-note-group-5")
+        store.openNotification(macId: newcomer.macId, rid: newcomer.requestId, kind: "ask")
+        XCTAssertEqual(store.noteVisit?.id, newcomer.id)
+        XCTAssertEqual(store.noteVisit?.members, [newcomer])
+        XCTAssertNil(store.endedNotice(for: newcomer.id))
+    }
+
+    func testArrivalOnTheVisibleNotePageIsAlreadyCovered() async throws {
+        await make(.noteGroup)
+        store.openFromList(try item("req-note-group-1").id)
+        await backend.simulateNoteGroupArrival()
+        await backend.simulateArrival(sessionTitle: "Another request")
+        await eventually { self.store.noteVisit?.members.count == 4 && !self.store.requestArrivals.isEmpty }
+        let other = try XCTUnwrap(store.state.inbox.first { $0.sessionTitle == "Another request" })
+        XCTAssertEqual(store.requestArrivals.map(\.id), [other.id])
     }
 
     // MARK: inbox lists

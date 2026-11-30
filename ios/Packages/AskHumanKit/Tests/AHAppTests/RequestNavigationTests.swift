@@ -114,6 +114,37 @@ final class RequestNavigationTests: XCTestCase {
         XCTAssertEqual(store.inboxPath, [other.id], "the move that was pending must not drag the reader away again")
     }
 
+    func testArrowsFoldUnvisitedNotesWhenTheirFullViewsArriveAndUseTheSurvivingAnchor() async throws {
+        await make()
+        let mac = MockData.homeMacId
+        let anchor = groupNote("first", at: 1, macId: mac)
+        let middle = groupNote("z-middle", at: 3, macId: mac)
+        let last = groupNote("a-last", at: 4, macId: mac)
+        var question = groupNote("question", at: 2, macId: mac)
+        question.view?.ask?.isNote = false
+        let items = [last, middle, question, anchor]
+        var summaries = items
+        for index in [0, 1, 3] { summaries[index].view = nil }
+        await backend.replaceInboxForTest(summaries)
+        await eventually { self.store.state.inbox == summaries }
+        store.openFromList(question.id)
+        XCTAssertEqual(store.requestNavigation?.ids, summaries.map(\.id))
+
+        await backend.replaceInboxForTest(items)
+        await eventually { self.store.requestNavigation?.ids == [question.id, anchor.id] }
+        store.switchRequest(from: question.id, direction: 1)
+        XCTAssertEqual(store.noteVisit?.id, anchor.id)
+        XCTAssertEqual(store.noteVisit?.expandedID, last.id)
+        store.switchRequest(from: anchor.id, direction: -1)
+        await backend.simulateFinishedElsewhere(requestId: anchor.requestId, macId: mac)
+        await eventually { self.store.item(id: anchor.id) == nil }
+        store.switchRequest(from: question.id, direction: 1)
+        XCTAssertEqual(store.noteVisit?.id, middle.id)
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [middle.id, last.id])
+        XCTAssertNil(store.adjacentRequest(to: middle.id, direction: 1))
+        XCTAssertEqual(store.adjacentRequest(to: middle.id, direction: -1), question.id)
+    }
+
     func testExplicitEntryUsesAllRequestsEvenWhenTheListIsFiltered() async throws {
         await make()
         store.filter = .mac(MockData.officeMacId)

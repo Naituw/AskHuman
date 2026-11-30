@@ -50,17 +50,6 @@ final class NoteVisitTests: XCTestCase {
         XCTAssertFalse(visit.isLast)
     }
 
-    func testGroupingDisabledKeepsBothExistingAndNewSessionNotesOffThePage() {
-        let opener = groupNote("opener", at: 1), second = groupNote("second", at: 2), third = groupNote("third", at: 3)
-        var visit = NoteVisit(opener: opener, inbox: [second, opener], grouped: false)
-        XCTAssertNil(visit.key)
-        XCTAssertEqual(visit.members, [opener])
-        let delta = visit.reconcile(inbox: [third, second, opener], removedForNow: [], filled: empty)
-        XCTAssertTrue(delta.entered.isEmpty)
-        XCTAssertEqual(visit.members, [opener])
-        XCTAssertEqual(visit.expandedID, opener.id)
-    }
-
     func testAnUngroupableOpenerNeverGathersOthers() {
         let opener = groupNote("opener", agentKey: nil)
         var visit = NoteVisit(opener: opener, inbox: [groupNote("also-missing", agentKey: nil), groupNote("other"), opener])

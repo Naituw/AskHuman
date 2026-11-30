@@ -397,6 +397,34 @@
         }
       }
     },
+    "%lld notes" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld note"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %lld 条留言"
+          }
+        }
+      }
+    },
     "%lld questions" : {
       "localizations" : {
         "en" : {
@@ -3484,6 +3512,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "留言 · 无需回复"
+          }
+        }
+      }
+    },
+    "Notes ×%lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "留言 ×%lld"
           }
         }
       }
@@ -6581,6 +6619,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解除与这台 Mac 的配对"
+          }
+        }
+      }
+    },
+    "Unread" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未读"
           }
         }
       }

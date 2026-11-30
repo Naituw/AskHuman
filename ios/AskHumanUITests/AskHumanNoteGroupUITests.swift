@@ -9,14 +9,15 @@ final class AskHumanNoteGroupUITests: XCTestCase {
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(_ scenario: String = "noteGroup", latency: String = "0.05", extra: [String] = []) {
+    private func launch(_ scenario: String = "noteGroup", latency: String = "0.05", inbox: Bool = false, extra: [String] = []) {
         app.launchArguments = [
             "-AHMock", "YES", "-AHScenario", scenario, "-AHLatency", latency,
-            "-AHNoteGroups", "YES", "-AHOpen", "req-note-group-1", "-AHAutoAdvance", "NO",
+            "-AHAutoAdvance", "NO",
             "-AHWebMarkdown", "NO", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
-        ] + extra
+        ] + (inbox ? [] : ["-AHOpen", "req-note-group-1"]) + extra
         app.launch()
-        XCTAssertTrue(element("note-action").waitForExistence(timeout: 10))
+        let initial = inbox ? inboxGroup : element("note-action")
+        XCTAssertTrue(initial.waitForExistence(timeout: 10))
     }
 
     private func element(_ id: String) -> XCUIElement {
@@ -39,7 +40,8 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         let page = app.scrollViews.firstMatch
         for _ in 0..<6 {
             let top = app.navigationBarBottom ?? 0
-            let foot = element("note-action").frame.minY
+            // The bar takes a tap on its button from the 10 pt of padding above it too, so a control that close is not clear.
+            let foot = element("note-action").frame.minY - 12
             if control.exists, control.isHittable, control.frame.midY > top, control.frame.midY < foot {
                 control.tap()
                 return
@@ -63,6 +65,90 @@ final class AskHumanNoteGroupUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+    }
+
+    private var inboxGroup: XCUIElement { element("inbox-row-req-note-group-1") }
+
+    /// Reveal the actions without crossing the full-swipe threshold.
+    private func revealInboxActions() {
+        let start = inboxGroup.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        let end = inboxGroup.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    private func assertInboxClearedOfNotes() {
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "inbox-row-req-note-group-"))
+        XCTAssertTrue(rows.firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(element("inbox-row-req-migration").exists)
+    }
+
+    func testInboxGroupShowsTheNewestPreviewUnreadDotAndOpensTheNewestSlot() throws {
+        launch(inbox: true)
+        XCTAssertTrue(inboxGroup.label.contains("3 notes"))
+        XCTAssertFalse(inboxGroup.label.contains("×"))
+        XCTAssertTrue(inboxGroup.label.contains("Unread"))
+        XCTAssertTrue(inboxGroup.label.contains("Conclusion: this is intended"))
+        XCTAssertFalse(element("inbox-row-req-note-group-2").exists)
+        XCTAssertFalse(element("inbox-row-req-note-group-3").exists)
+        try shot("inbox-group")
+        inboxGroup.tap()
+        _ = action("All received")
+        XCTAssertTrue(card("slot", 1).exists)
+        XCTAssertTrue(card("slot", 2).exists)
+        XCTAssertFalse(card("slot", 3).exists)
+        XCTAssertTrue(field.exists)
+        XCTAssertFalse(keyboard.exists)
+    }
+
+    func testInboxSwipeAcknowledgesTheWholeGroup() throws {
+        launch(inbox: true)
+        revealInboxActions()
+        let receive = element("swipe-receive-req-note-group-1")
+        XCTAssertTrue(receive.waitForExistence(timeout: 5))
+        XCTAssertEqual(receive.label, "All received")
+        try shot("inbox-receive")
+        receive.tap()
+        assertInboxClearedOfNotes()
+    }
+
+    func testAnInboxGroupWithADraftKeepsItsReplyAndHasNoReceiveSwipe() throws {
+        launch()
+        tap(card("slot", 2))
+        field.typeText("Leave this reply here")
+        done.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(inboxGroup.waitForExistence(timeout: 5))
+        XCTAssertTrue(inboxGroup.label.contains("Draft"))
+        try shot("inbox-draft")
+        revealInboxActions()
+        XCTAssertFalse(element("swipe-receive-req-note-group-1").exists)
+        // A row with no action to reveal lets the drag end as a press on it, which opens the page; the reply is where
+        // it was left either way.
+        if inboxGroup.exists { inboxGroup.tap() }
+        XCTAssertTrue(card("bubble", 2).waitForExistence(timeout: 5))
+        XCTAssertTrue(card("bubble", 2).label.contains("Leave this reply here"))
+    }
+
+    func testInboxArrivalUpdatesTheSameRowsCountAndPreview() throws {
+        launch(inbox: true, extra: ["-AHNoteGroupArrival", "10"])
+        XCTAssertTrue(inboxGroup.label.contains("3 notes"))
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "4 notes"), object: inboxGroup)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 15), .completed)
+        XCTAssertTrue(inboxGroup.label.contains("The timeout review is ready."))
+        XCTAssertFalse(element("inbox-row-req-note-group-5").exists)
+        try shot("inbox-arrival")
+    }
+
+    func testOfflineInboxSwipeRemovesAllGroupMembersForNow() throws {
+        launch(inbox: true, extra: ["-AHLink", "macOffline"])
+        revealInboxActions()
+        let remove = element("swipe-remove-req-note-group-1")
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertEqual(remove.label, "Remove for now")
+        XCTAssertFalse(element("swipe-receive-req-note-group-1").exists)
+        try shot("inbox-offline")
+        remove.tap()
+        assertInboxClearedOfNotes()
     }
 
     func testCardsAndDefaultSlotOpenAtTheTopWithoutAKeyboard() throws {
@@ -144,6 +230,18 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         field.typeText(" reply")
         XCTAssertEqual(field.value as? String, "First reply")
         XCTAssertTrue(done.exists)
+    }
+
+    func testArrivalKeepsTheKeyboardOnAnEmptyFocusedSingleNote() {
+        launch("noteGroupSingle", extra: ["-AHNoteGroupArrival", "10"])
+        tap(field)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(card("slot", 5).waitForExistence(timeout: 15))
+        XCTAssertFalse(card("slot", 1).exists)
+        XCTAssertTrue(keyboard.exists)
+        field.typeText("Still on the first card")
+        done.tap()
+        XCTAssertTrue(card("bubble", 1).exists)
     }
 
     func testFocusedEditorSurvivesTheTransitionBackToOneCard() {
@@ -232,10 +330,15 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         let button = element("annotations-button")
         XCTAssertEqual(button.label, "Annotations · 3")
         button.tap()
+        // The list builds only the rows that are on screen, and on a short phone the third one is below the fold.
+        let list = app.collectionViews.firstMatch
         for number in 1...3 {
             XCTAssertTrue(element("annotation-section-req-note-group-\(number)").exists)
-            XCTAssertTrue(element("annotation-row-req-note-group-\(number)-0").exists)
+            let row = element("annotation-row-req-note-group-\(number)-0")
+            for _ in 0..<3 where !row.exists { list.swipeUp(velocity: .slow) }
+            XCTAssertTrue(row.exists)
         }
+        for _ in 0..<3 where !element("annotation-row-req-note-group-1-0").isHittable { list.swipeDown(velocity: .slow) }
         try shot("annotations")
         let second = element("annotation-row-req-note-group-2-0")
         second.swipeLeft()
@@ -253,5 +356,21 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         element("annotation-list-done").tap()
         XCTAssertEqual(button.label, "Annotations · 2")
         XCTAssertTrue(card("card-received", 2).exists)
+    }
+
+    func testThe375PointBarFitsTheAnnotationsOfEveryCard() throws {
+        launch(extra: ["-AHNotes", "2"])
+        let window = app.windows.firstMatch.frame
+        try XCTSkipUnless(abs(window.width - 375) <= 1, "Requires an iPhone SE in portrait")
+        let primary = action("Interject")
+        let annotations = element("annotations-button")
+        XCTAssertTrue(annotations.exists)
+        XCTAssertEqual(annotations.label, "Annotations · 6")
+        XCTAssertFalse(element("answered-count").exists)
+        XCTAssertEqual(annotations.frame.midY, primary.frame.midY, accuracy: 2)
+        XCTAssertLessThanOrEqual(annotations.frame.maxX, primary.frame.minX)
+        XCTAssertLessThanOrEqual(primary.frame.maxX, window.maxX)
+        XCTAssertGreaterThan(primary.frame.width, 240)
+        try shot("narrow-bar")
     }
 }

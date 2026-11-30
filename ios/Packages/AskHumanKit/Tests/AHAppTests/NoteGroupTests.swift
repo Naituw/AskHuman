@@ -109,7 +109,7 @@ final class NoteGroupTests: XCTestCase {
         var sending = groupNote("sending", at: 2)
         sending.state = .sending(clientMsgId: "sent", since: sending.receivedAt)
         var failed = groupNote("failed", at: 3)
-        failed.state = .failed(clientMsgId: "refused", reason: "needsWake")
+        failed.state = .failed(clientMsgId: "refused", reason: "timeout")
         failed.unread = true
         let newer = groupNote("new", at: 4)
         let other = groupNote("other", at: 5, agentKey: "codex:other")
@@ -124,5 +124,18 @@ final class NoteGroupTests: XCTestCase {
         XCTAssertFalse(single.hasDraft)
         XCTAssertFalse(single.isSending)
         XCTAssertFalse(single.hasFailure)
+    }
+
+    func testAReplyTheMacRefusedIsNotAFailureOfTheRow() throws {
+        var wake = groupNote("wake", at: 1)
+        wake.state = .failed(clientMsgId: "refused", reason: "needsWake")
+        var unavailable = groupNote("unavailable", at: 2)
+        unavailable.state = .failed(clientMsgId: "refused", reason: "unavailable")
+        let row = try XCTUnwrap(projectNoteGroups([unavailable, wake]) { _ in false }.rows.first)
+        XCTAssertNotNil(wake.noteReplyRejection)
+        XCTAssertFalse(row.hasFailure, "the card says so itself, as a single note's row does")
+        var lost = groupNote("lost", at: 3)
+        lost.state = .failed(clientMsgId: "lost", reason: "timeout")
+        XCTAssertTrue(try XCTUnwrap(projectNoteGroups([lost, wake]) { _ in false }.rows.first).hasFailure)
     }
 }

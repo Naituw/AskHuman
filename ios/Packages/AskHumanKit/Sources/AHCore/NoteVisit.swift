@@ -27,9 +27,9 @@ public struct NoteVisit: Equatable, Sendable {
 
     /// A page opened on `opener`. Its group is whatever `inbox` holds of the opener's session right now, and the
     /// newest card has the open slot until the person picks another.
-    public init(opener: InboxItem, inbox: [InboxItem] = [], grouped: Bool = true) {
+    public init(opener: InboxItem, inbox: [InboxItem] = []) {
         id = opener.id
-        key = grouped ? NoteGroupKey(opener) : nil
+        key = NoteGroupKey(opener)
         var gathered = [opener]
         if let key { gathered += inbox.filter { $0.id != opener.id && NoteGroupKey($0) == key } }
         members = gathered.sorted(by: notePrecedes)

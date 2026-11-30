@@ -38,7 +38,8 @@ struct NoteVisitCard: View {
         Binding(get: { focusedCard == item.id ? 0 : nil }, set: { value in
             if value != nil {
                 focusedCard = item.id
-                if store.groupsNotes { store.openNoteSlot(item.id) }
+                // Even an empty, focused singleton must keep its slot if a sibling arrives.
+                if store.noteVisit?.key != nil { store.openNoteSlot(item.id) }
             } else if focusedCard == item.id {
                 focusedCard = nil
             }
@@ -77,7 +78,7 @@ struct NoteVisitCard: View {
                     .disabled(pageBusy)
             }
         }
-        .background { if store.groupsNotes { RequestReadingAnchor(name: item.id) } }
+        .background { if grouped { RequestReadingAnchor(name: item.id) } }
         .onChange(of: item.noteMode) { _, mode in
             if mode == .off { host.editing = nil }
         }

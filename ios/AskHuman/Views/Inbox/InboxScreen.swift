@@ -117,18 +117,25 @@ private struct InboxList: View {
                 SkeletonRows()
             }
             ForEach(sections) { section in
+                let projection = projectNoteGroups(section.items, hasDraft: store.hasDraft(for:))
+                let selected = store.noteVisit?.anchor?.id ?? selection?.wrappedValue
+                let picked = selected.flatMap { projection.rowByMemberID[$0]?.id }
                 Section {
-                    ForEach(section.items) { item in
-                        row(item)
-                            .accessibilityIdentifier("inbox-row-\(item.requestId)")
+                    ForEach(projection.rows) { group in
+                        row(group, picked: picked == group.id)
+                            .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                // Only for a request whose Mac is offline: nothing else can be done with it
-                                // meanwhile (docs/specs/ios-offline-remove.md). It is not a cancellation, so no question.
-                                if store.canRemoveForNow(item) {
-                                    Button { Task { await store.removeForNow(item) } } label: {
+                                if store.canRemoveForNow(group.anchor) {
+                                    Button { Task { await store.removeForNow(group.members) } } label: {
                                         Label("Remove for now", systemImage: "minus.circle")
                                     }
-                                    .accessibilityIdentifier("swipe-remove-\(item.requestId)")
+                                    .accessibilityIdentifier("swipe-remove-\(group.anchor.requestId)")
+                                } else if store.canReceiveAll(group) {
+                                    Button { Task { await store.receiveAll(group) } } label: {
+                                        Label("All received", systemImage: "checkmark")
+                                    }
+                                    .tint(NoteAppearance.ink)
+                                    .accessibilityIdentifier("swipe-receive-\(group.anchor.requestId)")
                                 }
                             }
                     }
@@ -154,12 +161,13 @@ private struct InboxList: View {
     }
 
     @ViewBuilder
-    private func row(_ item: InboxItem) -> some View {
-        let content = InboxRow(item: item, hasDraft: store.hasDraft(for: item), landsArrival: selection != nil)
+    private func row(_ row: NoteGroupRow, picked: Bool) -> some View {
+        let content = InboxRow(item: row.newest, hasDraft: row.hasDraft, landsArrival: selection != nil,
+                               group: row.isGroup ? row : nil)
         if let selection {
-            content.pickable(picked: selection.wrappedValue == item.id) { selection.wrappedValue = item.id }
+            content.pickable(picked: picked) { selection.wrappedValue = row.id }
         } else {
-            NavigationLink(value: item.id) { content }
+            NavigationLink(value: row.id) { content }
         }
     }
 

@@ -32,6 +32,48 @@ final class RemoveForNowTests: XCTestCase {
 
     private func pendingCount(of macId: String) -> Int? { store.state.macs.first { $0.id == macId }?.pendingCount }
 
+    func testRemovingAnOfflineVisitAfterItsOpenerLeavesKeepsEveryLiveDraft() async throws {
+        await make()
+        let mac = MockData.homeMacId
+        let a = groupNote("a", at: 1, macId: mac), b = groupNote("b", at: 2, macId: mac), c = groupNote("c", at: 3, macId: mac)
+        let other = try item("req-migration")
+        await backend.replaceInboxForTest([c, b, a, other])
+        await eventually { self.store.pendingCount == 4 }
+        store.openFromList(a.id)
+        for card in [b, c] { try XCTUnwrap(store.composer(for: card)).setText(card.requestId, question: 0) }
+        await link(.macOffline)
+        store.removalPrompt = a.id
+        await backend.simulateFinishedElsewhere(requestId: a.requestId, macId: mac)
+        await eventually { self.store.item(id: a.id) == nil && self.store.noteVisit?.members.count == 2 }
+        XCTAssertEqual(store.removalPrompt, a.id)
+        await store.removeForNow(a)
+        await eventually { self.store.state.inbox == [other] }
+        XCTAssertTrue(store.inboxPath.isEmpty)
+        XCTAssertNil(store.removalPrompt)
+        XCTAssertEqual(store.state.removedForNowIds, [b.id, c.id])
+        for card in [b, c] { XCTAssertEqual(drafts.draft(key: card.id)?.answers.first?.text, card.requestId) }
+        await link(.online)
+        await eventually { self.store.pendingCount == 3 }
+        let restored = projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rowByMemberID[b.id]
+        XCTAssertEqual(restored?.members.map(\.id), [b.id, c.id])
+        XCTAssertEqual(restored?.hasDraft, true)
+    }
+
+    func testSidebarRemovalUsesTheVisibleMembersAndKeepsAnUnrelatedDetailOpen() async throws {
+        await make()
+        let mac = MockData.homeMacId
+        let a = groupNote("a", at: 1, macId: mac), b = groupNote("b", at: 2, macId: mac), later = groupNote("c", at: 3, macId: mac)
+        let other = try item("req-migration")
+        await backend.replaceInboxForTest([a, b, later, other])
+        await eventually { self.store.item(id: later.id) != nil }
+        store.openFromList(other.id)
+        await link(.macOffline)
+        await store.removeForNow([a, b])
+        await eventually { self.store.state.removedForNowIds == [a.id, b.id] }
+        XCTAssertEqual(store.inboxPath, [other.id])
+        XCTAssertNotNil(store.item(id: later.id))
+    }
+
     func testItIsOfferedOnlyWhileTheMacIsOffline() async throws {
         await make()
         let request = try item("req-migration")
