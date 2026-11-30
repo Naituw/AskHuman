@@ -1,0 +1,169 @@
+/* Prototype-only styles for the "grouped notes" design (docs/specs/agent-notes.md, decisions D25+). The stage and the fake
+   window come from replyMenu.css, and the product's own popup.css draws the real note; this file only adds what the design
+   puts around it. It is written with the popup's tokens, so a screenshot looks like what the product would draw. Nothing
+   here ships. */
+
+/* ---- The window: a Sidebar column beside the popup, or the small window (the column alone) -------------------- */
+.ng-window[style*="--rp-win-h: auto"] { height: auto; }
+.ng-sidebar {
+  flex: none; width: 252px; display: flex; flex-direction: column; min-height: 0;
+  --ms: 0ms; --inbox-ease: cubic-bezier(.2, 0, 0, 1); --inbox-ease-in: cubic-bezier(.4, 0, 1, 1); --inbox-ease-out: cubic-bezier(0, 0, .2, 1); --inbox-lift: 16px;
+}
+.ng-sidebar > .inbox-sidebar { flex: 1; }
+.ng-divider { flex: none; width: 6px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.ng-main .popup-shell, .ng-main .popup-status { height: 100%; width: 100%; }
+.ng-window:has(.ng-sidebar[data-view="collapsed"]) .rp-body { position: relative; }
+.ng-sidebar[data-view="collapsed"] { width: 100%; }
+.ng-sidebar[data-view="collapsed"] .inbox-navigation { padding-bottom: 12px; }
+.ng-mini-ring {
+  position: absolute; inset: 0; border-radius: 16px; pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ---- The Sidebar: one row stands for the session's notes, with a pile under it ------------------------------ */
+/* The unread ripple is an animation; a screenshot would catch it half way. */
+.ng-sidebar .inbox-unread-ripple { display: none; }
+.ng-sidebar .inbox-entry[data-group] { isolation: isolate; margin-bottom: 9px; }
+.ng-sidebar .inbox-entry[data-group]::before,
+.ng-sidebar .inbox-entry[data-group]::after {
+  content: ""; position: absolute; z-index: -1; height: 7px; box-sizing: border-box; border-radius: 0 0 8px 8px;
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg)); border: .5px solid color-mix(in srgb, var(--text-primary) 13%, transparent); border-top: 0;
+}
+.ng-sidebar .inbox-entry[data-group]::before { left: 7px; right: 7px; bottom: -4px; }
+.ng-sidebar .inbox-entry[data-group]::after { left: 14px; right: 14px; bottom: -8px; opacity: .6; }
+.ng-sidebar .inbox-entry[data-group]:has(.inbox-row.selected)::before { background: color-mix(in srgb, #2685e8 9%, var(--bg)); border-color: color-mix(in srgb, #2685e8 22%, transparent); }
+.ng-sidebar .inbox-entry[data-group]:has(.inbox-row.selected)::after { background: color-mix(in srgb, #2685e8 6%, var(--bg)); border-color: color-mix(in srgb, #2685e8 16%, transparent); opacity: 1; }
+/* "留言 ×3" reads as a count, not just a kind. */
+.ng-sidebar .inbox-entry[data-group] .inbox-kind { font-weight: 600; letter-spacing: .01em; }
+/* A note has no "later" flag. */
+.ng-sidebar .inbox-entry:has(.inbox-kind[data-kind="note"]) .row-flag { display: none; }
+
+/* ---- The group page: where the pieces sit in the popup's flex column ----------------------------------------- */
+.ng-stage .content > .note-tag { display: none; }
+.ng-stage .content > .ng-stack { order: -10; }
+.ng-stage .content > .ng-head-real { order: -3; }
+.ng-stage .content > .note-message { order: -2; }
+/* Each card keeps its own copy / source buttons in the product; they are left out of the drawing. */
+.ng-stage .content > .msg-tools { display: none; }
+.ng-stage .content > .q-header { display: none; }
+.ng-stage .question-pane > .options { display: none; }
+/* Each card carries its own time (spec H4), so the title bar's relative time of the oldest note is left out. */
+.ng-stage .navbar .brand-time { display: none; }
+
+.ng-stack { display: flex; flex-direction: column; gap: var(--space-4); margin-bottom: var(--space-1); }
+.ng-note { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.ng-head { display: flex; align-items: center; gap: 8px; min-height: 24px; min-width: 0; }
+.ng-head .note-tag { flex: none; }
+.ng-head .note-tag i { font-style: normal; opacity: .55; margin: 0 -1px; }
+.ng-time { font-size: 11.5px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ng-replying {
+  font-size: 11px; font-weight: 600; color: var(--accent); padding: 1px 7px; border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.ng-actions { margin-left: auto; display: inline-flex; gap: 2px; }
+.ng-ico {
+  width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0;
+  border-radius: 6px; background: transparent; color: var(--text-tertiary); cursor: default;
+}
+.ng-ico:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
+.ng-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The note a reply goes to wears a quiet ring (dock variant). */
+.ng-note[data-picked="yes"] .note-message,
+.ng-stage[data-variant="dock"][data-target="3"] .content > .note-message {
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent), 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.ng-note:not([data-picked="yes"]) .note-message { box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent); }
+.ng-note .note-message {
+  padding: 14px 16px; border-radius: 12px; background: color-mix(in srgb, var(--note) 6.5%, transparent);
+}
+.ng-stage[data-variant="inline"] .ng-note[data-picked="yes"] .note-message { box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent); }
+.ng-stage[data-variant="inline"][data-target="3"] .content > .note-message { box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent); }
+
+/* A fake highlight with its number, standing for an annotation the product's layer would draw. */
+mark.ng-ann {
+  background: color-mix(in srgb, var(--accent-orange) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 1px;
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--accent-orange) 70%, transparent);
+}
+mark.ng-ann::after {
+  content: attr(data-n); display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin: 0 1px 0 3px;
+  border-radius: 50%; background: var(--accent-orange); color: #fff; font-size: 9px; font-weight: 700; vertical-align: 1px;
+}
+
+/* ---- Dock variant: the field at the bottom says which note it answers -------------------------------------------- */
+.ng-stage[data-variant="dock"] .content > .question-pane { order: 30; margin-top: auto; }
+.ng-stage[data-variant="dock"] .content > .todo-section { order: 31; }
+.ng-chip-row { position: relative; display: flex; margin-bottom: 8px; }
+.ng-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 26px; padding: 0 8px 0 8px; box-sizing: border-box;
+  border: var(--hairline) solid var(--control-border); border-radius: 13px; background: var(--control-bg);
+  color: var(--text-primary); font: inherit; font-size: 12px; font-weight: 500; box-shadow: var(--clickable-shadow); cursor: default;
+}
+.ng-chip:hover, .ng-chip.open { background: var(--control-hover-bg); }
+/* A reply to an older note is said louder than the default. */
+.ng-chip.off { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 9%, var(--control-bg)); }
+.ng-chip-ico { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--accent); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ng-chip-dim { color: var(--text-tertiary); font-weight: 400; margin-left: -4px; }
+.ng-chip-quote { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-weight: 400; }
+.ng-chip-caret { flex: none; width: 12px; height: 12px; fill: none; stroke: var(--text-tertiary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ng-menu {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 50; box-sizing: border-box; width: min(380px, 100%); padding: 6px;
+  display: flex; flex-direction: column; text-align: left; font-size: 12.5px; color: var(--text-primary);
+  background: var(--surface-overlay); border: 1px solid var(--border, rgba(127, 127, 127, .2)); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+}
+.ng-menu-head { padding: 4px 10px 6px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.ng-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: inherit; font: inherit; line-height: 1.35; text-align: left; cursor: default;
+}
+.ng-menu-item:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.ng-menu-item.on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.ng-menu-idx {
+  flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+  font-size: 10.5px; font-weight: 600; color: var(--note-ink); background: color-mix(in srgb, var(--note) 14%, transparent);
+}
+.ng-menu-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ng-menu-time { flex: none; font-size: 11px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ng-menu-check { flex: none; width: 14px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Ghost and inline variants: the reply sits under the note it answers ---------------------------------------- */
+.ng-note { gap: var(--space-3); }
+.ng-reply { margin-top: 0; }
+.ng-stage[data-variant="ghost"] .content > .question-pane,
+.ng-stage[data-variant="ghost"] .content > .todo-section { order: 2; }
+.ng-stage[data-variant="inline"] .content > .question-pane,
+.ng-stage[data-variant="inline"] .content > .todo-section { order: 2; }
+.ng-stage[data-real-open="no"] .content > .question-pane,
+.ng-stage[data-real-open="no"] .content > .todo-section { display: none; }
+.ng-ghost {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: -4px 0 0 -6px; padding: 0 9px 0 7px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;
+}
+.ng-ghost:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+.ng-ghost svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ng-stage .content > .ng-ghost-real { order: 2; }
+
+/* The field being typed in wears the focus ring. */
+.ng-slot.ng-edit.answer-composer.is-collapsible .input-wrap,
+.ng-slot.ng-edit.answer-composer.is-collapsible .input-wrap:focus-within { box-shadow: var(--focus-ring), var(--clickable-shadow); }
+.ng-finish {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px 0 8px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;
+}
+.ng-finish:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: var(--text-primary); }
+.ng-finish .sc { font-size: 10.5px; opacity: .8; }
+.ng-edit .composer-actions { justify-content: flex-end; }
+
+/* A finished reply waits to be sent: a dashed bubble (dashed is "not yet" elsewhere, like the add-todo row). No caption: the
+   footer's button has not been pressed, and the page closes when it is. */
+.ng-bubble {
+  display: flex; align-items: flex-start; gap: 9px; box-sizing: border-box; padding: 8px 6px 8px 12px; border-radius: 11px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.ng-bubble-ico { flex: none; width: 13px; height: 13px; margin-top: 6px; fill: none; stroke: var(--accent); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ng-bubble-text { flex: 1 1 auto; min-width: 0; padding-top: 2px; font-size: 13px; line-height: 1.55; color: var(--text-primary); }
+.ng-bubble-actions { flex: none; display: inline-flex; gap: 1px; }
+
+/* ---- Footer: no sentence, only the button (and its keycap, which moves to the field being typed in) ------------------ */
+.ng-stage .popup-main > .footer .spacer { flex: 1 1 auto; }

@@ -127,6 +127,16 @@ Current prototypes:
   product now draws those itself (`TodoRowActions.vue`, `TodoAddRow.vue`), so the injected copies double them up. Treat
   the pages as the historical baseline of the images, and use the real popup or its vitest suites for current
   behaviour. `ios-todo-actions.html` is a static mock of the iPhone states, not product code.
+- `popup-note-group.html` · `ios-note-group.html` — the design-round prototypes of folding one session's notes into one
+  list row and one page (spec `docs/specs/agent-note-groups.md`; the images `docs/assets/agent-notes/group-*.jpg` were
+  rendered from them). The popup page runs the **real** `PopupView` and `InboxSidebar` against `mockIPC`
+  (`noteGroupMock.ts`) and **injects** what the product does not have yet (the group row, the card heads, the reply
+  slots, the footer hint) into their DOM (`NoteGroupFrame.vue`, `noteGroup.css`).
+  `popup-note-group.html?scene=before|page|editing|done|two|mini&theme=light|dark&w=&h=` is one window (`before` is
+  today's three rows); `variant=ghost|dock|inline` picks where the reply field sits: `ghost` (a quiet "reply to this"
+  row per card) was chosen, `dock` and `inline` (with their `reply` and `pick` scenes) were rejected. `ios-note-group.html?board=flow`
+  is a static mock of the iPhone states, not product code and not a screenshot. While the spec is unimplemented these
+  are the only picture of the design; once the group page ships, prefer the real popup and its vitest suites.
 
 **Workflow:** iterate UI ideas on the prototype first (cheap, instant feedback, user can review
 in a browser), get the design confirmed, then port to the real views. Keep the prototype in
