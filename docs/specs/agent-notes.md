@@ -3,6 +3,7 @@
 > 状态：**设计与实现计划都已通过（2026-11-28，第 5、8 轮）**。八轮 AskHuman 问答对齐了全部决定（原话与选项见 §10）；§3.8 的 N1–N13 已逐条过目；评审计划时（第 6–8 轮）又定了：静音仍拦下（N14）、回复模式不主动推送（E7）、**关窗就算已读（N5、N15）**、字段名叫 `async`（N16）、「已收到」与回复按有没有内容区分（E8）。按 §8 分四期实现，每期独立验收、独立提交。**发布前（2026-11-29）用户要求加总开关：设置「实验」页的「Agent 留言」，默认关闭，并按补丁版本 v0.18.3 发布（D24，第 10 轮）；开关的范围与细节是用户离开期间我定的；2026-11-30 他看过范围与发布说明后答「继续发布」（没有逐条评论），v0.18.3 已按此范围发布。**
 > 实现进度记在 `docs/PROGRESS.md`。
 > 关联计划：`docs/plans/agent-notes.md`。
+> 后续需求：同一会话连续收到多条留言时在界面上折成一行、一页处理（逐条回复与附注、一次发送）：`docs/specs/agent-note-groups.md`（计划 `docs/plans/agent-note-groups.md`）。
 > 前置资料：`docs/specs/agent-interject.md`（插话的队列、送达与 `[USER INTERJECTION]` 包装；本需求改写它的 D6，见 D20）、`docs/specs/away-completion-guidance.md` §9（Cursor 离开汇报，第四期迁到留言）、`docs/specs/popup-request-inbox.md`（共享作答窗口与列表）、`docs/specs/message-annotations.md`（附注，留言的回复框沿用）、`docs/specs/ios-answer-flow.md`（回答页）、`docs/overview.md`「IPC 协议号」。
 > 界面稿：`docs/assets/agent-notes/`（静态图，只表达布局与信息，不是像素稿）；浏览器原型在 `src/prototype/`（`popup-note.html`、`popup-note-board.html`、`ios-notes.html`，见 `docs/development.md`）。**弹窗图是真实的 `PopupView` 与 `InboxSidebar` 在原型里跑出来的，留言特有的部分（标签、主按钮、确认框、计数）是叠在上面画的；iOS 图是按 App 现有卡片与底栏样式用 HTML 画的示意，不是真机截图。**
 > 平台：弹窗（macOS / Windows / Linux）、iOS 17+、IM 渠道（只有「已收到」）；Mac 端是现有 Daemon。
@@ -39,6 +40,8 @@ Cursor 的离开汇报（待阅汇报）本质上就是留言：Agent 发一份�
 ## 3. 决策记录
 
 「第 N 轮」指第 N 轮 AskHuman 问答，原话与选项见 §10。
+
+同一会话的多条留言在界面上成组时（`agent-note-groups.md`），D6、D14、D15、D16、N5、N8、N15、N17、E7 里涉及「一条留言一页」「这一条的页脚」「这一条被关窗」的读法见该规格 §3.3；留言仍是各自独立的请求，本表其余条款不变。
 
 ### 3.1 范围与语义
 
