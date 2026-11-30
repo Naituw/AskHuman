@@ -88,7 +88,14 @@ test("the installed Codex first-turn gate requests native titles for unnamed def
       [null, "default", "owner", "nested", 0],
     ]) {
       const calls = [];
-      const manager = { getConversation: () => ({ title }), getStreamRole: () => ({ role }), getHostId: () => "host" };
+      // Older App releases ask the stream role whether this window owns the conversation; the current one asks whether it
+      // holds the conversation's local history subscription, which the App itself reads as `isOwner`.
+      const manager = {
+        getConversation: () => ({ title }),
+        getStreamRole: () => ({ role }),
+        hasLocalHistorySubscription: () => role === "owner",
+        getHostId: () => "host",
+      };
       const operation = { request: { input, cwd: "/project" }, context: { threadStartKind: kind, attachments: [] } };
       const { didStart } = factory({
         manager,

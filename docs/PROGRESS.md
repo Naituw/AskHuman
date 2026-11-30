@@ -65,12 +65,6 @@
 - [ ] 这 14 条是测试的期望过期还是产品回退：目前只有各处注释里记的实测数值作依据，没有用基线构建（`07cfeff8` 以前）在同一台模拟器上对照过栏的实际尺寸
 - [ ] Web 类的超时：每次有几条等页面 60 秒没画出来而超时，失败的条目每次不同（整套里 4 条、单独跑那一类 2 条，不是同几条），看是模拟器负载还是页面确实偶发没画出来
 
-## 待办：`codex-native-title` 节点测试对现在装的 Codex 桌面版失败（2026-11-29 发现，与留言无关）
-
-2026-11-29 跑全量 `pnpm test`，前端 2284 条全过；节点测试只有 `scripts/codex-native-title.node-test.mjs` 的「the installed Codex first-turn gate requests native titles for unnamed default starts」失败：`e.hasLocalHistorySubscription is not a function`。这条测试把本机已装的桌面版（现在是 `/Applications/ChatGPT.app`）里压缩过的首轮标题门 `didStart` 抽出来，用桩的 `manager`（只有 `getConversation`、`getStreamRole`、`getHostId`）跑；新版门里多调了 `manager.hasLocalHistorySubscription()`。留言的提交没动过这个测试或它读的代码，桌面版升级后就会这样。
-
-- [ ] 读新版 `didStart` 怎么用 `hasLocalHistorySubscription`，给桩补上对应的值（并核对门的行为没变——测试断言的就是「未命名的默认启动要请求原生标题」），再确认这个功能在新版桌面版里还成立
-
 ## 进行中：iOS 设置体验（已全部放出：Pages、公共组、Mac v0.18.0；剩放出后的检查）
 
 用户 2026-11-22 要求全面优化 iOS 渠道的设置界面：打开设置就能完成后续配置（Broker、TestFlight、配对），并能让 Agent 代配。
