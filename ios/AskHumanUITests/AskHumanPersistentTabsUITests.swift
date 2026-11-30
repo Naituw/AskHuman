@@ -56,8 +56,15 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         shot("keyboard-" + id)
     }
 
+    /// The page hands the keyboard back when it is dragged down into the keyboard. A swipe does not do it: the system's
+    /// swipe stays on the part of the screen above the keyboard, and on a tall phone it never gets there.
     private func dismissKeyboard() {
-        for _ in 0..<3 where app.keyboards.firstMatch.exists { app.swipeDown(velocity: .fast) }
+        for _ in 0..<3 where app.keyboards.firstMatch.exists {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
+            if app.keyboards.firstMatch.waitForNonExistence(timeout: 3) { break }
+        }
         wait { !self.app.keyboards.firstMatch.exists }
     }
 
@@ -102,7 +109,12 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         launch(["-AHOpen", "req-next"])
         require("request-title")
         try XCTSkipIf(app.windows.firstMatch.frame.width >= 600, "A wide window shows the list beside the request: no back button.")
-        for id in ["BackButton", "previous-request", "next-request", "request-menu"] {
+        // The back button is the bar's first button; only from iOS 26 does the system name it `BackButton`.
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 20), "the back button")
+        XCTAssertTrue(back.isHittable, "the back button")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(back.frame), "the back button is clipped")
+        for id in ["previous-request", "next-request", "request-menu"] {
             let button = require(id)
             XCTAssertTrue(button.isHittable, id)
             XCTAssertTrue(app.windows.firstMatch.frame.contains(button.frame), "\(id) is clipped")

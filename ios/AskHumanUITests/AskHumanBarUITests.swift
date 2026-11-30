@@ -163,14 +163,21 @@ final class AskHumanBarUITests: XCTestCase {
         if circles {
             for button in buttons where button.id != primaryID {
                 XCTAssertEqual(button.frame.height, primary.height, accuracy: 1, "\(state): \(button.id) and the main button are not one height")
-                XCTAssertEqual(button.frame.width, button.frame.height, accuracy: 1, "\(state): \(button.id) is not round")
+                // A plain button's frame is the circle it draws. A menu's is wider: on iOS 26.2 the glass menu has a margin on
+                // both sides of its circle (at the default size the circle is 50.5 pt across, from x = 117, in a frame 54 pt
+                // wide from x = 115; measured on a screenshot), so a menu may be as much wider than round as that margin is.
+                let margin = button.id == "quick-reply-menu" ? Self.menuFrameMargin : 1
+                XCTAssertGreaterThanOrEqual(button.frame.width, button.frame.height - 1, "\(state): \(button.id) is narrower than round")
+                XCTAssertLessThanOrEqual(button.frame.width, button.frame.height + margin, "\(state): \(button.id) is wider than round")
             }
         }
-        // The count gave way to the buttons, but not down to nothing (an empty chip is the padding alone, 28 pt). The floating
-        // bar says "0/3" when "Answered 0/3" does not fit beside the buttons, and both bars put the count above them when not
-        // even that does. The classic bar has no short wording: its count is one whole line, beside the buttons or above them
-        // (what that replaced was "An-/swered 0/3" on three lines, and "A" with "Send and go away" armed).
-        XCTAssertGreaterThanOrEqual(count.width, 40, "\(state): the count was squeezed out")
+        // The count gave way to the buttons, but not down to nothing. The floating bar says "0/3" when "Answered 0/3" does not
+        // fit beside the buttons, and both bars put the count above them when not even that does. What is measured there is
+        // the words: the count's accessibility element is the text, inside a glass chip that adds 14 pt on each side, and an
+        // empty chip is the padding alone (28 pt), so 12 pt of words is what 40 pt of chip comes to. The classic bar has no
+        // chip and no short wording: its count is one whole line, beside the buttons or above them (what that replaced was
+        // "An-/swered 0/3" on three lines, and "A" with "Send and go away" armed).
+        XCTAssertGreaterThanOrEqual(count.width, circles ? 12 : 40, "\(state): the count was squeezed out")
         if !circles {
             XCTAssertGreaterThan(count.width, count.height * 2.5, "\(state): the count is wrapped")
         }
@@ -201,6 +208,10 @@ final class AskHumanBarUITests: XCTestCase {
 
     /// The bar floats from iOS 26 on; before that it is the classic bar, whose buttons are not made one height.
     private var barFloats: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 }
+
+    /// How much wider than the circle it draws the frame of the floating bar's quick-reply menu may be (see `checkTheBar`):
+    /// 54 pt against the 50.3 pt circle at the default text size comes to 3.7 pt.
+    private static let menuFrameMargin: CGFloat = 5
 
     /// Takes the form through the three states that crowd the bar: "Next" with the menu; "Send" with "Next" and the menu
     /// (after the end was reached and the form is back at the top, where "Next" is still of use); and "Send and go away".

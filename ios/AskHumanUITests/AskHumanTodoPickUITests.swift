@@ -148,6 +148,11 @@ final class AskHumanTodoPickUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
     }
 
+    /// Moves the page up until a tap in the middle of the field reaches it (see `AnswerBarSupport.swift`).
+    private func liftAboveTheBar(_ field: XCUIElement) {
+        for _ in 0..<4 where !app.isTappable(field) { app.lift(field) }
+    }
+
     private func answered(_ n: Int, of total: Int) -> String {
         localized("Answered \(n)/\(total)", "已回答 \(n)/\(total)")
     }
@@ -522,6 +527,7 @@ final class AskHumanTodoPickUITests: XCTestCase {
             let answer = requireElement("answer-text-0")
             for _ in 0..<8 where !answer.isHittable { scrollAboveKeyboard(towardTop: true) }
             XCTAssertTrue(answer.isHittable)
+            liftAboveTheBar(answer)
             answer.tap()
             answer.typeText("keep me")
             XCTAssertEqual(answer.value as? String, "keep me")

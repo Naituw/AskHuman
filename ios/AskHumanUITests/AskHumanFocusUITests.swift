@@ -31,14 +31,16 @@ final class AskHumanFocusUITests: XCTestCase {
         let scroll = app.scrollViews.containing(.textView, identifier: "answer-text-\(index)").firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 15))
         for _ in 0..<8 {
-            if field.isHittable {
+            if app.isTappable(field) {
                 lastEditor = index
                 return field
             }
+            // On the screen but under the answer bar (see `AnswerBarSupport.swift`): just a little further up.
+            if field.isHittable { app.lift(field); continue }
             let surface = scroll.exists ? scroll : app!
             if index < lastEditor { surface.swipeDown(velocity: .fast) } else { surface.swipeUp(velocity: .fast) }
         }
-        XCTAssertTrue(field.isHittable)
+        XCTAssertTrue(app.isTappable(field))
         return field
     }
 

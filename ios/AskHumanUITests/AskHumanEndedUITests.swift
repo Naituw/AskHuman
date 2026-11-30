@@ -300,16 +300,30 @@ final class AskHumanEndedUITests: XCTestCase {
         XCTAssertTrue(aLiveRequestIsUp())
     }
 
+    /// The cancel dialog's own buttons. Before iOS 26 it is an action sheet on a phone; from iOS 26 a popover, which has no
+    /// cancel button.
+    private func dialogButton(_ title: String) -> XCUIElement { app.sheets.firstMatch.buttons[title] }
+
+    /// Leaves the dialog without choosing: its cancel button where it has one, else a tap beside the popover.
+    private func keepIt() {
+        let keep = dialogButton(localized("Keep it", "保留"))
+        if keep.waitForExistence(timeout: 1) {
+            keep.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
+        }
+    }
+
     func testADialogOverThePageStopsTheCountdown() {
         launch("req-select", after: 6, autoAdvance: true, countdown: 4)
         requireElement("option-0-0")
         requireElement("request-menu").tap()
         app.buttons[localized("Cancel request", "取消请求")].firstMatch.tap()
-        let keep = app.buttons[localized("Keep it", "保留")].firstMatch
-        XCTAssertTrue(keep.waitForExistence(timeout: 5), "the question is asked before the request is cancelled")
+        let cancel = dialogButton(localized("Cancel request", "取消请求"))
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "the question is asked before the request is cancelled")
         // The request ends behind the dialog, and the countdown would have run out well before this.
         Thread.sleep(forTimeInterval: 16)
-        keep.tap()
+        keepIt()
         requireElement("finished-notice", timeout: 10)
         XCTAssertFalse(aLiveRequestIsUp(), "the page was not moved on from under the dialog")
         XCTAssertTrue(element("finished-action").exists, "the button is still there")
