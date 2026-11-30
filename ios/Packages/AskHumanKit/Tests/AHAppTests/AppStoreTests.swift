@@ -25,6 +25,93 @@ final class AppStoreTests: XCTestCase {
         try XCTUnwrap(store.state.inbox.first { $0.requestId == requestId })
     }
 
+    // MARK: note visits
+
+    func testOnlyAnOpenNoteHasAVisit() async throws {
+        await make(.notes)
+        let note = try item("req-note-interject"), question = try item("req-migration")
+        store.openFromList(note.id)
+        XCTAssertEqual(store.noteVisit(for: note.id)?.members, [note])
+        XCTAssertNil(store.noteVisit(for: question.id))
+        store.openFromList(question.id)
+        XCTAssertNil(store.noteVisit)
+        store.openFromList(note.id)
+        store.inboxPath = []
+        XCTAssertNil(store.noteVisit)
+    }
+
+    func testAPushCreatesItsVisitWhenTheFullNoteArrives() async {
+        await make()
+        let note = groupNote("pushed", macId: MockData.homeMacId)
+        store.openNotification(macId: note.macId, rid: note.requestId, kind: "ask")
+        XCTAssertEqual(store.inboxPath, [note.id])
+        XCTAssertNil(store.noteVisit)
+        var summary = note
+        summary.view = nil
+        await backend.replaceInboxForTest([summary])
+        await eventually { self.store.item(id: note.id) == summary }
+        XCTAssertNil(store.noteVisit)
+        await backend.replaceInboxForTest([note])
+        await eventually { self.store.item(id: note.id) == note }
+        XCTAssertEqual(store.noteVisit(for: note.id)?.lastReadable, note)
+    }
+
+    func testSingleVisitRefreshesItsMemberAndKeepsTheEndedCardUntilPop() async throws {
+        await make(.notes)
+        var note = try item("req-note-interject")
+        let question = try item("req-migration")
+        store.openFromList(note.id)
+        note.unread = false
+        note.view?.ask?.replyMode = "wake"
+        await backend.replaceInboxForTest([note, question])
+        await eventually { self.store.noteVisit?.members == [note] }
+        await backend.simulateFinishedElsewhere(requestId: question.requestId, macId: question.macId)
+        await backend.simulateFinishedElsewhere(requestId: note.requestId, macId: note.macId)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(note.id) == true && self.store.item(id: note.id) == nil }
+        XCTAssertEqual(store.noteVisit?.members, [])
+        XCTAssertEqual(store.noteVisit?.lastReadable, note)
+        XCTAssertEqual(store.displayItem(id: note.id), note)
+        XCTAssertNotNil(store.endedNotice(for: note.id))
+
+        store.inboxPath = [note.id]
+        await backend.setForeground(false)
+        await eventually { !self.store.state.foreground }
+        XCTAssertEqual(store.noteVisit(for: note.id)?.terminalIDs, [note.id])
+        XCTAssertEqual(store.noteVisit?.lastReadable, note)
+        store.inboxPath = []
+        XCTAssertNil(store.noteVisit)
+        XCTAssertNil(store.displayItem(id: note.id))
+    }
+
+    func testOnlyAGroupedVisitAdmitsANewcomerAndKeepsTheReplyBeingWritten() async throws {
+        await make(.noteInterject)
+        let opener = groupNote("opener", at: 1, macId: MockData.homeMacId)
+        let second = groupNote("second", at: 2, macId: opener.macId)
+        let third = groupNote("third", at: 3, macId: opener.macId)
+        await backend.replaceInboxForTest([opener])
+        await eventually { self.store.item(id: opener.id) == opener }
+        store.openFromList(opener.id)
+        XCTAssertFalse(store.groupsNotes)
+        await backend.replaceInboxForTest([second, opener])
+        await eventually { self.store.item(id: second.id) == second }
+        XCTAssertEqual(store.noteVisit?.members, [opener])
+
+        store.inboxPath = []
+        store.groupsNotes = true
+        store.openFromList(opener.id)
+        XCTAssertEqual(store.noteVisit?.expandedID, second.id)
+        let composer = try XCTUnwrap(store.composer(for: second))
+        composer.setText("Keep writing here", question: 0)
+        await backend.replaceInboxForTest([third, second, opener])
+        await eventually { self.store.item(id: third.id) == third }
+        XCTAssertEqual(store.noteVisit(for: opener.id)?.members, [opener, second, third])
+        XCTAssertEqual(store.noteVisit?.expandedID, second.id)
+        await backend.simulateFinishedElsewhere(requestId: second.requestId, macId: second.macId)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(second.id) == true }
+        XCTAssertEqual(store.noteVisit?.members, [opener, third])
+        XCTAssertNil(store.noteVisit?.expandedID)
+    }
+
     // MARK: inbox lists
 
     func testTheInboxIsGroupedByProjectOnEachMac() async {
@@ -58,7 +145,7 @@ final class AppStoreTests: XCTestCase {
         for index in requests.indices {
             requests[index].receivedAt = received.addingTimeInterval(Double(index))
         }
-        await backend.replaceInboxForTimeTest(requests)
+        await backend.replaceInboxForTest(requests)
         await eventually { self.store.state.inbox == requests }
         assertInboxCreationOrder()
     }
@@ -72,7 +159,7 @@ final class AppStoreTests: XCTestCase {
             item.view = nil
             return item
         }
-        await backend.replaceInboxForTimeTest(requests)
+        await backend.replaceInboxForTest(requests)
         await eventually { self.store.state.inbox == requests }
         assertInboxCreationOrder()
     }
@@ -869,7 +956,7 @@ final class AppStoreTests: XCTestCase {
 }
 
 private extension MockBackend {
-    func replaceInboxForTimeTest(_ items: [InboxItem]) {
+    func replaceInboxForTest(_ items: [InboxItem]) {
         state.inbox = items
         publish()
     }

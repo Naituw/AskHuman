@@ -263,7 +263,13 @@ private struct RequestPage: View {
     var body: some View {
         Group {
             if let item = store.displayItem(id: id) {
-                if item.view?.ask != nil {
+                if item.view?.ask?.isNote == true {
+                    if let visit = store.noteVisit(for: id) {
+                        NotePage(visit: visit, history: history)
+                    } else {
+                        LoadingRequest(item: item)
+                    }
+                } else if item.view?.ask != nil {
                     AnswerScreen(item: item, history: history)
                 } else if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)
