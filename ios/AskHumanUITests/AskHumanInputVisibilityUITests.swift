@@ -16,7 +16,7 @@ final class AskHumanInputVisibilityUITests: XCTestCase {
         app.launch()
     }
 
-    /// A field that a tap reaches: on the screen and not under the answer bar (see `AnswerBarSupport.swift`).
+    /// A field that a tap reaches: on the screen and not under a bar (see `AnswerBarSupport.swift`).
     private func field(_ identifier: String) -> XCUIElement {
         for _ in 0..<10 {
             let element = app.textViews[identifier]

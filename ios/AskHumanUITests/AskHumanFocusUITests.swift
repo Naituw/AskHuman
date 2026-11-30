@@ -35,7 +35,7 @@ final class AskHumanFocusUITests: XCTestCase {
                 lastEditor = index
                 return field
             }
-            // On the screen but under the answer bar (see `AnswerBarSupport.swift`): just a little further up.
+            // On the screen but under a bar (see `AnswerBarSupport.swift`): just a little further, up or down.
             if field.isHittable { app.lift(field); continue }
             let surface = scroll.exists ? scroll : app!
             if index < lastEditor { surface.swipeDown(velocity: .fast) } else { surface.swipeUp(velocity: .fast) }
