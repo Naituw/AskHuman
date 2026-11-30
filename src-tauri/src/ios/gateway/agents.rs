@@ -77,6 +77,28 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// The start of a phone id, enough to tell phones apart in the daemon log.
+pub(super) fn short_id(phone_id: &str) -> String {
+    phone_id.chars().take(6).collect()
+}
+
+/// `{kind}:{first 8 characters of the session id}` of an Agent key.
+fn short_key(key: &str) -> String {
+    match key.split_once(':') {
+        Some((kind, session)) => format!("{kind}:{}", session.chars().take(8).collect::<String>()),
+        None => key.chars().take(16).collect(),
+    }
+}
+
+/// The Agents of a list as the daemon log names them: how many, then each one's short key and state.
+fn agent_tags(views: &[AgentView]) -> String {
+    let tags: Vec<String> = views
+        .iter()
+        .map(|view| format!("{}={}", short_key(&view.key), view.state))
+        .collect();
+    format!("{} [{}]", views.len(), tags.join(" "))
+}
+
 /// Signature of what the phone shows. The elapsed time is left out: it ticks every second and
 /// the phone extrapolates it from the last value.
 fn agent_sig(view: &AgentView) -> String {
@@ -111,6 +133,13 @@ fn differs_for_the_phone(held: &AgentView, view: &AgentView, lean: bool, watched
 }
 
 impl Actor {
+    /// One line in the daemon log about what the gateway did for a phone's lists and when the phone counted as live. A
+    /// phone whose Agents list is out of step with the Mac's is diagnosed from these lines (what was sent, to whom, and
+    /// what the phone had done before): the phone shows what it was sent, and nothing else tells what that was.
+    pub(super) fn trace(&self, line: std::fmt::Arguments<'_>) {
+        eprintln!("[askhuman-daemon {}] ios: {line}", self.now() / 1000);
+    }
+
     // ------------------------------------------------------------ the list
 
     pub(super) fn refresh_agents(&mut self, now: i64) {
@@ -132,6 +161,28 @@ impl Actor {
             }
         });
         agents.truncate(MAX_AGENTS);
+        // A session that comes or goes between two reads is the source of a change on a phone; telling it from a
+        // message that was lost on the way needs this line.
+        let held: HashSet<&str> = self.live.agents.iter().map(|a| a.key.as_str()).collect();
+        let read: HashSet<&str> = agents.iter().map(|a| a.key.as_str()).collect();
+        if held != read {
+            let names = |keys: Vec<&str>| {
+                keys.iter()
+                    .map(|key| short_key(key))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let mut added: Vec<&str> = read.difference(&held).copied().collect();
+            let mut gone: Vec<&str> = held.difference(&read).copied().collect();
+            added.sort_unstable();
+            gone.sort_unstable();
+            self.trace(format_args!(
+                "agent list from the Mac: {} now, new [{}], gone [{}]",
+                agents.len(),
+                names(added),
+                names(gone)
+            ));
+        }
         self.live.agents = agents;
         self.live.agents_at = now;
     }
@@ -184,7 +235,13 @@ impl Actor {
             rev,
             agents: views,
         };
-        self.send(phone_id, &snapshot);
+        let sent = self.send(phone_id, &snapshot);
+        self.trace(format_args!(
+            "phone {} agents.snapshot rev {rev}{}: {}",
+            short_id(phone_id),
+            if sent { "" } else { " NOT SENT" },
+            agent_tags(&snapshot.agents)
+        ));
     }
 
     pub(super) fn send_agents_delta(&mut self, phone_id: &str) {
@@ -223,7 +280,20 @@ impl Actor {
             upsert,
             remove,
         };
-        self.send(phone_id, &delta);
+        let sent = self.send(phone_id, &delta);
+        self.trace(format_args!(
+            "phone {} agents.delta rev {}{}: upsert {} remove [{}]",
+            short_id(phone_id),
+            delta.rev,
+            if sent { "" } else { " NOT SENT" },
+            agent_tags(&delta.upsert),
+            delta
+                .remove
+                .iter()
+                .map(|key| short_key(key))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
 
     /// Re-reads the list when somebody could use it and sends what changed to the phones that
