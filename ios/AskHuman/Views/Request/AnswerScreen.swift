@@ -26,12 +26,9 @@ struct AnswerScreen: View {
     @State private var messageReady = false
     /// The writing of notes on the message that this page shares with its web page (docs/specs/message-annotations.md).
     @State private var annotations = AnnotationHost()
-    @State private var confirmNoteWake = false
     /// Which row of a todo list is swiped open, and whether the page may scroll (`SwipeActionRow`).
     @State private var swipes = SwipeCoordinator()
     @Environment(\.launchOptions) private var launch
-
-    fileprivate static let space = "answer-scroll"
 
     var body: some View {
         if let ask = item.view?.ask, let composer = store.composer(for: item) {
@@ -42,47 +39,22 @@ struct AnswerScreen: View {
             let ended = finished != nil
             let busy = composer.isSending || sending
             let addsTodo = picker?.hasDraft == true && !busy && !ended
-            let noteMode = item.noteReplyRejection?.mode ?? ask.noteReplyMode
-            let noteAllowsAnnotations = noteMode != .off && store.noteAllowsAnnotations(item)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
                         if let history { SessionThreadView(history: history) }
                         VStack(alignment: .leading, spacing: 16) {
-                            if case .failed = item.state, item.noteReplyRejection == nil { FailedSubmissionNotice(item: item) }
+                            if case .failed = item.state { FailedSubmissionNotice(item: item) }
                             if store.isEscalated(item), !ended { EscalationNotice(item: item) }
                             RequestHeader(item: item)
                             MessageCard(
                                 ask: ask, macId: item.macId,
-                                notes: (ask.isNote ? noteAllowsAnnotations && !busy && !ended : ask.annotatable)
-                                    ? MessageNotes(composer: composer, host: annotations) : nil,
+                                notes: ask.annotatable ? MessageNotes(composer: composer, host: annotations) : nil,
                                 onSettled: { tracker.messageSettled(); messageReady = true }
                             )
                             .endedDimming(ended)
                             VStack(spacing: 0) {
-                                if ask.isNote {
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        ReplyEditor(
-                                            composer: composer, index: 0, placeholder: String(localized: "Reply to this note"),
-                                            focus: $focused, inputReveal: inputs.target(0)
-                                        )
-                                        .disabled(noteMode == .off || busy || ended)
-                                        if item.noteReplyRejection == .unavailable {
-                                            Text("This note cannot receive a reply right now.")
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .card()
-                                    .padding(.bottom, 16)
-                                    if let picker {
-                                        TodoAddRow(picker: picker)
-                                            .disabled(busy || ended)
-                                            .padding(.bottom, 16)
-                                    }
-                                } else {
-                                    questions(ask, composer: composer, picker: picker, disabled: busy || ended)
-                                }
+                                questions(ask, composer: composer, picker: picker, disabled: busy || ended)
                             }
                             .endedDimming(ended)
                         }
@@ -106,31 +78,21 @@ struct AnswerScreen: View {
                 .modifier(SwipeScrollLock(coordinator: swipes))
                 .scrollDismissesKeyboard(.interactively)
                 .actionBar {
-                    if ask.isNote && !addsTodo {
-                        NoteActionBar(
-                            composer: composer, action: composer.noteAction(mode: noteMode, allowsAnnotations: noteAllowsAnnotations),
-                            allowsAnnotations: noteAllowsAnnotations, busy: busy, ended: ended,
-                            connection: store.state.requestConnection(macId: item.macId),
-                            onPress: { pressNote(composer, mode: noteMode, allowsAnnotations: noteAllowsAnnotations) },
-                            onAnnotations: showAnnotations
-                        )
-                    } else {
-                        SendBar(
-                            item: item, composer: composer, moreBelow: !ask.isNote && tracker.moreBelow, ended: ended,
-                            connection: store.state.requestConnection(macId: item.macId),
-                            picker: picker, addsTodo: addsTodo, allowsAnnotations: !ask.isNote || noteAllowsAnnotations,
-                            onSend: { send(composer) },
-                            onAddTodo: { addTodo(picker, proxy: proxy) },
-                            onQuickReply: { reply in send(composer, quickReply: reply) },
-                            onNext: { next(composer, proxy: proxy) },
-                            onAnnotations: { showAnnotations() },
-                            onJump: { jumpToMissing(composer, proxy: proxy) }
-                        )
-                    }
+                    SendBar(
+                        item: item, composer: composer, moreBelow: tracker.moreBelow, ended: ended,
+                        connection: store.state.requestConnection(macId: item.macId),
+                        picker: picker, addsTodo: addsTodo, allowsAnnotations: true,
+                        onSend: { send(composer) },
+                        onAddTodo: { addTodo(picker, proxy: proxy) },
+                        onQuickReply: { reply in send(composer, quickReply: reply) },
+                        onNext: { next(composer, proxy: proxy) },
+                        onAnnotations: { showAnnotations() },
+                        onJump: { jumpToMissing(composer, proxy: proxy) }
+                    )
                 }
                 .endedStrip(finished, id: item.id)
                 .endedCue(finished)
-                .coordinateSpace(name: Self.space)
+                .coordinateSpace(name: FrameReader.space)
                 .onPreferenceChange(ReadingKey.self) { tracker.update($0, composer: composer) }
                 // The queue is read each time the page comes up.
                 .task(id: item.id) { await picker?.load() }
@@ -152,15 +114,6 @@ struct AnswerScreen: View {
                 // is gone is let go of), and the notice says what to do.
                 .onChange(of: item.state) { _, state in
                     if case .failed(_, Wire.todoGone) = state { picker?.reload() }
-                    if item.noteReplyRejection == .needsWake { confirmNoteWake = true }
-                }
-                .alert("Wake the Agent?", isPresented: $confirmNoteWake) {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Wake and send") {
-                        if !ended, noteMode != .off { send(composer, noteAction: .wake) }
-                    }
-                } message: {
-                    Text("Its turn has ended. Sending starts a new one.")
                 }
                 .task(id: item.id) {
                     await tracker.begin(
@@ -172,9 +125,6 @@ struct AnswerScreen: View {
                 // The note being written on a passage of the message (or changed).
                 .sheet(item: Binding(get: { annotations.editing }, set: { annotations.editing = $0 }), onDismiss: { annotations.closed() }) { edit in
                     AnnotationEditorSheet(edit: edit, composer: composer, host: annotations)
-                }
-                .onChange(of: noteMode) { _, mode in
-                    if ask.isNote && mode == .off { annotations.editing = nil }
                 }
                 // The list of notes. A row that leads on (to the editor, or to the passage) is carried out once the sheet is
                 // gone, from here: a sheet cannot start another one, nor a scroll, while it is still leaving.
@@ -231,26 +181,13 @@ struct AnswerScreen: View {
 
     private var sending: Bool { if case .sending = item.state { true } else { false } }
 
-    private func send(
-        _ composer: AnswerComposer, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
-    ) {
+    private func send(_ composer: AnswerComposer, quickReply: String? = nil) {
         Task {
             do {
-                try await store.send(composer, item: item, quickReply: quickReply, noteAction: noteAction)
+                try await store.send(composer, item: item, quickReply: quickReply)
             } catch {
                 store.reportRequestError(error.userMessage, for: item.id)
             }
-        }
-    }
-
-    private func pressNote(_ composer: AnswerComposer, mode: NoteReplyMode, allowsAnnotations: Bool) {
-        PageEditing.commit()
-        Task { @MainActor in
-            // The editor publishes its final marked text before the button's action is decided.
-            await Task.yield()
-            let action = composer.noteAction(mode: mode, allowsAnnotations: allowsAnnotations)
-            if action == .wake { confirmNoteWake = true }
-            else { send(composer, noteAction: action) }
         }
     }
 
@@ -396,7 +333,7 @@ struct Landing: Equatable {
 // MARK: reading progress
 
 /// What the form measured of its own layout, in the coordinate space of the scrolling screen.
-private struct Reading: Equatable {
+struct Reading: Equatable {
     /// The frame of every question card.
     var cards: [Int: CGRect] = [:]
     /// The part of the scrolling screen that can be seen: from under the navigation bar down to the top of
@@ -404,7 +341,7 @@ private struct Reading: Equatable {
     var visible: CGRect?
 }
 
-private struct ReadingKey: PreferenceKey {
+struct ReadingKey: PreferenceKey {
     static var defaultValue = Reading()
 
     static func reduce(value: inout Reading, nextValue: () -> Reading) {
@@ -414,7 +351,9 @@ private struct ReadingKey: PreferenceKey {
     }
 }
 
-private struct FrameReader: View {
+struct FrameReader: View {
+    static let space = "answer-scroll"
+
     enum Part {
         case card(Int)
         case visible
@@ -433,9 +372,9 @@ private struct FrameReader: View {
     private func reading(_ proxy: GeometryProxy) -> Reading {
         switch part {
         case .card(let index):
-            return Reading(cards: [index: proxy.frame(in: .named(AnswerScreen.space))])
+            return Reading(cards: [index: proxy.frame(in: .named(FrameReader.space))])
         case .visible:
-            return Reading(visible: proxy.frame(in: .named(AnswerScreen.space)))
+            return Reading(visible: proxy.frame(in: .named(FrameReader.space)))
         }
     }
 }
@@ -445,7 +384,7 @@ private struct FrameReader: View {
 /// screen render again. Only what the bar shows is observed, and it is only written when it changes.
 @MainActor
 @Observable
-private final class ReadingTracker {
+final class ReadingTracker {
     /// Whether a question is left below the screen, which is when the bar offers "Next" beside "Send".
     private(set) var moreBelow = false
 
@@ -525,7 +464,7 @@ private final class ReadingTracker {
 
 // MARK: message
 
-private struct MessageCard: View {
+struct MessageCard: View {
     let ask: AskView
     let macId: String
     /// Where notes on the message are kept and written; used when the Mac takes notes for this request.
@@ -649,7 +588,7 @@ private struct QuestionCard: View {
     }
 }
 
-private struct ReplyEditor: View {
+struct ReplyEditor: View {
     let composer: AnswerComposer
     let index: Int
     let placeholder: String
@@ -861,7 +800,7 @@ private struct Pop: ViewModifier {
 
 // MARK: send bar
 
-private struct SendBar: View {
+struct SendBar: View {
     let item: InboxItem
     let composer: AnswerComposer
     /// A question is left below the screen.

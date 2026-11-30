@@ -149,6 +149,10 @@ public final class AppStore {
         }
     }
     public var filter: InboxFilter = .all
+    /// While the group page is being built, production opens each note on its own.
+    public var groupsNotes = false
+    public private(set) var noteVisit: NoteVisit?
+
     /// Ids (`macId/requestId`) of the requests pushed on the inbox stack. A request that leaves the
     /// stack is closed: its draft is saved, or dropped when the request is over.
     public var inboxPath: [String] = [] {
@@ -158,6 +162,7 @@ public final class AppStore {
             // Another page, or none: the countdown was for the page that left.
             if (endedCountdown?.id ?? pendingEndedCountdownId) != inboxPath.last { stopEndedCountdown() }
             for id in Set(oldValue).subtracting(inboxPath) { closed(id: id) }
+            syncNoteVisit()
             if let open = inboxPath.last {
                 if requestNavigation == nil { beginRequestNavigation(filter: filter, current: open) }
                 finishRequestArrival(id: open)
@@ -389,6 +394,8 @@ public final class AppStore {
         noteDiagnostics(of: next)
         state = next
         hasState = true
+        noteVisit?.reconcile(inbox: next.inbox, removedForNow: next.removedForNowIds) { composers[$0]?.hasContent == true }
+        syncNoteVisit()
         // The dialog says the Mac is offline: it goes with that (the Mac came back, or the request ended).
         if let id = removalPrompt, !(item(id: id).map(canRemoveForNow) ?? false) { removalPrompt = nil }
         todos.update(macs: next.macs, foreground: next.foreground)
@@ -474,6 +481,11 @@ public final class AppStore {
             presentArrivals()
         case .requestFinished(let macId, let requestId, let outcome, let by):
             let key = CachedRequest.key(macId, requestId)
+            // A snapshot can remove a group member before its finish arrives. Its retained item still names the group.
+            if let visit = noteVisit,
+               visit.contains(key) || (visit.key != nil && displayItem(id: key).flatMap(NoteGroupKey.init) == visit.key) {
+                noteVisit?.markFinished(key)
+            }
             let submissionEpoch = submissionNavigationEpochs.removeValue(forKey: key)
             pendingArrivals[key] = nil
             finishRequestArrival(id: key)
@@ -581,6 +593,21 @@ public final class AppStore {
     /// The request for a page: the live one, or the last known version of one that just ended.
     public func displayItem(id: String) -> InboxItem? {
         item(id: id) ?? retained[id]?.item
+    }
+
+    public func noteVisit(for id: String) -> NoteVisit? {
+        noteVisit?.id == id ? noteVisit : nil
+    }
+
+    /// A push may open the detail before its full request identifies it as a note.
+    private func syncNoteVisit() {
+        guard let id = inboxPath.last, let opener = displayItem(id: id), opener.view?.ask?.isNote == true else {
+            noteVisit = nil
+            return
+        }
+        if noteVisit?.id != id {
+            noteVisit = NoteVisit(opener: opener, inbox: state.inbox, grouped: groupsNotes)
+        }
     }
 
     /// What a page says when its request ended while it was open. Nothing for a request we have just
