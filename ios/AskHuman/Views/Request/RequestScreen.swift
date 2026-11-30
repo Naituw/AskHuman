@@ -29,8 +29,10 @@ struct RequestScreen: View {
     /// request names its session. Made while the page is worked out, so that the first frame has the thread's place.
     private var history: RequestHistory? { historyHolder.history(for: store.displayItem(id: id), store: store) }
 
+    private var menuItem: InboxItem? { store.noteVisit(for: id)?.anchor ?? store.displayItem(id: id) }
+
     private var hasMore: Bool {
-        guard let item = store.displayItem(id: id) else { return false }
+        guard let item = menuItem else { return false }
         let hasNoteRemoval = item.view?.ask?.isNote == true && store.canRemoveForNow(item)
         return canCancel(item) || item.view?.confirm?.dismissIndex != nil || history != nil || hasNoteRemoval
     }
@@ -98,7 +100,7 @@ struct RequestScreen: View {
             titleVisibility: .visible
         ) {
             Button("Remove for now") {
-                guard let item = store.displayItem(id: id) else { return }
+                guard let item = menuItem else { return }
                 PageEditing.commit()
                 Task { @MainActor in
                     // Let native editors publish their final composition before the form is saved.
@@ -154,7 +156,7 @@ struct RequestScreen: View {
                     Button("Session history", systemImage: "clock.arrow.circlepath") { Task { await history.reveal() } }
                         .accessibilityIdentifier("request-menu-session-history")
                 }
-                if let item = store.displayItem(id: id) {
+                if let item = menuItem {
                     if store.canRemoveForNow(item) {
                         // Nothing can be sent to an offline Mac, so there is nothing to cancel or dismiss with: all that
                         // is left is to take the request off the list for now.

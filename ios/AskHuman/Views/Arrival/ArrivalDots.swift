@@ -66,7 +66,7 @@ final class ArrivalDots {
 
 /// The frame of an unread dot, for `ArrivalDots`: put behind the dot, it is as big as it is, and shows nothing.
 struct ArrivalDotMarker: UIViewRepresentable {
-    let key: String
+    let keys: Set<String>
 
     func makeUIView(context: Context) -> ArrivalDotMarkerView {
         let view = ArrivalDotMarkerView()
@@ -76,18 +76,18 @@ struct ArrivalDotMarker: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: ArrivalDotMarkerView, context: Context) { view.key = key }
+    func updateUIView(_ view: ArrivalDotMarkerView, context: Context) { view.keys = keys }
 
-    static func dismantleUIView(_ view: ArrivalDotMarkerView, coordinator: ()) { view.key = nil }
+    static func dismantleUIView(_ view: ArrivalDotMarkerView, coordinator: ()) { view.keys = [] }
 }
 
 final class ArrivalDotMarkerView: UIView {
-    /// The request whose dot this is. A list reuses its rows, so the dot of another request can be put on this view.
-    var key: String? {
+    /// Every request represented by this dot lands at the same position, including after a row is reused.
+    var keys: Set<String> = [] {
         didSet {
-            guard key != oldValue else { return }
-            if let oldValue { ArrivalDots.shared.unregister(self, for: oldValue) }
-            if let key { ArrivalDots.shared.register(self, for: key) }
+            guard keys != oldValue else { return }
+            for key in oldValue.subtracting(keys) { ArrivalDots.shared.unregister(self, for: key) }
+            for key in keys.subtracting(oldValue) { ArrivalDots.shared.register(self, for: key) }
         }
     }
 }

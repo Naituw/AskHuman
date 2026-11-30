@@ -1179,7 +1179,7 @@ struct SendBar: View {
         .font(.caption)
         .foregroundStyle(hint.color)
         if let action = hint.action {
-            let perform: () -> Void = action == .jump ? onJump : { store.removalPrompt = item.id }
+            let perform: () -> Void = action == .jump ? onJump : { store.removalPrompt = store.noteVisit?.id ?? item.id }
             let identifier = action == .jump ? "hint-jump" : "hint-remove"
             if chip {
                 Button(action: perform) { label.barChipButtonLabel() }

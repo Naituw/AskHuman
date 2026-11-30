@@ -89,6 +89,21 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         }
     }
 
+    func testOpeningANonAnchorNoteSelectsItsGroupRowAndArrowsStepOutOnce() throws {
+        try launch(request: "req-note-group-2", scenario: "noteGroup")
+        try XCTSkipUnless(isTiled, "Both the detail and its selected row must be visible.")
+        let row = require("inbox-row-req-note-group-1")
+        becomes(row, "isSelected == true")
+        require("note-card-received-req-note-group-2").tap()
+        becomes(element("note-card-time-req-note-group-2"), "exists == false")
+        becomes(row, "isSelected == true")
+        require("previous-request").tap()
+        becomes(require("inbox-row-req-migration"), "isSelected == true")
+        require("next-request").tap()
+        becomes(row, "isSelected == true")
+        require("note-card-received-req-note-group-3")
+    }
+
     func testARequestOpenedFromOutsideTheListIsTheOneTheListShows() throws {
         try launch(request: "req-migration")
         title("Plan the users table migration")

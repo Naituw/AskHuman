@@ -9,14 +9,18 @@ struct InboxRow: View {
     /// The list is a column beside the request (a wide window): the unread dot is where the arrival animation of a new
     /// request lands, so the animation can find it, and it is held back until the bubble has become it (`ArrivalDots`).
     var landsArrival = false
+    var group: NoteGroupRow?
+    private var memberIDs: Set<String> { group.map { Set($0.members.map(\.id)) } ?? [item.id] }
+    private var unread: Bool { group?.unread ?? item.unread }
 
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The bubble of this request is on its way to the dot.
     private var dotHeld: Bool {
-        landsArrival && !reduceMotion && store.requestArrivals.contains { $0.id == item.id }
-            && !ArrivalDots.shared.reached.contains(item.id)
+        guard landsArrival, !reduceMotion else { return false }
+        let ids = memberIDs
+        return store.requestArrivals.contains { ids.contains($0.id) && !ArrivalDots.shared.reached.contains($0.id) }
     }
 
     var body: some View {
@@ -24,12 +28,14 @@ struct InboxRow: View {
             Circle()
                 .fill(Color.accentColor)
                 .frame(width: 9, height: 9)
-                .opacity(item.unread && !dotHeld ? 1 : 0)
+                .opacity(unread && !dotHeld ? 1 : 0)
                 .animation(.easeOut(duration: 0.15), value: dotHeld)
                 // Behind the dot, not behind what is held back: the animation measures the marker.
-                .background { if landsArrival { ArrivalDotMarker(key: item.id) } }
+                .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
                 .padding(.top, 14)
-                .accessibilityHidden(true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Unread"))
+                .accessibilityHidden(group == nil || !unread)
             AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
@@ -47,7 +53,18 @@ struct InboxRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                statusLine
+                if let group {
+                    FlowLayout(spacing: 6, lineSpacing: 4) {
+                        Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text("\(group.count) notes"))
+                        if hasDraft { Chip(text: "Draft", systemImage: "pencil.line", tint: .blue) }
+                        if group.isSending { sending }
+                        if group.hasFailure { failure }
+                    }
+                } else {
+                    statusLine
+                }
             }
         }
         .padding(.vertical, 4)
@@ -57,13 +74,8 @@ struct InboxRow: View {
     @ViewBuilder
     private var statusLine: some View {
         switch item.noteReplyRejection == nil ? item.state : .pending {
-        case .sending:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Sending…").font(.caption).foregroundStyle(.secondary)
-            }
-        case .failed:
-            Chip(text: "Not sent — tap to retry", systemImage: "exclamationmark.circle.fill", tint: .red)
+        case .sending: sending
+        case .failed: failure
         case .pending:
             let chips = flags
             if !chips.isEmpty {
@@ -72,6 +84,17 @@ struct InboxRow: View {
                 }
             }
         }
+    }
+
+    private var sending: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.mini)
+            Text("Sending…").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var failure: some View {
+        Chip(text: "Not sent — tap to retry", systemImage: "exclamationmark.circle.fill", tint: .red)
     }
 
     private struct Flag {

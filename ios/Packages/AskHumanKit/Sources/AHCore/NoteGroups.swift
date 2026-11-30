@@ -46,7 +46,8 @@ public struct NoteGroupRow: Identifiable, Equatable, Sendable {
         var sending = false
         var failed = false
         for member in members {
-            switch member.state {
+            // A reply the Mac refused (it wants a wake, or takes no replies now) is told on its card, not as a failure.
+            switch member.noteReplyRejection == nil ? member.state : .pending {
             case .sending: sending = true
             case .failed: failed = true
             case .pending: break

@@ -41,12 +41,27 @@ extension AppStore {
         NotePagePlan(members: members, composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
     }
 
+    /// A swipe authorizes acknowledgements for exactly the group the person saw.
+    @discardableResult
+    public func receiveAll(_ row: NoteGroupRow) async -> NotePageSendResult {
+        guard let key = NoteGroupKey(row.anchor) else { return .paused }
+        let items = state.inbox.filter { NoteGroupKey($0) == key }
+        let ids = row.members.map(\.id)
+        guard let live = projectNoteGroups(items, hasDraft: hasDraft(for:)).rowByMemberID[row.id],
+              live.members.map(\.id) == ids, canReceiveAll(live) else { return .paused }
+        return await sendNoteBatch(ids, wakeConsented: false, receivedOnly: true)
+    }
+
     public func sendNotePage(wakeConsented: Bool) async -> NotePageSendResult {
         await sendNoteBatch(noteVisit?.members.map(\.id) ?? [], wakeConsented: wakeConsented)
     }
 
     /// Sends this list of requests even if the reader switches detail or started from an inbox row.
     public func sendNoteBatch(_ ids: [String], wakeConsented: Bool) async -> NotePageSendResult {
+        await sendNoteBatch(ids, wakeConsented: wakeConsented, receivedOnly: false)
+    }
+
+    private func sendNoteBatch(_ ids: [String], wakeConsented: Bool, receivedOnly: Bool) async -> NotePageSendResult {
         guard !notePageBusy else { return .paused }
         let plan = planNotes(ids.compactMap(item(id:)))
         guard !plan.steps.isEmpty else { return .finished }
@@ -54,15 +69,22 @@ extension AppStore {
         guard !plan.isPreparingAttachments, state.foreground else { return .paused }
 
         noteBatchBackgrounded = false
-        let task = Task { await sendPlannedNotes(plan.steps, wakeConsented: wakeConsented) }
+        let task = Task { await sendPlannedNotes(plan.steps, wakeConsented: wakeConsented, receivedOnly: receivedOnly) }
         notePageTask = task
         defer { notePageTask = nil }
         return await task.value
     }
 
-    private func sendPlannedNotes(_ steps: [NotePagePlan.Step], wakeConsented: Bool) async -> NotePageSendResult {
+    private func sendPlannedNotes(_ steps: [NotePagePlan.Step], wakeConsented: Bool, receivedOnly: Bool) async -> NotePageSendResult {
         for step in steps {
             guard let item = item(id: step.id), let form = composer(for: item) else { continue }
+            // While an earlier acknowledgement was in flight the reader may have started a reply.
+            if receivedOnly {
+                let idle = item.state == .pending || item.noteReplyRejection != nil
+                if !idle || form.hasContent || form.isSending || form.isPreparingAttachments || form.uploadProgress != nil {
+                    return .paused
+                }
+            }
             let current = planNotes([item])
             guard let action = current.steps.first?.action else { continue }
             guard state.foreground, !noteBatchBackgrounded, !current.isPreparingAttachments else { return .paused }
@@ -93,7 +115,8 @@ extension AppStore {
             if error as? BackendError == .unknownRequest, await backend.history().contains(where: { $0.id == item.id }) {
                 waiter.resolve(.finished)
             } else if !waiter.isResolved {
-                reportRequestError(describeError?(error) ?? error.localizedDescription, for: noteVisit?.id ?? item.id)
+                let pageID = noteVisit.flatMap { $0.contains(item.id) ? $0.id : nil } ?? item.id
+                reportRequestError(describeError?(error) ?? error.localizedDescription, for: pageID)
                 waiter.resolve(.stopped(id: item.id, reason: error.localizedDescription))
             }
         }

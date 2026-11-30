@@ -15,6 +15,7 @@ NO_TRANSLATE = {"%lld", "%llu", "%lld/%lld", "%lld / %lld", "%lld.", "•", "·"
 
 # Plural keys: English needs one/other. Chinese has a single form.
 PLURAL_EN = {
+    "%lld notes": ("%lld note", "%lld notes"),
     "%lld questions": ("%lld question", "%lld questions"),
     "%lld files": ("%lld file", "%lld files"),
     "%lld images attached": ("%lld image attached", "%lld images attached"),
@@ -40,6 +41,9 @@ EN = {"note.received": "Received"}
 
 ZH = {
     "Note": "留言",
+    "Notes ×%lld": "留言 ×%lld",
+    "%lld notes": "共 %lld 条留言",
+    "Unread": "未读",
     "Note · no reply needed": "留言 · 无需回复",
     "Reply to this note": "回复这条留言",
     "note.received": "已收到",

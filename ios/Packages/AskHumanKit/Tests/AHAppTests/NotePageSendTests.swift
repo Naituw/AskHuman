@@ -18,7 +18,6 @@ final class NotePageSendTests: XCTestCase {
         backend = MockBackend(scenario: .noteInterject, latency: 0)
         await backend.holdNoteAcknowledgements()
         store = AppStore(backend: backend, drafts: MemoryDraftStore(), defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        store.groupsNotes = true
         store.advanceTiming.hold = .seconds(60)
         await store.start()
         await backend.replaceInboxForTest(Array(notes.reversed()))
@@ -273,6 +272,62 @@ final class NotePageSendTests: XCTestCase {
         await backend.simulateFinishedElsewhere(requestId: first.requestId)
         await eventually { self.store.noteVisit?.terminalIDs.contains(first.id) == true }
         XCTAssertEqual(destinations(), [other.id])
+    }
+
+    func testReceiveAllRechecksDraftsPreparationUploadStateFailuresAndMembership() async throws {
+        let a = note(1), b = note(2)
+        await open([a, b])
+        store.inboxPath = []
+        func row() throws -> NoteGroupRow {
+            try XCTUnwrap(projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rowByMemberID[a.id])
+        }
+        let shown = try row()
+        XCTAssertTrue(store.canReceiveAll(shown))
+        let form = try XCTUnwrap(store.composer(for: b))
+        let preparation = UUID()
+        form.setAttachmentPreparation(preparation, active: true)
+        XCTAssertFalse(store.canReceiveAll(shown))
+        form.setAttachmentPreparation(preparation, active: false)
+        form.uploadProgress = 0.4
+        XCTAssertFalse(store.canReceiveAll(shown))
+        form.uploadProgress = nil
+        form.setText("Keep this", question: 0)
+        XCTAssertFalse(store.canReceiveAll(try row()))
+        await assertResult(Task { await store.receiveAll(shown) }, .paused)
+        form.clearReply()
+
+        var updated = b
+        for state: RequestState in [.failed(clientMsgId: "id", reason: "timeout"), .sending(clientMsgId: "id", since: Date())] {
+            updated.state = state
+            await backend.replaceInboxForTest([a, updated])
+            await eventually { self.store.item(id: b.id)?.state == state }
+            XCTAssertFalse(store.canReceiveAll(try row()))
+            await assertResult(Task { await store.receiveAll(shown) }, .paused)
+        }
+        await backend.replaceInboxForTest([a, b, note(3)])
+        await eventually { self.store.pendingCount == 3 }
+        await assertResult(Task { await store.receiveAll(shown) }, .paused)
+        await backend.setLink(.macOffline, for: a.macId)
+        await eventually { self.store.state.requestConnection(macId: a.macId) == .macOffline }
+        XCTAssertFalse(store.canReceiveAll(try row()))
+        await assertSubmissions([])
+    }
+
+    func testReceiveAllDoesNotSendAReplyWrittenWhileAnEarlierAcknowledgementIsPending() async throws {
+        let a = note(1), b = note(2)
+        await open([a, b])
+        store.inboxPath = []
+        let row = try XCTUnwrap(projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rows.first)
+        let send = Task { await store.receiveAll(row) }
+        await waitForSending(a)
+        store.openFromList(b.id)
+        let form = try XCTUnwrap(store.composer(for: b))
+        form.setText("Just started writing", question: 0)
+        await accept(a)
+        await assertResult(send, .paused)
+        await assertSubmissions([a.requestId])
+        XCTAssertEqual(form.answers[0].text, "Just started writing")
+        XCTAssertEqual(store.item(id: b.id)?.state, .pending)
     }
 
     func testOfflineAtSubmitStopsAtThatMemberWithoutConsumingItsDraft() async throws {

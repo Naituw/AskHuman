@@ -100,7 +100,6 @@ struct LaunchOptions {
     /// `-AHNotes 3`: the request `-AHOpen` names starts with this many notes written on its message (the number on the bar's
     /// "Annotations" button). It has to take notes: with `-AHScenario annotations`, or `-AHAnnotate YES`.
     var notes = 0
-    var noteGroups = false
     var noteGroupArrival: Double?
     var failNote: String?
     var failNoteReason = "timeout"
@@ -138,7 +137,6 @@ struct LaunchOptions {
         }
         if defaults.object(forKey: "AHLatency") != nil { latency = defaults.double(forKey: "AHLatency") }
         tab = defaults.string(forKey: "AHTab").flatMap(AppTab.init(rawValue:))
-        noteGroups = defaults.bool(forKey: "AHNoteGroups")
         if defaults.object(forKey: "AHNoteGroupArrival") != nil { noteGroupArrival = defaults.double(forKey: "AHNoteGroupArrival") }
         failNote = defaults.string(forKey: "AHFailNote")
         failNoteReason = defaults.string(forKey: "AHFailNoteReason") ?? "timeout"
@@ -265,7 +263,6 @@ final class AppEnvironment {
             if let autoAdvance = launch.autoAdvance { suite.set(autoAdvance, forKey: "ah.autoAdvance") }
             if let developerMode = launch.developerMode { suite.set(developerMode, forKey: "ah.developerMode") }
             store = AppStore(backend: backend, drafts: drafts, defaults: suite)
-            store.groupsNotes = launch.noteGroups
             if let step = launch.trafficStep.flatMap(TrafficReminderStep.init(rawValue:)) { store.trafficReminderStep = step }
             if let hold = launch.advanceHold { store.advanceTiming.hold = .seconds(hold) }
             if let settle = launch.advanceSettle { store.advanceTiming.settle = .seconds(settle) }
@@ -347,9 +344,10 @@ final class AppEnvironment {
             if let item = store.state.inbox.first(where: { $0.requestId == request || $0.id == request }) {
                 store.open(macId: item.macId, requestId: item.requestId)
                 if launch.mock, launch.notes > 0 {
-                    for card in store.noteVisit(for: item.id)?.members ?? [item] {
+                    let visit = store.noteVisit(for: item.id)
+                    for card in visit?.members ?? [item] {
                         if let composer = store.composer(for: card) {
-                            let quote = store.groupsNotes ? card.view?.ask?.message.text.prefix(5) : nil
+                            let quote = visit?.isGroup == true ? card.view?.ask?.message.text.prefix(5) : nil
                             Self.seedNotes(launch.notes, in: composer, firstQuote: quote.map(String.init))
                         }
                     }
