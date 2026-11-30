@@ -15,7 +15,12 @@ const { summarize, toMarkdown, toJson, textSummary, line } = require('../lib/rep
 const { MqttClient } = require('../lib/client.cjs')
 const { openPipe } = require('../lib/transport.cjs')
 
-const FAST = { keepaliveSecs: 1, slowKeepaliveSecs: 1, settleMs: 400, willWaitMs: 3000 }
+// The idle check pings exactly at the keepalive boundary, as late as a client may, and Aedes cuts a silent session
+// 1.5 keepalive intervals after its last packet, so the check has 0.5 keepalive of room. The broker, the clients and
+// the cases that run side by side share one event loop: a stall of the process longer than that room (a starved CI
+// runner) makes the broker's overdue timer fire before the late PINGREQ is read, and every case fails at once with
+// "no PINGRESP". A keepalive of 1 s left half a second; 3 s leaves a second and a half.
+const FAST = { keepaliveSecs: 3, slowKeepaliveSecs: 1, settleMs: 400, willWaitMs: 3000 }
 const KINDS = ['tcp', 'ws']
 
 async function run(brokerOptions, overrides = {}) {
@@ -193,10 +198,10 @@ describe('compatibility suite against unfit brokers', { concurrency: 4 }, () => 
   it('fails when the presence wildcard subscription is refused', () =>
     expectFail({ refuseWildcard: true }, ['subscribe'], (results) => assert.match(find(results, 'subscribe', 'tcp').note, /presence wildcard.*refused/)))
 
-  // The idle check pings after 1 s and again after 2 s (FAST), so 1.5 s lands between the two with half a
-  // second of room on each side. Only the idle session is cut, so the other checks do not race this limit.
+  // The idle check pings after 3 s and again after 6 s (FAST), so 4.5 s lands between the two with a second and a
+  // half of room on each side. Only the idle session is cut, so the other checks do not race this limit.
   it('fails when idle sessions are cut off', () =>
-    expectFail({ maxIdleSessionMs: 1500 }, ['keepalive'], (results) => assert.match(find(results, 'keepalive', 'tcp').note, /closed an idle session/)))
+    expectFail({ maxIdleSessionMs: 4500 }, ['keepalive'], (results) => assert.match(find(results, 'keepalive', 'tcp').note, /closed an idle session/)))
 })
 
 describe('compatibility suite when the broker cannot be used', { concurrency: 4 }, () => {
@@ -293,7 +298,7 @@ describe('report', () => {
 })
 
 describe('command line', { concurrency: 4 }, () => {
-  const endpoint = (broker) => ['--host', '127.0.0.1', '--port', String(broker.port), '--insecure-local', '--user', 'alice', '--keepalive-secs', '1']
+  const endpoint = (broker) => ['--host', '127.0.0.1', '--port', String(broker.port), '--insecure-local', '--user', 'alice', '--keepalive-secs', String(FAST.keepaliveSecs)]
 
   it('exits 0 for a compatible broker, prints reports on stdout and never the password', async () => {
     const broker = await startBroker({ acl: 'suback' })
