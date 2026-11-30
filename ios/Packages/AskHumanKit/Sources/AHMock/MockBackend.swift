@@ -239,6 +239,9 @@ public actor MockBackend: RemoteBackend {
     public var unreachable: Set<String> = []
     /// Makes the next submission fail the way an unanswered one does.
     public var failNextSubmission = false
+    private var submissionRefusals: [String: String] = [:]
+    /// Tests can deliver the acknowledgement or an external finish themselves.
+    var holdsSubmissionAcknowledgements = false
 
     // Previews (`MockBackend+Previews.swift`).
     /// The pictures whose file has been downloaded: a viewer shows that, whatever the Mac offers of a preview.
@@ -599,20 +602,20 @@ public actor MockBackend: RemoteBackend {
         let item = state.inbox[index]
         counter += 1
         let clientMsgId = "mock-msg-\(counter)"
-        if let refusal {
-            // An `invalid` acknowledgement: the request stays, with the reason.
-            state.inbox[index].state = .failed(clientMsgId: clientMsgId, reason: refusal)
-            publish()
-            return clientMsgId
+        let injected = submissionRefusals.removeValue(forKey: item.id)
+        if let rejection = injected.flatMap(NoteReplyRejection.init(rawValue:)) {
+            state.inbox[index].view?.ask?.replyMode = rejection.mode.rawValue
         }
-        if failNextSubmission {
-            failNextSubmission = false
-            state.inbox[index].state = .failed(clientMsgId: clientMsgId, reason: "timeout")
+        if let reason = injected ?? refusal ?? (failNextSubmission ? "timeout" : nil) {
+            if injected == nil && refusal == nil { failNextSubmission = false }
+            state.inbox[index].state = .failed(clientMsgId: clientMsgId, reason: reason)
             publish()
+            eventOut.yield(.submissionFailed(macId: item.macId, requestId: item.requestId, reason: reason))
             return clientMsgId
         }
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
         publish()
+        if holdsSubmissionAcknowledgements { return clientMsgId }
         // The Mac acknowledges after a moment; the request then moves into the history.
         let delay = latency * 0.7
         Task { [weak self] in
@@ -825,6 +828,11 @@ public actor MockBackend: RemoteBackend {
 
     public func setFailNextSubmission(_ fail: Bool) {
         failNextSubmission = fail
+    }
+
+    /// Refuses the next submission for this inbox item, even if other cards are sent first.
+    public func failSubmission(id: String, reason: String) {
+        submissionRefusals[id] = reason
     }
 
     // MARK: helpers

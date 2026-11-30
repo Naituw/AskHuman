@@ -10,6 +10,7 @@ final class NoteVisitTests: XCTestCase {
         XCTAssertEqual(visit.id, opener.id)
         XCTAssertEqual(visit.key, NoteGroupKey(opener))
         XCTAssertEqual(visit.members, [opener])
+        XCTAssertEqual(visit.webIDs, [opener.id])
         XCTAssertEqual(visit.lastReadable, opener)
         XCTAssertEqual(visit.expandedID, opener.id)
         XCTAssertFalse(visit.chosen)
@@ -17,6 +18,20 @@ final class NoteVisitTests: XCTestCase {
         XCTAssertTrue(visit.isLast)
         XCTAssertFalse(visit.isGroup)
         XCTAssertFalse(visit.isEmpty)
+    }
+
+    func testWebSlotsStayWithLiveCardsAndOnlyVacanciesGoToNewerCards() {
+        let notes = (1...7).map { groupNote(String($0), at: Int64($0)) }
+        var visit = NoteVisit(opener: notes[0], inbox: Array(notes.prefix(6)))
+        XCTAssertEqual(visit.webIDs, Set(notes[2...5].map(\.id)))
+        visit.reconcile(inbox: notes, removedForNow: [], filled: empty)
+        XCTAssertEqual(visit.webIDs, Set(notes[2...5].map(\.id)))
+        visit.markFinished(notes[2].id)
+        XCTAssertEqual(visit.webIDs, Set(notes[3...6].map(\.id)))
+        visit.reconcile(inbox: [notes[0]], removedForNow: [], filled: empty)
+        XCTAssertEqual(visit.webIDs, [notes[0].id])
+        visit.markFinished(notes[0].id)
+        XCTAssertTrue(visit.webIDs.isEmpty)
     }
 
     func testAPageOpenedOnAnOlderNoteGathersItsSessionAndOpensTheNewestSlot() {

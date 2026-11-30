@@ -318,6 +318,7 @@ public enum EngineEvent: Sendable, Equatable {
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
     case requestArrived(macId: String, requestId: String, observedAt: ContinuousClock.Instant = .now)
     case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?)
+    case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)
     case pairingFinished(macId: String)
     /// A followed Agent finished or failed (a Mac older than `docs/specs/ios-follow-narrowing.md` also

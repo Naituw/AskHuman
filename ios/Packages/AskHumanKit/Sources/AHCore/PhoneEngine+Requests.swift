@@ -405,9 +405,7 @@ extension PhoneEngine {
         store.saveOutbox(item)
         if let subject = item.subject {
             let key = CachedRequest.key(item.macId, subject)
-            if requests[key]?.state.submissionId == clientMsgId {
-                requests[key]?.state = .failed(clientMsgId: clientMsgId, reason: reason)
-            }
+            failRequest(key, item: item, reason: reason)
         }
     }
 
@@ -500,10 +498,16 @@ extension PhoneEngine {
         default:
             outbox[item.clientMsgId] = nil
             store.removeOutbox(item.clientMsgId)
-            if requests[key]?.state.submissionId == item.clientMsgId {
-                requests[key]?.state = .failed(clientMsgId: item.clientMsgId, reason: reason ?? status)
-            }
+            failRequest(key, item: item, reason: reason ?? status)
         }
+    }
+
+    private func failRequest(_ key: String, item: OutboxItem, reason: String) {
+        guard let request = requests[key], request.state.submissionId == item.clientMsgId else { return }
+        let failure = RequestInternalState.failed(clientMsgId: item.clientMsgId, reason: reason)
+        guard request.state != failure else { return }
+        requests[key]?.state = failure
+        emit(.submissionFailed(macId: item.macId, requestId: request.cached.requestId, reason: reason))
     }
 
     // MARK: history

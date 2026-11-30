@@ -16,6 +16,8 @@ public struct NoteVisit: Equatable, Sendable {
     public private(set) var expandedID: String?
     /// The person picked a slot (or was writing in one): the default one no longer follows the newest card.
     public private(set) var chosen = false
+    public static let webLimit = 4
+    public private(set) var webIDs: Set<String> = []
 
     public var anchor: InboxItem? { members.first }
     public var newest: InboxItem? { members.last }
@@ -33,6 +35,7 @@ public struct NoteVisit: Equatable, Sendable {
         members = gathered.sorted(by: notePrecedes)
         lastReadable = members[members.count - 1]
         expandedID = lastReadable.id
+        updateWebIDs()
     }
 
     public func contains(_ id: String) -> Bool {
@@ -88,8 +91,18 @@ public struct NoteVisit: Equatable, Sendable {
             departed: previous.filter { !nextIDs.contains($0) }
         )
         members = next
+        updateWebIDs()
         if let newest, newest.view != nil { lastReadable = newest }
         if let expandedID, !nextIDs.contains(expandedID) { self.expandedID = nil }
         return delta
+    }
+
+    /// Keep each live renderer in place. Only a vacancy can give a different card a web view.
+    private mutating func updateWebIDs() {
+        webIDs.formIntersection(members.map(\.id))
+        for member in members.reversed() {
+            if webIDs.count == Self.webLimit { break }
+            webIDs.insert(member.id)
+        }
     }
 }
