@@ -9,7 +9,7 @@ import { usePopupContext } from "./context";
 
 const { t } = useI18n();
 const {
-  contentRef,
+  pageContentRef: contentRef,
   annotationPending,
   annotationEditor,
   annotationListOpen,

@@ -37,8 +37,8 @@ export interface PendingSelection {
 export interface AnnotationDeps {
   /** What the popup lets the user annotate right now; null = nothing, no root is rendered. */
   target: Ref<AnnotationTarget | null>;
-  /** The scrolling content area that holds the annotation root. */
-  contentRef: Ref<HTMLElement | null>;
+  /** The element that holds the annotation root: the scrolling content area, or, on a note group page, this request's card. */
+  contentRef: Readonly<Ref<HTMLElement | null>>;
   /** Enter sends (any modifier + Enter breaks the line) instead of ⌘/Ctrl+Enter sending. */
   submitWithBareEnter: Ref<boolean>;
   /** Insert a newline at the caret of the focused textarea. */

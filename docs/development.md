@@ -137,6 +137,11 @@ Current prototypes:
   row per card) was chosen, `dock` and `inline` (with their `reply` and `pick` scenes) were rejected. `ios-note-group.html?board=flow`
   is a static mock of the iPhone states, not product code and not a screenshot. While the spec is unimplemented these
   are the only picture of the design; once the group page ships, prefer the real popup and its vitest suites.
+- `popup-note-group-live.html` — the same window with **nothing injected**: the real `PopupInboxView` and real cores with
+  `noteGroupsStage.enabled` on, so one session's notes show as the group page the product is building (plan
+  `docs/plans/agent-note-groups.md`; backend `noteGroupLiveMock.ts`). `?n=3&long=1&files=1&company=1&theme=dark`
+  (`n` notes of one session, long texts so that the page scrolls, two attached files on note 2, another session and a
+  question for company). `window.__ng` records the IPC calls and can add or end a note.
 
 **Workflow:** iterate UI ideas on the prototype first (cheap, instant feedback, user can review
 in a browser), get the design confirmed, then port to the real views. Keep the prototype in

@@ -71,6 +71,10 @@ export function usePopupFind(deps: {
   previewOpen?: Readonly<Ref<boolean>>;
   previewIndex?: Ref<number | null>;
   active?: Readonly<Ref<boolean>>;
+  /** Names this request's text on a note group page, where several cards share one page: `data-find-seg` ids carry it. */
+  prefix?: Readonly<Ref<string>>;
+  /** On a note group page the shell searches every card's text, in reading order; null anywhere else. */
+  pageSegments?: () => FindSegment[] | null;
 }) {
   const findActive = ref(false);
   const findQuery = ref("");
@@ -102,7 +106,18 @@ export function usePopupFind(deps: {
       findActive.value && findStatus.value === "ready" && findQuery.value.length > 0 && findTotal.value === 0,
   );
 
+  /** What find searches: this request's text, or, on a note group page (the shell), every card's. */
   function buildSegments(): FindSegment[] {
+    return deps.pageSegments?.() ?? ownSegments(deps.prefix?.value ?? "");
+  }
+
+  /** This request's own text, its ids prefixed so that the cards of one page do not share names. */
+  function ownSegments(prefix: string): FindSegment[] {
+    const segs = buildOwnSegments();
+    return prefix ? segs.map(seg => ({ ...seg, id: prefix + seg.id })) : segs;
+  }
+
+  function buildOwnSegments(): FindSegment[] {
     const segs: FindSegment[] = [];
     if (deps.isConfirm.value) {
       const cr = deps.confirmRequest.value;
@@ -600,6 +615,8 @@ export function usePopupFind(deps: {
     onFindQueryInput,
     toggleFindCase,
     handleFindKeydown,
+    /** This request's text for find, ids prefixed: what a note group page's shell gathers from the cards. */
+    segmentsFor: ownSegments,
     /** Repaint after the DOM settled (sequential transition, Markdown update); never scrolls. */
     refreshFind: () => {
       if (!findActive.value) return;

@@ -1681,6 +1681,12 @@ mark.popup-find-hit-current,
    would shift the whole row. */
 .footer .btn { white-space: nowrap; }
 
+/* A note group page (docs/specs/agent-note-groups.md): a card's pieces sit in a slot that lays them out as the page does,
+   and the floating layers of the cards share one host that takes no box of its own. */
+.note-group-card { display: flex; flex-direction: column; }
+.note-group-slot { display: flex; flex-direction: column; gap: var(--space-3); }
+.note-group-layers { display: contents; }
+
 .note-tag {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px 0 7px;
   border-radius: 11px; font-size: 11.5px; font-weight: 600; letter-spacing: .01em;
@@ -1688,7 +1694,7 @@ mark.popup-find-hit-current,
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 38%, transparent);
 }
 .note-tag svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.content > .note-message {
+.content > .note-message, .note-group-slot > .note-message {
   padding: 14px 16px; border-radius: 12px;
   background: color-mix(in srgb, var(--note) 6.5%, transparent);
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent);

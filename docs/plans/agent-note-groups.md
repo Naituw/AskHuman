@@ -52,7 +52,7 @@
 
 ### 1.4 一页里的东西
 
-- **卡** `NoteGroupCard`（新）：卡头（「留言 · i/N」、时间、没有内容时才有的「只收这条」小对勾）、今天的 `MessageSection`、回复位、`AnnotationLayer`，整体 Teleport。`MessageSection` 自带的「留言 · 无需回复」标签在组页上由卡头取代。
+- **卡** `NoteGroupCard`（新）：卡头（「留言」标签、时间、没有内容时才有的「只收这条」小对勾）、今天的 `MessageSection`、回复位、`AnnotationLayer`，整体 Teleport。`MessageSection` 自带的「留言 · 无需回复」标签在组页上由卡头取代。
 - **回复位** `NoteReplySlot`（新）：外面一个壳，里面是**始终挂着的真实 `AnswerComposer`**，由两个量决定三种样子——是不是打开的那一个（控制器的 `openId`）、有没有内容：安静（一行「↩ 回复这条」，真实输入框隐藏但不卸载，草稿不丢）；输入中（展开并聚焦，展开后跑一次自动增高）；待发送（虚线气泡，点文字或铅笔回到输入中，× 清文字与图片文件）。规则 H5：一次只开一个，离开焦点时空的收回、有字的变待发送。回复位与卡同宽、左对齐，不缩进、不画连接线（G9）；虚线气泡里只有回复的字和两个按钮，没有说明文字。
 - **页脚**：把留言页脚从 `PopupFooter.vue` 抽成无状态的 `NoteFooter.vue`（属性进、事件出：动作、忙、键帽、唤醒确认；页脚没有说明句子，G8），单条页脚与组页脚各用一层薄适配。「稍后回答」仍是 `PopupLaterButton`（走 `scope.markLater`，在收件箱层改成对整组生效，页脚不用改）。
 - **附注**：编号每张卡各自从①数起（H10），`useAnnotations` 的编号不动。要改的是范围：批注与批注层现在用 `contentRef.querySelector("[data-annotation-root]")` 找根，外壳的容器里有 N 个根，所以给它们一个独立的范围引用（缺省等于 `contentRef`），成员和外壳各指向自己的卡。页脚的「附注 N」换成 `NoteGroupAnnotationChip`：N 是各成员之和，清单按卡分组，定位 / 编辑 / 删除转给对应成员已有的函数；↑↓ / Enter / E / Delete / Esc 在这个组件里按焦点做（成员核心里的那套只认自己的清单）。
@@ -249,4 +249,42 @@ P1–P3 的提交都在开关为假的状态下，对用户可见的行为不变
 
 ## 11. 实施记录
 
-（开工后补：与本计划不一致的地方、P0 的逐项结论、遗留。）
+### P0 可行性验证（2026-11-30）
+
+**结论**：1–8、10、11 全部通过；9 的前端部分通过，但后端有一处单请求假设，要改一点 Rust，**待用户定**（下面「9」）。
+
+验证手段：真实的 `PopupInboxView` + 真实的 `PopupView` / `usePopupCore`，开关打开，三条同会话留言成一页。① jsdom：`PopupView.noteGroup.test.ts` 22 项（每项对应一个必过项；单一属主、预览栏的几处机制都做过反向实验，临时去掉对应代码，对应测试就红）；② 真实浏览器：原型页 `src/prototype/popup-note-group-live.html?n=3&long=1&files=1&company=1`，用 Chrome DevTools Protocol 发**真实**鼠标、键盘与输入法事件（驱动脚本在 `/tmp/ng-cdp/`，不入库）看真实布局。全量 `vitest`（154 个文件 / 2337 项）与 `vue-tsc` 通过，开关为假时行为不变。
+
+| # | 结论 | 证据 |
+|---|---|---|
+| 1 选字加附注 | 通过 | 真实双击选字：浮钮在选区上方 34 px，页面已滚动 420 px 后也一样；编辑器在选区下方，⌘↵ 提交，标记只落在第 2 张卡；编辑器开着时页面滚动，它跟着选区走；Esc 关闭 |
+| 2 打字 | 通过 | 真实点击聚焦第 N 张卡的输入框；连打 7 行，自动增高 69 → 195 px；输入法 `compositionstart / update / end` 完整，上屏的字落在该卡；各核心的 `draftReader` 各交各的（浏览器与 jsdom 都验） |
+| 3 粘贴 | 通过（jsdom） | 落到正在写的那条，没有就最新一条；只处理一次 |
+| 4 拖入文件 | 通过（jsdom） | `dropDestination` 改道到正在写的那条，没有就最新一条；去掉改道两条测试都红 |
+| 5 发送键 | 通过（jsdom） | 输入框里、卡正文里、页面空白三处各恰好一次；输入法组词中不进 |
+| 6 ⌘F | 通过 | 真实键盘：「Regression tests」18 处跨三张卡，Enter 按阅读顺序循环（n1×6 → n2×6 → n3×6 → 回 n1），每个当前命中都被滚进视区；Esc 清掉全部卡上的标记；单个命中「(3.6)」从页首被滚到第 3 张卡 |
+| 7 复制 / 源码 / 附件 | 通过 | 复制、源码只作用于本卡；附件胶囊的点击、方向键；批注浮层随卡 Teleport，不被隐藏的壳吞掉 |
+| 8 换锚 | 通过，**附条件** | 最早一条结束、外壳换人后：textarea 还是同一个 DOM 节点，文字、光标、选区都在，`focus()` 可恢复；但**焦点落到 body、页面滚动归零**。P2 必须在换锚这一次确定的移动之后恢复焦点与滚动（不是轮询，也不是反复推） |
+| 9 预览栏 | 前端通过，**后端要改**，待用户定 | 见下 |
+| 10 监听不重复 | 通过 | 成员的 `keydown / keyup / paste` 在组页上直接返回，外壳单点路由；临时去掉守卫，5 项测试红 |
+| 11 十条的成本 | 通过 | 打字每键脚本 + 样式 + 布局：1 张 0.5 ms、3 张 0.8 ms、10 张 1.1 ms、20 张 1.2 ms、40 张 1.3 ms，基本不随张数涨；DOM 节点 10 张 5.3 k / 20 张 10.8 k，堆 16.7 / 31 MB；首屏（含页面加载）20 张以内约 120 ms、40 张约 210 ms |
+
+**9 预览栏**：前端做法——成员的 `scope.preview` 在组页上照常放行（`PopupInboxView.scopeFor`），窗口要不要留面板列看「组页上有没有成员要」（`previewWanted`）；窗口只有一个面板，成员 A 开着时 B 要开，A 静默收起（`openingPreview`，不单独发一次布局）；成员的分隔条与面板 Teleport 进外壳的网格，外壳的网格跟着打开面板的那张卡的布局（`group.previewLayout`）；附件键（方向键、Enter、Esc）经 `routeAttachmentKey` 交给对应的卡。真实浏览器里：点第 2 张卡的附件，右侧面板打开并显示**第 2 张卡**的文件，页宽 954 → 525，拖分隔条左移 120 px 两侧跟随，方向键在本卡文件间切换，Esc 关闭、页宽回到 954；jsdom 里另外验了粘贴缩略图、一次一个、换锚后面板仍在。
+**后端的单请求假设**：Rust 的 `Inbox::active(id)` 只认「当前那一个」请求（`popup_preview.rs` 的 `assigned_request(.., require_presented = true)`）。`popup_preview_read` / `open_browser` / `reveal` / `menu` / `link` 和所有几何与取消（`check_window`，含 macOS 原生预览）都走它，所以**组里除锚以外的成员预览不了附件内容**（缩略图 `popup_preview_thumbnail` 不要求，已经可用）。这和第 1.1 节的「Rust 不动」、第 7 节的「不改 Rust」冲突。最小改法：`Inbox` 记「页面上的成员」，`active(id)` 对页面成员也为真，`popup_inbox_activate` 带一个可选的成员列表（向后兼容，不是 daemon 的 IPC，不动 `PROTOCOL_VERSION`），加几条 `popup_inbox.rs` 单测。H17 里原定的退路（附件退成用系统应用打开）不需要 Rust，但面板就不一样了。
+
+**与本计划不一致的地方**（实现时的取舍）：
+
+1. 分期开关是可变对象 `noteGroupsStage.enabled`（`noteGroups.ts`），不是常量 `NOTE_GROUPS_ENABLED`：测试与原型页要能切。P4 同样整个删掉。
+2. 计划 §1.2 写「`active` 仍只对外壳那一条为真」；实现改为**组页上每个成员都 active**（`scope.active` = 页面上的成员），否则成员的附注、查找、预览都被挂起。窗口级监听因此改成**单一属主**：成员的 `onKeydown / onKeyup / onPaste` 在组页上直接返回，外壳按 `routeKey / routePaste / sendKey / routeAttachmentKey` 路由（取代计划里的 `keyOwner / handleKey`）；页面类的键（⌘F / ⌘G / ⌘W / ⌘T，查找中的 Esc）仍走外壳自己的处理。
+3. 外壳换人时，旧外壳与新外壳会短暂并存：卡槽、浮层宿主、页面滚动区都用「认领、归还」（`claimPage` 返回归还函数，`clearSlot(id, el)`），只归还仍属于自己的那一份。
+4. 成员核心通过 `register(port)` 把自己交给页面：`modalKeydown`、`paste`、`findSegments`、`attachmentKey`、`preview`。控制器的端口表是 `shallowReactive`，页面的预览布局随成员登记而变。
+5. 批注的范围拆成两个量：`cardScopeRef`（本卡的槽，找批注根）与 `pageContentRef`（页面滚动区，量几何）；查找的段名带成员前缀 `memberFindPrefix(id)`，外壳的查找经 `pageSegments` 收齐所有成员的段。
+6. 只有最新一条在打开页面时自动聚焦输入框；组页上不画 `ComposerDock`。
+7. `PopupInboxRequest` 已补 `agentSessionId`（P1 的一项，P0 里先做了）。
+
+**留给 P2 的事**（P0 里看到的，不是决策）：
+
+- 换锚时存下并恢复焦点与滚动（上表第 8 项）。
+- 面板里的 ⌘F（附件内查找）：外壳的 `noteFindInteraction` 与查找键处理目前只认外壳自己的核心，面板里按 ⌘F 会在外壳上开出一个看不见的附件查找；要把面板区域的查找键与交互交给打开面板的那张卡。
+- 语音输入快捷键：外壳的 `speech` 管的是外壳自己的问题，要路由到焦点所在卡的成员。
+- macOS 原生预览（PDF / Quick Look 的原生视图）在浏览器原型里验不了，P4 装机后用一份 PDF 附件验。
