@@ -41,18 +41,27 @@
 - [ ] 手机离线时，留言页的主按钮停用却没有离线提示，「暂时移除」确认框的文字仍说 Agent 一直在等
 - [ ] 辅助功能最大字号下，375 pt 宽屏上的「无需回复」标签被截断
 
-## 待办：iOS 全量 UI 回归还没整套跑绿过（原失败的 14 条已改好，Web 类不稳定还在）
+## 待根因：iOS Agents 列表不准（手机上经常只显示一个 Cursor 会话；已修一个相关缺陷，真正的原因还没抓到）
+
+用户 2026-11-30 反映：手机 Agents 页里两个正在工作的 Cursor 会话（HumanInLoop 的聊天、SpatialToolbox 的「Camera and system UI alignment」）经常不显示或只显示一个；用户说「经常」，但记不得具体时刻。同一时段 Mac 上注册表里两个都在、都是工作中（`AskHuman agents monitor --json` 的导出）；Mac 这一侧从注册表到发出的快照之间没有任何按会话过滤的代码（`agent_views` → `refresh_agents` 只排序、截到 10 条已结束与 60 条总数）。用户 19:00–19:04 看到只有一个，19:11、19:16 以及 19:28 装上取证日志后的那次新握手之后都是两个。
+
+- 已修（提交见 git log，`fix(ios): keep sending Agent updates to a phone after the Mac reconnects to the broker`）：Mac 与 broker 的连接断了又重连后，Mac 把手机的 `hello` 一起忘掉（`on_disconnected` 清了 `hello_at`），而手机这边什么都没变、也不会再 hello（broker 不一定发布 Mac 的遗嘱），于是一直停在前台的手机只在重连后收到一次完整列表，之后列表的任何变化都不再推给它，要等手机自己重新进入。现在手机的 `hello` 活过 Mac 自己的断线，手机自己下线（presence）才让它结束。有两条测试：一直在前台的手机重连后继续收到变化；断线期间走掉的手机不会被当成还在。**这是否就是用户看到的现象还没定**：用户看到的是手机进入后几十秒内就只有一个，不像重连之后才有。
+- daemon 日志新增 `ios:` 行（只是取证，不是修复）：连上 / 断开 broker、手机的 presence 变化与 `hello`、每次发给手机的列表快照（总数、每个会话的 `kind:前 8 位=状态`、是否真的发出）、每个增量（改了几个、删了哪些）、Mac 侧列表里会话的增减、手机要求重发哪条流。
+
+下一步：用户再看到不对时，请他截图并记下大致时间，用 `~/.askhuman/daemon.log` 里该手机（`phone 7pebkt`）最近的 `agents.snapshot` 与其后的 `agents.delta` 对照。快照里就没有 → 查 Mac 侧读到的列表（看 `agent list from the Mac` 行）；快照里有、手机上没有 → 查传输（`NOT SENT`、包过大）与手机侧的静默丢弃（`PhoneEngine.dispatch` 解码失败、`onAgentsSnapshot` 的 epoch 不符、`onAgentsDelta` 在 `epoch == nil` 时直接返回）。手机 App 目前不记录「每台 Mac 的快照 / 增量收到几个会话」（只有总数变化的 `state` 行，在开发者菜单的「复制诊断信息」里）；如果证据指向手机侧，要先给 App 补这一条再出包。
+
+## 待办：iOS 全量 UI 回归（整套已跑通，只剩 Web 类在模拟器上不稳；其余已能当门禁）
 
 2026-11-29 做留言时跑 iOS 全量 UI 回归（英文，iPhone 17 Pro Max / iOS 26.2 模拟器），14 条失败；用提交 `07cfeff8` 的 `ios/` 在同一台模拟器上重跑，一模一样地失败，所以早就坏了：栏的几何断言（`AskHumanBarUITests` 全部 11 条）和另外 3 条输入类用例。
 2026-11-30 在提交 `7d80f798` 里只改了测试，产品代码没动，每处的依据写在对应测试的注释里：栏的几何断言、被答案栏压住的输入框先抬起再点（新增 `AnswerBarSupport.swift`）、收键盘改成往下拖、返回按钮改按「栏里第一个按钮」找、取消确认框按 iOS 26 的画法检查、菜单副标题只在系统暴露它的版本上断言。
-验证（iOS 26.2 模拟器，英文）：整套跑到第 145 条时被中止，前面包括 `AskHumanBarUITests`、`AskHumanEndedUITests`、`AskHumanFocusUITests` 的 145 条全过；`AskHumanInputVisibilityUITests`、`AskHumanPersistentTabsUITests`、`AskHumanTodosUITests` 共 25 条（1 条跳过）一次跑全过；`testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone` 单独跑过。
-整套有 369 条，纯测试时间约 132 分钟，改完测试后还没有完整跑过一遍，所以回归暂时还不能当门禁。
+同日用门禁脚本 `scripts/ios-ui-gate.mjs`（用法见 `docs/overview-ios.md` 的验证表）在 iOS 26.2 模拟器（英文）上整套跑了一遍：422 条，365 通过 · 53 跳过（按设计：宽屏 / iPad 版式、Duo 宿主驱动等） · 4 失败，用时 2 小时 12 分。4 条失败里 3 条是 Web 类（见下），另 1 条是 `AskHumanTodoPickUITests.testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone`：测试里「可点」的判断只管底部的答案栏，快速拖动的惯性可把输入框停在状态栏 / 导航栏区域（y≈34），那里 `isHittable` 为真，点击却到不了它，`typeText` 报「没有键盘焦点」。提交 `f3aa6ac3` 只改测试（判断加上导航栏，抬输入框改成上下两个方向都能抬）；修后这条单独连跑 6 次全过（14 分 28 秒），用这两个辅助函数的 Focus、InputVisibility 两个班也全过（11 条，1 条跳过）。按用户的决定不再为此整套重跑：以「整套只有 1 条非 Web 失败、已定位并修复、该班单独复跑多次全绿」为准。
+那 14 条失败是测试的期望过期，没有发现产品回退的迹象：只读核对（查 git 历史与代码，没编译，也没用基线构建在同一台模拟器上对照过栏的实际尺寸）的结论是，这些期望绑在 iOS 版本和量法上（栏与菜单的实际 frame、iOS 26 对话框与菜单的画法、系统暴露的标签）。
 
-- [ ] 整套回归放到后台跑一遍（约 2.5 小时，同一台模拟器同时只跑一个会话），确认除 Web 类外全绿；不要同步等它。只在 iOS 26.2 上验过，iOS 27 没跑
-- [ ] 这 14 条是测试的期望过期还是产品回退：目前只有各处注释里记的实测数值作依据，没有用基线构建（`07cfeff8` 以前）在同一台模拟器上对照过栏的实际尺寸
+- [ ] 只在 iOS 26.2 上整套验过。本机的 iOS 27.1 / 27.2 运行时只有 Duo 模拟器（没有普通 iPhone 机型），所以 27.x 上没有等价的整套可比
 - [ ] Web 类的超时（2026-11-30 查明根因，怎么处理待用户定）：不是慢，也不是页面没画出来，是模拟器里的 `com.apple.WebKit.WebContent` 进程崩溃（SIGBUS）。App 收到「进程终止」后重载页面，但重启的新进程在启动时就崩（`dyld_sim` 读共享缓存、`launchd_sim` 记「crashed into the shared cache area」），WebKit 只在内部记「Error launching process」，不再回调 App，页面一直不就绪，直到 60 秒的看门狗把它让给原生渲染；测试同样等满 60 秒而失败。
-  证据：模拟器日志（`xcrun simctl spawn <UDID> log show --predicate 'subsystem == "com.naituw.humaninloop.ios" AND category == "web-markdown"'`，崩溃时刻另有 `WebProcessProxy::didClose: (web process 0 crash)`）与宿主的崩溃报告（`~/Library/Logs/DiagnosticReports/com.apple.WebKit.WebContent-*.ips`，崩在 JavaScriptCore 的 DFG 编译线程或主线程的字符串函数，地址落在没有权限的 `Dyld Private Memory` 区）。当天 13:19 起 65 次页面启动里 12 次崩过：6 次重载后恢复，6 次卡到看门狗。崩溃与页面内容无关（76、241、357、1276 个字符的页面都崩过），所以是模拟器 / 宿主的缺陷（iOS 26.2 运行时，macOS 27.2.1、Xcode 27.2），不在 App 里；真机上是否也会崩没有证据（崩溃报告只来自模拟器）。
-  可选做法（都还没动；第二条是对环境缺陷的重试，属变通，要用户批准）：整套跑完后在 iOS 27.x 模拟器上跑 Web 类看是否还崩；门禁加 `-retry-tests-on-failure`；不改任何东西，Web 类失败时用上面的日志判定是不是崩溃，只统计其余失败。
+  证据：模拟器日志（`xcrun simctl spawn <UDID> log show --predicate 'subsystem == "com.naituw.humaninloop.ios" AND category == "web-markdown"'`，崩溃时刻另有 `WebProcessProxy::didClose: (web process 0 crash)`）与宿主的崩溃报告（`~/Library/Logs/DiagnosticReports/com.apple.WebKit.WebContent-*.ips`，崩在 JavaScriptCore 的 DFG 编译线程或主线程的字符串函数，地址落在没有权限的 `Dyld Private Memory` 区）。当天 13:19 起 65 次页面启动里 12 次崩过：6 次重载后恢复，6 次卡到看门狗。崩溃与页面内容无关（76、241、357、1276 个字符的页面都崩过），所以是模拟器 / 宿主的缺陷（iOS 26.2 运行时，macOS 27.2.1、Xcode 27.2），不在 App 里；真机上是否也会崩没有证据（崩溃报告只来自模拟器）。整套那一遍里：网页启动 46 次、进程结束后重载 5 次、改用原生渲染 4 次，3 条 Web 用例失败（`testNextWalksDownFromATallMessageToTheLastQuestion`、`testNothingBelowTheMessageIsReadWhileItIsStillBeingDrawn`、`testThePageSpeaksThePhonesLanguage`），宿主上新增 3 份崩溃报告。
+  可选做法（都还没动；第二条是对环境缺陷的重试，属变通，要用户批准）：在别的运行时上跑 Web 类，看是否还崩（见下一条）；门禁加 `-retry-tests-on-failure`；不改任何东西，Web 类失败时用上面的日志判定是不是崩溃，只统计其余失败。
+- [ ] Web 类在别的运行时上的结果（iOS 18.5 的 iPhone 模拟器；Duo 27.1）：待跑
 
 ## 进行中：iOS 设置体验（已全部放出：Pages、公共组、Mac v0.18.0；剩放出后的检查）
 
