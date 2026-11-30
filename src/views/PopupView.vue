@@ -3,7 +3,7 @@
 // 各区块子组件 inject）。此处仅负责根布局：导航栏 / 内容区（确认面板 或 Message+问题区）/
 // 页脚 / 根级弹层。样式统一在 ./popup/popup.css（弹窗为独立窗口，天然隔离）。
 import { useI18n } from "vue-i18n";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { type PopupScope } from "./popup/usePopupCore";
 import { createPopupContext } from "./popup/context";
@@ -24,6 +24,7 @@ import PopupFooter from "./popup/PopupFooter.vue";
 import PopupOverlays from "./popup/PopupOverlays.vue";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
 import AnnotationLayer from "./popup/AnnotationLayer.vue";
+import NoteGroupStack from "./popup/NoteGroupStack.vue";
 import "./popup/popup.css";
 
 const props = defineProps<{ scope?: PopupScope }>();
@@ -75,12 +76,26 @@ const {
   noteFindInteraction,
 } = ctx;
 
+// A note group page (docs/specs/agent-note-groups.md): the oldest note's page is the shell; every note's card, this one's
+// included, is drawn into a slot of it, and the floating layers of the cards go to the shell's root.
+const group = props.scope?.group;
+const layerHostEl = ref<HTMLElement | null>(null);
+const isGroupShell = computed(() => !!group && group.onPage.value && group.isShell.value);
+const cardSlot = computed(() => (group?.onPage.value ? group.slot.value : null));
+const layerHost = computed(() => (group?.onPage.value && !group.isShell.value ? group.layerHost.value : null));
+watchEffect(onCleanup => {
+  if (!group || !isGroupShell.value || !contentRef.value || !layerHostEl.value) return;
+  onCleanup(group.claimPage(contentRef.value, layerHostEl.value));
+});
+
+// The window has one attachment panel. On a group page it is the card's that opened it, whichever card that is.
+const shownPreview = computed(() => (isGroupShell.value && group!.previewLayout.value) || previewLayout.value);
 const shellStyle = computed(() => {
   const allocation = props.scope?.layout?.value;
   const fixed = !!allocation?.canvas && allocation.canvas.frozen !== false;
-  const open = previewLayout.value.side !== "closed";
+  const open = shownPreview.value.side !== "closed";
   return { gridTemplateColumns: open
-    ? `${allocation?.mainWidth ?? previewLayout.value.mainWidth}px 6px ${fixed ? `${allocation!.previewWidth}px` : "minmax(0, 1fr)"}`
+    ? `${allocation?.mainWidth ?? shownPreview.value.mainWidth}px 6px ${fixed ? `${allocation!.previewWidth}px` : "minmax(0, 1fr)"}`
     : fixed ? `${allocation!.mainWidth}px` : "minmax(0, 1fr)",
     gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: open ? "'main divider preview'" : "'main'" };
 });
@@ -134,11 +149,15 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
       <DevVerificationBanner v-if="request?.message.development" :info="request.message.development" />
       <ConfirmPane v-if="isConfirm" />
       <template v-else>
-        <MessageSection />
-        <QuestionCards v-if="verticalMode" />
-        <SequentialPane v-else />
+        <!-- On a note group page the shell draws a slot for every card; the cards' pieces go there, from every member, the shell's own included. -->
+        <NoteGroupStack v-if="isGroupShell && group" :group="group" />
+        <Teleport :to="cardSlot" :disabled="!cardSlot">
+          <MessageSection />
+          <QuestionCards v-if="verticalMode" />
+          <SequentialPane v-else />
+        </Teleport>
         <!-- 待办下拉区：跟在最后一个问题后面（sequential 多题时仅最后一题面板显示） -->
-        <TodoSection v-if="!request?.message.development || !!request?.message.development?.testProfile" />
+        <TodoSection v-if="!cardSlot && (!request?.message.development || !!request?.message.development?.testProfile)" />
       </template>
     </div>
 
@@ -158,15 +177,22 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
 
     <PopupFooter />
     </div>
-    <div v-if="previewLayout.side !== 'closed'" class="attachment-preview-divider horizontal" role="separator" tabindex="0"
-      :aria-label="t('popup.preview.resize')" aria-orientation="vertical"
-      @pointerdown.prevent="beginDivider"
-      @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
-      @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
- />
-    <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" />
+    <!-- A card on a note group page draws its panel in the shell's grid, which has the window's one panel column (H17). -->
+    <Teleport :to="layerHost" :disabled="!layerHost">
+      <div v-if="previewLayout.side !== 'closed'" class="attachment-preview-divider horizontal" role="separator" tabindex="0"
+        :aria-label="t('popup.preview.resize')" aria-orientation="vertical"
+        @pointerdown.prevent="beginDivider"
+        @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
+        @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
+   />
+      <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" />
+    </Teleport>
     <!-- Notes on the Agent's text: the button beside a selection and the editor float over the whole window. -->
-    <AnnotationLayer v-if="!isConfirm" />
+    <Teleport :to="layerHost" :disabled="!layerHost">
+      <AnnotationLayer v-if="!isConfirm" />
+    </Teleport>
+    <!-- Where the other cards' floating layers go while this is the shell of a note group page. -->
+    <div v-if="isGroupShell" ref="layerHostEl" class="note-group-layers"></div>
     <PopupOverlays />
   </div>
 </template>

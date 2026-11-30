@@ -32,6 +32,7 @@ const {
   onAttachmentDragStart,
   onAttachmentContextMenu,
   formatBytes,
+  findPrefix,
 } = ctx;
 </script>
 
@@ -47,14 +48,14 @@ const {
       :source="messageText"
       :base-directory="projectPath"
       :class="{ 'note-message': isNote }"
-      data-find-seg="message"
+      :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     />
     <pre
       v-else-if="messageText"
       class="plain-body"
       :class="{ 'note-message': isNote }"
-      data-find-seg="message"
+      :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     >{{ messageText }}</pre>
     <!-- A lone question with files and no Message text is the Message: its text comes first, the files right after it
@@ -64,13 +65,13 @@ const {
         v-if="request?.isMarkdown && !viewSource"
         :source="currentQuestion?.message ?? ''"
         :base-directory="projectPath"
-        data-find-seg="q-0-msg"
+        :data-find-seg="`${findPrefix}q-0-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       />
       <pre
         v-else
         class="plain-body"
-        data-find-seg="q-0-msg"
+        :data-find-seg="`${findPrefix}q-0-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       >{{ currentQuestion?.message }}</pre>
     </template>
@@ -105,7 +106,7 @@ const {
             </svg>
           </span>
           <span class="att-meta">
-            <span class="att-name" :data-find-seg="`att-${i}`">{{ file.name }}</span>
+            <span class="att-name" :data-find-seg="`${findPrefix}att-${i}`">{{ file.name }}</span>
             <span class="att-size" data-find-skip>{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
           </span>
         </div>

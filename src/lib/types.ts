@@ -582,6 +582,8 @@ export interface PopupInboxRequest {
   lang: string;
   agentKind?: string | null;
   agentConsoleSessionId?: string | null;
+  /** Native Agent conversation id (the daemon's `ShowPayload` carries it); with `project` and `agentKind` it names a session. */
+  agentSessionId?: string | null;
   agentSessionTitle?: string | null;
   createdAtMs: number;
   kind?: "ask" | "permission" | "stop";

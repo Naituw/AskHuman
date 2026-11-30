@@ -87,6 +87,7 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
+import { memberFindPrefix, type NoteGroupLink } from "./noteGroupLink";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -172,6 +173,11 @@ export interface PopupScope {
   updateNoteReplyMode?: (mode: NoteReplyMode) => void;
   failed?: (error: string) => void;
   sending?: () => void;
+  /**
+   * Present while the note groups are enabled: how this request relates to the note group page (docs/specs/agent-note-groups.md).
+   * On that page every member's card is live, so `active` is true for them all, and the window-level handlers are the shell's.
+   */
+  group?: NoteGroupLink;
   requestId: string;
   active: Readonly<Ref<boolean>>;
   blocked: Readonly<Ref<boolean>>;
@@ -284,6 +290,12 @@ export function usePopupCore(scope?: PopupScope) {
   const fileRef = ref<HTMLInputElement | null>(null);
   // 多问题纵向列表：滚动容器（IntersectionObserver root）+ 每题卡片 + 每题底部哨兵 + 每题缩略图容器。
   const contentRef = ref<HTMLElement | null>(null);
+  // On a note group page the cards of every member sit in one scroll area, the shell's: this request's notes are looked
+  // for in its own card, its floating layers measure against the page, and its text is named apart from the other cards'.
+  const onGroupPage = computed(() => scope?.group?.onPage.value === true);
+  const cardScopeRef = computed(() => onGroupPage.value ? scope!.group!.slot.value : contentRef.value);
+  const pageContentRef = computed(() => onGroupPage.value ? scope!.group!.scroller.value : contentRef.value);
+  const findPrefix = computed(() => onGroupPage.value ? memberFindPrefix(scope!.requestId) : "");
   const cardRefs = ref<(HTMLElement | null)[]>([]);
   function setCardRef(el: HTMLElement | null, i: number) {
     cardRefs.value[i] = el;
@@ -521,6 +533,11 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function measureComposerDock() {
+    // A card on a group page stays where it is: the page has no dock for it to go to.
+    if (onGroupPage.value) {
+      if (dockedComposerQ.value !== null) setDockedComposer(null);
+      return;
+    }
     const i = composerOwnerQ.value;
     if (i === null) {
       if (dockedComposerQ.value !== null) setDockedComposer(null);
@@ -589,6 +606,9 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function focusComposerIfInitiallyVisible(i: number) {
+    // Of a note group page's cards only the newest takes the focus when the page comes up (docs/specs/agent-note-groups.md H5).
+    const members = scope?.group?.members.value ?? [];
+    if (onGroupPage.value && members[members.length - 1] !== scope?.requestId) return;
     const geometry = composerGeometry(i);
     if (!geometry || composerHomeVisibleRatio(geometry) < 0.5) return;
     focusComposer(i, false);
@@ -1503,6 +1523,16 @@ export function usePopupCore(scope?: PopupScope) {
   // 粘贴图片：归到当前聚焦的问题（无聚焦则归当前题 active）。
   async function onPaste(e: ClipboardEvent) {
     if (!acceptsInput()) return;
+    const group = scope?.group;
+    // On a group page the shell's listener is the only one; it hands the paste to the card it belongs to (synchronously:
+    // the clipboard is gone once the event has been dispatched).
+    if (group?.onPage.value) {
+      if (!group.isShell.value) return;
+      if (group.routePaste(e)) return;
+    }
+    await pasteImages(e);
+  }
+  async function pasteImages(e: ClipboardEvent) {
     if (replyAttachmentsDisabled.value) return;
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -2192,6 +2222,8 @@ export function usePopupCore(scope?: PopupScope) {
     previewOpen: attach.previewOpen,
     previewIndex: attach.previewIndex,
     active: popupActive,
+    prefix: findPrefix,
+    pageSegments: () => (scope?.group?.onPage.value && scope.group.isShell.value ? scope.group.findSegments() : null),
   });
 
   function noteFindInteraction(event: Event) {
@@ -2266,7 +2298,7 @@ export function usePopupCore(scope?: PopupScope) {
   });
   const annotations = useAnnotations({
     target: annotationTarget,
-    contentRef,
+    contentRef: cardScopeRef,
     submitWithBareEnter,
     insertNewline: insertNewlineInFocusedTextarea,
     suspended: () =>
@@ -2434,6 +2466,7 @@ export function usePopupCore(scope?: PopupScope) {
   // ⌘/Ctrl 按下/松开 → 切换 cmdHeld（驱动快捷键 Badge 高亮）。窗口失焦时复位，避免卡住。
   function onKeyup(e: KeyboardEvent) {
     if (!acceptsInput()) return;
+    if (scope?.group?.onPage.value && !scope.group.isShell.value) return;
     cmdHeld.value = onlyCmdHeld(e);
   }
   function onWindowBlur() {
@@ -2442,6 +2475,11 @@ export function usePopupCore(scope?: PopupScope) {
 
   function onKeydown(e: KeyboardEvent) {
     if (!acceptsInput()) return;
+    const group = scope?.group;
+    const onPage = group?.onPage.value === true;
+    // On a note group page the shell's listener is the only one handling the window's keys; the cards' modals get theirs
+    // routed (below), so that one key is never handled twice.
+    if (onPage && !group!.isShell.value) return;
     const mod = primaryModifierPressed(e);
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
@@ -2459,6 +2497,7 @@ export function usePopupCore(scope?: PopupScope) {
     // shortcut — an Enter meant for the add row must never send an answer or approve a permission card.
     // The quick-reply menu (⌘K) is modal and goes before it: while it is open ⌘T must not reach past it.
     // An annotation list or editor (focus inside it) is modal too, and goes before both: neither may open on top of it.
+    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && onPage && group!.routeKey(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && annotations.handleAnnotationKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && quickReply.handleQuickReplyKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && todoActions.handleTodoKeydown(e)) return;
@@ -2513,9 +2552,11 @@ export function usePopupCore(scope?: PopupScope) {
       speech.stopListening();
       return;
     }
-    if (e.key === "Escape" && attach.handleAttachmentKey(e)) return;
+    // On a note group page the attachment keys go to the card they are for.
+    const attachmentKey = (event: KeyboardEvent) => onPage ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
+    if (e.key === "Escape" && attachmentKey(e)) return;
     if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb .remove, .attachment-preview button, .attachment-preview a")) {
-      if (attach.handleAttachmentKey(e)) return;
+      if (attachmentKey(e)) return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return;
     }
     if (e.key === "Enter") {
@@ -2543,6 +2584,10 @@ export function usePopupCore(scope?: PopupScope) {
       }
       if (shouldSubmit) {
         e.preventDefault();
+        if (onPage) {
+          group!.sendKey(e);
+          return;
+        }
         // 纵向多题：发送快捷键智能推进（下一未答→看完提交→否则去下一未看），永不回跳已答。
         if (verticalMode.value) {
           onCmdEnter();
@@ -2597,7 +2642,7 @@ export function usePopupCore(scope?: PopupScope) {
     const tgt = e.target as HTMLElement | null;
     const typing =
       tgt && (tgt.tagName === "TEXTAREA" || tgt.tagName === "INPUT");
-    if (!typing) attach.handleAttachmentKey(e);
+    if (!typing) attachmentKey(e);
   }
 
   // 方案6 预热：领用一次性守卫——首个带 request 的 init 才渲染，避免重复领用。
@@ -3002,6 +3047,7 @@ export function usePopupCore(scope?: PopupScope) {
     window.removeEventListener("keyup", onKeyup);
     window.removeEventListener("blur", onWindowBlur);
     document.removeEventListener("mouseup", speech.onDocMouseUp);
+    scope?.group?.register(null);
     attach.disposeAttachments();
     unlistenDrop?.();
     unlistenSettings?.();
@@ -3038,6 +3084,21 @@ export function usePopupCore(scope?: PopupScope) {
     }
   });
   scope?.draftReader?.(collectDraft);
+  // A note group page reaches this core through this: a modal's keys, a paste, the text for find, and the attachment panel.
+  scope?.group?.register({
+    modalKeydown: e => annotations.handleAnnotationKeydown(e),
+    paste: pasteImages,
+    findSegments: prefix => find.segmentsFor(prefix),
+    attachmentKey: e => {
+      // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
+      const target = e.target instanceof Element ? e.target : document.activeElement;
+      const own = !!target?.closest(`[data-note-card="${CSS.escape(scope?.requestId ?? "")}"]`)
+        || (attach.previewOpen.value && !!target?.closest(".attachment-preview"));
+      if (!own && !(e.key === "Escape" && attach.previewOpen.value)) return false;
+      return attach.handleAttachmentKey(e);
+    },
+    preview: { open: attach.previewOpen, layout: attach.previewLayout, close: () => attach.stopPreview(true) },
+  });
   // The page's drop controller hands over files through this, whether or not this request is the one on screen.
   scope?.dropReceiver?.({
     currentQuestion: () => current.value,
@@ -3145,6 +3206,10 @@ export function usePopupCore(scope?: PopupScope) {
     setThumbsRef,
     fileRef,
     contentRef,
+    // Note group page: this card's place in it (see `scope.group`)
+    onGroupPage,
+    pageContentRef,
+    findPrefix,
     qHeaderRef,
     onFileChange,
     composerOwnerQ,

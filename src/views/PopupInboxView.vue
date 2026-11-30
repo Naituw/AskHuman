@@ -14,6 +14,8 @@ import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "
 import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
+import { noteGroupsStage } from "./popup/noteGroups";
+import { useNoteGroup } from "./popup/useNoteGroup";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
@@ -115,7 +117,10 @@ let disposed = false;
 let tail = Promise.resolve();
 const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
-const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId)));
+// A session's notes can be one page (docs/specs/agent-note-groups.md): the controller says which requests form a group and which group's page is open.
+const noteGroup = useNoteGroup({ requests, active, expanded: computed(() => look.value === "expanded") });
+// The cards of an open group page are all live: every member is mounted, whether or not it was visited by itself.
+const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId) || noteGroup.page.value?.members.includes(r.requestId)));
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
@@ -271,7 +276,10 @@ const drop = useInboxDrop({
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
-    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, active: computed(() => view.value === "expanded" && active.value === id), blocked, pin,
+    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
+      // Every card of an open group page is live, not only the one that stands for the page.
+      active: computed(() => view.value === "expanded" && (active.value === id || noteGroup.page.value?.members.includes(id) === true)),
+      group: noteGroupsStage.enabled ? noteGroup.linkFor(id) : undefined,
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
@@ -305,14 +313,21 @@ function scopeFor(id: string): PopupScope {
       }); },
       close: openClose,
       preview: async (open: boolean, extent?: number, finished = true) => {
+        // The window has one panel. A card on an open group page asks for it like the page's own request does, and gets it
+        // from whichever card has it: opening here puts the others' away (no layout change of their own: this one follows).
+        const shown = () => active.value === id || noteGroup.page.value?.members.includes(id) === true;
+        if (open && noteGroup.page.value?.members.includes(id)) {
+          for (const member of noteGroup.page.value.members) if (member !== id) previews.set(member, false);
+          noteGroup.linkFor(id).openingPreview(id);
+        }
         previews.set(id, open);
         let result: { revision: number; mainWidth: number; mainHeight: number; previewWidth: number; limited: boolean } | undefined;
         await enqueue(async () => {
-          if (active.value !== id) return;
+          if (!shown()) return;
           if (extent === undefined) result = await geometry();
           else {
             const resized = await invoke<InboxLayout>("popup_inbox_resize_preview", { requestId: id, mainExtent: extent, finished });
-            if (active.value === id) allocation.value = resized;
+            if (shown()) allocation.value = resized;
             result = resized;
           }
         });
@@ -325,6 +340,11 @@ function scopeFor(id: string): PopupScope {
     scopes.set(id, scope);
   }
   return scope;
+}
+// Whether the window should hold its attachment panel column: the open request wants one, or (on a group page) a card of it does.
+function previewWanted() {
+  const members = noteGroup.page.value?.members;
+  return members ? members.some(member => previews.get(member) === true) : previews.get(active.value ?? "") ?? false;
 }
 // What a layout transaction changes about the window form: the small window's size, how the change is animated, and
 // what to do the moment native starts it (the page's cross-fade starts with the window, not ahead of it).
@@ -349,7 +369,7 @@ async function geometry(arrival = false, form: Form = {}) {
     }
     prepared = await invoke<InboxLayout>("popup_inbox_layout", {
       // The small window is always a list column, even for a single request that has no Sidebar when expanded.
-      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: previews.get(active.value ?? "") ?? false, mainExtent: null,
+      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: previewWanted(), mainExtent: null,
       // The page states the window form every time; native treats a missing size as the expanded window.
       ...(view.value === "collapsed" ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
       // Native holds a window change back while the primary button is down (an edge drag in progress). Files dragged over the
@@ -589,7 +609,9 @@ function say(message: string, level: "info" | "warn" = "info") {
 // A drop (C32): the files go to the question the pointer was on (a card), else the one the request is on; then the request
 // that received them is shown, with the window in front and focused, so that leaving AskHuman afterwards shrinks a peek (C23).
 // Whatever comes of the files is told to the user and logged (§6.9), including when nothing could be attached.
-async function deliverDrop(id: string, paths: string[], question: number | null, landed: DropLogTarget, own: boolean) {
+async function deliverDrop(requested: string, paths: string[], question: number | null, landed: DropLogTarget, own: boolean) {
+  // A session's notes that are one page take the files into the note being written in, else the newest one (H11).
+  const id = noteGroup.dropDestination(requested);
   dragLog.end();
   const log = (fields: Omit<DropLogEntry, "action">) => dragLog.send({ ...fields, action: "drop", paths, target: landed, requestId: id, ...(own ? { own } : {}) });
   const request = requests.value.find(r => r.requestId === id);
@@ -666,7 +688,7 @@ function removeLocal(id: string) {
   visited.value.delete(id); drafts.value.delete(id); flashed.value.delete(id);
   secondary.value.delete(id);
   if (lastBrowsed === id) lastBrowsed = null;
-  readyIds.delete(id); scopes.delete(id); receivers.delete(id); remembered.delete(id); previews.delete(id); nativePreviewSync.delete(id);
+  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); remembered.delete(id); previews.delete(id); nativePreviewSync.delete(id);
   failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
 }
 // The caller went away (the host closed this request with `keepDraft`): read what the form holds now, while it still
