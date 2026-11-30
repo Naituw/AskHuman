@@ -119,11 +119,23 @@ final class DeveloperToolsTests: XCTestCase {
         XCTAssertEqual(Diagnostics.shared.entries().count, before, "choosing the tab that is already chosen says nothing")
     }
 
+    func testTheLogSaysWhichMacsWereThereAndWhatTheAgentsWereDoingWhenTheListsChanged() async {
+        await make()
+        let line = Diagnostics.shared.entries().last { $0.category == "state" && $0.text.contains("macs 2") }?.text
+        let working = app.state.agents.filter { $0.view.state == "working" }.count
+        XCTAssertNotNil(line, "the lists changed, so the log says so")
+        XCTAssertTrue(line?.contains("agents \(app.state.agents.count) (working \(working), waiting ") ?? false, line ?? "")
+        XCTAssertTrue(line?.contains("macs 2 (") ?? false, "the Macs are told by link: \(line ?? "")")
+    }
+
     func testTheSummaryOfTheStateHasCountsAndStatesAndNoNames() async {
         await make()
         let summary = app.diagnosticSummary()
         XCTAssertTrue(summary.contains("tab inbox; inbox stack 0, agents stack 0"), summary)
         XCTAssertTrue(summary.contains("macs 2"), summary)
+        // The Agents are told by state, not by name: a list shorter than the Mac's shows up as a count that is off.
+        let working = app.state.agents.filter { $0.view.state == "working" }.count
+        XCTAssertTrue(summary.contains("agents \(app.state.agents.count) (working \(working), waiting "), summary)
         // A request page that stays on "Loading the full request…" shows up here as a request without one.
         XCTAssertTrue(summary.contains("without full request 0"), summary)
         XCTAssertTrue(summary.contains("developer mode false"), summary)

@@ -335,11 +335,26 @@ public final class AppStore {
     }
 
     /// A line for the diagnostics when what the lists hold changes in number (not on every state: those come all the time).
+    /// The Macs by the link they have and the Agents by their state are part of it: a list that is shorter than the
+    /// Mac's is told from one that is out of date by which Macs were there and what the Agents were doing.
     private func noteDiagnostics(of next: EngineState) {
-        let counts = "connection \(Self.diagnosticName(of: next.phase)), macs \(next.macs.count), inbox \(next.inbox.count), agents \(next.agents.count), foreground \(next.foreground)"
+        let counts = "connection \(Self.diagnosticName(of: next.phase)), macs \(next.macs.count)\(Self.diagnosticLinks(of: next.macs)), inbox \(next.inbox.count), agents \(next.agents.count)\(Self.diagnosticStates(of: next.agents)), foreground \(next.foreground)"
         guard counts != lastDiagnosticCounts else { return }
         lastDiagnosticCounts = counts
         Diagnostics.note("state", counts)
+    }
+
+    /// The Macs by link, as ` (online ×2, offline ×1)`; empty when there are none.
+    static func diagnosticLinks(of macs: [MacState]) -> String {
+        let links = Dictionary(grouping: macs, by: \.link).map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
+        return links.isEmpty ? "" : " (\(links))"
+    }
+
+    /// The Agents by state, as ` (working 2, waiting 0, idle 4, ended 9)`: counts only, no session or project is named.
+    static func diagnosticStates(of agents: [AgentItem]) -> String {
+        let counts = Dictionary(grouping: agents, by: \.view.state).mapValues(\.count)
+        let states = ["working", "waiting", "idle", "ended"].map { "\($0) \(counts[$0] ?? 0)" }.joined(separator: ", ")
+        return " (\(states))"
     }
 
     /// The phase without its payload (a host name, a reason): the diagnostics say states, not where the traffic goes.
@@ -355,11 +370,10 @@ public final class AppStore {
 
     /// What the report says about the app's own state: names of states and counts, nothing that was written by a person.
     public func diagnosticSummary() -> String {
-        let links = Dictionary(grouping: state.macs, by: \.link).map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
         var lines = [
             "tab \(tab.rawValue); inbox stack \(inboxPath.count), agents stack \(agentPath.count)",
             "connection \(Self.diagnosticName(of: state.phase)); sync \(syncStatus); lists \(listReadiness); foreground \(state.foreground)",
-            "macs \(state.macs.count)\(links.isEmpty ? "" : " (\(links))"); inbox \(state.inbox.count) (unread \(unreadCount), without full request \(state.inbox.filter { $0.view == nil }.count)); agents \(state.agents.count); history \(history.count)",
+            "macs \(state.macs.count)\(Self.diagnosticLinks(of: state.macs)); inbox \(state.inbox.count) (unread \(unreadCount), without full request \(state.inbox.filter { $0.view == nil }.count)); agents \(state.agents.count)\(Self.diagnosticStates(of: state.agents)); history \(history.count)",
             "ended while open \(finished.count) (countdown \(endedCountdown != nil)); arrivals showing \(requestArrivals.count); banner \(banner != nil); receipt \(receipt != nil)",
             "new task sheet \(taskComposer != nil); task progress sheet \(viewingTask != nil)",
             "auto-advance \(autoAdvance); developer mode \(developer.enabled)",
