@@ -1684,10 +1684,17 @@ mark.popup-find-hit-current,
 /* A note group page (docs/specs/agent-note-groups.md): a card's pieces sit in a slot that lays them out as the page does,
    and the floating layers of the cards share one host that takes no box of its own. */
 .note-group-card { display: flex; flex-direction: column; }
-.note-group-slot { display: flex; flex-direction: column; gap: var(--space-3); }
+/* One column wide, except that a card's quiet "reply to this one" shares the line of the message's small tools (copy, source), so
+   that the reply sits right under its own message and not halfway to the next card. The field and the waiting bubble take a
+   line of their own. */
+.note-group-slot { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; column-gap: var(--space-2); row-gap: var(--space-3); }
+.note-group-slot > * { grid-column: 1 / -1; }
+.note-group-slot > .msg-tools { grid-column: 2; align-self: center; margin-top: calc(-1 * var(--space-2)); margin-bottom: 0; }
+.note-group-slot > .ng-reply { margin-top: calc(-1 * var(--space-2)); }
+.note-group-slot > .ng-reply.is-quiet { grid-column: 1; align-self: center; }
 .note-group-layers { display: contents; }
-/* The page's cards are a little further apart than a card's own parts. */
-.note-group-card + .note-group-card { margin-top: calc(var(--space-4) - var(--space-3)); }
+/* The cards are well apart from each other, further than a card's own parts, so that a reply reads as its card's. */
+.note-group-card + .note-group-card { margin-top: calc(var(--space-5) + var(--space-1) - var(--space-3)); }
 .note-group-card:last-of-type { margin-bottom: var(--space-1); }
 
 /* A note that arrives while the page is open fades in at the end of it, without moving what is there. */
@@ -1718,7 +1725,7 @@ mark.popup-find-hit-current,
 /* A card's place to reply: a quiet row, the field, or the bubble of a reply that waits for the page to be sent. */
 .ng-reply { display: flex; flex-direction: column; min-width: 0; }
 .ng-ghost {
-  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: -4px 0 0 -6px; padding: 0 9px 0 7px;
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: 0 0 0 -6px; padding: 0 9px 0 7px;
   border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;
 }
 .ng-ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
