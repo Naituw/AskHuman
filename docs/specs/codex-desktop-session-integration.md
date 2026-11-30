@@ -116,6 +116,12 @@ AskHuman 不经过。契约测试因此改为按内容在 App 包里找门槛（
 压缩后的变量名绑定它的依赖；故意改坏门槛的对照实验确认测试会失败。只做了静态执行，没有运行
 App 或模型。
 
+2026-11-30 复核已装的 ChatGPT.app 26.1120.50957（内置 `codex-cli 0.171.0-alpha.13.2`）：门槛里「是不是 owner」
+改成问 `manager.hasLocalHistorySubscription(conversationId)`（App 自己在别处把它读作 `isOwner`），不再问
+`getStreamRole`；其余条件没变（直接启动、没有正式标题且带会话类型；另有侧会话与 `threadSource="aeon"` 的分支，
+AskHuman 不经过）。契约没变。契约测试的桩 `manager` 因此同时提供两种问法（owner 对应有订阅），六个场景全过；
+把桩改成「一律有订阅」的对照实验会让 follower 那一条失败。只做了静态执行，没有运行 App 或模型。
+
 2026-11-01 经用户批准，以 `gpt-6-luna`／低推理运行一次真实验收。首次准备空线程时，当前 CLI
 对 `thread/read(includeTurns=true)` 返回 `list_turns is not supported yet`，此时没有提交任务；改为
 元数据读取后沿用同一操作与线程续接，成功提交一轮任务。观察到名称由空变为原生生成的「回复收到」
