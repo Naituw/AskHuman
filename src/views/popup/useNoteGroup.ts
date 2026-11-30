@@ -13,7 +13,9 @@ export function useNoteGroup(deps: {
   /** The window is open (not the small list). */
   expanded: Readonly<Ref<boolean>>;
 }) {
-  const groups = computed<NoteGroup[]>(() => noteGroupsStage.enabled ? groupNotes(deps.requests.value) : []);
+  /** The groups among any list of requests (the model asks it of the requests that have not ended). */
+  const among = (list: readonly PopupInboxRequest[]): NoteGroup[] => noteGroupsStage.enabled ? groupNotes(list) : [];
+  const groups = computed<NoteGroup[]>(() => among(deps.requests.value));
   const byMember = computed(() => {
     const map = new Map<string, NoteGroup>();
     for (const group of groups.value) for (const member of group.members) map.set(member, group);
@@ -110,5 +112,5 @@ export function useNoteGroup(deps: {
     links.delete(id);
   }
 
-  return { groups, groupOf, rowOf, page, linkFor, forget, dropDestination };
+  return { groups, among, groupOf, rowOf, page, linkFor, forget, dropDestination };
 }

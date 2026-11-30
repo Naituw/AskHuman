@@ -8,7 +8,7 @@
 
 ### 1.1 做什么
 
-同一会话（同项目、同 Agent、同会话号）里还在列表中的留言有 ≥ 2 条时，列表里折成一行「留言 ×N」，点开是一页：N 张留言卡从旧到新排下来，每张下面一行安静的「↩ 回复这条」，点开才出输入框。发送键先管正在写的输入框（完成这条），再按一次才发整页。每条留言仍是自己的请求：Daemon、IPC、IM、历史都不知道有「组」，Rust 不动。
+同一会话（同项目、同 Agent、同会话号）里还在列表中的留言有 ≥ 2 条时，列表里折成一行「留言 ×N」，点开是一页：N 张留言卡从旧到新排下来，每张下面一行安静的「↩ 回复这条」，点开才出输入框。发送键先管正在写的输入框（完成这条），再按一次才发整页。每条留言仍是自己的请求：Daemon、IPC、IM、历史都不知道有「组」；Rust 只改一处：主机的「当前请求」认组页上的全部成员（H17，P0 之后你同意改）。
 
 ### 1.2 架构：一个页面，N 个真实核心
 
@@ -209,7 +209,7 @@
 
 ## 7. 验证清单
 
-1. `pnpm vitest run`（相关文件，再跑全量）、`vue-tsc`；本任务不改 Rust，不需要 `cargo`。
+1. `pnpm vitest run`（相关文件，再跑全量）、`vue-tsc`；Rust 只改了 `popup_inbox.rs` 的页面成员（H17），跑 `cargo test --bin AskHuman app::popup_inbox`。
 2. 装机前 `node scripts/machine-health.mjs`；`./scripts/install.sh`；重启 Daemon 后用新装的 `AskHuman`。
 3. 真实走通：从本会话（同一个会话号）连发三条 `AskHuman --async`；弹窗里列表是一行「留言 ×3」；点开一页；给第 2 条写回复并加一条附注、⌘↵ 完成、再按 ⌘↵ 发送；Agent 一侧收到的是各条各自带被回复留言开头的几条插话（`AskHuman --show-last` 或会话里的 `[USER INTERJECTION]` 读到）；没写的那条标为已收到。
 4. 再发三条，点行上的「全部已收到」，三条都收走。
@@ -251,7 +251,7 @@ P1–P3 的提交都在开关为假的状态下，对用户可见的行为不变
 
 ### P0 可行性验证（2026-11-30）
 
-**结论**：1–8、10、11 全部通过；9 的前端部分通过，但后端有一处单请求假设，要改一点 Rust，**待用户定**（下面「9」）。
+**结论**：1–8、10、11 全部通过；9 的前端部分通过，但后端有一处单请求假设，要改一点 Rust，**用户已定改**（2026-11-30，下面「9」；做在 P1 的提交里）。
 
 验证手段：真实的 `PopupInboxView` + 真实的 `PopupView` / `usePopupCore`，开关打开，三条同会话留言成一页。① jsdom：`PopupView.noteGroup.test.ts` 22 项（每项对应一个必过项；单一属主、预览栏的几处机制都做过反向实验，临时去掉对应代码，对应测试就红）；② 真实浏览器：原型页 `src/prototype/popup-note-group-live.html?n=3&long=1&files=1&company=1`，用 Chrome DevTools Protocol 发**真实**鼠标、键盘与输入法事件（驱动脚本在 `/tmp/ng-cdp/`，不入库）看真实布局。全量 `vitest`（154 个文件 / 2337 项）与 `vue-tsc` 通过，开关为假时行为不变。
 
@@ -265,12 +265,13 @@ P1–P3 的提交都在开关为假的状态下，对用户可见的行为不变
 | 6 ⌘F | 通过 | 真实键盘：「Regression tests」18 处跨三张卡，Enter 按阅读顺序循环（n1×6 → n2×6 → n3×6 → 回 n1），每个当前命中都被滚进视区；Esc 清掉全部卡上的标记；单个命中「(3.6)」从页首被滚到第 3 张卡 |
 | 7 复制 / 源码 / 附件 | 通过 | 复制、源码只作用于本卡；附件胶囊的点击、方向键；批注浮层随卡 Teleport，不被隐藏的壳吞掉 |
 | 8 换锚 | 通过，**附条件** | 最早一条结束、外壳换人后：textarea 还是同一个 DOM 节点，文字、光标、选区都在，`focus()` 可恢复；但**焦点落到 body、页面滚动归零**。P2 必须在换锚这一次确定的移动之后恢复焦点与滚动（不是轮询，也不是反复推） |
-| 9 预览栏 | 前端通过，**后端要改**，待用户定 | 见下 |
+| 9 预览栏 | 前端通过，**后端要改，用户已定改** | 见下 |
 | 10 监听不重复 | 通过 | 成员的 `keydown / keyup / paste` 在组页上直接返回，外壳单点路由；临时去掉守卫，5 项测试红 |
 | 11 十条的成本 | 通过 | 打字每键脚本 + 样式 + 布局：1 张 0.5 ms、3 张 0.8 ms、10 张 1.1 ms、20 张 1.2 ms、40 张 1.3 ms，基本不随张数涨；DOM 节点 10 张 5.3 k / 20 张 10.8 k，堆 16.7 / 31 MB；首屏（含页面加载）20 张以内约 120 ms、40 张约 210 ms |
 
 **9 预览栏**：前端做法——成员的 `scope.preview` 在组页上照常放行（`PopupInboxView.scopeFor`），窗口要不要留面板列看「组页上有没有成员要」（`previewWanted`）；窗口只有一个面板，成员 A 开着时 B 要开，A 静默收起（`openingPreview`，不单独发一次布局）；成员的分隔条与面板 Teleport 进外壳的网格，外壳的网格跟着打开面板的那张卡的布局（`group.previewLayout`）；附件键（方向键、Enter、Esc）经 `routeAttachmentKey` 交给对应的卡。真实浏览器里：点第 2 张卡的附件，右侧面板打开并显示**第 2 张卡**的文件，页宽 954 → 525，拖分隔条左移 120 px 两侧跟随，方向键在本卡文件间切换，Esc 关闭、页宽回到 954；jsdom 里另外验了粘贴缩略图、一次一个、换锚后面板仍在。
 **后端的单请求假设**：Rust 的 `Inbox::active(id)` 只认「当前那一个」请求（`popup_preview.rs` 的 `assigned_request(.., require_presented = true)`）。`popup_preview_read` / `open_browser` / `reveal` / `menu` / `link` 和所有几何与取消（`check_window`，含 macOS 原生预览）都走它，所以**组里除锚以外的成员预览不了附件内容**（缩略图 `popup_preview_thumbnail` 不要求，已经可用）。这和第 1.1 节的「Rust 不动」、第 7 节的「不改 Rust」冲突。最小改法：`Inbox` 记「页面上的成员」，`active(id)` 对页面成员也为真，`popup_inbox_activate` 带一个可选的成员列表（向后兼容，不是 daemon 的 IPC，不动 `PROTOCOL_VERSION`），加几条 `popup_inbox.rs` 单测。H17 里原定的退路（附件退成用系统应用打开）不需要 Rust，但面板就不一样了。
+**用户已定改这一处 Rust**（对 P0 报告的批注：「我倾向改这一处 Rust：让『当前请求』认组页上的全部成员」「可以」，2026-11-30）。做在 P1 的提交里，见 P1 记录。
 
 **与本计划不一致的地方**（实现时的取舍）：
 
@@ -288,3 +289,26 @@ P1–P3 的提交都在开关为假的状态下，对用户可见的行为不变
 - 面板里的 ⌘F（附件内查找）：外壳的 `noteFindInteraction` 与查找键处理目前只认外壳自己的核心，面板里按 ⌘F 会在外壳上开出一个看不见的附件查找；要把面板区域的查找键与交互交给打开面板的那张卡。
 - 语音输入快捷键：外壳的 `speech` 管的是外壳自己的问题，要路由到焦点所在卡的成员。
 - macOS 原生预览（PDF / Quick Look 的原生视图）在浏览器原型里验不了，P4 装机后用一份 PDF 附件验。
+
+### P1 列表行（2026-11-30）
+
+**做了什么**（开关仍为假，对用户可见的行为不变；开关为真时的全过程用真实的 `PopupInboxView` 加模拟的 IPC 测过）：
+
+- `noteGroups.test.ts`：成组条件、锚、稳定性、增减。`useNoteGroup.ts` 加 `among(list)`：给任意一组请求成组（`groups` 是它在全部请求上的结果）。
+- `InboxSidebar.vue`：行模型改成「单条 | 组」。组行站在最早一条（锚）的位置，行号（`data-inbox-row`）是锚的请求号；标签「留言 ×N」，标题与会话名取最新一条，两层薄片；未读 = 任一条没看过，草稿 = 任一条有内容，稍后 = 每一条都在稍后里，选中 = 任一条是当前页；项目名旁的数与项目标题的计数仍数请求（H15，一行 ×3 让数加 2）。悬停图标放进 `.row-flags` 容器：「全部已收到」（任一条有内容时不给）、「稍后回答」（整组）。右键菜单（H3）是新的 `InboxRowMenu.vue`：同悬停图标的两项，只在组行上开。
+- `PopupInboxView.vue`：`rowOf` 入口（`select` 先换算；`popup-inbox-focus` 与到达带来的成员号同样落到它那一行）；开页 = 先 `awaitPage`（所有成员的表单就绪才显示，3 秒兜底，做法同 `receiverFor`）再 `activateNotes`（别的成员先、锚最后，锚的那一次带上页面成员，H17）；`collapseState` 按行喂 `inboxCollapse`，被折进组行的成员不再成为「下一条」；`acknowledgeRow` 走 `dismissSnapshot`（关窗确认已有的通道）；`applyMark` 对整组打 / 清标记，页脚的「稍后」读行的状态。
+- Rust（H17，用户已同意）：`popup_inbox.rs` 的 `Inner.page`、`Inbox::activate_page(id, page)`，`active(id)` 对页面成员为真，成员结束就退出页面；`popup_inbox_activate(request_id, page?)` 多一个可选参数，前端 `popupInboxActivate(requestId, page?)`。不是 daemon 的 IPC，不动 `PROTOCOL_VERSION`。五条 `popup_inbox.rs` 单测。
+
+**测试**：新增 `noteGroups.test.ts` 11 项、`InboxSidebar.noteGroup.test.ts` 32 项（行、聚合、悬停图标、右键菜单、CSS）、`PopupInboxView.noteGroup.test.ts` 18 项（真实 `PopupInboxView` + 模拟 IPC：折行、开页的顺序与等待、稍后、全部已收到、到达）、`popup_inbox.rs` 5 项。全量 vitest 157 个文件 / 2398 项与 `vue-tsc` 通过，`cargo fmt --check` 干净，`cargo test --bin AskHuman app::popup_inbox` 通过。每一组新测试都做过反向实验：临时去掉对应代码，对应测试就红（Rust 三处变异都被抓到）。
+
+**顺手修了 P0 测试的时序脆弱**：`PopupView.noteGroup.test.ts` 里粘贴图片走 jsdom 的 `FileReader`（要经过几轮事件循环），配固定 10 ms 的等待，机器忙时等不到，全量跑里偶发失败（本期出现过一次）。用 busy loop 占满 CPU 再跑 `src/views/popup`，原先 8 轮里 6 轮在粘贴类用例上失败；把 `fileToDataUrl` 换成微任务完成的替身、去掉不必要的固定睡眠（只留 `select` 里等一个零延时定时器的那一处，那是按先后触发，不靠时长）之后，8 轮全过。
+
+**与本计划不一致的地方**：
+
+1. `collapseState` 不是「不动」：成员状态并不总是一致（新留言到达会让稍后的组回到主列表；各条「看过」的时刻不同），所以先按行聚合再喂 `inboxCollapse`（组的未读 = 任一条没访问，稍后 = 每一条都稍后），并把被折的成员从候选里拿掉。
+2. §3.2 写「此期不接组页」；P0 的组页已经在，点开一行直接就是组页，没有理由退回锚的单页。
+3. 悬停图标现在都在 `.row-flags` 容器里（所有行一样），`PopupInboxView.later.test.ts` 里一处相邻兄弟选择器随之改成 `[data-inbox-row="a"] + .row-flags .row-flag`。
+4. 单条行今天就没有右键菜单，所以只有组行有。
+5. P1–P3 的提交带 `Release-Note: skip`：开关为假期间这些 `feat` 不进发布说明，只让 P4 那一条进（§8 说的「只在 P4 之后进」靠它落实，免得中途出版本时发布说明写了一个关着的功能）。
+
+**已知局限（留给 P3）**：锚结束时换锚、组页开着时新成员到达（把新成员标为已看、预热、不抢焦点）、换锚后焦点与滚动的恢复。这几处 P1 的列表一侧已经按行处理，页面一侧还没有。

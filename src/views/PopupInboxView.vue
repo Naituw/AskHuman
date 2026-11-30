@@ -119,6 +119,10 @@ const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
 // A session's notes can be one page (docs/specs/agent-note-groups.md): the controller says which requests form a group and which group's page is open.
 const noteGroup = useNoteGroup({ requests, active, expanded: computed(() => look.value === "expanded") });
+/** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
+function rowMembers(id: string) {
+  return (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || !terminals.has(member));
+}
 // The cards of an open group page are all live: every member is mounted, whether or not it was visited by itself.
 const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId) || noteGroup.page.value?.members.includes(r.requestId)));
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
@@ -149,8 +153,9 @@ function arrivalSettled(id: string, reason: ArrivalEnd) {
   flashed.value.add(id);
   later(() => flashed.value.delete(id), arrivalTiming.land);
 }
+// A note that joins a group arrives at the group's row.
 function arrivalRow(id: string) {
-  return root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+  return root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(noteGroup.rowOf(id))}"]`);
 }
 function measureArrival(id: string): ArrivalGeometry | null {
   if (!unreadArrival(id) || !root.value) return null;
@@ -290,7 +295,8 @@ function scopeFor(id: string): PopupScope {
       nativePreviewBlocked: computed(() => (blocked.value || view.value === "collapsed")
         && !(motion.value?.incoming === id && ["prepare", "in"].includes(motion.value.phase))
         && !(swap.value?.incoming === id && swap.value.phase !== "out")),
-      secondary: computed(() => secondary.value.has(id)),
+      // A group's notes are set aside together, so the page's footer reads the row.
+      secondary: computed(() => (noteGroup.groupOf(id)?.members ?? [id]).every(member => secondary.value.has(member))),
       markLater: () => markLater(id),
       unmarkLater: () => unmarkLater(id),
       shrinkWindow,
@@ -303,7 +309,7 @@ function scopeFor(id: string): PopupScope {
       failed: () => { failedIds.add(id); settleReady(id); },
       sending: () => {
         const next = nextInboxRequest(ordered.value, id, terminals);
-        if (next) preparedIds.value.add(next);
+        if (next) for (const member of rowMembers(next)) preparedIds.value.add(member);
       },
       ready: () => {
         readyIds.add(id); settleReady(id);
@@ -394,12 +400,19 @@ async function geometry(arrival = false, form: Form = {}) {
 }
 // The page's requests as the pure model sees them. Requests whose end is already known (queued behind the current
 // work) are left out, except the one a decision is about (`keep`) or one that is about to be added (`without`).
+// The model decides over the list's rows: a session's notes are one row, standing at its oldest note, set aside once every
+// note is and unread while any is (docs/specs/agent-note-groups.md H3, H13). So "the next request" is never one of the
+// notes folded under another, and putting a group away looks past all of its notes.
 function collapseState(options: { keep?: string; without?: string } = {}): InboxState {
+  const live = requests.value.filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep));
+  const folded = new Map(noteGroup.among(live).map(group => [group.anchor, group.members] as const));
+  const covered = new Set([...folded.values()].flatMap(members => members.slice(1)));
   return {
-    requests: requests.value
-      .filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep))
-      .map(r => ({ requestId: r.requestId, project: r.project, sequence: r.sequence,
-        secondary: secondary.value.has(r.requestId), visited: visited.value.has(r.requestId) })),
+    requests: live.filter(r => !covered.has(r.requestId)).map(r => {
+      const members = folded.get(r.requestId) ?? [r.requestId];
+      return { requestId: r.requestId, project: r.project, sequence: r.sequence,
+        secondary: members.every(id => secondary.value.has(id)), visited: members.every(id => visited.value.has(id)) };
+    }),
     groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed,
   };
 }
@@ -482,7 +495,7 @@ function appActivity(inForeground: boolean) {
     void enqueue(async () => {
       const selected = requests.value.find(r => r.requestId === active.value);
       if (!appActive.value || view.value !== "expanded" || !selected || inboxKind(selected) !== "note" || terminals.has(selected.requestId)) return;
-      await popupInboxActivate(selected.requestId);
+      await activateRow(selected.requestId);
       // Activation hides the native attachment preview before switching cards.
       await nativePreviewSync.get(selected.requestId)?.();
     });
@@ -505,12 +518,14 @@ async function openArrival(id: string, arrival: boolean) {
 // answered or cancelled, and a mark never survives the round.
 function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, true)); }
 function unmarkLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, false)); }
-async function applyMark(id: string, mark: boolean) {
+async function applyMark(requested: string, mark: boolean) {
+  // A session's notes are set aside, and brought back, together (docs/specs/agent-note-groups.md H13).
+  const id = noteGroup.rowOf(requested);
   const request = requests.value.find(r => r.requestId === id);
   if (!request || terminals.has(id)) return;
   const state = collapseState();
   const outcome = mark ? model.markSecondary(state, id) : model.unmark(state, id);
-  if (mark) secondary.value.add(id); else secondary.value.delete(id);
+  for (const member of rowMembers(id)) if (mark) secondary.value.add(member); else secondary.value.delete(member);
   const target = outcome.state.active;
   if (outcome.effect === "collapse" || outcome.effect === "mini-resize") await shrink(target);
   // Jumping to the next request after putting one away swaps the body like a click on its row does (C17).
@@ -544,20 +559,56 @@ function swapIn() {
   current.phase = "in";
   later(() => { if (swap.value === current) swap.value = null; }, answerTransition.enter);
 }
-async function select(id: string, explicit = false, arrival = false, animate = false) {
+// A group page shows all of its cards at once, so its notes are mounted and ready before the page is shown: no card
+// appears after the page does. A core that cannot report must not hold the queue, hence the deadline.
+const PAGE_READY_MS = 3000;
+/** Mount a row's requests hidden and wait until each can be shown: the request itself, or all notes of a group. */
+function prepareRow(id: string, timer: ReturnType<typeof transitionClock>) {
+  const members = rowMembers(id);
+  return members.length === 1 ? prepareRequest(id, timer) : Promise.all(members.map(member => prepareRequest(member, timer))).then(() => {});
+}
+async function awaitPage(id: string) {
+  const timer = transitionClock();
+  void timer.wait(PAGE_READY_MS).then(waited => { if (waited) timer.cancel(); });
+  try { await prepareRow(id, timer); } finally { timer.cancel(); }
+}
+// E7: every note of a page is activated, each for its own reply mode (the daemon works that out per request). The oldest
+// goes last, so that the request the daemon treats as current is the one that stands for the page, and it names the page
+// so that the host treats every note on it as current (a card previews and opens its own attachments). A note that ended
+// since leaves the group.
+async function activateNotes(id: string) {
+  for (const member of rowMembers(id)) {
+    if (member === id || terminals.has(member)) continue;
+    try { await popupInboxActivate(member); }
+    catch (e) {
+      if (!String(e).includes("no longer pending")) throw e;
+      terminals.add(member); removeLocal(member);
+    }
+  }
+  await popupInboxActivate(id, rowMembers(id));
+}
+// A single request is activated as it always was; only a group page goes through its notes.
+const activateRow = (id: string) => rowMembers(id).length > 1 ? activateNotes(id) : popupInboxActivate(id);
+async function select(requested: string, explicit = false, arrival = false, animate = false) {
+  // A session's notes are one row and one page: opening any of them opens the page, which is the oldest note's (H3, E7).
+  const id = noteGroup.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
   // R6/C9: opening a request from the small window expands it; the request keeps its mark.
   const expanding = model.browse(collapseState(), id).effect === "expand";
-  await popupInboxActivate(id);
+  if (rowMembers(id).length > 1) {
+    await awaitPage(id);
+    if (!requests.value.some(r => r.requestId === id)) return;
+  }
+  await activateRow(id);
   const left = animate && !expanding ? await leaveBody(id) : "none";
   if (left === "ended") return;
   const swapping = left === "fade";
   if (swapping) swap.value = { from: active.value!, incoming: id, phase: "prepare" };
   active.value = id;
-  visited.value.add(id);
   lastBrowsed = id;
-  cancelArrival(id);
+  // Opening the page shows every note on it: all of them count as seen.
+  for (const member of rowMembers(id)) { visited.value.add(member); cancelArrival(member); }
   // The list the small window shows, in case the expansion has to be undone.
   const list = sidebarWidth.value;
   if (expanding) {
@@ -773,14 +824,14 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     else if (outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
   }
   const first = candidate();
-  const preparation = first ? prepareRequest(first, timer) : Promise.resolve();
+  const preparation = first ? prepareRow(first, timer) : Promise.resolve();
   try {
     await preparation;
     if (disposed) return;
     // Readiness is the only gate; there is no success message or deliberate pause.
     let next = candidate();
     if (!next) { await finishWithoutSuccessor(); return; }
-    await prepareRequest(next, timer);
+    await prepareRow(next, timer);
     if (disposed) return;
     motion.value!.phase = reduced ? "prepare" : "out";
     await nextTick();
@@ -790,10 +841,10 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     while (!disposed && !timer.cancelled) {
       next = candidate();
       if (!next) break;
-      await prepareRequest(next, timer);
+      await prepareRow(next, timer);
       if (disposed || timer.cancelled) return;
       if (terminals.has(next)) { removeLocal(next); continue; }
-      try { await popupInboxActivate(next); }
+      try { await activateRow(next); }
       catch (e) {
         if (!String(e).includes("no longer pending")) throw e;
         terminals.add(next); removeLocal(next); continue;
@@ -807,7 +858,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       if (terminals.has(next)) { removeLocal(next); continue; }
       // Visibility, unread state and native preview ownership change together.
       motion.value!.phase = "in";
-      if (readyIds.has(next)) visited.value.add(next);
+      for (const member of rowMembers(next)) if (readyIds.has(member)) visited.value.add(member);
       await nextTick();
       if (ended && !terminals.has(next)) tellEnded(next, ended.source);
       root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(next)}"] .content`)?.getBoundingClientRect();
@@ -918,6 +969,13 @@ function continueAnswering() {
 }
 function cancelSnapshot(all: boolean) {
   if (modal.value) dismissSnapshot(all ? snapshot.value : currentSnapshot.value);
+}
+// "All received" on a folded row (docs/specs/agent-note-groups.md H3): each note is marked received on its own, as closing the
+// window does (N5). A note that holds a reply, an annotation or a file keeps it from being one click: the content would be lost.
+function acknowledgeRow(id: string) {
+  const members = rowMembers(noteGroup.rowOf(id));
+  if (blocked.value || members.length < 2 || members.some(member => drafts.value.has(member))) return;
+  dismissSnapshot(requests.value.filter(r => members.includes(r.requestId)));
 }
 function dismissSnapshot(items: PopupInboxRequest[]) {
   if (cancelBusy.value) return;
@@ -1076,9 +1134,9 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :groups="groups" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :visited="visited" :arriving="arriving" :flashed="flashed" :drafts="drafts" :secondary="secondary" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
+    <InboxSidebar v-if="renderedSidebar" :groups="groups" :note-groups="noteGroup.groups.value" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :visited="visited" :arriving="arriving" :flashed="flashed" :drafts="drafts" :secondary="secondary" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
       :droppable="droppable" :drop-target="drop.aim.value?.kind === 'row' ? drop.aim.value.id : null" :dwell="drop.dwell.value"
-      @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @expand="expandFromList" @shrink="shrinkWindow" />
+      @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <main class="inbox-body" :inert="blocked || view === 'collapsed'">
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>

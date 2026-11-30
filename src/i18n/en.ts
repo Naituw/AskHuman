@@ -77,6 +77,7 @@ export default {
       pending: "Waiting for answers", notes: "Notes", unknownProject: "No project", untitled: "Question", unread: "Unread", draft: "Draft", resize: "Resize request list", dismiss: "Dismiss notice",
       later: "Answer later", laterLabel: "Later", undoLater: "Undo answer later",
       laterHint: "Set this request aside; the window shrinks once every request is set aside", undoLaterHint: "Mark it as waiting again",
+      noteGroup: "Notes ×{n}", ackAll: "All received", laterHintGroup: "Set these notes aside; the window shrinks once every request is set aside",
       expand: "Expand", shrink: "Shrink to small window",
       dropToQuestion: "Release to add to question {n}", dropToRequest: "Release to add to this request",
       dropAdded: "Added {n} file to “{title}” | Added {n} files to “{title}”",

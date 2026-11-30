@@ -324,8 +324,14 @@ pub async fn popup_open_terminal(
     .await
     .map_err(|e| e.to_string())?
 }
+/// `page`: the other requests the popup shows on the same page as `request_id` (a session's notes);
+/// they are as active as it is until another request is activated.
 #[tauri::command]
-pub async fn popup_inbox_activate(app: AppHandle, request_id: String) -> Result<(), String> {
+pub async fn popup_inbox_activate(
+    app: AppHandle,
+    request_id: String,
+    page: Option<Vec<String>>,
+) -> Result<(), String> {
     let inbox = app
         .try_state::<crate::app::popup_inbox::Inbox>()
         .ok_or("popup inbox is unavailable")?;
@@ -347,7 +353,7 @@ pub async fn popup_inbox_activate(app: AppHandle, request_id: String) -> Result<
         .map_err(|e| e.to_string())?;
         rx.await.map_err(|e| e.to_string())?;
     }
-    inbox.activate(&request_id)
+    inbox.activate_page(&request_id, page.as_deref().unwrap_or_default())
 }
 
 #[tauri::command]
