@@ -415,6 +415,32 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
   - 自然流程三轮（不带冲突指令，每轮结束弹一张真的「接下来做什么」卡，用户已批准）：Codex 两轮只读 MCP 工具描述就用 `ask {async: true}` 报了阶段结果（一轮一条、一轮三条）、继续干活，最后用 `whats_next` 交接；Cursor CLI 读了 rules 与 `--agent-help`，用 `AskHuman --async --stdin` 报了行数、写了 `summary.md`，用 `--whats-next -f` 带着文件交接。最终完成报告都只放进了 `whats-next`，没有在留言里重复。
   - 回复送达（B1，Cursor CLI）：Agent 发了一条留言后连做 8 次 `sleep 25`，用户在弹窗里回复了一句话。无头的 `cursor-agent -p` 不触发 hook，没有哪个命令被拦下，回复并进了 Agent 下一次 AskHuman 答案里的 `[user_interjection]` 区块，Agent 原样复述（需求 D19、D20 的并进答案一路）。没有真实 Agent 验过「工作中、下次调用工具前经 hook 送达」那一路（无头的 Cursor CLI 没有 hook）。
 - **弹窗、飞书**：装机后真实弹窗里验过留言卡：长篇带 Markdown 的正文，选中一段文字加附注、以插话送达（历史里记着 `delivery: interject` 与那条附注），以及 B1 里用户在回复框里写的文字。飞书收到一条真实的留言，历史里是 `feishu` 渠道（用户定「测一个飞书就行了」，Telegram、钉钉、Slack 的真实渲染没看）。没有用电脑操作往弹窗回复框里输入文字（输入不进去）。
-- **总开关（需求 §3.9 D24，随补丁版本 v0.18.3）**：用户要求在设置「实验」页加一个开关、默认关闭，并改成补丁版本（原先定的是 v0.19.0）。配置键 `experimental.agentNotes`（默认关，与只决定「实验」页显不显示的 `experimental.enabled` 互相独立），设置页「Agent 留言」卡放在「实验」页最上面。**范围是用户离开期间我定的**（D24a–e，等他确认或否决）：关闭时整个功能回到 v0.18.2 的样子，也就是 Agent 看不到 `--async`（`--agent-help`、`--help`、MCP 的 `ask` 参数与描述都不提，`--async` 在解析里是个未知选项，报现有的错误，不新增给 Agent 看的文字）、Cursor 离开汇报用回旧的「待阅汇报」卡、排队的消息不并进答案；已有的留言照常显示、可回复。实现：`ExperimentalConfig.agent_notes`；CLI 与 MCP 进程读 `AppConfig::agent_notes_enabled()`（不碰钥匙串），Daemon 读热加载的配置快照；`parse_ask` 与 `help_text` / `agent_help_text` 多一个 `notes` 参数；MCP `AskServer::with_features` 在关闭时从工具目录里去掉 `async`；`cursor_reports::saved_report` 与 `SessionInterjections::for_task` 看开关。「关 = 以前」靠测试保证：帮助文本关闭时等于打开时去掉 `--async` 的几行，MCP `ask` 关闭时等于打开时去掉 `async` 属性与描述末句，关闭时的汇报等于迁移前抓下的任务 JSON，关闭时排队的消息不进答案。装机后在日常环境里验了关、开两种状态下的 `--agent-help`、`--help`、`--async` 与 MCP 工具目录，在设置窗口里点开关确认配置读回随之变化，私有账号的汇报冒烟脚本（`scripts/cursor-away-report-smoke.mjs`）加了开关关闭的三段并全部通过。
+- **总开关（需求 §3.9 D24，随补丁版本 v0.18.3）**：用户要求在设置「实验」页加一个开关、默认关闭，并改成补丁版本（原先定的是 v0.19.0）。配置键 `experimental.agentNotes`（默认关，与只决定「实验」页显不显示的 `experimental.enabled` 互相独立），设置页「Agent 留言」卡放在「实验」页最上面。**范围是用户离开期间我定的**（D24a–e；2026-11-30 他看过后答「继续发布」，见文末的发布记录）：关闭时整个功能回到 v0.18.2 的样子，也就是 Agent 看不到 `--async`（`--agent-help`、`--help`、MCP 的 `ask` 参数与描述都不提，`--async` 在解析里是个未知选项，报现有的错误，不新增给 Agent 看的文字）、Cursor 离开汇报用回旧的「待阅汇报」卡、排队的消息不并进答案；已有的留言照常显示、可回复。实现：`ExperimentalConfig.agent_notes`；CLI 与 MCP 进程读 `AppConfig::agent_notes_enabled()`（不碰钥匙串），Daemon 读热加载的配置快照；`parse_ask` 与 `help_text` / `agent_help_text` 多一个 `notes` 参数；MCP `AskServer::with_features` 在关闭时从工具目录里去掉 `async`；`cursor_reports::saved_report` 与 `SessionInterjections::for_task` 看开关。「关 = 以前」靠测试保证：帮助文本关闭时等于打开时去掉 `--async` 的几行，MCP `ask` 关闭时等于打开时去掉 `async` 属性与描述末句，关闭时的汇报等于迁移前抓下的任务 JSON，关闭时排队的消息不进答案。装机后在日常环境里验了关、开两种状态下的 `--agent-help`、`--help`、`--async` 与 MCP 工具目录，在设置窗口里点开关确认配置读回随之变化，私有账号的汇报冒烟脚本（`scripts/cursor-away-report-smoke.mjs`）加了开关关闭的三段并全部通过。
 - **对 Agent 的影响与已知限制**：MCP 的工具目录在会话开始时固定（Codex 会缓存），所以开关对 MCP 只影响之后新开的会话；设置页文案写明了这一点。用户的日常环境里我验证后把开关留在了开启。
 - **验证（开关提交后的整体复跑，发布前）**：`rustfmt --check`、`clippy --all-targets -D warnings` 干净；全量 `cargo test` 3776 通过、0 失败、12 忽略（另两个测试二进制 15 与 1 通过）；`vitest` 152 个文件、2312 条通过，`vue-tsc` 干净；`AskHumanKit` 各包 `swift test` 通过（最后一个包 577 条）；`relay` 的 `npm test` 43 条通过。`pnpm test` 里只有 `scripts/codex-native-title.node-test.mjs` 一条失败，与留言无关（本机已装的 Codex 桌面版升级所致，记在 `docs/PROGRESS.md`）。装机的二进制上 `scripts/cursor-away-report-smoke.mjs` 全部通过，其中开关关闭的三段（沿用旧汇报卡、`--async` 被当作未知选项拒绝、没有留言记录）与开关打开后的整段留言流程（`--async` 回执、只有「已收到」一个按钮的卡、确认后清空）。没验：同上各条「没验」，以及 Windows 与 Linux 上的开关。
+
+### 发布：Mac v0.18.3 与 iOS 构建 33（2026-11-30）
+
+用户的要求（原话）：「我需要一起发布留言功能……」，随后「async 这个功能，需要先在实验tab加一个开关，默认关闭。改为 patch 版本」，所以发的是 **v0.18.3**，不是原定的 v0.19.0。
+发布说明手写（英文，`docs/release-notes/v0.18.3.md`），口径是「实验功能、默认关闭」，Release 页的正文与该文件一致（`gh` 打印时多一个换行，字节数差 1，内容相同）。
+受管文件检查（`git diff v0.18.2..d3a54d62 --stat -- src-tauri/src/integrations src-tauri/resources/integrations`）没有输出，所以说明里没有要用户去点 Update 的内容。
+
+- **流程**：主工作树里 `bump-version` 到 0.18.3，`cargo update --workspace --offline`（`Cargo.lock` 只变 `humaninloop` 一行），提交 `1de5fa8a chore(release): prepare v0.18.3`（连同发布说明）推到 `main`。
+  这个提交的 [CI 46291954351](https://github.com/Naituw/AskHuman/actions/runs/46291954351) 里 `cargo audit` 红了：当天新公布的 RUSTSEC-2026-0620（`curve25519-dalek` 4.1.3）。
+  按根因修，没有加忽略名单：`d3a54d62` 把 `x25519-dalek` 升到 3.0.0（带 `curve25519-dalek` 5.1.0、`fiat-crypto` 0.3.0），API 不变。线上协议没变：`ios/Fixtures/wire-v1/crypto.json` 用固定密钥算出共享密钥与派生密钥，
+  Rust 一侧生成、Swift 一侧（CryptoKit）校验同一份文件，该文件没改，新依赖下 Rust 与 Swift 的测试都通过。[CI 46292752976](https://github.com/Naituw/AskHuman/actions/runs/46292752976) 8 项全绿，约 25 分半（`aarch64-apple-darwin` 最后结束）。
+- **用户点头这一步**：CI 全绿后我按流程通过 AskHuman 带着发布说明与开关范围问了「打 tag 并发布吗」。那时他开着离开模式，汇报被存成待阅汇报（02:30），我没有打 tag。
+  他 2026-11-30 10:18 读到后答「继续发布」；同一份汇报里的第二个问题（发布后他这台机器上的开关放开还是关掉）他没回答，开关保持开启（我验证时开的），在最终报告里写明了。
+- **打 tag**：注解 tag `v0.18.3` 指向 `d3a54d62`（不是 iOS 构建 33 归档的 `1de5fa8a`，两者 `ios/` 没有差异），只推了这一个 tag（没有 `--tags`，没有 `scripts/publish.sh`）。
+  推送前确认过：远端没有 `v0.18.3`，五处版本号一致，`.github/workflows`、`todo-sync-helper`、打包脚本自 v0.18.2 起除版本号外没改。远端那个更早就在的 `ios-testflight-21` 标签没有动（见 `PROGRESS.md`）。
+- **发布结果**：[Release 46340211511](https://github.com/Naituw/AskHuman/actions/runs/46340211511) 全部成功，10:19:59 到 10:33:56（北京时间）约 14 分钟：辅助组件构建与公证 1 分 43 秒，四个平台构建，两个 macOS 的 Developer ID 签名一次通过，
+  npm 发布 1 分 10 秒（四个平台包在前，主包最后）；Release 10:33:53 发布，非草稿、非预发布，四个二进制归档和 `SHA256SUMS` 都在，用的是 `docs/release-notes/v0.18.3.md` 的覆盖文件。
+- **核验**：四个归档都通过 `SHA256SUMS`。Mac ARM64 与 Intel：`codesign --verify --strict` 通过（Developer ID Application: Wu Tian，TeamID `DMJXDB9H6Q`，hardened runtime，带时间戳）。
+  Mac ARM64 在隔离的 `HOME` 与 `ASKHUMAN_HOME` 里运行：`--version` 为 v0.18.3，`todo-sync resource-info --require-bundled` 给出内嵌组件版本 0.18.3、协议 1，`todo-sync resource-verify` 通过。
+  **发出去的二进制里开关的默认行为**也核过：全新的家目录里 `experimental.agentNotes` 为 false，`--agent-help` 与 `--help` 都没有 `--async`，`--async` 报「错误: 未知选项 --async」（退出码 1）；
+  `config set experimental.agentNotes true` 之后 `--agent-help` 出现「非阻塞留言（--async）」一节，`--help` 多一行 `--async`；隔离目录里没有起 Daemon。Linux 与 Windows 只用 `file` 认出是 ELF / PE。
+- **npm**：发布日志里五个包都打印了 `+ …@0.18.3`。主包发布后约 2 分钟，`npm view askhuman` 与 `@humaninloop/darwin-arm64` 已是 0.18.3，另外三个平台包的 `latest` 还停在 0.18.2，到约 3 分半才全部跟上
+  （`linux-x64` 的版本文档请求在那之前一会儿还是 404，不到一分钟后变 200），与 v0.18.2 一样是注册表的延迟，没有重发。隔离目录、全新缓存里 `npm install askhuman@0.18.3` 装上主包与 `darwin-arm64`，其 native binary 的 SHA-256 与 GitHub 下载包一致，经 npm 的入口 `AskHuman --version` 为 v0.18.3。
+- **没验证**：Intel Mac 的发布二进制没有运行（这台机器没有 Rosetta）；Linux、Windows 的没有运行；没有实际走一遍应用内自更新到 0.18.3；
+  留言在真实手机、Telegram / 钉钉 / Slack、Windows / Linux 上的表现，以及真实 Agent 里的 hook 送达与「唤醒」仍如上面各条所记，没有为发版重新验证。
+- **iOS**：构建 33 与 Mac 版本同日发出（Internal、Friends、Public），记录见 [ios-channel.md](ios-channel.md)（`docs/plans/ios-channel.md` 的「2026-11-30：TestFlight 内部与外部构建 33」）。
