@@ -54,15 +54,16 @@
 - [ ] 手机离线时，留言页的主按钮停用却没有离线提示，「暂时移除」确认框的文字仍说 Agent 一直在等
 - [ ] 辅助功能最大字号下，375 pt 宽屏上的「无需回复」标签被截断
 
-## 待办：iOS UI 测试里原本就失败的几条（2026-11-29 发现，不是任何新改动引起）
+## 待办：iOS 全量 UI 回归还没整套跑绿过（原失败的 14 条已改好，Web 类不稳定还在）
 
-2026-11-29 做留言时跑 iOS 全量 UI 回归（172 条，英文，iPhone 17 Pro Max / iOS 26.2 模拟器），14 条失败；用提交 `07cfeff8` 的 `ios/` 在同一台模拟器上重跑，一模一样地失败，所以早就坏了：
-- `AskHumanBarUITests` 全部 11 条：栏的几何断言对不上（例如默认字号下主按钮旁的圆钮高 54 pt、主按钮只有 50.3 pt，测试要求一样高；大字号下「已答 0/N」计数宽 26–39 pt，测试要求 ≥ 40 pt）。测试文件最后一次改动是 2026-11-08，之后栏的布局改过
-- `testTypingContinuesInTheTaskSheetWhileAnArrivalIsOnScreen`、`testEachQuestionRevealsItsOwnAttachmentEntryPoint`、`testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone`
-另外 `AskHumanWebUITests`（网页渲染类）每次有几条等页面 60 秒没画出来而超时，失败的条目每次不同，是不稳定，不是确定的坏。
+2026-11-29 做留言时跑 iOS 全量 UI 回归（英文，iPhone 17 Pro Max / iOS 26.2 模拟器），14 条失败；用提交 `07cfeff8` 的 `ios/` 在同一台模拟器上重跑，一模一样地失败，所以早就坏了：栏的几何断言（`AskHumanBarUITests` 全部 11 条）和另外 3 条输入类用例。
+2026-11-30 在提交 `7d80f798` 里只改了测试，产品代码没动，每处的依据写在对应测试的注释里：栏的几何断言、被答案栏压住的输入框先抬起再点（新增 `AnswerBarSupport.swift`）、收键盘改成往下拖、返回按钮改按「栏里第一个按钮」找、取消确认框按 iOS 26 的画法检查、菜单副标题只在系统暴露它的版本上断言。
+验证（iOS 26.2 模拟器，英文）：整套跑到第 145 条时被中止，前面包括 `AskHumanBarUITests`、`AskHumanEndedUITests`、`AskHumanFocusUITests` 的 145 条全过；`AskHumanInputVisibilityUITests`、`AskHumanPersistentTabsUITests`、`AskHumanTodosUITests` 共 25 条（1 条跳过）一次跑全过；`testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone` 单独跑过。
+整套有 369 条，纯测试时间约 132 分钟，改完测试后还没有完整跑过一遍，所以回归暂时还不能当门禁。
 
-- [ ] 弄清每一条是测试过期还是产品回退（用基线构建加 `git bisect` 找到栏的高度是哪次改动变的）；修好后全量回归才能当门禁用
-- [ ] Web 类的超时：看是模拟器负载还是页面确实偶发没画出来
+- [ ] 整套回归放到后台跑一遍（约 2.5 小时，同一台模拟器同时只跑一个会话），确认除 Web 类外全绿；不要同步等它。只在 iOS 26.2 上验过，iOS 27 没跑
+- [ ] 这 14 条是测试的期望过期还是产品回退：目前只有各处注释里记的实测数值作依据，没有用基线构建（`07cfeff8` 以前）在同一台模拟器上对照过栏的实际尺寸
+- [ ] Web 类的超时：每次有几条等页面 60 秒没画出来而超时，失败的条目每次不同（整套里 4 条、单独跑那一类 2 条，不是同几条），看是模拟器负载还是页面确实偶发没画出来
 
 ## 待办：`codex-native-title` 节点测试对现在装的 Codex 桌面版失败（2026-11-29 发现，与留言无关）
 
