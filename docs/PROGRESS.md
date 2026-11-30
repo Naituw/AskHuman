@@ -3,13 +3,6 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
-## 待观察：CI 的 `broker-probe` keepalive 用例偶发失败
-
-2026-11-24 发版提交的 [CI 45462154650](https://github.com/Naituw/AskHuman/actions/runs/45462154650) 里，`ios/Tools/broker-probe` 的 job 第一次失败：compliant-broker 套件的四个用例同时报
-`tcp keepalive: no PINGRESP after 1 s idle (keepalive 1 s)`（`checks.cjs` 的 `checkKeepalive`，`ping()` 最多等 5 秒）。该目录自 `955e8924`（11-22）起没改过，同一天较早的一次运行和这次的重跑都通过。
-根因没查；猜测是 runner 一时卡顿，但没有证据。再出现时：取该 job 的日志，在 `ios/Tools/broker-probe` 里 `npm test` 加 CPU 负载复现，看是不是 1 秒 keepalive 与测试夹具的时间余量太小，要修就修测试本身的时间假设。
-连续多次 CI 都没再出现、或找到根因后删除本节。
-
 ## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——已随 v0.18.3 作为实验开关（默认关闭）发布，一部分真实环境没验
 
 2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起（关掉弹窗窗口也算已读），有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 8 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。
