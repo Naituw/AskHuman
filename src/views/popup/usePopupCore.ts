@@ -259,6 +259,18 @@ export function usePopupCore(scope?: PopupScope) {
   const visited = ref<boolean[]>([]);
 
   const submitting = ref(false);
+  // Pictures being read (a paste, a pick, a drop) are not in the answer until they have been read, so a send in that gap
+  // would go out without them, and a note's "Received" would go out as a bare acknowledgement. Send waits for the reads.
+  const picturesReading = ref(0);
+  const picturesPending = computed(() => picturesReading.value > 0);
+  async function readingPictures<T>(read: () => Promise<T>): Promise<T> {
+    picturesReading.value++;
+    try {
+      return await read();
+    } finally {
+      picturesReading.value--;
+    }
+  }
   /** A quick-reply directive waiting for Send (docs/specs/special-replies.md D19); see useQuickReply. */
   const armedDirective = ref<ArmedDirective | null>(null);
   /** Submit shortcut: cmdEnter (default) or enter. From popup_init / settings-updated. */
@@ -1133,6 +1145,7 @@ export function usePopupCore(scope?: PopupScope) {
   // An armed directive is itself a reply ("I'm away", "stop using AskHuman"): it may go out with the
   // questions left unanswered, also in strict-choice mode.
   const canSubmit = computed(() => {
+    if (picturesPending.value) return false;
     if (armedDirective.value) return true;
     if (!selectOnly.value) return true;
     return questions.value.every(
@@ -1352,17 +1365,20 @@ export function usePopupCore(scope?: PopupScope) {
   async function addFiles(files: FileList | File[], qIndex: number) {
     if (replyAttachmentsDisabled.value) return;
     endOtherComposer(qIndex);
-    let added = 0;
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue;
-      const data = await fileToDataUrl(file);
-      imagesByQ.value[qIndex]?.push({
-        data,
-        mediaType: file.type,
-        filename: file.name,
-      });
-      added++;
-    }
+    const added = await readingPictures(async () => {
+      let count = 0;
+      for (const file of Array.from(files)) {
+        if (!file.type.startsWith("image/")) continue;
+        const data = await fileToDataUrl(file);
+        imagesByQ.value[qIndex]?.push({
+          data,
+          mediaType: file.type,
+          filename: file.name,
+        });
+        count++;
+      }
+      return count;
+    });
     if (added) scrollImagesIntoView(qIndex);
   }
 
@@ -1440,27 +1456,29 @@ export function usePopupCore(scope?: PopupScope) {
     if (replyAttachmentsDisabled.value) return { ...result, refused: true };
     endOtherComposer(qIndex);
     const attachPaths = new Set(attachments.value.map((a) => a.path));
-    for (const path of paths) {
-      if (attachPaths.has(path)) { result.duplicates++; continue; }
-      const name = fileName(path);
-      if (IMAGE_EXT.test(path)) {
-        try {
-          const data = await popupDropReadImage(path);
-          const semi = data.indexOf(";");
-          const mediaType = semi > 5 ? data.slice(5, semi) : "image/png";
-          const images = imagesByQ.value[qIndex];
-          if (images) { images.push({ data, mediaType, filename: name }); result.images++; }
-        } catch (err) {
-          console.error("读取拖入图片失败", path, err);
-          result.failures.push(failureFrom(path, err));
+    await readingPictures(async () => {
+      for (const path of paths) {
+        if (attachPaths.has(path)) { result.duplicates++; continue; }
+        const name = fileName(path);
+        if (IMAGE_EXT.test(path)) {
+          try {
+            const data = await popupDropReadImage(path);
+            const semi = data.indexOf(";");
+            const mediaType = semi > 5 ? data.slice(5, semi) : "image/png";
+            const images = imagesByQ.value[qIndex];
+            if (images) { images.push({ data, mediaType, filename: name }); result.images++; }
+          } catch (err) {
+            console.error("读取拖入图片失败", path, err);
+            result.failures.push(failureFrom(path, err));
+          }
+        } else if ((replyFilesByQ.value[qIndex] ?? []).some((f) => f.path === path)) {
+          result.duplicates++;
+        } else {
+          const files = replyFilesByQ.value[qIndex];
+          if (files) { files.push({ path, name }); result.files++; }
         }
-      } else if ((replyFilesByQ.value[qIndex] ?? []).some((f) => f.path === path)) {
-        result.duplicates++;
-      } else {
-        const files = replyFilesByQ.value[qIndex];
-        if (files) { files.push({ path, name }); result.files++; }
       }
-    }
+    });
     if (result.images) scrollImagesIntoView(qIndex);
     return result;
   }
@@ -1934,6 +1952,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
+    if (picturesPending.value) return;
     if (isNote.value) {
       if (showWakeConfirm.value || submitting.value) return;
       annotations.commitAnnotationDraft();
@@ -3173,6 +3192,7 @@ export function usePopupCore(scope?: PopupScope) {
     nextPrimary,
     lastSeen,
     canSubmit,
+    picturesPending,
     submitting,
     submit,
     noteAction,
