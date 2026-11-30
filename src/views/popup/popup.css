@@ -1686,6 +1686,71 @@ mark.popup-find-hit-current,
 .note-group-card { display: flex; flex-direction: column; }
 .note-group-slot { display: flex; flex-direction: column; gap: var(--space-3); }
 .note-group-layers { display: contents; }
+/* The page's cards are a little further apart than a card's own parts. */
+.note-group-card + .note-group-card { margin-top: calc(var(--space-4) - var(--space-3)); }
+.note-group-card:last-of-type { margin-bottom: var(--space-1); }
+
+/* A note that arrives while the page is open fades in at the end of it, without moving what is there. */
+.ng-card-enter-active { transition: opacity .24s ease, transform .24s cubic-bezier(.2, 0, 0, 1); }
+.ng-card-enter-from { opacity: 0; transform: translateY(8px); }
+/* A card whose note has gone waits, drawn as done, for the rest of the page. */
+.note-group-card[data-sent] { opacity: .5; pointer-events: none; transition: opacity .2s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .ng-card-enter-active, .note-group-card[data-sent] { transition: none; }
+  .ng-card-enter-from { transform: none; }
+}
+/* Why a note did not go, under its card. */
+.ng-error { margin: 6px 2px 0; font-size: 12px; line-height: 1.5; }
+
+/* A card's head: the tag, the time, and (only on a card that holds nothing) the small check that takes just this note. */
+.ng-head { display: flex; align-items: center; gap: 8px; min-height: 24px; min-width: 0; }
+.ng-head .note-tag { flex: none; }
+.ng-time { font-size: 11.5px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ng-ico {
+  width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0;
+  border-radius: 6px; background: transparent; color: var(--text-tertiary); cursor: default;
+}
+.ng-ico:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
+.ng-ico:focus-visible { box-shadow: var(--focus-ring); }
+.ng-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ng-ack { margin-left: auto; }
+
+/* A card's place to reply: a quiet row, the field, or the bubble of a reply that waits for the page to be sent. */
+.ng-reply { display: flex; flex-direction: column; min-width: 0; }
+.ng-ghost {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: -4px 0 0 -6px; padding: 0 9px 0 7px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;
+}
+.ng-ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+.ng-ghost:focus-visible { box-shadow: var(--focus-ring); }
+.ng-ghost:disabled { opacity: .5; cursor: not-allowed; }
+.ng-ghost svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ng-finish {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px 0 8px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;
+}
+.ng-finish:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: var(--text-primary); }
+.ng-finish:focus-visible { box-shadow: var(--focus-ring); }
+.ng-finish .sc { font: inherit; font-size: 10.5px; line-height: 1; opacity: .8; border: 0; background: transparent; padding: 0; }
+/* Dashed is "not yet" elsewhere (the add-todo row): the reply is written but has not gone. It keeps the field's own pictures
+   and files, and hides only the field. */
+.ng-reply.is-waiting {
+  box-sizing: border-box; padding: 8px 6px 8px 12px; border-radius: 11px; gap: 4px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.ng-reply.is-waiting .input-wrap { display: none; }
+.ng-reply.is-waiting .answer-composer { gap: 0; }
+.ng-bubble-row { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.ng-bubble-ico { flex: none; width: 13px; height: 13px; margin-top: 6px; fill: none; stroke: var(--accent); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ng-bubble-text {
+  flex: 1 1 auto; min-width: 0; padding-top: 2px; font-size: 13px; line-height: 1.55; color: var(--text-primary); cursor: default;
+  white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden;
+}
+.ng-bubble-actions { flex: none; display: inline-flex; gap: 1px; }
+/* The list of notes on passages names the card each group of rows belongs to. */
+.an-card { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 6px 10px 2px; font-size: 11px; color: var(--text-tertiary); }
+.an-card-time { flex: none; font-variant-numeric: tabular-nums; }
+.an-card-excerpt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 
 .note-tag {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px 0 7px;

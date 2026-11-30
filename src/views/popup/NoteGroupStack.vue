@@ -24,7 +24,10 @@ function slotRef(id: string) {
 </script>
 
 <template>
-  <section v-for="id in group.members.value" :key="id" class="note-group-card" :data-note-card="id">
-    <div :ref="slotRef(id)" class="note-group-slot"></div>
-  </section>
+  <!-- A note that arrives while the page is open fades in at its end; the cards that are there when the page opens do not. -->
+  <TransitionGroup name="ng-card">
+    <section v-for="id in group.members.value" :key="id" class="note-group-card" :data-note-card="id" :data-sent="group.sent.value.has(id) ? '' : undefined">
+      <div :ref="slotRef(id)" class="note-group-slot"></div>
+    </section>
+  </TransitionGroup>
 </template>

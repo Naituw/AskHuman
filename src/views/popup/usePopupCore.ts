@@ -87,7 +87,8 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
-import { memberFindPrefix, type NoteGroupLink } from "./noteGroupLink";
+import { memberFindPrefix, type Caret, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
+import { noteCardTime, noteExcerpt } from "./noteGroupText";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -296,6 +297,8 @@ export function usePopupCore(scope?: PopupScope) {
   const cardScopeRef = computed(() => onGroupPage.value ? scope!.group!.slot.value : contentRef.value);
   const pageContentRef = computed(() => onGroupPage.value ? scope!.group!.scroller.value : contentRef.value);
   const findPrefix = computed(() => onGroupPage.value ? memberFindPrefix(scope!.requestId) : "");
+  /** The wake confirmation is up: this note's own, or its page's, which stands over every card. */
+  const wakeAsked = computed(() => showWakeConfirm.value || (onGroupPage.value && scope!.group!.wakeOpen.value));
   const cardRefs = ref<(HTMLElement | null)[]>([]);
   function setCardRef(el: HTMLElement | null, i: number) {
     cardRefs.value[i] = el;
@@ -476,7 +479,8 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function composerGeometry(i: number): ComposerDockGeometry | null {
-    const root = contentRef.value;
+    // On a note group page the viewport the field is seen in is the page's, not this member's own (hidden) scroll area.
+    const root = pageContentRef.value;
     const anchor = composerAnchorRefs.value[i];
     if (!root || !anchor) return null;
     const viewport = root.getBoundingClientRect();
@@ -606,9 +610,9 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function focusComposerIfInitiallyVisible(i: number) {
-    // Of a note group page's cards only the newest takes the focus when the page comes up (docs/specs/agent-note-groups.md H5).
-    const members = scope?.group?.members.value ?? [];
-    if (onGroupPage.value && members[members.length - 1] !== scope?.requestId) return;
+    // Of a note group page's cards only the one whose field is open (the newest, when it holds nothing) takes the focus when
+    // the page comes up (docs/specs/agent-note-groups.md H5).
+    if (onGroupPage.value && scope?.group?.openId.value !== scope?.requestId) return;
     const geometry = composerGeometry(i);
     if (!geometry || composerHomeVisibleRatio(geometry) < 0.5) return;
     focusComposer(i, false);
@@ -898,7 +902,7 @@ export function usePopupCore(scope?: PopupScope) {
   );
   // 严格选择：隐藏补充输入 / 附件区，且必须选中才能提交（D11）。
   const selectOnly = computed(() => !isNote.value && (request.value?.selectOnly ?? false));
-  const replyAttachmentsDisabled = computed(() => selectOnly.value || noteReplyDisabled.value || showWakeConfirm.value);
+  const replyAttachmentsDisabled = computed(() => selectOnly.value || noteReplyDisabled.value || wakeAsked.value);
   // 单选：选项渲染为 radio，每题恰好一个（D11）。
   const single = computed(() => request.value?.single ?? false);
   // whats-next 提问（spec todo-whats-next D2/D7）：待办已是问题选项本体，折叠区不重复渲染 chip。
@@ -1558,7 +1562,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   // ===== Speech follows the unified action target, not passive scroll position. =====
   const speech = useSpeech({
-    active: computed(() => popupActive.value && !noteReplyDisabled.value && !showWakeConfirm.value),
+    active: computed(() => popupActive.value && !noteReplyDisabled.value && !wakeAsked.value),
     targetQuestion: actionQuestionIndex,
     inputByQ,
     inputRef,
@@ -2001,8 +2005,11 @@ export function usePopupCore(scope?: PopupScope) {
     if (noteAction.value !== "received") return submitWith(undefined, true);
   }
 
-  async function submitWith(presetText?: string, wake?: boolean) {
-    if (submitting.value || !canSubmit.value) return;
+  /** How the host words a request that has been answered or taken back already (`popup_inbox.rs`). */
+  const NO_LONGER_PENDING = "no longer pending";
+
+  async function submitWith(presetText?: string, wake?: boolean): Promise<SubmitResult> {
+    if (submitting.value || !canSubmit.value) return "skipped";
     submitting.value = true;
     scope?.sending?.();
     submissionError.value = null;
@@ -2020,15 +2027,24 @@ export function usePopupCore(scope?: PopupScope) {
             ...(notes.length > 0 ? { annotations: notes } : {}),
           };
       await submitPopup(submission, scope?.requestId, wake);
+      return "sent";
     } catch (error) {
       submitting.value = false;
       if (isNote.value && error === "needsWake") {
         updateNoteReplyMode("wake");
-        showWakeConfirm.value = true;
-      } else if (isNote.value && error === "unavailable") {
+        // On a group page the page asks, once, for all of its notes (H9).
+        if (!onGroupPage.value) showWakeConfirm.value = true;
+        return "needsWake";
+      }
+      if (isNote.value && error === "unavailable") {
         updateNoteReplyMode("off");
         submissionError.value = noteUnavailable;
-      } else submissionError.value = String(error);
+        return "unavailable";
+      }
+      // A note of a page that was handled elsewhere in the meantime is no failure: its card leaves by itself (H7).
+      const ended = isNote.value && String(error).includes(NO_LONGER_PENDING);
+      if (!(ended && onGroupPage.value)) submissionError.value = String(error);
+      return ended ? "ended" : "failed";
     }
   }
 
@@ -2276,7 +2292,7 @@ export function usePopupCore(scope?: PopupScope) {
       showConfirmCloseWarning.value ||
       annotationModalOpen.value,
     presetTargets,
-    sendPreset: (text) => submitWith(text),
+    sendPreset: async (text) => { await submitWith(text); },
     openManage: () => {
       openSettings("general#quick-replies").catch(() => {});
     },
@@ -2304,7 +2320,7 @@ export function usePopupCore(scope?: PopupScope) {
     suspended: () =>
       !acceptsInput() ||
       noteReplyDisabled.value ||
-      showWakeConfirm.value ||
+      wakeAsked.value ||
       showCancelConfirm.value ||
       showConfirmCloseWarning.value ||
       quickReply.quickReplyOpen.value,
@@ -2319,6 +2335,37 @@ export function usePopupCore(scope?: PopupScope) {
     if (noteReplyDisabled.value || !hasAnyContent.value) return "received";
     return noteReplyMode.value === "wake" ? "wake" : "interject";
   });
+  // A note's reply is its one question's answer: words, a picture or a file. (A note on a passage is content, but not a reply.)
+  const noteReplyFilled = computed(() => isAnswered(0));
+  /** Empty the reply (words, pictures, files); the notes on passages stay. */
+  function clearNoteReply() {
+    if (speech.listening.value && speech.speechTargetQ.value === 0) speech.stopListening();
+    inputByQ.value[0] = "";
+    imagesByQ.value[0] = [];
+    replyFilesByQ.value[0] = [];
+    nextTick(() => autoGrow(0));
+  }
+  /**
+   * Put the caret in the reply field: where it was, when a field that is drawn anew takes over from one the user was in,
+   * else at the end of what it holds (a note group page opens a card's field this way).
+   */
+  function focusNoteReply(caret?: Caret) {
+    focusQuestionAction(0);
+    const field = inputRefs.value[0];
+    if (field) {
+      const end = field.value.length;
+      field.setSelectionRange(Math.min(caret?.start ?? end, end), Math.min(caret?.end ?? end, end));
+    }
+    nextTick(() => autoGrow(0));
+  }
+  /**
+   * On a note group page only one card dictates at a time (the speech engine is the window's, and every card's core hears
+   * its events): the one that was dictating stops before this one starts.
+   */
+  function toggleSpeechHere() {
+    if (!speech.listening.value) scope?.group?.claimSpeech(scope.requestId);
+    speech.toggleSpeech();
+  }
   watch(noteReplyDisabled, off => {
     if (off) { dismissWakeConfirm(); speech.stopListening(); }
   });
@@ -2483,10 +2530,11 @@ export function usePopupCore(scope?: PopupScope) {
     const mod = primaryModifierPressed(e);
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
-    if (showWakeConfirm.value) {
+    if (wakeAsked.value) {
       if (e.key === "Escape") {
         e.preventDefault();
-        dismissWakeConfirm();
+        if (onPage) group!.dismissWake();
+        else dismissWakeConfirm();
       } else if (mod && e.key.toLowerCase() === "w") {
         e.preventDefault();
         requestWindowClose();
@@ -2501,7 +2549,9 @@ export function usePopupCore(scope?: PopupScope) {
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && annotations.handleAnnotationKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && quickReply.handleQuickReplyKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && todoActions.handleTodoKeydown(e)) return;
-    // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) — before business shortcuts.
+    // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) — before business shortcuts. In an attachment panel that another card of
+    // a group page opened, the find is that card's.
+    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && onPage && group!.routeFindKey(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.handleFindKeydown(e)) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
@@ -2547,7 +2597,7 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // 录音中按 Esc：结束本次语音输入（不关闭弹窗）。
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Escape" && speech.listening.value) {
+    if (e.key === "Escape" && (speech.listening.value || (onPage && group!.stopSpeech()))) {
       e.preventDefault();
       speech.stopListening();
       return;
@@ -2555,6 +2605,8 @@ export function usePopupCore(scope?: PopupScope) {
     // On a note group page the attachment keys go to the card they are for.
     const attachmentKey = (event: KeyboardEvent) => onPage ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
     if (e.key === "Escape" && attachmentKey(e)) return;
+    // Esc in the reply field being typed in only leaves the field (it never closes the window).
+    if (e.key === "Escape" && onPage && group!.escapeKey(e)) return;
     if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb .remove, .attachment-preview button, .attachment-preview a")) {
       if (attachmentKey(e)) return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return;
@@ -2585,7 +2637,7 @@ export function usePopupCore(scope?: PopupScope) {
       if (shouldSubmit) {
         e.preventDefault();
         if (onPage) {
-          group!.sendKey(e);
+          group!.sendKey();
           return;
         }
         // 纵向多题：发送快捷键智能推进（下一未答→看完提交→否则去下一未看），永不回跳已答。
@@ -2615,7 +2667,9 @@ export function usePopupCore(scope?: PopupScope) {
       matchShortcut(e, speech.speechShortcut.value)
     ) {
       e.preventDefault();
-      speech.toggleSpeech();
+      // On a group page the dictation goes to the card the user is in, not to the shell's own note.
+      if (onPage) group!.routeSpeech();
+      else speech.toggleSpeech();
       return;
     }
     // 多题：CMD+] 下一题，CMD+[ 上一题（不影响 CMD+回车）。闪一下由 goNext/goPrev 内部统一处理（按钮/键盘一致）。
@@ -3098,6 +3152,31 @@ export function usePopupCore(scope?: PopupScope) {
       return attach.handleAttachmentKey(e);
     },
     preview: { open: attach.previewOpen, layout: attach.previewLayout, close: () => attach.stopPreview(true) },
+    state: {
+      replyFilled: noteReplyFilled,
+      typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0),
+      hasContent: hasAnyContent,
+      action: noteAction,
+      submitting,
+      picturesPending,
+      notes: computed(() => annotations.annotationNotes.value.map(({ id, quote, note, anchored }) => ({ id, quote, note, anchored }))),
+      heading: computed(() => ({ time: noteCardTime(createdAtMs.value), excerpt: noteExcerpt(messageText.value) })),
+      listening: speech.listening,
+      modal: annotationModalOpen,
+    },
+    focusReply: focusNoteReply,
+    clearReply: clearNoteReply,
+    locateNote: annotations.locateAnnotation,
+    editNote: annotations.editAnnotation,
+    removeNote: annotations.removeAnnotation,
+    submit: wake => submitWith(undefined, wake),
+    toggleSpeech: toggleSpeechHere,
+    stopSpeech: speech.stopListening,
+    findKey: e => {
+      // The key came from the panel this card opened, so it is the panel the find means.
+      find.noteFindRegion("attachment");
+      return find.handleFindKeydown(e);
+    },
   });
   // The page's drop controller hands over files through this, whether or not this request is the one on screen.
   scope?.dropReceiver?.({
@@ -3125,7 +3204,7 @@ export function usePopupCore(scope?: PopupScope) {
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
-    nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || showWakeConfirm.value || submitting.value),
+    nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || wakeAsked.value || submitting.value),
     registerNativePreviewSync: scope?.nativePreviewSync,
     // In-page find
     findActive: find.findActive,
@@ -3206,7 +3285,13 @@ export function usePopupCore(scope?: PopupScope) {
     setThumbsRef,
     fileRef,
     contentRef,
-    // Note group page: this card's place in it (see `scope.group`)
+    // Note group page: this card's place in it (see `scope.group`), and what its head, reply slot and footer read
+    noteGroup: scope?.group,
+    createdAtMs,
+    hasAnyContent,
+    noteReplyFilled,
+    clearNoteReply,
+    focusNoteReply,
     onGroupPage,
     pageContentRef,
     findPrefix,
@@ -3352,6 +3437,8 @@ export function usePopupCore(scope?: PopupScope) {
     submitTodoAdd: todoActions.submitTodoAdd,
     // 子域
     ...speech,
+    // On a note group page one card dictates at a time, so the mic button and the hotkey go through this.
+    toggleSpeech: toggleSpeechHere,
     ...attach,
     ...update,
   };

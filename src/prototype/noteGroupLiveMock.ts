@@ -15,6 +15,8 @@ export interface LiveParams {
   files: boolean;
   /** Notes of another session and a question, so that the Sidebar has company. */
   company: boolean;
+  /** The notes (by number) whose session is idle: a reply to them has to wake the Agent. */
+  wake: number[];
 }
 
 export function readLiveParams(search: string = location.search): LiveParams {
@@ -26,6 +28,7 @@ export function readLiveParams(search: string = location.search): LiveParams {
     long: q.get("long") === "1",
     files: q.get("files") === "1",
     company: q.get("company") === "1",
+    wake: (q.get("wake") ?? "").split(",").map(Number).filter(Number.isFinite),
   };
 }
 
@@ -51,13 +54,13 @@ function files(id: string) {
   return ["report.md", "details.txt"].map(name => ({ name, path: `/tmp/${id}/${name}`, size: 2048, isImage: false }));
 }
 
-export function makeNote(index: number, params: Pick<LiveParams, "long" | "files">, session: string | null = SESSION): PopupInboxRequest {
+export function makeNote(index: number, params: Pick<LiveParams, "long" | "files"> & Partial<Pick<LiveParams, "wake">>, session: string | null = SESSION): PopupInboxRequest {
   const id = `n${index}`;
   return {
     requestId: id, sequence: index, project: PROJECT, source: "Codex", lang: "zh", createdAtMs: Date.now() - (60 - index) * 40_000,
     agentKind: "codex", agentSessionId: session, agentSessionTitle: "重构配对接口的超时处理",
     interaction: { type: "ask", request: {
-      id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "json",
+      id, isMarkdown: true, async: true, replyMode: params.wake?.includes(index) ? "wake" : "interject", selectOnly: true, single: true, outputFormat: "json",
       annotatable: false,
       message: { text: noteText(index, params.long), files: params.files && index === 2 ? files(id) : [] },
       questions: [{ message: "", predefinedOptions: [{ text: "已收到", recommended: false }] }],
@@ -84,6 +87,14 @@ interface Live {
   add(index: number): void;
   /** The request ended elsewhere: the popup is told as the daemon does (`keepDraft`: the caller went away). */
   end(id: string, keepDraft?: boolean): Promise<void>;
+  /** A note whose send is turned away with this message (what a failed send is), until it is cleared. */
+  failing: Map<string, string>;
+  /** The notes whose session needs waking: a send of one without the user's go-ahead is turned away as the host does. */
+  sleeping: Set<string>;
+  /** What each send carried, in the order the host took them. */
+  sent: { id: string; wake: boolean; text: string; answered: string[] }[];
+  /** How long the host takes over a send, in milliseconds. */
+  latency: number;
 }
 
 declare global {
@@ -105,13 +116,15 @@ export function installLiveMock(params: LiveParams): void {
   const items: PopupInboxRequest[] = Array.from({ length: params.n }, (_, i) => makeNote(i + 1, params));
   if (params.company) items.push(question(1), makeNote(90, params, "other-session"));
   const live: Live = {
-    calls: [], log: [], items, params,
+    calls: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
     add(index) {
       const request = makeNote(index, params);
       items.push(request);
       void emit("popup-inbox-show", request);
     },
     async end(id, keepDraft = false) {
+      const at = items.findIndex(item => item.requestId === id);
+      if (at >= 0) items.splice(at, 1);
       await emit("popup-inbox-terminal", { requestId: id, winner: keepDraft ? "agent" : "popup", ...(keepDraft ? { keepDraft } : { completion: "sent" }) });
     },
   };
@@ -149,12 +162,30 @@ export function installLiveMock(params: LiveParams): void {
       }
       case "popup_init":
         return initPayload(items.find(item => item.requestId === requestId) ?? items[0], params.theme);
-      case "submit_popup":
+      case "submit_popup": return (async () => {
+        // As the host does: the answer is taken, and the request ends a moment later.
+        const { submission, wake } = args as { submission: { answers: { userInput: string; selectedOptions: string[] }[] }; wake?: boolean };
+        const id = requestId ?? "";
+        await new Promise(resolve => setTimeout(resolve, live.latency));
+        const failure = live.failing.get(id);
+        if (failure) throw failure;
+        if (!items.some(item => item.requestId === id)) throw "popup request is no longer pending";
+        const answer = submission.answers[0];
+        if (live.sleeping.has(id) && answer && (answer.userInput || !answer.selectedOptions.length) && !wake) throw "needsWake";
+        live.sent.push({ id, wake: wake === true, text: answer?.userInput ?? "", answered: answer?.selectedOptions ?? [] });
+        setTimeout(() => {
+          const at = items.findIndex(item => item.requestId === id);
+          if (at >= 0) items.splice(at, 1);
+          void emit("popup-inbox-terminal", { requestId: id, winner: "popup", completion: "sent" });
+        }, 40);
         return null;
+      })();
       case "popup_agent_terminal":
         return "apple-terminal";
-      case "popup_agent_resolved":
-        return { kind: "codex", pid: 4242, launchId: null, replyMode: "interject" };
+      case "popup_agent_resolved": {
+        const interaction = items.find(item => item.requestId === requestId)?.interaction;
+        return { kind: "codex", pid: 4242, launchId: null, replyMode: interaction?.type === "ask" ? interaction.request.replyMode ?? "interject" : "interject" };
+      }
       case "popup_agent_info":
         return null;
       case "popup_project_info":

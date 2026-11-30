@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // 页脚区（多根组件）：设置向导提示条 + 三种底部按钮排布（多题导航 / 单题发送 / 确认提交）。
 import { useI18n } from "vue-i18n";
-import { ref, watch } from "vue";
+import { computed } from "vue";
 import { primaryShortcutLabel } from "../../lib/platform";
 import AnnotationChip from "./AnnotationChip.vue";
+import NoteFooter from "./NoteFooter.vue";
+import NoteGroupAnnotationChip from "./NoteGroupAnnotationChip.vue";
 import PopupLaterButton from "./PopupLaterButton.vue";
 import QuickReplyMenu from "./QuickReplyMenu.vue";
 import { usePopupContext } from "./context";
@@ -48,19 +50,15 @@ const {
   submitConfirm,
   requestConfirmClose,
   armedDirective,
+  noteGroup,
 } = usePopupContext();
-const wakeCancelButton = ref<HTMLButtonElement | null>(null);
-const wakeSendButton = ref<HTMLButtonElement | null>(null);
-let wakeReturnFocus: HTMLElement | null = null;
-watch(wakeCancelButton, (button, previous) => {
-  if (button) {
-    wakeReturnFocus = document.activeElement as HTMLElement | null;
-    button.focus();
-  } else if (previous) {
-    if (popupActive.value && !submitting.value) wakeReturnFocus?.focus({ preventScroll: true });
-    wakeReturnFocus = null;
-  }
-}, { flush: "post" });
+// The page whose footer this is (the shell's), when the note is on a group page.
+const page = computed(() => noteGroup && noteGroup.onPage.value && noteGroup.isShell.value ? noteGroup : null);
+const noteLabel = computed(() => {
+  const action = page.value ? page.value.action.value : noteAction.value;
+  if (page.value ? page.value.sending.value : submitting.value) return t("popup.inbox.sending");
+  return page.value && action === "received" ? t("popup.note.receivedAll") : t(`popup.note.${action}`);
+});
 </script>
 
 <template>
@@ -84,40 +82,24 @@ watch(wakeCancelButton, (button, previous) => {
     </button>
   </div>
 
-  <!-- A note has nothing to cancel, but like any request it can wait: "answer later" sits where a question's does. -->
-  <div v-if="isNote" class="footer note-footer" data-tauri-drag-region>
-    <PopupLaterButton />
-    <span class="spacer"></span>
-    <AnnotationChip />
-    <button
-      class="btn note-send"
-      :class="noteAction === 'received' ? 'note-received' : 'btn-primary'"
-      type="button"
-      :disabled="submitting || picturesPending"
-      @click="submit"
-    >
-      <svg v-if="noteAction === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
-      {{ submitting ? t("popup.inbox.sending") : t(`popup.note.${noteAction}`) }}
-      <kbd class="sc">{{ submitKeyLabel }}</kbd>
-    </button>
-    <template v-if="showWakeConfirm">
-      <div class="qr-backdrop" @click="dismissWakeConfirm"></div>
-      <section
-        class="note-wake-confirm"
-        role="alertdialog"
-        aria-modal="true"
-        :aria-label="t('popup.note.wakeTitle')"
-        @keydown.tab.prevent="($event.target === wakeCancelButton ? wakeSendButton : wakeCancelButton)?.focus()"
-      >
-        <h3>{{ t("popup.note.wakeTitle") }}</h3>
-        <p>{{ t("popup.note.wakeDescription") }}</p>
-        <div class="note-wake-actions">
-          <button ref="wakeCancelButton" class="btn" type="button" @click="dismissWakeConfirm">{{ t("common.cancel") }}</button>
-          <button ref="wakeSendButton" class="btn btn-primary" type="button" @click="confirmWake">{{ t("popup.note.wakeSend") }}</button>
-        </div>
-      </section>
-    </template>
-  </div>
+  <!-- A note has nothing to cancel, but like any request it can wait: "answer later" sits where a question's does. The same
+       footer serves a page of notes: its button then acts on every card. -->
+  <NoteFooter
+    v-if="isNote"
+    :action="page ? page.action.value : noteAction"
+    :label="noteLabel"
+    :busy="page ? page.sending.value : submitting"
+    :disabled="page ? page.busy.value : submitting || picturesPending"
+    :key-label="page && page.keyOnFinish.value ? null : submitKeyLabel"
+    :wake-open="page ? page.wakeOpen.value : showWakeConfirm"
+    :active="popupActive"
+    @send="page ? page.sendPage() : submit()"
+    @dismiss-wake="page ? page.dismissWake() : dismissWakeConfirm()"
+    @confirm-wake="page ? page.confirmWake() : confirmWake()"
+  >
+    <template #later><PopupLaterButton /></template>
+    <template #notes><NoteGroupAnnotationChip v-if="page" /><AnnotationChip v-else /></template>
+  </NoteFooter>
 
   <!-- 多问题底部：取消(左) + 上一个/下一个/提交(右) -->
   <div v-else-if="!isConfirm && isMulti" class="footer" data-tauri-drag-region>

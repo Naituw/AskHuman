@@ -123,7 +123,13 @@ describe("a session's notes in the inbox list", () => {
   const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-note-card]")).map(el => el.dataset.noteCard);
   const slot = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"] .note-group-slot`)!;
   const click = async (el: Element | null) => { (el as HTMLElement).click(); await settle(); };
+  /** Opens a card's reply field the way a press on its row does, then types into it. */
   async function type(id: string, text: string) {
+    const reply = slot(id).querySelector<HTMLElement>("[data-note-reply]")!;
+    if (reply.dataset.replyState !== "typing") {
+      reply.querySelector<HTMLElement>("[data-reply-primary]")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+      await flushPromises();
+    }
     const area = slot(id).querySelector<HTMLTextAreaElement>("textarea")!;
     area.focus();
     area.value = text;
@@ -245,8 +251,9 @@ describe("a session's notes in the inbox list", () => {
       for (const id of ["n1", "n2", "n3"]) expect(slot(id).children.length, id).toBeGreaterThan(0);
     });
 
-    it("shows the page with the cards that are ready when a note's form never answers", async () => {
-      initGate.set("n3", new Promise<void>(() => {}));
+    it("shows the page with the cards that are ready when a note's form does not answer, and the note joins when it does", async () => {
+      let release!: () => void;
+      initGate.set("n3", new Promise<void>(resolve => { release = resolve; }));
       const timers = vi.spyOn(globalThis, "setTimeout");
       await mountInbox();
       await click(row("n1"));
@@ -257,7 +264,12 @@ describe("a session's notes in the inbox list", () => {
       (deadline![0] as () => void)();
       await settle();
       expect(row("n1").classList.contains("selected")).toBe(true);
+      // A card that cannot be shown yet is not drawn as an empty one.
+      expect(cards()).toEqual(["n1", "n2"]);
+      release();
+      await settle();
       expect(cards()).toEqual(["n1", "n2", "n3"]);
+      expect(slot("n3").children.length).toBeGreaterThan(0);
     });
 
     it("lets a note that has ended since leave the group instead of failing the opening", async () => {

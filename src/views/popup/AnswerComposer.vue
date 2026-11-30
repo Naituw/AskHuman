@@ -111,6 +111,8 @@ function handlePickFiles() {
             @click="activateComposer(qIndex)"
           ></textarea>
           <div v-if="isExpanded" class="composer-actions">
+            <!-- A note group page puts "Done" here, before the field's own buttons. -->
+            <slot name="actions" />
             <button
               v-if="speechSupported"
               class="mic-btn"
