@@ -196,6 +196,57 @@ async fn a_background_phone_gets_no_deltas_but_a_fresh_snapshot_on_hello() {
     assert_eq!(delta.rev, snap.rev + 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_foreground_phone_gets_changes_again_after_the_mac_regained_the_broker() {
+    // The Mac's own link to the broker drops and comes back while the phone sits in the foreground and never says
+    // hello again (the broker did not publish the Mac's will, or the phone could not act on it). The phone's retained
+    // presence comes back with the Mac's subscription: what changes on the Mac must reach it.
+    let (fx, mut phone) = with_agent().await;
+
+    fx.broker.drop_connection(&format!("mac-{}", fx.mac_id));
+    fx.settle().await;
+    fx.transport.reconnect();
+    // The one-off snapshots the Mac sends a second after it connected.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    phone.clear_queue();
+
+    fx.host
+        .agents
+        .lock()
+        .unwrap()
+        .push(sample_agent("codex:s2", "working"));
+    let delta: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+    assert_eq!(delta.upsert.len(), 1);
+    assert_eq!(delta.upsert[0].key, "codex:s2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_left_while_the_mac_was_off_the_broker_is_not_served_as_if_it_had_stayed() {
+    // The phone's session ended during the Mac's outage. The retained presence the Mac gets back says so, and the
+    // hello of the session that ended must not make the phone live again.
+    let (fx, mut phone) = with_agent().await;
+
+    fx.broker.drop_connection(&format!("mac-{}", fx.mac_id));
+    fx.settle().await;
+    phone.set_presence(false, false).await;
+    fx.transport.reconnect();
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    phone.clear_queue();
+
+    fx.host
+        .agents
+        .lock()
+        .unwrap()
+        .push(sample_agent("codex:s2", "working"));
+    assert!(!phone.gets(t::AGENTS_DELTA, 3 * SECOND).await);
+
+    // Back again, it is live only after a new hello, whose snapshot has everything.
+    phone.set_presence(true, true).await;
+    phone.hello().await;
+    let snap = snapshot(&mut phone).await;
+    assert_eq!(snap.agents.len(), 2);
+}
+
 // ---------------------------------------------------------------- follow
 
 #[tokio::test(start_paused = true)]

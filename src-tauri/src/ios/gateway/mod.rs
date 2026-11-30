@@ -617,7 +617,8 @@ pub(crate) struct PhoneRt {
     pub online: bool,
     pub foreground: bool,
     pub presence_ts: i64,
-    /// Time of the last accepted `hello` of the current online session.
+    /// Time of the last accepted `hello` of the current online session. The phone going offline ends it
+    /// (`apply_presence`); this Mac's own broker outage does not (`Actor::on_disconnected`).
     pub hello_at: Option<i64>,
     pub traffic_sync: bool,
     /// When this phone was last sent the usage ledger. It outlives the phone's `hello`s: the ledger is not sent at every
@@ -1088,6 +1089,7 @@ impl Actor {
     async fn on_connected(&mut self, via: String) {
         self.connected = true;
         self.last_error = None;
+        self.trace(format_args!("broker connected via {via}"));
         if (via == "tls" || via == "wss")
             && self.store.state.last_transport.as_deref() != Some(via.as_str())
         {
@@ -1114,17 +1116,24 @@ impl Actor {
     fn on_disconnected(&mut self, reason: String, auth_failed: bool) {
         self.connected = false;
         self.via = None;
+        let sessions = self.rt.values().filter(|rt| rt.hello_at.is_some()).count();
+        self.trace(format_args!(
+            "broker disconnected ({reason}); {sessions} phone(s) had said hello"
+        ));
         self.last_error = Some(if auth_failed {
             "Broker rejected the credentials (wrong username or password, or the plan's quota is used up)".to_string()
         } else {
             reason
         });
         // Presence is only trustworthy while connected; the retained messages come back after
-        // the next subscribe.
+        // the next subscribe. What a phone said in its `hello` stays: that handshake belongs to the phone's own session,
+        // which this Mac's outage did not end, and nothing would make the phone say hello again (its own link is intact,
+        // and the broker may not publish the Mac's will). Forgetting it left a phone that stayed in the foreground
+        // without any live update until it happened to reconnect. A phone whose session did end comes back with a
+        // presence that says offline, and that clears it (`PhoneRt::apply_presence`).
         for rt in self.rt.values_mut() {
             rt.online = false;
             rt.foreground = false;
-            rt.hello_at = None;
             rt.watches.clear();
         }
         self.presence_cache.clear();
@@ -1187,10 +1196,22 @@ impl Actor {
                 .insert(device.to_string(), presence.clone());
         }
         let was_live = self.is_live(device);
+        let before = self.rt.get(device).map(|rt| (rt.online, rt.foreground));
         if let Some(rt) = self.rt.get_mut(device) {
             // The phone's live views stay registered when it leaves the foreground: they are served only while it is
             // live (`tick_watch`), and the next `hello` forgets them.
             rt.apply_presence(&presence);
+        }
+        if let Some(rt) = self.rt.get(device) {
+            if before != Some((rt.online, rt.foreground)) {
+                self.trace(format_args!(
+                    "phone {} presence: online {}, foreground {}, live {}",
+                    agents::short_id(device),
+                    rt.online,
+                    rt.foreground,
+                    self.is_live(device)
+                ));
+            }
         }
         // The app reports "foreground" only after its first sync, so a phone that said hello
         // first counts as live only from here on: whatever changed in between (a new request
@@ -1317,6 +1338,11 @@ impl Actor {
             }
             t::RESYNC => {
                 let resync = body!(wire::Resync);
+                self.trace(format_args!(
+                    "phone {} asked for a fresh {}",
+                    agents::short_id(phone_id),
+                    resync.stream
+                ));
                 self.send_stream_snapshot(phone_id, &resync.stream);
             }
             t::PING => {
@@ -1604,6 +1630,15 @@ impl Actor {
             rt.watches.clear();
             rt.sent_streams.clear();
         }
+        let live = self.is_live(phone_id);
+        self.trace(format_args!(
+            "phone {} hello (app {}, lean agents {}, compression {}, binary {}); live now: {live}",
+            agents::short_id(phone_id),
+            hello.app_ver,
+            hello.lean_agents,
+            hello.compression,
+            hello.binary
+        ));
         self.send_hello_sync(phone_id, &hello.nonce);
         self.refresh_status();
     }
@@ -1637,6 +1672,10 @@ impl Actor {
     /// A stream without a baseline counts as different. The Agents list goes as a delta, not as a snapshot: the
     /// list is the large one, and the phone's own gap detection asks for a snapshot when a delta does not fit.
     fn catch_up(&mut self, phone_id: &str) {
+        self.trace(format_args!(
+            "phone {} became live: catching up",
+            agents::short_id(phone_id)
+        ));
         for stream in ["inbox", "agents", "follow", "slot", "away"] {
             self.sync_stream(phone_id, stream, true);
         }
@@ -1810,6 +1849,11 @@ impl Actor {
                     .map(|p| p.phone_id.clone())
                     .collect();
                 for phone_id in online {
+                    let live = self.is_live(&phone_id);
+                    self.trace(format_args!(
+                        "phone {} gets fresh snapshots after the broker link came back (live: {live})",
+                        agents::short_id(&phone_id)
+                    ));
                     for stream in ["inbox", "agents", "follow", "slot"] {
                         self.send_stream_snapshot(&phone_id, stream);
                     }
