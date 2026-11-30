@@ -41,6 +41,7 @@ const {
   lastSeen,
   allViewed,
   canSubmit,
+  picturesPending,
   submit,
   confirmRequest,
   confirmCanSubmit,
@@ -92,7 +93,7 @@ watch(wakeCancelButton, (button, previous) => {
       class="btn note-send"
       :class="noteAction === 'received' ? 'note-received' : 'btn-primary'"
       type="button"
-      :disabled="submitting"
+      :disabled="submitting || picturesPending"
       @click="submit"
     >
       <svg v-if="noteAction === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
@@ -132,7 +133,7 @@ watch(wakeCancelButton, (button, previous) => {
       v-if="armedDirective"
       class="btn btn-primary qr-send"
       type="button"
-      :disabled="submitting"
+      :disabled="submitting || picturesPending"
       @click="submit"
     >
       {{ submitting ? t("popup.inbox.sending") : t(`popup.quickReply.send.${armedDirective.kind}`) }}

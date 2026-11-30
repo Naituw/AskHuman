@@ -63,7 +63,9 @@
 
 - [ ] 整套回归放到后台跑一遍（约 2.5 小时，同一台模拟器同时只跑一个会话），确认除 Web 类外全绿；不要同步等它。只在 iOS 26.2 上验过，iOS 27 没跑
 - [ ] 这 14 条是测试的期望过期还是产品回退：目前只有各处注释里记的实测数值作依据，没有用基线构建（`07cfeff8` 以前）在同一台模拟器上对照过栏的实际尺寸
-- [ ] Web 类的超时：每次有几条等页面 60 秒没画出来而超时，失败的条目每次不同（整套里 4 条、单独跑那一类 2 条，不是同几条），看是模拟器负载还是页面确实偶发没画出来
+- [ ] Web 类的超时（2026-11-30 查明根因，怎么处理待用户定）：不是慢，也不是页面没画出来，是模拟器里的 `com.apple.WebKit.WebContent` 进程崩溃（SIGBUS）。App 收到「进程终止」后重载页面，但重启的新进程在启动时就崩（`dyld_sim` 读共享缓存、`launchd_sim` 记「crashed into the shared cache area」），WebKit 只在内部记「Error launching process」，不再回调 App，页面一直不就绪，直到 60 秒的看门狗把它让给原生渲染；测试同样等满 60 秒而失败。
+  证据：模拟器日志（`xcrun simctl spawn <UDID> log show --predicate 'subsystem == "com.naituw.humaninloop.ios" AND category == "web-markdown"'`，崩溃时刻另有 `WebProcessProxy::didClose: (web process 0 crash)`）与宿主的崩溃报告（`~/Library/Logs/DiagnosticReports/com.apple.WebKit.WebContent-*.ips`，崩在 JavaScriptCore 的 DFG 编译线程或主线程的字符串函数，地址落在没有权限的 `Dyld Private Memory` 区）。当天 13:19 起 65 次页面启动里 12 次崩过：6 次重载后恢复，6 次卡到看门狗。崩溃与页面内容无关（76、241、357、1276 个字符的页面都崩过），所以是模拟器 / 宿主的缺陷（iOS 26.2 运行时，macOS 27.2.1、Xcode 27.2），不在 App 里；真机上是否也会崩没有证据（崩溃报告只来自模拟器）。
+  可选做法（都还没动；第二条是对环境缺陷的重试，属变通，要用户批准）：整套跑完后在 iOS 27.x 模拟器上跑 Web 类看是否还崩；门禁加 `-retry-tests-on-failure`；不改任何东西，Web 类失败时用上面的日志判定是不是崩溃，只统计其余失败。
 
 ## 进行中：iOS 设置体验（已全部放出：Pages、公共组、Mac v0.18.0；剩放出后的检查）
 
