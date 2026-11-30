@@ -19,6 +19,8 @@ final class NoteMemberWaiter {
         macId = item.macId
     }
 
+    var isResolved: Bool { result != nil }
+
     func resolve(_ result: NotePageSendResult) {
         guard self.result == nil else { return }
         self.result = result
@@ -90,7 +92,8 @@ extension AppStore {
             // on their way to the store. Its history distinguishes that from a failed upload.
             if error as? BackendError == .unknownRequest, await backend.history().contains(where: { $0.id == item.id }) {
                 waiter.resolve(.finished)
-            } else {
+            } else if !waiter.isResolved {
+                reportRequestError(describeError?(error) ?? error.localizedDescription, for: noteVisit?.id ?? item.id)
                 waiter.resolve(.stopped(id: item.id, reason: error.localizedDescription))
             }
         }

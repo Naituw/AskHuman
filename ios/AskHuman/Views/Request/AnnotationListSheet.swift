@@ -17,25 +17,7 @@ struct AnnotationListSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        Button { open(row) } label: { AnnotationRowLabel(row: row) }
-                            .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                // The first one is the outermost, under the thumb: the one that takes something away.
-                                Button(role: .destructive) {
-                                    composer.removeAnnotation(id: row.id)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                                Button {
-                                    host.leaveTheList(for: .edit(row.id))
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .tint(.accentColor)
-                            }
-                            .accessibilityIdentifier("annotation-row-\(index)")
-                    }
+                    AnnotationListRows(composer: composer, leave: host.leaveTheList(for:))
                 } footer: {
                     Text("Tap a note to see its passage. Swipe left to edit or delete. Annotations are sent to the Agent with your answer.")
                 }
@@ -55,10 +37,34 @@ struct AnnotationListSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
+}
 
-    /// A passage the page found is shown; one it could not find (so there is nowhere to go) opens the note instead.
-    private func open(_ row: AnswerComposer.AnnotationRow) {
-        host.leaveTheList(for: row.number == nil ? .edit(row.id) : .reveal(row.id))
+private struct AnnotationListRows: View {
+    let composer: AnswerComposer
+    var prefix = "annotation-row"
+    var canReveal = true
+    let leave: (AnnotationHost.Departure) -> Void
+
+    var body: some View {
+        ForEach(Array(composer.annotationRows.enumerated()), id: \.element.id) { index, row in
+            Button { leave(row.number != nil && canReveal ? .reveal(row.id) : .edit(row.id)) } label: { AnnotationRowLabel(row: row) }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    // The first one is the outermost, under the thumb: the one that takes something away.
+                    Button(role: .destructive) {
+                        composer.removeAnnotation(id: row.id)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    Button {
+                        leave(.edit(row.id))
+                    } label: {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    .tint(.accentColor)
+                }
+                .accessibilityIdentifier("\(prefix)-\(index)")
+        }
     }
 }
 
@@ -89,5 +95,44 @@ private struct AnnotationRowLabel: View {
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct GroupAnnotationListSheet: View {
+    let cards: [InboxItem]
+    let hosts: NoteAnnotationHosts
+    let close: () -> Void
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let total = store.notePagePlan.annotationCount
+        NavigationStack {
+            List {
+                ForEach(cards) { item in
+                    if item.noteMode != .off, store.noteAllowsAnnotations(item),
+                       let composer = store.composer(for: item), !composer.annotations.isEmpty {
+                        let host = hosts[item.id]
+                        Section {
+                            AnnotationListRows(composer: composer, prefix: "annotation-row-\(item.requestId)", canReveal: host.page != nil) { destination in
+                                host.leaveTheList(for: destination)
+                                close()
+                            }
+                        } header: {
+                            Text(verbatim: item.noteTime).accessibilityIdentifier("annotation-section-\(item.requestId)")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(Text("Annotations · \(total)"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    ConfirmToolbarButton("Done", systemImage: "checkmark", action: close)
+                        .accessibilityIdentifier("annotation-list-done")
+                }
+            }
+            .onChange(of: total) { _, count in if count == 0 { close() } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

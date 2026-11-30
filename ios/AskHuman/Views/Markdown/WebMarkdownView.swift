@@ -3,7 +3,7 @@ import AHCore
 
 /// The Markdown body of a request, drawn by a web page that runs the same engine as the Mac popup
 /// (markdown-it, and Mermaid for diagrams), so that the same text looks the same on both. One view is
-/// one page and one web content process: a screen uses at most one, for its message.
+/// one page. A grouped visit reserves web views for at most four messages.
 ///
 /// The page is an optimisation of looks, never a requirement: when it cannot be used (it does not load,
 /// its process keeps dying, or `-AHWebMarkdown NO` was given) the native renderer draws the text and the

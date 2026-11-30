@@ -100,6 +100,10 @@ struct LaunchOptions {
     /// `-AHNotes 3`: the request `-AHOpen` names starts with this many notes written on its message (the number on the bar's
     /// "Annotations" button). It has to take notes: with `-AHScenario annotations`, or `-AHAnnotate YES`.
     var notes = 0
+    var noteGroups = false
+    var noteGroupArrival: Double?
+    var failNote: String?
+    var failNoteReason = "timeout"
     /// `-AHHistoryFail 1`: the next reads of a session's history get no answer from the (mock) Mac, that many times.
     var historyFail = 0
     /// `-AHHistoryDelay 1.5`: a read of a session's history takes this many real seconds (the pull's UI tests).
@@ -134,6 +138,10 @@ struct LaunchOptions {
         }
         if defaults.object(forKey: "AHLatency") != nil { latency = defaults.double(forKey: "AHLatency") }
         tab = defaults.string(forKey: "AHTab").flatMap(AppTab.init(rawValue:))
+        noteGroups = defaults.bool(forKey: "AHNoteGroups")
+        if defaults.object(forKey: "AHNoteGroupArrival") != nil { noteGroupArrival = defaults.double(forKey: "AHNoteGroupArrival") }
+        failNote = defaults.string(forKey: "AHFailNote")
+        failNoteReason = defaults.string(forKey: "AHFailNoteReason") ?? "timeout"
         openRequest = defaults.string(forKey: "AHOpen")
         openAgent = defaults.string(forKey: "AHOpenAgent")
         followAgent = defaults.string(forKey: "AHFollowAgent")
@@ -234,6 +242,12 @@ final class AppEnvironment {
                     await backend.simulateFollowEvent(kind: kind)
                 }
             }
+            if let delay = launch.noteGroupArrival {
+                Task {
+                    try await Task.sleep(for: .seconds(delay))
+                    await backend.simulateNoteGroupArrival()
+                }
+            }
             if let title = launch.arrival {
                 Task {
                     try? await Task.sleep(for: .seconds(launch.arrivalDelay))
@@ -251,6 +265,7 @@ final class AppEnvironment {
             if let autoAdvance = launch.autoAdvance { suite.set(autoAdvance, forKey: "ah.autoAdvance") }
             if let developerMode = launch.developerMode { suite.set(developerMode, forKey: "ah.developerMode") }
             store = AppStore(backend: backend, drafts: drafts, defaults: suite)
+            store.groupsNotes = launch.noteGroups
             if let step = launch.trafficStep.flatMap(TrafficReminderStep.init(rawValue:)) { store.trafficReminderStep = step }
             if let hold = launch.advanceHold { store.advanceTiming.hold = .seconds(hold) }
             if let settle = launch.advanceSettle { store.advanceTiming.settle = .seconds(settle) }
@@ -293,6 +308,7 @@ final class AppEnvironment {
         store.animatePageMove = { [weak store = store] change in
             if let store { RequestPageTransition.shared.move(in: store, change: change) } else { change() }
         }
+        store.describeError = { $0.userMessage }
         store.pageIsCovered = { PageEditing.isCovered }
         store.pageIsVisible = { PageEditing.isVisible }
         push = PushCoordinator(store: store, simulated: launch.mock)
@@ -308,6 +324,9 @@ final class AppEnvironment {
             if launch.maxControl { await backend.setOffersMaxControl(true) }
             if let reason = launch.failTask { await backend.setFailNextTask(reason) }
             await backend.setTaskAttachmentOptions(supported: !launch.noTaskAttachments, failUpload: launch.failTaskUpload)
+            if let request = launch.failNote {
+                await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, request), reason: launch.failNoteReason)
+            }
             if launch.annotate { await backend.allowAnnotations() }
         }
         await store.start()
@@ -327,8 +346,13 @@ final class AppEnvironment {
             for _ in 0..<50 where store.state.inbox.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
             if let item = store.state.inbox.first(where: { $0.requestId == request || $0.id == request }) {
                 store.open(macId: item.macId, requestId: item.requestId)
-                if launch.mock, launch.notes > 0, let composer = store.composer(for: item) {
-                    Self.seedNotes(launch.notes, in: composer)
+                if launch.mock, launch.notes > 0 {
+                    for card in store.noteVisit(for: item.id)?.members ?? [item] {
+                        if let composer = store.composer(for: card) {
+                            let quote = store.groupsNotes ? card.view?.ask?.message.text.prefix(5) : nil
+                            Self.seedNotes(launch.notes, in: composer, firstQuote: quote.map(String.init))
+                        }
+                    }
                 }
                 // The page is up: the request ends while it is being looked at.
                 if let seconds = launch.endAfter, let backend = mock {
@@ -380,9 +404,9 @@ final class AppEnvironment {
 
     /// Writes `count` notes on the message of a request, for the UI tests of the bar. They sit at made-up places, so the
     /// page finds the passage of some of them by their words and not of others; all of them count all the same.
-    private static func seedNotes(_ count: Int, in composer: AnswerComposer) {
+    private static func seedNotes(_ count: Int, in composer: AnswerComposer, firstQuote: String?) {
         for index in 0..<count {
-            composer.addAnnotation(start: index * 12, end: index * 12 + 5, quote: "users", note: "Note \(index + 1)")
+            composer.addAnnotation(start: index * 12, end: index * 12 + 5, quote: index == 0 ? firstQuote ?? "users" : "users", note: "Note \(index + 1)")
         }
     }
 }

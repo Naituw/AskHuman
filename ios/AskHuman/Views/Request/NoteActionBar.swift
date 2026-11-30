@@ -11,7 +11,10 @@ enum NoteAppearance {
 }
 
 struct NoteActionBar: View {
-    let composer: AnswerComposer
+    let annotationCount: Int
+    let uploadProgress: Double?
+    let isPreparingAttachments: Bool
+    let isAll: Bool
     let action: AnswerComposer.NoteAction
     let allowsAnnotations: Bool
     let busy: Bool
@@ -22,7 +25,7 @@ struct NoteActionBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let progress = composer.uploadProgress {
+            if let progress = uploadProgress {
                 ProgressView(value: progress).progressViewStyle(.linear)
             }
             GlassGroup(spacing: 8) {
@@ -34,7 +37,7 @@ struct NoteActionBar: View {
             }
             // The row is as tall as its buttons, not as tall as the room the bar is offered (as in `SendBar`).
             .fixedSize(horizontal: false, vertical: true)
-            .annotationBadge(count: composer.annotations.count, dimmed: !allowsAnnotations)
+            .annotationBadge(count: annotationCount, dimmed: !allowsAnnotations)
         }
         .pageMargins()
         .padding(.vertical, 10)
@@ -43,18 +46,19 @@ struct NoteActionBar: View {
 
     @ViewBuilder
     private var buttons: some View {
-        if !composer.annotations.isEmpty {
-            AnnotationBarButton(count: composer.annotations.count, action: onAnnotations)
+        if annotationCount > 0 {
+            AnnotationBarButton(count: annotationCount, action: onAnnotations)
                 .disabled(!allowsAnnotations || busy || ended)
                 .opacity(allowsAnnotations ? 1 : 0.5)
         }
         primaryButton
-            .disabled(ended || busy || connection != .ready || composer.isPreparingAttachments)
+            .disabled(ended || busy || connection != .ready || isPreparingAttachments)
             .accessibilityIdentifier("note-action")
     }
 
     @ViewBuilder
     private var primaryButton: some View {
+        // "Received" and "All received" are the quiet button (nothing to say); only a reply makes it solid.
         if action == .received {
             Button(action: onPress) { buttonLabel }
                 .buttonStyle(NoteReceivedStyle())
@@ -77,6 +81,7 @@ struct NoteActionBar: View {
 
     private var title: String {
         switch action {
+        case .received where isAll: return String(localized: "All received")
         case .received: return String(localized: "note.received", defaultValue: "Received")
         case .interject: return String(localized: "Interject")
         case .wake: return String(localized: "Wake")

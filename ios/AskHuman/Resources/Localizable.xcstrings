@@ -798,6 +798,16 @@
         }
       }
     },
+    "All received" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部已收到"
+          }
+        }
+      }
+    },
     "All your synced todos" : {
       "localizations" : {
         "zh-Hans" : {

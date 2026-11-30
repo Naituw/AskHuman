@@ -28,7 +28,9 @@ struct TodoAddRow: View {
             }
         }
         .id(Self.scrollID)
-        .onChange(of: picker.draftClearSerial) { _, _ in reveal.textView?.clearText() }
+        .onChange(of: picker.draftClearSerial) { _, _ in
+            if picker.addText.isEmpty { reveal.textView?.clearText() }
+        }
     }
 
     /// "Add todo" as a dashed line, which opens the input.

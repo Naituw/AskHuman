@@ -259,11 +259,28 @@ final class NotePageSendTests: XCTestCase {
         XCTAssertNil(store.receipt)
     }
 
+    func testArrowsUseOnePositionForTheVisitAfterItsOpenerLeaves() async {
+        let first = note(1), second = note(2), third = note(3)
+        var other = note(4)
+        other.view?.ask?.isNote = false
+        await open([first, second, other])
+        func destinations() -> [String] {
+            [-1, 1].compactMap { store.adjacentRequest(to: first.id, direction: $0) }
+        }
+        XCTAssertEqual(destinations(), [other.id])
+        await backend.replaceInboxForTest([third] + store.state.inbox)
+        await eventually { self.store.noteVisit?.members.count == 3 }
+        await backend.simulateFinishedElsewhere(requestId: first.requestId)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(first.id) == true }
+        XCTAssertEqual(destinations(), [other.id])
+    }
+
     func testOfflineAtSubmitStopsAtThatMemberWithoutConsumingItsDraft() async throws {
         let a = note(1), b = note(2), c = note(3)
         await open([a, b, c])
         let form = try XCTUnwrap(store.composer(for: b))
         form.setText("Still pending", question: 0)
+        store.describeError = { _ in "Localized connection error" }
         let first = sendPage()
         await waitForSending(a)
         await backend.setUnreachable([b.macId])
@@ -273,6 +290,19 @@ final class NotePageSendTests: XCTestCase {
         XCTAssertEqual(store.item(id: b.id)?.state, .pending)
         XCTAssertEqual(store.item(id: c.id)?.state, .pending)
         XCTAssertEqual(form.answers[0].text, "Still pending")
+        XCTAssertEqual(store.requestErrors[a.id], "Localized connection error")
+        XCTAssertNil(store.requestErrors[b.id])
+    }
+
+    func testBatchErrorWithoutAnOpenPageShowsTheLocalizedBanner() async {
+        let item = note(1)
+        await open([item])
+        store.inboxPath = []
+        store.describeError = { _ in "Localized connection error" }
+        await backend.setUnreachable([item.macId])
+        let result = await store.sendNoteBatch([item.id], wakeConsented: false)
+        XCTAssertEqual(result, .stopped(id: item.id, reason: BackendError.macOffline.localizedDescription))
+        XCTAssertEqual(store.banner?.subtitle, "Localized connection error")
     }
 
     func testModeTurningOffBeforeTheNextStepKeepsTheReplyOnItsCard() async throws {
