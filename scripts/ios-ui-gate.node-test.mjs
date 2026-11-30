@@ -149,10 +149,23 @@ test("the report lists the failures and the evidence, and says FAIL when a test 
   assert.match(report, /^门禁：FAIL（2 条失败）/);
   assert.match(report, /通过 2 · 失败 2 · 跳过 1 · 共 5 条 · 用时 2 小时 15 分/);
   assert.match(report, /AskHumanWebUITests\.testAPage {2}66\.3 s/);
-  assert.match(report, /测试进程重启 1 次/);
+  assert.match(report, /测试进程重启 1 次（失败或崩溃的用例之后/);
+  assert.doesNotMatch(report, /比失败数多/);
   assert.match(report, /WebContent 崩溃报告 1 份/);
   assert.match(report, /判断：.*很可能是模拟器的 WebContent 进程崩溃/);
   assert.match(report, /日志：\/tmp\/x\.log/);
+});
+
+test("a restart beyond the failures is called out as a crash outside any test", () => {
+  const summary = parseLog([
+    "Test Case '-[M.C testA]' started.",
+    "Test Case '-[M.C testA]' passed (1.0 seconds).",
+    "Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.",
+    "Test Case '-[M.C testB]' passed (1.0 seconds).",
+  ].join("\n"));
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.restarts, 1);
+  assert.match(formatReport({ summary, xcodebuildStatus: 0 }), /测试进程重启 1 次.*比失败数多 1 次/);
 });
 
 test("arguments: the simulator, the label, the flags and what goes to xcodebuild", () => {
