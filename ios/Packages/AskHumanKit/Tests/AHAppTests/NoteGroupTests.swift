@@ -1,0 +1,128 @@
+import XCTest
+import AHCore
+import AHProtocol
+import AHMock
+
+/// A note with an independently chosen wire timestamp, request ID and session.
+func groupNote(
+    _ id: String, at createdAt: Int64 = 0, macId: String = "home", projectKey: String = "repo",
+    agentKey: String? = "codex:session"
+) -> InboxItem {
+    let agent = AgentRef(kind: "display-kind", label: "Agent")
+    let project = ProjectRef(key: projectKey, name: "Project")
+    let text = "Message \(id)"
+    let view = RequestView(
+        id: id, kind: "ask", createdAt: createdAt, agent: agent, project: project, agentKey: agentKey,
+        source: "test", contentHash: id, ask: AskView(
+            isMarkdown: true, message: MessageView(text: text, files: []), questions: [question("", "Received")],
+            selectOnly: true, single: true, isNote: true
+        )
+    )
+    let summary = RequestSummary(
+        id: id, kind: view.kind, project: project, agent: agent, createdAt: createdAt, preview: text,
+        contentHash: id, size: 10
+    )
+    return InboxItem(
+        macId: macId, macName: macId, requestId: id, summary: summary, view: view,
+        receivedAt: Date(timeIntervalSince1970: 0), unread: false, state: .pending
+    )
+}
+
+final class NoteGroupTests: XCTestCase {
+    func testKeyUsesTheKindAndEntireSessionFromTheFullRequest() throws {
+        let item = groupNote("note", agentKey: "codex:remote:session")
+        let key = try XCTUnwrap(NoteGroupKey(item))
+        XCTAssertEqual(key.macId, item.macId)
+        XCTAssertEqual(key.projectKey, item.summary.project.key)
+        XCTAssertEqual(key.agentKind, "codex")
+        XCTAssertEqual(key.sessionId, "remote:session")
+    }
+
+    func testAnIncompleteKeyCannotGroupANote() {
+        let incomplete: [String?] = [nil, "", "codex", ":session", " \t:session", "codex:", "codex: \n"]
+        for key in incomplete {
+            XCTAssertNil(NoteGroupKey(groupNote("note", agentKey: key)), String(describing: key))
+        }
+        var noProject = groupNote("note")
+        noProject.summary.project.key = " \n"
+        XCTAssertNil(NoteGroupKey(noProject))
+    }
+
+    func testMacProjectAndAgentEachScopeTheSessionID() throws {
+        let items = [
+            groupNote("a"), groupNote("a", macId: "office"), groupNote("b", projectKey: "other"),
+            groupNote("c", agentKey: "claude:session"), groupNote("d", agentKey: "codex:other")
+        ]
+        let keys = try items.map { try XCTUnwrap(NoteGroupKey($0)) }
+        XCTAssertEqual(Set(keys).count, items.count)
+        XCTAssertEqual(projectNoteGroups(items) { _ in false }.rows.map(\.id), items.map(\.id))
+    }
+
+    func testTheSecondNoteFoldsAcrossAQuestionAtTheOldestNotesPosition() throws {
+        let older = groupNote("older", at: 1)
+        var question = groupNote("question", at: 2)
+        question.view?.ask?.isNote = false
+        let newer = groupNote("newer", at: 3)
+
+        let single = try XCTUnwrap(projectNoteGroups([older]) { _ in false }.rows.first)
+        XCTAssertFalse(single.isGroup)
+        XCTAssertEqual(single.count, 1)
+        XCTAssertEqual(single.anchor, single.newest)
+        let section = projectNoteGroups([newer, question, older]) { _ in false }
+        XCTAssertEqual(section.rows.map(\.id), [question.id, older.id])
+        let row = try XCTUnwrap(section.rowByMemberID[newer.id])
+        XCTAssertEqual(section.rowByMemberID[older.id], row)
+        XCTAssertEqual(section.rowByMemberID[question.id]?.members, [question])
+        XCTAssertNil(section.rowByMemberID["home/missing"])
+        XCTAssertTrue(row.isGroup)
+        XCTAssertEqual(row.count, 2)
+        XCTAssertEqual(row.members, [older, newer])
+        XCTAssertEqual(row.anchor, older)
+        XCTAssertEqual(row.newest.summary.preview, newer.summary.preview)
+    }
+
+    func testTiedTimestampsUseRequestIDForBothTheAnchorAndThePreview() throws {
+        let a = groupNote("a"), b = groupNote("b"), c = groupNote("c")
+        let other = groupNote("other", agentKey: nil)
+        let section = projectNoteGroups([b, a, other, c]) { _ in false }
+        XCTAssertEqual(section.rows.map(\.id), [a.id, other.id])
+        let row = try XCTUnwrap(section.rows.first)
+        XCTAssertEqual(row.members, [a, b, c])
+        XCTAssertEqual(row.newest, c)
+    }
+
+    func testRequestsWithoutAFullyIdentifiedNoteEachKeepTheirOwnRow() {
+        var question = groupNote("question")
+        question.view?.ask?.isNote = false
+        var confirm = groupNote("confirm")
+        confirm.summary.kind = "confirm"
+        confirm.view = MockData.sessionHistoryConfirm(id: "confirm", key: "codex:session")
+        var summary = groupNote("summary")
+        summary.view = nil
+        let items = [question, confirm, summary, groupNote("missing", agentKey: nil), groupNote("blank", agentKey: "")]
+        XCTAssertTrue(items.allSatisfy { NoteGroupKey($0) == nil })
+        XCTAssertEqual(projectNoteGroups(items) { _ in false }.rows.map(\.members), items.map { [$0] })
+    }
+
+    func testRowFlagsIncludeEveryMemberAndStayWithinTheirRow() throws {
+        let older = groupNote("old", at: 1)
+        var sending = groupNote("sending", at: 2)
+        sending.state = .sending(clientMsgId: "sent", since: sending.receivedAt)
+        var failed = groupNote("failed", at: 3)
+        failed.state = .failed(clientMsgId: "refused", reason: "needsWake")
+        failed.unread = true
+        let newer = groupNote("new", at: 4)
+        let other = groupNote("other", at: 5, agentKey: "codex:other")
+        let section = projectNoteGroups([other, newer, failed, sending, older]) { $0.id == sending.id }
+        let row = try XCTUnwrap(section.rowByMemberID[older.id])
+        XCTAssertTrue(row.unread)
+        XCTAssertTrue(row.hasDraft)
+        XCTAssertTrue(row.isSending)
+        XCTAssertTrue(row.hasFailure)
+        let single = try XCTUnwrap(section.rowByMemberID[other.id])
+        XCTAssertFalse(single.unread)
+        XCTAssertFalse(single.hasDraft)
+        XCTAssertFalse(single.isSending)
+        XCTAssertFalse(single.hasFailure)
+    }
+}
