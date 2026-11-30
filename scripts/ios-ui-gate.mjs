@@ -235,7 +235,13 @@ export function formatReport({ meta, summary, xcodebuildStatus, web, crashReport
   const counts = `通过 ${summary.passed} · 失败 ${summary.failed} · 跳过 ${summary.skipped} · 共 ${summary.cases} 条`;
   lines.push(`  ${counts}${elapsedSeconds != null ? ` · 用时 ${minutes(elapsedSeconds)}` : ""}`);
   if (meta?.device) lines.push(`  ${meta.device}${meta.tools ? ` · ${meta.tools}` : ""}`);
-  if (summary.restarts > 0) lines.push(`  测试进程重启 ${summary.restarts} 次（xcodebuild 报告意外退出、崩溃或超时；当时在跑的用例记为失败）`);
+  if (summary.restarts > 0) {
+    // xcodebuild restarts the test runner after a failed or crashed test and goes on with the rest, so a restart per
+    // failure is normal (every failure of four earlier runs had exactly one); a restart beyond that was a crash or a
+    // timeout outside any test.
+    const extra = summary.restarts - summary.failed;
+    lines.push(`  测试进程重启 ${summary.restarts} 次（失败或崩溃的用例之后 xcodebuild 会重启它再接着跑）${extra > 0 ? `；比失败数多 ${extra} 次，多出的是用例之外的崩溃或超时，看日志里的 Restarting 行` : ""}`);
+  }
   if (summary.failed > 0) {
     lines.push("失败的用例：");
     for (const f of summary.failures) {
@@ -263,7 +269,7 @@ export function formatEvent(event) {
     const skipped = event.skipped > 0 ? ` · 跳过 ${event.skipped}` : "";
     return `${event.failures > 0 ? "✗" : "✓"} ${event.name}：${event.tests} 条${skipped} · ${event.failures} 失败 · ${Math.round(event.seconds)} s`;
   }
-  if (event.kind === "restart") return "! 测试进程意外退出，xcodebuild 正在重启它";
+  if (event.kind === "restart") return "! 测试进程已重启（失败或崩溃的用例之后 xcodebuild 会这样），接着跑后面的用例";
   return "";
 }
 
