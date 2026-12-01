@@ -1,0 +1,319 @@
+import { computed, nextTick, shallowRef, type Ref } from "vue";
+import { popupInboxActivate, popupShowWindow } from "../../lib/ipc";
+import type { PopupInboxRequest } from "../../lib/types";
+import type { View } from "./inboxCollapse";
+import { emptyVisitRegistry, reconcileVisitKeys, type VisitRegistry } from "./inboxVisits";
+import type { HeldPage, PageProjection, PageRow } from "./noteGroups";
+
+export interface HostDeclaration {
+  visitKey: string;
+  representativeId: string;
+  orderedPendingIds: readonly string[];
+}
+export const supersededActivation = Symbol("superseded popup activation");
+type Activation = Promise<void | typeof supersededActivation>;
+
+export function sameDeclaration(a: HostDeclaration | null, b: HostDeclaration) {
+  return a !== null && a.visitKey === b.visitKey && a.representativeId === b.representativeId
+    && a.orderedPendingIds.length === b.orderedPendingIds.length
+    && a.orderedPendingIds.every((id, i) => id === b.orderedPendingIds[i]);
+}
+
+export function createDeclarationLedger() {
+  let completed: HostDeclaration | null = null;
+  return {
+    invalidate() { completed = null; },
+    async declare(wanted: HostDeclaration, expect: () => HostDeclaration | null,
+      activate: (id: string, page?: readonly string[]) => Promise<void>, force: boolean) {
+      if (!force && sameDeclaration(completed, wanted)) return true;
+      completed = null;
+      const { representativeId, orderedPendingIds } = wanted;
+      const current = () => sameDeclaration(expect(), wanted);
+      // In a mixed row all non-representatives are notes. A note-only successor
+      // uses the same order while it takes over from a mixed row.
+      for (const id of orderedPendingIds) {
+        if (id === representativeId) continue;
+        await activate(id);
+        if (!current()) return false;
+      }
+      await activate(representativeId, orderedPendingIds.length === 1 ? undefined : orderedPendingIds);
+      if (!current()) return false;
+      completed = wanted;
+      return true;
+    },
+  };
+}
+
+const mixed = (row: PageRow | undefined) => row !== undefined && row.askId !== null && row.noteIds.length > 0;
+
+export function holdVisiblePage(row: PageRow | undefined, arriving: PageRow | undefined, visibleKey: string | undefined): HeldPage | null {
+  if (!row || row.askId === null || !row.noteIds.length || row.sessionKey === null || visibleKey === undefined) return null;
+  if (!arriving || arriving.askId === null || arriving.askId === row.askId || arriving.sessionKey !== row.sessionKey) return null;
+  return { visitKey: visibleKey, sessionKey: row.sessionKey, askId: row.askId, memberIds: row.memberIds };
+}
+
+export function retainHeldPage(held: HeldPage, live: PageProjection, target: string | null, expanded: boolean) {
+  if (!expanded || target === null || live.byMember.get(target) !== live.byMember.get(held.askId)) return false;
+  const row = live.byMember.get(held.askId);
+  if (!row || !row.noteIds.some(id => held.memberIds.includes(id))) return false;
+  return Array.from(live.byRowKey.values()).some(other => other.sessionKey === held.sessionKey && other.askId !== null && other.askId !== held.askId);
+}
+
+type Intent =
+  | { kind: "registry" | "idle" | "advance" | "collapsed" }
+  | { kind: "snapshot"; requests: readonly PopupInboxRequest[]; focused?: string | null;
+      open: (requests: readonly PopupInboxRequest[], id: string, explicit: boolean) => Promise<void> }
+  | { kind: "snapshotFocus"; id: string; open: (id: string) => Promise<void> }
+  | { kind: "beforeAdd"; show: PopupInboxRequest }
+  | { kind: "add"; id: string; previousRow: PageRow | undefined; fresh: boolean }
+  | { kind: "arrivalShown"; id: string; mark: () => void }
+  | { kind: "factsChanged"; previousRow: PageRow | undefined }
+  | { kind: "removed" | "rest" | "ready" | "showReady"; id: string }
+  | { kind: "activate" | "browsed"; id: string; requested?: string }
+  | { kind: "leave" | "claimLeave"; previousRow: PageRow; staying: readonly string[]; reanchor: boolean }
+  | { kind: "foreground"; returned: boolean };
+
+export function useInboxPresentation(deps: {
+  requests: Readonly<Ref<PopupInboxRequest[]>>;
+  view: Readonly<Ref<View>>;
+  look: Readonly<Ref<View>>;
+  visible: () => boolean;
+  selection: (active: string | null) => string | null;
+  projection: () => PageProjection;
+  project: (pending: readonly PopupInboxRequest[], order?: readonly string[], lock?: HeldPage | null) => PageProjection;
+  mounted: () => readonly PopupInboxRequest[];
+  reservedKeys: () => ReadonlySet<string>;
+  editingMember: () => string | null;
+  bindVisits: (keys: ReadonlyMap<string, string>, mounted: readonly PopupInboxRequest[]) => void;
+  terminal: (id: string) => boolean;
+  ready: (id: string) => boolean;
+  removeEnded: (id: string) => void;
+  markSeen: (id: string) => void;
+  enqueue: (work: () => Promise<unknown>) => Promise<void>;
+  nativeActivation: (activate: () => Promise<void>) => Promise<void>;
+  syncPreview: (id: string) => Promise<void> | undefined;
+  foreground: () => boolean;
+}) {
+  const state = shallowRef<{
+    active: string | null;
+    lastBrowsed: { id: string; key: string | undefined } | null;
+    registry: VisitRegistry;
+    held: HeldPage | null;
+  }>({ active: null, lastBrowsed: null, registry: emptyVisitRegistry, held: null });
+  const active = computed(() => state.value.active);
+  const visitKeys = computed(() => state.value.registry.byMember);
+  const held = computed(() => state.value.held);
+  const lastBrowsed = computed(() => state.value.lastBrowsed?.id ?? null);
+  const selected = computed(() => deps.selection(active.value));
+  const ledger = createDeclarationLedger();
+  const reportedReady = new Set<string>();
+  // Live facts include terminal notifications received during a native call,
+  // while the paint projection can still retain cards for an outgoing motion.
+  const live = (lock = held.value) => deps.project(deps.requests.value.filter(({ requestId }) => !deps.terminal(requestId)), undefined, lock);
+  const rowFor = (id: string | null, projection = deps.projection()) => id === null ? undefined : projection.byMember.get(id);
+  const representativeOf = (id: string) => rowFor(id)!.representativeId;
+  const membersOf = (id: string) => (rowFor(id)?.memberIds ?? [id]).filter(member => member === id || !deps.terminal(member));
+  const exists = (id: string) => deps.requests.value.some(r => r.requestId === id);
+  const pending = (id: string) => !deps.terminal(id) && exists(id);
+  const noLongerPending = (e: unknown) => String(e).includes("no longer pending");
+
+  function registry(representative?: string) {
+    const mounted = deps.mounted();
+    const previous = state.value;
+    const key = previous.active !== null && deps.visible() ? visitKeys.value.get(previous.active) ?? null : null;
+    const rows = deps.projection().projects.flatMap(project => project.rows);
+    const keys = reconcileVisitKeys(previous.registry, rows, new Set(mounted.map(req => req.requestId)), key, deps.reservedKeys(), deps.editingMember());
+    const last = previous.lastBrowsed;
+    const lastBrowsed = representative !== undefined ? { id: representative, key: keys.byMember.get(representative) }
+      : last && { ...last, key: keys.byMember.get(last.id) ?? last.key };
+    state.value = { ...previous, active: representative ?? previous.active, registry: keys, lastBrowsed };
+    deps.bindVisits(keys.byMember, mounted);
+  }
+
+  function publish(id: string | null, browse: boolean) {
+    const previous = state.value;
+    const last = previous.lastBrowsed;
+    if (previous.active === id && (!browse || (last?.id ?? null) === id)) return;
+    state.value = { ...previous, active: id,
+      lastBrowsed: browse ? id === null ? null : { id, key: visitKeys.value.get(id) } : last };
+  }
+
+  function releaseHold(target: string | null, expanded = deps.view.value === "expanded") {
+    if (!held.value || retainHeldPage(held.value, live(), target, expanded)) return false;
+    state.value = { ...state.value, held: null };
+    return true;
+  }
+
+  function activateHost(id: string, page?: readonly string[]) {
+    return deps.nativeActivation(() => popupInboxActivate(id, page));
+  }
+
+  async function legacyNotes(id: string) {
+    ledger.invalidate();
+    for (const member of membersOf(id)) {
+      if (member === id || deps.terminal(member)) continue;
+      try { await activateHost(member); }
+      catch (e) {
+        if (!noLongerPending(e)) throw e;
+        deps.removeEnded(member);
+      }
+    }
+    await activateHost(id, membersOf(id));
+  }
+
+  function legacyClaim(id: string, page?: readonly string[]) {
+    ledger.invalidate();
+    return activateHost(id, page);
+  }
+
+  function desired(id: string, lock?: HeldPage | null): HostDeclaration | null {
+    const row = rowFor(id, live(lock));
+    if (!row) return null;
+    // Opening a singleton can precede its first mount. Mixed rows are prepared,
+    // or already overlap the displayed visit.
+    const key = row.memberIds.map(member => visitKeys.value.get(member)).find(key => key !== undefined) ?? id;
+    return { visitKey: key, representativeId: row.representativeId, orderedPendingIds: row.memberIds };
+  }
+
+  async function mixedClaim(id: string, force: boolean, lock?: null): Activation {
+    const target = desired(id, lock);
+    if (target === null) return supersededActivation;
+    try {
+      const declared = await ledger.declare(target, () => desired(id, lock), activateHost, force);
+      if (!declared) return supersededActivation;
+    } catch (e) {
+      if (!noLongerPending(e)) throw e;
+      // The terminal event owns request removal and supplies the winner.
+      return supersededActivation;
+    }
+  }
+
+  async function refresh(visit: string | undefined, declaration: Activation, checkPending: boolean) {
+    const result = await declaration;
+    await nextTick();
+    const id = active.value;
+    if (result !== supersededActivation && id !== null && (!checkPending || pending(id))
+      && deps.foreground() && deps.view.value === "expanded" && visitKeys.value.get(id) === visit) await deps.syncPreview(id);
+  }
+
+  function reconcilePresentation(intent: Intent): Activation | undefined {
+    const current = active.value;
+    const leaving = intent.kind === "leave" || intent.kind === "claimLeave";
+    const before = intent.kind === "add" || intent.kind === "factsChanged" || leaving ? intent.previousRow : rowFor(current);
+    const next = rowFor(intent.kind === "activate" ? intent.requested ?? intent.id : leaving ? intent.staying[0] : current);
+    const mixedChange = mixed(before) || mixed(next);
+    switch (intent.kind) {
+      case "registry": registry(); break;
+      case "snapshot": {
+        if (current !== null) break;
+        const pending = intent.requests.filter(({ requestId }) => !deps.terminal(requestId));
+        const full = deps.project(pending, pending.map(request => request.project));
+        if (!Array.from(full.byRowKey.values()).some(mixed)) break;
+        const focused = intent.focused && full.byMember.has(intent.focused) ? intent.focused : null;
+        return intent.open(pending, focused ?? pending[0].requestId, focused !== null);
+      }
+      case "snapshotFocus":
+        // Folding a snapshot into the visible visit preserves its current input focus.
+        if (!mixedChange || next !== rowFor(intent.id)) return intent.open(intent.id);
+        break;
+      case "beforeAdd": {
+        if (held.value || !deps.visible() || !mixed(before)) break;
+        const { show } = intent;
+        const candidate = deps.project([...deps.requests.value, show], deps.projection().projects.map(project => project.path).concat(show.project));
+        const lock = holdVisiblePage(before, candidate.byMember.get(show.requestId), visitKeys.value.get(current!));
+        if (lock) state.value = { ...state.value, held: lock };
+        break;
+      }
+      case "add":
+      case "factsChanged": {
+        releaseHold(current);
+        if (current === null || !exists(current) || deps.look.value !== "expanded" || (mixedChange && !pending(current))) break;
+        const row = rowFor(current)!;
+        const joins = intent.kind === "add" && intent.fresh && !deps.terminal(intent.id)
+          && row.memberIds.length > 1 && row.memberIds.includes(intent.id);
+        if (joins) deps.markSeen(intent.id);
+        if (mixedChange) {
+          if (before?.representativeId === row.representativeId && before.memberIds.length === row.memberIds.length
+            && before.memberIds.every((id, i) => id === row.memberIds[i])) break;
+          registry(row.representativeId !== current ? row.representativeId : undefined);
+          return mixedClaim(row.representativeId, false);
+        }
+        if (joins) return legacyNotes(current);
+        break;
+      }
+      case "arrivalShown":
+        if (current === intent.id || (mixedChange && next!.memberIds.includes(intent.id))) intent.mark();
+        break;
+      case "activate": {
+        const requested = intent.requested ?? intent.id;
+        if (held.value && !retainHeldPage(held.value, live(), requested, deps.view.value === "expanded")) {
+          return mixedClaim(requested, true, null);
+        }
+        if (mixedChange) return mixedClaim(representativeOf(requested), true);
+        return membersOf(intent.id).length > 1 ? legacyNotes(intent.id) : legacyClaim(intent.id);
+      }
+      case "browsed": {
+        const requested = intent.requested ?? intent.id;
+        if (releaseHold(requested)) registry(representativeOf(requested));
+        else publish(intent.id, true);
+        break;
+      }
+      case "rest": publish(intent.id, false); break;
+      case "removed": {
+        releaseHold(current);
+        reportedReady.delete(intent.id);
+        const last = state.value.lastBrowsed;
+        if (last?.id === intent.id) state.value = { ...state.value, lastBrowsed: null };
+        break;
+      }
+      case "collapsed": releaseHold(current, false); break;
+      case "idle":
+        publish(null, true);
+        releaseHold(null);
+        ledger.invalidate();
+        break;
+      case "advance": publish(null, false); break;
+      case "leave": {
+        releaseHold(intent.staying[0]);
+        const id = representativeOf(intent.staying[0]);
+        if (mixedChange) registry(id);
+        else if (intent.reanchor) publish(id, true);
+        break;
+      }
+      case "claimLeave":
+        if (mixedChange) return mixedClaim(representativeOf(intent.staying[0]), false);
+        if (intent.reanchor) return legacyClaim(intent.staying[0], intent.staying);
+        break;
+      case "ready": {
+        const { id } = intent;
+        const takesOver = !mixedChange && current !== id && deps.look.value === "expanded"
+          && next && next.memberIds.length > 1 && next.representativeId === id && !deps.terminal(id);
+        if (takesOver) publish(id, true);
+        void deps.enqueue(async () => {
+          if (!exists(id) || active.value !== id) return;
+          if (takesOver) {
+            await legacyClaim(id, membersOf(id));
+            await deps.syncPreview(id);
+          }
+          await reconcilePresentation({ kind: "showReady", id });
+        });
+        break;
+      }
+      case "showReady": {
+        if (!deps.ready(intent.id) || (mixedChange && (reportedReady.has(intent.id) || !pending(intent.id)))) break;
+        reportedReady.add(intent.id);
+        return popupShowWindow(intent.id);
+      }
+      case "foreground": {
+        if (current === null || deps.view.value !== "expanded" || !deps.foreground() || !pending(current) || !next!.noteIds.length) break;
+        const visit = visitKeys.value.get(current);
+        const claim = mixedChange ? intent.returned && mixedClaim(current, true)
+          : membersOf(current).length > 1 ? legacyNotes(current) : legacyClaim(current);
+        if (claim) return refresh(visit, claim, mixedChange);
+        break;
+      }
+    }
+  }
+
+  return { active, selected, lastBrowsed, visitKeys, held, reconcilePresentation };
+}
