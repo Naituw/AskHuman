@@ -13,6 +13,7 @@ const {
   questionAsMessage,
   currentQuestion,
   annotationTarget,
+  vAnnotationRoot,
   messageText,
   projectPath,
   viewSource,
@@ -48,6 +49,7 @@ const {
   <template v-if="showDescription">
     <MarkdownContent
       v-if="messageText && request?.isMarkdown && !viewSource"
+      v-annotation-root="annotationTarget === 'message'"
       :source="messageText"
       :base-directory="projectPath"
       :class="{ 'note-message': isNote }"
@@ -57,6 +59,7 @@ const {
     />
     <pre
       v-else-if="messageText"
+      v-annotation-root="annotationTarget === 'message'"
       class="plain-body"
       :class="{ 'note-message': isNote }"
       :data-note-member="onGroupPage ? popupRequestId : undefined"
@@ -68,6 +71,7 @@ const {
     <template v-else-if="questionAsMessage">
       <MarkdownContent
         v-if="request?.isMarkdown && !viewSource"
+        v-annotation-root="annotationTarget === 'question'"
         :source="currentQuestion?.message ?? ''"
         :base-directory="projectPath"
         :data-note-member="onGroupPage ? popupRequestId : undefined"
@@ -76,6 +80,7 @@ const {
       />
       <pre
         v-else
+        v-annotation-root="annotationTarget === 'question'"
         class="plain-body"
         :data-note-member="onGroupPage ? popupRequestId : undefined"
         :data-find-seg="`${findPrefix}q-0-msg`"

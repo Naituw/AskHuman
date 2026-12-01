@@ -2,7 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 import { usePopupContext, type PopupMemberEntry } from "./context";
-import type { NoteGroupLink } from "./noteGroupLink";
+import { noteMemberOf, type NoteGroupLink } from "./noteGroupLink";
 import { frozenMainStyle } from "./usePreviewDivider";
 import MemberProvider from "./MemberProvider.vue";
 import PopupFrame from "./PopupFrame.vue";
@@ -51,6 +51,19 @@ watch([renderedCores, contentEl], ([cores, el], [previous]) => {
 onBeforeUnmount(() => {
   for (const ctx of renderedCores.value) ctx.contentRef.value = null;
 });
+
+function onMarkdownContentUpdated(event: Event) {
+  const memberId = noteMemberOf(event.target);
+  if (memberId !== null) {
+    readyMembers.value.find(member => member.id === memberId)!.contexts.ctx.reapplyAnnotations();
+  } else if (renderedCores.value.length === 1) {
+    renderedCores.value[0].reapplyAnnotations();
+  } else if ((event.target as HTMLElement).hasAttribute("data-annotation-root")) {
+    // Hidden group cards have no member marker, but can still finish rendering Markdown.
+    renderedCores.value.find(ctx => ctx.annotationRoot() === event.target)!.reapplyAnnotations();
+  }
+  page.value.refreshFind();
+}
 
 // Legacy note groups still draw their cards and floating layers into the oldest note's shell.
 function isGroupShell(group?: NoteGroupLink) {
@@ -116,7 +129,7 @@ const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.co
     :set-content-ref="setContentRef"
     :on-scroll="page.onScroll"
     :on-content-wheel="page.onContentWheel"
-    :on-markdown-content-updated="page.onMarkdownContentUpdated"
+    :on-markdown-content-updated="onMarkdownContentUpdated"
   >
     <template #flash-overlay>
       <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">

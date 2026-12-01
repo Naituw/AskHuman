@@ -15,6 +15,7 @@ const {
   showDescription,
   questionAsMessage,
   annotationTarget,
+  vAnnotationRoot,
   questionHeaderLabel,
   qHeaderRef,
   transitionName,
@@ -57,6 +58,7 @@ const {
       <!-- A question that stands in for the Message is drawn by MessageSection, above the files. -->
       <MarkdownContent
         v-if="!questionAsMessage && request?.isMarkdown && !viewSource && currentQuestion?.message"
+        v-annotation-root="annotationTarget === 'question'"
         :source="currentQuestion.message"
         :base-directory="projectPath"
         :data-find-seg="`q-${current}-msg`"
@@ -64,6 +66,7 @@ const {
       />
       <pre
         v-else-if="!questionAsMessage && currentQuestion?.message"
+        v-annotation-root="annotationTarget === 'question'"
         class="plain-body"
         :data-find-seg="`q-${current}-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"

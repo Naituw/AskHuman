@@ -11,7 +11,7 @@ defineProps<{
   setContentRef: (el: HTMLElement | null) => void;
   onScroll: (event: Event) => void;
   onContentWheel: (event: WheelEvent) => void;
-  onMarkdownContentUpdated: () => void;
+  onMarkdownContentUpdated: (event: Event) => void;
 }>();
 </script>
 

@@ -2,7 +2,7 @@ import { inboxDropPoint } from "./inboxCoordinates";
 // 弹窗核心域：请求/确认状态、按题作答、纵向/顺序导航、键盘快捷键、初始化与生命周期。
 // 语音 / 附件 / 自更新三个子域拆在 useSpeech / useAttachments / useUpdateState，由此处接线。
 // 各 UI 区块子组件经 providePopupContext 注入本上下文（见 context.ts）。
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
 import type { CompletionFeedback } from "./inboxTransition";
 import { useI18n } from "vue-i18n";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -291,11 +291,7 @@ export function usePopupCore(scope?: PopupScope) {
   const fileRef = ref<HTMLInputElement | null>(null);
   // 多问题纵向列表：滚动容器（IntersectionObserver root）+ 每题卡片 + 每题底部哨兵 + 每题缩略图容器。
   const contentRef = ref<HTMLElement | null>(null);
-  // On a note group page the cards of every member sit in one scroll area, the shell's: this request's notes are looked
-  // for in its own card, its floating layers measure against the page, and its text is named apart from the other cards'.
   const onGroupPage = computed(() => scope?.group?.onPage.value === true);
-  const cardScopeRef = computed(() => onGroupPage.value ? scope!.group!.slot.value : contentRef.value);
-  const pageContentRef = computed(() => onGroupPage.value ? scope!.group!.scroller.value : contentRef.value);
   const findPrefix = computed(() => onGroupPage.value ? memberFindPrefix(scope!.requestId) : "");
   /** The wake confirmation is up: this note's own, or its page's, which stands over every card. */
   const wakeAsked = computed(() => showWakeConfirm.value || (onGroupPage.value && scope!.group!.wakeOpen.value));
@@ -479,8 +475,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function composerGeometry(i: number): ComposerDockGeometry | null {
-    // On a note group page the viewport the field is seen in is the page's, not this member's own (hidden) scroll area.
-    const root = pageContentRef.value;
+    const root = contentRef.value;
     const anchor = composerAnchorRefs.value[i];
     if (!root || !anchor) return null;
     const viewport = root.getBoundingClientRect();
@@ -2312,9 +2307,10 @@ export function usePopupCore(scope?: PopupScope) {
     if (whatsNext.value || questions.value.length !== 1) return null;
     return questions.value[0].message?.trim() ? "question" : null;
   });
+  const annotationRootEl = shallowRef<HTMLElement | null>(null);
   const annotations = useAnnotations({
     target: annotationTarget,
-    contentRef: cardScopeRef,
+    annotationRootEl,
     submitWithBareEnter,
     insertNewline: insertNewlineInFocusedTextarea,
     suspended: () =>
@@ -2381,11 +2377,6 @@ export function usePopupCore(scope?: PopupScope) {
     restoreNotes: annotations.restoreAnnotations,
     growInput: (index) => autoGrow(index),
   });
-  /** The page's markdown was redrawn (image, Mermaid, source view): notes find their text again, then find repaints. */
-  function onMarkdownContentUpdated() {
-    annotations.reapplyAnnotations();
-    find.refreshFind();
-  }
   // The source view swaps the text under the notes; they look for their passages in the new one.
   watch(viewSource, () => void nextTick(annotations.reapplyAnnotations));
 
@@ -3293,7 +3284,6 @@ export function usePopupCore(scope?: PopupScope) {
     clearNoteReply,
     focusNoteReply,
     onGroupPage,
-    pageContentRef,
     findPrefix,
     qHeaderRef,
     onFileChange,
@@ -3402,7 +3392,6 @@ export function usePopupCore(scope?: PopupScope) {
     // The line that says this card came up with an abandoned ask's unsent content (spec popup-draft-on-cancel D7)
     draftNotice: draftLoad.draftNotice,
     dismissDraftNotice: draftLoad.dismissDraftNotice,
-    onMarkdownContentUpdated,
     // 设置向导提示条
     setupHint,
     setupHintAct,
