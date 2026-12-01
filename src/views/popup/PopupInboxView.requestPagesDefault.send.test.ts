@@ -1,4 +1,6 @@
+import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
+import { isMac } from "../../lib/platform";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, holdSubmissions, noteToSend } from "./requestPageSend.testkit";
 
@@ -48,5 +50,41 @@ describe("legacy note batch on the default module", () => {
     expect(rig.invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate")).toEqual([
       ["popup_inbox_activate", { requestId: "b" }],
     ]);
+  });
+
+  it("keeps sending a legacy page when the open reply holds only a file", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
+    const reply = rig.pane("n1").get('[data-note-reply="n2"]');
+    const field = reply.get<HTMLTextAreaElement>("textarea").element;
+    field.focus();
+    const atPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => field });
+    try {
+      rig.drop(["/tmp/only.txt"]);
+      await flushPromises();
+    } finally {
+      if (atPoint) Object.defineProperty(document, "elementFromPoint", atPoint);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+    expect(reply.find(".reply-file").exists()).toBe(true);
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", [isMac ? "metaKey" : "ctrlKey"]: true,
+      bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(host.ids()).toEqual(["n1"]);
+    await host.settle("n1");
+    expect(host.calls).toStrictEqual([
+      { serial: 1, command: "submit_popup", args: { requestId: "n1", submission: {
+        answers: [{ selectedOptions: ["Received"], userInput: "", images: [], files: [] }],
+      } } },
+      { serial: 2, command: "submit_popup", args: { requestId: "n2", submission: {
+        answers: [{ selectedOptions: [], userInput: "", images: [], files: ["/tmp/only.txt"] }], directive: undefined,
+      } } },
+    ]);
+    await host.settle("n2");
+    await host.terminal("n1", "popup", "sent");
+    await host.terminal("n2", "popup", "sent");
   });
 });

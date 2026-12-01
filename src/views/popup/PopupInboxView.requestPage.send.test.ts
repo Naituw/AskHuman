@@ -1,7 +1,7 @@
 import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isMac } from "../../lib/platform";
-import type { AskRequest, PopupInboxRequest } from "../../lib/types";
+import type { AskRequest, PopupInboxRequest, PopupInit } from "../../lib/types";
 import { permission } from "./pageProjection.testkit";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, holdSubmissions, noteToSend } from "./requestPageSend.testkit";
@@ -13,9 +13,13 @@ function form(item: PopupInboxRequest): AskRequest {
   if (item.interaction.type !== "ask") throw new Error("Expected an ask");
   return item.interaction.request;
 }
-function key(target: EventTarget, value: string) {
-  target.dispatchEvent(new KeyboardEvent("keydown", { key: value, [isMac ? "metaKey" : "ctrlKey"]: true, bubbles: true, cancelable: true }));
+const primary = { [isMac ? "metaKey" : "ctrlKey"]: true };
+function press(target: EventTarget, init: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event;
 }
+const key = (target: EventTarget, value: string) => press(target, { key: value, ...primary });
 function gate() {
   let release!: () => void;
   let reject!: (reason: string) => void;
@@ -24,6 +28,9 @@ function gate() {
 }
 const answer = (userInput = "", selectedOptions: string[] = []) => ({ userInput, selectedOptions, images: [], files: [] });
 const ipc = (serial: number, requestId: string, submission: object) => ({ serial, command: "submit_popup", args: { requestId, submission } });
+const received = (serial: number, id: string) => ipc(serial, id, { answers: [answer("", ["Received"])] });
+const questionReply = (serial: number, ...texts: string[]) => ipc(serial, "q", { answers: texts.map(text => answer(text)), directive: undefined });
+const pic = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQm/AfAAJ9Aa5x8yHNAAAAAElFTkSuQmCC";
 
 describe("mixed page sends from the real footer", () => {
   const rig = useRequestPageInbox(true);
@@ -51,6 +58,17 @@ describe("mixed page sends from the real footer", () => {
     await field.setValue(value);
     return field;
   }
+  async function dropOnReply(field: HTMLTextAreaElement, path: string) {
+    const atPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => field });
+    try {
+      rig.drop([path]);
+      await flushPromises();
+    } finally {
+      if (atPoint) Object.defineProperty(document, "elementFromPoint", atPoint);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  }
   async function seed(...extra: PopupInboxRequest[]) {
     await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), askToSend("q", 3), ...extra);
     await qField().setValue("answer to Q");
@@ -61,6 +79,33 @@ describe("mixed page sends from the real footer", () => {
       await host.settle(id);
     }
   }
+
+  async function expectBatch(host: ReturnType<typeof holdSubmissions>, ...expected: ReturnType<typeof ipc>[]) {
+    await flushPromises();
+    for (const [index, { args }] of expected.entries()) {
+      expect(host.calls).toStrictEqual(expected.slice(0, index + 1));
+      await host.settle(args.requestId);
+    }
+    for (const { args } of expected) await host.terminal(args.requestId, "popup", "sent");
+    expect(host.calls).toStrictEqual(expected);
+  }
+
+  function configureQuestion(options: Pick<PopupInit, "verticalQuestions" | "popupSubmitKey">) {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      const result = await original(command, ...args);
+      return command === "popup_init" && args[0].requestId === "q" ? { ...result, ...options } : result;
+    });
+  }
+
+  function threeQuestions() {
+    const q = askToSend("q", 3);
+    form(q).questions = ["First", "Second", "Third"].map(message => ({ message, predefinedOptions: [] }));
+    return q;
+  }
+
+  const openPresets = () => pane("q").get(".qr-trigger").trigger("click");
+  const preset = (index = 0) => pane("q").get<HTMLButtonElement>(`[data-item="preset-${index}"]`);
 
   async function annotate(id: string, text: string) {
     const body = pane("q").get(`[data-annotation-root][data-note-member="${id}"]`).element;
@@ -96,7 +141,6 @@ describe("mixed page sends from the real footer", () => {
     const n2 = noteToSend("n2", 3);
     const b = askToSend("b", 2, { agentSessionId: "other" });
     const c = askToSend("c", 6, { agentSessionId: "third" });
-    const pic = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQm/AfAAJ9Aa5x8yHNAAAAAElFTkSuQmCC";
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation((command, ...args) => command === "popup_drop_read_image" ? Promise.resolve(pic) : original(command, ...args));
     const host = holdSubmissions(rig);
@@ -197,26 +241,308 @@ describe("mixed page sends from the real footer", () => {
     }
   });
 
-  it("defers the mixed key and the real preset menu without sending Q", async () => {
-    const q = askToSend("q", 2);
-    form(q).quickReplies = ["A preset"];
+  it.each(["button", "primary Enter", "bare Enter"])("uses the same single-question batch from %s", async entrance => {
+    if (entrance === "bare Enter") configureQuestion({ popupSubmitKey: "enter" });
     const host = holdSubmissions(rig);
-    await rig.mountInbox(noteToSend("n1", 1), q);
+    await seed();
+    qField().element.focus();
+    if (entrance === "button") button().element.click();
+    else if (entrance === "bare Enter") press(qField().element, { key: "Enter" });
+    else {
+      key(qField().element, "Enter");
+      key(qField().element, "Enter");
+    }
+    await expectBatch(host, received(1, "n1"), received(2, "n2"), questionReply(3, "answer to Q"));
+    expect(rows()).toEqual([]);
+  });
+
+  it.each(["primary Enter", "bare Enter"])("leaves IME and Shift/Alt newline handling intact for %s", async entrance => {
+    const bare = entrance === "bare Enter";
+    if (bare) configureQuestion({ popupSubmitKey: "enter" });
+    const host = holdSubmissions(rig);
+    await seed();
+    const field = qField().element;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    const submitKey = { key: "Enter", ...(bare ? {} : primary) };
+    expect(press(field, { ...submitKey, isComposing: true }).defaultPrevented).toBe(false);
+    expect(press(field, { ...submitKey, keyCode: 229 } as KeyboardEventInit).defaultPrevented).toBe(false);
+    expect(field.value).toBe("answer to Q");
+    expect(press(field, { key: "Enter", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(field.value).toBe("answer to Q\n");
+    expect(press(field, { key: "Enter", altKey: true }).defaultPrevented).toBe(true);
+    expect(field.value).toBe("answer to Q\n\n");
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+  });
+
+  it("rejects a submission key when Q has no S8 answer", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), askToSend("q", 2));
+    await fill("n1", "content on the note is not an answer to Q");
+    qField().element.focus();
+    key(qField().element, "Enter");
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+  });
+
+  it("sends the directive frozen by the key and never sends while editing or disarming it", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), askToSend("q", 2));
+    await openPresets();
+    press(window, { key: "Enter" });
+    await flushPromises();
+    await pane("q").get(".qr-bar-close").trigger("click");
+    await openPresets();
+    await pane("q").get('[data-item="away"]').trigger("click");
+    const scope = pane("q").get(".qr-scope");
+    const note = pane("q").get(".qr-note");
+    await scope.setValue("session");
+    await note.setValue("  frozen reason  ");
+    expect(host.calls).toEqual([]);
+    key(qField().element, "Enter");
+    expect(host.ids()).toEqual(["n1"]);
+    await scope.setValue("global");
+    await note.setValue("changed after the key");
+    await pane("q").get(".qr-bar-close").trigger("click");
+    await expectBatch(host, received(1, "n1"), ipc(2, "q", {
+      answers: [answer()], directive: { kind: "away", scope: "session", note: "frozen reason" },
+    }));
+  });
+
+  it.each(["click", "menu Enter", "menu digit", "armed click"])("sends a preset through the same batch by %s", async entrance => {
+    const q = threeQuestions();
+    form(q).quickReplies = ["A preset", "Second preset"];
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), q);
+    await pane("q").get('.q-card[data-q-index="0"] textarea').setValue("keep my answer");
     const group = pane("q").getComponent(PopupRegions).props("members").find(member => member.id === "q")!.scope!.group!;
     expect(group.canSendPage({ kind: "preset", text: "A preset" })).toBe(true);
     expect(group.canSendPage({ kind: "preset", text: "   " })).toBe(false);
-    await pane("q").get(".qr-trigger").trigger("click");
-    await pane("q").get(".qr-item").trigger("click");
-    await flushPromises();
-    expect(host.ids()).toEqual([]);
-    await qField().setValue("ready");
+    const armed = entrance === "armed click";
+    if (armed) {
+      await openPresets();
+      await pane("q").get('[data-item="mute"]').trigger("click");
+      expect(host.calls).toEqual([]);
+    }
+    await openPresets();
+    if (entrance === "menu Enter") {
+      press(window, { key: "ArrowDown" });
+      press(window, { key: "Enter" });
+    } else if (entrance === "menu digit") press(window, { key: "2" });
+    else preset().element.click();
+    if (armed) {
+      expect(host.ids()).toEqual(["n1"]);
+      await pane("q").get(".qr-bar-close").trigger("click");
+    }
+    const text = entrance === "menu Enter" || entrance === "menu digit" ? "Second preset" : "A preset";
+    await expectBatch(host, received(1, "n1"), received(2, "n2"), ipc(3, "q", {
+      answers: [answer("keep my answer"), answer(text), answer(text)],
+      directive: armed ? { kind: "mute", scope: "session" } : undefined,
+    }));
+  });
+
+  it.each(["strict choice", "What's next", "no empty questions"])("rejects a preset with no target on %s", async state => {
+    const q = askToSend("q", 2);
+    form(q).quickReplies = ["A preset"];
+    form(q).selectOnly = state === "strict choice";
+    form(q).whatsNext = state === "What's next";
+    if (state === "strict choice") form(q).questions[0].predefinedOptions = [{ text: "Choose this", recommended: false }];
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    if (state === "no empty questions") await qField().setValue("existing answer");
+    if (state === "strict choice") await pane("q").get('.question-pane[data-note-member="q"] .option').trigger("click");
+    const group = pane("q").getComponent(PopupRegions).props("members").find(member => member.id === "q")!.scope!.group!;
     expect(group.canSendPage({ kind: "preset", text: "A preset" })).toBe(false);
-    key(qField().element, "Enter");
+    await openPresets();
+    if (state === "no empty questions") {
+      expect(preset().attributes("aria-disabled")).toBe("true");
+      preset().element.click();
+    } else expect(pane("q").find(".qr-preset").exists()).toBe(false);
+    press(window, { key: "1" });
+    press(window, { key: "Enter" });
     await flushPromises();
-    expect(host.ids()).toEqual([]);
-    await send();
-    expect(host.ids()).toEqual(["n1"]);
-    await host.settle("n1", "test stop");
+    expect(host.calls).toEqual([]);
+  });
+
+  it("keeps the preset available in its menu while the batch waits for a member", async () => {
+    const wait = gate();
+    const q = askToSend("q", 3);
+    form(q).quickReplies = ["A preset"];
+    rig.initGate.set("n2", wait.promise);
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(q);
+    await arrive(noteToSend("n1", 1));
+    await arrive(noteToSend("n2", 2));
+    await openPresets();
+    expect(preset().attributes("aria-disabled")).toBe("false");
+    preset().element.click();
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+    wait.release();
+    await flushPromises();
+    await openPresets();
+    preset().element.click();
+    await expectBatch(host, received(1, "n1"), received(2, "n2"), questionReply(3, "A preset"));
+  });
+
+  it("rejects the armed submission key when a strict choice is still missing", async () => {
+    const q = askToSend("q", 2);
+    form(q).selectOnly = true;
+    form(q).questions[0].predefinedOptions = [{ text: "Choose this", recommended: false }];
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    await openPresets();
+    await pane("q").get('[data-item="mute"]').trigger("click");
+    key(pane("q").get(".qr-send").element, "Enter");
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+    await pane("q").get('.question-pane[data-note-member="q"] .option').trigger("click");
+    key(pane("q").get(".qr-send").element, "Enter");
+    await expectBatch(host, received(1, "n1"), ipc(2, "q", {
+      answers: [answer("", ["Choose this"])], directive: { kind: "mute", scope: "session" },
+    }));
+  });
+
+  it.each(["primary Enter", "bare Enter"])("advances sequential questions before sending on the last one with %s", async entrance => {
+    const bare = entrance === "bare Enter";
+    configureQuestion({ verticalQuestions: false, popupSubmitKey: bare ? "enter" : "cmdEnter" });
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), threeQuestions());
+    for (const [index, text] of ["first answer", "second answer", "third answer"].entries()) {
+      expect(pane("q").get(".q-label").text()).toContain(`${index + 1}/3`);
+      await qField().setValue(text);
+      press(qField().element, { key: "Enter", ...(bare ? {} : primary) });
+      await flushPromises();
+      if (index < 2) expect(host.calls).toEqual([]);
+    }
+    await expectBatch(host, received(1, "n1"), questionReply(2, "first answer", "second answer", "third answer"));
+  });
+
+  it("reveals the offscreen question, then advances to the unanswered and unseen questions before sending", async () => {
+    const host = holdSubmissions(rig);
+    const q = threeQuestions();
+    form(q).questions.push({ message: "Fourth", predefinedOptions: [] });
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    const scroller = pane("q").get<HTMLElement>(".content").element;
+    const card = (i: number) => pane("q").get(`.q-card[data-q-index="${i}"]`);
+    const field = (i: number) => card(i).get<HTMLTextAreaElement>("textarea");
+    const scrollTo = vi.fn(({ top }: { top: number }) => { scroller.scrollTop = top; });
+    Object.defineProperties(scroller, { clientHeight: { value: 300 }, scrollHeight: { value: 1750 }, scrollTo: { value: scrollTo } });
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+    for (const [index, top] of [450, 775, 1100, 1425].entries()) {
+      vi.spyOn(card(index).element, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top - scroller.scrollTop, 400, 100));
+    }
+    await field(0).setValue("first answer");
+    await field(1).setValue("answered and never shown");
+    await field(3).setValue("already answered but unseen");
+
+    key(scroller, "Enter");
+    await flushPromises();
+    expect(document.activeElement).toBe(field(0).element);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 434, behavior: "auto" });
+    expect(host.calls).toEqual([]);
+
+    key(field(0).element, "Enter");
+    await flushPromises();
+    expect(document.activeElement).toBe(field(2).element);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 1084, behavior: "auto" });
+    expect(host.calls).toEqual([]);
+    await field(2).setValue("new answer");
+
+    key(field(2).element, "Enter");
+    await flushPromises();
+    expect(document.activeElement).toBe(field(3).element);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 1409, behavior: "auto" });
+    expect(host.calls).toEqual([]);
+
+    scroller.scrollTop = 434;
+    field(0).element.focus();
+    key(field(0).element, "Enter");
+    await expectBatch(host, received(1, "n1"), questionReply(2, "first answer", "answered and never shown", "new answer", "already answered but unseen"));
+    expect(scrollTo).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["text", "only an image", "only a file"])("finishes the focused note reply with %s without sending", async content => {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command, ...args) => command === "popup_drop_read_image" ? Promise.resolve(pic) : original(command, ...args));
+    const host = holdSubmissions(rig);
+    await seed();
+    const field = (await fill("n1", content === "text" ? "finish this reply" : "")).element;
+    field.focus();
+    const reply = () => pane("q").get('[data-note-reply="n1"]');
+    const attachment = content === "only an image" ? ".thumb-preview" : ".reply-file";
+    if (content !== "text") {
+      await dropOnReply(field, content === "only an image" ? "/tmp/only.png" : "/tmp/only.txt");
+      expect(field.value).toBe("");
+      expect(reply().find(attachment).exists()).toBe(true);
+    }
+    expect(document.activeElement).toBe(field);
+    expect(reply().attributes("data-reply-state")).toBe("typing");
+    key(field, "Enter");
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+    expect(reply().attributes("data-reply-state")).toBe("waiting");
+    expect(document.activeElement).toBe(reply().get("[data-reply-primary]").element);
+    if (content === "text") expect(reply().get(".ng-bubble-text").text()).toBe("finish this reply");
+    else expect(reply().find(attachment).exists()).toBe(true);
+  });
+
+  it.each(["image", "file"])("finishes the default note reply with only an attached %s without sending", async content => {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command === "popup_drop_read_image") return pic;
+      if (command === "popup_preview_read") return { ...args[0], content: { kind: "native" } };
+      if (command === "popup_inbox_layout" && args[0].preview) {
+        return { ...await original(command, ...args), previewWidth: 320, frame: { width: 1132, height: 620 } };
+      }
+      return original(command, ...args);
+    });
+    const host = holdSubmissions(rig);
+    const q = askToSend("q", 3);
+    form(q).message = { text: "", files: [{ name: "context.pdf", path: "/tmp/context.pdf", size: 1024, isImage: false }] };
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), q);
+    await qField().setValue("answer to Q");
+    await pane("q").get(".attachment").trigger("click");
+    await flushPromises();
+    expect(pane("q").find(".attachment-preview-native").exists()).toBe(true);
+
+    const reply = () => pane("q").get('[data-note-reply="n2"]');
+    expect(reply().attributes("data-reply-state")).toBe("typing");
+    const field = reply().get<HTMLTextAreaElement>("textarea").element;
+    field.focus();
+    const attachment = content === "image" ? ".thumb-preview" : ".reply-file";
+    await dropOnReply(field, content === "image" ? "/tmp/only.png" : "/tmp/only.txt");
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(reply().find(attachment).exists()).toBe(true);
+
+    // The native preview forwards the shortcut without the textarea's keydown activation.
+    rig.events.get("popup-preview-native-key")!({ payload: { requestId: "q", index: 0, key: "Enter", ...primary } });
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+    expect(reply().attributes("data-reply-state")).toBe("waiting");
+    expect(reply().find(".ng-bubble-row").exists()).toBe(true);
+    expect(reply().find(attachment).exists()).toBe(true);
+    expect(document.activeElement).toBe(reply().get("[data-reply-primary]").element);
+  });
+
+  it.each(["empty note field", "question field", "another control in the open reply"])("sends when focus is in %s", async where => {
+    const host = holdSubmissions(rig);
+    await seed();
+    const empty = where === "empty note field";
+    const reply = (await fill("n1", empty ? "" : "send this reply")).element;
+    reply.focus();
+    const focused = empty ? reply : where === "question field" ? qField().element
+      : pane("q").get<HTMLElement>('[data-note-reply="n1"] .ng-finish').element;
+    focused.focus();
+    expect(document.activeElement).toBe(focused);
+    if (where === "another control in the open reply") {
+      expect(pane("q").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("typing");
+    }
+    key(focused, "Enter");
+    const first = empty ? received(1, "n1") : ipc(1, "n1", { answers: [answer("send this reply")], directive: undefined });
+    await expectBatch(host, first, received(2, "n2"), questionReply(3, "answer to Q"));
   });
 
   it("counts Q options, but neither blank text nor annotations nor a note's reply", async () => {
