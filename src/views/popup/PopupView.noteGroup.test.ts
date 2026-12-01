@@ -526,6 +526,70 @@ describe("a session's notes as one page", () => {
       filesOf("n3", ["trace.log"]);
     });
 
+    async function findInSecondNotesAttachment() {
+      await mountInbox();
+      await open("n2", 1);
+      const body = panels()[0].querySelector<HTMLElement>(".attachment-preview-body")!;
+      body.focus();
+      press(body, { key: "f", ...PRIMARY });
+      await settle();
+      const input = panels()[0].querySelector<HTMLInputElement>(".popup-find-input")!;
+      expect(document.querySelectorAll(".popup-find-bar")).toHaveLength(1);
+      expect(document.activeElement).toBe(input);
+      input.value = "n2";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      expect(panels()[0].querySelector(".popup-find-count")?.textContent).toBe("1/1");
+      expect(body.querySelector("[data-popup-find]")?.textContent).toBe("n2");
+      return { body, input };
+    }
+
+    it("finds in a non-representative note's attachment and restores focus when find or the preview closes", async () => {
+      const { body, input } = await findInSecondNotesAttachment();
+      press(input, { key: "Escape" });
+      await settle();
+      expect(document.querySelectorAll(".popup-find-bar")).toHaveLength(0);
+      expect(panels()).toHaveLength(1);
+      expect(body.querySelector("[data-popup-find]")).toBeNull();
+      expect(document.activeElement).toBe(body);
+
+      press(body, { key: "f", ...PRIMARY });
+      await settle();
+      expect(document.querySelectorAll(".popup-find-bar")).toHaveLength(1);
+      const close = panels()[0].querySelector(".attachment-preview-actions")!.lastElementChild as HTMLButtonElement;
+      close.click();
+      await settle();
+      expect(panels()).toHaveLength(0);
+      expect(document.querySelectorAll(".popup-find-bar")).toHaveLength(0);
+      expect(document.activeElement).toBe(pill("n2", 1));
+    });
+
+    it.each(["scope picker", "find shortcut"])("moves the non-representative attachment search to the page body via the %s", async (control) => {
+      const { body } = await findInSecondNotesAttachment();
+      panels()[0].querySelector<HTMLButtonElement>(".popup-find-case")!.click();
+      await settle();
+
+      if (control === "scope picker") {
+        const scope = panels()[0].querySelector<HTMLSelectElement>(".popup-find-scope")!;
+        scope.value = "question";
+        scope.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        const message = root("n2");
+        message.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        press(message, { key: "f", ...PRIMARY });
+      }
+      await settle();
+
+      expect(document.querySelectorAll(".popup-find-bar")).toHaveLength(1);
+      expect(body.querySelector("[data-popup-find]")).toBeNull();
+      const main = shell().querySelector(".popup-main")!;
+      const input = main.querySelector<HTMLInputElement>(".popup-find-input")!;
+      expect(main.querySelector<HTMLSelectElement>(".popup-find-scope")!.value).toBe("question");
+      expect(input.value).toBe("n2");
+      expect(main.querySelector(".popup-find-case")!.getAttribute("aria-pressed")).toBe("true");
+      expect(document.activeElement).toBe(input);
+    });
+
     it("opens a card's file in the page's one panel, in the shell's grid, with that card's content", async () => {
       await mountInbox();
       await open("n2", 1);

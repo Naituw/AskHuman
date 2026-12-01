@@ -30,7 +30,7 @@ export type AttachmentPanelContext = Pick<Attachments,
   findScope: Readonly<Ref<FindScope>>;
   openFind: (prefillFromSelection?: boolean, target?: FindScope, nativeSelection?: string) => void;
   refreshFind: () => void;
-  registerAttachmentFind: (adapter: AttachmentFindAdapter | null) => void;
+  registerAttachmentFind: (adapter: AttachmentFindAdapter) => void | (() => void);
 };
 
 export const AttachmentPanelKey: InjectionKey<AttachmentPanelContext> = Symbol("attachment-panel-ctx");

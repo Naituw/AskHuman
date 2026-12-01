@@ -81,7 +81,9 @@ import {
 import { useSpeech } from "./useSpeech";
 import { useAttachments } from "./useAttachments";
 import { useUpdateState } from "./useUpdateState";
-import { usePopupFind } from "./usePopupFind";
+import { createFindParticipant, usePopupFind } from "./usePopupFind";
+import type { AttachmentFindAdapter } from "./attachmentFind";
+import type { NoteFindMember } from "./noteVisitFind";
 import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
@@ -179,6 +181,7 @@ export interface PopupScope {
    * On that page every member's card is live, so `active` is true for them all, and the window-level handlers are the shell's.
    */
   group?: NoteGroupLink;
+  noteFind?: NoteFindMember;
   requestId: string;
   active: Readonly<Ref<boolean>>;
   blocked: Readonly<Ref<boolean>>;
@@ -1774,7 +1777,7 @@ export function usePopupCore(scope?: PopupScope) {
       suppressNextSeqFocus = false;
       autoGrow(current.value);
       scrollHeaderIntoView();
-      find.refreshFind();
+      find.value.refreshFind();
       pendingFindRevealResolve?.();
       pendingFindRevealResolve = null;
       return;
@@ -2211,8 +2214,7 @@ export function usePopupCore(scope?: PopupScope) {
     });
   }
 
-  const find = usePopupFind({
-    contentRef,
+  const findParticipant = {
     isConfirm,
     confirmRequest,
     messageText,
@@ -2232,14 +2234,33 @@ export function usePopupCore(scope?: PopupScope) {
     revealQuestion: revealQuestionForFind,
     previewOpen: attach.previewOpen,
     previewIndex: attach.previewIndex,
-    active: popupActive,
     prefix: findPrefix,
-    pageSegments: () => (scope?.group?.onPage.value && scope.group.isShell.value ? scope.group.findSegments() : null),
-  });
+  };
+  const noteFind = scope?.noteFind;
+  const localFind = noteFind ? null : usePopupFind({ ...findParticipant, contentRef, active: popupActive });
+  const find = noteFind ? noteFind.session : shallowRef(localFind!);
+  if (noteFind) {
+    const leave = noteFind.join(createFindParticipant(scope.requestId, findParticipant));
+    onBeforeUnmount(() => {
+      leave();
+      noteFind.session.value.registerAttachmentFind(scope.requestId, null);
+    });
+  }
+
+  function registerAttachmentFind(adapter: AttachmentFindAdapter) {
+    if (noteFind) {
+      const owner = scope.requestId;
+      const session = noteFind.session.value;
+      session.registerAttachmentFind(owner, adapter);
+      return () => session.registerAttachmentFind(owner, null);
+    }
+    localFind!.registerAttachmentFind(adapter);
+    return () => localFind!.registerAttachmentFind(null);
+  }
 
   function noteFindInteraction(event: Event) {
     if (!acceptsInput() || showCancelConfirm.value || showConfirmCloseWarning.value) return;
-    find.noteFindInteraction(event);
+    find.value.noteFindInteraction(event);
   }
 
   // The annotation editor and list are modal: the quick-reply menu stays shut while one is open.
@@ -2261,7 +2282,7 @@ export function usePopupCore(scope?: PopupScope) {
     contentEl: contentRef,
     openTodosWindow,
     submitWithBareEnter,
-    findActive: find.findActive,
+    findActive: computed(() => find.value.findActive.value),
     speechTaken: (e) =>
       speech.speechSupported.value &&
       !!speech.speechShortcut.value &&
@@ -2275,7 +2296,7 @@ export function usePopupCore(scope?: PopupScope) {
     request,
     isConfirm,
     armed: armedDirective,
-    findActive: () => find.findActive.value,
+    findActive: () => find.value.findActive.value,
     speechTaken: (e) =>
       speech.speechSupported.value &&
       !!speech.speechShortcut.value &&
@@ -2540,10 +2561,8 @@ export function usePopupCore(scope?: PopupScope) {
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && annotations.handleAnnotationKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && quickReply.handleQuickReplyKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && todoActions.handleTodoKeydown(e)) return;
-    // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) — before business shortcuts. In an attachment panel that another card of
-    // a group page opened, the find is that card's.
-    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && onPage && group!.routeFindKey(e)) return;
-    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.handleFindKeydown(e)) return;
+    // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
+    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -2915,10 +2934,10 @@ export function usePopupCore(scope?: PopupScope) {
       const key = event.payload;
       if (key.requestId !== request.value?.id || key.index !== attach.previewIndex.value
           || attach.previewContent.value?.kind !== "native" || showCancelConfirm.value || showConfirmCloseWarning.value) return;
-      find.noteFindRegion("attachment");
+      find.value.noteFindRegion("attachment");
       if (key.key === "interaction") return;
       if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) {
-        find.openFind(true, "attachment", key.selection);
+        find.value.openFind(true, "attachment", key.selection);
       } else onKeydown(new KeyboardEvent("keydown", { key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true }));
       // Native responders do not deliver the matching DOM keyup event.
       cmdHeld.value = false;
@@ -3129,11 +3148,10 @@ export function usePopupCore(scope?: PopupScope) {
     }
   });
   scope?.draftReader?.(collectDraft);
-  // A note group page reaches this core through this: a modal's keys, a paste, the text for find, and the attachment panel.
+  // A note group page reaches this core through this port for modal keys, paste, and the attachment panel.
   scope?.group?.register({
     modalKeydown: e => annotations.handleAnnotationKeydown(e),
     paste: pasteImages,
-    findSegments: prefix => find.segmentsFor(prefix),
     attachmentKey: e => {
       // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
       const target = e.target instanceof Text ? e.target.parentElement : e.target instanceof Element ? e.target : document.activeElement;
@@ -3163,11 +3181,6 @@ export function usePopupCore(scope?: PopupScope) {
     submit: wake => submitWith(undefined, wake),
     toggleSpeech: toggleSpeechHere,
     stopSpeech: speech.stopListening,
-    findKey: e => {
-      // The key came from the panel this card opened, so it is the panel the find means.
-      find.noteFindRegion("attachment");
-      return find.handleFindKeydown(e);
-    },
   });
   // The page's drop controller hands over files through this, whether or not this request is the one on screen.
   scope?.dropReceiver?.({
@@ -3185,7 +3198,11 @@ export function usePopupCore(scope?: PopupScope) {
     if (!active) { cmdHeld.value = false; speech.stopListening(); }
     else {
       if (appearance) { applyTheme(appearance.theme); if (appearance.language) applyLanguage(appearance.language); }
-      nextTick(() => { if (!disposed) { scheduleScrollWork(); find.refreshFind(); } });
+      nextTick(() => {
+        if (disposed) return;
+        scheduleScrollWork();
+        if (!noteFind) find.value.refreshFind();
+      });
     }
   });
 
@@ -3198,24 +3215,10 @@ export function usePopupCore(scope?: PopupScope) {
     nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || wakeAsked.value || submitting.value),
     registerNativePreviewSync: scope?.nativePreviewSync,
     // In-page find
-    findActive: find.findActive,
-    findScope: find.findScope,
-    findStatus: find.findStatus,
-    registerAttachmentFind: find.registerAttachmentFind,
+    find,
+    registerAttachmentFind,
     noteFindInteraction,
-    findQuery: find.findQuery,
-    findCaseSensitive: find.findCaseSensitive,
-    findCurrent: find.findCurrent,
-    findTotal: find.findTotal,
-    findCountLabel: find.findCountLabel,
-    findNoMatch: find.findNoMatch,
-    findInputEl: find.findInputEl,
-    openFind: find.openFind,
-    closeFind: find.closeFind,
-    goFind: find.goFind,
-    onFindQueryInput: find.onFindQueryInput,
-    toggleFindCase: find.toggleFindCase,
-    refreshFind: find.refreshFind,
+    refreshFind: () => find.value.refreshFind(),
     // 请求 / 加载态
     request,
     confirmRequest,

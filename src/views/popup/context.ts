@@ -7,6 +7,9 @@ export function createPopupContexts(scope?: PopupScope) {
   // The attachment preview panel is shared with the History window and only sees this narrower view of the context.
   const attachmentPanel: AttachmentPanelContext = {
     ...ctx, ownerId: computed(() => ctx.request.value?.id ?? ""), findSupported: true,
+    findActive: computed(() => ctx.find.value.findActive.value),
+    findScope: computed(() => ctx.find.value.findScope.value),
+    openFind: (...args) => ctx.find.value.openFind(...args),
   };
   return { ctx, attachmentPanel };
 }

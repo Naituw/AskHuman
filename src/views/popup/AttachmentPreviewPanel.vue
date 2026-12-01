@@ -10,7 +10,11 @@ import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
 import AttachmentMarkdownContent from "../../components/AttachmentMarkdownContent.vue";
 import FindBar from "./FindBar.vue";
+import type { FindBarState } from "./useFindSession";
 import { useAttachmentFind } from "./useAttachmentFind";
+
+defineProps<{ find?: FindBarState }>();
+
 const { t } = useI18n();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
@@ -53,8 +57,8 @@ const { adapter, diffQuery, diffCaseSensitive, diffCurrent } = useAttachmentFind
   enabled: computed(() => findActive.value && findScope.value === "attachment"),
   body, nativeBody, failed: reason, restoreScroll, syncNative: syncNativePreview, setTop: value => { top.value = value; },
 });
-registerAttachmentFind(adapter);
-onBeforeUnmount(() => registerAttachmentFind(null));
+const unregisterAttachmentFind = registerAttachmentFind(adapter);
+if (unregisterAttachmentFind) onBeforeUnmount(unregisterAttachmentFind);
 // Save before changing the active index; the renderer is mounted only for the current file.
 watch([previewIndex, isReplyPreview], (_, [old, wasReply]) => {
   if (!wasReply && old !== null && body.value) {
@@ -114,7 +118,8 @@ function markdownContextMenu(event: MouseEvent) {
         <button type="button" :aria-label="t('popup.preview.close')" @click="stopPreview()">×</button>
       </div>
     </header>
-    <FindBar v-if="findActive && findScope === 'attachment'" />
+    <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true"
+      :open-original="() => { if (previewFile) openFile(previewFile) }" />
     <p v-if="previewActionError" class="attachment-preview-notice" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     <p v-if="!isReplyPreview && browserActionError && browserErrorIndex === previewIndex" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${browserActionError}`) }} <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.openOriginal') }}</button></p>
     <div v-if="previewLoading" class="attachment-preview-status" role="status" data-tauri-drag-region>{{ t('common.loading') }}</div>
