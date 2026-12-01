@@ -1,6 +1,6 @@
 // What the shared window does when a request is closed because its caller went away
 // (docs/specs/popup-draft-on-cancel.md D5): it reads the form before the form goes and hands it to the host.
-import { defineComponent, h, onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,19 +21,20 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: vi.fn() }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 // A form that lends the page a reader the way the real one does, and says whether it still existed when it was read.
-vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"], setup(props) {
-  const id: string = props.scope.requestId;
-  mock.scopes.set(id, props.scope);
+vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember(scope => {
+  const id = scope.requestId;
+  mock.scopes.set(id, scope);
   onMounted(() => {
-    props.scope.ready(id);
-    props.scope.draftReader?.(() => {
+    scope.ready(id);
+    scope.draftReader?.(() => {
       mock.readAt.push({ id, formStillMounted: mock.scopes.has(id) });
       return mock.readers.get(id)?.() ?? null;
     });
   });
-  onBeforeUnmount(() => { props.scope.draftReader?.(null); mock.scopes.delete(id); });
-  return () => h("div", [h("div", { class: "content" }, h("textarea", { "data-form-id": id })), h("div", { class: "footer" }, "Send")]);
-} }) }));
+  onBeforeUnmount(() => { scope.draftReader?.(null); mock.scopes.delete(id); });
+}) }));
+vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions() }));
+import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
 import PopupInboxView from "../PopupInboxView.vue";
 function request(id: string): PopupInboxRequest {
   return { requestId: id, sequence: id.charCodeAt(0), project: "/project", source: "Codex", lang: "en", createdAtMs: 1,

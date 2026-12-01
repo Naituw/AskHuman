@@ -1,10 +1,9 @@
-import { defineComponent, h, nextTick, onMounted } from "vue";
+import { h, nextTick, onMounted } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import type { PopupInboxRequest, PopupInboxSnapshot } from "../../lib/types";
-import type { PopupScope } from "./usePopupCore";
 import { arrivalTiming } from "./inboxArrival";
 
 const landedAt = arrivalTiming.appear + arrivalTiming.first + arrivalTiming.second + arrivalTiming.fly;
@@ -16,10 +15,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, fn: (e: {
 } }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: mocks.focus }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
-vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"], setup(props) {
-  onMounted(() => (props.scope as PopupScope).ready((props.scope as PopupScope).requestId));
-  return () => h("div", { class: "popup-main" }, [h("textarea", { "data-editor": (props.scope as PopupScope).requestId })]);
-} }) }));
+vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember(scope => {
+  onMounted(() => scope.ready(scope.requestId));
+}) }));
+vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions(scope =>
+  h("div", { class: "popup-main" }, [h("textarea", { "data-editor": scope.requestId })])
+) }));
+import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
 import PopupInboxView from "../PopupInboxView.vue";
 
 function request(id: string, sequence: number): PopupInboxRequest {

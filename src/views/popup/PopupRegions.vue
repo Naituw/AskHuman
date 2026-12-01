@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch, watchEffect } from "vue";
-import { usePopupContext, type PopupMember } from "./context";
+import { usePopupContext, type PopupMemberEntry } from "./context";
 import type { NoteGroupLink } from "./noteGroupLink";
 import { frozenMainStyle } from "./usePreviewDivider";
 import MemberProvider from "./MemberProvider.vue";
@@ -27,7 +27,7 @@ import NoteGroupCardHead from "./NoteGroupCardHead.vue";
 import NoteReplySlot from "./NoteReplySlot.vue";
 import "./popup.css";
 
-const props = defineProps<{ members: readonly PopupMember[]; representativeId: string; updating?: boolean }>();
+const props = defineProps<{ members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean }>();
 const { t } = useI18n();
 
 const representative = computed(() => props.members.find(member => member.id === props.representativeId)!);

@@ -14,7 +14,7 @@ export function createPopupContexts(scope?: PopupScope) {
 export type PopupContexts = ReturnType<typeof createPopupContexts>;
 export type PopupContext = PopupContexts["ctx"];
 
-export interface PopupMember {
+export interface PopupMemberEntry {
   id: string;
   contexts: PopupContexts;
   scope?: PopupScope;

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useI18n } from "vue-i18n";
-import PopupView from "./PopupView.vue";
+import PopupMember from "./popup/PopupMember.vue";
+import PopupRegions from "./popup/PopupRegions.vue";
+import type { PopupMemberEntry } from "./popup/context";
 import InboxSidebar from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
@@ -97,6 +99,11 @@ const advancing = ref(false);
 const continueButton = ref<HTMLButtonElement | null>(null);
 const root = ref<HTMLElement | null>(null);
 const scopes = new Map<string, PopupScope>();
+const members = shallowReactive(new Map<string, PopupMemberEntry>());
+function registerMember(member: PopupMemberEntry) {
+  members.set(member.id, member);
+  return () => { members.delete(member.id); };
+}
 // Reactive: a note that arrives while a group page is open joins it once its core can show its card.
 const readyIds = reactive(new Set<string>());
 const failedIds = new Set<string>();
@@ -1239,12 +1246,14 @@ onBeforeUnmount(() => {
       :droppable="droppable" :drop-target="drop.aim.value?.kind === 'row' ? drop.aim.value.id : null" :dwell="drop.dwell.value"
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
+    <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
+    <PopupMember v-for="request in mounted" :key="request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
     <main class="inbox-body" :inert="blocked || view === 'collapsed'">
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="request in mounted" v-show="(request.requestId === active && (!terminals.has(request.requestId) || motion?.from === request.requestId)) || (motion?.phase === 'prepare' && request.requestId === motion.from)" :key="request.requestId" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === request.requestId && motion.phase === 'prepare' }" :data-answer-phase="panePhase(request.requestId)" :data-inbox-request="request.requestId" :inert="request.requestId !== active">
-        <PopupView :scope="scopeFor(request.requestId)" />
+        <PopupRegions v-if="members.has(request.requestId)" :members="[members.get(request.requestId)!]" :representative-id="request.requestId" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->
