@@ -1,7 +1,9 @@
 // Pure decisions for "answer later" (secondary) requests and the window form they imply. The rules are
 // R1–R12 of docs/specs/popup-inbox-collapse.md §5.1; the page applies the outcomes to its own state.
 // Kept free of Vue and Tauri so it can be tested without a window. Ordering reuses inboxQueue (D6).
-import { inboxGroups, nextInboxRequest } from "./inboxQueue";
+import type { PopupInboxRequest } from "../../lib/types";
+import { compareInboxPosition, inboxGroups, nextInboxRequest } from "./inboxQueue";
+import type { PageProjection } from "./noteGroups";
 
 export type View = "expanded" | "collapsed";
 
@@ -9,8 +11,9 @@ export type View = "expanded" | "collapsed";
 export interface CollapseRequest {
   requestId: string;
   project: string;
-  /** Arrival order, as `PopupInboxRequest.sequence`. */
-  sequence: number;
+  /** The oldest member positions the row in its project. */
+  sortSequence: number;
+  sortId: string;
   /** R1: secondary = "not answering this right now". Display only; never cancels or answers. */
   secondary: boolean;
   /** The body has been shown at least once, which clears the unread dot and ripple (R7). */
@@ -41,9 +44,22 @@ export function emptyState(): InboxState {
   return { requests: [], groupOrder: [], active: null, view: "expanded", lastBrowsed: null };
 }
 
+/** Keep the input queue order in the decision snapshot. Traversal uses each row's separate sort point. */
+export function collapseRequests(pending: readonly PopupInboxRequest[], projection: PageProjection): CollapseRequest[] {
+  return pending.flatMap(({ requestId }) => {
+    const row = projection.byMember.get(requestId)!;
+    if (requestId !== row.representativeId) return [];
+    return [{
+      requestId, project: row.project, sortSequence: row.sortSequence, sortId: row.sortId,
+      secondary: row.allLater, visited: !row.unread,
+    }];
+  });
+}
+
 /** Project groups in first-seen order, requests in arrival order inside a group: what the Sidebar lists (D6). */
 export function orderedRequests(state: Pick<InboxState, "requests" | "groupOrder">): CollapseRequest[] {
-  return inboxGroups(state.requests, state.groupOrder).flatMap(group => group.requests);
+  return inboxGroups(state.requests, state.groupOrder,
+    (a, b) => compareInboxPosition(a.sortSequence, a.sortId, b.sortSequence, b.sortId)).flatMap(group => group.requests);
 }
 
 /** Every request that is not marked "answer later" keeps the window open: a Note is one like any other (C48). */

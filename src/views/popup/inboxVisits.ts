@@ -1,16 +1,16 @@
-import type { NoteGroup } from "./noteGroups";
+import type { PageRow } from "./noteGroups";
 
 export function reconcileVisitKeys(
-  previous: ReadonlyMap<string, string>, mounted: readonly string[], groups: readonly NoteGroup[],
+  previous: ReadonlyMap<string, string>, mounted: readonly string[], rows: readonly Pick<PageRow, "memberIds">[],
 ): Map<string, string> {
   const keys = new Map(previous);
   const mountedIds = new Set(mounted);
-  for (const { members } of groups) {
+  for (const { memberIds } of rows) {
     // The key identifies the visit, so it can outlive the note that supplied it.
-    const oldestRegistered = members.find(id => previous.has(id));
-    const key = oldestRegistered === undefined ? members.find(id => mountedIds.has(id)) : previous.get(oldestRegistered)!;
+    const oldestRegistered = memberIds.find(id => previous.has(id));
+    const key = oldestRegistered === undefined ? memberIds.find(id => mountedIds.has(id)) : previous.get(oldestRegistered)!;
     if (key === undefined) continue;
-    for (const id of members) {
+    for (const id of memberIds) {
       if (previous.has(id) || mountedIds.has(id)) keys.set(id, key);
     }
   }

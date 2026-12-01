@@ -4,13 +4,14 @@
 // session's two notes and its question folded into one row. What the design adds is drawn around them: the notes as cards
 // above the question, each with its head and its reply, and the question's own head. The scene comes from the URL (see
 // requestPageMock.ts).
-import { computed, onBeforeUnmount, onMounted, shallowRef } from "vue";
+import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
+import { groupPages } from "../views/popup/noteGroups";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import type { PopupInboxRequest } from "../lib/types";
 import { inboxKind } from "../views/popup/inboxQueue";
-import { NOTES, PAGE_GROUP, QUESTION, REPLY_TEXT, readParams, sidebarRequests } from "./requestPageMock";
+import { NOTES, QUESTION, REPLY_TEXT, readParams, sidebarRequests } from "./requestPageMock";
 import "./replyMenu.css";
 import "./noteGroup.css";
 import "./requestPage.css";
@@ -38,22 +39,16 @@ const windowStyle = {
   "--rp-win-h": mini ? "auto" : `${params.height}px`,
 };
 
-const requests = sidebarRequests();
+const requests = sidebarRequests(folded);
 const isNote = (r: PopupInboxRequest) => inboxKind(r) === "note";
 const asks = requests.filter((r) => !isNote(r));
 const noteCount = requests.filter(isNote).length;
-const groups = computed(() => {
-  const byProject = new Map<string, PopupInboxRequest[]>();
-  for (const request of requests) {
-    const list = byProject.get(request.project) ?? [];
-    list.push(request);
-    byProject.set(request.project, list);
-  }
-  return [...byProject].map(([path, list]) => ({ path, requests: list }));
-});
 // The session's row is the one that is open; the notes' and the question's are read, so that only the other notes show a dot.
 const visited = new Set(requests.filter((r) => r.requestId !== "rp-n9").map((r) => r.requestId));
 const none = new Set<string>();
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: folded, held: null }, {
+  visited, drafts: none, secondary: none,
+});
 const selected = QUESTION.id;
 
 const contentEl = shallowRef<HTMLElement | null>(null);
@@ -70,14 +65,6 @@ function probe() {
     slot.className = "ng-stack";
     content.prepend(slot);
     stackEl.value = slot;
-  }
-  // The folded row says what it holds beside the question: the notes that came before it.
-  if (folded) {
-    const entry = document.querySelector<HTMLElement>(`.ng-sidebar [data-inbox-row="${PAGE_GROUP.anchor}"]`)?.closest<HTMLElement>(".inbox-entry");
-    const tag = entry?.querySelector<HTMLElement>(".inbox-kind");
-    if (tag && tag.textContent !== `+${NOTES.length} 留言`) tag.textContent = `+${NOTES.length} 留言`;
-    // A question cannot be marked received: the row has no "all received" mark.
-    entry?.querySelector(".flag-ack")?.remove();
   }
   // The footer: "answer later" sits beside Cancel, as it does in the inbox window (the prototype's popup has no inbox).
   const footer = root?.querySelector<HTMLElement>(".footer");
@@ -121,16 +108,12 @@ onBeforeUnmount(() => observer?.disconnect());
           :data-settled="mini ? 'yes' : 'no'"
         >
           <InboxSidebar
-            :groups="groups"
-            :note-groups="folded ? [PAGE_GROUP] : []"
+            :projects="projects"
             :total="asks.length"
             :note-count="noteCount"
             :selected-id="mini ? null : selected"
-            :visited="visited"
             :arriving="none"
             :flashed="none"
-            :drafts="none"
-            :secondary="none"
             :blocked="false"
             :motion="null"
             :collapsing-group="null"

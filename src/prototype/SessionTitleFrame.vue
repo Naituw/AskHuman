@@ -7,8 +7,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
+import { groupPages } from "../views/popup/noteGroups";
 import SessionIcon from "../components/SessionIcon.vue";
-import type { PopupInboxRequest } from "../lib/types";
 import { readParams, sidebarRequests, type Variant } from "./sessionTitleMock";
 import "./sessionTitle.css";
 
@@ -28,18 +28,12 @@ const windowStyle = {
   "--pt-win-h": `${params.height + (mac ? 0 : 32)}px`,
 };
 const requests = sidebarRequests(params);
-const groups = computed(() => {
-  const byProject = new Map<string, PopupInboxRequest[]>();
-  for (const request of requests) {
-    const list = byProject.get(request.project) ?? [];
-    list.push(request);
-    byProject.set(request.project, list);
-  }
-  return [...byProject].map(([path, list]) => ({ path, requests: list }));
-});
 // The third row has not been looked at yet, so the Sidebar also shows its unread dot.
 const visited = new Set(requests.filter((r) => r.sequence !== 3).map((r) => r.requestId));
 const none = new Set<string>();
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+  visited, drafts: none, secondary: none,
+});
 
 // The popup renders after `popup_init` resolves, and some of its elements are swapped later (the Agent chip turns
 // from a span into a button once the terminal is resolved). So the landmarks are tracked as live element refs and the
@@ -84,8 +78,8 @@ onBeforeUnmount(() => observer?.disconnect());
       <div class="pt-body">
         <template v-if="params.sidebar">
           <div class="pt-sidebar inbox-root" data-view="expanded" data-sidebar="on" data-primary="yes" data-lights="keep" data-settled="no">
-            <InboxSidebar :groups="groups" :total="requests.length" :selected-id="requests[0].requestId" :visited="visited"
-              :arriving="none" :flashed="none" :drafts="none" :secondary="none" :blocked="false" :motion="null" :collapsing-group="null" />
+            <InboxSidebar :projects="projects" :total="requests.length" :selected-id="requests[0].requestId"
+              :arriving="none" :flashed="none" :blocked="false" :motion="null" :collapsing-group="null" />
           </div>
           <div class="pt-divider"></div>
         </template>

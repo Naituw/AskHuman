@@ -78,6 +78,7 @@ export default {
       later: "稍后回答", laterLabel: "稍后答", undoLater: "取消稍后答",
       laterHint: "先不回答这条；全部都稍后回答后，窗口缩成小窗", undoLaterHint: "恢复为待答",
       noteGroup: "留言 ×{n}", noteGroupLabel: "共 {n} 条留言：", ackAll: "全部已收到", laterHintGroup: "先不回答这几条；全部都稍后回答后，窗口缩成小窗",
+      noteGroupWithAsk: "+{n} 留言", noteGroupWithAskLabel: "共 {n} 条留言和 1 个提问：",
       expand: "展开", shrink: "缩回小窗",
       dropToQuestion: "松手添加到第 {n} 题", dropToRequest: "松手添加到当前请求",
       dropAdded: "已添加 {n} 个文件到「{title}」", dropAddedQuestion: "已添加 {n} 个文件到「{title}」的第 {q} 题",

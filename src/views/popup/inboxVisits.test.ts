@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { reconcileVisitKeys } from "./inboxVisits";
 
 const keys = (...entries: [string, string][]) => new Map(entries);
-const group = (...members: string[]) => [{ key: "session", anchor: members[0], members }];
+const group = (...memberIds: string[]) => [{ memberIds }];
 
 describe("reconcileVisitKeys", () => {
   it("creates separate visits for newly mounted single requests", () => {

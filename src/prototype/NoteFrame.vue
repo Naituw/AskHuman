@@ -4,9 +4,10 @@
 // What this prototype adds is drawn over that DOM: the note tag above the message, the reply field's states, the
 // single primary button that names what will happen (Received / Interject / Wake), and the wake confirmation.
 // The scene comes from the URL (see `Scene` in noteMock.ts).
-import { computed, onBeforeUnmount, onMounted, shallowRef } from "vue";
+import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
+import { groupPages } from "../views/popup/noteGroups";
 import type { PopupInboxRequest } from "../lib/types";
 import { i18n } from "../i18n";
 import { addAnnotation } from "./annotationDrive";
@@ -39,18 +40,12 @@ const asks = requests.filter((r) => !isNote(r));
 const notes = requests.filter(isNote);
 // With only notes left the heading names them instead of "pending": nothing is waiting for an answer.
 if (!asks.length) i18n.global.mergeLocaleMessage("zh", { popup: { inbox: { pending: "留言" } } });
-const groups = computed(() => {
-  const byProject = new Map<string, PopupInboxRequest[]>();
-  for (const request of requests) {
-    const list = byProject.get(request.project) ?? [];
-    list.push(request);
-    byProject.set(request.project, list);
-  }
-  return [...byProject].map(([path, list]) => ({ path, requests: list }));
-});
 // The third row (a note) has not been looked at yet: its unread dot shows.
 const visited = new Set(requests.filter((r) => r.sequence !== 3).map((r) => r.requestId));
 const none = new Set<string>();
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+  visited, drafts: none, secondary: none,
+});
 const selected = requests[0]?.requestId ?? null;
 
 const contentEl = shallowRef<HTMLElement | null>(null);
@@ -105,14 +100,11 @@ onBeforeUnmount(() => observer?.disconnect());
             :data-settled="mini ? 'yes' : 'no'"
           >
             <InboxSidebar
-              :groups="groups"
+              :projects="projects"
               :total="asks.length || notes.length"
               :selected-id="mini ? null : selected"
-              :visited="visited"
               :arriving="none"
               :flashed="none"
-              :drafts="none"
-              :secondary="none"
               :blocked="false"
               :motion="null"
               :collapsing-group="null"
