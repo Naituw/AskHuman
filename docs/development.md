@@ -171,7 +171,7 @@ the page's monotonic clock so Vue receives bubbling input events. It uses solid 
 Chrome's reduced-motion preference, stops caret blinking, and parks the pointer outside the viewport.
 Compare captures on the same machine with the same Chrome version.
 
-The matrix has **266 cells**, all 720 CSS px high at DPR 2.
+The matrix has **312 cells**, all 720 CSS px high at DPR 2.
 
 - **160 initial states** span standalone and one-request inbox hosts, light and dark themes, and widths
   of 380, 420, 480, and 600 CSS px. The one-request inbox has no sidebar. The eight forms are `note`,
@@ -182,8 +182,8 @@ The matrix has **266 cells**, all 720 CSS px high at DPR 2.
   notice runs in the inbox, which claims saved drafts. The confirmation shows a protected-path edit warning.
 - **68 single-request scenario cells** run at 420 and 600 px in Chinese and light theme. `find`,
   `docked`, and `preview` also run in dark theme.
-- **20 note-group and multi-request inbox cells** run at 600 and 900 px with sidebars in light theme.
-  `group-3-filled` also runs in dark theme.
+- **66 note-group and multi-request inbox cells** run at 600 and 900 px with sidebars: the 15 group
+  scenarios in light and dark theme, the three `list-*` scenarios in light theme only.
 
 Scenario names follow `host.form.theme.width.lang.scenario`. The driver settles the page, sends CDP
 keyboard and mouse input, then waits for the target state and for the DOM, scroll, animations, and IPC
@@ -198,6 +198,8 @@ to settle. It sets DOM selection ranges for annotation and emits the mocked conn
 | `load`, `error`, `connection`, `submit-error` | Pending and rejected standalone initialization, the standalone updating notice, and a rejected inbox submission |
 | `group-2`, `group-3-filled`, `group-find` | A two-note page, a long three-note page with a committed first-card annotation, focused second-card reply and closed third composer, and find marks across cards |
 | `group-footer-wake`, `group-footer-typed` | The wake confirmation after finishing a reply, and a finished reply with the send keycap back on the page footer |
+| `group-edge-file-only`, `group-edge-quiet-no-tools`, `group-edge-waiting-error` | A note with only a file, a quiet reply row beside no tools, and a waiting reply bubble with a multi-line send error |
+| `group-edge-sent`, `group-edge-narrow-preview`, `group-edge-hover-focus` | A card while its send is held (`data-sent`), a 210 px main column beside an open preview, and a hovered, keyboard-focused quiet reply |
 | `list-mixed`, `list-hidden-prepared`, `list-collapsed` | A question, two-note group and lone note in the sidebar, an inert hidden successor prepared during a held submission, and the mini list after marking every row for later |
 
 ```bash
@@ -219,20 +221,29 @@ and input methods require separate verification.
 `popup-note-group-live.html?verify` is the live prototype with a recorder for what the cards do
 (`noteGroupLiveVerification.ts`; without `verify` nothing of it is loaded). Parameters: `start=3,90` (the notes
 on screen at the start; numbers from 90 up belong to another session, which keeps the sidebar on screen),
-`hold=n2` (that note's `popup_init` stays pending until `__ng.releaseReady()`, a member that arrives late) and
-`paragraphs=40` (a note taller than the scroller). Two scripts drive it in headless Chrome, start Vite
-themselves, print one JSON line per step and exit non-zero on the first failed assertion:
+`hold=n2` (that note's `popup_init` stays pending until `__ng.releaseReady()`, a member that arrives late),
+`holdSubmit=n1` (that note's send never finishes), `controls` (a link in every note, two files on note 2 and a
+Todo, so there is something to Tab through) and `paragraphs=40` (a note taller than the scroller). Four scripts
+drive it in headless Chrome, start Vite themselves, print one JSON line per step and exit non-zero on the first
+failed assertion:
 
 ```bash
 node scripts/development/popup-note-group-verify-ime.mjs     # real IME composition through arrivals, removals and dock handoffs
 node scripts/development/popup-note-group-verify-scroll.mjs  # the reading position through the same events
+node scripts/development/popup-note-group-verify-a11y.mjs    # real Tab / Shift+Tab order, AX tree, sending cards
+node scripts/development/popup-note-group-verify-motion.mjs  # entry animation frame by frame (--out DIR keeps the frames)
 ```
 
 The IME script sends CDP `Input.imeSetComposition` and `Input.insertText`, so Chromium's editing pipeline is
 real; it does not replace trying a real Chinese input method once in the installed app. The scroll script
 checks at most one `scrollTop` correction per layout flush, that each correction restores the reading line, and
 that a layout scroll never reaches the user-scroll route. A sidebar that appears in a window that cannot grow
-narrows the main column and reflows the text; the scripts keep the sidebar on screen from the start.
+narrows the main column and reflows the text; the scripts keep the sidebar on screen from the start. The a11y
+script asserts that Tab and Shift+Tab are exact inverses in the resting states, and checks separately what
+happens when keyboard focus leaves an open editor of a non-representative note: it folds, as it always has, so
+Shift+Tab lands on the folded reply button. The motion script pauses the entry animations at 0, 120 and 240 ms
+and reads every direct root's opacity and transform. None of them can show what VoiceOver says, how
+WKWebView paints, or how the native PDF layer behaves; try those in the installed app.
 
 ### Optional local formatting hook and CI Clippy
 
