@@ -4,7 +4,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import type { PopupInit } from "../../lib/types";
-import { createPopupContexts, type PopupMember } from "./context";
+import { createPopupContexts, type PopupMemberEntry } from "./context";
 import type { PopupScope } from "./usePopupCore";
 import PopupRegions from "./PopupRegions.vue";
 
@@ -24,7 +24,7 @@ function init(id: string): PopupInit {
   };
 }
 
-function createMember(id: string): PopupMember {
+function createMember(id: string): PopupMemberEntry {
   const scope: PopupScope = {
     requestId: id, active: ref(id === "A"), blocked: ref(false), ready: vi.fn(), close: vi.fn(), draft: vi.fn(),
     preview: async () => ({ revision: 1, side: "closed", mainWidth: 560, mainHeight: 620 }),
@@ -51,9 +51,9 @@ it("keeps surviving cards and their focused editor in place as members and the r
     return false;
   });
 
-  const members = shallowRef<PopupMember[]>([]);
+  const members = shallowRef<PopupMemberEntry[]>([]);
   const representativeId = ref("A");
-  let a!: PopupMember, b!: PopupMember, c!: PopupMember, d!: PopupMember;
+  let a!: PopupMemberEntry, b!: PopupMemberEntry, c!: PopupMemberEntry, d!: PopupMemberEntry;
   const Host = defineComponent({
     setup() {
       [a, b, c, d] = ["A", "B", "C", "D"].map(createMember);

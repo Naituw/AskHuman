@@ -1,4 +1,4 @@
-import { defineComponent, h, onBeforeUnmount, onMounted } from "vue";
+import { h, onBeforeUnmount, onMounted } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,8 +36,7 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: 
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (handler: (event: { payload: unknown }) => void) => {
   mock.drag = handler; return () => { mock.drag = null; };
 } }) }));
-vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"], setup(props) {
-  const scope = props.scope as PopupScope;
+vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember(scope => {
   const id = scope.requestId;
   mock.scopes.set(id, scope);
   mock.current.set(id, 0);
@@ -54,15 +53,19 @@ vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"]
   });
   onMounted(() => { if (!mock.neverReady.has(id)) scope.ready(id); });
   onBeforeUnmount(() => { scope.dropReceiver?.(null); mock.scopes.delete(id); });
-  return () => {
+}) }));
+vi.mock("./PopupRegions.vue", () => ({
+  default: fakePopupRegions(scope => {
+    const id = scope.requestId;
     const aim = scope.dropAim?.value;
     return h("div", { class: "fake-request", "data-aim": !aim ? "none" : aim.question === null ? "request" : String(aim.question) }, [
       h("div", { class: "content" }, mock.stacked.has(id) ? Array.from({ length: mock.stacked.get(id)! }, (_, i) => h("div", { class: "q-card", "data-q-index": i })) : h("div", { class: "answer" })),
       h("div", { class: "footer" }, "Send"),
       ...(mock.previews.has(id) ? [h("div", { class: "attachment-preview" })] : []),
     ]);
-  };
-} }) }));
+  }),
+}));
+import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
 import PopupInboxView from "../PopupInboxView.vue";
 
 function ask(id: string, questions = 1): PopupInboxRequest {

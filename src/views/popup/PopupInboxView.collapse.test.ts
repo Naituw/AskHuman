@@ -1,4 +1,3 @@
-import { defineComponent, h, onMounted, onBeforeUnmount } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,12 +17,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: 
 } }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: mock.focus }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
-vi.mock("../PopupView.vue", () => ({ default: defineComponent({ props: ["scope"], setup(props) {
-  mock.scopes.set(props.scope.requestId, props.scope);
-  onMounted(() => { if (!mock.heldReady.has(props.scope.requestId)) props.scope.ready(props.scope.requestId); });
-  onBeforeUnmount(() => mock.scopes.delete(props.scope.requestId));
-  return () => h("div", [h("div", { class: "content" }, h("textarea", { "data-form-id": props.scope.requestId })), h("div", { class: "footer" }, "Send")]);
-} }) }));
+vi.mock("./PopupMember.vue", () => ({
+  default: fakePopupMember(scope => trackFakeMember(scope, mock.scopes, mock.heldReady)),
+}));
+vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions() }));
+import { fakePopupMember, fakePopupRegions, trackFakeMember } from "./PopupInboxView.testkit";
 import PopupInboxView from "../PopupInboxView.vue";
 
 function request(id: string, project = "/project"): PopupInboxRequest {
