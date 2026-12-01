@@ -191,11 +191,20 @@ export function useNoteGroup(deps: {
   function sendPage() {
     void sendAll();
   }
-  function sendKey() {
+  function finishReplyForSend(): boolean {
     const id = openId.value;
-    // A reply with words in it that is being typed is finished first; the key sends the page only when there is nothing to finish.
-    if (id && notePort(id)?.state.typed.value) finish(id);
-    else sendPage();
+    if (!id) return false;
+    const port = notePort(id);
+    if (!port) return false;
+    const finishReply = page.value?.askId
+      ? port.state.replyFilled.value && port.replyActivity(document.activeElement) !== null
+      : port.state.typed.value;
+    if (!finishReply) return false;
+    finish(id);
+    return true;
+  }
+  function sendKey() {
+    if (!finishReplyForSend()) sendPage();
   }
   function dismissWake() {
     wakeOpen.value = false;
@@ -322,7 +331,7 @@ export function useNoteGroup(deps: {
   }
 
   const shared = {
-    openId, open, leave, finish, clear, escapeKey, action, sending, busy, keyOnFinish, noteList, sendPage, sendKey,
+    openId, open, leave, finish, clear, escapeKey, action, sending, busy, keyOnFinish, noteList, sendPage, sendKey, finishReplyForSend,
     sent, wakeOpen, dismissWake, confirmWake,
     acknowledge: (id: string) => { deps.acknowledge?.(id); },
     routeSpeech: () => {
@@ -352,7 +361,7 @@ export function useNoteGroup(deps: {
       onNotePage: computed(() => page.value?.noteIds.includes(id) === true),
       mixedSend: computed(() => page.value?.askId === id),
       canSendPage: intent => mixedSend.canSend(id, intent),
-      sendMixed: (intent, source) => { void mixedSend.send(id, intent, source); },
+      sendMixed: intent => { void mixedSend.send(id, intent); },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),

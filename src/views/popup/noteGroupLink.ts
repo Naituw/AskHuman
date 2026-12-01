@@ -133,7 +133,7 @@ export interface NoteGroupLink {
   readonly onNotePage: Readonly<Ref<boolean>>;
   readonly mixedSend: Readonly<Ref<boolean>>;
   canSendPage(intent: SendIntent): boolean;
-  sendMixed(intent: SendIntent, source: "button" | "key" | "preset"): void;
+  sendMixed(intent: SendIntent): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**
@@ -146,6 +146,8 @@ export interface NoteGroupLink {
    * words in it, it finishes that reply; otherwise it sends the page (H6).
    */
   sendKey(): void;
+  /** Folds an open reply before sending. Mixed pages require focus in the reply and count attachments as content. */
+  finishReplyForSend(): boolean;
   /** Esc in the reply field being typed in leaves the field (H5 ④); true when the key was that. */
   escapeKey(event: KeyboardEvent): boolean;
   /**

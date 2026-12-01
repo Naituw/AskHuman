@@ -36,8 +36,7 @@ export function useMixedPageSend(deps: {
     return deps.ready(id) && !port.state.submitting.value && !port.state.picturesPending.value;
   }
 
-  async function send(askId: string, intent: SendIntent, source: "button" | "key" | "preset") {
-    if (source !== "button") return;
+  async function send(askId: string, intent: SendIntent) {
     const noteIds = eligible(askId, intent);
     if (!noteIds) return;
     deps.running.value = true;

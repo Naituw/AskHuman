@@ -415,7 +415,7 @@ describe("request page visits", () => {
     expect(marked).toEqual(["n1:message", "q1:att-0", "q1:q-0-msg", "q1:q-0-opt-0"]);
   });
 
-  it("initially focuses the mixed question and defers the mixed send key", async () => {
+  it("initially focuses the mixed question and sends by key without the note wake confirmation", async () => {
     const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
     const sleeping = note("n1", 1);
     if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
@@ -434,7 +434,11 @@ describe("request page visits", () => {
     shortcut("Enter", field.element);
     await flushPromises();
     const submissions = invoke.mock.calls.filter(([command]) => command === "submit_popup");
-    expect(submissions).toEqual([]);
+    const reply = (userInput: string) => ({ answers: [{ userInput, selectedOptions: [], images: [], files: [] }], directive: undefined });
+    expect(submissions).toStrictEqual([
+      ["submit_popup", { requestId: "n1", submission: reply("a note that requires wake") }],
+      ["submit_popup", { requestId: "q1", submission: reply("question reply") }],
+    ]);
   });
 
   function mockQuestionDock() {

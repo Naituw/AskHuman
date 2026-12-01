@@ -1205,8 +1205,8 @@ export function usePopupCore(scope?: PopupScope) {
   }
   const mixedSend = computed(() => scope?.group?.mixedSend.value === true);
   const canSendMixedPage = computed(() => mixedSend.value && scope!.group!.canSendPage(defaultSendIntent()));
-  function requestSendIntent(intent: SendIntent, source: "button" | "key" | "preset") {
-    scope!.group!.sendMixed(intent, source);
+  function requestSendIntent(intent: SendIntent) {
+    scope!.group!.sendMixed(intent);
   }
   // Passive scrolling does not change whether the unified action target is the last question.
   const onLastQuestion = computed(
@@ -2014,7 +2014,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
-    if (mixedSend.value) return requestSendIntent(defaultSendIntent(), "button");
+    if (mixedSend.value) return requestSendIntent(defaultSendIntent());
     if (picturesPending.value) return;
     if (isNote.value) {
       if (showWakeConfirm.value || submitting.value) return;
@@ -2350,7 +2350,7 @@ export function usePopupCore(scope?: PopupScope) {
     sendPreset: async (text) => {
       if (mixedSend.value) {
         const directive = quickReply.quickReplyDirective.value;
-        requestSendIntent({ kind: "preset", text, ...(directive ? { directive: { ...directive } } : {}) }, "preset");
+        requestSendIntent({ kind: "preset", text, ...(directive ? { directive: { ...directive } } : {}) });
         return;
       }
       await submitWith(text);
@@ -2681,10 +2681,7 @@ export function usePopupCore(scope?: PopupScope) {
       }
       if (shouldSubmit) {
         e.preventDefault();
-        if (mixedSend.value) {
-          requestSendIntent(defaultSendIntent(), "key");
-          return;
-        }
+        if (mixedSend.value && group!.finishReplyForSend()) return;
         if (onPage) {
           group!.sendKey();
           return;

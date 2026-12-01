@@ -42,7 +42,7 @@ function setup() {
     running, row: () => row.value,
     pending: id => pending.has(id), ready: id => ready.has(id), port: id => ports.get(id), begin, end, failed,
   });
-  const send = () => runner.send("q", intent, "button");
+  const send = () => runner.send("q", intent);
   const canSend = () => runner.canSend("q", intent);
   return { runner, begin, end, failed, one, two, ask, running, pending, ready, row, ports, send, canSend };
 }
@@ -64,7 +64,7 @@ describe("mixed send admission and runner", () => {
     f.ports.set("other", f.ask);
     f.pending.add("other");
     f.ready.add("other");
-    await f.runner.send("other", intent, "button");
+    await f.runner.send("other", intent);
     f.pending.delete("q");
     await f.send();
     expect(f.begin).not.toHaveBeenCalled();
