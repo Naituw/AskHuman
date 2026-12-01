@@ -1,39 +1,134 @@
-// Which requests form a note group: the notes one Agent session sent in a row and the user has not dealt with yet
-// (docs/specs/agent-note-groups.md H1). A group exists only in the page: every note stays its own request.
+// Inbox rows group pending requests by session without changing their individual request identities.
 import type { PopupInboxRequest } from "../../lib/types";
-import { inboxKind } from "./inboxQueue";
+import { compareInboxPosition, compareInboxRequests, inboxKind } from "./inboxQueue";
 
-export interface NoteGroup {
-  key: string;
-  /** The oldest note represents the group in the inbox. */
-  anchor: string;
-  /** Every note of the group, oldest first, the anchor included. */
-  members: string[];
+export interface HeldPage {
+  visitKey: string;
+  sessionKey: string;
+  askId: string;
+  memberIds: readonly string[];
 }
 
-/** The session a note belongs to, or null when it cannot be told (no project, Agent or session id): it then stands alone (H1). */
-export function noteGroupKey(request: PopupInboxRequest): string | null {
-  if (inboxKind(request) !== "note") return null;
-  const project = request.project?.trim(), agent = request.agentKind?.trim(), session = request.agentSessionId?.trim();
+export interface PageMarks {
+  visited: ReadonlySet<string>;
+  drafts: ReadonlySet<string>;
+  secondary: ReadonlySet<string>;
+}
+
+export interface PageRow {
+  rowKey: string;
+  sessionKey: string | null;
+  project: string;
+  firstId: string;
+  sortSequence: number;
+  sortId: string;
+  memberIds: readonly string[];
+  noteIds: readonly string[];
+  askId: string | null;
+  representativeId: string;
+  faceId: string;
+  face: PopupInboxRequest;
+  faceTime: number;
+  sessionTitle: string;
+  noteCount: number;
+  unread: boolean;
+  hasDraft: boolean;
+  allLater: boolean;
+  canAcknowledgeAll: boolean;
+}
+
+export interface ProjectRows {
+  path: string;
+  requestCount: number;
+  rows: readonly PageRow[];
+}
+
+export interface PageProjection {
+  projects: readonly ProjectRows[];
+  byMember: ReadonlyMap<string, PageRow>;
+  byRowKey: ReadonlyMap<string, PageRow>;
+}
+
+function sessionKeyFor(request: PopupInboxRequest, kind: ReturnType<typeof inboxKind>, includeAsk: boolean): string | null {
+  if (kind !== "note" && !(includeAsk && kind === "ask")) return null;
+  const project = request.project.trim(), agent = request.agentKind?.trim(), session = request.agentSessionId?.trim();
   return project && agent && session ? JSON.stringify([project, agent, session]) : null;
 }
 
-const byAge = (a: PopupInboxRequest, b: PopupInboxRequest) => a.sequence - b.sequence || a.requestId.localeCompare(b.requestId);
+export function groupPages(
+  pending: readonly PopupInboxRequest[],
+  projectOrder: readonly string[],
+  { includeAsk, held }: { includeAsk: boolean; held: HeldPage | null },
+  marks: PageMarks,
+): PageProjection {
+  const projects = new Map<string, { path: string; requestCount: number; rows: PageRow[] }>(
+    projectOrder.map(path => [path, { path, requestCount: 0, rows: [] }]),
+  );
+  const sessions = new Map<string, { notes: PopupInboxRequest[]; asks: PopupInboxRequest[] }>();
+  const byMember = new Map<string, PageRow>();
+  const byRowKey = new Map<string, PageRow>();
 
-/** The groups among `requests`: two or more notes of one session. Pass only the requests still waiting. */
-export function groupNotes(requests: readonly PopupInboxRequest[]): NoteGroup[] {
-  const sessions = new Map<string, PopupInboxRequest[]>();
-  for (const request of requests) {
-    const key = noteGroupKey(request);
-    if (!key) continue;
-    const members = sessions.get(key);
-    if (members) members.push(request); else sessions.set(key, [request]);
+  function addRow(
+    sessionKey: string | null, members: readonly PopupInboxRequest[], notes: readonly PopupInboxRequest[], ask: PopupInboxRequest | null,
+  ) {
+    // Card order puts the question last even when it arrived first.
+    const first = ask && compareInboxRequests(ask, members[0]) < 0 ? ask : members[0];
+    const representative = ask ?? first;
+    const face = ask ?? members[members.length - 1];
+    const memberIds = members.map(request => request.requestId);
+    const noteIds = notes.map(request => request.requestId);
+    const hasDraft = memberIds.some(id => marks.drafts.has(id));
+    let sessionTitle = "";
+    for (let i = members.length - 1; i >= 0 && !sessionTitle; i--) sessionTitle = members[i].agentSessionTitle?.trim() || "";
+    const row: PageRow = {
+      rowKey: members.length === 1 ? JSON.stringify(["request", first.requestId]) : JSON.stringify(["session", sessionKey]),
+      sessionKey, project: first.project, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
+      memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
+      faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
+      unread: memberIds.some(id => !marks.visited.has(id)), hasDraft, allLater: memberIds.every(id => marks.secondary.has(id)),
+      canAcknowledgeAll: ask === null && noteIds.length > 1 && !hasDraft,
+    };
+    projects.get(row.project)!.rows.push(row);
+    byRowKey.set(row.rowKey, row);
+    for (const id of memberIds) byMember.set(id, row);
   }
-  const groups: NoteGroup[] = [];
-  for (const [key, members] of sessions) {
-    if (members.length < 2) continue;
-    members.sort(byAge);
-    groups.push({ key, anchor: members[0].requestId, members: members.map(m => m.requestId) });
+
+  for (const request of pending) {
+    projects.get(request.project)!.requestCount++;
+    const kind = inboxKind(request);
+    const key = sessionKeyFor(request, kind, includeAsk);
+    if (key === null) {
+      addRow(null, [request], kind === "note" ? [request] : [], kind === "ask" ? request : null);
+      continue;
+    }
+    let session = sessions.get(key);
+    if (!session) sessions.set(key, session = { notes: [], asks: [] });
+    (kind === "note" ? session.notes : session.asks).push(request);
   }
-  return groups;
+
+  for (const [key, { notes, asks }] of sessions) {
+    notes.sort(compareInboxRequests);
+    if (held?.sessionKey === key && asks.length > 1) {
+      const ask = asks.find(request => request.requestId === held.askId);
+      const heldNotes = notes.filter(request => held.memberIds.includes(request.requestId));
+      if (ask && heldNotes.length) {
+        addRow(key, [...heldNotes, ask], heldNotes, ask);
+        for (const note of notes) if (!held.memberIds.includes(note.requestId)) addRow(key, [note], [note], null);
+        for (const other of asks) if (other !== ask) addRow(key, [other], [], other);
+        continue;
+      }
+    }
+    if (notes.length > 0 && asks.length === 1) {
+      addRow(key, [...notes, asks[0]], notes, asks[0]);
+    } else {
+      if (notes.length > 0) addRow(key, notes, notes, null);
+      for (const ask of asks) addRow(key, [ask], [], ask);
+    }
+  }
+
+  const listed = [...projects.values()].filter(project => project.requestCount > 0);
+  for (const project of listed) {
+    project.rows.sort((a, b) => compareInboxPosition(a.sortSequence, a.sortId, b.sortSequence, b.sortId));
+  }
+  return { projects: listed, byMember, byRowKey };
 }

@@ -5,7 +5,6 @@
 // Nothing here ships.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AskRequest, PopupInboxRequest, PopupInit } from "../lib/types";
-import type { NoteGroup } from "../views/popup/noteGroups";
 
 /**
  * `before` is today's popup: one row per request and the question's page alone. The others are the design: `page` is the
@@ -152,8 +151,8 @@ const OTHERS: Row[] = [
 
 const firstLine = (text: string) => text.split("\n")[0];
 
-/** Every pending request of the window, the session's three first (they are the same with the design or without it). */
-export function sidebarRequests(): PopupInboxRequest[] {
+/** Every pending request of the window, the session's three first. The before scene lists each one independently. */
+export function sidebarRequests(grouped: boolean): PopupInboxRequest[] {
   const base = Date.now() - 8 * 60 * 1000;
   const rows: Row[] = [
     ...NOTES.map((note) => MINE(note.id, "note", firstLine(note.text))),
@@ -175,16 +174,13 @@ export function sidebarRequests(): PopupInboxRequest[] {
       source: row.agent,
       lang: "zh",
       agentKind: row.agent,
-      agentSessionId: row.session === SESSION ? "019d3a52-7c1e-7e41-b9a8-3f6a0c2d9e10" : undefined,
+      agentSessionId: grouped && row.session === SESSION ? "019d3a52-7c1e-7e41-b9a8-3f6a0c2d9e10" : undefined,
       agentSessionTitle: row.session,
       createdAtMs: base + (n + 1) * 40_000,
       kind: row.kind === "note" ? undefined : "ask",
     };
   });
 }
-
-/** The session's requests that the design folds into one row: the two notes and the question, oldest first. */
-export const PAGE_GROUP: NoteGroup = { key: "rp-session", anchor: NOTES[0].id, members: [...NOTES.map((note) => note.id), QUESTION.id] };
 
 /** Install the mock backend before the popup mounts. */
 export function installMock(params: PageParams): void {

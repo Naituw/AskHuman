@@ -10,22 +10,16 @@ import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind, inboxTitle } from "./inboxQueue";
-import type { NoteGroup } from "./noteGroups";
+import type { PageRow, ProjectRows } from "./noteGroups";
 import type { InboxMotion } from "./inboxTransition";
 
 const props = defineProps<{
-  groups: { path: string; requests: PopupInboxRequest[] }[];
-  /** The notes of one session that the list shows as one row each (docs/specs/agent-note-groups.md H3). */
-  noteGroups?: readonly NoteGroup[];
+  projects: readonly ProjectRows[];
   total: number;
   noteCount?: number;
   selectedId: string | null;
-  visited: ReadonlySet<string>;
   arriving: ReadonlySet<string>;
   flashed: ReadonlySet<string>;
-  drafts: ReadonlySet<string>;
-  /** Requests marked "answer later". */
-  secondary: ReadonlySet<string>;
   blocked: boolean;
   motion: InboxMotion | null;
   /** The project whose group is folding away because its last request just ended. */
@@ -59,69 +53,28 @@ function agentLabel(request: PopupInboxRequest) {
 }
 function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || t("popup.inbox.unknownProject"); }
 
-// A row is one request, or a session's notes folded into one (docs/specs/agent-note-groups.md H3). It is listed where its
-// oldest note is, carries that note's id, and says what the whole group says: unread if any note is unseen, a draft if any
-// holds unsent content, set aside once every note is. The project's number still counts requests, not rows.
-interface Row {
-  /** The request id that stands for the row: the single request, or the group's oldest note. */
-  id: string;
-  /** Every request of the row, oldest first. */
-  members: PopupInboxRequest[];
-  folded: boolean;
-}
-const listing = computed(() => {
-  const byId = new Map(props.groups.flatMap(group => group.requests).map(request => [request.requestId, request] as const));
-  const folded = new Map<string, PopupInboxRequest[]>();
-  const covered = new Set<string>();
-  for (const group of props.noteGroups ?? []) {
-    const members = group.members.map(id => byId.get(id)).filter((member): member is PopupInboxRequest => !!member);
-    // A group whose oldest note is not listed (or that shrank to one) is not a row of its own: its notes stand alone.
-    if (members.length < 2 || members[0].requestId !== group.anchor) continue;
-    folded.set(group.anchor, members);
-    for (const member of members.slice(1)) covered.add(member.requestId);
-  }
-  return props.groups.map(group => ({
-    path: group.path,
-    count: group.requests.length,
-    rows: group.requests.filter(request => !covered.has(request.requestId)).map<Row>(request => {
-      const members = folded.get(request.requestId);
-      return { id: request.requestId, members: members ?? [request], folded: !!members };
-    }),
-  }));
-});
-const any = (row: Row, test: (id: string) => boolean) => row.members.some(member => test(member.requestId));
-const isSelected = (row: Row) => props.selectedId !== null && any(row, id => id === props.selectedId);
-const isUnread = (row: Row) => any(row, id => !props.visited.has(id));
-const isArriving = (row: Row) => any(row, id => props.arriving.has(id));
-const isFlashed = (row: Row) => any(row, id => props.flashed.has(id));
-const isDraft = (row: Row) => any(row, id => props.drafts.has(id));
-const canDrop = (row: Row) => any(row, id => props.droppable?.has(id) === true);
-const isSecondary = (row: Row) => row.members.every(member => props.secondary.has(member.requestId));
-/** The request whose words the row shows: a group's newest note. */
-const face = (row: Row) => row.members[row.members.length - 1];
+const isFolded = (row: PageRow) => row.memberIds.length > 1;
+const isMixed = (row: PageRow) => row.askId !== null && row.noteCount > 0;
+const listKey = (row: PageRow) => isMixed(row) ? row.rowKey : row.representativeId;
+const isSelected = (row: PageRow) => props.selectedId !== null && row.memberIds.includes(props.selectedId);
+const isArriving = (row: PageRow) => row.memberIds.some(id => props.arriving.has(id));
+const isFlashed = (row: PageRow) => row.memberIds.some(id => props.flashed.has(id));
+const canDrop = (row: PageRow) => row.memberIds.some(id => props.droppable?.has(id) === true);
 
 // A folded row has a right-click menu with the actions of its hover icons (H3). Other rows keep what a right click does today.
-const menu = ref<{ id: string; x: number; y: number } | null>(null);
-const menuRow = computed(() => listing.value.flatMap(group => group.rows).find(row => row.folded && row.id === menu.value?.id));
-function openMenu(event: MouseEvent, row: Row) {
-  if (!row.folded || props.blocked) return;
+const menu = ref<{ key: string; x: number; y: number } | null>(null);
+const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => isFolded(row) && listKey(row) === menu.value?.key));
+function openMenu(event: MouseEvent, row: PageRow) {
+  if (!isFolded(row) || props.blocked) return;
   event.preventDefault();
-  menu.value = { id: row.id, x: event.clientX, y: event.clientY };
+  menu.value = { key: listKey(row), x: event.clientX, y: event.clientY };
 }
 // The menu belongs to the row it opened on: when the row goes (all received, one note left) or the window is busy, it goes too.
 watch([menuRow, () => props.blocked], ([row, blocked]) => { if (!row || blocked) menu.value = null; });
-function chooseFromMenu(act: (row: Row) => void) {
+function chooseFromMenu(act: (row: PageRow) => void) {
   const row = menuRow.value;
   menu.value = null;
   if (row) act(row);
-}
-/** The session's title, from the newest note that has one. */
-function sessionTitle(row: Row) {
-  for (let i = row.members.length - 1; i >= 0; i--) {
-    const title = row.members[i].agentSessionTitle?.trim();
-    if (title) return title;
-  }
-  return "";
 }
 </script>
 
@@ -142,38 +95,38 @@ function sessionTitle(row: Row) {
         </button>
       </header>
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
-        <section v-for="group in listing" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
-          <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.count }}</span></h2>
-          <div v-for="row in group.rows" :key="row.id" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.id && motion.phase !== 'waiting' && !motion.reduced, 'is-group': row.folded, 'is-selected': isSelected(row) }" :style="motion?.from === row.id ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="row.folded ? row.members.length : undefined" @contextmenu="openMenu($event, row)">
-            <button class="inbox-row" :data-inbox-row="row.id" :class="{ selected: isSelected(row), secondary: isSecondary(row), flash: isFlashed(row) && motion?.from !== row.id, unread: isUnread(row), 'can-drop': canDrop(row), 'drop-target': dropTarget === row.id, dwelling: dwell?.id === row.id }" :style="dwell?.id === row.id ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(face(row))" @click="emit('choose', row.id)">
-              <UnreadRipple :active="isUnread(row) && !isArriving(row) && !isFlashed(row)" />
-              <span class="inbox-dot" :class="{ unread: isUnread(row) && !isArriving(row) }" :aria-label="isUnread(row) ? t('popup.inbox.unread') : undefined"></span>
+        <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
+          <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.requestCount }}</span></h2>
+          <div v-for="row in group.rows" :key="listKey(row)" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
+            <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
+              <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
+              <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><template v-if="row.folded"><span class="inbox-kind" data-kind="note" aria-hidden="true">{{ t('popup.inbox.noteGroup', { n: row.members.length }) }}</span><span class="inbox-sr-only">{{ t('popup.inbox.noteGroupLabel', { n: row.members.length }) }}</span></template><span v-else-if="inboxKind(face(row)) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(face(row))">{{ t(`popup.inbox.kind.${inboxKind(face(row))}`) }}</span>{{ inboxTitle(face(row)) || t('popup.inbox.untitled') }}</strong>
-                <span class="inbox-row-meta" :class="{ 'has-session': !!sessionTitle(row) }">
-                  <span class="inbox-row-agent" :title="agentLabel(face(row))">{{ agentLabel(face(row)) }}</span>
-                  <template v-if="sessionTitle(row)">
+                <strong><template v-if="isFolded(row)"><span class="inbox-kind" data-kind="note" aria-hidden="true">{{ t(isMixed(row) ? 'popup.inbox.noteGroupWithAsk' : 'popup.inbox.noteGroup', { n: row.noteCount }) }}</span><span class="inbox-sr-only">{{ t(isMixed(row) ? 'popup.inbox.noteGroupWithAskLabel' : 'popup.inbox.noteGroupLabel', { n: row.noteCount }) }}</span></template><span v-else-if="inboxKind(row.face) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(row.face)">{{ t(`popup.inbox.kind.${inboxKind(row.face)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <span class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
+                  <span class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
+                  <template v-if="row.sessionTitle">
                     <span class="inbox-source-separator" aria-hidden="true">/</span>
-                    <span class="inbox-session" :title="sessionTitle(row)">
+                    <span class="inbox-session" :title="row.sessionTitle">
                       <SessionIcon />
-                      <span class="inbox-session-title" :title="sessionTitle(row)">{{ sessionTitle(row) }}</span>
+                      <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
                     </span>
                   </template>
-                  <em v-if="isDraft(row)">{{ t('popup.inbox.draft') }}</em>
+                  <em v-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
                 </span>
               </span>
             </button>
             <div class="row-flags">
               <!-- A folded row can be cleared in one go, unless one of its notes already holds a reply, an annotation or a file. -->
-              <button v-if="row.folded && !isDraft(row)" class="row-flag flag-ack" type="button" :aria-label="t('popup.inbox.ackAll')" :title="t('popup.inbox.ackAll')" @click="emit('acknowledge', row.id)">
+              <button v-if="row.canAcknowledgeAll" class="row-flag flag-ack" type="button" :aria-label="t('popup.inbox.ackAll')" :title="t('popup.inbox.ackAll')" @click="emit('acknowledge', row.representativeId)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5" /><path d="m22 10-7.5 7.5L13 16" /></svg>
               </button>
               <!-- An archive box at the end of the title with three looks: an icon on hover (answer later), the "later"
                    label on a row that is set aside, and "undo" instead of the label while that row is hovered. -->
-              <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': isSecondary(row) }"
-                :aria-label="isSecondary(row) ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
-                :title="isSecondary(row) ? t('popup.inbox.undoLaterHint') : t(row.folded ? 'popup.inbox.laterHintGroup' : 'popup.inbox.laterHint')"
-                @click="isSecondary(row) ? emit('unmark', row.id) : emit('mark', row.id)">
+              <button class="row-flag flag-archive" type="button" :class="{ 'is-secondary': row.allLater }"
+                :aria-label="row.allLater ? t('popup.inbox.undoLater') : t('popup.inbox.later')"
+                :title="row.allLater ? t('popup.inbox.undoLaterHint') : t(isFolded(row) && !isMixed(row) ? 'popup.inbox.laterHintGroup' : 'popup.inbox.laterHint')"
+                @click="row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId)">
                 <span class="fa-stack">
                   <span class="fa-put"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg></span>
                   <span class="fa-state"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg>{{ t('popup.inbox.laterLabel') }}</span>
@@ -185,8 +138,8 @@ function sessionTitle(row: Row) {
         </section>
       </nav>
     </div>
-    <InboxRowMenu v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="isSecondary(menuRow)" :can-acknowledge="!isDraft(menuRow)"
-      @close="menu = null" @later="chooseFromMenu(row => isSecondary(row) ? emit('unmark', row.id) : emit('mark', row.id))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.id))" />
+    <InboxRowMenu v-if="menu && menuRow" :x="menu.x" :y="menu.y" :secondary="menuRow.allLater" :can-acknowledge="menuRow.canAcknowledgeAll"
+      @close="menu = null" @later="chooseFromMenu(row => row.allLater ? emit('unmark', row.representativeId) : emit('mark', row.representativeId))" @acknowledge="chooseFromMenu(row => emit('acknowledge', row.representativeId))" />
   </aside>
 </template>
 

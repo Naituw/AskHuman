@@ -7,7 +7,7 @@ import type { PopupInboxRequest } from "../../lib/types";
 import { createCascade, styleBlock } from "./cssCascade.testkit";
 import InboxSidebar from "./InboxSidebar.vue";
 import sidebarSource from "./InboxSidebar.vue?raw";
-import { groupNotes } from "./noteGroups";
+import { groupPages } from "./noteGroups";
 
 // A session's notes as one row of the list (docs/specs/agent-note-groups.md H3), through the real Sidebar.
 const PROJECT = "/work/app";
@@ -38,30 +38,43 @@ interface Options {
   flashed?: string[];
   selectedId?: string | null;
   grouped?: boolean;
+  includeAsk?: boolean;
+  view?: "expanded" | "collapsed";
   locale?: "en" | "zh";
 }
 
 describe("a session's notes as one row of the Sidebar", () => {
   const wrappers: VueWrapper[] = [];
-  afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); });
+  const roots: HTMLElement[] = [];
+  afterEach(() => {
+    wrappers.splice(0).forEach(w => w.unmount());
+    roots.splice(0).forEach(root => root.remove());
+  });
 
   const defaults = () => [question("q1", 1), request("n1", 2), request("n2", 3), request("n3", 4, { agentSessionTitle: "Fix the cache" }, "Third note: the rollback script is ready")];
 
+  const mixedRequests = () => [request("n1", 1), request("n2", 3), { ...question("q1", 2), agentSessionId: "s1" }];
+  function projectsFor(requests: PopupInboxRequest[], options: Options = {}) {
+    const pending = options.grouped === false ? requests.map(r => ({ ...r, agentSessionId: null })) : requests;
+    return groupPages(pending, [PROJECT], { includeAsk: options.includeAsk ?? false, held: null }, {
+      visited: new Set(options.visited), drafts: new Set(options.drafts), secondary: new Set(options.secondary),
+    }).projects;
+  }
   function sidebar(options: Options = {}) {
     const requests = options.requests ?? defaults();
+    const root = document.body.appendChild(document.createElement("div"));
+    roots.push(root);
+    root.className = "inbox-root";
+    root.dataset.view = options.view ?? "expanded";
     const wrapper = mount(InboxSidebar, {
-      attachTo: document.body,
+      attachTo: root,
       props: {
-        groups: [{ path: PROJECT, requests }],
-        noteGroups: options.grouped === false ? [] : groupNotes(requests),
+        projects: projectsFor(requests, options),
         total: requests.filter(r => r.interaction.type === "ask" && !r.interaction.request.async).length,
         noteCount: requests.filter(r => r.interaction.type === "ask" && r.interaction.request.async).length,
         selectedId: options.selectedId ?? null,
-        visited: new Set(options.visited ?? []),
         arriving: new Set(options.arriving ?? []),
         flashed: new Set(options.flashed ?? []),
-        drafts: new Set(options.drafts ?? []),
-        secondary: new Set(options.secondary ?? []),
         blocked: false,
         motion: null,
         collapsingGroup: null,
@@ -127,22 +140,53 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(w.get('[data-inbox-row="n2"] .inbox-kind').text()).toBe("Note");
     });
 
-    it("keeps a group out of the list when its oldest note is not listed, or only one of its notes is", () => {
-      const requests = defaults();
-      const groups = groupNotes(requests);
-      const w = mount(InboxSidebar, {
-        props: {
-          groups: [{ path: PROJECT, requests: requests.filter(r => r.requestId !== "n1" && r.requestId !== "n3") }],
-          noteGroups: groups, total: 1, noteCount: 1, selectedId: null,
-          visited: new Set<string>(), arriving: new Set<string>(), flashed: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>(),
-          blocked: false, motion: null, collapsingGroup: null,
-        },
-        global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] },
-      });
-      wrappers.push(w);
+    it("projects only the requests actually listed when one note remains", () => {
+      const w = sidebar({ requests: defaults().filter(r => r.requestId !== "n1" && r.requestId !== "n3") });
       expect(rows(w)).toEqual(["q1", "n2"]);
       expect(w.findAll(".is-group")).toHaveLength(0);
     });
+
+    it("labels a mixed row in English and Chinese", () => {
+      for (const [locale, badge, spoken] of [
+        ["en", "+2 notes", "2 notes and 1 question:"],
+        ["zh", "+2 留言", "共 2 条留言和 1 个提问："],
+      ] as const) {
+        const w = sidebar({ requests: mixedRequests(), includeAsk: true, locale });
+        expect(rows(w)).toEqual(["q1"]);
+        const row = w.get('[data-inbox-row="q1"]');
+        expect(row.get(".inbox-kind").text()).toBe(badge);
+        expect(row.get(".inbox-kind").attributes("aria-hidden")).toBe("true");
+        expect(row.get(".inbox-sr-only").text()).toBe(spoken);
+        expect(row.attributes("title")).toBe("Question q1");
+      }
+      const singleNote = sidebar({ requests: mixedRequests().filter(r => r.requestId !== "n2"), includeAsk: true });
+      expect(singleNote.get(".inbox-sr-only").text()).toBe("1 note and 1 question:");
+    });
+
+    it("keeps the same Vue row when a first note folds and unfolds", async () => {
+      const pending = defaults();
+      const singles = pending.slice(0, 2);
+      const w = sidebar({ requests: singles });
+      const firstNote = entry(w, "n1");
+      await w.setProps({ projects: projectsFor(pending) });
+      expect(rows(w)).toEqual(["q1", "n1"]);
+      expect(entry(w, "n1")).toBe(firstNote);
+      expect(firstNote.getAttribute("data-note-group")).toBe("3");
+      await w.setProps({ projects: projectsFor(singles) });
+      expect(entry(w, "n1")).toBe(firstNote);
+      expect(firstNote.hasAttribute("data-note-group")).toBe(false);
+    });
+
+    it("uses a different Vue key for a mixed row and the same question alone", async () => {
+      const pending = mixedRequests();
+      const w = sidebar({ requests: pending, includeAsk: true });
+      const mixed = entry(w, "q1");
+      await w.setProps({ projects: projectsFor(pending.filter(r => r.requestId === "q1"), { includeAsk: true }) });
+      expect(rows(w)).toEqual(["q1"]);
+      expect(entry(w, "q1")).not.toBe(mixed);
+      expect(entry(w, "q1").classList.contains("is-group")).toBe(false);
+    });
+
   });
 
   describe("what the row says for the whole group", () => {
@@ -271,6 +315,35 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(menu()).toBeNull();
     });
 
+    it("shows only Later for a mixed row in either window form", async () => {
+      for (const view of ["expanded", "collapsed"] as const) {
+        const requests = mixedRequests();
+        const options = { includeAsk: true, view, visited: ["q1", "n1"], drafts: ["n2"], secondary: ["q1", "n1"] };
+        const w = sidebar({ requests, ...options });
+        expect(w.get(".inbox-group h2 span").text()).toBe("3");
+        const row = w.get('[data-inbox-row="q1"]');
+        expect(row.classes()).toContain("unread");
+        expect(row.get("em").text()).toBe("Draft");
+        expect(row.classes()).not.toContain("secondary");
+
+        await w.setProps({ projects: projectsFor(requests, { ...options, drafts: [] }) });
+        const flags = entry(w, "q1").querySelectorAll<HTMLButtonElement>(".row-flag");
+        expect(Array.from(flags, flag => flag.getAttribute("aria-label"))).toEqual(["Answer later"]);
+        flags[0].click();
+        expect(w.emitted("mark")).toEqual([["q1"]]);
+
+        expect(rightClick(row.element).defaultPrevented).toBe(true);
+        await w.vm.$nextTick();
+        expect(labels()).toEqual(["Answer later"]);
+        items()[0].click();
+        await w.vm.$nextTick();
+        expect(w.emitted("mark")).toEqual([["q1"], ["q1"]]);
+        await row.trigger("click");
+        expect(w.emitted("choose")).toEqual([["q1"]]);
+        expect(w.emitted("acknowledge")).toBeUndefined();
+      }
+    });
+
     it("sets the group aside by the id that stands for the row, and closes", async () => {
       const { w } = await open();
       items()[0].click();
@@ -357,7 +430,7 @@ describe("a session's notes as one row of the Sidebar", () => {
       rightClick(w.get('[data-inbox-row="n1"]').element);
       await w.vm.$nextTick();
       expect(menu()).not.toBeNull();
-      await w.setProps({ groups: [{ path: PROJECT, requests: [question("q1", 1)] }], noteGroups: [] });
+      await w.setProps({ projects: projectsFor([question("q1", 1)]) });
       expect(menu()).toBeNull();
     });
 

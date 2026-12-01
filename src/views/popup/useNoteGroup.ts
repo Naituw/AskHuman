@@ -1,7 +1,6 @@
 // The inbox groups notes and routes page actions to their individual cores.
 import { computed, nextTick, ref, shallowReactive, watch, type Ref } from "vue";
 import { primaryModifierPressed } from "../../lib/platform";
-import type { PopupInboxRequest } from "../../lib/types";
 import {
   noteMemberOf,
   REPLY_PRIMARY,
@@ -10,11 +9,11 @@ import {
   type NoteGroupNoteList,
   type NoteGroupPort,
 } from "./noteGroupLink";
-import { groupNotes, type NoteGroup } from "./noteGroups";
+import type { PageProjection } from "./noteGroups";
 
 export function useNoteGroup(deps: {
-  requests: Readonly<Ref<readonly PopupInboxRequest[]>>;
-  /** The request whose page is shown: a group's page is shown as its anchor's. */
+  projection: Readonly<Ref<PageProjection>>;
+  /** The request whose page is shown. */
   active: Readonly<Ref<string | null>>;
   /** The window is open (not the small list). */
   expanded: Readonly<Ref<boolean>>;
@@ -29,19 +28,16 @@ export function useNoteGroup(deps: {
   /** The check on a card that holds nothing: take just this note as received. */
   acknowledge?: (id: string) => void;
 }) {
-  const groups = computed<NoteGroup[]>(() => groupNotes(deps.requests.value));
-  const byMember = computed(() => {
-    const map = new Map<string, NoteGroup>();
-    for (const group of groups.value) for (const member of group.members) map.set(member, group);
-    return map;
+  const rowFor = (id: string) => deps.projection.value.byMember.get(id);
+  const rowOf = (id: string) => rowFor(id)?.representativeId ?? id;
+  /** The multi-card row whose page is open, if any. */
+  const page = computed(() => {
+    if (!deps.expanded.value || deps.active.value === null) return null;
+    const row = rowFor(deps.active.value);
+    return row && row.memberIds.length > 1 ? row : null;
   });
-  const groupOf = (id: string | null): NoteGroup | null => (id && byMember.value.get(id)) || null;
-  /** The row a request stands in: a group's notes are one row, whose request is the anchor. */
-  const rowOf = (id: string) => groupOf(id)?.anchor ?? id;
-  /** The group whose page is open, if any. */
-  const page = computed(() => deps.expanded.value ? groupOf(deps.active.value) : null);
-  /** The page's cards: the group's notes that can be shown (a note that has just arrived joins when its core is ready). */
-  const members = computed<readonly string[]>(() => (page.value?.members ?? []).filter(id => deps.ready?.(id) ?? true));
+  /** The page's notes that can be shown. A new note joins when its core is ready. */
+  const members = computed<readonly string[]>(() => (page.value?.noteIds ?? []).filter(id => deps.ready?.(id) ?? true));
 
   // Reactive, because the page's footer and lists follow whichever cards have registered.
   const ports = shallowReactive(new Map<string, NoteGroupPort>());
@@ -50,7 +46,7 @@ export function useNoteGroup(deps: {
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
     const id = noteMemberOf(node);
-    if (id !== null && page.value?.members.includes(id)) return id;
+    if (id !== null && page.value?.noteIds.includes(id)) return id;
     return portsOf().find(({ port }) => port.ownsDockElement(node))?.id ?? null;
   }
 
@@ -59,13 +55,13 @@ export function useNoteGroup(deps: {
    * group's page is open, else into the newest note. A request that is in no group takes them itself.
    */
   function dropDestination(id: string): string {
-    const group = groupOf(id);
-    if (!group) return id;
-    if (page.value === group) {
+    const row = rowFor(id);
+    if (!row || row.memberIds.length === 1) return id;
+    if (page.value === row) {
       const writing = cardOf(document.activeElement);
       if (writing) return writing;
     }
-    return group.members[group.members.length - 1];
+    return row.faceId;
   }
 
   // ---- The reply slots (H5): one card's field is open at a time ----
@@ -277,7 +273,7 @@ export function useNoteGroup(deps: {
   // until the user chooses a field. Whatever else a card holds stays as it was left.
   const newestOf = () => members.value[members.value.length - 1] as string | undefined;
   const filled = (id: string | undefined) => !!id && ports.get(id)?.state.replyFilled.value === true;
-  watch(() => page.value?.key ?? null, key => {
+  watch(() => page.value?.rowKey ?? null, key => {
     closeList(false);
     chosen = false;
     // The old textarea is still mounted, even if the new page would close its reply.
@@ -338,7 +334,7 @@ export function useNoteGroup(deps: {
     link = {
       ...shared,
       // A note that has just arrived is on the page before its card is: its core builds the card where it will be drawn.
-      onPage: computed(() => page.value?.members.includes(id) === true),
+      onPage: computed(() => page.value?.noteIds.includes(id) === true),
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),
@@ -374,5 +370,5 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { groups, groupOf, rowOf, page, linkFor, forget, dropDestination, focusBack, openId };
+  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId };
 }

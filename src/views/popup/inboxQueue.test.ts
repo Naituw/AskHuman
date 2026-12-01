@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
-import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./inboxQueue";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./inboxQueue";
+import { groupPages } from "./noteGroups";
+import { note, question, PROJECT } from "./pageProjection.testkit";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
   return { requestId: id, project, sequence, lang: "en", source: "Codex", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
@@ -9,7 +11,7 @@ function request(id: string, project: string, sequence: number): PopupInboxReque
 describe("request inbox navigation", () => {
   const a = request("a", "/one/app", 2), b = request("b", "/two/app", 1), c = request("c", "/one/app", 3), d = request("d", "/three", 4);
   it("keeps exact project identities and stable first-arrival group order", () => {
-    const groups = inboxGroups([c, a, d, b], [a.project, b.project, d.project]);
+    const groups = inboxGroups([c, a, d, b], [a.project, b.project, d.project], compareInboxRequests);
     expect(groups.map(g => g.requests.map(r => r.requestId))).toEqual([["a", "c"], ["b"], ["d"]]);
   });
   it("continues within the current project before moving to the next group", () => {
@@ -33,6 +35,38 @@ describe("request inbox navigation", () => {
     expect(inboxKind(note)).toBe("note");
     expect(inboxKind(a)).toBe("ask");
     expect(inboxTitle(note)).toBe("context");
-    expect(inboxGroups([c, note, a], [a.project])[0].requests).toEqual([a, note, c]);
+    expect(inboxGroups([c, note, a], [a.project], compareInboxRequests)[0].requests).toEqual([a, note, c]);
+  });
+});
+
+describe("navigation by projected row", () => {
+  const marks = { visited: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>() };
+  const outside = question("outside", 0, { project: "/outside" });
+  const n1 = note("a-note", 2), n2 = note("n2", 5);
+  const q = question("z-question", 3);
+  const other = question("b-next", 2, { agentSessionId: "other" });
+  const projectOrder = ["/outside", PROJECT];
+  const project = (pending: PopupInboxRequest[]) =>
+    groupPages(pending, projectOrder, { includeAsk: true, held: null }, marks);
+  const queue = (projection: ReturnType<typeof groupPages>) => projection.projects.flatMap(group =>
+    group.rows.map(row => ({ requestId: row.representativeId, project: row.project })));
+
+  it("continues from the oldest member position", () => {
+    const ordered = queue(project([q, other, outside, n2, n1]));
+    expect(ordered.map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
+    expect(nextInboxRequest(ordered, "z-question", new Set(["z-question"]))).toBe("b-next");
+    expect(nextInboxRequest(ordered, "b-next", new Set(["b-next"]))).toBe("z-question");
+    expect(nextInboxRequest(ordered, "b-next", new Set(["b-next", "z-question"]))).toBe("outside");
+  });
+
+  it("uses a frozen outgoing row as a cursor only", () => {
+    const outgoing = question("outgoing", 1, { agentSessionId: "outgoing" });
+    const frozen = project([outgoing]).byMember.get("outgoing")!;
+    const live = queue(project([q, outside, n2, n1, other]));
+    const before = [live[0], { requestId: frozen.representativeId, project: frozen.project }, ...live.slice(1)];
+    const terminal = new Set(["outgoing"]);
+    expect(nextInboxRequest(before, "outgoing", terminal)).toBe("z-question");
+    expect(nextInboxRequest(before, "b-next", new Set(["outgoing", "b-next", "z-question"]))).toBe("outside");
+    expect(live.map(r => r.requestId)).not.toContain("outgoing");
   });
 });

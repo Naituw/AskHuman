@@ -3,9 +3,10 @@
 // note of a session as the product does; the real InboxSidebar lists the requests. What the design adds is drawn around
 // them: one row for the session's notes, the older notes as cards above the real one, where a reply is typed, and the
 // group's one primary action. The scene and the variant come from the URL (see noteGroupMock.ts).
-import { computed, onBeforeUnmount, onMounted, shallowRef } from "vue";
+import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
+import { groupPages } from "../views/popup/noteGroups";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import type { PopupInboxRequest } from "../lib/types";
 import { ANNOTATION, FIRST_REPLY, NOTES, REPLY_TEXT, readParams, sidebarRequests } from "./noteGroupMock";
@@ -62,18 +63,12 @@ const isNote = (r: PopupInboxRequest) => (r.kind as string | undefined) === "not
 const asks = requests.filter((r) => !isNote(r));
 // A note is counted as a note, grouped or not: the heading says how many are waiting, the list how many rows.
 const noteCount = requests.filter(isNote).length + (grouped ? total - 1 : 0);
-const groups = computed(() => {
-  const byProject = new Map<string, PopupInboxRequest[]>();
-  for (const request of requests) {
-    const list = byProject.get(request.project) ?? [];
-    list.push(request);
-    byProject.set(request.project, list);
-  }
-  return [...byProject].map(([path, list]) => ({ path, requests: list }));
-});
 const newest = NOTES[total - 1].id;
 const visited = new Set(requests.filter((r) => r.requestId !== newest && r.requestId !== "ng-n9").map((r) => r.requestId));
 const none = new Set<string>();
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+  visited, drafts: none, secondary: none,
+});
 const selected = newest;
 const siblings = NOTES.slice(0, -1);
 const quote = (text: string, n = 16) => text.split("\n")[0].replace(/`/g, "").slice(0, n);
@@ -182,15 +177,12 @@ onBeforeUnmount(() => observer?.disconnect());
           :data-settled="mini ? 'yes' : 'no'"
         >
           <InboxSidebar
-            :groups="groups"
+            :projects="projects"
             :total="asks.length"
             :note-count="noteCount"
             :selected-id="mini ? null : selected"
-            :visited="visited"
             :arriving="none"
             :flashed="none"
-            :drafts="none"
-            :secondary="none"
             :blocked="false"
             :motion="null"
             :collapsing-group="null"

@@ -5,9 +5,14 @@ interface Queued {
   requestId: string;
   project: string;
 }
-export function inboxGroups<T extends Queued & { sequence: number }>(requests: T[], order: string[]) {
-  return order.map(path => ({ path, requests: requests.filter(r => r.project === path)
-    .sort((a, b) => a.sequence - b.sequence || a.requestId.localeCompare(b.requestId)) }))
+export function compareInboxPosition(aSequence: number, aId: string, bSequence: number, bId: string): number {
+  return aSequence - bSequence || aId.localeCompare(bId);
+}
+export function compareInboxRequests(a: Queued & { sequence: number }, b: Queued & { sequence: number }): number {
+  return compareInboxPosition(a.sequence, a.requestId, b.sequence, b.requestId);
+}
+export function inboxGroups<T extends Queued>(requests: readonly T[], order: readonly string[], compare: (a: T, b: T) => number) {
+  return order.map(path => ({ path, requests: requests.filter(r => r.project === path).sort(compare) }))
     .filter(group => group.requests.length);
 }
 /** Continue within the current project, then advance through stable project groups. */

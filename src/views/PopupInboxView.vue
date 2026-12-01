@@ -15,11 +15,12 @@ import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/use
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
 import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
-import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
 import { reconcileVisitKeys } from "./popup/inboxVisits";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
-import { groupNotes } from "./popup/noteGroups";
+import { groupPages } from "./popup/noteGroups";
+import { REQUEST_PAGES_ENABLED } from "./popup/requestPagesEnabled";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useNoteGroup } from "./popup/useNoteGroup";
@@ -134,11 +135,15 @@ const remembered = new Map<string, { element: HTMLElement; start?: number; end?:
 let disposed = false;
 let tail = Promise.resolve();
 let nativePaused = false;
-const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
-const ordered = computed(() => groups.value.flatMap(group => group.requests));
-// A session's notes can be one page (docs/specs/agent-note-groups.md): the controller says which requests form a group and which group's page is open.
+const ordered = computed(() => inboxGroups(requests.value, groupOrder.value, compareInboxRequests).flatMap(group => group.requests));
+const projectionOptions = { includeAsk: REQUEST_PAGES_ENABLED, held: null };
+const projectRows = (pending: readonly PopupInboxRequest[]) => groupPages(pending, groupOrder.value, projectionOptions, {
+  visited: visited.value, drafts: drafts.value, secondary: secondary.value,
+});
+// The painted queue retains departing and submitted cards until their existing lifecycle removes them.
+const projection = computed(() => projectRows(requests.value));
 const noteGroup = useNoteGroup({
-  requests, active, expanded: computed(() => look.value === "expanded"),
+  projection, active, expanded: computed(() => look.value === "expanded"),
   ready: id => readyIds.has(id),
   ended: id => terminals.has(id),
   beginSend: ids => { paging = { ids, submitted: false }; pagingCompletion = null; },
@@ -147,13 +152,13 @@ const noteGroup = useNoteGroup({
 });
 /** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
 function rowMembers(id: string) {
-  return (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || !terminals.has(member));
+  return (noteGroup.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || !terminals.has(member));
 }
 const mounted = computed(() => {
   const ids = new Set<string>();
   const page = noteGroup.page.value;
   for (const { requestId } of requests.value) {
-    if (visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.members.includes(requestId)) {
+    if (visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.memberIds.includes(requestId)) {
       ids.add(requestId);
       // Even when only a hidden card is being prepared, its frame needs the row's core.
       ids.add(noteGroup.rowOf(requestId));
@@ -185,8 +190,8 @@ const visits = computed<InboxVisit[]>((previous) => {
   const priorMembers = new Map(previous?.map(visit => [visit.key, visit.members]));
   return Array.from(idsByVisit, ([key, ids]) => {
     const first = ids.values().next().value!;
-    const group = noteGroup.groupOf(first);
-    const entries = (group?.members ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
+    const row = noteGroup.rowFor(first);
+    const entries = (row?.memberIds ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
     const prior = priorMembers.get(key);
     // An older arrival can take over once it has a surface, without hiding the active visit while it loads.
     const representative = active.value !== null && ids.has(active.value) ? active.value : noteGroup.rowOf(first);
@@ -194,7 +199,8 @@ const visits = computed<InboxVisit[]>((previous) => {
       members: prior?.length === entries.length && prior.every((member, index) => member === entries[index]) ? prior : entries };
   });
 });
-watch([mounted, noteGroup.groups], ([requests, groups]) => {
+watch([mounted, projection], ([requests, { projects }]) => {
+  const groups = projects.flatMap(project => project.rows.filter(row => row.memberIds.length > 1));
   const keys = reconcileVisitKeys(visitKeys.value, requests.map(request => request.requestId), groups);
   const noteKeys = new Set<string>();
   for (const request of requests) {
@@ -252,7 +258,7 @@ const newAfterModal = computed(() => requests.value.filter(r => !modal.value?.id
 // "Current" is what the window shows: a group's page is all of its notes.
 const currentSnapshot = computed(() => {
   const current = modal.value?.current;
-  const page = current ? noteGroup.groupOf(current)?.members ?? [current] : [];
+  const page = current ? noteGroup.rowFor(current)?.memberIds ?? [current] : [];
   return snapshot.value.filter(r => page.includes(r.requestId));
 });
 function later(fn: () => void, ms: number) {
@@ -358,7 +364,7 @@ function restoreFocus(id: string) {
   } else {
     // On a group page the field that takes the focus is the open card's, whichever note that is.
     const page = noteGroup.page.value;
-    focusRestorers.get(page?.anchor === id ? noteGroup.openId.value ?? id : id)?.();
+    focusRestorers.get(page?.representativeId === id ? noteGroup.openId.value ?? id : id)?.();
   }
 }
 // Files dragged over the window (docs/specs/popup-inbox-collapse.md C28–C32): one window-level controller routes them to any
@@ -553,7 +559,7 @@ function scopeFor(id: string): PopupScope {
         return owner === null || owner === id;
       },
       // A group's notes are set aside together, so the page's footer reads the row.
-      secondary: computed(() => (noteGroup.groupOf(id)?.members ?? [id]).every(member => secondary.value.has(member))),
+      secondary: computed(() => noteGroup.rowFor(id)?.allLater ?? secondary.value.has(id)),
       markLater: () => markLater(id),
       unmarkLater: () => unmarkLater(id),
       shrinkWindow,
@@ -565,12 +571,13 @@ function scopeFor(id: string): PopupScope {
       },
       failed: () => { failedIds.add(id); settleReady(id); },
       sending: () => {
+        // The sending scope prepares the following raw request, including one on the same page.
         const next = nextInboxRequest(ordered.value, id, terminals);
         if (next) for (const member of rowMembers(next)) preparedIds.value.add(member);
       },
       ready: () => {
         readyIds.add(id); settleReady(id);
-        const takesOver = noteGroup.page.value?.anchor === id && active.value !== id && !terminals.has(id);
+        const takesOver = noteGroup.page.value?.representativeId === id && active.value !== id && !terminals.has(id);
         if (takesOver) { active.value = id; lastBrowsed = id; }
         void enqueue(async () => {
           if (!requests.value.some(r => r.requestId === id) || active.value !== id) return;
@@ -654,19 +661,13 @@ async function geometry(arrival = false, form: Form = {}) {
 // notes folded under another, and putting a group away looks past all of its notes.
 function collapseState(options: { keep?: string; without?: string } = {}): InboxState {
   const live = requests.value.filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep));
-  const folded = new Map(groupNotes(live).map(group => [group.anchor, group.members] as const));
-  const covered = new Set([...folded.values()].flatMap(members => members.slice(1)));
   return {
-    requests: live.filter(r => !covered.has(r.requestId)).map(r => {
-      const members = folded.get(r.requestId) ?? [r.requestId];
-      return { requestId: r.requestId, project: r.project, sequence: r.sequence,
-        secondary: members.every(id => secondary.value.has(id)), visited: members.every(id => visited.value.has(id)) };
-    }),
+    requests: model.collapseRequests(live, projectRows(live)),
     groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed,
   };
 }
 function newcomer(show: PopupInboxRequest) {
-  return { requestId: show.requestId, project: show.project, sequence: show.sequence, secondary: false, visited: false };
+  return { requestId: show.requestId, project: show.project, sortSequence: show.sequence, sortId: show.requestId, secondary: false, visited: false };
 }
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 // The painted side of a window form change: the cross-fade runs for as long as the window animates.
@@ -963,7 +964,7 @@ async function add(show: PopupInboxRequest, arrival = true) {
   } else append(show);
   // A note that joins the page that is open is on it at once: its card is drawn at the page's end when its core can show it,
   // nothing else moves, and the host is told the page has one more note (H2). It needs no pointing out in the list.
-  if (noteGroup.page.value?.members.includes(show.requestId) && !terminals.has(show.requestId)) {
+  if (noteGroup.page.value?.memberIds.includes(show.requestId) && !terminals.has(show.requestId)) {
     visited.value.add(show.requestId);
     if (active.value) await activateNotes(active.value);
   }
@@ -1060,7 +1061,7 @@ function tellEnded(id: string, source: string) {
 // user is taken on at once, without the answer's animation, and the card that takes over tells what happened.
 async function completed(id: string, completion: CompletionFeedback | null, ended?: { source: string }) {
   // A page that has been answered leaves with all of its notes at once; a request that is in no group leaves alone.
-  const leaving = (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || terminals.has(member));
+  const leaving = (noteGroup.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || terminals.has(member));
   const removeAnswered = () => leaving.forEach(removeLocal);
   // The answer's own transition takes over from a body swap that is still fading in.
   swap.value = null;
@@ -1159,11 +1160,11 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
 async function leavePage(id: string, winner: string): Promise<boolean> {
   const page = noteGroup.page.value;
-  if (!page?.members.includes(id) || paging?.ids.includes(id)) return false;
+  if (!page?.memberIds.includes(id) || paging?.ids.includes(id)) return false;
   const held = (member: string) => paging?.ids.includes(member) === true;
-  const staying = page.members.filter(member => !terminals.has(member) || held(member));
+  const staying = page.memberIds.filter(member => !terminals.has(member) || held(member));
   if (!staying.length) return false;
-  const gone = page.members.filter(member => terminals.has(member) && !held(member));
+  const gone = page.memberIds.filter(member => terminals.has(member) && !held(member));
   const told = winner !== "popup" && gone.some(member => drafts.value.has(member));
   const reanchor = gone.includes(active.value ?? "");
   // The window holds the panel column while a card of the page wants it, and the card that had it may be among the gone.
@@ -1311,8 +1312,10 @@ function acknowledgeNote(id: string) {
   dismissSnapshot([request]);
 }
 function acknowledgeRow(id: string) {
-  const members = rowMembers(noteGroup.rowOf(id));
-  if (blocked.value || members.length < 2 || members.some(member => drafts.value.has(member))) return;
+  const row = noteGroup.rowFor(id);
+  if (blocked.value || !row?.canAcknowledgeAll) return;
+  const members = rowMembers(row.representativeId);
+  if (members.length < 2) return;
   dismissSnapshot(requests.value.filter(r => members.includes(r.requestId)));
 }
 function dismissSnapshot(items: PopupInboxRequest[]) {
@@ -1482,7 +1485,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :groups="groups" :note-groups="noteGroup.groups.value" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :visited="visited" :arriving="arriving" :flashed="flashed" :drafts="drafts" :secondary="secondary" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
+    <InboxSidebar v-if="renderedSidebar" :projects="projection.projects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
       :droppable="droppable" :drop-target="drop.aim.value?.kind === 'row' ? drop.aim.value.id : null" :dwell="drop.dwell.value"
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>

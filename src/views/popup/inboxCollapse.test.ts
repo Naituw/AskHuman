@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  arrive, browse, collapseWindow, defaultOpenTarget, emptyState, finish, markSecondary, orderedRequests, putAway, unmark,
+  arrive, browse, collapseRequests, collapseWindow, defaultOpenTarget, emptyState, finish, markSecondary, orderedRequests, putAway, unmark,
   type CollapseRequest, type InboxState, type Outcome,
 } from "./inboxCollapse";
+import { groupPages } from "./noteGroups";
+import { note, question, PROJECT } from "./pageProjection.testkit";
+import type { PopupInboxRequest } from "../../lib/types";
 
 let seq = 0;
 function req(project = "/p/a", extra: Partial<CollapseRequest> = {}): CollapseRequest {
-  const sequence = ++seq;
-  return { requestId: `r${sequence}`, project, sequence, secondary: false, visited: false, ...extra };
+  const sortSequence = ++seq;
+  const requestId = `r${sortSequence}`;
+  return { requestId, project, sortSequence, sortId: requestId, secondary: false, visited: false, ...extra };
 }
 function build(...requests: CollapseRequest[]): InboxState {
   return requests.reduce((state, r) => arrive(state, r).state, emptyState());
@@ -377,7 +381,7 @@ describe("ordering helpers", () => {
     const early = req("/p/a");
     const reversed = { ...build(), requests: [late, early], groupOrder: ["/p/a"] };
     expect(orderedRequests(reversed).map(r => r.requestId)).toEqual([late.requestId, early.requestId]);
-    const swapped = { ...reversed, requests: [{ ...late, sequence: 99 }, early] };
+    const swapped = { ...reversed, requests: [{ ...late, sortSequence: 99 }, early] };
     expect(orderedRequests(swapped).map(r => r.requestId)).toEqual([early.requestId, late.requestId]);
   });
 
@@ -406,5 +410,36 @@ describe("ordering helpers", () => {
     const outcomes: Outcome[] = [putAway(state), markSecondary(state, b.requestId), browse(state, b.requestId), finish(state, a.requestId), arrive(state, req())];
     expect(outcomes.length).toBe(5);
     expect(JSON.stringify(state)).toBe(snapshot);
+  });
+});
+
+describe("collapse decisions for projected rows", () => {
+  const outside = question("outside", 0, { project: "/outside" });
+  const n1 = note("a-note", 2), n2 = note("n2", 5), q = question("z-question", 3);
+  const other = question("b-next", 2, { agentSessionId: "other" });
+  const marks = { visited: new Set(["a-note", "n2", "z-question"]), drafts: new Set<string>(), secondary: new Set<string>() };
+  const groupOrder = ["/outside", PROJECT];
+  const project = (pending: PopupInboxRequest[], active: string) => ({
+    ...emptyState(), active, groupOrder,
+    requests: collapseRequests(pending, groupPages(pending, groupOrder, { includeAsk: true, held: null }, marks)),
+  });
+
+  it("continues from the oldest member position", () => {
+    const state = project([q, other, outside, n2, n1], "z-question");
+    expect(orderedRequests(state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
+    expect(putAway(state).state.active).toBe("b-next");
+    expect(putAway({ ...state, active: "b-next" }).state.active).toBe("z-question");
+  });
+
+  it("uses a frozen outgoing row as a cursor only", () => {
+    const outgoing = question("outgoing", 1, { agentSessionId: "outgoing" });
+    const frozen = project([outgoing], "outgoing").requests[0];
+    const live = project([q, outside, n2, n1, other], "outgoing");
+    const before = { ...live, requests: [frozen, ...live.requests] };
+    const result = finish(before, "outgoing");
+    expect(result.effect).toBe("switch");
+    expect(result.state.active).toBe("z-question");
+    expect(result.state.requests).toEqual(live.requests);
+    expect(orderedRequests(result.state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
   });
 });
