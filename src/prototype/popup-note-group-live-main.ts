@@ -8,11 +8,16 @@ import { installLiveMock, readLiveParams } from "./noteGroupLiveMock";
 
 // The mock backend must be in place before the inbox asks for its snapshot.
 const params = readLiveParams();
-installLiveMock(params);
+const query = new URLSearchParams(location.search);
+const verification = query.has("verify") ? await import("./noteGroupLiveVerification") : null;
+if (verification) verification.installVerificationMock(params, query);
+else installLiveMock(params);
 document.documentElement.classList.add("macos");
 applyTheme(params.theme);
 applyLanguage("zh");
 
 void import("../views/PopupInboxView.vue").then(({ default: View }) => {
-  createApp(View).use(i18n).mount("#app");
+  const app = createApp(View).use(i18n);
+  verification?.observeMembers(app);
+  app.mount("#app");
 });
