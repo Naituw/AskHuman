@@ -128,19 +128,60 @@ function compareState(a, b, report) {
   for (const { call, index } of added) report(`IPC #${index + 1} added: ${call.command} ${show(call.args)}`);
 }
 
-export function compareSnapshots(base, cand, report, kinds = new Set(KINDS)) {
-  if (kinds.has("dom") && base.dom && cand.dom) compareDom(base.dom, cand.dom, detail => report("DOM", detail));
-  if (base.rects && cand.rects) {
-    const a = base.rects;
-    const b = cand.rects;
-    if (kinds.has("rects")) {
-      compareFields(a.viewport, b.viewport, "viewport ", detail => report("rects", detail));
-      if (a.devicePixelRatio !== b.devicePixelRatio) report("rects", `devicePixelRatio: ${change(a.devicePixelRatio, b.devicePixelRatio)}`);
-      compareByPath(a.elements, b.elements, detail => report("rects", detail));
+function projectGroupAddresses({ rects, state }, report, side, kinds) {
+  const byPath = new Map();
+  const byAddress = new Map();
+  function record(kind, path, address) {
+    if (!Array.isArray(address) || address.length !== 4) {
+      report(kind, `${side}: missing or invalid group address for ${path}`);
+      return;
     }
-    if (kinds.has("scroll")) compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
+    const key = JSON.stringify(address);
+    const priorAddress = byPath.get(path);
+    const priorPath = byAddress.get(key);
+    if (priorAddress !== undefined && priorAddress !== key) {
+      report(kind, `${side}: conflicting group addresses for ${path}: ${priorAddress} and ${key}`);
+    } else if (priorPath !== undefined && priorPath !== path) {
+      report(kind, `${side}: group address collision ${key}: ${priorPath} and ${path}`);
+    }
+    byPath.set(path, key);
+    byAddress.set(key, path);
   }
-  if (kinds.has("state") && base.state && cand.state) compareState(base.state, cand.state, detail => report("state", detail));
+
+  const scroll = {};
+  if (kinds.has("scroll") && rects) {
+    const addresses = rects.scrollAddresses ?? {};
+    for (const [path, values] of Object.entries(rects.scroll)) {
+      record("scroll", path, addresses[path]);
+      if (byPath.has(path)) scroll[byPath.get(path)] = values;
+    }
+    for (const path of Object.keys(addresses)) {
+      if (!(path in rects.scroll)) report("scroll", `${side}: group address without a scroll object for ${path}`);
+    }
+  }
+  if (kinds.has("state") && state) {
+    if (state.focus !== null) record("state", state.focus, state.focusAddress);
+    else if (state.focusAddress != null) report("state", `${side}: group focus address without a focus path`);
+    state = { ...state, focus: state.focusAddress };
+  }
+  return { scroll, state };
+}
+
+export function compareSnapshots(base, cand, report, kinds = new Set(KINDS), name = "") {
+  const group = name.startsWith("inbox.group.");
+  const [a, b] = group
+    ? [projectGroupAddresses(base, report, "base", kinds), projectGroupAddresses(cand, report, "candidate", kinds)]
+    : [{ scroll: base.rects?.scroll, state: base.state }, { scroll: cand.rects?.scroll, state: cand.state }];
+  if (kinds.has("dom") && base.dom && cand.dom) compareDom(base.dom, cand.dom, detail => report("DOM", detail));
+  if (kinds.has("rects") && base.rects && cand.rects) {
+    const before = base.rects;
+    const after = cand.rects;
+    compareFields(before.viewport, after.viewport, "viewport ", detail => report("rects", detail));
+    if (before.devicePixelRatio !== after.devicePixelRatio) report("rects", `devicePixelRatio: ${change(before.devicePixelRatio, after.devicePixelRatio)}`);
+    compareByPath(before.elements, after.elements, detail => report("rects", detail));
+  }
+  if (kinds.has("scroll") && base.rects && cand.rects) compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
+  if (kinds.has("state") && a.state && b.state) compareState(a.state, b.state, detail => report("state", detail));
 }
 
 // Serialized into Chrome. PNGs are decoded in the same engine that captured them.

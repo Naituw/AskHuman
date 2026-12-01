@@ -88,8 +88,10 @@ describe("inbox visits", () => {
 
   const pane = (id: string) => inbox.get(`[data-inbox-request="${id}"]`);
   const paneIds = () => inbox.findAll(".inbox-request").map(pane => pane.attributes("data-inbox-request"));
-  const cardIds = (id: string) => pane(id).findAll("[data-note-card]").map(card => card.attributes("data-note-card"));
-  const editor = (representative: string, card?: string) => pane(representative).get<HTMLTextAreaElement>(card ? `[data-note-card="${card}"] textarea` : "textarea");
+  const cardIds = (id: string) => pane(id).findAll(".content .ng-head[data-note-member]").map(head => head.attributes("data-note-member"));
+  const reply = (representative: string, member: string) =>
+    pane(representative).get(`.content [data-note-reply][data-note-member="${member}"]`);
+  const editor = (representative: string, member?: string) => (member ? reply(representative, member) : pane(representative)).get<HTMLTextAreaElement>("textarea");
   const core = (id: string) => inbox.findAllComponents(PopupMember).find(member => member.props("scope").requestId === id)!.vm.$.uid;
 
   function frame(id: string) {
@@ -119,9 +121,9 @@ describe("inbox visits", () => {
 
   async function type(representative: string, words: string, card?: string) {
     if (card) {
-      const reply = pane(representative).get(`[data-note-reply="${card}"]`);
-      if (reply.attributes("data-reply-state") !== "typing") {
-        await reply.get("[data-reply-primary]").trigger("mousedown", { button: 0 });
+      const field = reply(representative, card);
+      if (field.attributes("data-reply-state") !== "typing") {
+        await field.get("[data-reply-primary]").trigger("mousedown", { button: 0 });
         await flushPromises();
       }
     }

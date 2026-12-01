@@ -112,6 +112,11 @@ export interface NoteGroupNoteList {
 
 export const memberFindPrefix = (id: string) => `${id}:`;
 
+export function noteMemberOf(node: EventTarget | null): string | null {
+  const element = node instanceof Text ? node.parentElement : node instanceof Element ? node : null;
+  return element?.closest("[data-note-member]")?.getAttribute("data-note-member") ?? null;
+}
+
 /** The control of a reply slot that takes the focus when the field folds (its quiet row, or its bubble's edit button). */
 export const REPLY_PRIMARY = "[data-reply-primary]";
 

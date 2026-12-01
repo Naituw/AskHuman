@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
 import { scenarios, visible } from "./popup-baseline-scenarios.mjs";
-import { capturePage, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
+import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURE = "prototype/popup-baseline.html";
@@ -98,7 +98,8 @@ async function capture(cells, out, base) {
           await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
           await settle();
         }
-        const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls})`);
+        const addressOf = cell.host === "inbox" && cell.form === "group" ? groupAddress : null;
+        const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls}, ${addressOf})`);
         if (errors.length) throw new Error(errors.join("\n"));
         const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
         await Promise.all([

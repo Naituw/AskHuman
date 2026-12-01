@@ -67,7 +67,7 @@ async function main() {
           snapshots[1][key] = JSON.parse(b);
         }
       }
-      compareSnapshots(...snapshots, report, kinds);
+      compareSnapshots(...snapshots, report, kinds, name);
       if (groups.size) differences.set(name, groups);
     }
   }
