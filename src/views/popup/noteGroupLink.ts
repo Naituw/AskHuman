@@ -3,7 +3,6 @@
 // (the shell's own included) keeps running in its own, hidden `PopupView` and puts its card into a slot of the shell.
 import type { Ref } from "vue";
 import type { PreviewLayout } from "./useAttachmentPreview";
-import type { FindSegment } from "./usePopupFind";
 
 /** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
 export type NoteAction = "received" | "interject" | "wake";
@@ -63,8 +62,6 @@ export interface NoteGroupPort {
   modalKeydown(event: KeyboardEvent): boolean;
   /** Pictures pasted while this card was the target (docs/specs/agent-note-groups.md H11). */
   paste(event: ClipboardEvent): Promise<void>;
-  /** The card's text for in-page find, ids prefixed so that they name this card's elements. */
-  findSegments(prefix: string): FindSegment[];
   /**
    * The keys of this card's attachment pills and picture thumbnails, and of the panel it opened (arrows, Enter, Esc to
    * close). Returns true when it took the event.
@@ -90,8 +87,6 @@ export interface NoteGroupPort {
   /** Dictation: start or stop it in this card's reply, or stop it wherever it is. */
   toggleSpeech(): void;
   stopSpeech(): void;
-  /** A find key pressed in the attachment panel this card opened: the card's own find takes it. True when it did. */
-  findKey(event: KeyboardEvent): boolean;
 }
 
 /** The page's list of notes on passages: all cards' notes, grouped by card. */
@@ -157,10 +152,6 @@ export interface NoteGroupLink {
    * hands the event over before it returns: the clipboard is only readable while the event is being dispatched.
    */
   routePaste(event: ClipboardEvent): boolean;
-  /** In-page find over every card, in reading order. */
-  findSegments(): FindSegment[];
-  /** A find key pressed in an attachment panel that another card opened goes to that card; true when it took the key. */
-  routeFindKey(event: KeyboardEvent): boolean;
   /** The layout of the panel that is open on the page (at most one card has one); the shell's grid follows it. */
   readonly previewLayout: Readonly<Ref<PreviewLayout | null>>;
   /** A card is about to open its panel: the window has one, so the card that had it gives it up. */

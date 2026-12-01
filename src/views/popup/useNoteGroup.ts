@@ -5,7 +5,6 @@ import { computed, nextTick, ref, shallowReactive, shallowRef, watch, type Ref }
 import { primaryModifierPressed } from "../../lib/platform";
 import type { PopupInboxRequest } from "../../lib/types";
 import {
-  memberFindPrefix,
   noteMemberOf,
   REPLY_PRIMARY,
   type Caret,
@@ -385,14 +384,6 @@ export function useNoteGroup(deps: {
         if (!port) return false;
         void port.paste(event);
         return true;
-      },
-      findSegments: () => portsOf().flatMap(({ id: member, port }) => port.findSegments(memberFindPrefix(member))),
-      routeFindKey: event => {
-        // Only the keys of an attachment panel that a card other than the shell opened are that card's; the shell's find does the rest.
-        if (!(event.target instanceof Element) || !event.target.closest(".attachment-preview")) return false;
-        const owner = portsOf().find(({ port }) => port.preview.open.value);
-        if (!owner || owner.id === page.value?.anchor) return false;
-        return owner.port.findKey(event);
       },
       previewLayout,
       openingPreview: opener => {

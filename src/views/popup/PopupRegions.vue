@@ -3,6 +3,7 @@ import { useI18n } from "vue-i18n";
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 import { usePopupContext, type PopupMemberEntry } from "./context";
 import { noteMemberOf, type NoteGroupLink } from "./noteGroupLink";
+import type { NoteVisitFind } from "./noteVisitFind";
 import { frozenMainStyle } from "./usePreviewDivider";
 import MemberProvider from "./MemberProvider.vue";
 import PopupFrame from "./PopupFrame.vue";
@@ -26,7 +27,7 @@ import NoteGroupStack from "./NoteGroupStack.vue";
 import NoteBody from "./NoteBody.vue";
 import "./popup.css";
 
-const props = defineProps<{ members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean }>();
+const props = defineProps<{ members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind }>();
 const { t } = useI18n();
 
 const representative = computed(() => props.members.find(member => member.id === props.representativeId)!);
@@ -39,6 +40,7 @@ const hasDisplayedCard = computed((displayed = false) => displayed || readyMembe
 const contentEl = ref<HTMLElement | null>(null);
 function setContentRef(el: HTMLElement | null) {
   contentEl.value = el;
+  if (props.visitFind) props.visitFind.contentRef.value = el;
 }
 const renderedCores = computed(() => readyMembers.value.map(member => member.contexts.ctx));
 // Bind the shared scroller after the frame patches and before the cores' nextTick readiness callbacks.
@@ -108,6 +110,7 @@ const shellStyle = computed(() => {
     gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: open ? "'main divider preview'" : "'main'" };
 });
 const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.contexts.ctx.previewTransition.value));
+const find = computed(() => props.visitFind ? props.visitFind.session : page.value.find.value);
 </script>
 
 <template>
@@ -158,8 +161,11 @@ const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.co
       </MemberProvider>
     </template>
     <template #find-bar>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
-        <FindBar v-if="page.findActive.value && page.findScope.value === 'question'" />
+      <FindBar v-if="visitFind && find.findActive.value && find.findScope.value === 'question'"
+        :find="find" :preview-open="previewOwner.contexts.ctx.previewOpen.value" />
+      <MemberProvider v-else-if="!visitFind && readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+        <FindBar v-if="find.findActive.value && find.findScope.value === 'question'"
+          :find="find" :preview-open="page.previewOpen.value" />
       </MemberProvider>
     </template>
     <template #status>

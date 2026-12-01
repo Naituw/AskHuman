@@ -7,7 +7,7 @@ import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
 defineProps<{ layerHost: HTMLElement | null }>();
 
 const { t } = useI18n();
-const { isConfirm, previewLayout, previewOpen, resizePreview } = usePopupContext();
+const { find, isConfirm, previewLayout, previewOpen, resizePreview } = usePopupContext();
 const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.value.mainWidth, resize: resizePreview });
 </script>
 
@@ -20,6 +20,6 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
       @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
       @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
     />
-    <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" />
+    <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" :find="find" />
   </Teleport>
 </template>

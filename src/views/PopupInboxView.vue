@@ -17,6 +17,8 @@ import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popup
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
 import { reconcileVisitKeys } from "./popup/inboxVisits";
+import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
+import type { FindParticipant } from "./popup/useFindSession";
 import { groupNotes } from "./popup/noteGroups";
 import { useNoteGroup } from "./popup/useNoteGroup";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
@@ -156,9 +158,12 @@ const mounted = computed(() => {
   return requests.value.filter(request => ids.has(request.requestId));
 });
 const visitKeys = shallowRef(new Map<string, string>());
-watch([mounted, noteGroup.groups], ([requests, groups]) => {
-  visitKeys.value = reconcileVisitKeys(visitKeys.value, requests.map(request => request.requestId), groups);
-}, { immediate: true });
+const noteVisitFinds = new Map<string, NoteVisitFind>();
+const findParticipants = shallowReactive(new Map<string, FindParticipant>());
+function joinNoteFind(participant: FindParticipant) {
+  findParticipants.set(participant.id, participant);
+  return () => { findParticipants.delete(participant.id); };
+}
 
 interface InboxVisit {
   key: string;
@@ -183,6 +188,41 @@ const visits = computed<InboxVisit[]>((previous) => {
       members: prior?.length === entries.length && prior.every((member, index) => member === entries[index]) ? prior : entries };
   });
 });
+watch([mounted, noteGroup.groups], ([requests, groups]) => {
+  const keys = reconcileVisitKeys(visitKeys.value, requests.map(request => request.requestId), groups);
+  const noteKeys = new Set<string>();
+  for (const request of requests) {
+    if (inboxKind(request) === "note") noteKeys.add(keys.get(request.requestId)!);
+  }
+  visitKeys.value = keys;
+  for (const key of noteKeys) {
+    if (noteVisitFinds.has(key)) continue;
+    const participants = computed(() => {
+      const visit = visits.value.find(visit => visit.key === key);
+      const ordered: FindParticipant[] = [];
+      if (visit) {
+        // The visit lists its members in the same order as the card slots.
+        for (const { id } of visit.members) {
+          const participant = findParticipants.get(id);
+          if (participant && readyIds.has(id)) ordered.push(participant);
+        }
+      }
+      return ordered;
+    });
+    const shown = computed(() => view.value === "expanded" && active.value !== null && visitKeys.value.get(active.value) === key);
+    noteVisitFinds.set(key, createNoteVisitFind(participants, shown));
+  }
+  // Two already-mounted notes can merge without remounting their cores.
+  for (const { requestId } of requests) {
+    const member = scopes.get(requestId)?.noteFind;
+    if (member) member.session.value = noteVisitFinds.get(keys.get(requestId)!)!.session;
+  }
+  for (const [key, visitFind] of noteVisitFinds) {
+    if (noteKeys.has(key)) continue;
+    visitFind.dispose();
+    noteVisitFinds.delete(key);
+  }
+}, { immediate: true });
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
@@ -348,10 +388,12 @@ const drop = useInboxDrop({
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
+    const visitFind = noteVisitFinds.get(visitKeys.value.get(id)!);
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || noteGroup.page.value?.members.includes(id) === true)),
       group: noteGroup.linkFor(id),
+      noteFind: visitFind && { session: shallowRef(visitFind.session), join: joinNoteFind },
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
@@ -1271,6 +1313,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   disposed = true; drop.dispose(); window.removeEventListener("keydown", keydown, true);
+  for (const visitFind of noteVisitFinds.values()) visitFind.dispose();
   document.removeEventListener("visibilitychange", flushArrivals);
   pendingArrivals.clear(); arrivalNotice.value?.clear();
   clock?.cancel(); readyWaiters.forEach(waiters => waiters.forEach(resolve => resolve())); readyWaiters.clear();
@@ -1293,7 +1336,7 @@ onBeforeUnmount(() => {
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.representative === active && (!terminals.has(visit.representative) || motion?.from === visit.representative)) || (motion?.phase === 'prepare' && visit.representative === motion.from)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === visit.representative && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.representative)" :data-inbox-request="visit.representative" :inert="visit.representative !== active">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

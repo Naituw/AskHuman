@@ -2,6 +2,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
+import { isMac } from "../../lib/platform";
 import type { DevVerificationInfo, PopupInboxRequest, PopupInit } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
 import PopupMember from "./PopupMember.vue";
@@ -34,6 +35,12 @@ function note(id: string, session = "s1", development?: DevVerificationInfo): Po
       id, isMarkdown: true, async: true, replyMode: "interject", selectOnly: true, single: true, outputFormat: "json",
       message: { text: `Note ${id}`, files: [], development }, questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
     } } };
+}
+
+function searchableNote(id: string, session = "s1") {
+  const request = note(id, session);
+  if (request.interaction.type === "ask") request.interaction.request.message.text = "**Find** find Find";
+  return request;
 }
 
 describe("inbox visits", () => {
@@ -77,6 +84,7 @@ describe("inbox visits", () => {
   afterEach(() => {
     inbox.unmount();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   async function mountInbox(...items: PopupInboxRequest[]) {
@@ -138,6 +146,134 @@ describe("inbox visits", () => {
     expect(field.value).toBe(words);
     expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
   }
+
+  const searchInput = (representative: string) => pane(representative).get<HTMLInputElement>(".popup-find-input");
+  const findCount = (representative: string) => pane(representative).get(".popup-find-count").text();
+  const findMarks = (representative: string) => pane(representative).findAll("[data-popup-find]");
+
+  async function findKey(key: string, target: EventTarget = window) {
+    target.dispatchEvent(new KeyboardEvent("keydown", {
+      key, bubbles: true, cancelable: true,
+      [isMac ? "metaKey" : "ctrlKey"]: key === "f" || key === "g",
+    }));
+    await flushPromises();
+  }
+
+  async function search(representative: string) {
+    await findKey("f");
+    const input = searchInput(representative);
+    await input.setValue("Find");
+    await pane(representative).get(".popup-find-case").trigger("click");
+    await flushPromises();
+    return input.element;
+  }
+
+  function expectCurrent(representative: string, ownerId: string, occurrence: number, grouped = true) {
+    const current = pane(representative).get(".popup-find-hit-current").element;
+    const segment = current.closest<HTMLElement>("[data-find-seg]")!;
+    expect(segment.dataset.noteMember ?? segment.closest<HTMLElement>("[data-inbox-request]")!.dataset.inboxRequest).toBe(ownerId);
+    expect(segment.dataset.findSeg).toBe(grouped ? `${ownerId}:message` : "message");
+    expect(Array.from(segment.querySelectorAll("[data-popup-find]")).indexOf(current)).toBe(occurrence);
+  }
+
+  it("keeps the same find input and logical hit through a representative change and both note shapes", async () => {
+    await mountInbox(searchableNote("n1"), searchableNote("n2"), searchableNote("n3"));
+    const input = await search("n1");
+    for (let i = 0; i < 3; i++) await findKey("g", input);
+    input.setSelectionRange(1, 3);
+
+    function expectSearch(representative: string, owners: string[], label: string) {
+      expect(searchInput(representative).element).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("Find");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
+      expect(pane(representative).get(".popup-find-case").attributes("aria-pressed")).toBe("true");
+      expectCurrent(representative, "n2", 1, owners.length > 1);
+      expect(findCount(representative)).toBe(label);
+      expect(findMarks(representative).map(hit =>
+        hit.element.closest<HTMLElement>("[data-find-seg]")!.dataset.noteMember ?? representative
+      )).toEqual(owners.flatMap(id => [id, id]));
+    }
+
+    expectSearch("n1", ["n1", "n2", "n3"], "4/6");
+    await end("n1");
+    expectSearch("n2", ["n2", "n3"], "2/4");
+    await end("n3");
+    expectSearch("n2", ["n2"], "2/2");
+    await arrive(searchableNote("n4"));
+    expectSearch("n2", ["n2", "n4"], "2/4");
+  });
+
+  it("passively repaints another member's source changes and falls back when the current member leaves", async () => {
+    await mountInbox(searchableNote("n1"), searchableNote("n2"), searchableNote("n3"));
+    const input = await search("n1");
+    for (let i = 0; i < 3; i++) await findKey("g", input);
+    const content = pane("n1").get<HTMLElement>(".content").element;
+    vi.spyOn(content, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
+    content.scrollTop = 193;
+    const toggle = pane("n1").get('.msg-tools[data-note-member="n3"] button:last-child');
+
+    for (const tag of ["PRE", "DIV"]) {
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(pane("n1").get('[data-find-seg="n3:message"]').element.tagName).toBe(tag);
+      expect(pane("n1").get('[data-find-seg="n3:message"]').findAll("[data-popup-find]")).toHaveLength(2);
+      expectCurrent("n1", "n2", 1);
+      expect(findCount("n1")).toBe("4/6");
+      expect(content.scrollTop).toBe(193);
+    }
+
+    await end("n2");
+    expectCurrent("n1", "n1", 0);
+    expect(findCount("n1")).toBe("1/4");
+  });
+
+  it("keeps a hidden visit's search dormant while the visible visit handles find keys", async () => {
+    await mountInbox(searchableNote("n1"), searchableNote("n9", "other"));
+    const hiddenInput = await search("n1");
+    await findKey("g", hiddenInput);
+    await select("n9");
+    expect(pane("n1").isVisible()).toBe(false);
+    expect(findMarks("n1")).toHaveLength(0);
+
+    const focusHidden = vi.spyOn(hiddenInput, "focus");
+    const activeInput = await search("n9");
+    expect(focusHidden).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(activeInput);
+    expect(findCount("n9")).toBe("1/2");
+    expect(findMarks("n1")).toHaveLength(0);
+    await findKey("g", activeInput);
+    expect(findCount("n9")).toBe("2/2");
+    expect(findCount("n1")).toBe("2/2");
+    expect(findMarks("n1")).toHaveLength(0);
+    await findKey("Escape", activeInput);
+    expect(pane("n9").find(".popup-find-bar").exists()).toBe(false);
+    expect(searchInput("n1").element).toBe(hiddenInput);
+    expect(hiddenInput.value).toBe("Find");
+    expect(findMarks("n1")).toHaveLength(0);
+
+    await select("n1");
+    expectCurrent("n1", "n1", 1, false);
+    expect(findMarks("n1")).toHaveLength(2);
+  });
+
+  it("cleans up a visit's marks and window key listener when the last note leaves", async () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    await mountInbox(searchableNote("n1"));
+    await search("n1");
+    const segment = pane("n1").get('[data-find-seg="message"]').element;
+    expect(segment.querySelectorAll("[data-popup-find]")).toHaveLength(2);
+    const dispatchers = add.mock.calls.filter(([event, , options]) => event === "keydown" && options === undefined);
+    expect(dispatchers).toHaveLength(1);
+
+    await end("n1");
+    expect(paneIds()).toEqual([]);
+    expect(segment.querySelectorAll("[data-popup-find]")).toHaveLength(0);
+    expect(remove).toHaveBeenCalledWith("keydown", dispatchers[0][1]);
+    await findKey("f");
+    expect(inbox.find(".popup-find-bar").exists()).toBe(false);
+  });
 
   it("keeps a hidden singleton's frame and draft editor when a second note joins it", async () => {
     await mountInbox(note("n1"), note("n9", "other"));
