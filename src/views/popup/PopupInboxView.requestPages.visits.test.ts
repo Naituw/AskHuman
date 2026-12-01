@@ -1,8 +1,11 @@
+import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
+import { isMac } from "../../lib/platform";
 import type { PopupInboxRequest } from "../../lib/types";
 import { note, question } from "./pageProjection.testkit";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import PopupRegions from "./PopupRegions.vue";
+import ArmedDirectiveBar from "./ArmedDirectiveBar.vue";
 
 vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
 
@@ -11,6 +14,17 @@ function ask(id: string, sequence: number, patch?: Partial<PopupInboxRequest>) {
   if (request.interaction.type !== "ask") throw new Error("Expected a question");
   request.interaction.request.selectOnly = false;
   return request;
+}
+
+function deferred() {
+  let release!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((resolve, fail) => { release = resolve; reject = fail; });
+  return { promise, release, reject };
+}
+
+function shortcut(key: string, target: EventTarget = window) {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, [isMac ? "metaKey" : "ctrlKey"]: true }));
 }
 
 describe("request page visits", () => {
@@ -26,6 +40,18 @@ describe("request page visits", () => {
   const scroller = (id: string) => pane(id).get(".content").element;
   const activation = "popup_inbox_activate";
 
+  function verticalAsk(id: string, sequence: number) {
+    const request = ask(id, sequence);
+    if (request.interaction.type !== "ask") throw new Error("Expected a question fixture");
+    request.interaction.request.questions.push({ message: "Second question", predefinedOptions: [] });
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      const response = await original(command, ...args);
+      return command === "popup_init" && args[0].requestId === id ? { ...response, verticalQuestions: true } : response;
+    });
+    return request;
+  }
+
   function expectDeclarations(...calls: [string, string[]?][]) {
     const ledger = invoke.mock.calls.filter(([command]) => command === activation)
       .map(([command, args], index) => ({ number: index + 1, id: args.requestId, command, args }));
@@ -33,6 +59,28 @@ describe("request page visits", () => {
       number: index + 1, id, command: activation, args: page ? { requestId: id, page } : { requestId: id },
     })));
     invoke.mockClear();
+  }
+
+  async function slowQuestion() {
+    await mountInbox(note("n1", 1), note("n2", 2));
+    const existing = frame("n1");
+    const navbar = pane("n1").get(".navbar").element;
+    const typing = await type("n1", "keep the note draft", "n2");
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    invoke.mockClear();
+    await arrive(ask("q1", 3));
+    expectDeclarations(["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]);
+    return { existing, navbar, typing, init };
+  }
+
+  function expectNoQuestionActions() {
+    expect(pane("q1").find(".footer").exists()).toBe(false);
+    expect(pane("q1").find(".composer-dock").exists()).toBe(false);
+    expect(pane("q1").find(".todo-section").exists()).toBe(false);
+    expect(pane("q1").findComponent(ArmedDirectiveBar).exists()).toBe(false);
+    shortcut("Enter", document.activeElement!);
+    expect(invoke.mock.calls.filter(([command]) => command === "submit_popup")).toEqual([]);
   }
 
   async function type(representative: string, message: string, member?: string) {
@@ -107,6 +155,154 @@ describe("request page visits", () => {
     expect(scroller("q1").firstElementChild?.getAttribute("data-note-member")).toBe("n1");
   });
 
+  it("keeps the last ready face and editor while a question loads", async () => {
+    const { existing, navbar, typing, init } = await slowQuestion();
+    expectFrame("q1", existing);
+    expectEditing("q1", typing);
+    expect(pane("q1").find(".navbar").exists()).toBe(true);
+    expect(pane("q1").get(".navbar").element).toBe(navbar);
+    expect(scroller("q1").lastElementChild?.textContent).toBe("Loading…");
+    expectNoQuestionActions();
+
+    init.release();
+    await flushPromises();
+    expectDeclarations();
+    expectFrame("q1", existing);
+    expectEditing("q1", typing);
+    expect(pane("q1").find(".question-status").exists()).toBe(false);
+    expect(pane("q1").find('.question-pane[data-note-member="q1"]').exists()).toBe(true);
+    expect(pane("q1").find(".footer").exists()).toBe(true);
+  });
+
+  it("keeps the ready cards when the question's real init fails", async () => {
+    const { existing, navbar, typing, init } = await slowQuestion();
+    const error = new Error("question form unavailable");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      init.reject(error);
+      await flushPromises();
+      expect(logged).toHaveBeenCalledWith("popup_init 失败", error);
+    } finally { logged.mockRestore(); }
+    expectFrame("q1", existing);
+    expectEditing("q1", typing);
+    expect(pane("q1").get(".navbar").element).toBe(navbar);
+    expect(pane("q1").get(".question-status.status-error").text()).toBe("Failed to load: Error: question form unavailable");
+    expectNoQuestionActions();
+    await end("q1");
+    expectDeclarations(["n2"], ["n1", ["n1", "n2"]]);
+    expectFrame("n1", existing);
+    expectEditing("n1", typing);
+  });
+
+  it("shows the full loading state when the last ready note leaves", async () => {
+    await mountInbox(note("n1", 1));
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    await arrive(ask("q1", 2));
+    expect(pane("q1").get(".question-status").text()).toBe("Loading…");
+    await end("n1");
+    expect(pane("q1").find(".popup-status .status-loading").exists()).toBe(true);
+    expect(pane("q1").get(".popup-status .status-loading").text()).toBe("Loading…");
+    expect(pane("q1").find(".content").exists()).toBe(false);
+
+    init.release();
+    await flushPromises();
+    expect(pane("q1").find(".content .question-pane").exists()).toBe(true);
+  });
+
+  it("updates the declared row, holds it, and ignores readiness of the retired question", async () => {
+    const { existing, navbar, init } = await slowQuestion();
+    await arrive(note("n3", 4));
+    expectDeclarations(["n1"], ["n2"], ["n3"], ["q1", ["n1", "n2", "n3", "q1"]]);
+    await arrive(ask("q2", 5));
+    expectDeclarations();
+    expect(requestRows()).toEqual(["q1", "q2"]);
+    expect(pane("q1").get(".navbar").element).toBe(navbar);
+    await end("q1");
+    expectDeclarations(["n1"], ["n2"], ["n3"], ["q2", ["n1", "n2", "n3", "q2"]]);
+    expectFrame("q2", existing);
+    init.release();
+    await flushPromises();
+    expectDeclarations();
+    expect(requestRows()).toEqual(["q2"]);
+    expect(row("q2").attributes("aria-current")).toBe("true");
+  });
+
+  it("declares once on return to the foreground and skips an independent question", async () => {
+    const { init } = await slowQuestion();
+    await arrive(ask("q1", 3, { agentSessionTitle: "enriched title" }));
+    expectDeclarations();
+    init.release();
+    await flushPromises();
+    expectDeclarations();
+
+    async function returnToForeground() {
+      const event = rig.events.get("popup-app-active")!;
+      event({ payload: false });
+      event({ payload: true });
+      await flushPromises();
+    }
+    await returnToForeground();
+    expectDeclarations(["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]);
+    await end("n1");
+    await end("n2");
+    expectDeclarations(["n2"], ["q1", ["n2", "q1"]], ["q1"]);
+    await returnToForeground();
+    expectDeclarations();
+  });
+
+  it.each(["n1", "q1"])("reconciles the surviving visit when %s activation completes after the question ends", async held => {
+    await mountInbox(note("n1", 1), note("n2", 2));
+    const existing = frame("n1");
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    const activate = deferred();
+    const trace: [string, unknown][] = [];
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command === activation) {
+        const payload = { command, args: args[0] };
+        trace.push(["call", payload]);
+        if (args[0].requestId === held) await activate.promise;
+        const result = await original(command, ...args);
+        trace.push(["completed", payload]);
+        return result;
+      }
+      return original(command, ...args);
+    });
+    const call = (requestId: string, page?: string[]) => ({ command: activation, args: page ? { requestId, page } : { requestId } });
+    const finished = (requestId: string, page?: string[]): [string, unknown][] => [["call", call(requestId, page)], ["completed", call(requestId, page)]];
+    const oldPage = ["n1", "n2", "q1"];
+    await arrive(ask("q1", 3));
+    const beforeTerminal = held === "n1" ? [["call", call("n1")]]
+      : [...finished("n1"), ...finished("n2"), ["call", call("q1", oldPage)]];
+    expect(trace).toEqual(beforeTerminal);
+
+    const terminal = { requestId: "q1", winner: "agent" };
+    trace.push(["terminal", terminal]);
+    await end("q1");
+    expect(trace).toEqual([...beforeTerminal, ["terminal", terminal]]);
+    const representatives: string[] = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) representatives.push(record.oldValue!);
+    });
+    observer.observe(existing[0], { attributeOldValue: true, attributeFilter: ["data-inbox-request"] });
+    activate.release();
+    await flushPromises();
+    observer.disconnect();
+    expect(trace).toEqual([
+      ...beforeTerminal, ["terminal", terminal], ["completed", held === "n1" ? call("n1") : call("q1", oldPage)],
+      ...finished("n2"), ...finished("n1", ["n1", "n2"]),
+    ]);
+    expectFrame("n1", existing);
+    expect(row("n1").attributes("aria-current")).toBe("true");
+    expect(rig.inbox.find('[data-inbox-request="q1"]').exists()).toBe(false);
+    expect(representatives).toEqual(["q1"]);
+    init.release();
+    await flushPromises();
+    expect(pane("n1").isVisible()).toBe(true);
+  });
+
   it.each([
     { position: "first", existing: [], arrival: note("n1", 2), rejected: "n1", attempted: [["n1"]], surviving: [["q1"]] },
     { position: "middle", existing: [note("n1", 2), note("n2", 3)], arrival: note("n3", 4), rejected: "n2",
@@ -173,6 +369,143 @@ describe("request page visits", () => {
     expect(pane("q1").attributes("data-answer-phase")).toBeUndefined();
   });
 
+  it("expands from the mini window onto the competing question without keeping the old grouping", async () => {
+    await mountInbox(ask("q1", 1), note("n1", 2));
+    await pane("q1").get(".btn-later").trigger("click");
+    await flushPromises();
+    expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe("collapsed");
+    invoke.mockClear();
+
+    await arrive(ask("q2", 3));
+    expectDeclarations(["q2"]);
+    expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe("expanded");
+    expect(requestRows()).toEqual(["q1", "n1", "q2"]);
+    expect(row("q2").attributes("aria-current")).toBe("true");
+  });
+
+  it("keeps the question's find bar and logical hit as the note joins its search", async () => {
+    const q = ask("q1", 1);
+    const n = note("n1", 2);
+    if (q.interaction.type !== "ask" || n.interaction.type !== "ask") throw new Error("Expected ask fixtures");
+    q.interaction.request.message = { text: "Description", files: [{ path: "/tmp/Orbit.md", name: "Orbit.md", size: 4, isImage: false }] };
+    q.interaction.request.questions = [{ message: "Orbit question", predefinedOptions: [{ text: "Orbit option", recommended: false }] }];
+    n.interaction.request.message.text = "Orbit note";
+    await mountInbox(q);
+    expect(pane("q1").find("[data-note-member]").exists()).toBe(false);
+    shortcut("f");
+    await flushPromises();
+    expect(pane("q1").find(".popup-find-input").exists()).toBe(true);
+    const bar = pane("q1").get<HTMLInputElement>(".popup-find-input");
+    await bar.setValue("Orbit");
+    await flushPromises();
+    const current = () => pane("q1").get(".popup-find-hit-current").element.closest("[data-find-seg]")!;
+    expect(current().getAttribute("data-find-seg")).toBe("att-0");
+    shortcut("g", bar.element);
+    await flushPromises();
+    expect(current().getAttribute("data-find-seg")).toBe("q-0-msg");
+    invoke.mockClear();
+
+    await arrive(n);
+    expectDeclarations(["n1"], ["q1", ["n1", "q1"]]);
+    expect(pane("q1").get(".popup-find-input").element).toBe(bar.element);
+    expect(document.activeElement).toBe(bar.element);
+    expect(bar.element.value).toBe("Orbit");
+    expect(current().getAttribute("data-find-seg")).toBe("q1:q-0-msg");
+    const marked = pane("q1").findAll("[data-popup-find]").map(hit => hit.element.closest("[data-find-seg]")!.getAttribute("data-find-seg"));
+    expect(marked).toEqual(["n1:message", "q1:att-0", "q1:q-0-msg", "q1:q-0-opt-0"]);
+  });
+
+  it("initially focuses the mixed question and sends only its own answer from the keyboard", async () => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+    const sleeping = note("n1", 1);
+    if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
+    sleeping.interaction.request.replyMode = "wake";
+    try { await mountInbox(sleeping, ask("q1", 2)); }
+    finally { geometry.mockRestore(); }
+    const field = pane("q1").get<HTMLTextAreaElement>('.question-pane[data-note-member="q1"] textarea');
+    expect(document.activeElement).toBe(field.element);
+    expect(pane("q1").find(".brand-time").exists()).toBe(true);
+    await type("q1", "a note that requires wake", "n1");
+    const group = pane("q1").getComponent(PopupRegions).props("members")[0].scope!.group!;
+    group.sendPage();
+    expect(group.wakeOpen.value).toBe(true);
+    const original = invoke.getMockImplementation()!;
+    const pending = deferred();
+    invoke.mockImplementation((command, ...args) => command === "submit_popup"
+      ? pending.promise : original(command, ...args));
+    await field.setValue("question reply");
+    field.element.focus();
+    shortcut("Enter", field.element);
+    await flushPromises();
+    const submissions = invoke.mock.calls.filter(([command]) => command === "submit_popup");
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0][1].requestId).toBe("q1");
+    expect(pane("q1").find('[data-note-member="q1"][data-sent]').exists()).toBe(false);
+    pending.reject(new Error("popup request is no longer pending"));
+    await flushPromises();
+    expect(pane("q1").get(".popup-submission-error").text()).toContain("popup request is no longer pending");
+  });
+
+  function mockQuestionDock() {
+    let homeTop = 190;
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      if (this.matches(".composer-anchor, .input-wrap")) return new DOMRect(0, homeTop, 400, 80);
+      if (this.matches("textarea")) return new DOMRect(0, homeTop, 400, 60);
+      if (this.matches(".composer-dock")) return new DOMRect(0, 240, 400, 60);
+      return new DOMRect();
+    });
+    async function dock(field: HTMLTextAreaElement, content: Element) {
+      content.scrollTop = 120;
+      field.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      await flushPromises();
+      homeTop = 290;
+      content.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+      content.scrollTop = 60;
+      content.dispatchEvent(new Event("scroll"));
+      await flushPromises();
+    }
+    return { dock, restore: () => geometry.mockRestore() };
+  }
+
+  it("docks the question through the same target before and after a note joins", async () => {
+    const { dock, restore } = mockQuestionDock();
+    try {
+      await mountInbox(ask("q1", 1));
+      const field = (await type("q1", "docked question draft")).field;
+      const target = pane("q1").get(".composer-dock-target").element;
+      await dock(field, scroller("q1"));
+      expect(target.contains(field)).toBe(true);
+
+      invoke.mockClear();
+      await arrive(note("n1", 2));
+      expectDeclarations(["n1"], ["q1", ["n1", "q1"]]);
+      expect(pane("q1").get(".composer-dock-target").element).toBe(target);
+      expect(target.contains(field)).toBe(true);
+      expect(document.activeElement).toBe(field);
+    } finally { restore(); }
+  });
+
+  it.each(["sequential", "vertical"])("docks an arriving %s question into the note visit's only target", async mode => {
+    const { dock, restore } = mockQuestionDock();
+    try {
+      await mountInbox(note("n1", 1));
+      const targetId = pane("n1").get(".composer-dock-target").element.id;
+      await arrive(mode === "vertical" ? verticalAsk("q1", 2) : ask("q1", 2));
+      const card = mode === "vertical" ? '.q-card[data-note-member="q1"][data-q-index="0"]'
+        : '.question-pane[data-note-member="q1"]';
+      const field = pane("q1").get<HTMLTextAreaElement>(`${card} textarea`);
+      field.element.focus();
+      await field.setValue("docked question draft");
+      await dock(field.element, scroller("q1"));
+      expect(pane("q1").get(`${card} .composer-anchor`).classes()).toContain("is-docked");
+      const targets = pane("q1").findAll(".composer-dock-target");
+      expect(targets).toHaveLength(1);
+      expect(targets[0].element.id).toBe(targetId);
+      expect(targets[0].element.contains(field.element)).toBe(true);
+    } finally { restore(); }
+  });
+
   it.each(["switch", "q1", "q2"])("a second question holds only the visible composition until %s", async release => {
     await mountInbox(note("n1", 1));
     await arrive(ask("q1", 2));
@@ -233,6 +566,49 @@ describe("request page visits", () => {
     expectDeclarations(["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]);
   });
 
+  it("moves a vertical question's sentinel observer and navigation to the surviving visit's scroller", async () => {
+    const observations: { root: IntersectionObserverInit["root"]; targets: Element[]; disconnect: ReturnType<typeof vi.fn<() => void>> }[] = [];
+    vi.stubGlobal("IntersectionObserver", class {
+      observation: (typeof observations)[number];
+      constructor(_callback: IntersectionObserverCallback, options: IntersectionObserverInit = {}) {
+        this.observation = { root: options.root, targets: [], disconnect: vi.fn() };
+        observations.push(this.observation);
+      }
+      observe(element: Element) { this.observation.targets.push(element); }
+      disconnect() { this.observation.disconnect(); }
+      unobserve() {}
+      takeRecords() { return []; }
+    });
+    await mountInbox(verticalAsk("q1", 3), ask("q2", 4), note("n1", 1), note("n2", 2));
+    const oldScroller = scroller("q1");
+    const [oldObserver] = observations.filter(record => record.root === oldScroller && !record.disconnect.mock.calls.length);
+    expect(oldObserver.targets).toHaveLength(2);
+    expect(oldObserver.disconnect).not.toHaveBeenCalled();
+    await select("n1");
+    const replacement = scroller("n1");
+
+    await end("q2");
+    const current = observations.find(record => record.root === replacement && !record.disconnect.mock.calls.length);
+    expect(oldObserver.disconnect).toHaveBeenCalledOnce();
+    expect(current).toBeDefined();
+    expect(current!.targets).toEqual([...replacement.querySelectorAll(".q-sentinel")]);
+    expect(current!.targets).toHaveLength(2);
+
+    const first = pane("q1").get('.q-card[data-q-index="0"]');
+    const second = pane("q1").get('.q-card[data-q-index="1"]');
+    vi.spyOn(first.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 20, 400, 100));
+    vi.spyOn(second.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 450, 400, 100));
+    vi.spyOn(replacement, "clientHeight", "get").mockReturnValue(300);
+    vi.spyOn(replacement, "scrollHeight", "get").mockReturnValue(900);
+    const scrollTo = vi.fn();
+    Object.defineProperty(replacement, "scrollTo", { value: scrollTo });
+    const next = pane("q1").findAll<HTMLButtonElement>(".footer button").find(button => button.text().startsWith("Next"))!;
+    next.element.click();
+    expect(second.classes()).toContain("flash");
+    await flushPromises();
+    expect(scrollTo).toHaveBeenCalledWith({ top: 434, behavior: "auto" });
+  });
+
   it("releases only the old scroller when mounted cards merge across parents", async () => {
     const third = note("n3", 3, { agentSessionId: "other" });
     const fourth = note("n4", 4, { agentSessionId: "other" });
@@ -254,5 +630,27 @@ describe("request page visits", () => {
     await arrive({ ...third, agentSessionId: "s1" });
     expect(original.isConnected).toBe(false);
     expect(ctx.contentRef.value).toBe(current);
+  });
+});
+
+describe("first presentation of a cold mixed snapshot", () => {
+  const rig = useRequestPageInbox(false);
+
+  it("reports the slow question exactly once when its surface is ready", async () => {
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    await rig.mountInbox(note("n1", 1), ask("q1", 2));
+    const activations = () => rig.invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate");
+    const showsQuestion = () => rig.invoke.mock.calls.filter(([command, args]) => command === "popup_show_window" && args.requestId === "q1");
+    expect(rig.invoke.mock.calls).toContainEqual(["popup_init", { requestId: "q1" }]);
+    expect(showsQuestion()).toEqual([]);
+    init.release();
+    await flushPromises();
+    expect(activations()).toEqual([
+      ["popup_inbox_activate", { requestId: "n1" }],
+      ["popup_inbox_activate", { requestId: "q1", page: ["n1", "q1"] }],
+    ]);
+    expect(showsQuestion()).toEqual([["popup_show_window", { requestId: "q1" }]]);
+    expect(rig.pane("q1").find('.question-pane[data-note-member="q1"]').exists()).toBe(true);
   });
 });

@@ -17,6 +17,12 @@ describe("the default request-page module", () => {
   const { invoke, mountInbox, arrive, end } = rig;
   const activations = () => invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate");
 
+  it("keeps the single question's roots and find segments unmarked", async () => {
+    await mountInbox(question("q1", 1));
+    expect(rig.pane("q1").find("[data-note-member], [data-sent]").exists()).toBe(false);
+    expect(rig.pane("q1").get('[data-find-seg="q-0-msg"]').text()).toBe("Which?");
+  });
+
   it("restores a cold snapshot before explicitly reopening the focused request", async () => {
     expect(REQUEST_PAGES_ENABLED).toBe(false);
     rig.initialFocus("n1");

@@ -333,8 +333,9 @@ export function useNoteGroup(deps: {
     if (link) return link;
     link = {
       ...shared,
-      // A note that has just arrived is on the page before its card is: its core builds the card where it will be drawn.
-      onPage: computed(() => page.value?.noteIds.includes(id) === true),
+      // An arriving member belongs to the page before its card is ready to render.
+      onPage: computed(() => page.value?.memberIds.includes(id) === true),
+      onNotePage: computed(() => page.value?.noteIds.includes(id) === true),
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),

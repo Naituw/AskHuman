@@ -21,17 +21,17 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { onGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError } = usePopupContext();
+const { noteOnGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError } = usePopupContext();
 
 const state = computed(() => {
-  if (!onGroupPage.value) return undefined;
+  if (!noteOnGroupPage.value) return undefined;
   return noteGroup!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
 });
-const memberAttrs = computed(() => onGroupPage.value ? {
+const memberAttrs = computed(() => noteOnGroupPage.value ? {
   "data-note-member": id.value,
   "data-sent": noteGroup!.sent.value.has(id.value) ? "" : undefined,
 } : undefined);
-const endRow = computed(() => onGroupPage.value && props.last ? "" : undefined);
+const endRow = computed(() => noteOnGroupPage.value && props.last ? "" : undefined);
 const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
@@ -70,7 +70,7 @@ function onFocusOut(event: FocusEvent) {
 </script>
 
 <template>
-  <NoteGroupCardHead v-if="onGroupPage" v-bind="memberAttrs" />
+  <NoteGroupCardHead v-if="noteOnGroupPage" v-bind="memberAttrs" />
   <MessageSection :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
   <div
     ref="replyRoot"
@@ -78,7 +78,7 @@ function onFocusOut(event: FocusEvent) {
     :class="state && ['ng-reply', `is-${state}`, { 'ng-card-enter': replyIsEntering(replyRoot) }]"
     v-bind="memberAttrs"
     :data-note-end-row="endRow"
-    :data-note-reply="onGroupPage ? id : undefined"
+    :data-note-reply="noteOnGroupPage ? id : undefined"
     :data-reply-state="state"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
@@ -125,7 +125,7 @@ function onFocusOut(event: FocusEvent) {
       </span>
     </div>
     <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
-    <AnswerComposer v-if="state !== 'quiet'" :collapsible="onGroupPage" :q-index="0" :dock-target-id="dockTargetId">
+    <AnswerComposer v-if="state !== 'quiet'" :collapsible="noteOnGroupPage" :q-index="0" :dock-target-id="dockTargetId">
       <template #actions>
         <button v-if="state === 'typing' && hasWords" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
           {{ t("popup.note.done") }}
@@ -134,6 +134,6 @@ function onFocusOut(event: FocusEvent) {
       </template>
     </AnswerComposer>
     <!-- Why this note did not go, when the page stopped at it (H7). -->
-    <p v-if="onGroupPage && submissionError" class="status-error ng-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
+    <p v-if="noteOnGroupPage && submissionError" class="status-error ng-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
   </div>
 </template>

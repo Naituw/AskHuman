@@ -52,7 +52,7 @@ const {
   armedDirective,
   noteGroup,
 } = usePopupContext();
-const page = computed(() => noteGroup?.onPage.value ? noteGroup : null);
+const page = computed(() => noteGroup?.onNotePage.value ? noteGroup : null);
 const noteLabel = computed(() => {
   const action = page.value ? page.value.action.value : noteAction.value;
   if (page.value ? page.value.sending.value : submitting.value) return t("popup.inbox.sending");
