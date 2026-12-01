@@ -145,6 +145,18 @@ Current prototypes:
   so that the page scrolls, two attached files on note 2, another session and a question for company; `wake=2,3` makes
   those notes need a wake). `window.__ng` records the IPC calls (`calls`, `sent`) and can add or end a note (`add`,
   `end`), slow the host down (`latency`), turn a note away (`failing`) or put the session to sleep (`sleeping`).
+- `popup-request-page.html` · `ios-note-group.html?board=request` — the design-round prototypes of one page for a
+  session's notes **and** the question that follows them (spec `docs/specs/request-page.md`; the images
+  `docs/assets/request-page/*.jpg` were rendered from them). The popup page runs the **real** `PopupView` (showing the
+  question) and `InboxSidebar` against `mockIPC` (`requestPageMock.ts`) and **injects** what the product does not have
+  yet (the note cards, the card heads, the folded row's "+2 留言" tag, the "answer later" button) into their DOM
+  (`RequestPageFrame.vue`, `requestPage.css`). `?scene=before|page|editing|ready|mini&theme=light|dark&w=&h=` is one
+  window (`before` is today's three rows and the question page alone). The iPhone board is the `request` board of
+  `ios-note-group.html` (a static mock, not product code and not a screenshot). Headless Chrome renders both for the
+  images, no browser tab needed: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new
+  --hide-scrollbars --force-device-scale-factor=2 --window-size=898,840 --virtual-time-budget=6000
+  --screenshot=out.png "http://localhost:5180/prototype/popup-request-page.html?scene=page&w=600&h=800"` (the browser
+  window is never narrower than 500 px, so crop the `mini` scene afterwards).
 
 **Workflow:** iterate UI ideas on the prototype first (cheap, instant feedback, user can review
 in a browser), get the design confirmed, then port to the real views. Keep the prototype in
