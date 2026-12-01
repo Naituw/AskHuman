@@ -43,6 +43,8 @@ const {
   lastSeen,
   allViewed,
   canSubmit,
+  mixedSend,
+  canSendMixedPage,
   picturesPending,
   submit,
   confirmRequest,
@@ -114,7 +116,7 @@ const noteLabel = computed(() => {
       v-if="armedDirective"
       class="btn btn-primary qr-send"
       type="button"
-      :disabled="submitting || picturesPending"
+      :disabled="mixedSend ? !canSendMixedPage : submitting || picturesPending"
       @click="submit"
     >
       {{ submitting ? t("popup.inbox.sending") : t(`popup.quickReply.send.${armedDirective.kind}`) }}
@@ -147,7 +149,7 @@ const noteLabel = computed(() => {
       class="btn"
       :class="{ 'btn-primary': submitPrimary }"
       type="button"
-      :disabled="submitting || !canSubmit"
+      :disabled="mixedSend ? !canSendMixedPage : submitting || !canSubmit"
       @click="submit"
     >
       {{ submitting ? t("popup.inbox.sending") : t("common.submit") }}
@@ -168,7 +170,7 @@ const noteLabel = computed(() => {
       class="btn btn-primary"
       :class="{ 'qr-send': !!armedDirective }"
       type="button"
-      :disabled="submitting || !canSubmit"
+      :disabled="mixedSend ? !canSendMixedPage : submitting || !canSubmit"
       @click="submit"
     >
       {{

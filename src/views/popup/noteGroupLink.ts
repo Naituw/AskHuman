@@ -1,5 +1,6 @@
 // What a request knows about its note group page. The request keeps its own core while the visit owns the frame.
 import type { Ref } from "vue";
+import type { PopupDirective } from "../../lib/types";
 
 /** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
 export type NoteAction = "received" | "interject" | "wake";
@@ -11,6 +12,11 @@ export type NoteAction = "received" | "interject" | "wake";
  */
 export type SubmitResult = "sent" | "needsWake" | "unavailable" | "ended" | "failed" | "skipped";
 
+export type SendIntent =
+  | { readonly kind: "answer" }
+  | { readonly kind: "armed"; readonly directive: Readonly<PopupDirective> }
+  | { readonly kind: "preset"; readonly text: string; readonly directive?: Readonly<PopupDirective> };
+
 /** One note on a passage of a card's text, as the page's footer list shows it. */
 export interface GroupAnnotationRow {
   id: number;
@@ -21,15 +27,9 @@ export interface GroupAnnotationRow {
 }
 
 /** What a card holds and shows, which the page's head, reply slot and footer read (docs/specs/agent-note-groups.md H4, H8, H10). */
-export interface NoteGroupCardState {
-  /** A reply is typed: words, a picture or a file. A note on a passage is another kind of content (`hasContent`). */
-  replyFilled: Readonly<Ref<boolean>>;
-  /** The reply has words in it (not only pictures or files). */
-  typed: Readonly<Ref<boolean>>;
+interface GroupMemberState {
   /** Anything this card would send: a reply or a note on a passage. */
   hasContent: Readonly<Ref<boolean>>;
-  /** What sending this card alone does. */
-  action: Readonly<Ref<NoteAction>>;
   /** The card is being sent. */
   submitting: Readonly<Ref<boolean>>;
   /** A picture the card holds is still being read. */
@@ -44,8 +44,14 @@ export interface NoteGroupCardState {
   modal: Readonly<Ref<boolean>>;
 }
 
+export interface NoteGroupCardState extends GroupMemberState {
+  replyFilled: Readonly<Ref<boolean>>;
+  typed: Readonly<Ref<boolean>>;
+  action: Readonly<Ref<NoteAction>>;
+}
+
 /** How the page reaches one member's core. */
-export interface NoteGroupPort {
+interface GroupMemberPort {
   /**
    * The keys of a modal that is open in this card: the annotation editor or list. Returns true when it took the event, so
    * that nothing else handles it.
@@ -59,16 +65,7 @@ export interface NoteGroupPort {
    */
   attachmentKey(event: KeyboardEvent): boolean;
   /** What the card holds, for the page's head, reply slot and footer. */
-  state: NoteGroupCardState;
-  /** Send this note on its own route (acknowledge, interject, wake); `wake` is the user's go-ahead for waking the Agent. */
-  submit(wake: boolean): Promise<SubmitResult>;
-  focusReply(): void;
-  focusDefaultReply(): void;
-  /** Read the focused textarea before its pane changes shape, including when it is docked. */
-  replyActivity(element: Element | null): "idle" | "editing" | null;
-  ownsDockElement(element: EventTarget | null): boolean;
-  /** Empty the reply: its words, pictures and files. The notes on passages stay (H5 ⑤). */
-  clearReply(): void;
+  state: GroupMemberState;
   /** The card's notes on passages: find the passage, edit the note, delete it (the footer's list forwards here). */
   locateNote(id: number): void;
   editNote(id: number): void;
@@ -77,6 +74,30 @@ export interface NoteGroupPort {
   toggleSpeech(): void;
   stopSpeech(): void;
 }
+
+export interface NotePort extends GroupMemberPort {
+  kind: "note";
+  state: NoteGroupCardState;
+  /** Send this note on its own route (acknowledge, interject, wake); `wake` is the user's go-ahead for waking the Agent. */
+  submit(wake: boolean): Promise<SubmitResult>;
+  /** Sends on a mixed page without authorizing wake or acknowledging over existing content. */
+  submitNote(): Promise<SubmitResult>;
+  focusReply(): void;
+  focusDefaultReply(): void;
+  /** Read the focused textarea before its pane changes shape, including when it is docked. */
+  replyActivity(element: Element | null): "idle" | "editing" | null;
+  ownsDockElement(element: EventTarget | null): boolean;
+  /** Empty the reply: its words, pictures and files. The notes on passages stay (H5 ⑤). */
+  clearReply(): void;
+}
+
+export interface AskPort extends GroupMemberPort {
+  kind: "ask";
+  answersIntent(intent: SendIntent): boolean;
+  submitAnswer(intent: SendIntent): Promise<SubmitResult>;
+}
+
+export type NoteGroupPort = NotePort | AskPort;
 
 /** The page's list of notes on passages: all cards' notes, grouped by card. */
 export interface NoteGroupNoteList {
@@ -110,6 +131,9 @@ export interface NoteGroupLink {
   readonly onPage: Readonly<Ref<boolean>>;
   /** This request is one of the displayed page's notes. */
   readonly onNotePage: Readonly<Ref<boolean>>;
+  readonly mixedSend: Readonly<Ref<boolean>>;
+  canSendPage(intent: SendIntent): boolean;
+  sendMixed(intent: SendIntent, source: "button" | "key" | "preset"): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**

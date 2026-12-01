@@ -74,6 +74,8 @@ export default {
     inbox: {
       updating: "Updating AskHuman. Your input stays here, and submissions resume automatically.",
       sending: "Sending…", submitting: "Submitting…",
+      batchMemberUnavailable: "This card is not ready to send.",
+      batchAnswerChanged: "Answer the question before sending.",
       pending: "Waiting for answers", notes: "Notes", unknownProject: "No project", untitled: "Question", unread: "Unread", draft: "Draft", resize: "Resize request list", dismiss: "Dismiss notice",
       later: "Answer later", laterLabel: "Later", undoLater: "Undo answer later",
       laterHint: "Set this request aside; the window shrinks once every request is set aside", undoLaterHint: "Mark it as waiting again",
@@ -97,6 +99,7 @@ export default {
       received: "Received", interject: "Interject", wake: "Wake",
       wakeTitle: "Wake the Agent?",
       wakeDescription: "Its turn has ended. Sending starts a new one.",
+      mixedNeedsWake: "The Agent’s turn has ended. This reply requires waking the Agent.",
       wakeSend: "Wake and send",
       unavailable: "This note cannot receive a reply right now.",
       // A note group page (docs/specs/agent-note-groups.md): names only, no sentences (G8).

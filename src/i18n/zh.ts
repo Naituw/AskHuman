@@ -74,6 +74,8 @@ export default {
     inbox: {
       updating: "正在更新 AskHuman，输入已保留，提交会自动继续。",
       sending: "发送中…", submitting: "提交中…",
+      batchMemberUnavailable: "这张卡暂时无法发送。",
+      batchAnswerChanged: "请先作答再发送。",
       pending: "待答", notes: "留言", unknownProject: "未指定项目", untitled: "提问", unread: "尚未查看", draft: "草稿", resize: "调整待答列表宽度", dismiss: "关闭提示",
       later: "稍后回答", laterLabel: "稍后答", undoLater: "取消稍后答",
       laterHint: "先不回答这条；全部都稍后回答后，窗口缩成小窗", undoLaterHint: "恢复为待答",
@@ -96,6 +98,7 @@ export default {
       received: "已收到", interject: "插话", wake: "唤醒",
       wakeTitle: "重新唤醒 Agent？",
       wakeDescription: "它这一轮已经结束了。发送后会开启新的一轮。",
+      mixedNeedsWake: "Agent 的这一轮已经结束，回复这条留言需要唤醒它。",
       wakeSend: "唤醒并发送",
       unavailable: "这条留言目前无法接收回复。",
       // A note group page (docs/specs/agent-note-groups.md): names only, no sentences (G8).

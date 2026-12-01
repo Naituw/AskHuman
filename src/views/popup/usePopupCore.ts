@@ -90,7 +90,7 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
-import { memberFindPrefix, noteMemberOf, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
+import { memberFindPrefix, noteMemberOf, type NoteGroupLink, type SendIntent, type SubmitResult } from "./noteGroupLink";
 import { noteCardTime, noteExcerpt } from "./noteGroupText";
 import {
   canComposerDock,
@@ -184,6 +184,9 @@ export interface PopupScope {
    * On that page every member's card is live, so `active` is true for them all, and the representative handles the window's input.
    */
   group?: NoteGroupLink;
+  groupKind?: "note" | "ask";
+  batchError?: Readonly<Ref<string | undefined>>;
+  clearBatchError?: () => void;
   noteFind?: NoteFindMember;
   requestId: string;
   active: Readonly<Ref<boolean>>;
@@ -1182,16 +1185,29 @@ export function usePopupCore(scope?: PopupScope) {
       todoChosenIds.value.length > 0
   );
   // 严格选择下「必须选中才能提交」：每个有选项的问题都需至少一个勾选。
+  const strictChosen = computed(() => questions.value.every((_, i) => (chosenByQ.value[i]?.length ?? 0) > 0));
   // An armed directive is itself a reply ("I'm away", "stop using AskHuman"): it may go out with the
   // questions left unanswered, also in strict-choice mode.
   const canSubmit = computed(() => {
     if (picturesPending.value) return false;
     if (armedDirective.value) return true;
     if (!selectOnly.value) return true;
-    return questions.value.every(
-      (_, i) => (chosenByQ.value[i]?.length ?? 0) > 0
-    );
+    return strictChosen.value;
   });
+  function answersIntent(intent: SendIntent) {
+    if (selectOnly.value && !strictChosen.value) return false;
+    if (intent.kind === "preset") return !!intent.text.trim() && presetTargets() > 0;
+    return intent.kind === "armed" || hasAnyAnswer.value;
+  }
+  function defaultSendIntent(): SendIntent {
+    const directive = quickReply.quickReplyDirective.value;
+    return directive ? { kind: "armed", directive: { ...directive } } : { kind: "answer" };
+  }
+  const mixedSend = computed(() => scope?.group?.mixedSend.value === true);
+  const canSendMixedPage = computed(() => mixedSend.value && scope!.group!.canSendPage(defaultSendIntent()));
+  function requestSendIntent(intent: SendIntent, source: "button" | "key" | "preset") {
+    scope!.group!.sendMixed(intent, source);
+  }
   // Passive scrolling does not change whether the unified action target is the last question.
   const onLastQuestion = computed(
     () => actionQuestionIndex.value === total.value - 1
@@ -1998,6 +2014,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
+    if (mixedSend.value) return requestSendIntent(defaultSendIntent(), "button");
     if (picturesPending.value) return;
     if (isNote.value) {
       if (showWakeConfirm.value || submitting.value) return;
@@ -2020,10 +2037,12 @@ export function usePopupCore(scope?: PopupScope) {
   /** How the host words a request that has been answered or taken back already (`popup_inbox.rs`). */
   const NO_LONGER_PENDING = "no longer pending";
 
-  async function submitWith(presetText?: string, wake?: boolean): Promise<SubmitResult> {
+  async function submitWith(presetText?: string, wake?: boolean,
+    mixed?: { kind: "note" } | { kind: "ask"; intent: SendIntent }): Promise<SubmitResult> {
     if (submitting.value || !canSubmit.value) return "skipped";
+    scope?.clearBatchError?.();
     submitting.value = true;
-    scope?.sending?.();
+    if (!mixed) scope?.sending?.();
     submissionError.value = null;
     try {
       // A todo marked done a moment ago is completed now rather than when its second is up: the window may close first.
@@ -2031,11 +2050,14 @@ export function usePopupCore(scope?: PopupScope) {
       // A note still being typed goes out with the answer rather than being lost (Send was clicked, not Enter).
       annotations.commitAnnotationDraft();
       const notes = annotations.annotationPayload();
-      const submission = isNote.value && noteAction.value === "received"
+      const acknowledge = mixed?.kind === "note" ? !hasAnyContent.value : isNote.value && noteAction.value === "received";
+      const submission = acknowledge
         ? noteAcknowledgement(request.value!)
         : {
             answers: collectAnswers(presetText),
-            directive: quickReply.quickReplyDirective.value,
+            directive: mixed?.kind === "ask"
+              ? mixed.intent.kind === "answer" ? undefined : mixed.intent.directive
+              : quickReply.quickReplyDirective.value,
             ...(notes.length > 0 ? { annotations: notes } : {}),
           };
       await submitPopup(submission, scope?.requestId, wake);
@@ -2045,7 +2067,8 @@ export function usePopupCore(scope?: PopupScope) {
       if (isNote.value && error === "needsWake") {
         updateNoteReplyMode("wake");
         // On a group page the page asks, once, for all of its notes (H9).
-        if (!noteOnGroupPage.value) showWakeConfirm.value = true;
+        if (mixed) submissionError.value = t("popup.note.mixedNeedsWake");
+        else if (!noteOnGroupPage.value) showWakeConfirm.value = true;
         return "needsWake";
       }
       if (isNote.value && error === "unavailable") {
@@ -2324,7 +2347,14 @@ export function usePopupCore(scope?: PopupScope) {
       showConfirmCloseWarning.value ||
       annotationModalOpen.value,
     presetTargets,
-    sendPreset: async (text) => { await submitWith(text); },
+    sendPreset: async (text) => {
+      if (mixedSend.value) {
+        const directive = quickReply.quickReplyDirective.value;
+        requestSendIntent({ kind: "preset", text, ...(directive ? { directive: { ...directive } } : {}) }, "preset");
+        return;
+      }
+      await submitWith(text);
+    },
     openManage: () => {
       openSettings("general#quick-replies").catch(() => {});
     },
@@ -2651,6 +2681,10 @@ export function usePopupCore(scope?: PopupScope) {
       }
       if (shouldSubmit) {
         e.preventDefault();
+        if (mixedSend.value) {
+          requestSendIntent(defaultSendIntent(), "key");
+          return;
+        }
         if (onPage) {
           group!.sendKey();
           return;
@@ -3154,10 +3188,10 @@ export function usePopupCore(scope?: PopupScope) {
   });
   scope?.draftReader?.(collectDraft);
   // A note group page reaches this core through this port for modal keys, paste, and the attachment panel.
-  scope?.group?.register({
-    modalKeydown: e => annotations.handleAnnotationKeydown(e),
+  const groupPort = {
+    modalKeydown: (e: KeyboardEvent) => annotations.handleAnnotationKeydown(e),
     paste: pasteImages,
-    attachmentKey: e => {
+    attachmentKey: (e: KeyboardEvent) => {
       // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
       const target = e.target instanceof Text ? e.target.parentElement : e.target instanceof Element ? e.target : document.activeElement;
       const own = noteMemberOf(target) === scope!.requestId
@@ -3166,10 +3200,7 @@ export function usePopupCore(scope?: PopupScope) {
       return attach.handleAttachmentKey(e);
     },
     state: {
-      replyFilled: noteReplyFilled,
-      typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0),
       hasContent: hasAnyContent,
-      action: noteAction,
       submitting,
       picturesPending,
       notes: computed(() => annotations.annotationNotes.value.map(({ id, quote, note, anchored }) => ({ id, quote, note, anchored }))),
@@ -3177,20 +3208,33 @@ export function usePopupCore(scope?: PopupScope) {
       listening: speech.listening,
       modal: annotationModalOpen,
     },
+    ownsDockElement: (element: EventTarget | null) => dockedComposerQ.value !== null && element instanceof Node && composerLanded(element),
+    locateNote: annotations.locateAnnotation,
+    editNote: annotations.editAnnotation,
+    removeNote: annotations.removeAnnotation,
+    toggleSpeech: toggleSpeechHere,
+    stopSpeech: speech.stopListening,
+  };
+  if (scope?.groupKind === "note") scope.group!.register({
+    ...groupPort,
+    kind: "note",
+    state: { ...groupPort.state, replyFilled: noteReplyFilled, action: noteAction,
+      typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0) },
     focusReply: focusNoteReply,
     focusDefaultReply: () => focusComposer(0, false),
     replyActivity: element => {
       if (!element || inputRefs.value[0] !== element) return null;
       return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
     },
-    ownsDockElement: element => dockedComposerQ.value !== null && element instanceof Node && composerLanded(element),
     clearReply: clearNoteReply,
-    locateNote: annotations.locateAnnotation,
-    editNote: annotations.editAnnotation,
-    removeNote: annotations.removeAnnotation,
     submit: wake => submitWith(undefined, wake),
-    toggleSpeech: toggleSpeechHere,
-    stopSpeech: speech.stopListening,
+    submitNote: () => submitWith(undefined, false, { kind: "note" }),
+  });
+  else if (scope?.groupKind === "ask") scope.group!.register({
+    ...groupPort,
+    kind: "ask",
+    answersIntent,
+    submitAnswer: intent => submitWith(intent.kind === "preset" ? intent.text : undefined, undefined, { kind: "ask", intent }),
   });
   // The page's drop controller hands over files through this, whether or not this request is the one on screen.
   scope?.dropReceiver?.({
@@ -3218,7 +3262,8 @@ export function usePopupCore(scope?: PopupScope) {
 
   return {
     popupActive,
-    submissionError: computed(() => submissionError.value === noteUnavailable ? t("popup.note.unavailable") : submissionError.value),
+    submissionError: computed(() => scope?.batchError?.value
+      ?? (submissionError.value === noteUnavailable ? t("popup.note.unavailable") : submissionError.value)),
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
@@ -3349,6 +3394,8 @@ export function usePopupCore(scope?: PopupScope) {
     nextPrimary,
     lastSeen,
     canSubmit,
+    mixedSend,
+    canSendMixedPage,
     picturesPending,
     submitting,
     submit,

@@ -10,6 +10,7 @@ import {
   type NoteGroupPort,
 } from "./noteGroupLink";
 import type { PageProjection } from "./noteGroups";
+import { useMixedPageSend, type MixedSendPlan } from "./useMixedPageSend";
 
 export function useNoteGroup(deps: {
   projection: Readonly<Ref<PageProjection>>;
@@ -18,13 +19,16 @@ export function useNoteGroup(deps: {
   /** The window is open (not the small list). */
   expanded: Readonly<Ref<boolean>>;
   /** A note's core can show its card (reactive). A note that arrives while the page is open joins it once it can. */
-  ready?: (id: string) => boolean;
+  ready: (id: string) => boolean;
   /** The note ended: it was handled elsewhere (or it went with this page). */
   ended?: (id: string) => boolean;
   /** The page's notes are about to go one after another: the cards stay until the last has gone (H7). */
-  beginSend?: (ids: readonly string[]) => void;
+  beginSend: (ids: readonly string[]) => void;
   /** The send is over: every note went, or it stopped at one that could not. */
-  endSend?: (outcome: "all" | "stopped") => void;
+  endSend: (outcome: "all" | "stopped") => void;
+  beginMixedSend: (plan: MixedSendPlan) => void;
+  pending: (id: string) => boolean;
+  mixedSendFailed: (id: string, reason: "member" | "answer") => void;
   /** The check on a card that holds nothing: take just this note as received. */
   acknowledge?: (id: string) => void;
 }) {
@@ -37,12 +41,13 @@ export function useNoteGroup(deps: {
     return row && row.memberIds.length > 1 ? row : null;
   });
   /** The page's notes that can be shown. A new note joins when its core is ready. */
-  const members = computed<readonly string[]>(() => (page.value?.noteIds ?? []).filter(id => deps.ready?.(id) ?? true));
+  const members = computed<readonly string[]>(() => (page.value?.noteIds ?? []).filter(deps.ready));
 
   // Reactive, because the page's footer and lists follow whichever cards have registered.
   const ports = shallowReactive(new Map<string, NoteGroupPort>());
   const links = new Map<string, NoteGroupLink>();
-  const portsOf = () => members.value.flatMap(id => { const port = ports.get(id); return port ? [{ id, port }] : []; });
+  const notePort = (id: string) => { const port = ports.get(id); return port?.kind === "note" ? port : undefined; };
+  const portsOf = () => members.value.flatMap(id => { const port = notePort(id); return port ? [{ id, port }] : []; });
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
     const id = noteMemberOf(node);
@@ -80,7 +85,7 @@ export function useNoteGroup(deps: {
   }
 
   function chooseReply(id: string) {
-    const port = ports.get(id);
+    const port = notePort(id);
     if (!port || !members.value.includes(id)) return;
     // Dictation belongs to the field it was started in: moving to another card ends it.
     for (const other of portsOf()) if (other.id !== id && other.port.state.listening.value) other.port.stopSpeech();
@@ -104,7 +109,7 @@ export function useNoteGroup(deps: {
     refocus(id);
   }
   function clear(id: string) {
-    const port = ports.get(id);
+    const port = notePort(id);
     if (!port) return;
     // The keyboard's focus was on the cross, which goes with the bubble: it moves on to the card's quiet row.
     const inside = cardOf(document.activeElement) === id;
@@ -137,12 +142,22 @@ export function useNoteGroup(deps: {
   const sent = computed<ReadonlySet<string>>(() => new Set(portsOf().filter(({ port }) => port.state.submitting.value).map(({ id }) => id)));
   const keyOnFinish = computed(() => {
     const id = openId.value;
-    return !!id && ports.get(id)?.state.typed.value === true;
+    return !!id && notePort(id)?.state.typed.value === true;
   });
   // ---- Sending the page (H6–H9) ----
   /** One question for the whole page: it needs waking. */
   const wakeOpen = ref(false);
-  let running = false;
+  const running = ref(false);
+  const mixedSend = useMixedPageSend({
+    running,
+    row: () => page.value,
+    pending: deps.pending,
+    ready: deps.ready,
+    port: id => ports.get(id),
+    begin: deps.beginMixedSend,
+    end: deps.endSend,
+    failed: deps.mixedSendFailed,
+  });
   /**
    * Every note goes on its own route (acknowledge, interject, wake), oldest first, so that the Agent reads the replies in
    * the order the notes were left. It stops at the first note that cannot go: that one and the ones after it stay on the
@@ -150,17 +165,17 @@ export function useNoteGroup(deps: {
    * was handled elsewhere meanwhile is not a failure: it leaves by itself and the rest go on.
    */
   async function sendAll(wake = false) {
-    if (running || busy.value) return;
+    if (running.value || busy.value) return;
     const ids = members.value.filter(id => !deps.ended?.(id));
     if (!ids.length) return;
     if (!wake && action.value === "wake") { wakeOpen.value = true; return; }
     wakeOpen.value = false;
-    running = true;
-    deps.beginSend?.(ids);
+    running.value = true;
+    deps.beginSend(ids);
     let outcome: "all" | "stopped" = "all";
     try {
       for (const id of ids) {
-        const port = ports.get(id);
+        const port = notePort(id);
         if (deps.ended?.(id) || !port) continue;
         const result = await port.submit(port.state.action.value === "wake");
         if (result === "sent" || result === "ended" || result === "skipped") continue;
@@ -170,8 +185,7 @@ export function useNoteGroup(deps: {
         break;
       }
     } finally {
-      running = false;
-      deps.endSend?.(outcome);
+      deps.endSend(outcome);
     }
   }
   function sendPage() {
@@ -180,7 +194,7 @@ export function useNoteGroup(deps: {
   function sendKey() {
     const id = openId.value;
     // A reply with words in it that is being typed is finished first; the key sends the page only when there is nothing to finish.
-    if (id && ports.get(id)?.state.typed.value) finish(id);
+    if (id && notePort(id)?.state.typed.value) finish(id);
     else sendPage();
   }
   function dismissWake() {
@@ -272,7 +286,7 @@ export function useNoteGroup(deps: {
   // nothing, the way a single note's field is ready to type in, and the default follows the newest while the notes arrive,
   // until the user chooses a field. Whatever else a card holds stays as it was left.
   const newestOf = () => members.value[members.value.length - 1] as string | undefined;
-  const filled = (id: string | undefined) => !!id && ports.get(id)?.state.replyFilled.value === true;
+  const filled = (id: string | undefined) => !!id && notePort(id)?.state.replyFilled.value === true;
   watch(() => page.value?.rowKey ?? null, key => {
     closeList(false);
     chosen = false;
@@ -287,14 +301,14 @@ export function useNoteGroup(deps: {
   }, { immediate: true });
   watch(newestOf, (newest, before) => {
     if (!page.value || chosen || !newest || !before || rawOpen.value !== before) return;
-    const activity = ports.get(before)?.replyActivity(document.activeElement);
+    const activity = notePort(before)?.replyActivity(document.activeElement);
     if (activity === "editing") {
       chosen = true;
       return;
     }
     if (filled(before)) return;
     rawOpen.value = newest;
-    if (activity === "idle") void nextTick(() => { if (rawOpen.value === newest) ports.get(newest)!.focusDefaultReply(); });
+    if (activity === "idle") void nextTick(() => { if (rawOpen.value === newest) notePort(newest)!.focusDefaultReply(); });
   });
 
   function stopSpeech(): boolean {
@@ -336,6 +350,9 @@ export function useNoteGroup(deps: {
       // An arriving member belongs to the page before its card is ready to render.
       onPage: computed(() => page.value?.memberIds.includes(id) === true),
       onNotePage: computed(() => page.value?.noteIds.includes(id) === true),
+      mixedSend: computed(() => page.value?.askId === id),
+      canSendPage: intent => mixedSend.canSend(id, intent),
+      sendMixed: (intent, source) => { void mixedSend.send(id, intent, source); },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),
@@ -371,5 +388,5 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId };
+  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, releaseSend: () => { running.value = false; } };
 }
