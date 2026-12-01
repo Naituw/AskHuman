@@ -9,13 +9,17 @@ const { invoke, events } = vi.hoisted(() => ({
   invoke: vi.fn(),
   events: new Map<string, (event: { payload: unknown }) => void>(),
 }));
+const drag = vi.hoisted(() => ({ handler: null as ((event: { payload: unknown }) => void) | null }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
   events.set(name, handler);
   return () => events.delete(name);
 } }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: vi.fn() }) }));
-vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (handler: typeof drag.handler) => {
+  drag.handler = handler;
+  return () => { drag.handler = null; };
+} }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
 
 export function useRequestPageInbox(presented: boolean) {
@@ -103,5 +107,7 @@ export function useRequestPageInbox(presented: boolean) {
     await flushPromises();
   }
   return { get inbox() { return inbox; }, get initGate() { return initGate; },
-    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, arrive, end, pane, row, select, invoke, events };
+    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, arrive, end, pane, row, select, invoke, events,
+    drop: (paths: string[]) => drag.handler!({ payload: { type: "drop", paths, position: { x: 300, y: 300 } } }),
+  };
 }

@@ -415,7 +415,7 @@ describe("request page visits", () => {
     expect(marked).toEqual(["n1:message", "q1:att-0", "q1:q-0-msg", "q1:q-0-opt-0"]);
   });
 
-  it("initially focuses the mixed question and sends only its own answer from the keyboard", async () => {
+  it("initially focuses the mixed question and defers the mixed send key", async () => {
     const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
     const sleeping = note("n1", 1);
     if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
@@ -429,21 +429,12 @@ describe("request page visits", () => {
     const group = pane("q1").getComponent(PopupRegions).props("members")[0].scope!.group!;
     group.sendPage();
     expect(group.wakeOpen.value).toBe(true);
-    const original = invoke.getMockImplementation()!;
-    const pending = deferred();
-    invoke.mockImplementation((command, ...args) => command === "submit_popup"
-      ? pending.promise : original(command, ...args));
     await field.setValue("question reply");
     field.element.focus();
     shortcut("Enter", field.element);
     await flushPromises();
     const submissions = invoke.mock.calls.filter(([command]) => command === "submit_popup");
-    expect(submissions).toHaveLength(1);
-    expect(submissions[0][1].requestId).toBe("q1");
-    expect(pane("q1").find('[data-note-member="q1"][data-sent]').exists()).toBe(false);
-    pending.reject(new Error("popup request is no longer pending"));
-    await flushPromises();
-    expect(pane("q1").get(".popup-submission-error").text()).toContain("popup request is no longer pending");
+    expect(submissions).toEqual([]);
   });
 
   function mockQuestionDock() {

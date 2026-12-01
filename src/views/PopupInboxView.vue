@@ -19,11 +19,12 @@ import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequ
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
-import { groupPages, type HeldPage } from "./popup/noteGroups";
+import { groupPages, type HeldPage, type PageRow } from "./popup/noteGroups";
 import { REQUEST_PAGES_ENABLED } from "./popup/requestPagesEnabled";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useNoteGroup } from "./popup/useNoteGroup";
+import type { MixedSendPlan } from "./popup/useMixedPageSend";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
@@ -125,8 +126,22 @@ let clock: ReturnType<typeof transitionClock> | null = null;
 const terminals = new Set<string>();
 // The notes of a group page that is being sent (docs/specs/agent-note-groups.md H7). Their cards stay on the page until the
 // last of them has gone, so that the page leaves as one; `submitted` says every note of the page has been handed to the host.
-let paging: { ids: readonly string[]; submitted: boolean } | null = null;
+interface BatchOrigin {
+  id: string;
+  visitKey: string;
+  ids: readonly string[];
+}
+interface BatchTerminal { winner: string; completion?: CompletionFeedback }
+type Paging = BatchOrigin & { submitted: boolean } & ({
+  kind: "notes";
+} | {
+  kind: "mixed";
+  order: Pick<PageRow, "sortSequence" | "sortId">;
+  facts: Map<string, BatchTerminal>;
+});
+let paging: Paging | null = null;
 let pagingCompletion: CompletionFeedback | null = null;
+const batchErrors = shallowReactive(new Map<string, string>());
 const listeners: UnlistenFn[] = [];
 const timers = new Set<ReturnType<typeof setTimeout>>();
 const remembered = new Map<string, { element: HTMLElement; start?: number; end?: number; direction?: "forward" | "backward" | "none" }>();
@@ -159,8 +174,15 @@ const noteGroup = useNoteGroup({
   projection, active, expanded: computed(() => look.value === "expanded"),
   ready: id => readyIds.has(id),
   ended: id => terminals.has(id),
-  beginSend: ids => { paging = { ids, submitted: false }; pagingCompletion = null; },
+  beginSend: ids => {
+    const id = active.value!;
+    paging = { kind: "notes", id, visitKey: visitKeyOf(id)!, ids, submitted: false };
+    pagingCompletion = null;
+  },
   endSend: outcome => settlePaging(outcome),
+  beginMixedSend,
+  pending: id => !terminals.has(id) && requests.value.some(request => request.requestId === id),
+  mixedSendFailed: (id, reason) => { batchErrors.set(id, t(reason === "answer" ? "popup.inbox.batchAnswerChanged" : "popup.inbox.batchMemberUnavailable")); },
   acknowledge: id => acknowledgeNote(id),
 });
 /** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
@@ -548,13 +570,18 @@ async function requestPreview(id: string, open: boolean, extent?: number, finish
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
-    const visitFind = usesVisitFind(requests.value.find(request => request.requestId === id)!)
+    const request = requests.value.find(request => request.requestId === id)!;
+    const kind = inboxKind(request);
+    const visitFind = usesVisitFind(request)
       ? noteVisitFinds.get(visitKeys.value.get(id)!) : undefined;
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
       windowInput: computed(() => active.value === id && (noteGroup.page.value?.askId !== id || readyIds.has(id))),
       group: noteGroup.linkFor(id),
+      groupKind: kind === "note" || kind === "ask" ? kind : undefined,
+      batchError: computed(() => batchErrors.get(id)),
+      clearBatchError: () => { batchErrors.delete(id); },
       noteFind: visitFind && {
         session: shallowRef(visitFind.session), join: joinNoteFind,
         previewOwned: computed(() => previewOwnerOf(visitKeyOf(id)) === id),
@@ -1041,7 +1068,8 @@ function tellEnded(id: string, source: string) {
 }
 // `ended` is set when the request left because it ended elsewhere (nothing was sent from here, `completion` is null): the
 // user is taken on at once, without the answer's animation, and the card that takes over tells what happened.
-async function completed(id: string, completion: CompletionFeedback | null, ended?: { source: string }) {
+async function completed(id: string, completion: CompletionFeedback | null, ended?: { source: string },
+  order?: Pick<PageRow, "sortSequence" | "sortId">) {
   // A page that has been answered leaves with all of its notes at once; a request that is in no group leaves alone.
   const leaving = (noteGroup.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || terminals.has(member));
   const removeAnswered = () => leaving.forEach(removeLocal);
@@ -1061,7 +1089,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
   // R4/C22: the next primary request; with only secondary ones left, the user who just answered is taken to the next of them.
   const nextOutcome = () => {
     // The answered request was the open one in an expanded window, even after the body has moved on to a successor.
-    return model.finish({ ...collapseState({ keep: id }), active: id, view: "expanded" }, id, { engaged: true });
+    return model.finish({ ...batchCollapseState(id, order), active: id, view: "expanded" }, id, { engaged: true });
   };
   const candidate = () => {
     const outcome = nextOutcome();
@@ -1142,14 +1170,15 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
 // Its card leaves (docs/specs/agent-note-groups.md H14). The next oldest note represents the same visit.
 // Notes that already ended leave with it so the visit never rests on a request that is gone.
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
-async function leavePage(id: string, winner: string): Promise<boolean> {
+async function leavePage(id: string, winner: string, facts?: ReadonlyMap<string, BatchTerminal>): Promise<boolean> {
   const page = noteGroup.page.value;
   if (!page?.memberIds.includes(id) || paging?.ids.includes(id)) return false;
   const held = (member: string) => paging?.ids.includes(member) === true;
   const staying = page.memberIds.filter(member => !terminals.has(member) || held(member));
   if (!staying.length) return false;
-  const gone = page.memberIds.filter(member => terminals.has(member) && !held(member));
-  const told = winner !== "popup" && gone.some(member => drafts.value.has(member));
+  const gone = page.memberIds.filter(member => terminals.has(member) && !held(member) && (!facts || facts.has(member)));
+  const winnerOf = (member: string) => facts ? facts.get(member)!.winner : winner;
+  const told = gone.find(member => drafts.value.has(member) && winnerOf(member) !== "popup");
   const reanchor = gone.includes(active.value ?? "");
   // The window holds the panel column while a card of the page wants it, and the card that had it may be among the gone.
   const heldPanel = previewWanted();
@@ -1158,7 +1187,7 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   reconcilePresentation({ kind: "leave", ...departure });
   if (modal.value && !snapshot.value.length) modal.value = null;
   await nextTick();
-  if (told && active.value) tellEnded(active.value, winner);
+  if (told && active.value) tellEnded(active.value, winnerOf(told));
   const declaration = reconcilePresentation({ kind: "claimLeave", ...departure });
   try { if (declaration && await declaration === supersededActivation) return true; }
   catch (e) { if (!String(e).includes("no longer pending")) throw e; }
@@ -1169,24 +1198,92 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   return true;
 }
 // The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.
+function beginMixedSend({ askId: id, noteIds }: MixedSendPlan) {
+  const { sortSequence, sortId } = noteGroup.rowFor(id)!;
+  const ids = [...noteIds, id];
+  for (const member of ids) batchErrors.delete(member);
+  paging = { kind: "mixed", id, visitKey: visitKeyOf(id)!, ids, submitted: false,
+    order: { sortSequence, sortId }, facts: new Map() };
+}
+
+function batchCollapseState(id: string, order?: Pick<PageRow, "sortSequence" | "sortId">) {
+  const state = collapseState({ keep: id });
+  if (order) state.requests = state.requests.map(row => row.requestId === id ? { ...row, ...order } : row);
+  return state;
+}
+
+function batchVisible(batch: BatchOrigin) {
+  return view.value === "expanded" && presentedVisit() === batch.visitKey;
+}
+function retainsBatchFrame(key: string) {
+  return paging?.kind === "mixed" && paging.visitKey === key;
+}
+
+async function finishMixedPage(batch: Extract<Paging, { kind: "mixed" }>) {
+  const ids = batch.ids.filter(id => batch.facts.has(id) && requests.value.some(request => request.requestId === id));
+  if (!ids.length) return;
+  const current = active.value;
+  if (batchVisible(batch) && current !== null) {
+    const row = noteGroup.rowFor(current)!;
+    const inRow = ids.filter(id => row.memberIds.includes(id));
+    const [member] = inRow;
+    if (member) {
+      for (const id of ids) if (!row.memberIds.includes(id)) removeLocal(id);
+      if (await leavePage(member, batch.facts.get(member)!.winner, batch.facts)) return;
+    }
+    if (inRow.includes(current)) {
+      const question = batch.facts.get(batch.id);
+      if (batch.submitted && question?.winner === "popup" && question.completion === "sent") {
+        await completed(batch.id, question.completion, undefined, batch.order);
+        return;
+      }
+      const result = model.finish(batchCollapseState(current, batch.order), current,
+        { engaged: question?.winner === "popup" || appActive.value || !!modal.value });
+      if (question && question.winner !== "popup" && !modal.value && result.effect === "switch") {
+        await completed(batch.id, null, { source: question.winner }, batch.order);
+        return;
+      }
+      inRow.forEach(removeLocal);
+      if (result.effect === "collapse") await shrinkAfterCompletion(result.state.active);
+      else await advance(result.state.active);
+      return;
+    }
+  }
+  ids.forEach(removeLocal);
+  if (!requests.value.length) await finishRound();
+  else if (view.value === "collapsed") await shrink(active.value && !ids.includes(active.value) ? active.value : null);
+}
+
 function settlePaging(outcome: "all" | "stopped") {
   const sent = paging;
   if (!sent) return;
   if (outcome === "all") { sent.submitted = true; void enqueue(finishPage); return; }
   // Stopped at a note that could not go: the notes that went leave the page, that one and the ones after it stay.
   paging = null;
+  noteGroup.releaseSend();
+  if (sent.kind === "mixed") { void enqueue(() => finishMixedPage(sent)); return; }
   void enqueue(async () => {
     for (const id of sent.ids) if (terminals.has(id) && requests.value.some(r => r.requestId === id)) await leavePage(id, "popup");
   });
 }
 async function finishPage() {
   const sent = paging;
-  if (!sent?.submitted || !sent.ids.every(id => terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
+  if (!sent?.submitted) return;
+  const question = sent.kind === "mixed" ? sent.facts.get(sent.id) : undefined;
+  const lostQuestion = question && (question.winner !== "popup" || question.completion !== "sent");
+  if (!lostQuestion && !sent.ids.every(id => sent.kind === "mixed" ? sent.facts.has(id)
+    : terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
   paging = null;
+  noteGroup.releaseSend();
+  if (sent.kind === "mixed") { await finishMixedPage(sent); return; }
   const completion = pagingCompletion;
   pagingCompletion = null;
-  const anchor = active.value;
-  if (anchor && requests.value.some(r => r.requestId === anchor)) await completed(anchor, completion);
+  const source = noteGroup.rowFor(sent.id);
+  if (batchVisible(sent) && source?.askId && !sent.ids.includes(source.askId)) {
+    // The old representative can have ended before the question joined this painted visit.
+    preparedIds.value.add(source.askId);
+    await leavePage(sent.id, "popup");
+  } else if (batchVisible(sent) && source) await completed(sent.id, completion);
   else for (const id of sent.ids) removeLocal(id);
   if (modal.value && !snapshot.value.length) modal.value = null;
 }
@@ -1194,7 +1291,7 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   terminals.add(id);
   if (!requests.value.some(r => r.requestId === id)) return;
   // A note of the page that is being sent: its card stays until the whole page has gone.
-  if (paging?.ids.includes(id)) {
+  if (paging?.kind === "notes" && paging.ids.includes(id)) {
     if (completion) pagingCompletion = completion;
     await finishPage();
     return;
@@ -1420,12 +1517,17 @@ onMounted(async () => {
     const { requestId, winner, completion, keepDraft } = event.payload;
     // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
     if (keepDraft) keepDraftOf(requestId);
+    const batch = paging?.kind === "mixed" && paging.ids.includes(requestId) ? paging : null;
+    if (batch && !batch.facts.has(requestId)) {
+      batch.facts.set(requestId, { winner, completion });
+      void enqueue(finishPage);
+    }
     if (terminals.has(requestId)) return;
     terminals.add(requestId); settleReady(requestId); cancelArrival(requestId);
     if (motion.value?.incoming === requestId) {
       motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
     }
-    void enqueue(() => terminal(requestId, winner, completion));
+    if (!batch) void enqueue(() => terminal(requestId, winner, completion));
   }));
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
   // before the answer is newer than it.
@@ -1497,7 +1599,7 @@ onBeforeUnmount(() => {
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
-      <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key)) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
+      <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
         <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
