@@ -1,0 +1,28 @@
+/* Prototype-only styles for the "one page for a session's requests" design (docs/specs/request-page.md). The stage and the
+   fake window come from replyMenu.css, the note cards' pieces (head, ghost reply, field, bubble) from noteGroup.css, and the
+   product's own popup.css draws the real question; this file only adds what the design puts around it. Nothing here ships. */
+
+/* ---- Where the pieces sit in the popup's flex column -------------------------------------------------------------- */
+/* The footer is the product's own: Cancel, answer later, free room, quick reply, Send, in the order its markup has them
+   (replyMenu.css reorders them for another design). */
+.rq-stage .rp-window .popup-main > .footer > :is(.btn, .btn-later, .spacer, .qr-anchor, .rp-anchor) { order: 0; }
+.rq-stage .content > .ng-stack { order: -10; }
+.rq-stage .content > .ng-head-real { order: -3; }
+/* Each card carries its own time, so the title bar's relative time of the page is left out. */
+.rq-stage[data-folded="yes"] .navbar .brand-time { display: none; }
+.rq-stage .ng-sidebar .inbox-unread-ripple { display: none; }
+/* The real question is the page's body, so it keeps all of its own parts (noteGroup.css hides them for a note's page). */
+.rq-stage .content > .msg-tools { display: flex; }
+.rq-stage .content > .q-header { display: flex; }
+.rq-stage .question-pane > .options { display: flex; }
+
+/* ---- The question's tag: the same pill as a note's, in the accent colour instead of the note's teal --------------- */
+.rq-tag {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 6px; box-sizing: border-box;
+  border-radius: 10px; font-size: 11.5px; font-weight: 600; line-height: 1; letter-spacing: .01em;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.rq-tag svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The quiet reply under the last note and the question's head are further apart than two notes are. */
+.rq-stage .ng-stack { margin-bottom: var(--space-3); }

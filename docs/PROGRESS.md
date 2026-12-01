@@ -52,6 +52,18 @@
 - [ ] `AppStore.nextPending(after:)` 的注释说「最老的未读」，代码按最新在前取第一个未读，与 `docs/specs/ios-request-switching.md` E9 不符（这次没动，是单独的发现）。
 - [ ] iOS 其余的浮动底栏（提问页的 `SendBar`、确认页、Agent 页的插话栏、待办页的添加栏）仍会把按钮上方 10 pt 内边距里的点击当成点了按钮；留言页的栏已经改掉（上方不留内边距，页面内容的底边距补上那段空隙，`testATapInTheGapAboveTheBarLeavesItsButtonAlone` 钉着，把改动退回去它会失败）。**根因在系统一侧**，用一个 70 行的示例 App（iOS 26.2 模拟器）和本 App（iOS 27.2 的 Duo 模拟器）都复现了：`safeAreaBar` 里，外观由样式画出来的按钮——系统样式 `.glass` / `.glassProminent` / `.borderedProminent`，或在自定义 `ButtonStyle` 里画形状背景的样式——会接走栏自己 frame 里没有别的视图的点击：按钮所在的那一列、栏的整个高度，包括上下内边距与控件之间的空隙；点在别的视图（比如一行 `Text`）上的不会被接走。没有这个现象的结构：`safeAreaInset`（按钮样式相同也没有）、`.plain` 样式并把形状画在标签里、单独的 `GlassEffectContainer` 或 `.glassEffect` 修饰符；`scrollEdgeEffectStyle` 开不开都一样；栏里垫一块 `Color.clear` 没用（它自己也被接走）。能避开的结构是控件上方不留栏自己的内边距（`safeAreaBar(spacing:)` 能把这段空隙留在栏外，示例里量过；下方的内边距仍会被接走，贴着标签栏，无害）。其余的栏没改：要改就得一起动 `ActionBarPin` 与五处栏，整套 UI 门禁（约 2 小时）要重跑，等用户定。
 
+## 进行中：会话页（先留言、后提问，合成一行、一页）——2026-12-01 第 3 轮用户批准开工：P0 → P4（桌面）→ iOS 连续做完，Codex 实现、我协调与审，全部做完再汇报
+
+2026-12-01 用户在留言成组的交接报告后问：「如果先留言再发正式提问，是不是也可以合并？」又问：「是不是不应该区分留言页和提问页？……应该是一个页面？」第 1 轮问答定了：一行一页（提问行吸收前面的留言，留言卡在上、提问在下，发一次搞定）；发送时没写内容的留言自动标「已收到」；AskHuman 提问与 What's next 算提问，权限确认与 Stop 确认不算；页是一种页（一组卡）。
+
+第 2 轮（规格评审）：用户否了我写的「收窄」（提问内容不搬、`PopupView` 不拆），要「更彻底的统一：把提问也做成卡件」并让 Codex 一起评估；定了：取消 = 整页处理（提问取消、留言全部算已收到，复用关窗的 `dismissSnapshot`）、提问没答时留言回复留在页上且发送是灰的、页从最上面开始。Codex 的桌面与 iOS 评估已完成，计划已按它重写：**页框归收件箱、提问也是卡**（P0 基线与五个实验 → P1a 抽页框 → P1b 页框移交收件箱 → P2 现有留言组迁移 → P3 开放提问加留言 → P4 收尾；iOS 同样选容器结构），Codex 估 10–16 人天，P1a–P2 对用户没有可见变化、靠门禁；规格同步修订（S1 ⑥ / C5 显示资格不等于回复并进答案、S8 小表、S7 批次、S3 正开着的页不拆等）。需求 [`docs/specs/request-page.md`](specs/request-page.md)，计划 [`docs/plans/request-page.md`](plans/request-page.md)，界面稿 `docs/assets/request-page/*.jpg`，浏览器原型 `src/prototype/popup-request-page.html`、`ios-note-group.html?board=request`。规格、计划与原型都还没提交，等用户点头（G7）。
+
+第 3 轮（方案与风险评审）：用户答「全部做完，你作为 codex lead，主要让 codex 实现，你负责协调和审核它的改动，避免防御性编码，如果它有疑问，你先与它讨论，无法达成一致的找我」「在主 Worktree 执行」「全部做完了再汇报」。做法记在计划 §10；每期的结论与偏差记在计划 §11。
+
+- [ ] P0（基线工具、最小框架实验、E1–E5）→ P1a（抽页框）→ P1b（页框移交收件箱）→ P2（现有留言组迁移）→ P3（开放提问加留言）→ P4（打磨、文档、装机验证）。门禁不过就停在那一关，先与 Codex 讨论、谈不拢才找用户。
+- [ ] iOS（P5 与 Codex 评审定方案、P6 分片实现）：我把「全部做完」理解为包含 iOS，不发 TestFlight、不推送；用户若不是这个意思会回复。
+- [ ] 做完后向用户汇报：含 E1 真机输入法的复核方法（computer-use 发不出组词，只在 Chromium 里用 CDP 模拟过）、命名债（`NoteGroup*` 要不要改名）、TestFlight 与推送要不要做。
+
 ## 待根因：iOS Agents 列表不准（手机上经常只显示一个 Cursor 会话；已修一个相关缺陷，真正的原因还没抓到）
 
 用户 2026-11-30 反映：手机 Agents 页里两个正在工作的 Cursor 会话（HumanInLoop 的聊天、SpatialToolbox 的「Camera and system UI alignment」）经常不显示或只显示一个；用户说「经常」，但记不得具体时刻。同一时段 Mac 上注册表里两个都在、都是工作中（`AskHuman agents monitor --json` 的导出）；Mac 这一侧从注册表到发出的快照之间没有任何按会话过滤的代码（`agent_views` → `refresh_agents` 只排序、截到 10 条已结束与 60 条总数）。用户 19:00–19:04 看到只有一个，19:11、19:16 以及 19:28 装上取证日志后的那次新握手之后都是两个。

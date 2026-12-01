@@ -6,7 +6,9 @@
 <title>AskHuman · iOS 留言分组（静态示意）</title>
 <!-- A static mock of grouped notes on the iPhone (docs/specs/agent-notes.md, decisions D25+): not product code, only drawn to
      be looked at. It borrows the phone, cards and bottom bar of ios-notes.html.
-     ?board=flow   the inbox row of a session with three notes, the group page, a reply typed under the second note
+     ?board=flow     the inbox row of a session with three notes, the group page, a reply typed under the second note
+     ?board=request  the same session when the Agent then asks a question (docs/specs/request-page.md): the question joins the
+                     notes in one row and one page (the notes as cards above, the question below), and one Send sends it all
      `cells=1,2` limits a board to some of its cells. -->
 <style>
 :root {
@@ -131,6 +133,17 @@ html, body { margin: 0; background: #d9dadf; color: var(--label); font-family: -
 .kbrow { display: flex; justify-content: center; gap: 6px; margin-top: 11px; }
 .key { width: 33px; height: 44px; border-radius: 6px; background: #fff; box-shadow: 0 1px 0 rgba(0, 0, 0, .3); display: grid; place-items: center; font-size: 22px; }
 .key.dark { background: #aeb2bb; }
+
+/* ---- A question beside the notes ---- */
+/* The question's tag is a note's pill in the accent colour; its card is the plain white one of any question page. */
+.tag.ask { color: var(--blue); background: color-mix(in srgb, var(--blue) 12%, transparent); }
+.ichip.ask { background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
+.card.tight { margin-top: 0; padding: 13px 16px 14px; }
+.opt.on { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, transparent); }
+.radio.on { border-color: var(--blue); background: var(--blue); box-shadow: inset 0 0 0 4px #fff; }
+.irow .pv.q { color: var(--label); font-weight: 500; }
+.bar .pill.ok { color: var(--blue); }
+.send.off { background: color-mix(in srgb, var(--blue) 30%, #fff); box-shadow: none; }
 </style>
 </head>
 <body>
@@ -250,13 +263,53 @@ const groupedChip = `<span class="stackchip">${ICON.mailsm}留言 ×3</span>`;
 const inboxGrouped = () => inbox().replace(noteChip, groupedChip).replace('你之前问的「请求超时之后为什么没有自动重试」，我查完了：PairingClient 的超时分支直接抛出 TimeoutError……', '结论：这是有意的，不是 bug。要重试 POST /pair，得先加幂等键，我先不动。');
 
 const REPLY1 = "幂等键要改几处？不多就顺手做掉。";
-const scrolled = (html) => html.replace('<div class="scroll">', '<div class="scroll" style="top: -86px">');
+const scrolled = (html, top = -86) => html.replace('<div class="scroll">', `<div class="scroll" style="top: ${top}px">`);
+
+/* ---- The request board: the Agent left two notes and then asked a question (docs/specs/request-page.md) ---- */
+ICON.ask = I('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2 1-1.2 1.8"/><path d="M12 17h.01"/>', { w: 15, sw: 1.9 });
+const RNOTES = [
+  { t: "14:20", md: `<p>收到，我先把 <code>PairingClient</code> 的超时分支梳理一遍，再回头看重试。</p>` },
+  { t: "14:26", md: `<p>梳理完了，超时分支是这样的：</p><ul><li>直接抛出 <code>TimeoutError</code>，没有经过 <code>retry()</code> 包装</li><li>两周前为了避免重复扣费，自动重试被去掉了，只在幂等的 <code>GET</code> 上保留</li></ul>` },
+];
+const RQ = {
+  t: "14:31",
+  md: `<p>结论：现在的行为是有意的，不是 bug。</p><p>如果希望 <code>POST /pair</code> 也能在超时后重试，要先给它加幂等键，否则重试可能重复扣费。这是一个独立的改动，涉及客户端与服务端各一处。</p>`,
+  ask: "要现在加幂等键吗？",
+  options: ["加，这一轮一起做掉", "加，但单独开一个改动", "先不加，保持现状"],
+};
+const RREPLY = "去掉重试的是哪个提交？想看下当时的讨论。";
+const askTag = `<div class="tag ask" style="margin-bottom:0">${ICON.ask}提问</div>`;
+// A card's slots: the notes' replies ("ghost" | "open" | {typed} | {done}); the question has no reply slot, it is answered below.
+const requestNotes = ({ slots = ["ghost", "ghost"] } = {}) => RNOTES.map((n, k) => {
+  const sl = slots[k];
+  const hasReply = typeof sl === "object";
+  const slot = sl === "ghost" ? ghostRow : sl === "open" ? openField() : sl.done ? doneBubble(sl.done) : openField(sl.typed, true);
+  return `${noteHeadAck(k + 1, n.t, !hasReply)}<div class="card note tight"><div class="md">${n.md}</div></div>${slot}`;
+}).join("");
+const askBlock = ({ chosen = -1 } = {}) =>
+  `<div class="ihead">${askTag}<span class="ntime">${RQ.t}</span></div>
+   <div class="card tight"><div class="md">${RQ.md}</div></div>
+   <div class="card"><div class="qtitle">${RQ.ask}</div><div class="opts">${RQ.options.map((o, i) => `<div class="opt${i === chosen ? " on" : ""}"><span class="radio${i === chosen ? " on" : ""}"></span>${o}</div>`).join("")}</div>
+     <div class="field">输入你的回复…</div><div class="attach">${ICON.clipb}添加附件</div></div>
+   <div class="todo-add">${ICON.plus}添加待办</div>`;
+const askBar = (answered) => `<div class="bar"><div class="pill${answered ? " ok" : ""}">已回答 ${answered ? 1 : 0}/1</div><div style="flex:1"></div><div class="send${answered ? "" : " off"}">发送</div></div>`;
+const requestPage = (opts, bar, extra = "") => shell(`<div class="head"><div class="appicon">&gt;_</div><div><div class="t">重构配对接口的超时处理</div><div class="m">Codex · HumanInLoop · Home MacBook Pro</div></div></div>${requestNotes(opts)}${askBlock(opts)}`, { bar, extra });
+const inboxRequest = () => inbox()
+  .replace(noteChip, `<span class="stackchip">${ICON.mailsm}+2 留言</span>`)
+  .replace('你之前问的「请求超时之后为什么没有自动重试」，我查完了：PairingClient 的超时分支直接抛出 TimeoutError……', '结论：现在的行为是有意的，不是 bug。如果希望 POST /pair 也能在超时后重试，要先给它加幂等键……');
+
 const boards = {
   flow: () => [
     cell("<b>① 收件箱：同一会话连续的留言是一行</b>标签写成「留言 ×3」，预览是最新那条；点进去是一页，三条都在。别的会话的留言仍是各自一行。", inboxGrouped()),
     cell("<b>② 一页三条，每条自己的卡</b>按先后排好；每条上方是标签、时间和「只收这一条」的小对勾，下面是安静的「回复这条」。最新一条的回复框默认展开，和现在单条留言一样一进来就能写。底栏一个按钮：全部已收到。", groupPage({ slots: ["ghost", "ghost", "open"] }, noteBar("全部已收到"))),
     cell("<b>③ 想回复第 2 条：点它下面的「回复这条」</b>回复框就在那条下面展开，和卡一样宽；键盘右上角的「完成」就是电脑上的 ⌘↵：只完成这一条，不发送。最新一条的空框收回成一行。", scrolled(groupPage({ slots: ["ghost", { typed: REPLY1 }, "ghost"], annotated: true }, "", keyboard()))),
     cell("<b>④ 点「完成」：这条回复变成一行虚线框</b>可以再去别的条写，点它回到输入，点 × 删掉。底栏变成「插话」；点它才一起发出。", groupPage({ slots: ["ghost", { done: REPLY1 }, "ghost"], annotated: true }, noteBar("插话", { notes: 1 }))),
+  ],
+  request: () => [
+    cell("<b>① 收件箱：留言和后面的提问是一行</b>标签是「+2 留言」，预览是提问的内容；点进去是一页。别的会话仍是各自一行。", inboxRequest()),
+    cell("<b>② 一页：留言卡在上，提问在下</b>留言卡和现在的留言组一样：卡头、时间、只收这一条的对勾、安静的「回复这条」。提问接在后面，有自己的卡头「提问」。", requestPage({ slots: ["ghost", "ghost"] }, askBar(false))),
+    cell("<b>③ 往下翻：提问和平时的提问页一样</b>选项、回复框、附件、待办都在。底栏是提问的「已回答 0/1」和发送；还没答，发送是灰的。", scrolled(requestPage({ slots: ["ghost", "ghost"] }, askBar(false)), -470)),
+    cell("<b>④ 回复了第 2 条，选好答案：点发送</b>回复完成后是一行虚线框。点发送，回复和答案一起发出；没写回复的留言自动标为已收到。", scrolled(requestPage({ slots: ["ghost", { done: RREPLY }], chosen: 0 }, askBar(true)), -300)),
   ],
 };
 
