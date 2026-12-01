@@ -1,13 +1,12 @@
 <script setup lang="ts">
-// 弹窗编排层：状态/逻辑在 ./popup/*（usePopupCore 组装、createPopupContext provide，
-// 各区块子组件 inject）。此处仅负责根布局：导航栏 / 内容区（确认面板 或 Message+问题区）/
-// 页脚 / 根级弹层。样式统一在 ./popup/popup.css（弹窗为独立窗口，天然隔离）。
+// Provide the request context and fill the frame's regions with the request's components.
 import { useI18n } from "vue-i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { type PopupScope } from "./popup/usePopupCore";
 import { createPopupContext } from "./popup/context";
 import { frozenMainStyle, usePreviewDivider } from "./popup/usePreviewDivider";
+import PopupFrame from "./popup/PopupFrame.vue";
 import PopupNavbar from "./popup/PopupNavbar.vue";
 import DevVerificationBanner from "./popup/DevVerificationBanner.vue";
 import FindBar from "./popup/FindBar.vue";
@@ -114,41 +113,47 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
     <p v-else class="status-loading">{{ t("popup.loading") }}</p>
   </div>
 
-  <div
+  <PopupFrame
     v-else
-    class="popup-shell"
-    @pointerdown.capture="noteFindInteraction"
-    @wheel.capture.passive="noteFindInteraction"
-    @keydown.capture="noteFindInteraction"
-    @focusin.capture="noteFindInteraction"
-    :style="shellStyle"
-    @dragover.prevent
-    @drop.prevent="onDrop"
-    @click="onBackgroundClick"
+    :shell-style="shellStyle"
+    :main-transition-style="mainTransitionStyle"
+    :cmd-held="cmdHeld"
+    :note-find-interaction="noteFindInteraction"
+    :on-drop="onDrop"
+    :on-background-click="onBackgroundClick"
+    :set-content-ref="(el) => (contentRef = el)"
+    :on-scroll="onScroll"
+    :on-content-wheel="onContentWheel"
+    :on-markdown-content-updated="onMarkdownContentUpdated"
   >
-    <div class="popup popup-main" :class="{ 'cmd-held': cmdHeld }" :style="mainTransitionStyle">
-    <div v-if="flashing" class="flash-overlay" aria-hidden="true"></div>
-    <!-- Files over the answer area (inbox): a dashed frame and a pill that says where they will go. -->
-    <Transition name="drop-hint">
-      <div v-if="dropHint" class="drop-hint" aria-hidden="true"><span>{{ dropHint }}</span></div>
-    </Transition>
-    <PopupNavbar />
-    <!-- A question that came through away mode says why, with a one-click way out (spec D21). -->
-    <EscalatedNotice v-if="!isConfirm" />
-    <!-- A question that came up with what an abandoned ask of the same question was holding says so (docs/specs/popup-draft-on-cancel.md D7). -->
-    <DraftNotice v-if="!isConfirm" />
-    <FindBar v-if="findActive && findScope === 'question'" />
-    <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
-    <p v-if="submissionError && !onGroupPage" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
-    <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
-    <p v-if="dropNotice" class="drop-notice" :data-level="dropNotice.level" :role="dropNotice.level === 'warn' ? 'alert' : 'status'">{{ dropNotice.text }}</p>
-    <div
-      :ref="(el) => (contentRef = el as HTMLElement | null)"
-      class="content"
-      @scroll="onScroll"
-      @wheel.passive="onContentWheel"
-      @markdown-content-updated="onMarkdownContentUpdated"
-    >
+    <template #flash-overlay>
+      <div v-if="flashing" class="flash-overlay" aria-hidden="true"></div>
+    </template>
+    <template #drop-hint>
+      <!-- Files over the answer area (inbox): a dashed frame and a pill that says where they will go. -->
+      <Transition name="drop-hint">
+        <div v-if="dropHint" class="drop-hint" aria-hidden="true"><span>{{ dropHint }}</span></div>
+      </Transition>
+    </template>
+    <template #navbar>
+      <PopupNavbar />
+    </template>
+    <template #notices>
+      <!-- A question that came through away mode says why, with a one-click way out (spec D21). -->
+      <EscalatedNotice v-if="!isConfirm" />
+      <!-- A question that came up with what an abandoned ask of the same question was holding says so (docs/specs/popup-draft-on-cancel.md D7). -->
+      <DraftNotice v-if="!isConfirm" />
+    </template>
+    <template #find-bar>
+      <FindBar v-if="findActive && findScope === 'question'" />
+    </template>
+    <template #status>
+      <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
+      <p v-if="submissionError && !onGroupPage" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
+      <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
+      <p v-if="dropNotice" class="drop-notice" :data-level="dropNotice.level" :role="dropNotice.level === 'warn' ? 'alert' : 'status'">{{ dropNotice.text }}</p>
+    </template>
+    <template #content>
       <DevVerificationBanner v-if="request?.message.development" :info="request.message.development" />
       <ConfirmPane v-if="isConfirm" />
       <template v-else>
@@ -166,45 +171,57 @@ const { beginDivider } = usePreviewDivider({ mainWidth: () => previewLayout.valu
             <SequentialPane v-else />
           </template>
         </Teleport>
-        <!-- 待办下拉区：跟在最后一个问题后面（sequential 多题时仅最后一题面板显示）。A note group page has one, at its end, the shell's. -->
+        <!-- Todos follow the last question. A note group page has one section at the end, supplied by the shell. -->
         <TodoSection v-if="(!cardSlot || isGroupShell) && (!request?.message.development || !!request?.message.development?.testProfile)" />
       </template>
-    </div>
-
-    <ComposerDock v-if="!isConfirm" />
-    <!-- A quick-reply directive waits here until Send (spec D19). -->
-    <ArmedDirectiveBar v-if="!isConfirm" />
-
-    <input
-      :ref="(el) => (fileRef = el as HTMLInputElement | null)"
-      type="file"
-      accept="image/*"
-      multiple
-      hidden
-      :disabled="noteReplyDisabled"
-      @change="onFileChange"
-    />
-
-    <PopupFooter />
-    </div>
-    <!-- A card on a note group page draws its panel in the shell's grid, which has the window's one panel column (H17). -->
-    <Teleport :to="layerHost" :disabled="!layerHost">
-      <div v-if="previewLayout.side !== 'closed'" class="attachment-preview-divider horizontal" role="separator" tabindex="0"
-        :aria-label="t('popup.preview.resize')" aria-orientation="vertical"
-        @pointerdown.prevent="beginDivider"
-        @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
-        @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
-   />
-      <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" />
-    </Teleport>
-    <!-- Notes on the Agent's text: the button beside a selection and the editor float over the whole window. -->
-    <Teleport :to="layerHost" :disabled="!layerHost">
-      <AnnotationLayer v-if="!isConfirm" />
-    </Teleport>
-    <!-- Where the other cards' floating layers go while this is the shell of a note group page. -->
-    <div v-if="isGroupShell" ref="layerHostEl" class="note-group-layers"></div>
-    <PopupOverlays />
-  </div>
+    </template>
+    <template #composer-dock>
+      <ComposerDock v-if="!isConfirm" />
+    </template>
+    <template #armed-bar>
+      <!-- A quick-reply directive waits here until Send (spec D19). -->
+      <ArmedDirectiveBar v-if="!isConfirm" />
+    </template>
+    <template #file-input>
+      <input
+        :ref="(el) => (fileRef = el as HTMLInputElement | null)"
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        :disabled="noteReplyDisabled"
+        @change="onFileChange"
+      />
+    </template>
+    <template #footer>
+      <PopupFooter />
+    </template>
+    <template #preview>
+      <!-- A card on a note group page draws its panel in the shell's grid, which has the window's one panel column (H17). -->
+      <Teleport :to="layerHost" :disabled="!layerHost">
+        <div v-if="previewLayout.side !== 'closed'" class="attachment-preview-divider horizontal" role="separator" tabindex="0"
+          :aria-label="t('popup.preview.resize')" aria-orientation="vertical"
+          @pointerdown.prevent="beginDivider"
+          @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
+          @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
+        />
+        <AttachmentPreviewPanel v-if="previewOpen && previewLayout.side !== 'closed' && !isConfirm" />
+      </Teleport>
+    </template>
+    <template #annotation-layer>
+      <!-- Notes on the Agent's text: the button beside a selection and the editor float over the whole window. -->
+      <Teleport :to="layerHost" :disabled="!layerHost">
+        <AnnotationLayer v-if="!isConfirm" />
+      </Teleport>
+    </template>
+    <template #layer-host>
+      <!-- Where the other cards' floating layers go while this is the shell of a note group page. -->
+      <div v-if="isGroupShell" ref="layerHostEl" class="note-group-layers"></div>
+    </template>
+    <template #overlays>
+      <PopupOverlays />
+    </template>
+  </PopupFrame>
 </template>
 
 <style scoped>
