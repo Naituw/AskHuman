@@ -133,7 +133,8 @@ function projectGroupAddresses({ rects, state }, report, side, kinds) {
   const byAddress = new Map();
   function record(kind, path, address) {
     if (!Array.isArray(address) || address.length !== 4) {
-      report(kind, `${side}: missing or invalid group address for ${path}`);
+      const value = kind === "rects" ? `: ${show(address)}` : "";
+      report(kind, `${side}: missing or invalid group address for ${path}${value}`);
       return;
     }
     const key = JSON.stringify(address);
@@ -141,19 +142,23 @@ function projectGroupAddresses({ rects, state }, report, side, kinds) {
     const priorPath = byAddress.get(key);
     if (priorAddress !== undefined && priorAddress !== key) {
       report(kind, `${side}: conflicting group addresses for ${path}: ${priorAddress} and ${key}`);
-    } else if (priorPath !== undefined && priorPath !== path) {
+      return;
+    }
+    if (priorPath !== undefined && priorPath !== path) {
       report(kind, `${side}: group address collision ${key}: ${priorPath} and ${path}`);
+      return;
     }
     byPath.set(path, key);
     byAddress.set(key, path);
+    return key;
   }
 
   const scroll = {};
   if (kinds.has("scroll") && rects) {
     const addresses = rects.scrollAddresses ?? {};
     for (const [path, values] of Object.entries(rects.scroll)) {
-      record("scroll", path, addresses[path]);
-      if (byPath.has(path)) scroll[byPath.get(path)] = values;
+      const key = record("scroll", path, addresses[path]);
+      if (key !== undefined) scroll[key] = values;
     }
     for (const path of Object.keys(addresses)) {
       if (!(path in rects.scroll)) report("scroll", `${side}: group address without a scroll object for ${path}`);
@@ -164,24 +169,46 @@ function projectGroupAddresses({ rects, state }, report, side, kinds) {
     else if (state.focusAddress != null) report("state", `${side}: group focus address without a focus path`);
     state = { ...state, focus: state.focusAddress };
   }
-  return { scroll, state };
+
+  let elements;
+  let excludedShells = 0;
+  if (kinds.has("rects")) {
+    const addresses = rects?.elementAddresses;
+    if (!addresses) {
+      report("rects", `${side}: missing group rects.elementAddresses`);
+    } else {
+      elements = {};
+      for (const [path, values] of Object.entries(rects.elements)) {
+        const address = addresses[path];
+        const key = record("rects", path, address);
+        if (key === undefined) continue;
+        if (address[2] === "shell") excludedShells++;
+        else elements[key] = values;
+      }
+      for (const [path, address] of Object.entries(addresses)) {
+        if (!(path in rects.elements)) report("rects", `${side}: group address without an element rectangle for ${path}: ${show(address)}`);
+      }
+    }
+  }
+  return { elements, excludedShells, scroll, state };
 }
 
 export function compareSnapshots(base, cand, report, kinds = new Set(KINDS), name = "") {
   const group = name.startsWith("inbox.group.");
   const [a, b] = group
     ? [projectGroupAddresses(base, report, "base", kinds), projectGroupAddresses(cand, report, "candidate", kinds)]
-    : [{ scroll: base.rects?.scroll, state: base.state }, { scroll: cand.rects?.scroll, state: cand.state }];
+    : [base, cand].map(({ rects, state }) => ({ elements: rects?.elements, scroll: rects?.scroll, state }));
   if (kinds.has("dom") && base.dom && cand.dom) compareDom(base.dom, cand.dom, detail => report("DOM", detail));
   if (kinds.has("rects") && base.rects && cand.rects) {
     const before = base.rects;
     const after = cand.rects;
     compareFields(before.viewport, after.viewport, "viewport ", detail => report("rects", detail));
     if (before.devicePixelRatio !== after.devicePixelRatio) report("rects", `devicePixelRatio: ${change(before.devicePixelRatio, after.devicePixelRatio)}`);
-    compareByPath(before.elements, after.elements, detail => report("rects", detail));
+    if (!group || (a.elements && b.elements)) compareByPath(a.elements, b.elements, detail => report("rects", detail));
   }
   if (kinds.has("scroll") && base.rects && cand.rects) compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
   if (kinds.has("state") && a.state && b.state) compareState(a.state, b.state, detail => report("state", detail));
+  if (group && kinds.has("rects") && a.elements && b.elements) return { base: a.excludedShells, candidate: b.excludedShells };
 }
 
 // Serialized into Chrome. PNGs are decoded in the same engine that captured them.

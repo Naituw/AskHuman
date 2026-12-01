@@ -95,8 +95,12 @@ export function groupAddress(element, rawPath) {
   const visit = element.closest("[data-inbox-request]");
   if (!visit) return [null, null, "inbox", rawPath];
   const visitId = visit.getAttribute("data-inbox-request");
-  const legacyRoots = ".popup-main > .content > section[data-note-card] > .note-group-slot > ";
-  const flatRoots = ".popup-main > .content > ";
+  const contentSelector = ".popup-main > .content";
+  const stack = `${contentSelector} > .note-group-stack`;
+  const card = `:is(${contentSelector}, ${stack}) > section[data-note-card]`;
+  const slot = `${card} > .note-group-slot`;
+  const legacyRoots = `${slot} > `;
+  const flatRoots = `${contentSelector} > `;
   const memberRoots = `${legacyRoots}*, ${flatRoots}[data-note-member]`;
 
   function memberId(root) {
@@ -135,6 +139,20 @@ export function groupAddress(element, rawPath) {
     return [visitId, memberId(root), role[1], relativePath(root, element)];
   }
 
+  for (const [selector, part] of [[stack, "stack"], [card, "card"], [slot, "slot"], [".note-group-layers", "layers"]]) {
+    if (element.matches(selector)) return [visitId, memberId(element) ?? null, "shell", part];
+  }
+
+  const content = element.closest(contentSelector);
+  if (content) {
+    if (element === content) return [visitId, null, "scroller", ""];
+    for (const [selector, role] of [[".todo-section", "todo"], [".dev-verification", "banner"]]) {
+      const region = element.closest(`${flatRoots}${selector}`);
+      if (region) return [visitId, null, role, relativePath(region, element)];
+    }
+    throw new Error(`Unknown group content element at ${rawPath} (${element.localName}.${element.getAttribute("class") ?? ""}) in visit ${visitId}`);
+  }
+
   const preview = element.closest(".attachment-preview, .attachment-preview-divider");
   if (preview) {
     const selected = visit.querySelectorAll(".popup-main :is(.attachment.selected[data-attachment-index], .thumb.selected)");
@@ -163,7 +181,7 @@ export function groupAddress(element, rawPath) {
 
   for (const [selector, role] of [
     [".footer", "footer"], [".navbar", "navbar"], [".popup-find-bar", "find"],
-    [".popup-main > .content", "scroller"], [".composer-dock", "dock"], [".confirm-overlay", "overlay"],
+    [".composer-dock", "dock"], [".confirm-overlay", "overlay"],
   ]) {
     const region = element.closest(selector);
     if (region) return [visitId, null, role, relativePath(region, element)];
@@ -175,6 +193,7 @@ export function capturePage(normalizeDom, normalizeCalls, addressOf) {
   const app = document.querySelector("#app");
   if (window.__ng.unmocked.length) throw new Error(`Unmocked popup IPC commands: ${window.__ng.unmocked.join(", ")}`);
   const elements = {};
+  const elementAddresses = {};
   const scroll = {};
   const scrollAddresses = {};
   const active = document.activeElement;
@@ -186,20 +205,21 @@ export function capturePage(normalizeDom, normalizeCalls, addressOf) {
   const dom = normalizeDom(app, (element, path) => {
     const { x, y, width, height } = element.getBoundingClientRect();
     elements[path] = { x: round(x), y: round(y), width: round(width), height: round(height) };
+    if (addressOf) elementAddresses[path] = addressOf(element, path);
     if (element === active) {
       focus = path;
-      if (addressOf) focusAddress = addressOf(element, path);
+      if (addressOf) focusAddress = elementAddresses[path];
     }
     const { overflowX, overflowY } = getComputedStyle(element);
     if (scrollable(overflowY, element.scrollHeight, element.clientHeight)
         || scrollable(overflowX, element.scrollWidth, element.clientWidth)) {
       scroll[path] = { scrollTop: round(element.scrollTop), scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
-      if (addressOf) scrollAddresses[path] = addressOf(element, path);
+      if (addressOf) scrollAddresses[path] = elementAddresses[path];
     }
   });
   return {
     dom,
-    rects: { viewport: { width: innerWidth, height: innerHeight }, devicePixelRatio, elements, scroll, ...(addressOf && { scrollAddresses }) },
+    rects: { viewport: { width: innerWidth, height: innerHeight }, devicePixelRatio, elements, scroll, ...(addressOf && { scrollAddresses, elementAddresses }) },
     state: {
       focus,
       ...(addressOf && { focusAddress }),
