@@ -1692,7 +1692,6 @@ mark.popup-find-hit-current,
 .note-group-slot > .msg-tools { grid-column: 2; align-self: center; margin-top: calc(-1 * var(--space-2)); margin-bottom: 0; }
 .note-group-slot > .ng-reply { margin-top: calc(-1 * var(--space-2)); }
 .note-group-slot > .ng-reply.is-quiet { grid-column: 1; align-self: center; }
-.note-group-layers { display: contents; }
 /* The cards are well apart from each other, further than a card's own parts, so that a reply reads as its card's. */
 .note-group-card + .note-group-card { margin-top: calc(var(--space-5) + var(--space-1) - var(--space-3)); }
 .note-group-card:last-of-type { margin-bottom: var(--space-1); }

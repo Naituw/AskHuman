@@ -3,9 +3,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { isMac } from "../../lib/platform";
 // Shared across panel remounts, so a delayed update cannot resurrect a closed native view.
 let version = 0;
+interface NativePreviewUpdate {
+  requestId: string;
+  index: number | null;
+  version: number;
+  rect: { x: number; y: number; width: number; height: number } | null;
+  bareEnter: boolean;
+}
+export type NativePreviewDispatch = (requestId: string, prepare: () => NativePreviewUpdate | null) => Promise<void>;
+
 export function useNativeAttachmentPreview(deps: {
   requestId: Ref<string>; index: Ref<number | null>; element: Ref<HTMLElement | null>;
   active: Ref<boolean>; blocked: Ref<boolean>; bareEnter: Ref<boolean>; revision: Ref<number>;
+  dispatch?: NativePreviewDispatch;
 }) {
   const failed = ref(false);
   let observer: ResizeObserver | undefined;
@@ -14,13 +24,23 @@ export function useNativeAttachmentPreview(deps: {
   function update(show: boolean) {
     if (!isMac || disposed) return Promise.resolve();
     const token = ++version;
-    const rect = show ? deps.element.value?.getBoundingClientRect() : null;
-    const visible = !!rect && rect.width > 0 && rect.height > 0;
-    return invoke<void>("popup_preview_native", {
-      requestId: deps.requestId.value, index: visible ? deps.index.value : null, version: token,
-      rect: visible ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
-      bareEnter: deps.bareEnter.value,
-    }).catch(() => { if (!disposed && token === version && visible) { failed.value = true; void update(false); } });
+    const requestId = deps.requestId.value;
+    let visible = false;
+    function prepare() {
+      if (show && (disposed || requestId !== deps.requestId.value || !deps.active.value || deps.blocked.value)) return null;
+      const rect = show ? deps.element.value?.getBoundingClientRect() : null;
+      const measured = !!rect && rect.width > 0 && rect.height > 0;
+      visible = measured;
+      return {
+        requestId, index: measured ? deps.index.value : null, version: token,
+        rect: measured ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+        bareEnter: deps.bareEnter.value,
+      };
+    }
+    const sent = deps.dispatch ? deps.dispatch(requestId, prepare) : invoke<void>("popup_preview_native", prepare()!);
+    return sent.catch(() => {
+      if (!disposed && token === version && visible) { failed.value = true; void update(false); }
+    });
   }
   function syncNativePreview() {
     cancelAnimationFrame(frame); frame = 0;

@@ -3,6 +3,7 @@ import { useFindSession, type FindParticipant, type FindSession } from "./useFin
 
 export interface NoteFindMember {
   session: ShallowRef<FindSession>;
+  previewOwned: Readonly<Ref<boolean>>;
   join(participant: FindParticipant): () => void;
 }
 

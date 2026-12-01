@@ -185,8 +185,7 @@ describe("a session's notes as one page", () => {
 
       const editors = document.querySelectorAll(".an-editor");
       expect(editors).toHaveLength(1);
-      // The layers of the other cards float over the shell's page, in the host it drew for them.
-      expect(document.querySelector(".note-group-layers")!.contains(editors[0])).toBe(true);
+      expect(editors[0].closest(".an-layer")!.parentElement).toBe(shown()!.querySelector(".popup-shell"));
       const input = document.querySelector<HTMLTextAreaElement>(".an-editor .an-textarea")!;
       input.value = "is this the cause?";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -599,7 +598,7 @@ describe("a session's notes as one page", () => {
       expect(panels()[0].textContent).toContain("content of n2:1");
       // The panel and its divider sit in the shell's grid, next to the page; the card that opened it keeps owning them.
       expect(shell().contains(panels()[0])).toBe(true);
-      expect(panels()[0].parentElement).toBe(document.querySelector(".note-group-layers"));
+      expect(panels()[0].parentElement).toBe(shell());
       expect(shell().querySelectorAll(".attachment-preview-divider")).toHaveLength(1);
       expect(shell().style.gridTemplateAreas).toContain("preview");
       expect(lastLayout().preview).toBe(true);

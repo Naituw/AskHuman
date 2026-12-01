@@ -50,7 +50,6 @@ defineProps<{
     </div>
     <slot name="preview" />
     <slot name="annotation-layer" />
-    <slot name="layer-host" />
     <slot name="overlays" />
   </div>
 </template>

@@ -2,7 +2,6 @@
 // shell's: the oldest note's `PopupView` draws the title bar, the scroll area and the footer, and every member's core
 // (the shell's own included) keeps running in its own, hidden `PopupView` and puts its card into a slot of the shell.
 import type { Ref } from "vue";
-import type { PreviewLayout } from "./useAttachmentPreview";
 
 /** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
 export type NoteAction = "received" | "interject" | "wake";
@@ -67,11 +66,6 @@ export interface NoteGroupPort {
    * close). Returns true when it took the event.
    */
   attachmentKey(event: KeyboardEvent): boolean;
-  /**
-   * This card's attachment panel (docs/specs/agent-note-groups.md H17): whether it is open, the layout it was given, and a
-   * way to put it away without asking for a layout change (another card is taking the window's one panel over).
-   */
-  preview: { open: Readonly<Ref<boolean>>; layout: Readonly<Ref<PreviewLayout>>; close(): void };
   /** What the card holds, for the page's head, reply slot and footer. */
   state: NoteGroupCardState;
   /** Send this note on its own route (acknowledge, interject, wake); `wake` is the user's go-ahead for waking the Agent. */
@@ -124,15 +118,11 @@ export interface NoteGroupLink {
   readonly members: Readonly<Ref<readonly string[]>>;
   /** Where this request's card goes: the slot the shell drew for it, once it has. */
   readonly slot: Readonly<Ref<HTMLElement | null>>;
-  /** The page's scroll area, which the floating layers and find measure against. */
-  readonly scroller: Readonly<Ref<HTMLElement | null>>;
-  /** Where the floating layers (annotation button and editor) of every card go. */
-  readonly layerHost: Readonly<Ref<HTMLElement | null>>;
   /** The shell hands over the slot it drew for a card, and takes it back when the card goes (only if it is still the one given). */
   setSlot(id: string, el: HTMLElement): void;
   clearSlot(id: string, el: HTMLElement | null): void;
-  /** The shell tells the page its scroll area and the element that holds the floating layers; the returned function gives them back. */
-  claimPage(scroller: HTMLElement | null, layerHost: HTMLElement | null): () => void;
+  /** Keep the scroller registered until shell reanchoring and its reading-position compensation go away. */
+  claimScroller(scroller: HTMLElement): () => void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**
@@ -152,10 +142,6 @@ export interface NoteGroupLink {
    * hands the event over before it returns: the clipboard is only readable while the event is being dispatched.
    */
   routePaste(event: ClipboardEvent): boolean;
-  /** The layout of the panel that is open on the page (at most one card has one); the shell's grid follows it. */
-  readonly previewLayout: Readonly<Ref<PreviewLayout | null>>;
-  /** A card is about to open its panel: the window has one, so the card that had it gives it up. */
-  openingPreview(id: string): void;
   /** The attachment keys go to the card they are for; false when none of them is. */
   routeAttachmentKey(event: KeyboardEvent): boolean;
 

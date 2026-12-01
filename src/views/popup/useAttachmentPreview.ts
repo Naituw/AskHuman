@@ -43,9 +43,18 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
   }
   function layout(open: boolean, mainExtent?: number) {
     const intent = { requestId: requestId.value, open, mainExtent: mainExtent ?? null, version: ++version };
+    if (delegate) {
+      // The inbox queues the window change itself and claims ownership before the file watcher runs.
+      if (disposed || (active && !active.value)) return;
+      void delegate(open).then(layout => {
+        if (intent.version === version) applyLayout(layout);
+      }).catch(error => {
+        if (String(error) !== "preview geometry changed") console.error("Attachment layout failed", error);
+      });
+      return;
+    }
     queue = queue.catch(() => {}).then(async () => {
       if (disposed || (active && !active.value)) return;
-      if (delegate) { applyLayout(await delegate(open)); return; }
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           if (mainExtent === undefined) {
@@ -121,7 +130,9 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
         }
       } finally { resizeQueued = false; }
     });
-    queue.catch(error => console.error("Attachment resize failed", error));
+    queue.catch(error => {
+      if (String(error) !== "preview geometry changed") console.error("Attachment resize failed", error);
+    });
   }
   return { previewIndex, previewLayout, previewOpen, previewTransition, showPreview, stopPreview, initPreviewLayout, disposePreview, resizePreview };
 }

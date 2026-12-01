@@ -41,6 +41,31 @@ describe("attachment reader ownership and reading state", () => {
     expect(state.currentReadingState.value?.scroll.raw.top).toBe(700); expect(state.currentReadingState.value?.image.zoom).toBe(2);
     expect(invoke.mock.calls.filter(([c]) => c === "popup_preview_read")).toHaveLength(1); state.disposeContent();
   });
+  it("reads a reopened native attachment again and still caches text", async () => {
+    invoke.mockImplementation(async (command, args) => {
+      if (command !== "popup_preview_read") return;
+      return args.index === 0 ? { ...args, content: { kind: "native" } } : loaded(args.index, args.generation, "cached text");
+    });
+    const index = ref<number | null>(null);
+    const state = useAttachmentContent(computed(() => "one"), index);
+    async function select(i: number | null) {
+      index.value = i;
+      await nextTick();
+      await nextTick();
+    }
+    await select(0);
+    expect(state.previewContent.value?.kind).toBe("native");
+    await select(null);
+    await select(0);
+    expect(state.previewContent.value?.kind).toBe("native");
+    await select(1);
+    await select(null);
+    await select(1);
+    expect(state.previewContent.value).toEqual({ kind: "text", text: "cached text" });
+    expect(invoke.mock.calls.filter(([command]) => command === "popup_preview_read").map(([, args]) => args.index))
+      .toEqual([0, 0, 1]);
+    state.disposeContent();
+  });
   it("resets cache and reading state for another Popup request", async () => {
     invoke.mockImplementation((command, args) => Promise.resolve(command === "popup_preview_read" ? loaded(args.index, args.generation, args.requestId, args.requestId) : undefined));
     const request = ref("one"), index = ref<number | null>(null); const state = useAttachmentContent(computed(() => request.value), index);

@@ -3,6 +3,7 @@ import { inboxDropPoint } from "./inboxCoordinates";
 // 语音 / 附件 / 自更新三个子域拆在 useSpeech / useAttachments / useUpdateState，由此处接线。
 // 各 UI 区块子组件经 providePopupContext 注入本上下文（见 context.ts）。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
+import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
 import type { CompletionFeedback } from "./inboxTransition";
 import { useI18n } from "vue-i18n";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -159,6 +160,8 @@ export interface PopupScope {
   dropAim?: Readonly<Ref<DropAim | null>>;
   nativePreviewSync?: (sync: (() => Promise<void>) | null) => void;
   nativePreviewBlocked?: Readonly<Ref<boolean>>;
+  dispatchNativePreview?: NativePreviewDispatch;
+  mayCancelPreviewRead?: () => boolean;
   completion?: Readonly<Ref<CompletionFeedback | null>>;
   /** This request is marked "answer later" (R1): a display mark that never cancels or answers it. */
   secondary?: Readonly<Ref<boolean>>;
@@ -1246,7 +1249,7 @@ export function usePopupCore(scope?: PopupScope) {
   );
 
   // ===== 子域接线：附件 / 自更新 =====
-  const attach = useAttachments({ attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, replyImages: imagesByQ,
+  const attach = useAttachments({ attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
     replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null });
   const update = useUpdateState({ codeCopyLabels });
 
@@ -2214,6 +2217,7 @@ export function usePopupCore(scope?: PopupScope) {
     });
   }
 
+  const noteFind = scope?.noteFind;
   const findParticipant = {
     isConfirm,
     confirmRequest,
@@ -2232,11 +2236,10 @@ export function usePopupCore(scope?: PopupScope) {
     currentQ: current,
     verticalMode,
     revealQuestion: revealQuestionForFind,
-    previewOpen: attach.previewOpen,
+    previewOpen: noteFind ? noteFind.previewOwned : attach.previewOpen,
     previewIndex: attach.previewIndex,
     prefix: findPrefix,
   };
-  const noteFind = scope?.noteFind;
   const localFind = noteFind ? null : usePopupFind({ ...findParticipant, contentRef, active: popupActive });
   const find = noteFind ? noteFind.session : shallowRef(localFind!);
   if (noteFind) {
@@ -3160,7 +3163,6 @@ export function usePopupCore(scope?: PopupScope) {
       if (!own && !(e.key === "Escape" && attach.previewOpen.value)) return false;
       return attach.handleAttachmentKey(e);
     },
-    preview: { open: attach.previewOpen, layout: attach.previewLayout, close: () => attach.stopPreview(true) },
     state: {
       replyFilled: noteReplyFilled,
       typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0),
@@ -3214,6 +3216,7 @@ export function usePopupCore(scope?: PopupScope) {
     submitWithBareEnter,
     nativePreviewBlocked: computed(() => !popupActive.value || !!(scope?.nativePreviewBlocked ?? scope?.blocked)?.value || showCancelConfirm.value || showConfirmCloseWarning.value || wakeAsked.value || submitting.value),
     registerNativePreviewSync: scope?.nativePreviewSync,
+    dispatchNativePreview: scope?.dispatchNativePreview,
     // In-page find
     find,
     registerAttachmentFind,

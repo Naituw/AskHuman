@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { computed, defineComponent, h, onBeforeUnmount, ref, watch, watchEffect } from "vue";
-import { usePopupContext, type PopupMemberEntry } from "./context";
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from "vue";
+import { type PopupMemberEntry } from "./context";
 import { noteMemberOf, type NoteGroupLink } from "./noteGroupLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { frozenMainStyle } from "./usePreviewDivider";
@@ -27,7 +27,11 @@ import NoteGroupStack from "./NoteGroupStack.vue";
 import NoteBody from "./NoteBody.vue";
 import "./popup.css";
 
-const props = defineProps<{ members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind }>();
+const props = defineProps<{
+  members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind;
+  // Undefined uses the standalone core, null means an inbox visit has no owner, and a string names the owner.
+  previewOwnerId?: string | null;
+}>();
 const { t } = useI18n();
 
 const representative = computed(() => props.members.find(member => member.id === props.representativeId)!);
@@ -67,7 +71,7 @@ function onMarkdownContentUpdated(event: Event) {
   page.value.refreshFind();
 }
 
-// Legacy note groups still draw their cards and floating layers into the oldest note's shell.
+// Legacy note groups still draw their cards into the oldest note's slots.
 function isGroupShell(group?: NoteGroupLink) {
   return group?.onPage.value && group.isShell.value;
 }
@@ -79,26 +83,24 @@ const regions = computed(() => readyMembers.value.map(member => {
     group,
     isGroupShell: isGroupShell(group),
     cardSlot: group?.onPage.value ? group.slot.value : null,
-    layerHost: group?.onPage.value && !group.isShell.value ? group.layerHost.value : null,
   };
 }));
-const NoteGroupLayerHost = defineComponent(() => {
-  const { contentRef, noteGroup } = usePopupContext();
-  const layerHostEl = ref<HTMLElement | null>(null);
-  watchEffect(onCleanup => {
-    if (!noteGroup || !isGroupShell(noteGroup) || !contentRef.value || !layerHostEl.value) return;
-    onCleanup(noteGroup.claimPage(contentRef.value, layerHostEl.value));
-  });
-  return () => isGroupShell(noteGroup) ? h("div", { ref: layerHostEl, class: "note-group-layers" }) : null;
-});
+watchEffect(onCleanup => {
+  const group = readyRepresentative.value?.scope?.group;
+  if (group && isGroupShell(group) && contentEl.value) onCleanup(group.claimScroller(contentEl.value));
+}, { flush: "post" });
 
-// The window has one attachment panel. A legacy group shell uses its group's delegated layout.
-const previewOwner = computed(() => readyMembers.value.find(({ contexts: { ctx } }) =>
-  ctx.previewLayout.value.side !== "closed" || ctx.previewTransition.value
-) ?? representative.value);
+const previewOwner = computed(() => props.previewOwnerId == null
+  ? representative.value
+  : readyMembers.value.find(member => member.id === props.previewOwnerId)!);
 const shownPreview = computed(() => {
-  const group = representative.value.scope?.group;
-  return (isGroupShell(group) && group!.previewLayout.value) || previewOwner.value.contexts.ctx.previewLayout.value;
+  if (props.previewOwnerId === undefined) return page.value.previewLayout.value;
+  const allocation = representative.value.scope!.layout!.value;
+  return {
+    side: props.previewOwnerId !== null && allocation && allocation.previewWidth > 0 ? allocation.limited ? "inside" : "right" : "closed",
+    mainWidth: allocation?.mainWidth ?? page.value.previewLayout.value.mainWidth,
+    revision: allocation?.revision ?? 0,
+  } as const;
 });
 const shellStyle = computed(() => {
   const allocation = representative.value.scope?.layout?.value;
@@ -109,7 +111,7 @@ const shellStyle = computed(() => {
     : fixed ? `${allocation!.mainWidth}px` : "minmax(0, 1fr)",
     gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: open ? "'main divider preview'" : "'main'" };
 });
-const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.contexts.ctx.previewTransition.value));
+const mainTransitionStyle = computed(() => frozenMainStyle(page.value.previewTransition.value));
 const find = computed(() => props.visitFind ? props.visitFind.session : page.value.find.value);
 </script>
 
@@ -162,7 +164,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
     </template>
     <template #find-bar>
       <FindBar v-if="visitFind && find.findActive.value && find.findScope.value === 'question'"
-        :find="find" :preview-open="previewOwner.contexts.ctx.previewOpen.value" />
+        :find="find" :preview-open="previewOwnerId != null" />
       <MemberProvider v-else-if="!visitFind && readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
         <FindBar v-if="find.findActive.value && find.findScope.value === 'question'"
           :find="find" :preview-open="page.previewOpen.value" />
@@ -227,21 +229,14 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
       </MemberProvider>
     </template>
     <template #preview>
-      <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
-        <PopupMemberPreview :layer-host="member.layerHost" />
+      <MemberProvider v-if="previewOwnerId != null || readyRepresentative" :key="previewOwner.id" :contexts="previewOwner.contexts">
+        <PopupMemberPreview :layout="shownPreview" />
       </MemberProvider>
     </template>
     <template #annotation-layer>
       <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
         <!-- Notes on the Agent's text: the button beside a selection and the editor float over the whole window. -->
-        <Teleport :to="member.layerHost" :disabled="!member.layerHost">
-          <AnnotationLayer v-if="!member.ctx.isConfirm.value" />
-        </Teleport>
-      </MemberProvider>
-    </template>
-    <template #layer-host>
-      <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
-        <NoteGroupLayerHost v-if="member.group" />
+        <AnnotationLayer v-if="!member.ctx.isConfirm.value" />
       </MemberProvider>
     </template>
     <template #overlays>
