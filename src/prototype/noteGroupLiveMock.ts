@@ -3,7 +3,7 @@
 // tool through `window.__ng`: what was sent, what the debug stand-ins logged, and a few helpers to add and remove notes.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import type { PopupInboxRequest, PopupInit } from "../lib/types";
+import type { PopupInboxRequest, PopupInit, TodoEntry } from "../lib/types";
 
 export interface LiveParams {
   /** How many notes of the one session. */
@@ -118,6 +118,8 @@ interface LiveOverrides {
   commands?: Record<string, (args: unknown) => unknown>;
   createNote?: (index: number) => PopupInboxRequest;
   waitForInit?: (id: string) => Promise<void> | undefined;
+  waitForSubmit?: (id: string) => Promise<void> | undefined;
+  todos?: TodoEntry[];
 }
 
 export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): void {
@@ -178,7 +180,7 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
         // As the host does: the answer is taken, and the request ends a moment later.
         const { submission, wake } = args as { submission: { answers: { userInput: string; selectedOptions: string[] }[] }; wake?: boolean };
         const id = requestId ?? "";
-        await new Promise(resolve => setTimeout(resolve, live.latency));
+        await (overrides?.waitForSubmit?.(id) ?? new Promise(resolve => setTimeout(resolve, live.latency)));
         const failure = live.failing.get(id);
         if (failure) throw failure;
         if (!items.some(item => item.requestId === id)) throw "popup request is no longer pending";
@@ -203,7 +205,7 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
       case "popup_project_info":
         return { branch: "main", detached: false, worktree: null, changes: { total: 3, staged: 1, unstaged: 2, untracked: 0 } };
       case "todos_list":
-        return [];
+        return overrides?.todos ?? [];
       case "popup_setup_hint":
         return null;
       case "popup_app_active":

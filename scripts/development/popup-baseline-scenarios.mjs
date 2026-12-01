@@ -1,5 +1,6 @@
 // Expressions run in the fixture page. Each wait checks that the action reached its intended state.
 const click = selector => ({ click: selector });
+const hover = selector => ({ hover: selector });
 const key = chord => ({ key: chord });
 const type = text => ({ type: text });
 const scroll = (selector, deltaY) => ({ scroll: selector, deltaY });
@@ -50,13 +51,13 @@ function annotate(selector, scope = selector => selector) {
   ];
 }
 
-function replyTo(id, open = false) {
+function replyTo(id, open = false, text = reply) {
   const pane = groupReply(id);
   return [
     click(`${pane} ${open ? "textarea" : ".ng-ghost"}`),
     wait(focused(`${pane} textarea`)),
-    type(reply),
-    wait(valueIs(`${pane} textarea`, reply)),
+    type(text),
+    wait(valueIs(`${pane} textarea`, text)),
   ];
 }
 
@@ -65,10 +66,16 @@ const activePane = '.inbox-request:not([inert])';
 const inVisit = selector => `${activePane} ${selector}`;
 const groupReply = id => inVisit(`[data-note-reply="${id}"]`);
 const groupMessage = id => inVisit(`[data-find-seg="${id}:message"]`);
+const groupFile = inVisit('.attachment[data-attachment-index="0"]:has([data-find-seg="n2:att-0"])');
+const groupPreview = [
+  click(groupFile),
+  wait(`${visible(inVisit(".attachment-preview-divider"))} && ${visible(inVisit(".attachment-preview-markdown"))}`),
+];
+const firstGhost = `${groupReply("n1")} .ng-ghost`;
 const groupCards = count => `document.querySelectorAll(${JSON.stringify(inVisit(".content .ng-head"))}).length === ${count}`;
 const edit = [click(composer), type(draft), wait(valueIs(composer, draft))];
 const question = (name, steps, options = {}) => ({ name, form: "question", steps, ...options });
-const group = (name, steps) => ({ name, form: "group", host: "inbox", dark: true, widths: [600, 900], steps });
+const group = (name, steps, options = {}) => ({ name, form: "group", host: "inbox", dark: true, widths: [600, 900], steps, ...options });
 const list = (name, steps) => ({ name, form: "list", host: "inbox", widths: [600, 900], steps });
 
 export const scenarios = [
@@ -129,10 +136,7 @@ export const scenarios = [
     ...replyTo("n2"),
     wait(`${visible(`${groupMessage("n1")} .an-mark`)} && ${visible(`${groupReply("n2")} .ng-finish kbd`)} && ${visible(`${groupReply("n3")}[data-reply-state="quiet"]`)}`),
   ]),
-  group("group-preview", [
-    click(inVisit('.attachment[data-attachment-index="0"]:has([data-find-seg="n2:att-0"])')),
-    wait(`${visible(inVisit(".attachment-preview-divider"))} && ${visible(inVisit(".attachment-preview-markdown"))}`),
-  ]),
+  group("group-preview", groupPreview),
   group("group-find", [
     key("Meta+f"),
     wait(focused(inVisit(".popup-find-input"))),
@@ -169,6 +173,39 @@ export const scenarios = [
   group("group-reply-off", [
     wait(`${visible(`${groupReply("n1")} .ng-ghost:disabled`)} && ${visible(`${groupReply("n2")} textarea:disabled`)}`),
   ]),
+  group("group-edge-file-only", [
+    wait(`${visible(groupFile)} && !${exists(groupMessage("n2"))} && ${visible(`${groupReply("n2")} textarea`)}`),
+  ]),
+  group("group-edge-quiet-no-tools", [
+    wait(`${visible(firstGhost)} && !${exists(groupMessage("n1"))} && document.querySelectorAll(${JSON.stringify(inVisit(".msg-tools"))}).length === 1`),
+  ]),
+  group("group-edge-waiting-error", [
+    ...replyTo("n1", false, "我会重新检查回滚脚本。"),
+    key("Meta+Enter"),
+    click(`${activePane} .note-footer .note-send`),
+    wait(`(() => {
+      const error = ${query(`${groupReply("n1")}[data-reply-state="waiting"] .ng-error`)};
+      if (!error) return false;
+      const text = document.createRange();
+      text.selectNodeContents(error);
+      return new Set([...text.getClientRects()].map(rect => rect.top)).size >= 2;
+    })()`),
+  ]),
+  group("group-edge-sent", [
+    click(`${activePane} .note-footer .note-send`),
+    wait(`${visible(inVisit("[data-sent]"))} && window.__ng.calls.some(call => call.command === "submit_popup")`),
+  ]),
+  group("group-edge-narrow-preview", [
+    ...groupPreview,
+    wait(`${query(groupMessage("n1"))}.getBoundingClientRect().width === 210`),
+  ]),
+  group("group-edge-hover-focus", [
+    evaluate(`${query(inVisit(".msg-tools > button:last-child"))}.focus()`),
+    key("Tab"),
+    wait(focused(firstGhost)),
+    hover(firstGhost),
+    wait(exists(`${firstGhost}:hover:focus-visible`)),
+  ], { preserveHover: true }),
   list("list-mixed", [wait(mixedRows)]),
   list("list-hidden-prepared", [
     click(".footer > .btn-primary"),

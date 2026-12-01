@@ -5,15 +5,21 @@ import { installLiveMock, makeNote, type LiveParams } from "./noteGroupLiveMock"
 
 export function installVerificationMock(params: LiveParams, query: URLSearchParams) {
   const held = query.get("hold");
+  const heldSubmit = query.get("holdSubmit");
+  const controls = query.has("controls");
   let releaseReady!: () => void;
   const ready = new Promise<void>(resolve => { releaseReady = resolve; });
+  const pendingSubmit = new Promise<void>(() => {});
   const paragraphs = Number(query.get("paragraphs"));
   const createNote = (index: number) => {
-    const note = makeNote(index, params, index >= 90 ? "other-session" : undefined);
+    const note = makeNote(index, controls ? { ...params, files: true } : params, index >= 90 ? "other-session" : undefined);
     note.createdAtMs = Date.UTC(2026, 11, 1, 6, index);
     if (index === 3 && note.interaction.type === "ask" && paragraphs) {
       note.interaction.request.message.text += Array.from({ length: paragraphs }, (_, i) =>
         `\n\nReading line ${i + 1}. Regression tests cover the pairing client, including staging and the cache layer.`).join("");
+    }
+    if (controls && index < 90 && note.interaction.type === "ask") {
+      note.interaction.request.message.text += `\n\n[Review note ${index}](https://example.com/note-${index})`;
     }
     return note;
   };
@@ -21,6 +27,8 @@ export function installVerificationMock(params: LiveParams, query: URLSearchPara
     items: query.get("start")!.split(",").map(index => createNote(Number(index))),
     createNote,
     waitForInit: id => id === held ? ready : undefined,
+    waitForSubmit: id => id === heldSubmit ? pendingSubmit : undefined,
+    todos: controls ? [{ id: "verify-todo", text: "核对回滚脚本", createdAtMs: Date.UTC(2026, 11, 1) }] : [],
   });
   Object.assign(window.__ng, { releaseReady });
 }

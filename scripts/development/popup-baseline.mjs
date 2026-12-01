@@ -95,7 +95,7 @@ async function capture(cells, out, base) {
         await settle(cell.ready);
         if (cell.scenario?.steps.length) {
           await runScenario(client, cell.scenario.steps, settle);
-          await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
+          if (!cell.scenario.preserveHover) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
           await settle();
         }
         const addressOf = cell.host === "inbox" && cell.form === "group" ? groupAddress : null;

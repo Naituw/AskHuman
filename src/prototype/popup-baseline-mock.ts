@@ -168,11 +168,17 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   const { request, init, todos } = requestFor(multi ? "question" : form, theme, lang, createdAtMs, scenario);
   const params: LiveParams = {
     n: scenario === "group-3-filled" ? 3 : 2, theme, long: scenario === "group-3-filled",
-    files: scenario === "group-preview", company: false, wake: scenario === "group-footer-wake" ? [2] : [],
+    files: scenario === "group-preview" || scenario === "group-edge-file-only" || scenario === "group-edge-narrow-preview",
+    company: false, wake: scenario === "group-footer-wake" ? [2] : [],
   };
   const group = Array.from({ length: params.n }, (_, index) => {
     const item = makeNote(index + 1, params);
-    if (scenario === "group-reply-off" && item.interaction.type === "ask") item.interaction.request.replyMode = "off";
+    if (item.interaction.type === "ask") {
+      if (scenario === "group-reply-off") item.interaction.request.replyMode = "off";
+      if ((scenario === "group-edge-file-only" && index === 1) || (scenario === "group-edge-quiet-no-tools" && index === 0)) {
+        item.interaction.request.message.text = "";
+      }
+    }
     return { ...item, createdAtMs: createdAtMs - (params.n - index) * 40_000 };
   });
   const lone = {
@@ -192,7 +198,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     // Rebase the native canvas to the browser viewport, with the list at x=0.
     const left = sidebarWidth > 0 ? sidebarWidth + 6 : 0;
     const bodyWidth = width - left;
-    const previewWidth = preview ? Math.round(bodyWidth * 0.4) : 0;
+    const previewWidth = !preview ? 0 : scenario === "group-edge-narrow-preview" ? bodyWidth - 6 - 242 : Math.round(bodyWidth * 0.4);
     const mainWidth = bodyWidth - (preview ? previewWidth + 6 : 0);
     return {
       revision, sidebarWidth, sidebarPreferred: 240, mainWidth, mainHeight: height, previewWidth,
@@ -243,12 +249,15 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
         const read = args as { requestId: string; index: number; generation: number };
         return { ...read, content: { kind: "image", url: imageUrl, width: imageWidth, height: imageHeight } };
       } } : {}),
-      ...(scenario === "list-hidden-prepared" ? { submit_popup: () => new Promise(() => {}) } : {}),
+      ...(scenario === "list-hidden-prepared" || scenario === "group-edge-sent" ? { submit_popup: () => new Promise(() => {}) } : {}),
       confirm_popup_ready: () => null,
       "plugin:window|set_focus": () => null,
     },
   });
   if (scenario === "submit-error") window.__ng.failing.set(request.requestId, "Baseline submission failed");
   if (scenario === "group-submit-error") window.__ng.failing.set("n1", "Baseline submission failed");
+  if (scenario === "group-edge-waiting-error") {
+    window.__ng.failing.set("n1", "连接中断，无法把这条留言交给代理。回复已保留，请检查会话是否仍在运行并重试。若问题持续，请重开会话后重新发出这段回复。".repeat(2));
+  }
   Object.assign(window, { baselineEmit: emit });
 }
