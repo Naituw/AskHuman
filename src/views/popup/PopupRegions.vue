@@ -159,7 +159,8 @@ const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.co
     </template>
     <template #content>
       <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
-        <DevVerificationBanner v-if="member.ctx.request.value?.message.development" :info="member.ctx.request.value.message.development" />
+        <!-- A page has one banner: the representative's. -->
+        <DevVerificationBanner v-if="member.id === representativeId && member.ctx.request.value?.message.development" :info="member.ctx.request.value.message.development" />
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
         <template v-else>
           <!-- The legacy shell draws a slot for each card, including its own. -->
