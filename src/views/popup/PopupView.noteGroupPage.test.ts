@@ -31,6 +31,8 @@ vi.mock("../../lib/theme", async (original) => ({
   fileToDataUrl: mocks.read,
 }));
 import PopupInboxView from "../PopupInboxView.vue";
+import AnswerComposer from "./AnswerComposer.vue";
+import NoteBody from "./NoteBody.vue";
 
 // jsdom has no CSS.escape, which the in-page find uses to address its segments.
 if (typeof globalThis.CSS === "undefined") {
@@ -209,6 +211,105 @@ describe("a note group page at work", () => {
     const item = items.find(entry => entry.requestId === id)!;
     if (item.interaction.type === "ask") item.interaction.request.replyMode = "wake";
   };
+
+  describe("NoteBody", () => {
+    it("renders only the composer anchor inside the standalone question pane", async () => {
+      items = [noteRequest("n1")];
+      const w = await mountInbox();
+      const pane = w.get(".question-pane");
+      expect(pane.attributes()).toEqual({ class: "question-pane" });
+      expect([...pane.element.children]).toEqual([pane.get(".composer-anchor").element]);
+      expect(w.findAll('[class^="ng-"], [class*=" ng-"], [data-note-reply], [data-reply-state]')).toHaveLength(0);
+      expect(pane.find(".is-collapsible").exists()).toBe(false);
+    });
+
+    it("marks quiet, typing and waiting replies on the question pane", async () => {
+      await mountInbox();
+      const expectState = (id: string, state: string) => {
+        const pane = slot(id)!.querySelector(".question-pane")!;
+        expect([...pane.classList]).toEqual(["question-pane", "ng-reply", `is-${state}`]);
+        expect(pane.getAttribute("data-note-reply")).toBe(id);
+        expect(pane.getAttribute("data-reply-state")).toBe(state);
+        return pane;
+      };
+      expect(expectState("n1", "quiet").querySelector(".ng-ghost")).not.toBeNull();
+      expect(expectState("n3", "typing").querySelector(".is-collapsible textarea")).not.toBeNull();
+      await type("n3", "draft");
+      await finish("n3");
+      expect(expectState("n3", "waiting").querySelector(".ng-bubble-row")).not.toBeNull();
+    });
+
+    it("keeps the same composer instance and textarea as the page forms and dissolves", async () => {
+      items = [noteRequest("n1")];
+      const w = await mountInbox();
+      const composer = () => w.getComponent(NoteBody).getComponent(AnswerComposer);
+      const composerId = composer().vm.$.uid;
+      const area = composer().get("textarea").element;
+      area.focus();
+      area.value = "a reply";
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushPromises();
+
+      await arrive(noteRequest("n2"));
+      expect(replyState("n1")).toBe("typing");
+      expect(composer().vm.$.uid).toBe(composerId);
+      expect(box("n1")).toBe(area);
+
+      await emitEnd("n2");
+      expect(cards()).toEqual([]);
+      expect(composer().vm.$.uid).toBe(composerId);
+      expect(composer().get("textarea").element).toBe(area);
+    });
+
+    it("keeps a composing note docked while its page forms, then returns it on compositionend", async () => {
+      items = [noteRequest("n1")];
+      const rect = (top: number, height: number) =>
+        ({ x: 0, y: top, left: 0, right: 400, top, bottom: top + height, width: 400, height, toJSON: () => ({}) }) as DOMRect;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this.matches(".content")) return rect(0, 300);
+        if (this.matches(".composer-anchor, .input-wrap")) return rect(290, 80);
+        if (this.matches("textarea")) return rect(290, 60);
+        if (this.matches(".composer-dock")) return rect(240, 60);
+        return rect(0, 0);
+      });
+      const w = await mountInbox();
+      const content = w.get(".content").element;
+      const area = w.get<HTMLTextAreaElement>(".question-pane textarea").element;
+      const dock = w.get(".composer-dock");
+      const target = dock.get(".composer-dock-target").element;
+      content.scrollTop = 120;
+      area.focus();
+      area.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      area.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flushPromises();
+      content.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+      content.scrollTop = 60;
+      content.dispatchEvent(new Event("scroll"));
+      await flushPromises();
+      expect(dock.get("textarea").element).toBe(area);
+      expect(dock.isVisible()).toBe(true);
+
+      area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      area.value = "组词";
+      area.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      await arrive(noteRequest("n2"));
+      expect(replyState("n1")).toBe("typing");
+      expect(w.get(".composer-dock").element).toBe(dock.element);
+      expect(dock.get(".composer-dock-target").element).toBe(target);
+      expect(dock.isVisible()).toBe(true);
+      expect(dock.get("textarea").element).toBe(area);
+      expect(document.activeElement).toBe(area);
+      expect(area.value).toBe("组词");
+
+      area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "组词" }));
+      await flushPromises();
+      expect(dock.isVisible()).toBe(false);
+      expect(target.contains(area)).toBe(false);
+      expect(box("n1")).toBe(area);
+      expect(document.activeElement).toBe(area);
+      expect(area.value).toBe("组词");
+    });
+  });
 
   describe("the reply slot of a card (P2)", () => {
     it("opens the newest card's field when the page comes up; the other cards are quiet rows", async () => {
@@ -626,6 +727,7 @@ describe("a note group page at work", () => {
       await emitEnd("n2");
       expect(cards()).toEqual([]);
       const field = shown().querySelector<HTMLTextAreaElement>("textarea.textarea")!;
+      expect(field).toBe(area);
       expect(field.value).toBe("hello there");
       expect(document.activeElement).toBe(field);
       expect([field.selectionStart, field.selectionEnd]).toEqual([3, 8]);
@@ -644,6 +746,7 @@ describe("a note group page at work", () => {
       await arrive(noteRequest("n2"));
       expect(cards()).toEqual(["n1", "n2"]);
       expect(states()).toEqual(["n1:typing", "n2:quiet"]);
+      expect(box("n1")).toBe(area);
       expect(document.activeElement).toBe(box("n1"));
       expect(box("n1").value).toBe("hello there");
       expect([box("n1").selectionStart, box("n1").selectionEnd]).toEqual([3, 8]);

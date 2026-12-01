@@ -11,7 +11,6 @@ import { optionDisplayText } from "./optionDisplay";
 const { t } = useI18n();
 const {
   request,
-  isNote,
   showQuestionHeader,
   showDescription,
   questionAsMessage,
@@ -39,7 +38,7 @@ const {
 <template>
   <!-- 问题头部：间距 + 分割线 + 问号图标 + 「Question i/n」 -->
   <div
-    v-if="!isNote && showQuestionHeader"
+    v-if="showQuestionHeader"
     :ref="(el) => (qHeaderRef = el as HTMLElement | null)"
     class="q-header"
     :class="{ 'with-divider': showDescription }"
@@ -57,20 +56,20 @@ const {
     <div class="question-pane" :key="current">
       <!-- A question that stands in for the Message is drawn by MessageSection, above the files. -->
       <MarkdownContent
-        v-if="!isNote && !questionAsMessage && request?.isMarkdown && !viewSource && currentQuestion?.message"
+        v-if="!questionAsMessage && request?.isMarkdown && !viewSource && currentQuestion?.message"
         :source="currentQuestion.message"
         :base-directory="projectPath"
         :data-find-seg="`q-${current}-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       />
       <pre
-        v-else-if="!isNote && !questionAsMessage && currentQuestion?.message"
+        v-else-if="!questionAsMessage && currentQuestion?.message"
         class="plain-body"
         :data-find-seg="`q-${current}-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       >{{ currentQuestion?.message }}</pre>
 
-      <div v-if="!isNote && currentQuestion && currentQuestion.predefinedOptions.length" class="options">
+      <div v-if="currentQuestion && currentQuestion.predefinedOptions.length" class="options">
         <template v-for="(opt, i) in currentQuestion.predefinedOptions" :key="i">
           <!-- The add row of a live todo queue sits right after its last todo (docs/specs/todo-list-actions.md D9–D10). -->
           <TodoAddRow v-if="todoAddRowIndex(current) === i" />

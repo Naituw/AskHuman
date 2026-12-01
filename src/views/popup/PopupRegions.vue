@@ -23,8 +23,7 @@ import PopupOverlays from "./PopupOverlays.vue";
 import PopupMemberPreview from "./PopupMemberPreview.vue";
 import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteGroupStack from "./NoteGroupStack.vue";
-import NoteGroupCardHead from "./NoteGroupCardHead.vue";
-import NoteReplySlot from "./NoteReplySlot.vue";
+import NoteBody from "./NoteBody.vue";
 import "./popup.css";
 
 const props = defineProps<{ members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean }>();
@@ -166,11 +165,7 @@ const mainTransitionStyle = computed(() => frozenMainStyle(previewOwner.value.co
           <!-- The legacy shell draws a slot for each card, including its own. -->
           <NoteGroupStack v-if="member.isGroupShell && member.group" :group="member.group" />
           <Teleport :to="member.cardSlot" :disabled="!member.cardSlot">
-            <template v-if="member.ctx.onGroupPage.value">
-              <NoteGroupCardHead />
-              <MessageSection />
-              <NoteReplySlot />
-            </template>
+            <NoteBody v-if="member.ctx.isNote.value" />
             <template v-else>
               <MessageSection />
               <QuestionCards v-if="member.ctx.verticalMode.value" />
