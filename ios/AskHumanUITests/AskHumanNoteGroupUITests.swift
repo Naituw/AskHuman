@@ -52,6 +52,18 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTFail("Could not reach \(control)")
     }
 
+    /// The frame of `control` once it has stopped moving.
+    private func settledFrame(_ control: XCUIElement) -> CGRect {
+        var last = control.frame
+        for _ in 0..<20 {
+            _ = element("never-exists").waitForExistence(timeout: 0.3)
+            let now = control.frame
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
     private func shot(_ name: String) throws {
         let screenshot = XCUIScreen.main.screenshot()
         let filename = "notegroup-en-\(name)"
@@ -262,7 +274,8 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         launch(extra: ["-AHNoteGroupArrival", "10"])
         tap(card("slot", 1))
         field.typeText("Hold")
-        let readingPosition = field.frame.minY
+        // The page makes room for the keyboard while it slides in (slowly on some simulators): measure once it is still.
+        let readingPosition = settledFrame(field).minY
         XCTAssertTrue(card("card-time", 5).waitForExistence(timeout: 15))
         XCTAssertTrue(card("slot", 5).exists)
         XCTAssertTrue(keyboard.exists)
