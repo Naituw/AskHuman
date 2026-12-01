@@ -45,7 +45,7 @@ function evict(key: string) {
 function evictRequest(id: string) {
   for (const key of cache.keys()) if (key.startsWith(`${id}:`)) evict(key);
 }
-export function useAttachmentContent(requestId: ComputedRef<string>, index: Ref<number | null>, active?: Readonly<Ref<boolean>>) {
+export function useAttachmentContent(requestId: ComputedRef<string>, index: Ref<number | null>, active?: Readonly<Ref<boolean>>, mayCancelRead?: () => boolean) {
   const previewContent = shallowRef<PreviewContent | null>(null);
   const previewLoading = shallowRef(false);
   const states = new Map<number, ReadingState>();
@@ -59,6 +59,8 @@ export function useAttachmentContent(requestId: ComputedRef<string>, index: Ref<
   }
   const currentReadingState = computed(() => index.value === null ? null : readingState(index.value));
   function cacheContent(i: number, content: PreviewContent) {
+    // The host grants a native permit only to the most recently read owner.
+    if (content.kind === "native") return;
     const key = `${requestId.value}:${i}`;
     evict(key);
     const image = content.kind === "image" ? content.resource : undefined;
@@ -77,7 +79,10 @@ export function useAttachmentContent(requestId: ComputedRef<string>, index: Ref<
     setContent(null);
     previewLoading.value = visible && i !== null;
     // Invalidate queued backend work even when closing without another file read.
-    if (!visible || i === null) { void invoke("popup_preview_cancel_read", { requestId: id, generation: token }).catch(() => {}); return; }
+    if (!visible || i === null) {
+      if (!mayCancelRead || mayCancelRead()) void invoke("popup_preview_cancel_read", { requestId: id, generation: token }).catch(() => {});
+      return;
+    }
     const key = `${id}:${i}`;
     const hit = cache.get(key);
     if (hit) {

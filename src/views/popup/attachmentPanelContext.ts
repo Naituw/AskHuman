@@ -2,6 +2,7 @@
 // context (createPopupContext); the History window builds one from its preview controller. The panel itself
 // never learns which window it is in, only the owner id it reads, previews natively and searches by.
 import { inject, provide, type InjectionKey, type Ref } from "vue";
+import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
 import type { useAttachments } from "./useAttachments";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
 
@@ -23,6 +24,7 @@ export type AttachmentPanelContext = Pick<Attachments,
   /** A window-level overlay is up: the native preview view floats above the page and has to step aside. */
   nativePreviewBlocked: Readonly<Ref<boolean>>;
   submitWithBareEnter: Readonly<Ref<boolean>>;
+  dispatchNativePreview?: NativePreviewDispatch;
   registerNativePreviewSync?: (sync: (() => Promise<void>) | null) => void;
   /** In-page find over the preview. A host without it hides the entry point and never turns it on. */
   findSupported: boolean;

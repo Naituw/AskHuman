@@ -48,17 +48,10 @@ export function useNoteGroup(deps: {
 
   const slots = shallowReactive(new Map<string, HTMLElement>());
   const scroller = shallowRef<HTMLElement | null>(null);
-  const layerHost = shallowRef<HTMLElement | null>(null);
-  // Reactive, because the page's panel, footer and lists follow whichever cards have registered.
+  // Reactive, because the page's footer and lists follow whichever cards have registered.
   const ports = shallowReactive(new Map<string, NoteGroupPort>());
   const links = new Map<string, NoteGroupLink>();
   const portsOf = () => members.value.flatMap(id => { const port = ports.get(id); return port ? [{ id, port }] : []; });
-  /** The layout of the panel that is open on the page: the window has one panel, and the shell's grid is drawn for it. */
-  const previewLayout = computed(() => {
-    for (const { port } of portsOf()) if (port.preview.open.value) return port.preview.layout.value;
-    return null;
-  });
-
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
     const id = noteMemberOf(node);
@@ -362,17 +355,13 @@ export function useNoteGroup(deps: {
       isShell: computed(() => page.value?.anchor === id),
       members,
       slot: computed(() => slots.get(id) ?? null),
-      scroller,
-      layerHost,
       setSlot: (member, el) => { slots.set(member, el); },
       clearSlot: (member, el) => { if (slots.get(member) === el) slots.delete(member); },
-      claimPage: (scrollArea, host) => {
+      claimScroller: scrollArea => {
         scroller.value = scrollArea;
-        layerHost.value = host;
         // Two shells can overlap while the oldest note leaves and the next takes over: give back only what is still ours.
         return () => {
           if (scroller.value === scrollArea) scroller.value = null;
-          if (layerHost.value === host) layerHost.value = null;
         };
       },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
@@ -384,10 +373,6 @@ export function useNoteGroup(deps: {
         if (!port) return false;
         void port.paste(event);
         return true;
-      },
-      previewLayout,
-      openingPreview: opener => {
-        for (const other of portsOf()) if (other.id !== opener) other.port.preview.close();
       },
       routeAttachmentKey: event => portsOf().some(({ port }) => port.attachmentKey(event)),
     };

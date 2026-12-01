@@ -13,20 +13,20 @@ import FindBar from "./FindBar.vue";
 import type { FindBarState } from "./useFindSession";
 import { useAttachmentFind } from "./useAttachmentFind";
 
-defineProps<{ find?: FindBarState }>();
+const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
 
 const { t } = useI18n();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync,
+  popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind, readingState: ctxState,
   isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu } = useAttachmentPanelContext();
 const nativeBody = ref<HTMLElement | null>(null);
 const { nativeFailed, syncNativePreview } = useNativeAttachmentPreview({
-  requestId: ownerId, index: previewIndex, element: nativeBody,
+  requestId: ownerId, index: previewIndex, element: nativeBody, dispatch: dispatchNativePreview,
   active: computed(() => popupActive.value && previewContent.value?.kind === "native"),
   blocked: computed(() => nativePreviewBlocked.value || !!previewTransition.value),
-  bareEnter: submitWithBareEnter, revision: computed(() => previewLayout.value.revision),
+  bareEnter: submitWithBareEnter, revision: computed(() => props.layoutRevision ?? previewLayout.value.revision),
 });
 registerNativePreviewSync?.(syncNativePreview);
 onBeforeUnmount(() => registerNativePreviewSync?.(null));

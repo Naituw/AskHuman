@@ -20,6 +20,8 @@ import { reconcileVisitKeys } from "./popup/inboxVisits";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
 import { groupNotes } from "./popup/noteGroups";
+import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
+import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useNoteGroup } from "./popup/useNoteGroup";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
@@ -60,7 +62,8 @@ const pin = ref<boolean | null>(null);
 const loneList = ref(0);
 const listWidth = computed(() => sidebarWidth.value || loneList.value);
 const renderedSidebar = computed(() => listWidth.value > 0);
-const previews = new Map<string, boolean>();
+interface PreviewIntent { ownerId: string | null }
+const previewIntents = shallowReactive(new Map<string, PreviewIntent>());
 const nativePreviewSync = new Map<string, () => Promise<void>>();
 const visited = ref(new Set<string>());
 // "Answer later" (secondary) marks, and whether the window is the small one (docs/specs/popup-inbox-collapse.md).
@@ -130,6 +133,7 @@ const timers = new Set<ReturnType<typeof setTimeout>>();
 const remembered = new Map<string, { element: HTMLElement; start?: number; end?: number }>();
 let disposed = false;
 let tail = Promise.resolve();
+let nativePaused = false;
 const groups = computed(() => inboxGroups(requests.value, groupOrder.value));
 const ordered = computed(() => groups.value.flatMap(group => group.requests));
 // A session's notes can be one page (docs/specs/agent-note-groups.md): the controller says which requests form a group and which group's page is open.
@@ -193,6 +197,18 @@ watch([mounted, noteGroup.groups], ([requests, groups]) => {
   const noteKeys = new Set<string>();
   for (const request of requests) {
     if (inboxKind(request) === "note") noteKeys.add(keys.get(request.requestId)!);
+  }
+  const liveKeys = new Set(keys.values());
+  for (const [key, intent] of previewIntents) {
+    if (intent.ownerId === null) {
+      if (!liveKeys.has(key)) previewIntents.delete(key);
+      continue;
+    }
+    const ownerKey = keys.get(intent.ownerId)!;
+    if (ownerKey === key) continue;
+    previewIntents.delete(key);
+    if (previewOwnerOf(ownerKey) === null) previewIntents.set(ownerKey, intent);
+    else releasePreview(intent.ownerId);
   }
   visitKeys.value = keys;
   for (const key of noteKeys) {
@@ -294,7 +310,14 @@ function flushArrivals() {
 }
 watch(advancing, () => { void nextTick(flushArrivals); });
 function enqueue(fn: () => Promise<unknown>) {
-  tail = tail.then(async () => { if (!disposed) await fn(); }).catch(e => {
+  tail = tail.then(async () => {
+    try {
+      if (!disposed) await fn();
+    } finally {
+      // An activation may finish without a layout or an explicit preview sync.
+      nativePaused = false;
+    }
+  }).catch(e => {
     if (disposed) return;
     // Superseded or expired geometry is an internal coordination result. Native
     // diagnostics retain its cause; it does not tell the user what action to take.
@@ -385,15 +408,129 @@ const drop = useInboxDrop({
   springBack: () => { void enqueue(async () => { carrying = true; try { await peekShrink(); } finally { carrying = false; } }); },
   fail: e => { error.value = String(e); dragLog.send({ action: "error" }); },
 });
+const visitKeyOf = (id: string | null) => id === null ? undefined : visitKeys.value.get(id);
+const previewOwnerOf = (key: string | undefined) => key === undefined ? null : previewIntents.get(key)?.ownerId ?? null;
+const presentedVisit = () => visitKeyOf(active.value);
+const presentedPreviewOwner = () => view.value === "expanded" ? previewOwnerOf(presentedVisit()) : null;
+
+function releasePreview(id: string) {
+  members.get(id)!.contexts.ctx.stopPreview(true);
+}
+
+function nativeSyncTarget(representative: string) {
+  return previewOwnerOf(visitKeyOf(representative)) ?? representative;
+}
+
+function incomingPreviewTarget() {
+  const answer = motion.value;
+  const pageSwap = swap.value;
+  const incoming = answer?.incoming && (answer.phase === "prepare" || answer.phase === "in")
+    ? answer.incoming
+    : pageSwap && pageSwap.phase !== "out" ? pageSwap.incoming : null;
+  if (incoming === null || visitKeyOf(incoming) !== presentedVisit()) return null;
+  return nativeSyncTarget(incoming);
+}
+
+let nativeSurfaceId: string | null = null;
+let nativePending: Promise<void> | undefined;
+const dispatchNativePreview: NativePreviewDispatch = (requestId, prepare) => {
+  const mayShow = !nativePaused;
+  const send = async () => {
+    const update = prepare();
+    if (!update) return;
+    if (update.index === null) {
+      if (nativeSurfaceId !== requestId) return;
+    } else if (!mayShow || nativePaused || disposed || presentedPreviewOwner() !== requestId) return;
+    nativeSurfaceId = update.index === null ? null : requestId;
+    await invoke("popup_preview_native", { ...update });
+  };
+  // The host's native version slot changes owners. An old hide must settle before the
+  // new owner's show, and callbacks from a retired surface must never touch that slot.
+  const operation = nativePending ? nativePending.then(send) : send();
+  const settled = operation.catch(() => {}).finally(() => {
+    if (nativePending === settled) nativePending = undefined;
+  });
+  nativePending = settled;
+  return operation;
+};
+
+function activateHost(id: string, page?: readonly string[]) {
+  if (!isMac) return popupInboxActivate(id, page);
+  nativePaused = true;
+  const activate = () => {
+    const activation = popupInboxActivate(id, page);
+    // Activation itself hides the host surface before changing the active request.
+    void activation.then(() => { nativeSurfaceId = null; }, () => {});
+    return activation;
+  };
+  return nativePending ? nativePending.then(activate) : activate();
+}
+
+function syncPresentedPreview(representative: string) {
+  nativePaused = true;
+  const sync = () => {
+    nativePaused = false;
+    if (disposed || active.value !== representative) return;
+    return nativePreviewSync.get(nativeSyncTarget(representative))?.();
+  };
+  return nativePending ? nativePending.then(sync) : sync();
+}
+
+function previewLayoutFor(layout: InboxLayout): PreviewLayout {
+  return { revision: layout.revision, mainWidth: layout.mainWidth, mainHeight: layout.mainHeight,
+    side: layout.previewWidth > 0 ? layout.limited ? "inside" : "right" : "closed" };
+}
+
+let pendingPreviewResize: (() => boolean) | undefined;
+let ignoredPreviewResizeRevision = -1;
+
+async function requestPreview(id: string, open: boolean, extent?: number, finished = true) {
+  const key = visitKeyOf(id);
+  if (key === undefined) throw "preview geometry changed";
+  const previous = previewOwnerOf(key);
+  const resize = extent !== undefined;
+  let intent = previewIntents.get(key);
+  if (resize && previous !== id) {
+    // A single-card delegate can request its split directly.
+    if (previous !== null || rowMembers(id).length !== 1 || presentedVisit() !== key) throw "preview geometry changed";
+  } else if (!open && previous !== id) throw "preview geometry changed";
+  if (!resize || previous === null) {
+    intent = { ownerId: open ? id : null };
+    previewIntents.set(key, intent);
+    if (open && previous !== null && previous !== id) releasePreview(previous);
+  }
+  const stillCurrent = () => visitKeyOf(id) === key && presentedVisit() === key && view.value === "expanded"
+    && !terminals.has(id) && previewIntents.get(key) === intent;
+  let result: InboxLayout | undefined;
+  await enqueue(async () => {
+    if (!stillCurrent()) return;
+    if (extent === undefined) {
+      result = await geometry();
+    } else {
+      pendingPreviewResize = stillCurrent;
+      try {
+        const resized = await invoke<InboxLayout>("popup_inbox_resize_preview", { requestId: id, mainExtent: extent, finished });
+        if (!stillCurrent()) ignoredPreviewResizeRevision = resized.revision;
+        else if (!allocation.value || resized.revision >= allocation.value.revision) allocation.value = result = resized;
+      } finally { pendingPreviewResize = undefined; }
+    }
+  });
+  if (!result || !stillCurrent()) throw "preview geometry changed";
+  return previewLayoutFor(result);
+}
+
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
     const visitFind = noteVisitFinds.get(visitKeys.value.get(id)!);
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
-      active: computed(() => view.value === "expanded" && (active.value === id || noteGroup.page.value?.members.includes(id) === true)),
+      active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
       group: noteGroup.linkFor(id),
-      noteFind: visitFind && { session: shallowRef(visitFind.session), join: joinNoteFind },
+      noteFind: visitFind && {
+        session: shallowRef(visitFind.session), join: joinNoteFind,
+        previewOwned: computed(() => previewOwnerOf(visitKeyOf(id)) === id),
+      },
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
@@ -401,9 +538,17 @@ function scopeFor(id: string): PopupScope {
         return hit && hit.id === id && hit.kind !== "row" ? { question: hit.kind === "card" ? hit.question : null } : null;
       }),
       completion: computed(() => motion.value?.from === id ? motion.value.completion : null),
-      nativePreviewBlocked: computed(() => (blocked.value || view.value === "collapsed")
-        && !(motion.value?.incoming === id && ["prepare", "in"].includes(motion.value.phase))
-        && !(swap.value?.incoming === id && swap.value.phase !== "out")),
+      nativePreviewBlocked: computed(() => {
+        // An incoming surface can bypass the transition, but it would cover a close dialog or mini list.
+        if (modal.value || cancelBusy.value || view.value === "collapsed") return true;
+        const incoming = incomingPreviewTarget();
+        return incoming === null ? blocked.value : incoming !== id && (blocked.value || previewWanted());
+      }),
+      dispatchNativePreview,
+      mayCancelPreviewRead: () => {
+        const owner = presentedPreviewOwner();
+        return owner === null || owner === id;
+      },
       // A group's notes are set aside together, so the page's footer reads the row.
       secondary: computed(() => (noteGroup.groupOf(id)?.members ?? [id]).every(member => secondary.value.has(member))),
       markLater: () => markLater(id),
@@ -427,28 +572,7 @@ function scopeFor(id: string): PopupScope {
         if (active.value === id) await popupShowWindow(id);
       }); },
       close: openClose,
-      preview: async (open: boolean, extent?: number, finished = true) => {
-        // The window has one panel. A card on an open group page asks for it like the page's own request does, and gets it
-        // from whichever card has it: opening here puts the others' away (no layout change of their own: this one follows).
-        const shown = () => active.value === id || noteGroup.page.value?.members.includes(id) === true;
-        if (open && noteGroup.page.value?.members.includes(id)) {
-          for (const member of noteGroup.page.value.members) if (member !== id) previews.set(member, false);
-          noteGroup.linkFor(id).openingPreview(id);
-        }
-        previews.set(id, open);
-        let result: { revision: number; mainWidth: number; mainHeight: number; previewWidth: number; limited: boolean } | undefined;
-        await enqueue(async () => {
-          if (!shown()) return;
-          if (extent === undefined) result = await geometry();
-          else {
-            const resized = await invoke<InboxLayout>("popup_inbox_resize_preview", { requestId: id, mainExtent: extent, finished });
-            if (shown()) allocation.value = resized;
-            result = resized;
-          }
-        });
-        if (!result) throw new Error("request is no longer active");
-        return { revision: result.revision, mainWidth: result.mainWidth, mainHeight: result.mainHeight, side: result.previewWidth > 0 ? result.limited ? "inside" : "right" : "closed" };
-      },
+      preview: (open, extent, finished) => requestPreview(id, open, extent, finished),
       draft: (_: string, hasDraft: boolean) => { if (hasDraft) drafts.value.add(id); else drafts.value.delete(id); },
       nativePreviewSync: sync => { if (sync) nativePreviewSync.set(id, sync); else nativePreviewSync.delete(id); },
     });
@@ -456,10 +580,8 @@ function scopeFor(id: string): PopupScope {
   }
   return scope;
 }
-// Whether the window should hold its attachment panel column: the open request wants one, or (on a group page) a card of it does.
 function previewWanted() {
-  const members = noteGroup.page.value?.members;
-  return members ? members.some(member => previews.get(member) === true) : previews.get(active.value ?? "") ?? false;
+  return previewOwnerOf(presentedVisit()) !== null;
 }
 // What a layout transaction changes about the window form: the small window's size, how the change is animated, and
 // what to do the moment native starts it (the page's cross-fade starts with the window, not ahead of it).
@@ -482,9 +604,12 @@ async function geometry(arrival = false, form: Form = {}) {
       // Force the pin to be applied before the native command changes WebKit's viewport.
       body?.getBoundingClientRect();
     }
+    const representative = active.value;
+    const visit = presentedVisit();
+    const wantsPreview = previewWanted();
     prepared = await invoke<InboxLayout>("popup_inbox_layout", {
       // The small window is always a list column, even for a single request that has no Sidebar when expanded.
-      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: previewWanted(), mainExtent: null,
+      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: wantsPreview, mainExtent: null,
       // The page states the window form every time; native treats a missing size as the expanded window.
       ...(view.value === "collapsed" ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
       // Native holds a window change back while the primary button is down (an edge drag in progress). Files dragged over the
@@ -495,8 +620,13 @@ async function geometry(arrival = false, form: Form = {}) {
     sidebarWidth.value = prepared.sidebarWidth;
     await nextTick();
     // Native PDF/Quick Look shares the fixed canvas and is placed before the window reveals it.
-    if (active.value) await nativePreviewSync.get(active.value)?.();
+    const owner = previewOwnerOf(presentedVisit());
+    if (representative) await syncPresentedPreview(representative);
     if (disposed) throw new Error("popup inbox disposed during layout preparation");
+    if (representative !== active.value || visit !== presentedVisit()
+      || wantsPreview !== previewWanted() || owner !== previewOwnerOf(visit)) {
+      throw "preview geometry changed";
+    }
     form.started?.();
     await invoke("popup_inbox_commit", { revision: prepared.revision, ...(form.animation ? { animation: form.animation } : {}) });
     const finished = await invoke<InboxLayout | undefined>("popup_inbox_finish", { revision: prepared.revision, arrival });
@@ -604,9 +734,12 @@ function appActivity(inForeground: boolean) {
     void enqueue(async () => {
       const selected = requests.value.find(r => r.requestId === active.value);
       if (!appActive.value || view.value !== "expanded" || !selected || inboxKind(selected) !== "note" || terminals.has(selected.requestId)) return;
+      const visit = presentedVisit();
       await activateRow(selected.requestId);
-      // Activation hides the native attachment preview before switching cards.
-      await nativePreviewSync.get(selected.requestId)?.();
+      await nextTick();
+      if (appActive.value && view.value === "expanded" && active.value && presentedVisit() === visit) {
+        await syncPresentedPreview(active.value);
+      }
     });
     return;
   }
@@ -688,16 +821,16 @@ async function awaitPage(id: string) {
 async function activateNotes(id: string) {
   for (const member of rowMembers(id)) {
     if (member === id || terminals.has(member)) continue;
-    try { await popupInboxActivate(member); }
+    try { await activateHost(member); }
     catch (e) {
       if (!String(e).includes("no longer pending")) throw e;
       terminals.add(member); removeLocal(member);
     }
   }
-  await popupInboxActivate(id, rowMembers(id));
+  await activateHost(id, rowMembers(id));
 }
 // A single request is activated as it always was; only a group page goes through its notes.
-const activateRow = (id: string) => rowMembers(id).length > 1 ? activateNotes(id) : popupInboxActivate(id);
+const activateRow = (id: string) => rowMembers(id).length > 1 ? activateNotes(id) : activateHost(id);
 async function select(requested: string, explicit = false, arrival = false, animate = false) {
   // A session's notes are one row and one page: opening any of them opens the page, which is the oldest note's (H3, E7).
   const id = noteGroup.rowOf(requested);
@@ -711,7 +844,10 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   await activateRow(id);
   const left = animate && !expanding ? await leaveBody(id) : "none";
-  if (left === "ended") return;
+  if (left === "ended") {
+    if (active.value) await syncPresentedPreview(active.value);
+    return;
+  }
   const swapping = left === "fade";
   if (swapping) swap.value = { from: active.value!, incoming: id, phase: "prepare" };
   active.value = id;
@@ -850,12 +986,14 @@ async function add(show: PopupInboxRequest, arrival = true) {
 function removeLocal(id: string) {
   cancelArrival(id);
   sessionTitles.delete(id);
+  const key = visitKeys.value.get(id);
+  if (key !== undefined && previewOwnerOf(key) === id) previewIntents.delete(key);
   visitKeys.value.delete(id);
   requests.value = requests.value.filter(r => r.requestId !== id);
   visited.value.delete(id); drafts.value.delete(id); flashed.value.delete(id);
   secondary.value.delete(id);
   if (lastBrowsed === id) lastBrowsed = null;
-  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); remembered.delete(id); previews.delete(id); nativePreviewSync.delete(id);
+  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); remembered.delete(id); nativePreviewSync.delete(id);
   failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
 }
 // The caller went away (the host closed this request with `keepDraft`): read what the form holds now, while it still
@@ -1030,12 +1168,13 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   if (reanchor) {
     if (told) tellEnded(staying[0], winner);
     // The host's "current request" is the page's oldest note, and it names the others that share the page.
-    try { await popupInboxActivate(staying[0], staying); }
+    try { await activateHost(staying[0], staying); }
     catch (e) { if (!String(e).includes("no longer pending")) throw e; }
   } else if (told && active.value) tellEnded(active.value, winner);
   // A panel that stays follows the page's new oldest note (its layout is the window's); with none left to hold it, the
   // column goes back. A page whose panel was not touched leaves the window as it is.
   if (previewWanted() ? reanchor : heldPanel) await geometry();
+  else if (reanchor) await syncPresentedPreview(staying[0]);
   return true;
 }
 // The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.
@@ -1294,7 +1433,12 @@ onMounted(async () => {
     .catch(() => {});
   listeners.push(await listen("popup-inbox-close", openClose));
   listeners.push(await listen<string>("popup-inbox-focus", event => { void enqueue(() => select(event.payload, true)); }));
-  listeners.push(await listen<InboxLayout>("popup-inbox-layout", event => { allocation.value = event.payload; sidebarWidth.value = event.payload.sidebarWidth; }));
+  listeners.push(await listen<InboxLayout>("popup-inbox-layout", ({ payload }) => {
+    if (payload.revision <= ignoredPreviewResizeRevision || (allocation.value && payload.revision < allocation.value.revision)
+      || (pendingPreviewResize && !pendingPreviewResize())) return;
+    allocation.value = payload;
+    sidebarWidth.value = payload.sidebarWidth;
+  }));
   listeners.push(await listen("popup-inbox-reconcile", () => { void enqueue(() => geometry()); }));
   // The window's own drag-drop events (C28): one listener routes a drag to any request, instead of each request's core.
   listeners.push(await getCurrentWebview().onDragDropEvent(event => { void drop.onEvent(event.payload); }));
@@ -1336,7 +1480,7 @@ onBeforeUnmount(() => {
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.representative === active && (!terminals.has(visit.representative) || motion?.from === visit.representative)) || (motion?.phase === 'prepare' && visit.representative === motion.from)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === visit.representative && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.representative)" :data-inbox-request="visit.representative" :inert="visit.representative !== active">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :visit-find="noteVisitFinds.get(visit.key)" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

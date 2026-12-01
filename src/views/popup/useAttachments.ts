@@ -21,6 +21,7 @@ export function useAttachments(deps: {
   requestId: ComputedRef<string>;
   active?: Readonly<Ref<boolean>>;
   layout?: PreviewDelegate;
+  mayCancelRead?: () => boolean;
   /** Event the window's own geometry controller publishes layouts on (the Popup's by default). */
   layoutEvent?: string;
   replyImages?: Readonly<Ref<ImageAttachment[][]>>;
@@ -43,7 +44,7 @@ export function useAttachments(deps: {
     showMenu: index => showPreviewMenu(index),
   });
   const fileAt = linked.fileAt;
-  const content = useAttachmentContent(deps.requestId, selectedFile, deps.active);
+  const content = useAttachmentContent(deps.requestId, selectedFile, deps.active, deps.mayCancelRead);
   const reply = useReplyImagePreview(deps.replyImages ?? ref([]),
     computed(() => isReplyPreview.value && preview.previewOpen.value && (deps.active?.value ?? true)),
     index => {
