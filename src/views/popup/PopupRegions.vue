@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { type PopupMemberEntry } from "./context";
+import { type PopupContext, type PopupMemberEntry } from "./context";
 import { noteMemberOf } from "./noteGroupLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
@@ -44,20 +44,35 @@ const hasDisplayedCard = computed((displayed = false) => displayed || readyMembe
 
 const contentEl = ref<HTMLElement | null>(null);
 function setContentRef(el: HTMLElement | null) {
+  const previous = contentEl.value;
   contentEl.value = el;
-  if (props.visitFind) props.visitFind.contentRef.value = el;
+  if (props.visitFind && (el !== null || props.visitFind.contentRef.value === previous)) props.visitFind.contentRef.value = el;
 }
 const renderedCores = computed(() => readyMembers.value.map(member => member.contexts.ctx));
+function releaseContent(ctx: (typeof renderedCores.value)[number], el: HTMLElement | null) {
+  if (ctx.contentRef.value === el) ctx.contentRef.value = null;
+}
 // Bind the shared scroller after the frame patches and before the cores' nextTick readiness callbacks.
-watch([renderedCores, contentEl], ([cores, el], [previous]) => {
+watch([renderedCores, contentEl], ([cores, el], [previous, previousEl]) => {
   for (const ctx of previous) {
-    if (!cores.includes(ctx)) ctx.contentRef.value = null;
+    if (!cores.includes(ctx)) releaseContent(ctx, previousEl);
   }
   for (const ctx of cores) ctx.contentRef.value = el;
 }, { flush: "post" });
 onBeforeUnmount(() => {
-  for (const ctx of renderedCores.value) ctx.contentRef.value = null;
+  for (const ctx of renderedCores.value) releaseContent(ctx, contentEl.value);
 });
+
+const fileInputs = new Map<PopupContext, HTMLInputElement>();
+function setFileRef(ctx: PopupContext, input: HTMLInputElement | null) {
+  if (input) {
+    fileInputs.set(ctx, input);
+    ctx.fileRef.value = input;
+  } else {
+    if (ctx.fileRef.value === fileInputs.get(ctx)) ctx.fileRef.value = null;
+    fileInputs.delete(ctx);
+  }
+}
 
 function onMarkdownContentUpdated(event: Event) {
   const memberId = noteMemberOf(event.target);
@@ -229,7 +244,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
     <template #file-input>
       <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
         <input
-          :ref="(el) => (member.ctx.fileRef.value = el as HTMLInputElement | null)"
+          :ref="(el) => setFileRef(member.ctx, el as HTMLInputElement | null)"
           type="file"
           accept="image/*"
           multiple

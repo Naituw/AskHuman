@@ -13,13 +13,13 @@ import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
-import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
-import { reconcileVisitKeys } from "./popup/inboxVisits";
+import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
-import { groupPages } from "./popup/noteGroups";
+import { groupPages, type HeldPage } from "./popup/noteGroups";
 import { REQUEST_PAGES_ENABLED } from "./popup/requestPagesEnabled";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
@@ -53,7 +53,6 @@ const rootStyle = computed(() => {
 });
 const requests = ref<PopupInboxRequest[]>([]);
 const sessionTitles = new Map<string, string>();
-const active = ref<string | null>(null);
 const groupOrder = ref<string[]>([]);
 const sidebar = ref(false);
 const sidebarWidth = ref(0);
@@ -81,7 +80,6 @@ const mini = ref({ width: 0, height: 0, navHeight: 0 });
 const motionMs = ref(0);
 // Whether the user is in AskHuman right now; the native app-activation event keeps it current.
 const appActive = ref(true);
-let lastBrowsed: string | null = null;
 const drafts = ref(new Set<string>());
 const flashed = ref(new Set<string>());
 const arriving = ref(new Set<string>());
@@ -120,9 +118,9 @@ const focusRestorers = new Map<string, () => void>();
 // What each form holds, readable while the form exists (spec popup-draft-on-cancel D5).
 const draftReaders = new Map<string, () => DraftSave | null>();
 const earlyArrivals = new Set<string>();
-const motion = ref<InboxMotion | null>(null);
+const motion = ref<(InboxMotion & { fromVisit: string; incomingVisit: string | undefined }) | null>(null);
 // Switching between requests in an expanded window (C17): the body being left fades out, then the next one fades in.
-const swap = ref<{ from: string; incoming: string; phase: "out" | "prepare" | "in" } | null>(null);
+const swap = ref<{ fromVisit: string; incoming: string; incomingVisit: string | undefined; phase: "out" | "prepare" | "in" } | null>(null);
 let clock: ReturnType<typeof transitionClock> | null = null;
 const terminals = new Set<string>();
 // The notes of a group page that is being sent (docs/specs/agent-note-groups.md H7). Their cards stay on the page until the
@@ -131,13 +129,28 @@ let paging: { ids: readonly string[]; submitted: boolean } | null = null;
 let pagingCompletion: CompletionFeedback | null = null;
 const listeners: UnlistenFn[] = [];
 const timers = new Set<ReturnType<typeof setTimeout>>();
-const remembered = new Map<string, { element: HTMLElement; start?: number; end?: number }>();
+const remembered = new Map<string, { element: HTMLElement; start?: number; end?: number; direction?: "forward" | "backward" | "none" }>();
 let disposed = false;
 let tail = Promise.resolve();
 let nativePaused = false;
 const ordered = computed(() => inboxGroups(requests.value, groupOrder.value, compareInboxRequests).flatMap(group => group.requests));
-const projectionOptions = { includeAsk: REQUEST_PAGES_ENABLED, held: null };
-const projectRows = (pending: readonly PopupInboxRequest[]) => groupPages(pending, groupOrder.value, projectionOptions, {
+const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePresentation } = useInboxPresentation({
+  requests, view, look, visible: () => hostPresented && !loadingInitialSnapshot.value && look.value === "expanded"
+    && view.value === "expanded" && !shifting.value && !motion.value && (!swap.value || swap.value.phase === "in"),
+  selection: id => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : id,
+  projection: () => projection.value, project: (pending, order, lock) => projectRows(pending, order, lock), mounted: () => mounted.value,
+  reservedKeys: () => new Set([swap.value?.fromVisit, swap.value?.incomingVisit, motion.value?.fromVisit, motion.value?.incomingVisit]
+    .filter((key): key is string => key !== undefined)),
+  editingMember: () => document.activeElement?.closest<HTMLElement>("[data-note-member]")?.dataset.noteMember ?? null,
+  bindVisits, terminal: id => terminals.has(id), ready: id => readyIds.has(id),
+  removeEnded: id => { terminals.add(id); removeLocal(id); },
+  markSeen: id => visited.value.add(id),
+  enqueue, nativeActivation, syncPreview: syncPresentedPreview, foreground: () => appActive.value,
+});
+const includeAsk = REQUEST_PAGES_ENABLED;
+const projectionOptions = computed(() => ({ includeAsk, held: held.value }));
+const projectRows = (pending: readonly PopupInboxRequest[], order: readonly string[] = groupOrder.value,
+  lock: HeldPage | null = projectionOptions.value.held) => groupPages(pending, order, { ...projectionOptions.value, held: lock }, {
   visited: visited.value, drafts: drafts.value, secondary: secondary.value,
 });
 // The painted queue retains departing and submitted cards until their existing lifecycle removes them.
@@ -166,7 +179,6 @@ const mounted = computed(() => {
   }
   return requests.value.filter(request => ids.has(request.requestId));
 });
-const visitKeys = shallowRef(new Map<string, string>());
 const noteVisitFinds = new Map<string, NoteVisitFind>();
 const findParticipants = shallowReactive(new Map<string, FindParticipant>());
 function joinNoteFind(participant: FindParticipant) {
@@ -187,26 +199,28 @@ const visits = computed<InboxVisit[]>((previous) => {
     if (ids) ids.add(requestId);
     else idsByVisit.set(key, new Set([requestId]));
   }
-  const priorMembers = new Map(previous?.map(visit => [visit.key, visit.members]));
+  const priorVisits = new Map(previous?.map(visit => [visit.key, visit]));
   return Array.from(idsByVisit, ([key, ids]) => {
     const first = ids.values().next().value!;
     const row = noteGroup.rowFor(first);
     const entries = (row?.memberIds ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
-    const prior = priorMembers.get(key);
-    // An older arrival can take over once it has a surface, without hiding the active visit while it loads.
-    const representative = active.value !== null && ids.has(active.value) ? active.value : noteGroup.rowOf(first);
+    const prior = priorVisits.get(key);
+    const logicalRepresentative = active.value !== null && ids.has(active.value) ? active.value : noteGroup.rowOf(first);
+    // The logical representative can be published before its provider registers.
+    const representative = entries.find(member => member.id === logicalRepresentative)?.id
+      ?? entries.find(member => member.id === prior?.representative)?.id ?? entries[0]?.id ?? logicalRepresentative;
+    const priorMembers = prior?.members;
     return { key, representative,
-      members: prior?.length === entries.length && prior.every((member, index) => member === entries[index]) ? prior : entries };
+      members: priorMembers?.length === entries.length && priorMembers.every((member, index) => member === entries[index]) ? priorMembers : entries };
   });
 });
-watch([mounted, projection], ([requests, { projects }]) => {
-  const groups = projects.flatMap(project => project.rows.filter(row => row.memberIds.length > 1));
-  const keys = reconcileVisitKeys(visitKeys.value, requests.map(request => request.requestId), groups);
+function bindVisits(keys: ReadonlyMap<string, string>, requests: readonly PopupInboxRequest[]) {
   const noteKeys = new Set<string>();
   for (const request of requests) {
     if (inboxKind(request) === "note") noteKeys.add(keys.get(request.requestId)!);
   }
   const liveKeys = new Set(keys.values());
+  for (const key of remembered.keys()) if (!liveKeys.has(key)) remembered.delete(key);
   for (const [key, intent] of previewIntents) {
     if (intent.ownerId === null) {
       if (!liveKeys.has(key)) previewIntents.delete(key);
@@ -218,7 +232,6 @@ watch([mounted, projection], ([requests, { projects }]) => {
     if (previewOwnerOf(ownerKey) === null) previewIntents.set(ownerKey, intent);
     else releasePreview(intent.ownerId);
   }
-  visitKeys.value = keys;
   for (const key of noteKeys) {
     if (noteVisitFinds.has(key)) continue;
     const participants = computed(() => {
@@ -246,13 +259,12 @@ watch([mounted, projection], ([requests, { projects }]) => {
     visitFind.dispose();
     noteVisitFinds.delete(key);
   }
-}, { immediate: true });
+}
+watch([mounted, projection], () => reconcilePresentation({ kind: "registry" }), { immediate: true });
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
 const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
-// The row follows the click at once, while the body it will show is still fading out.
-const selectedId = computed(() => swap.value?.phase === "out" ? swap.value.incoming : motion.value?.phase === "prepare" ? motion.value.from : active.value);
 const snapshot = computed(() => requests.value.filter(r => modal.value?.ids.includes(r.requestId)));
 const newAfterModal = computed(() => requests.value.filter(r => !modal.value?.ids.includes(r.requestId)).length);
 // "Current" is what the window shows: a group's page is all of its notes.
@@ -339,7 +351,8 @@ function rememberFocus() {
   const element = document.activeElement;
   if (!(element instanceof HTMLElement) || !element.closest(`[data-inbox-request="${CSS.escape(active.value)}"]`)) return;
   const editor = element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement ? element : null;
-  remembered.set(active.value, { element, start: editor?.selectionStart ?? undefined, end: editor?.selectionEnd ?? undefined });
+  remembered.set(presentedVisit()!, { element, start: editor?.selectionStart ?? undefined, end: editor?.selectionEnd ?? undefined,
+    direction: editor?.selectionDirection ?? undefined });
 }
 function settleReady(id: string) { readyWaiters.get(id)?.forEach(resolve => resolve()); readyWaiters.delete(id); }
 async function prepareRequest(id: string, timer: ReturnType<typeof transitionClock>) {
@@ -355,11 +368,11 @@ async function prepareRequest(id: string, timer: ReturnType<typeof transitionClo
   });
 }
 function restoreFocus(id: string) {
-  const saved = remembered.get(id);
-  if (saved?.element.isConnected) {
+  const saved = remembered.get(visitKeyOf(id)!);
+  if (saved?.element.isConnected && saved.element.closest(`[data-inbox-request="${CSS.escape(id)}"]`)) {
     noteGroup.focusBack(saved.element);
     if (saved.element instanceof HTMLTextAreaElement || saved.element instanceof HTMLInputElement) {
-      if (saved.start !== undefined) saved.element.setSelectionRange(saved.start, saved.end ?? saved.start);
+      if (saved.start !== undefined) saved.element.setSelectionRange(saved.start, saved.end ?? saved.start, saved.direction);
     }
   } else {
     // On a group page the field that takes the focus is the open card's, whichever note that is.
@@ -462,11 +475,11 @@ const dispatchNativePreview: NativePreviewDispatch = (requestId, prepare) => {
   return operation;
 };
 
-function activateHost(id: string, page?: readonly string[]) {
-  if (!isMac) return popupInboxActivate(id, page);
+function nativeActivation(send: () => Promise<void>) {
+  if (!isMac) return send();
   nativePaused = true;
   const activate = () => {
-    const activation = popupInboxActivate(id, page);
+    const activation = send();
     // Activation itself hides the host surface before changing the active request.
     void activation.then(() => { nativeSurfaceId = null; }, () => {});
     return activation;
@@ -530,7 +543,8 @@ async function requestPreview(id: string, open: boolean, extent?: number, finish
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
-    const visitFind = noteVisitFinds.get(visitKeys.value.get(id)!);
+    const visitFind = inboxKind(requests.value.find(request => request.requestId === id)!) === "note"
+      ? noteVisitFinds.get(visitKeys.value.get(id)!) : undefined;
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
@@ -577,16 +591,7 @@ function scopeFor(id: string): PopupScope {
       },
       ready: () => {
         readyIds.add(id); settleReady(id);
-        const takesOver = noteGroup.page.value?.representativeId === id && active.value !== id && !terminals.has(id);
-        if (takesOver) { active.value = id; lastBrowsed = id; }
-        void enqueue(async () => {
-          if (!requests.value.some(r => r.requestId === id) || active.value !== id) return;
-          if (takesOver) {
-            await activateHost(id, rowMembers(id));
-            await syncPresentedPreview(id);
-          }
-          await popupShowWindow(id);
-        });
+        reconcilePresentation({ kind: "ready", id });
       },
       close: openClose,
       preview: (open, extent, finished) => requestPreview(id, open, extent, finished),
@@ -659,15 +664,12 @@ async function geometry(arrival = false, form: Form = {}) {
 // The model decides over the list's rows: a session's notes are one row, standing at its oldest note, set aside once every
 // note is and unread while any is (docs/specs/agent-note-groups.md H3, H13). So "the next request" is never one of the
 // notes folded under another, and putting a group away looks past all of its notes.
-function collapseState(options: { keep?: string; without?: string } = {}): InboxState {
-  const live = requests.value.filter(r => r.requestId !== options.without && (!terminals.has(r.requestId) || r.requestId === options.keep));
+function collapseState(options: { keep?: string } = {}): InboxState {
+  const live = requests.value.filter(r => !terminals.has(r.requestId) || r.requestId === options.keep);
   return {
     requests: model.collapseRequests(live, projectRows(live)),
-    groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed,
+    groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed: lastBrowsed.value,
   };
-}
-function newcomer(show: PopupInboxRequest) {
-  return { requestId: show.requestId, project: show.project, sortSequence: show.sequence, sortId: show.requestId, secondary: false, visited: false };
 }
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 // The painted side of a window form change: the cross-fade runs for as long as the window animates.
@@ -689,7 +691,7 @@ async function shrink(resting: string | null) {
   if (modal.value) return;
   const from = view.value;
   rememberFocus();
-  if (resting !== null) active.value = resting;
+  if (resting !== null) reconcilePresentation({ kind: "rest", id: resting });
   // Arrival bubbles belong to the expanded window.
   for (const id of [...pendingArrivals, ...arriving.value]) cancelArrival(id);
   view.value = "collapsed"; shifting.value = true;
@@ -703,6 +705,7 @@ async function shrink(resting: string | null) {
     mini.value = size;
     await geometry(false, change(from === "expanded" ? "collapse" : "resize", "collapsed", { width: size.width, height: size.height }));
     settled.value = true;
+    reconcilePresentation({ kind: "collapsed" });
   } catch (e) {
     view.value = from; look.value = from; settled.value = from === "collapsed";
     if (!shrinkRefused(e)) throw e;
@@ -739,19 +742,11 @@ function collapseOnLeave() {
 const LEAVE_GRACE_MS = 200;
 let leaving: ReturnType<typeof setTimeout> | null = null;
 function appActivity(inForeground: boolean) {
+  const returned = !appActive.value && inForeground;
   appActive.value = inForeground;
   if (leaving) { clearTimeout(leaving); timers.delete(leaving); leaving = null; }
   if (inForeground) {
-    void enqueue(async () => {
-      const selected = requests.value.find(r => r.requestId === active.value);
-      if (!appActive.value || view.value !== "expanded" || !selected || inboxKind(selected) !== "note" || terminals.has(selected.requestId)) return;
-      const visit = presentedVisit();
-      await activateRow(selected.requestId);
-      await nextTick();
-      if (appActive.value && view.value === "expanded" && active.value && presentedVisit() === visit) {
-        await syncPresentedPreview(active.value);
-      }
-    });
+    void enqueue(() => reconcilePresentation({ kind: "foreground", returned }) ?? Promise.resolve());
     return;
   }
   const timer = leaving = setTimeout(() => {
@@ -793,7 +788,7 @@ async function leaveBody(id: string): Promise<"none" | "fade" | "ended"> {
   if (!requests.value.some(r => r.requestId === from) || terminals.has(from)) return "none";
   if (swap.value?.phase === "in") return "fade";
   const timer = transitionClock(); clock = timer;
-  swap.value = { from, incoming: id, phase: "out" };
+  swap.value = { fromVisit: visitKeyOf(from)!, incoming: id, incomingVisit: visitKeyOf(id), phase: "out" };
   // Mount the next body while the current one fades out.
   preparedIds.value.add(id);
   try {
@@ -825,26 +820,9 @@ async function awaitPage(id: string) {
   void timer.wait(PAGE_READY_MS).then(waited => { if (waited) timer.cancel(); });
   try { await prepareRow(id, timer); } finally { timer.cancel(); }
 }
-// E7: every note of a page is activated, each for its own reply mode (the daemon works that out per request). The oldest
-// goes last, so that the request the daemon treats as current is the one that stands for the page, and it names the page
-// so that the host treats every note on it as current (a card previews and opens its own attachments). A note that ended
-// since leaves the group.
-async function activateNotes(id: string) {
-  for (const member of rowMembers(id)) {
-    if (member === id || terminals.has(member)) continue;
-    try { await activateHost(member); }
-    catch (e) {
-      if (!String(e).includes("no longer pending")) throw e;
-      terminals.add(member); removeLocal(member);
-    }
-  }
-  await activateHost(id, rowMembers(id));
-}
-// A single request is activated as it always was; only a group page goes through its notes.
-const activateRow = (id: string) => rowMembers(id).length > 1 ? activateNotes(id) : activateHost(id);
 async function select(requested: string, explicit = false, arrival = false, animate = false) {
   // A session's notes are one row and one page: opening any of them opens the page, which is the oldest note's (H3, E7).
-  const id = noteGroup.rowOf(requested);
+  let id = noteGroup.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
   // R6/C9: opening a request from the small window expands it; the request keeps its mark.
@@ -853,16 +831,17 @@ async function select(requested: string, explicit = false, arrival = false, anim
     await awaitPage(id);
     if (!requests.value.some(r => r.requestId === id)) return;
   }
-  await activateRow(id);
+  if (await reconcilePresentation({ kind: "activate", id, requested }) === supersededActivation) return;
   const left = animate && !expanding ? await leaveBody(id) : "none";
   if (left === "ended") {
     if (active.value) await syncPresentedPreview(active.value);
     return;
   }
   const swapping = left === "fade";
-  if (swapping) swap.value = { from: active.value!, incoming: id, phase: "prepare" };
-  active.value = id;
-  lastBrowsed = id;
+  const fromVisit = presentedVisit();
+  reconcilePresentation({ kind: "browsed", id, requested });
+  id = active.value!;
+  if (swapping) swap.value = { fromVisit: fromVisit!, incoming: id, incomingVisit: visitKeyOf(id), phase: "prepare" };
   // Opening the page shows every note on it: all of them count as seen.
   for (const member of rowMembers(id)) { visited.value.add(member); cancelArrival(member); }
   // The list the small window shows, in case the expansion has to be undone.
@@ -884,7 +863,7 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   // The body is inert while the window changes form; focus can only return once Vue has lifted that.
   if (expanding) await nextTick();
-  if (readyIds.has(id)) await popupShowWindow(id);
+  if (readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
   restoreFocus(id);
   if (explicit) await getCurrentWindow().setFocus();
   if (!modal.value) error.value = "";
@@ -950,31 +929,29 @@ function toggleReviewSidebar() {
   void enqueue(async () => { sidebar.value = !sidebar.value; await geometry(); });
 }
 function append(show: PopupInboxRequest) {
+  reconcilePresentation({ kind: "beforeAdd", show });
   if (!groupOrder.value.includes(show.project)) groupOrder.value.push(show.project);
   requests.value.push({ ...show, agentSessionTitle: sessionTitles.get(show.requestId) ?? show.agentSessionTitle });
   if (requests.value.length > 1) sidebar.value = true;
 }
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
+  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
+  const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
   if (existing >= 0) {
     requests.value[existing] = { ...show, agentSessionTitle: sessionTitles.get(show.requestId)
       ?? show.agentSessionTitle ?? requests.value[existing].agentSessionTitle };
-    if (!earlyArrivals.delete(show.requestId)) return;
   } else append(show);
-  // A note that joins the page that is open is on it at once: its card is drawn at the page's end when its core can show it,
-  // nothing else moves, and the host is told the page has one more note (H2). It needs no pointing out in the list.
-  if (noteGroup.page.value?.memberIds.includes(show.requestId) && !terminals.has(show.requestId)) {
-    visited.value.add(show.requestId);
-    if (active.value) await activateNotes(active.value);
-  }
+  const declaration = reconcilePresentation({ kind: "add", id: show.requestId, previousRow, fresh });
+  if (declaration && await declaration === supersededActivation) return;
+  if (!fresh) return;
   if (active.value === null) await select(show.requestId);
   // C4: the small window opens onto the newcomer (a primary request); an expanded one keeps its body (D7).
-  const target = view.value === "collapsed" ? model.arrive(collapseState({ without: show.requestId }), newcomer(show)).state.active : null;
-  const opened = target !== null;
-  if (opened) await openArrival(target, arrival);
+  const opened = view.value === "collapsed";
+  if (opened) await openArrival(show.requestId, arrival);
   // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
-  if (opened && arrival && active.value === show.requestId) shownArrivals.add(show.requestId);
+  if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
   const animate = arrival && unreadArrival(show.requestId);
   if (animate) arriving.value.add(show.requestId);
   await nextTick();
@@ -999,12 +976,11 @@ function removeLocal(id: string) {
   sessionTitles.delete(id);
   const key = visitKeys.value.get(id);
   if (key !== undefined && previewOwnerOf(key) === id) previewIntents.delete(key);
-  visitKeys.value.delete(id);
   requests.value = requests.value.filter(r => r.requestId !== id);
   visited.value.delete(id); drafts.value.delete(id); flashed.value.delete(id);
   secondary.value.delete(id);
-  if (lastBrowsed === id) lastBrowsed = null;
-  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); remembered.delete(id); nativePreviewSync.delete(id);
+  reconcilePresentation({ kind: "removed", id });
+  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
   failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
 }
 // The caller went away (the host closed this request with `keepDraft`): read what the form holds now, while it still
@@ -1017,18 +993,19 @@ function keepDraftOf(id: string) {
 }
 async function finishRound() {
   pendingArrivals.clear(); shownArrivals.clear(); arriving.value.clear(); arrivalNotice.value?.clear(); hostPresented = false;
-  active.value = null; sidebar.value = false; sidebarWidth.value = 0; groupOrder.value = [];
+  reconcilePresentation({ kind: "idle" });
+  sidebar.value = false; sidebarWidth.value = 0; groupOrder.value = [];
   recovered.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
-  secondary.value.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false; lastBrowsed = null;
+  secondary.value.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
   settled.value = false; loneList.value = 0; motionMs.value = 0; swap.value = null;
   // A drag that was over the window when the round ended does not carry into the next one.
   drop.reset();
   await popupInboxIdle();
 }
 async function advance(preferred: string | null) {
-  active.value = null;
+  reconcilePresentation({ kind: "advance" });
   const candidates = [preferred, ...ordered.value.map(r => r.requestId)].filter((id): id is string => !!id);
   for (const id of new Set(candidates)) {
     if (!requests.value.some(r => r.requestId === id)) continue;
@@ -1072,7 +1049,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
   const row = root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
   const group = row?.closest<HTMLElement>(".inbox-group");
   const from = requests.value.find(r => r.requestId === id)!;
-  motion.value = { from: id, completion, phase: "waiting", incoming: null, reduced,
+  motion.value = { from: id, fromVisit: visitKeyOf(id)!, completion, phase: "waiting", incoming: null, incomingVisit: undefined, reduced,
     rowHeight: row?.getBoundingClientRect().height ?? 0, group: from.project,
     groupHeight: group?.getBoundingClientRect().height ?? 0 };
   advancing.value = true;
@@ -1112,14 +1089,16 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       await prepareRow(next, timer);
       if (disposed || timer.cancelled) return;
       if (terminals.has(next)) { removeLocal(next); continue; }
-      try { await activateRow(next); }
+      let activation;
+      try { activation = await reconcilePresentation({ kind: "activate", id: next }); }
       catch (e) {
         if (!String(e).includes("no longer pending")) throw e;
         terminals.add(next); removeLocal(next); continue;
       }
       if (terminals.has(next)) { removeLocal(next); continue; }
-      motion.value!.incoming = next; motion.value!.phase = "prepare";
-      active.value = next; lastBrowsed = next; view.value = "expanded";
+      if (activation === supersededActivation) continue;
+      motion.value!.incoming = next; motion.value!.incomingVisit = visitKeyOf(next); motion.value!.phase = "prepare";
+      reconcilePresentation({ kind: "browsed", id: next }); view.value = "expanded";
       await nextTick();
       await geometry();
       if (disposed) return;
@@ -1130,7 +1109,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
       await nextTick();
       if (ended && !terminals.has(next)) tellEnded(next, ended.source);
       root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(next)}"] .content`)?.getBoundingClientRect();
-      if (readyIds.has(next)) await popupShowWindow(next);
+      if (readyIds.has(next)) await reconcilePresentation({ kind: "showReady", id: next });
       if (!reduced && !await timer.wait(answerTransition.enter)) return;
       if (!terminals.has(next)) break;
       removeLocal(next);
@@ -1143,7 +1122,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
     // A committed answer cannot be reopened even if preparing its successor fails.
     const preferred = candidate();
     removeAnswered();
-    if (active.value === id) active.value = null;
+    if (active.value === id) reconcilePresentation({ kind: "advance" });
     if (!disposed && (!active.value || terminals.has(active.value))) await advance(preferred);
     throw e;
   } finally {
@@ -1169,20 +1148,19 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   const reanchor = gone.includes(active.value ?? "");
   // The window holds the panel column while a card of the page wants it, and the card that had it may be among the gone.
   const heldPanel = previewWanted();
-  if (reanchor) { active.value = staying[0]; lastBrowsed = staying[0]; }
   gone.forEach(removeLocal);
+  const departure = { previousRow: page, staying, reanchor };
+  reconcilePresentation({ kind: "leave", ...departure });
   if (modal.value && !snapshot.value.length) modal.value = null;
   await nextTick();
-  if (reanchor) {
-    if (told) tellEnded(staying[0], winner);
-    // The host's "current request" is the page's oldest note, and it names the others that share the page.
-    try { await activateHost(staying[0], staying); }
-    catch (e) { if (!String(e).includes("no longer pending")) throw e; }
-  } else if (told && active.value) tellEnded(active.value, winner);
+  if (told && active.value) tellEnded(active.value, winner);
+  const declaration = reconcilePresentation({ kind: "claimLeave", ...departure });
+  try { if (declaration && await declaration === supersededActivation) return true; }
+  catch (e) { if (!String(e).includes("no longer pending")) throw e; }
   // A panel that stays follows the page's new oldest note (its layout is the window's); with none left to hold it, the
   // column goes back. A page whose panel was not touched leaves the window as it is.
   if (previewWanted() ? reanchor : heldPanel) await geometry();
-  else if (reanchor) await syncPresentedPreview(staying[0]);
+  else if (declaration && active.value) await syncPresentedPreview(active.value);
   return true;
 }
 // The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.
@@ -1231,29 +1209,32 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   if (wasActive && winner !== "popup" && !modal.value && view.value === "expanded" && !shifting.value && outcome.effect === "switch") {
     await completed(id, null, { source: winner }); return;
   }
+  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
   removeLocal(id);
+  const declaration = reconcilePresentation({ kind: "factsChanged", previousRow });
+  if (declaration) await declaration;
   if (modal.value && !snapshot.value.length) modal.value = null;
   if (!requests.value.length) await finishRound();
   else if (!modal.value && outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
   else if (!modal.value && outcome.effect === "mini-resize") await shrink(outcome.state.active);
   else if (wasActive || !requests.value.some(r => r.requestId === active.value)) await advance(outcome.state.active);
 }
-function panePhase(id: string) {
+function panePhase(key: string) {
   if (swap.value) {
-    const { from, incoming, phase } = swap.value;
-    return phase === "out" ? (id === from ? "out" : undefined) : id === incoming ? phase : undefined;
+    const { fromVisit, incomingVisit, incoming, phase } = swap.value;
+    return phase === "out" ? (key === fromVisit ? "out" : undefined) : key === (incomingVisit ?? visitKeyOf(incoming)) ? phase : undefined;
   }
   if (!motion.value) return undefined;
-  if (id !== motion.value.from && motion.value.phase === "prepare") return "prepare";
+  if (key !== motion.value.fromVisit && motion.value.phase === "prepare") return "prepare";
   if (motion.value.reduced) return undefined;
-  if (motion.value.incoming === id) return motion.value.phase;
-  if (motion.value.from === id && motion.value.phase !== "waiting") return "out";
+  if (motion.value.incomingVisit === key) return motion.value.phase;
+  if (motion.value.fromVisit === key && motion.value.phase !== "waiting") return "out";
   return undefined;
 }
 const loadingInitialSnapshot = ref(true);
-function answerShown(id: string) {
-  return view.value === "expanded" && active.value === id && !terminals.has(id)
-    && !loadingInitialSnapshot.value && !shifting.value && !panePhase(id) && motion.value?.phase !== "prepare";
+function answerShown(visit: InboxVisit) {
+  return view.value === "expanded" && presentedVisit() === visit.key && !terminals.has(visit.representative)
+    && !loadingInitialSnapshot.value && !shifting.value && !panePhase(visit.key) && motion.value?.phase !== "prepare";
 }
 // The project group that folds away with the request that just ended (its last one), if any.
 function collapsingGroup() {
@@ -1436,7 +1417,9 @@ onMounted(async () => {
     if (keepDraft) keepDraftOf(requestId);
     if (terminals.has(requestId)) return;
     terminals.add(requestId); settleReady(requestId); cancelArrival(requestId);
-    if (motion.value?.incoming === requestId) { motion.value.incoming = null; motion.value.phase = "prepare"; }
+    if (motion.value?.incoming === requestId) {
+      motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
+    }
     void enqueue(() => terminal(requestId, winner, completion));
   }));
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
@@ -1466,9 +1449,23 @@ onMounted(async () => {
     // A fresh cold host may receive a burst before its WebView subscribes. Restored
     // or already-presented snapshots keep their unread state without replaying it.
     const initialArrival = !snapshot.recovered && !hostPresented;
-    for (const request of snapshot.requests) await add(request, initialArrival);
+    const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: snapshot.focusedRequestId,
+      open: async (pending, id, explicit) => {
+        pending.forEach(append);
+        await select(id, explicit);
+        for (const request of pending) {
+          if (terminals.has(request.requestId)) continue;
+          if (request.interaction.type === "confirm") await confirmPopupReady(request.requestId);
+          if (request.requestId !== active.value) await popupShowWindow(request.requestId);
+        }
+      },
+    });
+    if (opening) await opening;
+    else for (const request of snapshot.requests) await add(request, initialArrival);
     loadingInitialSnapshot.value = false;
-    if (snapshot.focusedRequestId) await select(snapshot.focusedRequestId, true);
+    if (!opening && snapshot.focusedRequestId) {
+      await reconcilePresentation({ kind: "snapshotFocus", id: snapshot.focusedRequestId, open: id => select(id, true) });
+    }
   });
 });
 onBeforeUnmount(() => {
@@ -1495,8 +1492,8 @@ onBeforeUnmount(() => {
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
-      <div v-for="visit in visits" v-show="(visit.representative === active && (!terminals.has(visit.representative) || motion?.from === visit.representative)) || (motion?.phase === 'prepare' && visit.representative === motion.from)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === visit.representative && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.representative)" :data-inbox-request="visit.representative" :inert="visit.representative !== active">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :answer-shown="answerShown(visit.representative)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
+      <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key)) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

@@ -669,6 +669,21 @@ describe("inbox visits", () => {
     expectSameFrame("n9", single);
   });
 
+  it("restores a backward selection after switching away and back", async () => {
+    await mountInbox(note("n1"), note("n9", "other"));
+    const field = await type("n1", "a saved selection");
+    field.setSelectionRange(2, 5, "backward");
+
+    await select("n9");
+    const other = await type("n9", "a separate draft");
+    expect(document.activeElement).toBe(other);
+    field.setSelectionRange(0, 0);
+
+    await select("n1");
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 5, "backward"]);
+  });
+
   it("merges two visited notes into the oldest note's visit without replacing either core or losing a draft", async () => {
     const second = note("n2", "other");
     await mountInbox(note("n1"), second);
@@ -693,6 +708,28 @@ describe("inbox visits", () => {
     await end("n1");
     expectSameFrame("n2", before);
     expect(editor("n2").element.value).toBe("second draft");
+  });
+
+  it("keeps the newer note's visible visit when two visited notes merge", async () => {
+    const second = note("n2", "other");
+    await mountInbox(note("n1"), second);
+    await select("n2");
+    const before = frame("n2");
+    const field = await type("n2", "keep the visible draft");
+    field.setSelectionRange(2, 5, "backward");
+    const lostFocus = noFocusLoss(field);
+    const editing = editingSurface("n2", "n2");
+    mocks.invoke.mockClear();
+
+    await arrive({ ...second, agentSessionId: "s1" });
+
+    expect(paneIds()).toHaveLength(1);
+    const representative = paneIds()[0]!;
+    expectSameFrame(representative, before);
+    expectSameEditing(representative, "n2", editing, "keep the visible draft");
+    expect(cardIds(representative)).toEqual(["n1", "n2"]);
+    expect(lostFocus).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate")).toEqual([]);
   });
 
   it("places the representative banner first and its Todo section after the last member", async () => {
