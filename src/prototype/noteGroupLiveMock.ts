@@ -115,7 +115,9 @@ function initPayload(request: PopupInboxRequest, theme: "light" | "dark"): Popup
 let layoutRevision = 1;
 interface LiveOverrides {
   items: PopupInboxRequest[];
-  commands: Record<string, (args: unknown) => unknown>;
+  commands?: Record<string, (args: unknown) => unknown>;
+  createNote?: (index: number) => PopupInboxRequest;
+  waitForInit?: (id: string) => Promise<void> | undefined;
 }
 
 export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): void {
@@ -124,7 +126,7 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
   const live: Live = {
     calls: [], unmocked: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
     add(index) {
-      const request = makeNote(index, params);
+      const request = overrides?.createNote?.(index) ?? makeNote(index, params);
       items.push(request);
       void emit("popup-inbox-show", request);
     },
@@ -143,7 +145,7 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
   mockWindows("main");
   mockIPC((cmd, args) => {
     live.calls.push({ command: cmd, args });
-    if (overrides && Object.prototype.hasOwnProperty.call(overrides.commands, cmd)) return overrides.commands[cmd](args);
+    if (overrides?.commands && Object.prototype.hasOwnProperty.call(overrides.commands, cmd)) return overrides.commands[cmd](args);
     const requestId = (args as { requestId?: string } | undefined)?.requestId;
     switch (cmd) {
       case "popup_inbox_init":
@@ -167,8 +169,11 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
             ? { kind: "markdown", text, html: `<h1>${name}</h1><p>This is the content of ${name} of note ${read.requestId}.</p>${"<p>A line of the file that makes it long.</p>".repeat(60)}` }
             : { kind: "text", text } };
       }
-      case "popup_init":
-        return initPayload(items.find(item => item.requestId === requestId) ?? items[0], params.theme);
+      case "popup_init": {
+        const request = items.find(item => item.requestId === requestId) ?? items[0];
+        const ready = overrides?.waitForInit?.(request.requestId);
+        return ready ? ready.then(() => initPayload(request, params.theme)) : initPayload(request, params.theme);
+      }
       case "submit_popup": return (async () => {
         // As the host does: the answer is taken, and the request ends a moment later.
         const { submission, wake } = args as { submission: { answers: { userInput: string; selectedOptions: string[] }[] }; wake?: boolean };
@@ -206,14 +211,14 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
       case "speech_available":
         return false;
       default:
-        if (overrides) {
+        if (overrides?.commands) {
           live.unmocked.push(cmd);
           throw new Error(`Unmocked popup IPC command: ${cmd}`);
         }
         return null;
     }
   }, { shouldMockEvents: true });
-  if (overrides) {
+  if (overrides?.commands) {
     // mockIPC handles event commands before calling the mock handler.
     const { __TAURI_INTERNALS__: internals } = window as unknown as {
       __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };

@@ -382,10 +382,13 @@ describe("a session's notes as one page", () => {
       expect(drafts.n1).not.toContain("third");
     });
 
-    it("does not take a send key typed while an input method is composing", async () => {
+    it.each([
+      { isComposing: true, keyCode: 13 },
+      { isComposing: false, keyCode: 229 },
+    ])("ignores the window send key during IME with $isComposing / $keyCode", async (ime) => {
       await mountInbox();
       const area = await type("n3", "ni");
-      press(area, { key: "Enter", ...PRIMARY, isComposing: true, keyCode: 229 });
+      press(area, { key: "Enter", ...PRIMARY, ...ime });
       await flushPromises();
       expect(replyState("n3")).toBe("typing");
       expect(calls("submit_popup")).toEqual([]);
