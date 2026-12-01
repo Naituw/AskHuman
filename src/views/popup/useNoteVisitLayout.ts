@@ -2,6 +2,7 @@ import { shallowReactive, watch, type Ref } from "vue";
 
 interface Layout {
   ids: readonly string[];
+  questionId?: string | null;
   flat: boolean;
   shown: boolean;
 }
@@ -42,7 +43,7 @@ function readAnchor(content: HTMLElement, before: Layout, after: Layout) {
       const fragment = Array.from(root.querySelectorAll(".attachment")).find(el => inView(el.getBoundingClientRect(), viewport));
       if (fragment) return { id, root, fragment, oldY: fragment.getBoundingClientRect().top - viewport.top };
     }
-    if (root.matches(".question-pane")) return { id, root, fragment: root, oldY: rect.top - viewport.top };
+    if (root.matches(".question-pane, .q-card")) return { id, root, fragment: root, oldY: rect.top - viewport.top };
   }
   return null;
 }
@@ -103,7 +104,8 @@ export function useNoteVisitLayout(
 
     if (entering.length && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       for (const root of content.children) {
-        if (!(root instanceof HTMLElement) || !root.dataset.noteMember || !entering.includes(root.dataset.noteMember)) continue;
+        if (!(root instanceof HTMLElement) || !root.dataset.noteMember || !entering.includes(root.dataset.noteMember)
+          || root.dataset.noteMember === after.questionId) continue;
         // Vue updates the pane's classes again when the default editor opens.
         if (root.classList.contains("question-pane")) enteringReplies.add(root);
         else root.classList.add("ng-card-enter");

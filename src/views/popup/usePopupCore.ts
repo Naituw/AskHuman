@@ -301,16 +301,17 @@ export function usePopupCore(scope?: PopupScope) {
   // 多问题纵向列表：滚动容器（IntersectionObserver root）+ 每题卡片 + 每题底部哨兵 + 每题缩略图容器。
   const contentRef = ref<HTMLElement | null>(null);
   const onGroupPage = computed(() => scope?.group?.onPage.value === true);
+  const noteOnGroupPage = computed(() => scope?.group?.onNotePage.value === true);
   const findPrefix = computed(() => onGroupPage.value ? memberFindPrefix(scope!.requestId) : "");
   /** The wake confirmation is up: this note's own, or its page's, which stands over every card. */
-  const wakeAsked = computed(() => showWakeConfirm.value || (onGroupPage.value && scope!.group!.wakeOpen.value));
+  const wakeAsked = computed(() => showWakeConfirm.value || (noteOnGroupPage.value && scope!.group!.wakeOpen.value));
   const cardRefs = ref<(HTMLElement | null)[]>([]);
-  function setCardRef(el: HTMLElement | null, i: number) {
-    cardRefs.value[i] = el;
+  function setCardRef(el: HTMLElement | null, i: number, previous: HTMLElement | undefined) {
+    if (el || cardRefs.value[i] === previous) cardRefs.value[i] = el;
   }
   const sentinelRefs = ref<(HTMLElement | null)[]>([]);
-  function setSentinelRef(el: HTMLElement | null, i: number) {
-    sentinelRefs.value[i] = el;
+  function setSentinelRef(el: HTMLElement | null, i: number, previous: HTMLElement | undefined) {
+    if (el || sentinelRefs.value[i] === previous) sentinelRefs.value[i] = el;
   }
   const thumbsRefs = ref<(HTMLElement | null)[]>([]);
   function setThumbsRef(el: HTMLElement | null, i: number) {
@@ -542,7 +543,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   function measureComposerDock() {
     // A group keeps its replies inline once any active composition can safely return home.
-    if (onGroupPage.value) {
+    if (noteOnGroupPage.value) {
       if (dockedComposerQ.value !== null) setDockedComposer(null);
       return;
     }
@@ -576,7 +577,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (shouldDock !== currentlyDocked) setDockedComposer(shouldDock ? i : null);
   }
 
-  watch(onGroupPage, () => scheduleScrollWork());
+  watch(noteOnGroupPage, () => scheduleScrollWork());
 
   function activateComposer(i: number, manuallyActivated = true) {
     if (composerOwnerQ.value !== i) {
@@ -623,7 +624,7 @@ export function usePopupCore(scope?: PopupScope) {
   function focusComposerIfInitiallyVisible(i: number) {
     // Of a note group page's cards only the one whose field is open (the newest, when it holds nothing) takes the focus when
     // the page comes up (docs/specs/agent-note-groups.md H5).
-    if (onGroupPage.value && scope?.group?.openId.value !== scope?.requestId) return;
+    if (noteOnGroupPage.value && scope?.group?.openId.value !== scope?.requestId) return;
     const geometry = composerGeometry(i);
     if (!geometry || composerHomeVisibleRatio(geometry) < 0.5) return;
     focusComposer(i, false);
@@ -1544,7 +1545,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (!acceptsWindowInput()) return;
     const group = scope?.group;
     // Read the clipboard while the paste is still being dispatched.
-    if (group?.onPage.value && group.routePaste(e)) return;
+    if (noteOnGroupPage.value && group!.routePaste(e)) return;
     await pasteImages(e);
   }
   async function pasteImages(e: ClipboardEvent) {
@@ -2044,7 +2045,7 @@ export function usePopupCore(scope?: PopupScope) {
       if (isNote.value && error === "needsWake") {
         updateNoteReplyMode("wake");
         // On a group page the page asks, once, for all of its notes (H9).
-        if (!onGroupPage.value) showWakeConfirm.value = true;
+        if (!noteOnGroupPage.value) showWakeConfirm.value = true;
         return "needsWake";
       }
       if (isNote.value && error === "unavailable") {
@@ -2054,7 +2055,7 @@ export function usePopupCore(scope?: PopupScope) {
       }
       // A note of a page that was handled elsewhere in the meantime is no failure: its card leaves by itself (H7).
       const ended = isNote.value && String(error).includes(NO_LONGER_PENDING);
-      if (!(ended && onGroupPage.value)) submissionError.value = String(error);
+      if (!(ended && noteOnGroupPage.value)) submissionError.value = String(error);
       return ended ? "ended" : "failed";
     }
   }
@@ -2254,6 +2255,8 @@ export function usePopupCore(scope?: PopupScope) {
   const find = noteFind ? noteFind.session : shallowRef(localFind!);
   if (noteFind) {
     const leave = noteFind.join(createFindParticipant(scope.requestId, findParticipant));
+    // A surviving question can move to a different visit without reinitializing its core.
+    watch(contentRef, setupQuestionObserver, { flush: "post" });
     onBeforeUnmount(() => {
       leave();
       noteFind.session.value.registerAttachmentFind(scope.requestId, null);
@@ -2540,7 +2543,7 @@ export function usePopupCore(scope?: PopupScope) {
   function onKeydown(e: KeyboardEvent) {
     if (!acceptsWindowInput()) return;
     const group = scope?.group;
-    const onPage = group?.onPage.value === true;
+    const onPage = noteOnGroupPage.value;
     const mod = primaryModifierPressed(e);
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
@@ -3296,6 +3299,7 @@ export function usePopupCore(scope?: PopupScope) {
     focusNoteReply,
     suppressInitialComposerFocus,
     onGroupPage,
+    noteOnGroupPage,
     findPrefix,
     qHeaderRef,
     onFileChange,

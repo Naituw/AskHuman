@@ -8,9 +8,13 @@ import TodoAddRow from "./TodoAddRow.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 import { optionDisplayText } from "./optionDisplay";
 
+import type { NoteMemberAttrs } from "./noteGroupLink";
+
+defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
 const { t } = useI18n();
 const {
   request,
+  findPrefix,
   questions,
   projectPath,
   total,
@@ -30,14 +34,23 @@ const {
   dropTargetQ,
   dropCardLabel,
 } = usePopupContext();
+
+const cards = new Map<number, HTMLElement>();
+const sentinels = new Map<number, HTMLElement>();
+function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef, index: number, el: HTMLElement | null) {
+  const previous = elements.get(index);
+  if (el) elements.set(index, el); else elements.delete(index);
+  bind(el, index, previous);
+}
 </script>
 
 <template>
   <div
     v-for="(q, qi) in questions"
     :key="qi"
-    :ref="(el) => setCardRef(el as HTMLElement | null, qi)"
+    :ref="(el) => bindElement(cards, setCardRef, qi, el as HTMLElement | null)"
     class="q-card"
+    v-bind="memberAttrs"
     :class="{ 'drop-target': dropTargetQ === qi }"
     :data-q-index="qi"
     :data-drop-label="dropTargetQ === qi ? dropCardLabel : undefined"
@@ -61,12 +74,12 @@ const {
       v-if="request?.isMarkdown && !viewSource && q.message"
       :source="q.message"
       :base-directory="projectPath"
-      :data-find-seg="`q-${qi}-msg`"
+      :data-find-seg="`${findPrefix}q-${qi}-msg`"
     />
     <pre
       v-else-if="q.message"
       class="plain-body"
-      :data-find-seg="`q-${qi}-msg`"
+      :data-find-seg="`${findPrefix}q-${qi}-msg`"
     >{{ q.message }}</pre>
 
     <div v-if="q.predefinedOptions.length" class="options">
@@ -88,7 +101,7 @@ const {
           <span class="label">
             <span v-if="liveTodoOptions && opt.todoId" class="todo-option-badge" data-find-skip>TODO</span>
             <span v-if="opt.recommended" class="rec-badge" data-find-skip><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>
-            <span :data-find-seg="`q-${qi}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
+            <span :data-find-seg="`${findPrefix}q-${qi}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
             <span
               v-if="liveTodoOptions && opt.todoId && opt.todoAttachments?.length"
               class="todo-attachment-badge"
@@ -102,11 +115,11 @@ const {
       <TodoAddRow v-if="todoAddRowIndex(qi) >= q.predefinedOptions.length" />
     </div>
 
-    <AnswerComposer v-if="!selectOnly" :q-index="qi" collapsible />
+    <AnswerComposer v-if="!selectOnly" :q-index="qi" :dock-target-id="dockTargetId" collapsible />
 
     <!-- 底部哨兵：进视口即「已看到」该题（兼容超长题） -->
     <div
-      :ref="(el) => setSentinelRef(el as HTMLElement | null, qi)"
+      :ref="(el) => bindElement(sentinels, setSentinelRef, qi, el as HTMLElement | null)"
       class="q-sentinel"
       :data-q-sentinel="qi"
       aria-hidden="true"

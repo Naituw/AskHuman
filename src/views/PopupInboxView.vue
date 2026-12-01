@@ -189,6 +189,7 @@ function joinNoteFind(participant: FindParticipant) {
 interface InboxVisit {
   key: string;
   representative: string;
+  questionId: string | null;
   members: readonly PopupMemberEntry[];
 }
 const visits = computed<InboxVisit[]>((previous) => {
@@ -210,14 +211,14 @@ const visits = computed<InboxVisit[]>((previous) => {
     const representative = entries.find(member => member.id === logicalRepresentative)?.id
       ?? entries.find(member => member.id === prior?.representative)?.id ?? entries[0]?.id ?? logicalRepresentative;
     const priorMembers = prior?.members;
-    return { key, representative,
+    return { key, representative, questionId: row && row.noteIds.length ? row.askId : null,
       members: priorMembers?.length === entries.length && priorMembers.every((member, index) => member === entries[index]) ? priorMembers : entries };
   });
 });
 function bindVisits(keys: ReadonlyMap<string, string>, requests: readonly PopupInboxRequest[]) {
   const noteKeys = new Set<string>();
   for (const request of requests) {
-    if (inboxKind(request) === "note") noteKeys.add(keys.get(request.requestId)!);
+    if (usesVisitFind(request)) noteKeys.add(keys.get(request.requestId)!);
   }
   const liveKeys = new Set(keys.values());
   for (const key of remembered.keys()) if (!liveKeys.has(key)) remembered.delete(key);
@@ -259,6 +260,10 @@ function bindVisits(keys: ReadonlyMap<string, string>, requests: readonly PopupI
     visitFind.dispose();
     noteVisitFinds.delete(key);
   }
+}
+function usesVisitFind(request: PopupInboxRequest) {
+  const kind = inboxKind(request);
+  return kind === "note" || (kind === "ask" && projection.value.byMember.get(request.requestId)!.sessionKey !== null);
 }
 watch([mounted, projection], () => reconcilePresentation({ kind: "registry" }), { immediate: true });
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
@@ -377,7 +382,7 @@ function restoreFocus(id: string) {
   } else {
     // On a group page the field that takes the focus is the open card's, whichever note that is.
     const page = noteGroup.page.value;
-    focusRestorers.get(page?.representativeId === id ? noteGroup.openId.value ?? id : id)?.();
+    focusRestorers.get(page?.representativeId === id && page.askId === null ? noteGroup.openId.value ?? id : id)?.();
   }
 }
 // Files dragged over the window (docs/specs/popup-inbox-collapse.md C28–C32): one window-level controller routes them to any
@@ -543,12 +548,12 @@ async function requestPreview(id: string, open: boolean, extent?: number, finish
 function scopeFor(id: string): PopupScope {
   let scope = scopes.get(id);
   if (!scope) {
-    const visitFind = inboxKind(requests.value.find(request => request.requestId === id)!) === "note"
+    const visitFind = usesVisitFind(requests.value.find(request => request.requestId === id)!)
       ? noteVisitFinds.get(visitKeys.value.get(id)!) : undefined;
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
-      windowInput: computed(() => active.value === id),
+      windowInput: computed(() => active.value === id && (noteGroup.page.value?.askId !== id || readyIds.has(id))),
       group: noteGroup.linkFor(id),
       noteFind: visitFind && {
         session: shallowRef(visitFind.session), join: joinNoteFind,
@@ -1493,7 +1498,7 @@ onBeforeUnmount(() => {
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key)) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

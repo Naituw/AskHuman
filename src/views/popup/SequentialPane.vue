@@ -8,9 +8,13 @@ import TodoAddRow from "./TodoAddRow.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 import { optionDisplayText } from "./optionDisplay";
 
+import type { NoteMemberAttrs } from "./noteGroupLink";
+
+defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
 const { t } = useI18n();
 const {
   request,
+  findPrefix,
   showQuestionHeader,
   showDescription,
   questionAsMessage,
@@ -42,6 +46,7 @@ const {
     v-if="showQuestionHeader"
     :ref="(el) => (qHeaderRef = el as HTMLElement | null)"
     class="q-header"
+    v-bind="memberAttrs"
     :class="{ 'with-divider': showDescription }"
   >
     <svg class="q-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -54,21 +59,21 @@ const {
 
   <!-- 当前问题区（上一个/下一个左右滑动） -->
   <Transition :name="transitionName" mode="out-in" @after-enter="onQuestionEntered">
-    <div class="question-pane" :key="current">
+    <div class="question-pane" :key="current" v-bind="memberAttrs">
       <!-- A question that stands in for the Message is drawn by MessageSection, above the files. -->
       <MarkdownContent
         v-if="!questionAsMessage && request?.isMarkdown && !viewSource && currentQuestion?.message"
         v-annotation-root="annotationTarget === 'question'"
         :source="currentQuestion.message"
         :base-directory="projectPath"
-        :data-find-seg="`q-${current}-msg`"
+        :data-find-seg="`${findPrefix}q-${current}-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       />
       <pre
         v-else-if="!questionAsMessage && currentQuestion?.message"
         v-annotation-root="annotationTarget === 'question'"
         class="plain-body"
-        :data-find-seg="`q-${current}-msg`"
+        :data-find-seg="`${findPrefix}q-${current}-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       >{{ currentQuestion?.message }}</pre>
 
@@ -91,7 +96,7 @@ const {
             <span class="label">
               <span v-if="liveTodoOptions && opt.todoId" class="todo-option-badge" data-find-skip>TODO</span>
               <span v-if="opt.recommended" class="rec-badge" data-find-skip><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>
-              <span :data-find-seg="`q-${current}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
+              <span :data-find-seg="`${findPrefix}q-${current}-opt-${i}`">{{ optionDisplayText(opt, liveTodoOptions, t("popup.todos.optionPrefix")) }}</span>
               <span
                 v-if="liveTodoOptions && opt.todoId && opt.todoAttachments?.length"
                 class="todo-attachment-badge"
@@ -105,7 +110,7 @@ const {
         <TodoAddRow v-if="todoAddRowIndex(current) >= currentQuestion.predefinedOptions.length" />
       </div>
 
-      <AnswerComposer v-if="!selectOnly" :q-index="current" />
+      <AnswerComposer v-if="!selectOnly" :q-index="current" :dock-target-id="dockTargetId" />
     </div>
   </Transition>
 </template>

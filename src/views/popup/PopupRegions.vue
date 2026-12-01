@@ -2,7 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { type PopupContext, type PopupMemberEntry } from "./context";
-import { noteMemberOf } from "./noteGroupLink";
+import { noteMemberOf, type NoteMemberAttrs } from "./noteGroupLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
 import { frozenMainStyle } from "./usePreviewDivider";
@@ -29,6 +29,7 @@ import "./popup.css";
 
 const props = defineProps<{
   members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind;
+  questionId?: string | null;
   // Undefined uses the standalone core, null means an inbox visit has no owner, and a string names the owner.
   previewOwnerId?: string | null;
   answerShown?: boolean;
@@ -39,8 +40,16 @@ const representative = computed(() => props.members.find(member => member.id ===
 const page = computed(() => representative.value.contexts.ctx);
 const readyMembers = computed(() => props.members.filter(({ contexts: { ctx } }) => ctx.request.value || ctx.confirmRequest.value));
 const readyRepresentative = computed(() => readyMembers.value.find(member => member.id === props.representativeId));
-// Loading and errors occupy the page only before its first card.
-const hasDisplayedCard = computed((displayed = false) => displayed || readyMembers.value.length > 0);
+const actionRepresentative = computed(() => props.questionId
+  ? readyMembers.value.find(member => member.id === props.questionId)
+  : readyRepresentative.value);
+const face = computed<PopupMemberEntry | undefined>(previous => actionRepresentative.value ?? (props.questionId
+  ? readyMembers.value.find(member => member.id === previous?.id) ?? readyMembers.value[0]
+  : undefined));
+const facePage = computed(() => face.value?.contexts.ctx ?? page.value);
+const waitingForQuestion = computed(() => !!props.questionId && !actionRepresentative.value);
+const questionError = computed(() => props.members.find(member => member.id === props.questionId)?.contexts.ctx.loadError.value);
+const hasDisplayedCard = computed(() => readyMembers.value.length > 0);
 
 const contentEl = ref<HTMLElement | null>(null);
 function setContentRef(el: HTMLElement | null) {
@@ -87,15 +96,22 @@ function onMarkdownContentUpdated(event: Event) {
   page.value.refreshFind();
 }
 
-const regions = computed(() => readyMembers.value.map(member => ({ ...member, ctx: member.contexts.ctx })));
-const flatNotes = computed(() => page.value.onGroupPage.value);
+const regions = computed(() => readyMembers.value.map(member => {
+  const ctx = member.contexts.ctx;
+  const memberAttrs: NoteMemberAttrs | undefined = !ctx.isNote.value && ctx.onGroupPage.value
+    ? { "data-note-member": member.id } : undefined;
+  return { ...member, ctx, memberAttrs };
+}));
+// A mixed visit adopts its flat layout with the second visible card.
+const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
 // Vue's disabled Teleports still resolve the target when they mount.
 const noteDockTargetId = props.visitFind ? props.members[0].contexts.ctx.composerDockTargetId : undefined;
 const dockOwner = computed(() => renderedCores.value.find(ctx => ctx.dockedComposerQ.value !== null) ?? page.value);
-const development = computed(() => page.value.request.value?.message.development);
+const development = computed(() => facePage.value.request.value?.message.development);
 
 const visitLayout = computed(() => ({
   ids: readyMembers.value.map(member => member.id),
+  questionId: props.questionId,
   flat: flatNotes.value,
   shown: !!props.visitFind && props.answerShown === true,
 }));
@@ -107,29 +123,29 @@ const { replyIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown,
     for (const id of ids) readyMembers.value.find(member => member.id === id)!.contexts.ctx.suppressInitialComposerFocus();
   }, syncScroll,
 );
-watch(page, ctx => {
+watch(facePage, ctx => {
   if (props.visitFind && contentEl.value) ctx.syncContentScrollTop(contentEl.value.scrollTop);
 }, { flush: "post" });
 
 function onScroll(event: Event) {
   const top = contentEl.value!.scrollTop;
   if (consumeLayoutScroll(top)) syncScroll(top);
-  else page.value.onScroll(event);
+  else facePage.value.onScroll(event);
 }
 function onContentWheel(event: WheelEvent) {
   clearScrollMark();
-  page.value.onContentWheel(event);
+  facePage.value.onContentWheel(event);
 }
 
 const previewOwner = computed(() => props.previewOwnerId == null
-  ? representative.value
+  ? face.value!
   : readyMembers.value.find(member => member.id === props.previewOwnerId)!);
 const shownPreview = computed(() => {
   if (props.previewOwnerId === undefined) return page.value.previewLayout.value;
   const allocation = representative.value.scope!.layout!.value;
   return {
     side: props.previewOwnerId !== null && allocation && allocation.previewWidth > 0 ? allocation.limited ? "inside" : "right" : "closed",
-    mainWidth: allocation?.mainWidth ?? page.value.previewLayout.value.mainWidth,
+    mainWidth: allocation?.mainWidth ?? facePage.value.previewLayout.value.mainWidth,
     revision: allocation?.revision ?? 0,
   } as const;
 });
@@ -142,8 +158,8 @@ const shellStyle = computed(() => {
     : fixed ? `${allocation!.mainWidth}px` : "minmax(0, 1fr)",
     gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: open ? "'main divider preview'" : "'main'" };
 });
-const mainTransitionStyle = computed(() => frozenMainStyle(page.value.previewTransition.value));
-const find = computed(() => props.visitFind ? props.visitFind.session : page.value.find.value);
+const mainTransitionStyle = computed(() => frozenMainStyle(facePage.value.previewTransition.value));
+const find = computed(() => props.visitFind ? props.visitFind.session : facePage.value.find.value);
 </script>
 
 <template>
@@ -159,10 +175,10 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
     :shell-style="shellStyle"
     :flat-notes="flatNotes"
     :main-transition-style="mainTransitionStyle"
-    :cmd-held="page.cmdHeld.value"
-    :note-find-interaction="page.noteFindInteraction"
-    :on-drop="page.onDrop"
-    :on-background-click="page.onBackgroundClick"
+    :cmd-held="facePage.cmdHeld.value"
+    :note-find-interaction="facePage.noteFindInteraction"
+    :on-drop="facePage.onDrop"
+    :on-background-click="facePage.onBackgroundClick"
     :set-content-ref="setContentRef"
     :on-scroll="onScroll"
     :on-content-wheel="onContentWheel"
@@ -172,45 +188,45 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
     :on-markdown-content-updated="onMarkdownContentUpdated"
   >
     <template #flash-overlay>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
-        <div v-if="page.flashing.value" class="flash-overlay" aria-hidden="true"></div>
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
+        <div v-if="facePage.flashing.value" class="flash-overlay" aria-hidden="true"></div>
       </MemberProvider>
     </template>
     <template #drop-hint>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <!-- Files over the answer area (inbox): a dashed frame and a pill that says where they will go. -->
         <Transition name="drop-hint">
-          <div v-if="page.dropHint.value" class="drop-hint" aria-hidden="true"><span>{{ page.dropHint.value }}</span></div>
+          <div v-if="facePage.dropHint.value" class="drop-hint" aria-hidden="true"><span>{{ facePage.dropHint.value }}</span></div>
         </Transition>
       </MemberProvider>
     </template>
     <template #navbar>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <PopupNavbar />
       </MemberProvider>
     </template>
     <template #notices>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <!-- A question that came through away mode says why, with a one-click way out (spec D21). -->
-        <EscalatedNotice v-if="!page.isConfirm.value" />
+        <EscalatedNotice v-if="!facePage.isConfirm.value" />
         <!-- A question that came up with what an abandoned ask of the same question was holding says so (docs/specs/popup-draft-on-cancel.md D7). -->
-        <DraftNotice v-if="!page.isConfirm.value" />
+        <DraftNotice v-if="!facePage.isConfirm.value" />
       </MemberProvider>
     </template>
     <template #find-bar>
       <FindBar v-if="visitFind && find.findActive.value && find.findScope.value === 'question'"
         :find="find" :preview-open="previewOwnerId != null" />
-      <MemberProvider v-else-if="!visitFind && readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-else-if="!visitFind && face" :key="face.id" :contexts="face.contexts">
         <FindBar v-if="find.findActive.value && find.findScope.value === 'question'"
-          :find="find" :preview-open="page.previewOpen.value" />
+          :find="find" :preview-open="facePage.previewOpen.value" />
       </MemberProvider>
     </template>
     <template #status>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
-        <p v-if="page.submissionError.value && !page.onGroupPage.value" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: page.submissionError.value }) }}</p>
+        <p v-if="facePage.submissionError.value && !facePage.noteOnGroupPage.value" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: facePage.submissionError.value }) }}</p>
         <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
-        <p v-if="page.dropNotice.value" class="drop-notice" :data-level="page.dropNotice.value.level" :role="page.dropNotice.value.level === 'warn' ? 'alert' : 'status'">{{ page.dropNotice.value.text }}</p>
+        <p v-if="facePage.dropNotice.value" class="drop-notice" :data-level="facePage.dropNotice.value.level" :role="facePage.dropNotice.value.level === 'warn' ? 'alert' : 'status'">{{ facePage.dropNotice.value.text }}</p>
       </MemberProvider>
     </template>
     <template #content>
@@ -219,24 +235,28 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
         <NoteBody v-else-if="member.ctx.isNote.value" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
-          <MessageSection />
-          <QuestionCards v-if="member.ctx.verticalMode.value" />
-          <SequentialPane v-else />
+          <MessageSection :member-attrs="member.memberAttrs" />
+          <QuestionCards v-if="member.ctx.verticalMode.value" :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
+          <SequentialPane v-else :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
         </template>
       </MemberProvider>
-      <MemberProvider v-if="readyRepresentative && !page.isConfirm.value && (!development || development.testProfile)"
-        :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <p v-if="waitingForQuestion && questionError" class="status-error question-status" role="alert">
+        {{ t("popup.loadError", { msg: questionError }) }}
+      </p>
+      <p v-else-if="waitingForQuestion" class="status-loading question-status" role="status">{{ t("popup.loading") }}</p>
+      <MemberProvider v-if="actionRepresentative && !page.isConfirm.value && (!development || development.testProfile)"
+        :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <TodoSection />
       </MemberProvider>
     </template>
     <template #composer-dock>
-      <ComposerDock v-if="noteDockTargetId" :owner="dockOwner" :target-id="noteDockTargetId" />
-      <MemberProvider v-else-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <ComposerDock v-if="noteDockTargetId && !waitingForQuestion" :owner="dockOwner" :target-id="noteDockTargetId" />
+      <MemberProvider v-else-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <ComposerDock v-if="!page.isConfirm.value" :owner="page" :target-id="page.composerDockTargetId" />
       </MemberProvider>
     </template>
     <template #armed-bar>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <!-- A quick-reply directive waits here until Send (spec D19). -->
         <ArmedDirectiveBar v-if="!page.isConfirm.value" />
       </MemberProvider>
@@ -255,12 +275,12 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
       </MemberProvider>
     </template>
     <template #footer>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <PopupFooter />
       </MemberProvider>
     </template>
     <template #preview>
-      <MemberProvider v-if="previewOwnerId != null || readyRepresentative" :key="previewOwner.id" :contexts="previewOwner.contexts">
+      <MemberProvider v-if="previewOwnerId != null || face" :key="previewOwner.id" :contexts="previewOwner.contexts">
         <PopupMemberPreview :layout="shownPreview" />
       </MemberProvider>
     </template>
@@ -271,7 +291,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
       </MemberProvider>
     </template>
     <template #overlays>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+      <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <PopupOverlays />
       </MemberProvider>
     </template>
@@ -279,5 +299,6 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
 </template>
 
 <style scoped>
+.question-status { margin: var(--space-2) 0; }
 .popup-connection-notice { margin: 0; padding: 8px 14px; color: var(--text-secondary); font-size: 12px; }
 </style>

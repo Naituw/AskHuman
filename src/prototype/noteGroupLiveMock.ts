@@ -86,6 +86,7 @@ interface Live {
   items: PopupInboxRequest[];
   params: LiveParams;
   add(index: number): void;
+  addQuestion(index: number): void;
   /** The request ended elsewhere: the popup is told as the daemon does (`keepDraft`: the caller went away). */
   end(id: string, keepDraft?: boolean): Promise<void>;
   /** A note whose send is turned away with this message (what a failed send is), until it is cleared. */
@@ -102,12 +103,12 @@ declare global {
   interface Window { __ng: Live }
 }
 
-function initPayload(request: PopupInboxRequest, theme: "light" | "dark"): PopupInit {
+function initPayload(request: PopupInboxRequest, theme: "light" | "dark", verticalQuestions = false): PopupInit {
   return {
     callerCwd: PROJECT, interaction: request.interaction, theme, alwaysOnTop: false, sourceName: "Codex",
     project: PROJECT, projectName: "AskHuman", agentKind: request.agentKind, agentPid: 4242,
     agentConsoleSessionId: "live-session", agentSessionId: request.agentSessionId, agentSessionTitle: request.agentSessionTitle,
-    language: "zh", speechLanguage: "auto", speechShortcut: "", popupSubmitKey: "cmdEnter", verticalQuestions: false,
+    language: "zh", speechLanguage: "auto", speechShortcut: "", popupSubmitKey: "cmdEnter", verticalQuestions,
     perf: false, perfAutodismiss: false, warm: false, createdAtMs: request.createdAtMs,
   } as PopupInit;
 }
@@ -117,6 +118,8 @@ interface LiveOverrides {
   items: PopupInboxRequest[];
   commands?: Record<string, (args: unknown) => unknown>;
   createNote?: (index: number) => PopupInboxRequest;
+  createQuestion?: (index: number) => PopupInboxRequest;
+  verticalQuestions?: boolean;
   waitForInit?: (id: string) => Promise<void> | undefined;
   waitForSubmit?: (id: string) => Promise<void> | undefined;
   todos?: TodoEntry[];
@@ -125,13 +128,14 @@ interface LiveOverrides {
 export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): void {
   const items = overrides?.items ?? Array.from({ length: params.n }, (_, i) => makeNote(i + 1, params));
   if (!overrides && params.company) items.push(question(1), makeNote(90, params, "other-session"));
+  function add(request: PopupInboxRequest) {
+    items.push(request);
+    void emit("popup-inbox-show", request);
+  }
   const live: Live = {
     calls: [], unmocked: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
-    add(index) {
-      const request = overrides?.createNote?.(index) ?? makeNote(index, params);
-      items.push(request);
-      void emit("popup-inbox-show", request);
-    },
+    add: index => add(overrides?.createNote?.(index) ?? makeNote(index, params)),
+    addQuestion: index => add(overrides?.createQuestion?.(index) ?? question(index)),
     async end(id, keepDraft = false) {
       const at = items.findIndex(item => item.requestId === id);
       if (at >= 0) items.splice(at, 1);
@@ -174,7 +178,8 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
       case "popup_init": {
         const request = items.find(item => item.requestId === requestId) ?? items[0];
         const ready = overrides?.waitForInit?.(request.requestId);
-        return ready ? ready.then(() => initPayload(request, params.theme)) : initPayload(request, params.theme);
+        const payload = () => initPayload(request, params.theme, overrides?.verticalQuestions);
+        return ready ? ready.then(payload) : payload();
       }
       case "submit_popup": return (async () => {
         // As the host does: the answer is taken, and the request ends a moment later.

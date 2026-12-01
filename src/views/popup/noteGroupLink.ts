@@ -95,6 +95,7 @@ export interface NoteGroupNoteList {
 }
 
 export const memberFindPrefix = (id: string) => `${id}:`;
+export type NoteMemberAttrs = { "data-note-member": string; "data-sent"?: string };
 
 export function noteMemberOf(node: EventTarget | null): string | null {
   const element = node instanceof Text ? node.parentElement : node instanceof Element ? node : null;
@@ -105,8 +106,10 @@ export function noteMemberOf(node: EventTarget | null): string | null {
 export const REPLY_PRIMARY = "[data-reply-primary]";
 
 export interface NoteGroupLink {
-  /** This request's card is on the group page that is open. */
+  /** This request belongs to the displayed multi-card page. */
   readonly onPage: Readonly<Ref<boolean>>;
+  /** This request is one of the displayed page's notes. */
+  readonly onNotePage: Readonly<Ref<boolean>>;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**
