@@ -38,9 +38,13 @@ extension View {
     /// screen of a folding phone has 20 pt on the left and none on the right, where its vertical bar is. A written-in
     /// 16 leaves a gap on the right that the system's pages do not have, and is 4 pt short on the left.
     ///
-    /// From iOS 27.1 the system hands the margins out (`ContentMarginGuide.container`; its documentation says to
-    /// apply the guide instead of writing the values into a layout). Before that there is no vertical bar, and
-    /// `fallback`, the margin the page had, stands in for it.
+    /// From iOS 27.1 the system hands the margins out (`ContentMarginGuide.container`). They are read here and put in as
+    /// padding, not given back to the system with `contentMargins(for:edges:)`: that modifier narrows the content only
+    /// when it is placed and still measures it at the full width. Whatever wraps its text is then measured too short
+    /// and placed too tall, so the scroll view around a page (or a bar) is shorter than its content, and the last part
+    /// of the page can never be scrolled into view. Padding is part of the measuring as well as of the placing.
+    /// Before 27.1 there is no vertical bar, and `fallback`, the margin the page had, stands in for it; so it does for
+    /// the first layout from 27.1 on, until the margins have been read.
     ///
     /// Put it where the padding at the sides of a page, a bar or a strip was. On a page, put it outside
     /// `readableWidth()`, so that the margins are taken from the container's edges.
@@ -54,10 +58,26 @@ private struct PageMargins: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 27.1, *) {
-            content.contentMargins(for: .container, edges: .horizontal)
+            content.modifier(SystemPageMargins(fallback: fallback))
         } else {
             content.padding(.horizontal, fallback)
         }
+    }
+}
+
+/// The margins of `ContentMarginGuide.container`, read from the geometry of the view and applied as padding.
+@available(iOS 27.1, *)
+private struct SystemPageMargins: ViewModifier {
+    let fallback: CGFloat
+    @State private var margins: EdgeInsets?
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, margins?.leading ?? fallback)
+            .padding(.trailing, margins?.trailing ?? fallback)
+            .onGeometryChange(for: EdgeInsets.self) { proxy in
+                proxy.contentMargins(for: .container, edges: .horizontal)
+            } action: { margins = $0 }
     }
 }
 

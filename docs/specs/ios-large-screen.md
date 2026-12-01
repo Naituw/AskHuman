@@ -206,7 +206,7 @@ iPhone 16–20pt；Duo 外屏左 20、右 0（右边是竖条，安全区已让�
 
 | 项 | 决定 | 来源 |
 |---|---|---|
-| 写法 | `Views/Common/ListDetail.swift` 的 `pageMargins(fallback:)`：iOS 27.1+ 用系统给的 `contentMargins(for: .container, edges: .horizontal)`（`ContentMarginGuide.container`；文档说它就是系统的布局边距，Duo 上可以不对称，要求读它而不是把数值写进布局），更早的系统用 `fallback`（原来写的 16 / 12 / 20）。不自己算 `max(安全区, 常量)`，不读私有 `layoutMargins`，不往容器外层注入（27.1 以前走 SwiftUI `TabView`，注入覆盖不到）。`scenePadding` 在外屏给 16，不能用 | agent 设计 |
+| 写法 | `Views/Common/ListDetail.swift` 的 `pageMargins(fallback:)`：iOS 27.1+ 读系统给的 `ContentMarginGuide.container`（文档说它就是系统的布局边距，Duo 上可以不对称，要求读它而不是写死数值），**用 `GeometryProxy.contentMargins(for: .container, edges: .horizontal)` 读出，再用显式的 `.padding(.leading / .trailing)` 应用**，不用系统的 `contentMargins(for:edges:)` 修饰符（它量宽有误，见下「2026-12-01 修订」）；更早的系统用 `fallback`（原来写的 16 / 12 / 20）。不自己算 `max(安全区, 常量)`，不读私有 `layoutMargins`，不往容器外层注入（27.1 以前走 SwiftUI `TabView`，注入覆盖不到）。`scenePadding` 在外屏给 16，不能用 | agent 设计；2026-12-01 起改为读值再 padding（用户定） |
 | 范围 | 页面（提问、确认、请求的加载与缺失、Agent 详情、任务进度、历史详情、会话回看、引导页）、底栏与条带（回答栏、确认栏、插话栏、待办添加栏、离开条、已结束条）、sheet 内容（离开模式、配对、批注编辑、Markdown 预览）。约 20 处一次改完，保证同一屏内各处互相对齐 | 用户定 |
 | 位置 | 页面上放在 `readableWidth()` **外面**：边距按容器边缘取。放进去的话，宽窗口里被限宽居中的一栏不挨着容器边缘，系统会给对称的 16，竖条旁又会空出来。纵向仍是原来的 `.padding(.vertical)` | agent 设计 |
 | 旧系统 | iOS < 27.1 保持常量（16 / 12），零变化。已知限制：iPad、Pro Max 这类系统边距为 20 的机型在旧系统上仍是 16 | 用户定 |
@@ -221,3 +221,31 @@ sheet 本身的左缘在 8pt，里面左 24、右 382。内屏竖屏 20 / 20，�
 离开条的左右缘与收件箱列表卡片比。只有系统边距不是 16 的、列表占满窗口的手机尺寸窗口（Duo 外屏）才能分出新旧，其余窗口与
 iOS 27.1 以前跳过；`pageMargins()` 改回写死 16 时它在外屏上会红（`away-strip` 16 ≠ 20）。新写 `ScrollView` 页面、底栏、条带或
 sheet 内容时，左右边距用 `pageMargins()`，不要写 `.padding()` / `.padding(.horizontal, 16)`；`List` 自己拿系统边距，不用加。
+
+**2026-12-01 修订：系统的边距修饰符量宽有误，页面滑不到最底**。用户报告：iOS 上收到带 Markdown 的消息，滑到最下面滑不到底，
+`ScrollView` 的 contentSize 比内容矮。
+
+- **根因**：iOS 27.1 起的 `contentMargins(for: .container, edges: .horizontal)`（原来 `pageMargins()` 用的）**只在摆放时**把内容收窄到
+  「宽度 − 边距」，**测量仍按整宽**。折行多的内容（长 Markdown 消息、长选项）按整宽量得偏矮，摆放时变窄、折行更多，实际比量到的高；
+  `ScrollView` 只按量到的高度定 contentSize，最底下一截永远滑不进视口，被底栏盖着；底栏上的按钮也停在「下一题」，到不了「发送」
+  （要看到最后一题才变）。`RequestRoom` 的 `fixedSize`（`ios-session-history.md` §7.3）让当前提问按它自己要的高度摆，
+  错位因此表现为溢出而不是压扁。所有用 `pageMargins()` 的页面、底栏与条带都有这个错位，请求页最明显（卡片多、折行多、底栏盖着）；
+  没有底栏的历史详情页在最大字号下也量到最后一行文字落在内容区下沿之外。
+- **实测**（同一份带长选项的请求，原生渲染；18.5 与 26.2 上用 Web 渲染的 L 与最大字号也是 0）：最后一张卡片藏在底栏后面的高度（pt，0 = 正常）。
+
+  | 系统 · 设备 | L（默认） | XL | XXL | 最大辅助字号 |
+  |---|---|---|---|---|
+  | iOS 18.5 · iPhone 16 Pro | 0 | 0 | 0 | 0 |
+  | iOS 26.2 · iPhone 17 Pro | 0 | 0 | 0 | 0 |
+  | iOS 27.1 · Duo | 43 | 144 | 78 | 796 |
+  | iOS 27.2 · Duo | 43 | 144 | 78 | 未测 |
+
+  改成读值再 padding 之后，27.1 的 Duo 上四档是 −1 / 0 / 0 / 0。iOS 27.1 以前没有这个修饰符，走 `fallback` 的普通 padding，
+  测量与摆放同宽，不受影响，那一支的代码没有变。
+- **做法**：见上表「写法」，27.1+ 读出系统边距、自己 `.padding`。首个布局先用 `fallback`，读到之后换成系统值：从首个布局到最终布局约 20 ms，
+  与系统修饰符那边相当（它的首个布局也不是最终宽度，466 → 362 pt，约 17 ms 后到位）；从挂上滚动视图起逐帧采样，没有错位的帧。
+  不要把边距交还给系统的 `contentMargins(for:edges:)` 修饰符，除非先确认它的测量也扣了边距（`ContentMarginGuide` 的文档没有提这一点，
+  这里只记观察到的行为）。
+- **回归**：`AskHumanOptionLayoutUITests.testTheLastCardCanBeScrolledOutFromUnderTheBar`：`optionWrap` 请求在最大辅助字号下上滑到头，
+  页面里没有元素落在 `ScrollView` 内容末端之下，最后一个选项在底栏之上。去掉修复后它在 Duo 27.2 上红（内容末端之下 100 pt）；27.1 以前量宽
+  没有错，它照常通过，所以只在 27.1 以上的 Duo 模拟器上分得出新旧。用最大字号是因为无障碍树里的元素框紧贴文字，错位要大过卡片下沿的留白才量得出。
