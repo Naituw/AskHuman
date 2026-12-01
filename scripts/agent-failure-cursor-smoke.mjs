@@ -7,6 +7,11 @@
 // Covers docs/specs/agent-failure-inbox.md: the daemon notices a turn Cursor gave up on from its
 // log alone, shows one card, keeps that card across a daemon replacement without being held up by
 // it, and withdraws it when the Agent moves on.
+//
+// The log root has the layout of a Cursor left running for days: the log lives under its original
+// launch directory, and two launch directories that are newer by name stay empty (the 2026-12-01
+// incident of that spec, where the follower watched nothing). SMOKE_NEWER_EMPTY_LAUNCHES=<n> sets
+// how many; 0 gives the plain layout, so a failure can be attributed to the layout alone.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -26,6 +31,10 @@ const logDirectory = path.join(logs, "20261103T000000", "window1", "exthost", "a
 const logFile = path.join(logDirectory, "Cursor Structured Logs.log");
 const cardsFile = path.join(ah, "state", "failure-cards.json");
 for (const directory of [home, ah, logDirectory]) fs.mkdirSync(directory, { recursive: true });
+const newerEmptyLaunches = Number(process.env.SMOKE_NEWER_EMPTY_LAUNCHES ?? 2);
+assert.ok(Number.isInteger(newerEmptyLaunches) && newerEmptyLaunches >= 0 && newerEmptyLaunches < 100, "SMOKE_NEWER_EMPTY_LAUNCHES is a small count");
+for (let index = 1; index <= newerEmptyLaunches; index++) fs.mkdirSync(path.join(logs, `20261104T${String(index).padStart(6, "0")}`));
+console.log(`log root: the running launch and ${newerEmptyLaunches} newer empty launch director${newerEmptyLaunches === 1 ? "y" : "ies"}`);
 fs.copyFileSync(original, binary); fs.chmodSync(binary, 0o700);
 fs.writeFileSync(logFile, '2026-11-03 05:00:00.000 [info] {"message":"unrelated"}\n');
 const env = { ...process.env };

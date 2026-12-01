@@ -538,6 +538,10 @@ Grok 仅错误，Antigravity 不宣称支持；Codex CLI 只读观察共享服�
 与卡文本和 `retries=0` 一致。
 
 下一步：
+- [ ] 2026-12-01 的选日志修复（[规格 §10](specs/agent-failure-inbox.md#10-日志选择不再依赖启动目录名2026-12-01)）已通过
+  单测与隔离冒烟，**待装为日常版**：此前日常 daemon 自 11-27 起什么都没盯着。装机后下一次自然的 Cursor 出错要核对
+  `daemon.log` 有 `cursor log: failed turn …` 且出了卡；若日志里出现 `no structured log has been followed` 说明日志布局
+  又变了。Cursor 永不实测。
 - [ ] Cursor 出错卡只剩一条路径没有单独核实：**回答挂着的提问之后**立刻出现（上面三次里有没有碰到没单独查）。
   等下一次自然出错时顺手看一眼（Cursor 永不实测），核实后写回这里。
 - [ ] 已知边界（规格 §4.2、§3）：会话已被挤出 registry「最近结束」列表（10 条）时对应失败不出卡；进程在回合中途消失
