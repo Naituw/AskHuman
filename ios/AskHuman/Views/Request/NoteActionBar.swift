@@ -40,7 +40,12 @@ struct NoteActionBar: View {
             .annotationBadge(count: annotationCount, dimmed: !allowsAnnotations)
         }
         .pageMargins()
-        .padding(.vertical, 10)
+        // The floating bar has no padding above its controls: a button on a `safeAreaBar` takes every tap on the
+        // bar's own frame in its column, padding included (the system styles do, and so does a style that draws
+        // a shape), so a tap meant for the card above, up to 10 pt over the button, would press it. The gap
+        // above is the page's: its content ends that much higher (`NotePage`). The classic bar keeps its padding.
+        .padding(.top, BottomBar.floats ? 0 : 10)
+        .padding(.bottom, 10)
         .classicBarBacking()
     }
 
