@@ -1229,6 +1229,17 @@ impl AgentRegistry {
             .count()
     }
 
+    /// Whether any session of `kind` is working. Read-only and cheap: unlike [`Self::snapshot`] it
+    /// refreshes no native titles and detects no terminals, so a background watcher can ask it
+    /// without reading any agent's own files.
+    pub fn has_working(&self, kind: AgentKind) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .any(|r| r.kind == kind && r.state == AgentState::Working)
+    }
+
     /// 空闲 agent 数（菜单栏状态展示用；不参与空闲退出判定）。
     pub fn idle_count(&self) -> usize {
         let inner = self.inner.lock().unwrap();
@@ -2173,6 +2184,75 @@ mod tests {
             120,
         );
         assert_eq!(r.working_count(), 0);
+    }
+
+    #[test]
+    fn has_working_is_per_kind_and_ignores_idle_and_ended_sessions() {
+        let r = reg();
+        assert!(!r.has_working(AgentKind::Cursor));
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "claude",
+            Some(111),
+            None,
+            100,
+        );
+        assert!(r.has_working(AgentKind::Claude));
+        assert!(
+            !r.has_working(AgentKind::Cursor),
+            "another kind's work does not count"
+        );
+        r.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::SessionStart,
+            "cursor",
+            Some(222),
+            None,
+            100,
+        );
+        assert!(
+            !r.has_working(AgentKind::Cursor),
+            "an idle session is not working"
+        );
+        r.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            "cursor",
+            Some(222),
+            None,
+            110,
+        );
+        assert!(r.has_working(AgentKind::Cursor));
+        r.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnEnd,
+            "cursor",
+            Some(222),
+            None,
+            120,
+        );
+        assert!(!r.has_working(AgentKind::Cursor));
+        r.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::TurnStart,
+            "cursor",
+            Some(222),
+            None,
+            130,
+        );
+        r.apply_event(
+            AgentKind::Cursor,
+            LifecycleEvent::SessionEnd,
+            "cursor",
+            Some(222),
+            None,
+            140,
+        );
+        assert!(
+            !r.has_working(AgentKind::Cursor),
+            "an ended session is not working"
+        );
     }
 
     #[test]

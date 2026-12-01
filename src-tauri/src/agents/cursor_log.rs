@@ -23,9 +23,9 @@ const OUTCOME_MESSAGE: &str = "agent.turn.outcome";
 pub const ROOT_ENV: &str = "ASKHUMAN_CURSOR_LOG_ROOT";
 /// Every Cursor extension log of interest starts with this name.
 const FILE_PREFIX: &str = "Cursor Structured Logs";
-/// Only the newest launches can belong to a running Cursor.
-const LAUNCHES: usize = 2;
-/// Upper bound of tracked files, newest first.
+/// Upper bound of tracked files, most recently written first. A log that ranks below it is not
+/// followed, and when a write lifts it into the bound the file is positioned after that write, so
+/// the line that moved it up is not reported.
 const MAX_FILES: usize = 32;
 /// Bytes read from one file per poll; a larger backlog is caught up over the next polls.
 const MAX_READ: u64 = 1 << 20;
@@ -37,6 +37,10 @@ const MAX_TEXT_CHARS: usize = 320;
 const DISCOVERY_EVERY: Duration = Duration::from_secs(10);
 /// A changed log format is reported at most this often.
 const DRIFT_REPORT_EVERY: Duration = Duration::from_secs(3600);
+/// How long the reader must follow nothing while a Cursor session works before that is reported.
+const BLIND_AFTER: Duration = Duration::from_secs(600);
+/// A reader that stays blind is reported at most this often.
+const BLIND_REPORT_EVERY: Duration = Duration::from_secs(3600);
 
 /// Where Cursor keeps its logs, or `None` when this platform is not supported.
 pub fn default_root() -> Option<PathBuf> {
@@ -173,8 +177,8 @@ pub fn parse_line(line: &str) -> Line {
     })
 }
 
-/// Follows the structured logs of the running Cursor. Files that exist when they are first seen are
-/// positioned at their end: only lines written while this reader runs matter.
+/// Follows the structured logs under Cursor's log root. Files that exist when they are first seen
+/// are positioned at their end: only lines written while this reader runs matter.
 pub struct Tailer {
     root: PathBuf,
     files: HashMap<PathBuf, Position>,
@@ -224,6 +228,12 @@ impl Tailer {
         failures
     }
 
+    /// Whether the log root exists while no structured log is followed: a Cursor may be running
+    /// and writing where this reader does not look.
+    pub fn is_blind(&self) -> bool {
+        self.files.is_empty() && self.root.is_dir()
+    }
+
     /// How many outcome lines could not be understood since the last report; at most hourly.
     pub fn take_malformed(&mut self, now: Instant) -> Option<u64> {
         if self.malformed == 0
@@ -249,6 +259,37 @@ impl Tailer {
             }
         }
         self.files.retain(|path, _| found.contains(path));
+    }
+}
+
+/// Times how long the reader has been blind while a Cursor session works, so a follower that
+/// silently watches nothing (the log layout changed, or the logs moved) leaves a trace. The caller
+/// decides what blind means; this only debounces it and limits how often it is reported.
+#[derive(Default)]
+pub struct BlindSpot {
+    since: Option<Instant>,
+    reported: Option<Instant>,
+}
+
+impl BlindSpot {
+    /// Feed the current observation. Returns how long the reader has been blind once that has
+    /// lasted [`BLIND_AFTER`] and it was not reported within [`BLIND_REPORT_EVERY`]. An
+    /// observation that is not blind starts the wait over.
+    pub fn observe(&mut self, now: Instant, blind: bool) -> Option<Duration> {
+        if !blind {
+            self.since = None;
+            return None;
+        }
+        let blind_for = now.saturating_duration_since(*self.since.get_or_insert(now));
+        if blind_for < BLIND_AFTER
+            || self
+                .reported
+                .is_some_and(|at| now.saturating_duration_since(at) < BLIND_REPORT_EVERY)
+        {
+            return None;
+        }
+        self.reported = Some(now);
+        Some(blind_for)
     }
 }
 
@@ -348,16 +389,18 @@ fn names(dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// `<root>/<launch>/window*/exthost/anysphere.cursor-always-local/Cursor Structured Logs*.log`
-/// of the newest launches, most recently written first.
+/// of every launch, most recently written first.
+///
+/// A launch directory's name says when a Cursor process created it, not whether that process is
+/// the one still running: a Cursor left running for days keeps writing under its original launch
+/// while newer launch directories stay empty. Only the files being written show which logs are
+/// live, so every launch is a candidate and the most recently written files are kept.
 fn structured_log_files(root: &Path) -> Vec<PathBuf> {
-    let mut launches: Vec<(String, PathBuf)> = names(root)
-        .into_iter()
-        .filter(|(name, _)| name.starts_with(|c: char| c.is_ascii_digit()))
-        .collect();
-    launches.sort_by(|a, b| b.0.cmp(&a.0));
-    launches.truncate(LAUNCHES);
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for (_, launch) in launches {
+    for (name, launch) in names(root) {
+        if !name.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
         for (name, window) in names(&launch) {
             if !name.starts_with("window") {
                 continue;
@@ -678,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_launches_and_the_structured_logs_are_followed() {
+    fn every_launch_is_a_candidate_and_only_structured_logs_are_followed() {
         let root = tempfile::tempdir().unwrap();
         let old = window(root.path(), "20261001T000000", "window1_wb0");
         let previous = window(root.path(), "20261101T000000", "window1_wb0");
@@ -689,16 +732,15 @@ mod tests {
         }
         append(&root.path().join("not-a-launch"), "");
         let found = structured_log_files(root.path());
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found.iter().all(|path| path.starts_with(root.path())));
-        assert!(!found
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found
             .iter()
-            .any(|path| path.starts_with(root.path().join("20261001T000000"))));
+            .all(|path| path.file_name().unwrap() == "Cursor Structured Logs.log"));
         let mut tailer = eager(root.path());
         tailer.poll(Instant::now());
         append(
             &old.join("Cursor Structured Logs.log"),
-            &format!("{}\n", error_line("too old")),
+            &format!("{}\n", error_line("oldest launch")),
         );
         append(
             &previous.join("Cursor Tab.log"),
@@ -708,7 +750,153 @@ mod tests {
             &previous.join("Cursor Structured Logs.log"),
             &format!("{}\n", error_line("previous launch")),
         );
-        assert_eq!(texts(tailer.poll(Instant::now())), ["previous launch"]);
+        let mut seen = texts(tailer.poll(Instant::now()));
+        seen.sort();
+        assert_eq!(seen, ["oldest launch", "previous launch"]);
+    }
+
+    #[test]
+    fn a_running_cursors_log_stays_followed_while_newer_launches_stay_empty() {
+        // A Cursor left running for days keeps logging under its original launch, while the
+        // launch directories created after it stay empty.
+        let root = tempfile::tempdir().unwrap();
+        let log = window(root.path(), "20261123T103403", "window1_wb2")
+            .join("Cursor Structured Logs.workspaceId-abc.log");
+        append(&log, &format!("{}\n", error_line("history")));
+        let mut tailer = eager(root.path());
+        assert!(tailer.poll(Instant::now()).is_empty());
+        assert!(!tailer.is_blind());
+
+        // Rediscovery after the empty launches appear must not drop the original log.
+        fs::create_dir(root.path().join("20261124T230951")).unwrap();
+        fs::create_dir(root.path().join("20261127T231606")).unwrap();
+        assert!(tailer.poll(Instant::now()).is_empty());
+        append(
+            &log,
+            &format!("{}\n", error_line("after the empty launches")),
+        );
+        assert_eq!(
+            texts(tailer.poll(Instant::now())),
+            ["after the empty launches"]
+        );
+        assert!(tailer.poll(Instant::now()).is_empty());
+
+        // A reader that only starts once the empty launches exist follows it as well.
+        let mut late = eager(root.path());
+        assert!(late.poll(Instant::now()).is_empty());
+        append(&log, &format!("{}\n", error_line("for a late reader")));
+        assert_eq!(texts(late.poll(Instant::now())), ["for a late reader"]);
+    }
+
+    #[test]
+    fn the_most_recently_written_files_win_across_launches() {
+        let root = tempfile::tempdir().unwrap();
+        let launches = ["20261101T000000", "20261102T000000", "20261103T000000"];
+        let base = SystemTime::now() - Duration::from_secs(86_400);
+        // Written later means a higher index, and the launch names cycle independently of that, so
+        // neither a launch's name nor the order of the directory listing can pick the winners.
+        let total = MAX_FILES + 4;
+        let files: Vec<PathBuf> = (0..total)
+            .map(|index| {
+                let path = window(
+                    root.path(),
+                    launches[index % 3],
+                    &format!("window1_wb{index}"),
+                )
+                .join("Cursor Structured Logs.log");
+                append(&path, "");
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(base + Duration::from_secs(index as u64))
+                    .unwrap();
+                path
+            })
+            .collect();
+        let found = structured_log_files(root.path());
+        let newest_first: Vec<PathBuf> = files[total - MAX_FILES..].iter().rev().cloned().collect();
+        assert_eq!(found, newest_first);
+    }
+
+    #[test]
+    fn a_reader_is_blind_only_when_the_root_exists_and_nothing_is_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut absent = eager(&root.path().join("absent"));
+        absent.poll(Instant::now());
+        assert!(
+            !absent.is_blind(),
+            "no Cursor logs at all is not a blind spot"
+        );
+
+        let mut tailer = eager(root.path());
+        tailer.poll(Instant::now());
+        assert!(tailer.is_blind());
+        fs::create_dir(root.path().join("20261127T231606")).unwrap();
+        tailer.poll(Instant::now());
+        assert!(tailer.is_blind(), "an empty launch gives nothing to follow");
+
+        let log = window(root.path(), "20261123T103403", "window1_wb0")
+            .join("Cursor Structured Logs.log");
+        append(&log, "");
+        tailer.poll(Instant::now());
+        assert!(!tailer.is_blind());
+        fs::remove_file(&log).unwrap();
+        tailer.poll(Instant::now());
+        assert!(
+            tailer.is_blind(),
+            "a log that vanished is no longer followed"
+        );
+    }
+
+    #[test]
+    fn a_blind_reader_is_reported_after_ten_minutes_and_then_at_most_hourly() {
+        let at = |seconds: u64| Duration::from_secs(seconds);
+        let start = Instant::now();
+        let mut spot = BlindSpot::default();
+        assert_eq!(spot.observe(start, false), None);
+        assert_eq!(spot.observe(start, true), None);
+        assert_eq!(spot.observe(start + at(599), true), None);
+        assert_eq!(spot.observe(start + at(600), true), Some(at(600)));
+        assert_eq!(spot.observe(start + at(601), true), None);
+        assert_eq!(spot.observe(start + at(600 + 3599), true), None);
+        assert_eq!(
+            spot.observe(start + at(600 + 3600), true),
+            Some(at(600 + 3600))
+        );
+        assert_eq!(spot.observe(start + at(600 + 3601), true), None);
+    }
+
+    #[test]
+    fn a_reader_that_sees_again_starts_the_ten_minutes_over() {
+        let at = |seconds: u64| Duration::from_secs(seconds);
+        let start = Instant::now();
+        let mut spot = BlindSpot::default();
+        assert_eq!(spot.observe(start, true), None);
+        assert_eq!(spot.observe(start + at(540), true), None);
+        // One observation that is not blind resets the wait.
+        assert_eq!(spot.observe(start + at(541), false), None);
+        assert_eq!(spot.observe(start + at(542), true), None);
+        assert_eq!(spot.observe(start + at(542 + 599), true), None);
+        assert_eq!(spot.observe(start + at(542 + 600), true), Some(at(600)));
+    }
+
+    #[test]
+    fn recovering_does_not_allow_a_second_report_within_the_hour() {
+        let at = |seconds: u64| Duration::from_secs(seconds);
+        let start = Instant::now();
+        let mut spot = BlindSpot::default();
+        spot.observe(start, true);
+        assert_eq!(spot.observe(start + at(600), true), Some(at(600)));
+        // It recovers and goes blind again: the new stretch still has to last ten minutes, and
+        // the hour counts from the previous report.
+        assert_eq!(spot.observe(start + at(700), false), None);
+        assert_eq!(spot.observe(start + at(710), true), None);
+        assert_eq!(spot.observe(start + at(710 + 600), true), None);
+        assert_eq!(
+            spot.observe(start + at(600 + 3600), true),
+            Some(at(600 + 3600 - 710))
+        );
     }
 
     #[test]

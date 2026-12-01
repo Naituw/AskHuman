@@ -16,7 +16,7 @@ pub(super) const CONTINUE_PROMPT: &str = "Inspect why the previous attempt stopp
 /// like any other failed `TurnEnd`. This never talks to Cursor and never starts a request
 /// (`docs/specs/agent-failure-inbox.md` §4).
 pub(super) async fn watch_cursor_log(state: Arc<ServerState>) {
-    use crate::agents::cursor_log::{default_root, Tailer};
+    use crate::agents::cursor_log::{default_root, BlindSpot, Tailer};
     // Project Dev Instances never act on the user's real Cursor.
     if crate::development::session::requires_test_profile() {
         return;
@@ -25,6 +25,7 @@ pub(super) async fn watch_cursor_log(state: Arc<ServerState>) {
         return;
     };
     let mut tailer: Option<Tailer> = None;
+    let mut blind = BlindSpot::default();
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         // Following the log is a few `stat` calls per poll, and only the switch can ask for it. A
@@ -32,6 +33,7 @@ pub(super) async fn watch_cursor_log(state: Arc<ServerState>) {
         // again: what happened meanwhile is not news.
         if !crate::integrations::agent_stop::enabled(AgentKind::Cursor) {
             tailer = None;
+            blind = BlindSpot::default();
             continue;
         }
         let mut current = tailer.take().unwrap_or_else(|| Tailer::new(root.clone()));
@@ -39,10 +41,11 @@ pub(super) async fn watch_cursor_log(state: Arc<ServerState>) {
             let now = std::time::Instant::now();
             let failures = current.poll(now);
             let malformed = current.take_malformed(now);
-            (current, failures, malformed)
+            let following_nothing = current.is_blind();
+            (current, failures, malformed, following_nothing)
         })
         .await;
-        let Ok((current, failures, malformed)) = polled else {
+        let Ok((current, failures, malformed, following_nothing)) = polled else {
             continue;
         };
         tailer = Some(current);
@@ -53,6 +56,16 @@ pub(super) async fn watch_cursor_log(state: Arc<ServerState>) {
         }
         for failure in failures {
             apply_cursor_failure(&state, &failure);
+        }
+        // A reader that follows nothing only matters while a Cursor session could fail, and the
+        // registry is asked only then. `has_working` reads nothing of Cursor's: a full snapshot
+        // would refresh titles from Cursor's own database.
+        let blind_now = following_nothing && state.agents.has_working(AgentKind::Cursor);
+        if let Some(blind_for) = blind.observe(std::time::Instant::now(), blind_now) {
+            log(&format!(
+                "cursor log: no structured log has been followed for {} min while a Cursor session is working; a turn Cursor gives up on would raise no failure card (has the Cursor log layout changed?)",
+                blind_for.as_secs() / 60
+            ));
         }
     }
 }
