@@ -1681,29 +1681,63 @@ mark.popup-find-hit-current,
    would shift the whole row. */
 .footer .btn { white-space: nowrap; }
 
-/* A note group page (docs/specs/agent-note-groups.md): a card's pieces sit in a slot that lays them out as the page does,
-   and the floating layers of the cards share one host that takes no box of its own. */
-.note-group-card { display: flex; flex-direction: column; }
-/* One column wide, except that a card's quiet "reply to this one" shares the line of the message's small tools (copy, source), so
-   that the reply sits right under its own message and not halfway to the next card. The field and the waiting bubble take a
-   line of their own. */
-.note-group-slot { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; column-gap: var(--space-2); row-gap: var(--space-3); }
-.note-group-slot > * { grid-column: 1 / -1; }
-.note-group-slot > .msg-tools { grid-column: 2; align-self: center; margin-top: calc(-1 * var(--space-2)); margin-bottom: 0; }
-.note-group-slot > .ng-reply { margin-top: calc(-1 * var(--space-2)); }
-.note-group-slot > .ng-reply.is-quiet { grid-column: 1; align-self: center; }
-/* The cards are well apart from each other, further than a card's own parts, so that a reply reads as its card's. */
-.note-group-card + .note-group-card { margin-top: calc(var(--space-5) + var(--space-1) - var(--space-3)); }
-.note-group-card:last-of-type { margin-bottom: var(--space-1); }
-
-/* A note that arrives while the page is open fades in at the end of it, without moving what is there. */
-.ng-card-enter-active { transition: opacity .24s ease, transform .24s cubic-bezier(.2, 0, 0, 1); }
-.ng-card-enter-from { opacity: 0; transform: translateY(8px); }
-/* A card whose note has gone waits, drawn as done, for the rest of the page. */
-.note-group-card[data-sent] { opacity: .5; pointer-events: none; transition: opacity .2s ease; }
+/* The tools and a quiet reply share a line without changing their reading order. */
+.content.ng-flat {
+  flex-flow: row-reverse wrap;
+  align-content: flex-start;
+  align-items: flex-start;
+  justify-content: flex-start;
+  row-gap: var(--space-3);
+  column-gap: var(--space-2);
+}
+.content.ng-flat > * {
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.content.ng-flat > .msg-tools {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-top: calc(-1 * var(--space-2));
+  margin-bottom: 0;
+}
+.content.ng-flat > .ng-reply {
+  margin-top: calc(-1 * var(--space-2));
+}
+/* The quiet reply leaves the same gutter even without tools. */
+.content.ng-flat > .ng-reply.is-quiet {
+  flex: 0 0 calc(100% - var(--space-2));
+  margin-inline-end: auto;
+  align-self: center;
+}
+.content.ng-flat > .msg-tools + .ng-reply.is-quiet {
+  flex: 1 1 0px;
+  margin-inline-end: 0;
+}
+.content.ng-flat > .ng-reply + .ng-head {
+  margin-top: calc(var(--space-5) + var(--space-1) - var(--space-3));
+}
+.content.ng-flat > [data-note-end-row] { margin-bottom: var(--space-1); }
+.content.ng-flat > [data-sent] {
+  --ng-card-opacity: .5;
+  opacity: .5;
+  pointer-events: none;
+  transition: opacity .2s ease;
+}
+.content.ng-flat > .ng-card-enter {
+  animation: ng-card-fade 240ms ease, ng-card-slide 240ms cubic-bezier(.2, 0, 0, 1);
+}
+@keyframes ng-card-fade {
+  from { opacity: 0; }
+  to { opacity: var(--ng-card-opacity, 1); }
+}
+@keyframes ng-card-slide {
+  from { transform: translateY(8px); }
+  to { transform: translateY(0); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ng-card-enter-active, .note-group-card[data-sent] { transition: none; }
-  .ng-card-enter-from { transform: none; }
+  .content.ng-flat > [data-sent] { transition: none; }
+  .content.ng-flat > .ng-card-enter { animation: none; }
 }
 /* Why a note did not go, under its card. */
 .ng-error { margin: 6px 2px 0; font-size: 12px; line-height: 1.5; }
@@ -1767,7 +1801,7 @@ mark.popup-find-hit-current,
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 38%, transparent);
 }
 .note-tag svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.content > .note-message, .note-group-slot > .note-message {
+.content > .note-message {
   padding: 14px 16px; border-radius: 12px;
   background: color-mix(in srgb, var(--note) 6.5%, transparent);
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent);

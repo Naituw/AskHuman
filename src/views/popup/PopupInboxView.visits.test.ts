@@ -6,7 +6,10 @@ import { isMac } from "../../lib/platform";
 import type { DevVerificationInfo, PopupInboxRequest, PopupInit } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
 import PopupMember from "./PopupMember.vue";
+import AnswerComposer from "./AnswerComposer.vue";
+import ComposerDock from "./ComposerDock.vue";
 import type { DragPayload } from "./inboxDrop";
+import { noteContent, noteHeads, noteRoot, noteRoots } from "./noteVisit.testkit";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -96,11 +99,13 @@ describe("inbox visits", () => {
 
   const pane = (id: string) => inbox.get(`[data-inbox-request="${id}"]`);
   const paneIds = () => inbox.findAll(".inbox-request").map(pane => pane.attributes("data-inbox-request"));
-  const cardIds = (id: string) => pane(id).findAll(".content .ng-head[data-note-member]").map(head => head.attributes("data-note-member"));
+  const contentOf = (representative: string) => noteContent(pane(representative).element);
+  const cardIds = (representative: string) => noteHeads(contentOf(representative)).map(head => head.dataset.noteMember);
   const reply = (representative: string, member: string) =>
-    pane(representative).get(`.content [data-note-reply][data-note-member="${member}"]`);
+    pane(representative).get(`.content > .question-pane[data-note-member="${member}"]`);
   const editor = (representative: string, member?: string) => (member ? reply(representative, member) : pane(representative)).get<HTMLTextAreaElement>("textarea");
-  const core = (id: string) => inbox.findAllComponents(PopupMember).find(member => member.props("scope").requestId === id)!.vm.$.uid;
+  const member = (id: string) => inbox.findAllComponents(PopupMember).find(entry => entry.props("scope").requestId === id)!;
+  const core = (id: string) => member(id).vm.$.uid;
 
   function frame(id: string) {
     return { pane: pane(id).element, content: pane(id).get(".content").element };
@@ -175,6 +180,264 @@ describe("inbox visits", () => {
     expect(segment.dataset.findSeg).toBe(grouped ? `${ownerId}:message` : "message");
     expect(Array.from(segment.querySelectorAll("[data-popup-find]")).indexOf(current)).toBe(occurrence);
   }
+
+  function bodyRoots(representative: string, id: string) {
+    const content = contentOf(representative);
+    const root = (selector: string) => content.classList.contains("ng-flat")
+      ? noteRoot(content, id, selector)! : content.querySelector<HTMLElement>(`:scope > ${selector}`)!;
+    return { message: root(".note-message"), reply: root(".question-pane") };
+  }
+
+  function editingSurface(representative: string, id: string) {
+    const roots = bodyRoots(representative, id);
+    const field = roots.reply.querySelector<HTMLTextAreaElement>("textarea")!;
+    const anchor = roots.reply.querySelector(".composer-anchor")!;
+    const composer = inbox.findAllComponents(AnswerComposer).find(wrapper => wrapper.element === anchor)!.vm.$;
+    return { ...roots, field, parent: field.parentElement, anchor, composer };
+  }
+
+  function noFocusLoss(field: HTMLTextAreaElement) {
+    const lostFocus = vi.fn();
+    field.addEventListener("blur", lostFocus);
+    field.addEventListener("focusout", lostFocus);
+    return lostFocus;
+  }
+
+  function expectSameRoots(representative: string, id: string, before: ReturnType<typeof bodyRoots>) {
+    const after = bodyRoots(representative, id);
+    expect(after.message).toBe(before.message);
+    expect(after.reply).toBe(before.reply);
+  }
+
+  function expectSameEditing(representative: string, id: string, before: ReturnType<typeof editingSurface>, words: string) {
+    expectSameRoots(representative, id, before);
+    const after = editingSurface(representative, id);
+    for (const key of ["field", "parent", "anchor", "composer"] as const) expect(after[key], key).toBe(before[key]);
+    expect(document.activeElement).toBe(after.field);
+    expect(after.field.value).toBe(words);
+    expect([after.field.selectionStart, after.field.selectionEnd, after.field.selectionDirection]).toEqual([2, 5, "backward"]);
+  }
+
+  it("preserves continuously rendered roots and the edited textarea through 1→2→3→2→1", async () => {
+    await mountInbox(note("n2"));
+    const field = await type("n2", "keep this draft");
+    field.setSelectionRange(2, 5, "backward");
+    const lostFocus = noFocusLoss(field);
+    const before = frame("n2");
+    const editing = editingSurface("n2", "n2");
+
+    function survives(representative: string, ids: string[]) {
+      expectSameFrame(representative, before);
+      expectSameEditing(representative, "n2", editing, "keep this draft");
+      expect(cardIds(representative)).toEqual(ids);
+      for (const id of ids) {
+        const roots = noteRoots(contentOf(representative), id);
+        expect(roots.map(root => root.matches(".ng-head, .note-message, .msg-tools, .question-pane"))).toEqual([true, true, true, true]);
+        for (const root of roots) expect(root.parentElement).toBe(before.content);
+      }
+      expect(lostFocus).not.toHaveBeenCalled();
+    }
+
+    await arrive(note("n3"));
+    survives("n2", ["n2", "n3"]);
+    const n3 = bodyRoots("n2", "n3");
+
+    let release!: () => void;
+    initGate.set("n1", new Promise<void>(resolve => { release = resolve; }));
+    await arrive(note("n1"));
+    survives("n2", ["n2", "n3"]);
+    release();
+    await flushPromises();
+    survives("n1", ["n1", "n2", "n3"]);
+    expectSameRoots("n1", "n3", n3);
+
+    await end("n1");
+    survives("n2", ["n2", "n3"]);
+    expectSameRoots("n2", "n3", n3);
+
+    await end("n3");
+    survives("n2", []);
+  });
+
+  it("keeps surviving roots and a backward selection when the middle and then the oldest note leave", async () => {
+    await mountInbox(note("n1"), note("n2"), note("n3"));
+    const field = await type("n1", "third note draft", "n3");
+    field.setSelectionRange(2, 5, "backward");
+    const lostFocus = noFocusLoss(field);
+    const before = frame("n1");
+    const n1 = bodyRoots("n1", "n1");
+    const n3 = editingSurface("n1", "n3");
+
+    await end("n2");
+    expect(cardIds("n1")).toEqual(["n1", "n3"]);
+    expectSameFrame("n1", before);
+    expectSameRoots("n1", "n1", n1);
+    expectSameEditing("n1", "n3", n3, "third note draft");
+
+    await end("n1");
+    expect(cardIds("n3")).toEqual([]);
+    expectSameFrame("n3", before);
+    expectSameEditing("n3", "n3", n3, "third note draft");
+    expect(lostFocus).not.toHaveBeenCalled();
+  });
+
+  it.each(["pointer editing", "composition"] as const)("holds the empty model during %s as notes join", async activity => {
+    await mountInbox(note("n2"));
+    const field = editor("n2").element;
+    field.focus();
+    if (activity === "pointer editing") field.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    else {
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.value = "未提交中文内容";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      field.setSelectionRange(2, 5, "backward");
+    }
+    const lostFocus = noFocusLoss(field);
+    const focus = vi.spyOn(field, "focus");
+    const selection = vi.spyOn(field, "setSelectionRange");
+    const { parent, composer } = editingSurface("n2", "n2");
+
+    for (const id of ["n3", "n4"]) {
+      await arrive(note(id));
+      const editing = editingSurface("n2", "n2");
+      expect(editing.field).toBe(field);
+      expect(editing.parent).toBe(parent);
+      expect(editing.composer).toBe(composer);
+      expect(document.activeElement).toBe(field);
+      expect(reply("n2", "n2").attributes("data-reply-state")).toBe("typing");
+      expect(pane("n2").find(".ng-finish").exists()).toBe(false);
+      expect(field.value).toBe(activity === "composition" ? "未提交中文内容" : "");
+      if (activity === "composition") {
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 5, "backward"]);
+      }
+    }
+    expect(lostFocus).not.toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
+    expect(selection).not.toHaveBeenCalled();
+  });
+
+  it("keeps an empty default following the newest member without focusing it when the user is elsewhere", async () => {
+    await mountInbox(note("n1"), note("n2"));
+    const field = editor("n1", "n2").element;
+    const source = pane("n1").get<HTMLButtonElement>('.content > .msg-tools[data-note-member="n1"] button:last-child').element;
+    source.focus();
+    expect(document.activeElement).toBe(source);
+
+    await arrive(note("n3"));
+    expect(reply("n1", "n2").attributes("data-reply-state")).toBe("quiet");
+    expect(reply("n1", "n3").attributes("data-reply-state")).toBe("typing");
+    expect(field.isConnected).toBe(false);
+    expect(document.activeElement).toBe(source);
+  });
+
+  it("protects a composition that starts in an already grouped default reply", async () => {
+    await mountInbox(note("n1"), note("n2"));
+    const field = editor("n1", "n2").element;
+    field.focus();
+    field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    field.value = "ni";
+    field.setSelectionRange(0, 2, "backward");
+    const selection = vi.spyOn(field, "setSelectionRange");
+    const lostFocus = noFocusLoss(field);
+
+    await arrive(note("n3"));
+    expect(editor("n1", "n2").element).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("ni");
+    expect(reply("n1", "n3").attributes("data-reply-state")).toBe("quiet");
+    expect(selection).not.toHaveBeenCalled();
+    expect(lostFocus).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("animates only a newly rendered member when reduced motion is %s", async reduce => {
+    vi.stubGlobal("matchMedia", () => ({ matches: reduce, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1"));
+    const content = contentOf("n1");
+    const entered = () => Array.from(content.querySelectorAll(":scope > .ng-card-enter"));
+    expect(entered()).toEqual([]);
+
+    let release!: () => void;
+    initGate.set("n2", new Promise<void>(resolve => { release = resolve; }));
+    await arrive(note("n2"));
+    expect(entered()).toEqual([]);
+    release();
+    await flushPromises();
+    expect(entered()).toEqual(reduce ? [] : noteRoots(content, "n2"));
+
+    for (const [index, root] of entered().entries()) {
+      const finish = new Event(index % 2 ? "animationcancel" : "animationend", { bubbles: true });
+      Object.defineProperty(finish, "animationName", { value: "ng-card-slide" });
+      root.dispatchEvent(finish);
+    }
+    expect(entered()).toEqual([]);
+    await pane("n1").get('.content > .msg-tools[data-note-member="n2"] button:last-child').trigger("click");
+    expect(entered()).toEqual([]);
+  });
+
+  it("routes window find, Escape, send and paste once through the representative", async () => {
+    await mountInbox(note("n1"), note("n2"), note("n3"));
+    const scopes = ["n1", "n2", "n3"].map(id => member(id).props("scope"));
+    const keys = scopes.map(scope => vi.spyOn(scope.group!, "routeKey"));
+    const paste = scopes.map(scope => vi.spyOn(scope.group!, "routePaste"));
+    expect(scopes.map(scope => scope.active.value)).toEqual([true, true, true]);
+    expect(scopes.map(scope => scope.windowInput!.value)).toEqual([true, false, false]);
+
+    await findKey("f");
+    expect(pane("n1").findAll(".popup-find-input")).toHaveLength(1);
+    await findKey("Escape", searchInput("n1").element);
+    expect(pane("n1").find(".popup-find-input").exists()).toBe(false);
+    const field = await type("n1", "only finish this reply", "n3");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true,
+      [isMac ? "metaKey" : "ctrlKey"]: true }));
+    await flushPromises();
+    expect(reply("n1", "n3").attributes("data-reply-state")).toBe("waiting");
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "submit_popup")).toHaveLength(0);
+    window.dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(keys.map(key => key.mock.calls.map(([event]) => event.key))).toEqual([["f", "Escape", "Enter"], [], []]);
+    expect(paste.map(route => route.mock.calls.length)).toEqual([1, 0, 0]);
+  });
+
+  it("keeps the original dock target and delivers the surviving editor into it after handover", async () => {
+    let homeTop = 190;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      if (this.matches(".composer-anchor, .input-wrap")) return new DOMRect(0, homeTop, 400, 80);
+      if (this.matches("textarea")) return new DOMRect(0, homeTop, 400, 60);
+      if (this.matches(".composer-dock")) return new DOMRect(0, 240, 400, 60);
+      return new DOMRect();
+    });
+
+    await mountInbox(note("n1"));
+    const dock = inbox.getComponent(ComposerDock);
+    const section = dock.element;
+    const target = dock.get(".composer-dock-target").element;
+    const oldOwner = dock.props("owner");
+    const clearOld = vi.spyOn(oldOwner, "setComposerDockRef");
+
+    await arrive(note("n2"));
+    const field = await type("n1", "draft for n2", "n2");
+    await end("n1");
+    expect(inbox.getComponent(ComposerDock).element).toBe(section);
+    expect(inbox.get(".composer-dock-target").element).toBe(target);
+    expect(dock.props("owner")).not.toBe(oldOwner);
+    expect(clearOld).toHaveBeenCalledWith(null);
+
+    const content = contentOf("n2");
+    content.scrollTop = 120;
+    field.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    homeTop = 290;
+    content.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+    content.scrollTop = 60;
+    content.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+
+    // A failed composerLanded check moves the textarea back inline and hides the dock.
+    expect(dock.isVisible()).toBe(true);
+    expect(dock.get("textarea").element).toBe(field);
+    expect(target.contains(field)).toBe(true);
+  });
 
   it("keeps the same find input and logical hit through a representative change and both note shapes", async () => {
     await mountInbox(searchableNote("n1"), searchableNote("n2"), searchableNote("n3"));
@@ -297,8 +560,7 @@ describe("inbox visits", () => {
     expectSameFrame("n2", before);
   });
 
-  // Known defect: restoreFocus is followed by focusBack, which puts the caret at the end. Turn this into a plain it after P2c fixes it.
-  it.fails("keeps the saved selection when a hidden note's page opens", async () => {
+  it("keeps the saved selection when a hidden note's page opens", async () => {
     await mountInbox(note("n1"), note("n9", "other"));
     const field = await type("n1", "half a reply");
     await select("n9");
@@ -350,6 +612,11 @@ describe("inbox visits", () => {
     await mountInbox(note("n1"), note("n2"), note("n3"));
     const before = frame("n1");
     const field = await type("n1", "already typing", "n3");
+    field.setSelectionRange(2, 5, "backward");
+    const lostFocus = noFocusLoss(field);
+    const n1 = bodyRoots("n1", "n1");
+    const n2 = bodyRoots("n1", "n2");
+    const n3 = editingSurface("n1", "n3");
     let ready!: () => void;
     initGate.set("n4", new Promise<void>(resolve => { ready = resolve; }));
 
@@ -363,8 +630,10 @@ describe("inbox visits", () => {
     expectSameFrame("n1", before);
     expect(cardIds("n1")).toEqual(["n1", "n2", "n3", "n4"]);
     expect(paneIds()).toEqual(["n1"]);
-    expect(editor("n1", "n3").element).toBe(field);
-    expectReply(field, "already typing");
+    expectSameRoots("n1", "n1", n1);
+    expectSameRoots("n1", "n2", n2);
+    expectSameEditing("n1", "n3", n3, "already typing");
+    expect(lostFocus).not.toHaveBeenCalled();
 
     await end("n1");
     expectSameFrame("n2", before);
@@ -406,7 +675,7 @@ describe("inbox visits", () => {
     const before = frame("n1");
     const firstField = await type("n1", "first draft");
     await select("n2");
-    await type("n2", "second draft");
+    const secondField = await type("n2", "second draft");
     const firstCore = core("n1");
     const secondCore = core("n2");
     await select("n1");
@@ -419,16 +688,41 @@ describe("inbox visits", () => {
     expect(core("n2")).toBe(secondCore);
     expect(editor("n1", "n1").element).toBe(firstField);
     expect(editor("n1", "n2").element.value).toBe("second draft");
+    expect(editor("n1", "n2").element).not.toBe(secondField);
 
     await end("n1");
     expectSameFrame("n2", before);
     expect(editor("n2").element.value).toBe("second draft");
   });
 
-  it("shows one development banner on a page whose notes all carry it", async () => {
-    await mountInbox(note("n1", "s1", verification), note("n2", "s1", verification));
-    expect(cardIds("n1")).toEqual(["n1", "n2"]);
-    expect(pane("n1").findAll('[data-testid="dev-verification-banner"]')).toHaveLength(1);
+  it("places the representative banner first and its Todo section after the last member", async () => {
+    const other = { ...verification, worktree: "/work/second", testProfile: "profile" };
+    await mountInbox(note("n1", "s1", { ...verification, testProfile: "profile" }), note("n2", "s1", other), note("n3"));
+    const content = contentOf("n1");
+    const banner = () => content.querySelector('[data-testid="dev-verification-banner"]')!;
+    const sendTodoKey = async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true, cancelable: true,
+        [isMac ? "metaKey" : "ctrlKey"]: true }));
+      await flushPromises();
+    };
+
+    expect(cardIds("n1")).toEqual(["n1", "n2", "n3"]);
+    expect(content.querySelectorAll('[data-testid="dev-verification-banner"]')).toHaveLength(1);
+    expect(content.firstElementChild).toBe(banner());
+    expect(banner().querySelector(".dev-worktree")!.textContent).toBe("tree");
+    expect(content.lastElementChild!.matches(".todo-section")).toBe(true);
+    expect(content.querySelectorAll(".todo-section")).toHaveLength(1);
+    await sendTodoKey();
+    expect(content.querySelector(".todo-section .todo-add-input")).not.toBeNull();
+
+    await end("n1");
+    expect(contentOf("n2")).toBe(content);
+    expect(content.firstElementChild).toBe(banner());
+    expect(banner().querySelector(".dev-worktree")!.textContent).toBe("second");
+    expect(content.lastElementChild!.matches(".todo-section")).toBe(true);
+    expect(content.querySelector(".todo-section .todo-add-input")).toBeNull();
+    await sendTodoKey();
+    expect(content.querySelectorAll(".todo-section .todo-add-input")).toHaveLength(1);
   });
 
   it("prepares a never-opened group's representative when a drop targets its newest note", async () => {

@@ -31,6 +31,7 @@ vi.mock("../../lib/theme", async (original) => ({
   fileToDataUrl: mocks.read,
 }));
 import PopupInboxView from "../PopupInboxView.vue";
+import { noteContent, noteHeads, noteRoot } from "./noteVisit.testkit";
 
 // jsdom has no CSS.escape, which the in-page find uses to address its segments.
 if (typeof globalThis.CSS === "undefined") {
@@ -121,13 +122,15 @@ describe("a session's notes as one page", () => {
     return w;
   }
 
-  const legacyCard = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"]`);
   const shown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-request]")).find(el => el.style.display !== "none");
   const memberRoot = (id: string, selector: string) =>
-    shown()!.querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`);
-  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
+    noteRoot(noteContent(shown()!), id, selector);
+  const cards = () => {
+    const visit = shown();
+    return visit ? noteHeads(noteContent(visit)).map(head => head.dataset.noteMember) : [];
+  };
   const root = (id: string) => memberRoot(id, "[data-annotation-root]")!;
-  const reply = (id: string) => memberRoot(id, "[data-note-reply]")!;
+  const reply = (id: string) => memberRoot(id, ".question-pane")!;
   const press = (target: EventTarget, init: KeyboardEventInit) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 
@@ -138,9 +141,9 @@ describe("a session's notes as one page", () => {
       expect(root(id)?.textContent).toContain(TEXTS[id].slice(0, 20));
       expect(reply(id)).not.toBeNull();
     }
-    // The cards are the shell's: they sit in the one scroll area the shell draws.
-    const content = document.querySelector('[data-inbox-request="n1"] .content')!;
-    expect(content.contains(legacyCard("n3"))).toBe(true);
+    const content = noteContent(shown()!);
+    expect(root("n3").parentElement).toBe(content);
+    expect(reply("n3").parentElement).toBe(content);
   });
 
   it("does not group notes of another session, or a note without a session", async () => {
@@ -456,13 +459,13 @@ describe("a session's notes as one page", () => {
       input.value = "note:";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await flushPromises();
-      const hits = Array.from(document.querySelectorAll<HTMLElement>("[data-popup-find]"));
-      expect(hits.map((hit) => hit.closest<HTMLElement>("[data-note-card]")!.dataset.noteCard)).toEqual(["n1", "n2", "n3"]);
+      const hits = Array.from(noteContent(shown()!).querySelectorAll<HTMLElement>("[data-popup-find]"));
+      expect(hits.map((hit) => hit.closest<HTMLElement>("[data-note-member]")!.dataset.noteMember)).toEqual(["n1", "n2", "n3"]);
       expect(document.querySelector(".popup-find-count")?.textContent).toContain("1/3");
       press(input, { key: "Enter" });
       await flushPromises();
-      const current = document.querySelector<HTMLElement>(".popup-find-hit-current");
-      expect(current?.closest<HTMLElement>("[data-note-card]")?.dataset.noteCard).toBe("n2");
+      const current = noteContent(shown()!).querySelector<HTMLElement>(".popup-find-hit-current");
+      expect(current!.closest<HTMLElement>("[data-note-member]")!.dataset.noteMember).toBe("n2");
     });
   });
 
@@ -491,7 +494,7 @@ describe("a session's notes as one page", () => {
       await emitEnd("n1");
       expect(cards()).toEqual(["n2", "n3"]);
       expect(box("n3")).toBe(area);
-      expect(legacyCard("n3")!.querySelector(".note-group-slot")!.contains(area)).toBe(true);
+      expect(reply("n3").contains(area)).toBe(true);
       expect(area.value).toBe("hello there");
       expect([area.selectionStart, area.selectionEnd]).toEqual([3, 8]);
       area.focus();
@@ -500,8 +503,8 @@ describe("a session's notes as one page", () => {
 
     it("keeps the tab order of the cards", async () => {
       await mountInbox();
-      const order = Array.from(document.querySelectorAll<HTMLElement>(".note-group-slot [data-reply-primary], .note-group-slot textarea"));
-      expect(order.map((el) => el.closest<HTMLElement>("[data-note-card]")!.dataset.noteCard)).toEqual(["n1", "n2", "n3"]);
+      const order = Array.from(noteContent(shown()!).querySelectorAll<HTMLElement>(":scope > .question-pane[data-note-member] :is([data-reply-primary], textarea)"));
+      expect(order.map((el) => el.closest<HTMLElement>("[data-note-member]")!.dataset.noteMember)).toEqual(["n1", "n2", "n3"]);
     });
   });
 

@@ -90,7 +90,7 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
-import { memberFindPrefix, noteMemberOf, type Caret, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
+import { memberFindPrefix, noteMemberOf, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
 import { noteCardTime, noteExcerpt } from "./noteGroupText";
 import {
   canComposerDock,
@@ -181,12 +181,14 @@ export interface PopupScope {
   sending?: () => void;
   /**
    * Present while the note groups are enabled: how this request relates to the note group page (docs/specs/agent-note-groups.md).
-   * On that page every member's card is live, so `active` is true for them all, and the window-level handlers are the shell's.
+   * On that page every member's card is live, so `active` is true for them all, and the representative handles the window's input.
    */
   group?: NoteGroupLink;
   noteFind?: NoteFindMember;
   requestId: string;
   active: Readonly<Ref<boolean>>;
+  /** The inbox visit delegates its window events to this member. */
+  windowInput?: Readonly<Ref<boolean>>;
   blocked: Readonly<Ref<boolean>>;
   ready: (id: string) => void;
   close: () => void;
@@ -201,6 +203,7 @@ let composerDockSeq = 0;
 export function usePopupCore(scope?: PopupScope) {
   const popupActive = computed(() => !scope || scope.active.value);
   const acceptsInput = () => popupActive.value && !scope?.blocked.value;
+  const acceptsWindowInput = () => acceptsInput() && (scope?.windowInput?.value ?? true);
   const noteUnavailable = Symbol("note unavailable");
   const submissionError = ref<string | typeof noteUnavailable | null>(null);
   let disposed = false;
@@ -415,7 +418,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   /** Whether the editor really sits in this form's dock. No editor mounted means nothing to judge. */
-  function composerLanded(editor: HTMLElement | null | undefined): boolean {
+  function composerLanded(editor: Node | null | undefined): boolean {
     if (!editor) return true;
     const dock = composerDockRef.value;
     return !!dock && dock.contains(editor);
@@ -538,7 +541,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function measureComposerDock() {
-    // A card on a group page stays where it is: the page has no dock for it to go to.
+    // A group keeps its replies inline once any active composition can safely return home.
     if (onGroupPage.value) {
       if (dockedComposerQ.value !== null) setDockedComposer(null);
       return;
@@ -572,6 +575,8 @@ export function usePopupCore(scope?: PopupScope) {
     );
     if (shouldDock !== currentlyDocked) setDockedComposer(shouldDock ? i : null);
   }
+
+  watch(onGroupPage, () => scheduleScrollWork());
 
   function activateComposer(i: number, manuallyActivated = true) {
     if (composerOwnerQ.value !== i) {
@@ -608,6 +613,11 @@ export function usePopupCore(scope?: PopupScope) {
       programmaticFocusActivation = null;
       activateComposer(i, manuallyActivated);
     }
+  }
+
+  let joinedDisplayedVisit = false;
+  function suppressInitialComposerFocus() {
+    joinedDisplayedVisit = true;
   }
 
   function focusComposerIfInitiallyVisible(i: number) {
@@ -694,6 +704,12 @@ export function usePopupCore(scope?: PopupScope) {
   // 取消二次确认（已有部分回答时）。
   const showCancelConfirm = ref(false);
 
+  function syncContentScrollTop(top: number) {
+    lastContentScrollTop = top;
+    scrolled.value = top > 0;
+    atTop.value = top <= 0;
+  }
+
   function onScroll(e: Event) {
     const st = (e.target as HTMLElement).scrollTop;
     if (
@@ -703,9 +719,7 @@ export function usePopupCore(scope?: PopupScope) {
     ) {
       ownerScrolledUpAfterActivation.value = true;
     }
-    lastContentScrollTop = st;
-    scrolled.value = st > 0;
-    atTop.value = st <= 0;
+    syncContentScrollTop(st);
     scheduleScrollWork(true);
   }
 
@@ -1527,14 +1541,10 @@ export function usePopupCore(scope?: PopupScope) {
 
   // 粘贴图片：归到当前聚焦的问题（无聚焦则归当前题 active）。
   async function onPaste(e: ClipboardEvent) {
-    if (!acceptsInput()) return;
+    if (!acceptsWindowInput()) return;
     const group = scope?.group;
-    // On a group page the shell's listener is the only one; it hands the paste to the card it belongs to (synchronously:
-    // the clipboard is gone once the event has been dispatched).
-    if (group?.onPage.value) {
-      if (!group.isShell.value) return;
-      if (group.routePaste(e)) return;
-    }
+    // Read the clipboard while the paste is still being dispatched.
+    if (group?.onPage.value && group.routePaste(e)) return;
     await pasteImages(e);
   }
   async function pasteImages(e: ClipboardEvent) {
@@ -2365,17 +2375,10 @@ export function usePopupCore(scope?: PopupScope) {
     replyFilesByQ.value[0] = [];
     nextTick(() => autoGrow(0));
   }
-  /**
-   * Put the caret in the reply field: where it was, when a field that is drawn anew takes over from one the user was in,
-   * else at the end of what it holds (a note group page opens a card's field this way).
-   */
-  function focusNoteReply(caret?: Caret) {
+  function focusNoteReply() {
     focusQuestionAction(0);
     const field = inputRefs.value[0];
-    if (field) {
-      const end = field.value.length;
-      field.setSelectionRange(Math.min(caret?.start ?? end, end), Math.min(caret?.end ?? end, end));
-    }
+    if (field) field.setSelectionRange(field.value.length, field.value.length);
     nextTick(() => autoGrow(0));
   }
   /**
@@ -2527,8 +2530,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   // ⌘/Ctrl 按下/松开 → 切换 cmdHeld（驱动快捷键 Badge 高亮）。窗口失焦时复位，避免卡住。
   function onKeyup(e: KeyboardEvent) {
-    if (!acceptsInput()) return;
-    if (scope?.group?.onPage.value && !scope.group.isShell.value) return;
+    if (!acceptsWindowInput()) return;
     cmdHeld.value = onlyCmdHeld(e);
   }
   function onWindowBlur() {
@@ -2536,12 +2538,9 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (!acceptsInput()) return;
+    if (!acceptsWindowInput()) return;
     const group = scope?.group;
     const onPage = group?.onPage.value === true;
-    // On a note group page the shell's listener is the only one handling the window's keys; the cards' modals get theirs
-    // routed (below), so that one key is never handled twice.
-    if (onPage && !group!.isShell.value) return;
     const mod = primaryModifierPressed(e);
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
@@ -2680,7 +2679,7 @@ export function usePopupCore(scope?: PopupScope) {
       matchShortcut(e, speech.speechShortcut.value)
     ) {
       e.preventDefault();
-      // On a group page the dictation goes to the card the user is in, not to the shell's own note.
+      // On a group page the card the user is in owns dictation.
       if (onPage) group!.routeSpeech();
       else speech.toggleSpeech();
       return;
@@ -2817,7 +2816,7 @@ export function usePopupCore(scope?: PopupScope) {
       // DOM 更新后再聚焦/建观察（此时 textarea / 哨兵已挂载）。
       nextTick(() => {
         if (!vertical && acceptsInput()) {
-          focusComposerIfInitiallyVisible(0);
+          if (!joinedDisplayedVisit) focusComposerIfInitiallyVisible(0);
           autoGrow(0);
         } else {
           setupQuestionObserver();
@@ -3176,6 +3175,12 @@ export function usePopupCore(scope?: PopupScope) {
       modal: annotationModalOpen,
     },
     focusReply: focusNoteReply,
+    focusDefaultReply: () => focusComposer(0, false),
+    replyActivity: element => {
+      if (!element || inputRefs.value[0] !== element) return null;
+      return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
+    },
+    ownsDockElement: element => dockedComposerQ.value !== null && element instanceof Node && composerLanded(element),
     clearReply: clearNoteReply,
     locateNote: annotations.locateAnnotation,
     editNote: annotations.editAnnotation,
@@ -3289,6 +3294,7 @@ export function usePopupCore(scope?: PopupScope) {
     noteReplyFilled,
     clearNoteReply,
     focusNoteReply,
+    suppressInitialComposerFocus,
     onGroupPage,
     findPrefix,
     qHeaderRef,
@@ -3320,6 +3326,7 @@ export function usePopupCore(scope?: PopupScope) {
     cmdHeld,
     flashing,
     onScroll,
+    syncContentScrollTop,
     onContentWheel,
     onDrop,
     dropTargetQ: aimedQuestion,

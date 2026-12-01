@@ -4,6 +4,11 @@ import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
 
+defineProps<{
+  memberAttrs?: { "data-note-member": string; "data-sent": string | undefined };
+  toolsEndRow?: string;
+}>();
+
 const { t } = useI18n();
 const ctx = usePopupContext();
 const {
@@ -35,7 +40,6 @@ const {
   formatBytes,
   findPrefix,
   onGroupPage,
-  popupRequestId,
 } = ctx;
 </script>
 
@@ -53,7 +57,7 @@ const {
       :source="messageText"
       :base-directory="projectPath"
       :class="{ 'note-message': isNote }"
-      :data-note-member="onGroupPage ? popupRequestId : undefined"
+      v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     />
@@ -62,7 +66,7 @@ const {
       v-annotation-root="annotationTarget === 'message'"
       class="plain-body"
       :class="{ 'note-message': isNote }"
-      :data-note-member="onGroupPage ? popupRequestId : undefined"
+      v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
     >{{ messageText }}</pre>
@@ -74,7 +78,7 @@ const {
         v-annotation-root="annotationTarget === 'question'"
         :source="currentQuestion?.message ?? ''"
         :base-directory="projectPath"
-        :data-note-member="onGroupPage ? popupRequestId : undefined"
+        v-bind="memberAttrs"
         :data-find-seg="`${findPrefix}q-0-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       />
@@ -82,13 +86,13 @@ const {
         v-else
         v-annotation-root="annotationTarget === 'question'"
         class="plain-body"
-        :data-note-member="onGroupPage ? popupRequestId : undefined"
+        v-bind="memberAttrs"
         :data-find-seg="`${findPrefix}q-0-msg`"
         :data-annotation-root="annotationTarget === 'question' ? '' : undefined"
       >{{ currentQuestion?.message }}</pre>
     </template>
 
-    <div v-if="attachments.length" class="attachments" :data-note-member="onGroupPage ? popupRequestId : undefined">
+    <div v-if="attachments.length" class="attachments" v-bind="memberAttrs">
       <div class="att-caption" data-find-skip>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
@@ -136,7 +140,7 @@ const {
 
   <!-- message 下方右对齐工具条：复制 Message + Markdown/源码切换（切换作用于整篇）。
        仅在有共享 Message 时显示——直接提问（无 message）不显示复制/源码按钮。 -->
-  <div v-if="messageText.trim()" class="msg-tools" :data-note-member="onGroupPage ? popupRequestId : undefined">
+  <div v-if="messageText.trim()" class="msg-tools" v-bind="memberAttrs" :data-note-end-row="toolsEndRow">
     <button
       class="mt-btn"
       :class="{ done: copiedMessage }"

@@ -15,7 +15,7 @@ const canAcknowledge = computed(() => !hasAnyContent.value && !submitting.value 
 </script>
 
 <template>
-  <header class="ng-head" :data-note-member="popupRequestId" data-find-skip>
+  <header class="ng-head" data-find-skip>
     <span class="note-tag">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
       {{ t("popup.note.cardTag") }}

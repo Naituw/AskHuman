@@ -1,6 +1,4 @@
-// What a request knows about the note group page it is on (docs/plans/agent-note-groups.md §1.2). The page is the
-// shell's: the oldest note's `PopupView` draws the title bar, the scroll area and the footer, and every member's core
-// (the shell's own included) keeps running in its own, hidden `PopupView` and puts its card into a slot of the shell.
+// What a request knows about its note group page. The request keeps its own core while the visit owns the frame.
 import type { Ref } from "vue";
 
 /** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
@@ -12,12 +10,6 @@ export type NoteAction = "received" | "interject" | "wake";
  * the moment (a send of this note is under way already, or a picture is still being read).
  */
 export type SubmitResult = "sent" | "needsWake" | "unavailable" | "ended" | "failed" | "skipped";
-
-/** Where the caret, or the selection, is in a text field. */
-export interface Caret {
-  start: number;
-  end: number;
-}
 
 /** One note on a passage of a card's text, as the page's footer list shows it. */
 export interface GroupAnnotationRow {
@@ -70,8 +62,11 @@ export interface NoteGroupPort {
   state: NoteGroupCardState;
   /** Send this note on its own route (acknowledge, interject, wake); `wake` is the user's go-ahead for waking the Agent. */
   submit(wake: boolean): Promise<SubmitResult>;
-  /** Put the caret in this card's reply field: where it was (`caret`), else at the end of what it holds. The field is on screen by now. */
-  focusReply(caret?: Caret): void;
+  focusReply(): void;
+  focusDefaultReply(): void;
+  /** Read the focused textarea before its pane changes shape, including when it is docked. */
+  replyActivity(element: Element | null): "idle" | "editing" | null;
+  ownsDockElement(element: EventTarget | null): boolean;
   /** Empty the reply: its words, pictures and files. The notes on passages stay (H5 ⑤). */
   clearReply(): void;
   /** The card's notes on passages: find the passage, edit the note, delete it (the footer's list forwards here). */
@@ -112,26 +107,15 @@ export const REPLY_PRIMARY = "[data-reply-primary]";
 export interface NoteGroupLink {
   /** This request's card is on the group page that is open. */
   readonly onPage: Readonly<Ref<boolean>>;
-  /** This request's page is the shell: the one that is shown, and that draws the slots. */
-  readonly isShell: Readonly<Ref<boolean>>;
-  /** The page's cards, oldest first, the shell's own included. A note that has just arrived is one once its page is ready. */
-  readonly members: Readonly<Ref<readonly string[]>>;
-  /** Where this request's card goes: the slot the shell drew for it, once it has. */
-  readonly slot: Readonly<Ref<HTMLElement | null>>;
-  /** The shell hands over the slot it drew for a card, and takes it back when the card goes (only if it is still the one given). */
-  setSlot(id: string, el: HTMLElement): void;
-  clearSlot(id: string, el: HTMLElement | null): void;
-  /** Keep the scroller registered until shell reanchoring and its reading-position compensation go away. */
-  claimScroller(scroller: HTMLElement): () => void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**
-   * The shell's window-level key handler passes a modal's keys on to the card the focus is in; the answer says whether
+   * The representative's window-level key handler passes a modal's keys on to the card the focus is in; the answer says whether
    * one took them. A member's own window-level handlers do nothing on the page: one listener, one handling.
    */
   routeKey(event: KeyboardEvent): boolean;
   /**
-   * The shell's send key (⌘↵, or Enter when that sends) was pressed with the page open: with a reply being typed that has
+   * The representative's send key (⌘↵, or Enter when that sends) was pressed with the page open: with a reply being typed that has
    * words in it, it finishes that reply; otherwise it sends the page (H6).
    */
   sendKey(): void;

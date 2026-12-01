@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { computed, onBeforeUnmount, ref, watch, watchEffect } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { type PopupMemberEntry } from "./context";
-import { noteMemberOf, type NoteGroupLink } from "./noteGroupLink";
+import { noteMemberOf } from "./noteGroupLink";
 import type { NoteVisitFind } from "./noteVisitFind";
+import { useNoteVisitLayout } from "./useNoteVisitLayout";
 import { frozenMainStyle } from "./usePreviewDivider";
 import MemberProvider from "./MemberProvider.vue";
 import PopupFrame from "./PopupFrame.vue";
@@ -23,7 +24,6 @@ import PopupFooter from "./PopupFooter.vue";
 import PopupOverlays from "./PopupOverlays.vue";
 import PopupMemberPreview from "./PopupMemberPreview.vue";
 import AnnotationLayer from "./AnnotationLayer.vue";
-import NoteGroupStack from "./NoteGroupStack.vue";
 import NoteBody from "./NoteBody.vue";
 import "./popup.css";
 
@@ -31,6 +31,7 @@ const props = defineProps<{
   members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind;
   // Undefined uses the standalone core, null means an inbox visit has no owner, and a string names the owner.
   previewOwnerId?: string | null;
+  answerShown?: boolean;
 }>();
 const { t } = useI18n();
 
@@ -71,24 +72,39 @@ function onMarkdownContentUpdated(event: Event) {
   page.value.refreshFind();
 }
 
-// Legacy note groups still draw their cards into the oldest note's slots.
-function isGroupShell(group?: NoteGroupLink) {
-  return group?.onPage.value && group.isShell.value;
-}
-const regions = computed(() => readyMembers.value.map(member => {
-  const group = member.scope?.group;
-  return {
-    ...member,
-    ctx: member.contexts.ctx,
-    group,
-    isGroupShell: isGroupShell(group),
-    cardSlot: group?.onPage.value ? group.slot.value : null,
-  };
+const regions = computed(() => readyMembers.value.map(member => ({ ...member, ctx: member.contexts.ctx })));
+const flatNotes = computed(() => page.value.onGroupPage.value);
+// Vue's disabled Teleports still resolve the target when they mount.
+const noteDockTargetId = props.visitFind ? props.members[0].contexts.ctx.composerDockTargetId : undefined;
+const dockOwner = computed(() => renderedCores.value.find(ctx => ctx.dockedComposerQ.value !== null) ?? page.value);
+const development = computed(() => page.value.request.value?.message.development);
+
+const visitLayout = computed(() => ({
+  ids: readyMembers.value.map(member => member.id),
+  flat: flatNotes.value,
+  shown: !!props.visitFind && props.answerShown === true,
 }));
-watchEffect(onCleanup => {
-  const group = readyRepresentative.value?.scope?.group;
-  if (group && isGroupShell(group) && contentEl.value) onCleanup(group.claimScroller(contentEl.value));
+const syncScroll = (top: number) => {
+  for (const ctx of renderedCores.value) ctx.syncContentScrollTop(top);
+};
+const { replyIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown, finishEntry } = useNoteVisitLayout(
+  contentEl, visitLayout, ids => {
+    for (const id of ids) readyMembers.value.find(member => member.id === id)!.contexts.ctx.suppressInitialComposerFocus();
+  }, syncScroll,
+);
+watch(page, ctx => {
+  if (props.visitFind && contentEl.value) ctx.syncContentScrollTop(contentEl.value.scrollTop);
 }, { flush: "post" });
+
+function onScroll(event: Event) {
+  const top = contentEl.value!.scrollTop;
+  if (consumeLayoutScroll(top)) syncScroll(top);
+  else page.value.onScroll(event);
+}
+function onContentWheel(event: WheelEvent) {
+  clearScrollMark();
+  page.value.onContentWheel(event);
+}
 
 const previewOwner = computed(() => props.previewOwnerId == null
   ? representative.value
@@ -126,14 +142,18 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
   <PopupFrame
     v-else
     :shell-style="shellStyle"
+    :flat-notes="flatNotes"
     :main-transition-style="mainTransitionStyle"
     :cmd-held="page.cmdHeld.value"
     :note-find-interaction="page.noteFindInteraction"
     :on-drop="page.onDrop"
     :on-background-click="page.onBackgroundClick"
     :set-content-ref="setContentRef"
-    :on-scroll="page.onScroll"
-    :on-content-wheel="page.onContentWheel"
+    :on-scroll="onScroll"
+    :on-content-wheel="onContentWheel"
+    :clear-layout-scroll="clearScrollMark"
+    :on-content-keydown="onContentKeydown"
+    :on-content-animation="finishEntry"
     :on-markdown-content-updated="onMarkdownContentUpdated"
   >
     <template #flash-overlay>
@@ -179,29 +199,25 @@ const find = computed(() => props.visitFind ? props.visitFind.session : page.val
       </MemberProvider>
     </template>
     <template #content>
-      <MemberProvider v-for="member in regions" :key="member.id" :contexts="member.contexts">
-        <!-- A page has one banner: the representative's. -->
-        <DevVerificationBanner v-if="member.id === representativeId && member.ctx.request.value?.message.development" :info="member.ctx.request.value.message.development" />
+      <DevVerificationBanner v-if="development" :info="development" />
+      <MemberProvider v-for="(member, index) in regions" :key="member.id" :contexts="member.contexts">
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
+        <NoteBody v-else-if="member.ctx.isNote.value" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
-          <!-- The legacy shell draws a slot for each card, including its own. -->
-          <NoteGroupStack v-if="member.isGroupShell && member.group" :group="member.group" />
-          <Teleport :to="member.cardSlot" :disabled="!member.cardSlot">
-            <NoteBody v-if="member.ctx.isNote.value" />
-            <template v-else>
-              <MessageSection />
-              <QuestionCards v-if="member.ctx.verticalMode.value" />
-              <SequentialPane v-else />
-            </template>
-          </Teleport>
-          <!-- Todos follow the last question. A note group page has one section at the end, supplied by the shell. -->
-          <TodoSection v-if="(!member.cardSlot || member.isGroupShell) && (!member.ctx.request.value?.message.development || !!member.ctx.request.value.message.development.testProfile)" />
+          <MessageSection />
+          <QuestionCards v-if="member.ctx.verticalMode.value" />
+          <SequentialPane v-else />
         </template>
+      </MemberProvider>
+      <MemberProvider v-if="readyRepresentative && !page.isConfirm.value && (!development || development.testProfile)"
+        :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+        <TodoSection />
       </MemberProvider>
     </template>
     <template #composer-dock>
-      <MemberProvider v-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
-        <ComposerDock v-if="!page.isConfirm.value" />
+      <ComposerDock v-if="noteDockTargetId" :owner="dockOwner" :target-id="noteDockTargetId" />
+      <MemberProvider v-else-if="readyRepresentative" :key="readyRepresentative.id" :contexts="readyRepresentative.contexts">
+        <ComposerDock v-if="!page.isConfirm.value" :owner="page" :target-id="page.composerDockTargetId" />
       </MemberProvider>
     </template>
     <template #armed-bar>

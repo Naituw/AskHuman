@@ -52,8 +52,7 @@ const {
   armedDirective,
   noteGroup,
 } = usePopupContext();
-// The page whose footer this is (the shell's), when the note is on a group page.
-const page = computed(() => noteGroup && noteGroup.onPage.value && noteGroup.isShell.value ? noteGroup : null);
+const page = computed(() => noteGroup?.onPage.value ? noteGroup : null);
 const noteLabel = computed(() => {
   const action = page.value ? page.value.action.value : noteAction.value;
   if (page.value ? page.value.sending.value : submitting.value) return t("popup.inbox.sending");

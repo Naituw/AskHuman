@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysO
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
 import PopupInboxView from "../PopupInboxView.vue";
+import { noteContent, noteHeads, noteRoot } from "./noteVisit.testkit";
 
 if (typeof globalThis.CSS === "undefined") {
   (globalThis as unknown as { CSS: { escape: (s: string) => string } }).CSS = {
@@ -117,14 +118,16 @@ describe("a session's notes in the inbox list", () => {
   const entry = (id: string) => row(id).closest<HTMLElement>(".inbox-entry")!;
   const flag = (id: string, kind: "ack" | "archive") => entry(id).querySelector<HTMLButtonElement>(`.flag-${kind}`);
   const shown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-request]")).find(el => el.style.display !== "none");
-  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
+  const cards = () => {
+    const visit = shown();
+    return visit ? noteHeads(noteContent(visit)).map(head => head.dataset.noteMember) : [];
+  };
   const memberRoot = (id: string, selector: string) =>
-    shown()!.querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`);
-  const legacySlot = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"] .note-group-slot`)!;
+    noteRoot(noteContent(shown()!), id, selector);
   const click = async (el: Element | null) => { (el as HTMLElement).click(); await settle(); };
   /** Opens a card's reply field the way a press on its row does, then types into it. */
   async function type(id: string, text: string) {
-    const reply = memberRoot(id, "[data-note-reply]")!;
+    const reply = memberRoot(id, ".question-pane")!;
     if (reply.dataset.replyState !== "typing") {
       reply.querySelector<HTMLElement>("[data-reply-primary]")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
       await flushPromises();
@@ -242,7 +245,10 @@ describe("a session's notes in the inbox list", () => {
       await settle();
       expect(row("n1").classList.contains("selected")).toBe(true);
       expect(cards()).toEqual(["n1", "n2", "n3"]);
-      for (const id of ["n1", "n2", "n3"]) expect(legacySlot(id).children.length, id).toBeGreaterThan(0);
+      for (const id of ["n1", "n2", "n3"]) {
+        expect(memberRoot(id, ".note-message"), id).not.toBeNull();
+        expect(memberRoot(id, ".question-pane"), id).not.toBeNull();
+      }
     });
 
     it("shows the page with the cards that are ready when a note's form does not answer, and the note joins when it does", async () => {
@@ -260,10 +266,13 @@ describe("a session's notes in the inbox list", () => {
       expect(row("n1").classList.contains("selected")).toBe(true);
       // A card that cannot be shown yet is not drawn as an empty one.
       expect(cards()).toEqual(["n1", "n2"]);
+      expect(memberRoot("n3", ".note-message")).toBeNull();
+      expect(memberRoot("n3", ".question-pane")).toBeNull();
       release();
       await settle();
       expect(cards()).toEqual(["n1", "n2", "n3"]);
-      expect(legacySlot("n3").children.length).toBeGreaterThan(0);
+      expect(memberRoot("n3", ".note-message")).not.toBeNull();
+      expect(memberRoot("n3", ".question-pane")).not.toBeNull();
     });
 
     it("lets a note that has ended since leave the group instead of failing the opening", async () => {

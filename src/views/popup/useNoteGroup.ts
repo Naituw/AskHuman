@@ -1,13 +1,10 @@
-// The note group page's controller (docs/plans/agent-note-groups.md §1.2): which requests form a group, which group's page is
-// open, and how the shell reaches the members' cores. It belongs to the inbox, not to any one request: the member that
-// is the shell can change (the oldest note leaves) while the page stays.
-import { computed, nextTick, ref, shallowReactive, shallowRef, watch, type Ref } from "vue";
+// The inbox groups notes and routes page actions to their individual cores.
+import { computed, nextTick, ref, shallowReactive, watch, type Ref } from "vue";
 import { primaryModifierPressed } from "../../lib/platform";
 import type { PopupInboxRequest } from "../../lib/types";
 import {
   noteMemberOf,
   REPLY_PRIMARY,
-  type Caret,
   type NoteAction,
   type NoteGroupLink,
   type NoteGroupNoteList,
@@ -46,8 +43,6 @@ export function useNoteGroup(deps: {
   /** The page's cards: the group's notes that can be shown (a note that has just arrived joins when its core is ready). */
   const members = computed<readonly string[]>(() => (page.value?.members ?? []).filter(id => deps.ready?.(id) ?? true));
 
-  const slots = shallowReactive(new Map<string, HTMLElement>());
-  const scroller = shallowRef<HTMLElement | null>(null);
   // Reactive, because the page's footer and lists follow whichever cards have registered.
   const ports = shallowReactive(new Map<string, NoteGroupPort>());
   const links = new Map<string, NoteGroupLink>();
@@ -55,7 +50,8 @@ export function useNoteGroup(deps: {
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
     const id = noteMemberOf(node);
-    return id !== null && page.value?.members.includes(id) ? id : null;
+    if (id !== null && page.value?.members.includes(id)) return id;
+    return portsOf().find(({ port }) => port.ownsDockElement(node))?.id ?? null;
   }
 
   /**
@@ -87,20 +83,23 @@ export function useNoteGroup(deps: {
     });
   }
 
-  function open(id: string) {
+  function chooseReply(id: string) {
     const port = ports.get(id);
     if (!port || !members.value.includes(id)) return;
     // Dictation belongs to the field it was started in: moving to another card ends it.
     for (const other of portsOf()) if (other.id !== id && other.port.state.listening.value) other.port.stopSpeech();
     rawOpen.value = id;
     chosen = true;
+    return port;
+  }
+
+  function open(id: string) {
+    const port = chooseReply(id);
+    if (!port) return;
     // The field is drawn once the state has changed; the caret goes in then.
     void nextTick(() => { if (rawOpen.value === id) port.focusReply(); });
   }
-  /** The page's cards are being moved to the next shell: the focus that leaves them on the way has not been left. */
-  let moving = false;
   function leave(id: string) {
-    if (moving) return;
     if (rawOpen.value === id) rawOpen.value = null;
   }
   function finish(id: string) {
@@ -278,42 +277,30 @@ export function useNoteGroup(deps: {
   // until the user chooses a field. Whatever else a card holds stays as it was left.
   const newestOf = () => members.value[members.value.length - 1] as string | undefined;
   const filled = (id: string | undefined) => !!id && ports.get(id)?.state.replyFilled.value === true;
-  /**
-   * The note whose reply field the focus is in, and the caret in it. A note's field is drawn anew when its page forms or
-   * dissolves (a single note's field is not a card's), so what the user was doing in it has to be carried over by hand.
-   */
-  function heldField(): { id: string; words: boolean; caret: Caret } | null {
-    const field = document.activeElement;
-    if (!(field instanceof HTMLTextAreaElement) || !field.matches("textarea.textarea")) return null;
-    const id = field.closest<HTMLElement>("[data-note-reply]")?.dataset.noteReply
-      ?? field.closest<HTMLElement>("[data-inbox-request]")?.dataset.inboxRequest;
-    return id ? { id, words: field.value.trim() !== "", caret: { start: field.selectionStart, end: field.selectionEnd } } : null;
-  }
   watch(() => page.value?.key ?? null, key => {
     closeList(false);
     chosen = false;
-    // Runs before the cards are drawn: the field the user is in is still the old one.
-    const held = heldField();
-    if (key && held?.words && members.value.includes(held.id)) {
-      // The page forms around a reply being written: that card's field stays the open one, with the caret where it was.
-      rawOpen.value = held.id;
+    // The old textarea is still mounted, even if the new page would close its reply.
+    const editing = key && portsOf().find(({ port }) => port.replyActivity(document.activeElement) === "editing");
+    if (editing) {
+      rawOpen.value = editing.id;
       chosen = true;
-      void nextTick(() => { if (rawOpen.value === held.id) ports.get(held.id)?.focusReply(held.caret); });
     } else {
       rawOpen.value = key && !filled(newestOf()) ? newestOf() ?? null : null;
-      // The page dissolves into the note that is left: its field is drawn anew, and the focus goes back into it.
-      if (!key && held) void nextTick(() => { ports.get(held.id)?.focusReply(held.caret); });
     }
   }, { immediate: true });
   watch(newestOf, (newest, before) => {
-    if (!page.value || chosen || !newest || !before || rawOpen.value !== before || filled(before)) return;
-    // Nobody has chosen a field and the default one holds nothing: it moves to the newcomer, the focus with it.
-    const focused = cardOf(document.activeElement) === before;
+    if (!page.value || chosen || !newest || !before || rawOpen.value !== before) return;
+    const activity = ports.get(before)?.replyActivity(document.activeElement);
+    if (activity === "editing") {
+      chosen = true;
+      return;
+    }
+    if (filled(before)) return;
     rawOpen.value = newest;
-    if (focused) void nextTick(() => { if (rawOpen.value === newest) ports.get(newest)?.focusReply(); });
+    if (activity === "idle") void nextTick(() => { if (rawOpen.value === newest) ports.get(newest)!.focusDefaultReply(); });
   });
 
-  // ---- Dictation: one card at a time ----
   function stopSpeech(): boolean {
     let stopped = false;
     for (const { port } of portsOf()) {
@@ -352,18 +339,6 @@ export function useNoteGroup(deps: {
       ...shared,
       // A note that has just arrived is on the page before its card is: its core builds the card where it will be drawn.
       onPage: computed(() => page.value?.members.includes(id) === true),
-      isShell: computed(() => page.value?.anchor === id),
-      members,
-      slot: computed(() => slots.get(id) ?? null),
-      setSlot: (member, el) => { slots.set(member, el); },
-      clearSlot: (member, el) => { if (slots.get(member) === el) slots.delete(member); },
-      claimScroller: scrollArea => {
-        scroller.value = scrollArea;
-        // Two shells can overlap while the oldest note leaves and the next takes over: give back only what is still ours.
-        return () => {
-          if (scroller.value === scrollArea) scroller.value = null;
-        };
-      },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),
@@ -391,38 +366,13 @@ export function useNoteGroup(deps: {
    * a card that has folded since opens again, instead of the focus going to a field that is not drawn.
    */
   function focusBack(element: HTMLElement) {
-    const id = element.closest<HTMLElement>("[data-note-reply]")?.dataset.noteReply;
-    if (element instanceof HTMLTextAreaElement && id && members.value.includes(id) && openId.value !== id) open(id);
-    else element.focus({ preventScroll: true });
+    const id = cardOf(element);
+    if (element instanceof HTMLTextAreaElement && id && openId.value !== id) {
+      chooseReply(id);
+      // A remembered editor can be hidden in its waiting pane until the next patch.
+      void nextTick(() => element.focus({ preventScroll: true }));
+    } else element.focus({ preventScroll: true });
   }
 
-  /**
-   * The oldest note leaves and the page goes on in the next one's window (H14): the cards are drawn into a new scroll area,
-   * so where the page was scrolled to, and the field the user was in, would be lost on the way. This notes them, and the
-   * function it returns puts them back once the new page has been drawn. It is the page's own state being carried over.
-   */
-  function keepPlace(leaving: string): () => void {
-    const area = scroller.value;
-    const top = area?.getBoundingClientRect().top ?? 0;
-    // The first card of those that stay that shows at all is the mark: it is to stay where it is on the screen.
-    const mark = members.value.filter(id => id !== leaving).map(id => ({ id, rect: slots.get(id)?.getBoundingClientRect() }))
-      .find(card => card.rect && card.rect.bottom > top);
-    const offset = mark?.rect ? mark.rect.top - top : 0;
-    const held = document.activeElement instanceof HTMLElement && cardOf(document.activeElement) ? document.activeElement : null;
-    const caret = held instanceof HTMLTextAreaElement || held instanceof HTMLInputElement
-      ? { start: held.selectionStart ?? 0, end: held.selectionEnd ?? 0 } : null;
-    moving = true;
-    return () => {
-      moving = false;
-      const next = scroller.value;
-      const rect = mark ? slots.get(mark.id)?.getBoundingClientRect() : undefined;
-      if (next && rect) next.scrollTop += rect.top - next.getBoundingClientRect().top - offset;
-      if (held?.isConnected && document.activeElement !== held) {
-        focusBack(held);
-        if (caret && (held instanceof HTMLTextAreaElement || held instanceof HTMLInputElement)) held.setSelectionRange(caret.start, caret.end);
-      }
-    };
-  }
-
-  return { groups, groupOf, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, keepPlace };
+  return { groups, groupOf, rowOf, page, linkFor, forget, dropDestination, focusBack, openId };
 }
