@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -16,6 +16,7 @@ import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "
 import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxActivate, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
+import { reconcileVisitKeys } from "./popup/inboxVisits";
 import { groupNotes } from "./popup/noteGroups";
 import { useNoteGroup } from "./popup/useNoteGroup";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
@@ -142,8 +143,46 @@ const noteGroup = useNoteGroup({
 function rowMembers(id: string) {
   return (noteGroup.groupOf(id)?.members ?? [id]).filter(member => member === id || !terminals.has(member));
 }
-// The cards of an open group page are all live: every member is mounted, whether or not it was visited by itself.
-const mounted = computed(() => requests.value.filter(r => visited.value.has(r.requestId) || preparedIds.value.has(r.requestId) || noteGroup.page.value?.members.includes(r.requestId)));
+const mounted = computed(() => {
+  const ids = new Set<string>();
+  const page = noteGroup.page.value;
+  for (const { requestId } of requests.value) {
+    if (visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.members.includes(requestId)) {
+      ids.add(requestId);
+      // Even when only a hidden card is being prepared, its frame needs the row's core.
+      ids.add(noteGroup.rowOf(requestId));
+    }
+  }
+  return requests.value.filter(request => ids.has(request.requestId));
+});
+const visitKeys = shallowRef(new Map<string, string>());
+watch([mounted, noteGroup.groups], ([requests, groups]) => {
+  visitKeys.value = reconcileVisitKeys(visitKeys.value, requests.map(request => request.requestId), groups);
+}, { immediate: true });
+
+interface InboxVisit {
+  key: string;
+  representative: string;
+  members: readonly PopupMemberEntry[];
+}
+const visits = computed<InboxVisit[]>((previous) => {
+  const idsByVisit = new Map<string, Set<string>>();
+  for (const { requestId } of mounted.value) {
+    const key = visitKeys.value.get(requestId)!;
+    const ids = idsByVisit.get(key);
+    if (ids) ids.add(requestId);
+    else idsByVisit.set(key, new Set([requestId]));
+  }
+  const priorMembers = new Map(previous?.map(visit => [visit.key, visit.members]));
+  return Array.from(idsByVisit, ([key, ids]) => {
+    const first = ids.values().next().value!;
+    const group = noteGroup.groupOf(first);
+    const entries = (group?.members ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
+    const prior = priorMembers.get(key);
+    return { key, representative: noteGroup.rowOf(first),
+      members: prior?.length === entries.length && prior.every((member, index) => member === entries[index]) ? prior : entries };
+  });
+});
 const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
@@ -769,6 +808,7 @@ async function add(show: PopupInboxRequest, arrival = true) {
 function removeLocal(id: string) {
   cancelArrival(id);
   sessionTitles.delete(id);
+  visitKeys.value.delete(id);
   requests.value = requests.value.filter(r => r.requestId !== id);
   visited.value.delete(id); drafts.value.delete(id); flashed.value.delete(id);
   secondary.value.delete(id);
@@ -924,8 +964,8 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
   }
 }
 // A note of the group page that is open ends: handled elsewhere, taken as received on its own, or taken back by the Agent.
-// Its card leaves, and nothing else on the page moves (docs/specs/agent-note-groups.md H14). The oldest note's page is the
-// shell, so when that note goes the next one's page takes over, with the page scrolled and the field focused as they were;
+// Its card leaves (docs/specs/agent-note-groups.md H14). The next oldest note takes over the group's slots inside the visit,
+// with the page scrolled and the field focused as they were;
 // the notes that had ended before it leave together with it, so that the page never rests on a request that is gone.
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
 async function leavePage(id: string, winner: string): Promise<boolean> {
@@ -1252,8 +1292,8 @@ onBeforeUnmount(() => {
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
-      <div v-for="request in mounted" v-show="(request.requestId === active && (!terminals.has(request.requestId) || motion?.from === request.requestId)) || (motion?.phase === 'prepare' && request.requestId === motion.from)" :key="request.requestId" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === request.requestId && motion.phase === 'prepare' }" :data-answer-phase="panePhase(request.requestId)" :data-inbox-request="request.requestId" :inert="request.requestId !== active">
-        <PopupRegions v-if="members.has(request.requestId)" :members="[members.get(request.requestId)!]" :representative-id="request.requestId" />
+      <div v-for="visit in visits" v-show="(visit.representative === active && (!terminals.has(visit.representative) || motion?.from === visit.representative)) || (motion?.phase === 'prepare' && visit.representative === motion.from)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === visit.representative && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.representative)" :data-inbox-request="visit.representative" :inert="visit.representative !== active">
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->
