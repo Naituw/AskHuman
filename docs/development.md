@@ -214,6 +214,26 @@ Compare defaults to `dom,rects,scroll,state,pixels`. Missing cells are always re
 The preview IPC responses select DOM renderers. Native macOS window geometry, PDF/Quick Look surfaces
 and input methods require separate verification.
 
+### Note cards in a real browser
+
+`popup-note-group-live.html?verify` is the live prototype with a recorder for what the cards do
+(`noteGroupLiveVerification.ts`; without `verify` nothing of it is loaded). Parameters: `start=3,90` (the notes
+on screen at the start; numbers from 90 up belong to another session, which keeps the sidebar on screen),
+`hold=n2` (that note's `popup_init` stays pending until `__ng.releaseReady()`, a member that arrives late) and
+`paragraphs=40` (a note taller than the scroller). Two scripts drive it in headless Chrome, start Vite
+themselves, print one JSON line per step and exit non-zero on the first failed assertion:
+
+```bash
+node scripts/development/popup-note-group-verify-ime.mjs     # real IME composition through arrivals, removals and dock handoffs
+node scripts/development/popup-note-group-verify-scroll.mjs  # the reading position through the same events
+```
+
+The IME script sends CDP `Input.imeSetComposition` and `Input.insertText`, so Chromium's editing pipeline is
+real; it does not replace trying a real Chinese input method once in the installed app. The scroll script
+checks at most one `scrollTop` correction per layout flush, that each correction restores the reading line, and
+that a layout scroll never reaches the user-scroll route. A sidebar that appears in a window that cannot grow
+narrows the main column and reflows the text; the scripts keep the sidebar on screen from the start.
+
 ### Optional local formatting hook and CI Clippy
 
 Install the local formatting hook with the following command.
