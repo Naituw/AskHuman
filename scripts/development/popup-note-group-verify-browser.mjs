@@ -44,9 +44,9 @@ export async function runVerification(run) {
         recentCalls: window.__ng?.calls.slice(-8).map(call => [call.command, call.args?.requestId]),
       }));
     })()`);
-    async function open({ width = 900, motion = "reduce", start, others = [], hold, paragraphs }) {
+    async function open({ width = 900, motion = "reduce", start, others = [], hold, paragraphs, controls, holdSubmit }) {
       const url = new URL("prototype/popup-note-group-live.html", base);
-      for (const [name, value] of Object.entries({ verify: "", start: [...start, ...others].join(","), hold, paragraphs })) {
+      for (const [name, value] of Object.entries({ verify: "", start: [...start, ...others].join(","), hold, paragraphs, controls, holdSubmit })) {
         if (value !== undefined) url.searchParams.set(name, value);
       }
       await send("Emulation.setDeviceMetricsOverride", { width, height: 720, deviceScaleFactor: 2, mobile: false });

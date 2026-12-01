@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { runVerification } from "./popup-note-group-verify-browser.mjs";
 import { activateLongEditor, checkCommit, checkComposition, compose, observeEditor } from "./popup-note-group-verify-ime.mjs";
 
-function observeScrollWrites() {
+export function observeScrollWrites() {
   const { get, set, ...flags } = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
   Object.defineProperty(Element.prototype, "scrollTop", {
     ...flags, get,
@@ -96,7 +97,7 @@ function armScroll(ids) {
   };
 }
 
-async function prepare(client, position) {
+export async function prepare(client, position) {
   await client.wait("long n3 paragraphs", 'verify.content().querySelectorAll(".note-message[data-note-member=n3] p, .note-message:not([data-note-member]) p").length >= 40');
   await client.evaluate(`verify.geometry = (${prepareReading})(${JSON.stringify(position)})`);
   await client.evaluate("(async () => { await verify.paint(); await verify.paint(); })()");
@@ -145,7 +146,7 @@ function assertScroll(result, { append, clamped = false, position, flushes = 1 }
   assert.deepEqual(state.routes.filter(e => e.source === "onScroll"), [], "Layout reached the user scroll route");
 }
 
-async function runStep(client, label, step, options) {
+export async function runStep(client, label, step, options) {
   const { action, ids } = step;
   await client.evaluate(`(${armScroll})(${JSON.stringify(ids)})`);
   await client.evaluate(action);
@@ -167,7 +168,7 @@ const readingSteps = [
   { name: "append n6", action: "__ng.add(6)", ids: ["n3", "n5", "n6"], append: true },
 ];
 
-async function disableAnchoring(client) {
+export async function disableAnchoring(client) {
   await client.evaluate(`(() => {
             const style = document.createElement("style");
             style.textContent = ".content, .content * { overflow-anchor: none !important }";
@@ -259,4 +260,4 @@ async function main(client) {
   }
 }
 
-await runVerification(main);
+if (process.argv[1] === fileURLToPath(import.meta.url)) await runVerification(main);

@@ -150,7 +150,7 @@ function targetPoint(selector, scroll) {
   return point;
 }
 
-const keyCodes = { Enter: 13 };
+const keyCodes = { Enter: 13, Escape: 27, Tab: 9 };
 
 export async function runScenario({ send, evaluate }, steps, settle) {
   for (const step of steps) {
@@ -160,9 +160,13 @@ export async function runScenario({ send, evaluate }, steps, settle) {
       const options = { ...point, button: "left", clickCount: 1 };
       await send("Input.dispatchMouseEvent", { type: "mousePressed", ...options, buttons: 1 });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...options, buttons: 0 });
+    } else if ("hover" in step) {
+      const point = await evaluate(`(${targetPoint})(${JSON.stringify(step.hover)}, true)`);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
     } else if ("key" in step) {
-      const key = step.key.replace(/^Meta\+/, "");
-      const modifiers = key === step.key ? 0 : 4;
+      const parts = step.key.split("+");
+      const key = parts.pop();
+      const modifiers = (parts.includes("Meta") ? 4 : 0) | (parts.includes("Shift") ? 8 : 0);
       const code = key.length === 1 ? `Key${key.toUpperCase()}` : key;
       const virtualKey = keyCodes[key] ?? key.toUpperCase().charCodeAt(0);
       const options = { key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey };
