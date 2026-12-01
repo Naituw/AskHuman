@@ -112,9 +112,14 @@ function initPayload(request: PopupInboxRequest, theme: "light" | "dark"): Popup
 }
 
 let layoutRevision = 1;
-export function installLiveMock(params: LiveParams): void {
-  const items: PopupInboxRequest[] = Array.from({ length: params.n }, (_, i) => makeNote(i + 1, params));
-  if (params.company) items.push(question(1), makeNote(90, params, "other-session"));
+interface LiveOverrides {
+  items: PopupInboxRequest[];
+  commands: Record<string, (args: unknown) => unknown>;
+}
+
+export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): void {
+  const items = overrides?.items ?? Array.from({ length: params.n }, (_, i) => makeNote(i + 1, params));
+  if (!overrides && params.company) items.push(question(1), makeNote(90, params, "other-session"));
   const live: Live = {
     calls: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
     add(index) {
@@ -137,6 +142,7 @@ export function installLiveMock(params: LiveParams): void {
   mockWindows("main");
   mockIPC((cmd, args) => {
     live.calls.push({ command: cmd, args });
+    if (overrides && Object.prototype.hasOwnProperty.call(overrides.commands, cmd)) return overrides.commands[cmd](args);
     const requestId = (args as { requestId?: string } | undefined)?.requestId;
     switch (cmd) {
       case "popup_inbox_init":
@@ -199,7 +205,19 @@ export function installLiveMock(params: LiveParams): void {
       case "speech_available":
         return false;
       default:
+        if (overrides) throw new Error(`Unmocked popup IPC command: ${cmd}`);
         return null;
     }
   }, { shouldMockEvents: true });
+  if (overrides) {
+    // mockIPC handles event commands before calling the mock handler.
+    const { __TAURI_INTERNALS__: internals } = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+    };
+    const invoke = internals.invoke;
+    internals.invoke = (command, args) => {
+      if (command.startsWith("plugin:event|")) live.calls.push({ command, args });
+      return invoke(command, args);
+    };
+  }
 }
