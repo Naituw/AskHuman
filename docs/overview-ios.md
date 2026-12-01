@@ -158,6 +158,15 @@ Macs 页「关于」提供隐私政策与内测接入指南，按 App 语言选�
 GitHub Pages 工作流只允许手动触发。页面必须先上线、核实实际 URL 后才能交付带这些链接的 iOS 构建。
 审核联系人、朋友邮箱、连接串和中继运行配置不写进公开材料。
 
+## 直接装到连着这台 Mac 的真机（不走 TestFlight）
+
+只给自己的手机、不对外时用：Debug 构建、开发签名，装上去替换同一 Bundle ID 的 TestFlight 版，配对沿用（同团队、同钥匙串组）。
+
+- **构建与安装**：在干净的临时 worktree 里做（`git worktree add --detach <目录> <提交>`，里面 `(cd ios && xcodegen generate)`；主树常有别的会话未提交的改动）。`xcodebuild build -project ios/AskHuman.xcodeproj -scheme AskHuman -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath <自己的目录> -allowProvisioningUpdates`，再 `xcrun devicectl device install app --device <UDID> <目录>/Build/Products/Debug-iphoneos/AskHuman.app`（UDID 用 `xcrun devicectl list devices` 查；`process launch` 要手机解锁；别与别的会话共用 `ios/build/DerivedDataDevice`）。
+- **设备不在描述文件里时，先让 Xcode 界面刷新一次描述文件**：App 的开发描述文件只含生成时已有的设备。命令行 `xcodebuild` 看不到 Xcode 界面登录的账号（2026-12-01，Xcode 27.2：约 20 秒就报 `No Accounts`，重新生成不了）；偏好设置与钥匙串里确实没有账号，换环境变量也一样，没看到沙盒或 TCC 的拒绝记录，`group.com.apple.dt.Xcode.SecureSettingsContainer` 对 shell 是 `Operation not permitted`（账号也许在那里，未证实），根因没查到。办法：在 Xcode 里打开这个工程，把目的地选成该设备，界面用自己的账号重新生成描述文件、把这台设备加进去；之后命令行构建不再报 `No Accounts`、能往下编译（只验证到开始编译；那次实际是在界面里按 Run 装的，命令行没有走完签名与安装）。那次通知扩展的通配描述文件本来就含这台设备，只刷新了 App 的。
+- **要人在场**：操作 Xcode 界面要 Mac 解锁（锁屏时窗口对辅助功能完全不可见）；Xcode 第一次连某个 iOS 版本的设备会复制约 6.8 GB 的设备符号（一次性，要几分钟）。
+- **与 TestFlight 版的差别**：没有优化，版本号显示 `0.1.0 (1)`（`CURRENT_PROJECT_VERSION`）；用 APNs 沙盒环境（`aps-environment: development`），生产中继的推送能否到达这个包没验证。
+
 ## 不变量与注意点
 
 - **请求详情不能把重连误报为 Mac 离线**：作答／确认页与完整正文未到的加载页（`LoadingRequest`：断线时不再只有转圈，转圈那一行换成同一份提示）共用 `EngineState.requestConnection(macId:)` 与 `RequestConnectionNotice`，先判断手机连接阶段，再判断当前请求的目标 Mac。连接／重试中显示中性进度；仅在手机已连通且目标 `MacLink.macOffline` 时显示 Mac 离线。连接恢复保留页面和草稿，发送继续受就绪状态约束；见 `docs/specs/ios-answer-flow.md` §3.6。**目标 Mac 离线时，请求可以「暂时移除」**（`docs/specs/ios-offline-remove.md`）：标志是 `CachedRequest.removedForNow`（落盘，重启仍在），`PhoneEngine.snapshot()` 的 `inbox` 与待处理计数不含它、`EngineState.removedForNowIds` 记着它们；它只在手机上拿走请求，不发任何消息、不动发件箱与草稿。Mac 回来的收件箱快照里仍有的请求取消标志并带未读点，没有的走「离线期间结束」。`AppStore.apply(_:)` 与 `closed(id:)` 必须把 `removedForNowIds` 算作「请求仍存在」，否则移除会连草稿一起丢掉（`RemoveForNowTests` 里有保护）。入口只有提示条尾部的动作、「⋯」菜单与收件箱行左滑，且只在 `RequestConnection.macOffline` 时出现。
