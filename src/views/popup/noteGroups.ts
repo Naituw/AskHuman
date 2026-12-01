@@ -5,7 +5,7 @@ import { inboxKind } from "./inboxQueue";
 
 export interface NoteGroup {
   key: string;
-  /** The oldest note: its page is the group's shell, and it stands for the row. */
+  /** The oldest note represents the group in the inbox. */
   anchor: string;
   /** Every note of the group, oldest first, the anchor included. */
   members: string[];

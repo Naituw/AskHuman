@@ -6,20 +6,33 @@
 // and waiting (a dashed bubble with the reply, and the buttons to change or drop it). The press, not the release, opens or drops:
 // the field that was open folds when the press moves the focus, and everything under it shifts, so a click would land on whatever
 // moved into its place.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
 import MessageSection from "./MessageSection.vue";
 import NoteGroupCardHead from "./NoteGroupCardHead.vue";
 import { usePopupContext } from "./context";
 
+const props = defineProps<{
+  last: boolean;
+  dockTargetId?: string;
+  replyIsEntering: (root: HTMLElement | null) => boolean;
+}>();
+const replyRoot = ref<HTMLElement | null>(null);
+
 const { t } = useI18n();
-const { onGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, submitKeyLabel, submissionError } = usePopupContext();
+const { onGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError } = usePopupContext();
 
 const state = computed(() => {
   if (!onGroupPage.value) return undefined;
   return noteGroup!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
 });
+const memberAttrs = computed(() => onGroupPage.value ? {
+  "data-note-member": id.value,
+  "data-sent": noteGroup!.sent.value.has(id.value) ? "" : undefined,
+} : undefined);
+const endRow = computed(() => onGroupPage.value && props.last ? "" : undefined);
+const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
 
@@ -57,12 +70,14 @@ function onFocusOut(event: FocusEvent) {
 </script>
 
 <template>
-  <NoteGroupCardHead v-if="onGroupPage" />
-  <MessageSection />
+  <NoteGroupCardHead v-if="onGroupPage" v-bind="memberAttrs" />
+  <MessageSection :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
   <div
+    ref="replyRoot"
     class="question-pane"
-    :class="state && ['ng-reply', `is-${state}`]"
-    :data-note-member="onGroupPage ? id : undefined"
+    :class="state && ['ng-reply', `is-${state}`, { 'ng-card-enter': replyIsEntering(replyRoot) }]"
+    v-bind="memberAttrs"
+    :data-note-end-row="endRow"
     :data-note-reply="onGroupPage ? id : undefined"
     :data-reply-state="state"
     @mousedown="keepFocus"
@@ -110,7 +125,7 @@ function onFocusOut(event: FocusEvent) {
       </span>
     </div>
     <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
-    <AnswerComposer v-if="state !== 'quiet'" :collapsible="onGroupPage" :q-index="0">
+    <AnswerComposer v-if="state !== 'quiet'" :collapsible="onGroupPage" :q-index="0" :dock-target-id="dockTargetId">
       <template #actions>
         <button v-if="state === 'typing' && hasWords" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
           {{ t("popup.note.done") }}

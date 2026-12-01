@@ -188,7 +188,9 @@ const visits = computed<InboxVisit[]>((previous) => {
     const group = noteGroup.groupOf(first);
     const entries = (group?.members ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
     const prior = priorMembers.get(key);
-    return { key, representative: noteGroup.rowOf(first),
+    // An older arrival can take over once it has a surface, without hiding the active visit while it loads.
+    const representative = active.value !== null && ids.has(active.value) ? active.value : noteGroup.rowOf(first);
+    return { key, representative,
       members: prior?.length === entries.length && prior.every((member, index) => member === entries[index]) ? prior : entries };
   });
 });
@@ -217,7 +219,7 @@ watch([mounted, noteGroup.groups], ([requests, groups]) => {
       const visit = visits.value.find(visit => visit.key === key);
       const ordered: FindParticipant[] = [];
       if (visit) {
-        // The visit lists its members in the same order as the card slots.
+        // The visit lists its members in the same order as the rendered cards.
         for (const { id } of visit.members) {
           const participant = findParticipants.get(id);
           if (participant && readyIds.has(id)) ordered.push(participant);
@@ -526,6 +528,7 @@ function scopeFor(id: string): PopupScope {
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
+      windowInput: computed(() => active.value === id),
       group: noteGroup.linkFor(id),
       noteFind: visitFind && {
         session: shallowRef(visitFind.session), join: joinNoteFind,
@@ -567,10 +570,17 @@ function scopeFor(id: string): PopupScope {
       },
       ready: () => {
         readyIds.add(id); settleReady(id);
+        const takesOver = noteGroup.page.value?.anchor === id && active.value !== id && !terminals.has(id);
+        if (takesOver) { active.value = id; lastBrowsed = id; }
         void enqueue(async () => {
-        if (!requests.value.some(r => r.requestId === id)) return;
-        if (active.value === id) await popupShowWindow(id);
-      }); },
+          if (!requests.value.some(r => r.requestId === id) || active.value !== id) return;
+          if (takesOver) {
+            await activateHost(id, rowMembers(id));
+            await syncPresentedPreview(id);
+          }
+          await popupShowWindow(id);
+        });
+      },
       close: openClose,
       preview: (open, extent, finished) => requestPreview(id, open, extent, finished),
       draft: (_: string, hasDraft: boolean) => { if (hasDraft) drafts.value.add(id); else drafts.value.delete(id); },
@@ -1144,9 +1154,8 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
   }
 }
 // A note of the group page that is open ends: handled elsewhere, taken as received on its own, or taken back by the Agent.
-// Its card leaves (docs/specs/agent-note-groups.md H14). The next oldest note takes over the group's slots inside the visit,
-// with the page scrolled and the field focused as they were;
-// the notes that had ended before it leave together with it, so that the page never rests on a request that is gone.
+// Its card leaves (docs/specs/agent-note-groups.md H14). The next oldest note represents the same visit.
+// Notes that already ended leave with it so the visit never rests on a request that is gone.
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
 async function leavePage(id: string, winner: string): Promise<boolean> {
   const page = noteGroup.page.value;
@@ -1157,14 +1166,12 @@ async function leavePage(id: string, winner: string): Promise<boolean> {
   const gone = page.members.filter(member => terminals.has(member) && !held(member));
   const told = winner !== "popup" && gone.some(member => drafts.value.has(member));
   const reanchor = gone.includes(active.value ?? "");
-  const place = reanchor ? noteGroup.keepPlace(active.value!) : null;
   // The window holds the panel column while a card of the page wants it, and the card that had it may be among the gone.
   const heldPanel = previewWanted();
   if (reanchor) { active.value = staying[0]; lastBrowsed = staying[0]; }
   gone.forEach(removeLocal);
   if (modal.value && !snapshot.value.length) modal.value = null;
   await nextTick();
-  place?.();
   if (reanchor) {
     if (told) tellEnded(staying[0], winner);
     // The host's "current request" is the page's oldest note, and it names the others that share the page.
@@ -1241,6 +1248,11 @@ function panePhase(id: string) {
   if (motion.value.incoming === id) return motion.value.phase;
   if (motion.value.from === id && motion.value.phase !== "waiting") return "out";
   return undefined;
+}
+const loadingInitialSnapshot = ref(true);
+function answerShown(id: string) {
+  return view.value === "expanded" && active.value === id && !terminals.has(id)
+    && !loadingInitialSnapshot.value && !shifting.value && !panePhase(id) && motion.value?.phase !== "prepare";
 }
 // The project group that folds away with the request that just ended (its last one), if any.
 function collapsingGroup() {
@@ -1452,6 +1464,7 @@ onMounted(async () => {
     // or already-presented snapshots keep their unread state without replaying it.
     const initialArrival = !snapshot.recovered && !hostPresented;
     for (const request of snapshot.requests) await add(request, initialArrival);
+    loadingInitialSnapshot.value = false;
     if (snapshot.focusedRequestId) await select(snapshot.focusedRequestId, true);
   });
 });
@@ -1480,7 +1493,7 @@ onBeforeUnmount(() => {
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.representative === active && (!terminals.has(visit.representative) || motion?.from === visit.representative)) || (motion?.phase === 'prepare' && visit.representative === motion.from)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incoming === visit.representative && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.representative)" :data-inbox-request="visit.representative" :inert="visit.representative !== active">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :answer-shown="answerShown(visit.representative)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

@@ -7,6 +7,7 @@ import { usePopupContext } from "./context";
 const props = defineProps<{
   qIndex: number;
   collapsible?: boolean;
+  dockTargetId?: string;
 }>();
 
 const { t } = useI18n();
@@ -51,8 +52,7 @@ const {
   removeReplyFile,
 } = usePopupContext();
 
-// This form's own dock: the shared window mounts several forms, so the target cannot be one fixed id.
-const dockTarget = `#${composerDockTargetId}`;
+const dockTarget = computed(() => `#${props.dockTargetId ?? composerDockTargetId}`);
 const isDocked = computed(() => dockedComposerQ.value === props.qIndex);
 const isExpanded = computed(
   () => isDocked.value || !props.collapsible || expandedQ(props.qIndex)

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import { desktopPlatform } from "../../lib/platform";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
+import { noteContent, noteHeads, noteRoot, noteRoots } from "./noteVisit.testkit";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -145,9 +146,12 @@ describe("a note group page at work", () => {
   }
 
   const memberRoot = (id: string, selector: string) =>
-    shown().querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`)!;
+    noteRoot(noteContent(shown()!), id, selector)!;
   const head = (id: string) => memberRoot(id, ".ng-head");
-  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
+  const cards = () => {
+    const visit = shown();
+    return visit ? noteHeads(noteContent(visit)).map(head => head.dataset.noteMember) : [];
+  };
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
   const sends = () => calls("submit_popup") as Sent[];
   /** What was sent, as "id" for a note taken as received and "id=words" for a reply, in the order the host took them. */
@@ -155,7 +159,7 @@ describe("a note group page at work", () => {
     const answer = submission.answers[0];
     return `${requestId}${answer.userInput ? `=${answer.userInput}` : answer.selectedOptions.length ? "" : "=(nothing)"}${wake ? "!" : ""}`;
   });
-  const reply = (id: string) => memberRoot(id, "[data-note-reply]");
+  const reply = (id: string) => memberRoot(id, ".question-pane");
   const replyState = (id: string) => reply(id).dataset.replyState;
   const states = () => cards().map(id => `${id}:${replyState(id!)}`);
   const box = (id: string) => reply(id).querySelector<HTMLTextAreaElement>("textarea")!;
@@ -238,6 +242,42 @@ describe("a note group page at work", () => {
       await type("n3", "draft");
       await finish("n3");
       expect(expectState("n3", "waiting").querySelector(".ng-bubble-row")).not.toBeNull();
+    });
+
+    it("marks the final reply row and only shares its marker with tools in quiet state", async () => {
+      const w = await mountInbox();
+      const content = noteContent(shown());
+      const lastRow = () => [...content.querySelectorAll(":scope > [data-note-end-row]")];
+      const tools = memberRoot("n3", ".msg-tools");
+
+      expect(lastRow()).toEqual([reply("n3")]);
+      press(window, { key: "Escape" });
+      await flushPromises();
+      expect(replyState("n3")).toBe("quiet");
+      expect(lastRow()).toEqual([tools, reply("n3")]);
+
+      await type("n3", "waiting for send");
+      await finish("n3");
+      expect(replyState("n3")).toBe("waiting");
+      expect(lastRow()).toEqual([reply("n3")]);
+
+      await emitEnd("n1");
+      await emitEnd("n2");
+      expect(w.get(".content").attributes("class")).toBe("content");
+      expect(lastRow()).toEqual([]);
+      expect(content.querySelector("[data-sent], [data-note-member]")).toBeNull();
+    });
+
+    it("marks a quiet final reply without tools", async () => {
+      const last = items.find(item => item.requestId === "n3")!;
+      if (last.interaction.type === "ask") last.interaction.request.message.text = " ";
+      await mountInbox();
+      press(window, { key: "Escape" });
+      await flushPromises();
+      const content = noteContent(shown());
+      expect(replyState("n3")).toBe("quiet");
+      expect(noteRoot(content, "n3", ".msg-tools")).toBeNull();
+      expect([...content.querySelectorAll(":scope > [data-note-end-row]")]).toEqual([reply("n3")]);
     });
 
     it("keeps the same composer instance and textarea as the page forms and dissolves", async () => {
@@ -572,11 +612,22 @@ describe("a note group page at work", () => {
     });
 
     it("holds the cards that have gone until the rest have, and then the page leaves as one", async () => {
+      const first = items.find(item => item.requestId === "n1")!;
+      if (first.interaction.type === "ask") first.interaction.request.message.files = [
+        { name: "report.txt", path: "/tmp/report.txt", size: 15, isImage: false },
+      ];
       await mountInbox();
       await sendPage();
       expect(sent()).toEqual(["n1", "n2", "n3"]);
       expect(cards()).toEqual(["n1", "n2", "n3"]);
-      expect(Array.from(document.querySelectorAll("[data-note-card][data-sent]"))).toHaveLength(3);
+      const content = noteContent(shown());
+      expect(noteHeads(content).filter(head => head.hasAttribute("data-sent")).map(head => head.dataset.noteMember))
+        .toEqual(["n1", "n2", "n3"]);
+      expect(noteRoot(content, "n1", ".attachments")!.hasAttribute("data-sent")).toBe(true);
+      expect(content.querySelector("[data-note-member] [data-sent]")).toBeNull();
+      for (const id of ["n1", "n2", "n3"]) {
+        expect(noteRoots(content, id).every(root => root.hasAttribute("data-sent"))).toBe(true);
+      }
       await landed("n1");
       await landed("n3");
       expect(cards()).toEqual(["n1", "n2", "n3"]);
