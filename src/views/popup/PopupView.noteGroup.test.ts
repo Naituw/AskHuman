@@ -224,6 +224,112 @@ describe("a session's notes as one page", () => {
     });
   });
 
+  describe("annotation roots in a shared frame", () => {
+    const passage = "the same words";
+    const mark = (el: HTMLElement) => el.querySelector<HTMLElement>('mark[data-annotation-n="1"]');
+    const editorInput = () => document.querySelector<HTMLTextAreaElement>(".an-editor .an-textarea")!;
+
+    async function mountIdenticalNotes(otherSession = false) {
+      items = items.slice(0, 2);
+      for (const item of items) {
+        if (item.interaction.type === "ask") item.interaction.request.message.text = `Two cards with **${passage}**.`;
+      }
+      if (otherSession) items.push(noteRequest("other", "s2"));
+      return mountInbox();
+    }
+
+    async function annotate(id: string, text: string) {
+      await select(passage, root(id));
+      const buttons = document.querySelectorAll<HTMLButtonElement>(".an-fab");
+      expect(buttons).toHaveLength(1);
+      buttons[0].click();
+      await flushPromises();
+      const input = editorInput();
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushPromises();
+      document.querySelector<HTMLButtonElement>(".an-editor .btn-primary")!.click();
+      await flushPromises();
+    }
+
+    it("opens the second card's annotation 1 on its own passage when both cards have the same text", async () => {
+      await mountIdenticalNotes();
+      await annotate("n1", "first annotation");
+      await annotate("n2", "second annotation");
+      const first = mark(root("n1"));
+      const second = mark(root("n2"));
+      expect(first?.textContent).toBe(passage);
+      expect(second?.textContent).toBe(passage);
+      const rect = new DOMRect(100, 240, 120, 20);
+      vi.spyOn(second!, "getClientRects").mockReturnValue(Object.assign([rect], {
+        item: (index: number) => index === 0 ? rect : null,
+      }));
+
+      second!.click();
+      await flushPromises();
+
+      const input = editorInput();
+      expect(input.value).toBe("second annotation");
+      expect(input.closest<HTMLElement>(".an-editor")!.style.top).toBe("268px");
+      expect(document.activeElement).toBe(input);
+      expect(scrolled[scrolled.length - 1]).toBe(second);
+      expect(mark(root("n1"))).toBe(first);
+    });
+
+    it("places the second card's annotation on its new root after each source toggle", async () => {
+      await mountIdenticalNotes();
+      await annotate("n1", "first annotation");
+      await annotate("n2", "second annotation");
+      const first = mark(root("n1"));
+      const markdown = root("n2");
+      expect(first?.textContent).toBe(passage);
+      expect(mark(markdown)?.textContent).toBe(passage);
+      const toggle = memberRoot("n2", ".msg-tools")!.querySelector<HTMLButtonElement>("button:last-child")!;
+
+      toggle.click();
+      await flushPromises();
+      const source = root("n2");
+      expect(source.tagName).toBe("PRE");
+      expect(markdown.isConnected).toBe(false);
+      expect(mark(source)?.textContent).toBe(passage);
+      expect(mark(root("n1"))).toBe(first);
+
+      toggle.click();
+      await flushPromises();
+      expect(root("n2").classList.contains("markdown-body")).toBe(true);
+      expect(source.isConnected).toBe(false);
+      expect(mark(root("n2"))?.textContent).toBe(passage);
+      expect(mark(root("n1"))).toBe(first);
+    });
+
+    it.each(["visible", "hidden"])("reapplies annotations only in the non-representative card whose Markdown was redrawn (%s visit)", async (visibility) => {
+      const inbox = await mountIdenticalNotes(visibility === "hidden");
+      const first = root("n1");
+      const second = root("n2");
+      const html = second.innerHTML;
+      await annotate("n1", "first annotation");
+      await annotate("n2", "second annotation");
+      const firstMark = mark(first);
+      expect(firstMark?.textContent).toBe(passage);
+      expect(mark(second)?.textContent).toBe(passage);
+
+      if (visibility === "hidden") {
+        await inbox.get('[data-inbox-row="other"]').trigger("click");
+        await flushPromises();
+        expect(shown()!.dataset.inboxRequest).toBe("other");
+        expect(second.hasAttribute("data-note-member")).toBe(false);
+      }
+
+      second.innerHTML = html;
+      expect(mark(second)).toBeNull();
+      second.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true, detail: { heightDelta: 0 } }));
+      await flushPromises();
+
+      expect(mark(second)?.textContent).toBe(passage);
+      expect(mark(first)).toBe(firstMark);
+    });
+  });
+
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
   const box = (id: string) => reply(id).querySelector<HTMLTextAreaElement>("textarea")!;
   const replyState = (id: string) => reply(id).dataset.replyState;

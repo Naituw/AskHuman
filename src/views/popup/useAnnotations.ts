@@ -5,7 +5,7 @@
 // the popup owns except ⌘W. The editor is modal only while the focus is inside it; the Enter, Esc and the send shortcut
 // it takes can therefore never submit the answer or close the window by accident (spec D11), and a click into the
 // answer box hands the keyboard back.
-import { computed, nextTick, ref, watch, type Ref } from "vue";
+import { computed, nextTick, ref, watch, type DirectiveBinding, type ObjectDirective, type Ref, type ShallowRef } from "vue";
 import * as engine from "../../lib/annotations";
 import { primaryModifierPressed } from "../../lib/platform";
 import type { UserAnnotation } from "../../lib/types";
@@ -37,8 +37,8 @@ export interface PendingSelection {
 export interface AnnotationDeps {
   /** What the popup lets the user annotate right now; null = nothing, no root is rendered. */
   target: Ref<AnnotationTarget | null>;
-  /** The element that holds the annotation root: the scrolling content area, or, on a note group page, this request's card. */
-  contentRef: Readonly<Ref<HTMLElement | null>>;
+  /** The element whose text the notes refer to: registered by `vAnnotationRoot` on whichever surface (Markdown or source) draws it. */
+  annotationRootEl: ShallowRef<HTMLElement | null>;
   /** Enter sends (any modifier + Enter breaks the line) instead of ⌘/Ctrl+Enter sending. */
   submitWithBareEnter: Ref<boolean>;
   /** Insert a newline at the caret of the focused textarea. */
@@ -71,8 +71,23 @@ export function useAnnotations(deps: AnnotationDeps) {
 
   /** The element whose text the notes refer to (`data-annotation-root` on the Message or the lone question). */
   function root(): HTMLElement | null {
-    return deps.contentRef.value?.querySelector<HTMLElement>("[data-annotation-root]") ?? null;
+    return deps.annotationRootEl.value;
   }
+
+  function releaseRoot(el: HTMLElement): void {
+    // When the text switches surfaces, teardown of the old one must leave the new registration intact.
+    if (deps.annotationRootEl.value === el) deps.annotationRootEl.value = null;
+  }
+
+  function updateRoot(el: HTMLElement, { value }: DirectiveBinding<boolean>): void {
+    if (value) deps.annotationRootEl.value = el;
+    else releaseRoot(el);
+  }
+  const vAnnotationRoot: ObjectDirective<HTMLElement, boolean> = {
+    mounted: updateRoot,
+    updated: updateRoot,
+    unmounted: releaseRoot,
+  };
 
   function anchoredNotes(): AnnotationNote[] {
     return notes.value.filter(n => n.anchored);
@@ -416,6 +431,7 @@ export function useAnnotations(deps: AnnotationDeps) {
     annotationEditorInputEl: editorInputEl,
     hasAnnotations,
     annotationRoot: root,
+    vAnnotationRoot,
     refreshAnnotationSelection: refreshSelection,
     startAnnotation: startFromSelection,
     editAnnotation: startEdit,
