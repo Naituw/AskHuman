@@ -3,8 +3,9 @@ import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promis
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import { withChrome, withVite } from "./popup-baseline-browser.mjs";
-import { capturePage, normalizeCalls, normalizeDom } from "./popup-baseline-snapshot.mjs";
+import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
+import { scenarios, visible } from "./popup-baseline-scenarios.mjs";
+import { capturePage, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURE = "prototype/popup-baseline.html";
@@ -13,14 +14,37 @@ const HOSTS = ["standalone", "inbox"];
 const FORMS = ["note", "question", "strict", "vertical", "sequential", "whats-next", "permission", "stop"];
 const THEMES = ["light", "dark"];
 const WIDTHS = [380, 420, 480, 600];
+const NOTICE_FORMS = {
+  "question-escalated": ".qr-banner-action",
+  "question-draft": ".draft-banner",
+  "question-dev": ".dev-verification",
+  "question-dev-profile": ".dev-verification",
+  "confirm-warning": ".permission-diff-status.status-protected_path:not(.loading)",
+};
 const HEIGHT = 720;
 const DPR = 2;
 const GIT = promisify(execFile);
 
 const matrix = [];
+function addCell(host, form, theme, width, lang, scenario, ready) {
+  const name = [host, form, theme, width, lang, ...(scenario ? [scenario.name] : [])].join(".");
+  matrix.push({ host, form, theme, width, lang, name, scenario, ready });
+}
+
 for (const host of HOSTS) for (const form of FORMS) for (const theme of THEMES) for (const width of WIDTHS) {
   for (const lang of ["note", "question"].includes(form) ? ["zh", "en"] : ["zh"]) {
-    matrix.push({ host, form, theme, width, lang, name: `${host}.${form}.${theme}.${width}.${lang}` });
+    addCell(host, form, theme, width, lang);
+  }
+}
+for (const host of HOSTS) for (const [form, selector] of Object.entries(NOTICE_FORMS)) {
+  if (form === "question-draft" && host === "standalone") continue;
+  for (const width of [420, 600]) addCell(host, form, "light", width, "zh", undefined, visible(selector));
+}
+for (const scenario of scenarios) {
+  for (const host of scenario.host ? [scenario.host] : HOSTS) {
+    for (const theme of scenario.dark ? THEMES : ["light"]) {
+      for (const width of scenario.widths ?? [420, 600]) addCell(host, scenario.form, theme, width, "zh", scenario);
+    }
   }
 }
 
@@ -45,7 +69,8 @@ async function withRef(ref, run) {
 
 async function capture(cells, out, base) {
   const start = performance.now();
-  await withChrome(async ({ send, evaluate, navigate, events }) => {
+  await withChrome(async client => {
+    const { send, evaluate, navigate, events } = client;
     const errors = [];
     events.addEventListener("Runtime.exceptionThrown", ({ detail }) => {
       errors.push(detail.exceptionDetails.exception?.description ?? detail.exceptionDetails.text);
@@ -54,6 +79,7 @@ async function capture(cells, out, base) {
     for (const [index, cell] of cells.entries()) {
       const fixture = new URL(FIXTURE, base.endsWith("/") ? base : `${base}/`);
       for (const key of ["host", "form", "theme", "lang"]) fixture.searchParams.set(key, cell[key]);
+      if (cell.scenario) fixture.searchParams.set("scenario", cell.scenario.name);
       await send("Emulation.setDeviceMetricsOverride", { width: cell.width, height: HEIGHT, deviceScaleFactor: DPR, mobile: false });
       await send("Emulation.setEmulatedMedia", { features: [
         { name: "prefers-reduced-motion", value: "reduce" },
@@ -61,8 +87,18 @@ async function capture(cells, out, base) {
       ] });
       errors.length = 0;
       try {
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
         await navigate(fixture.href);
-        const snapshot = await evaluate(`(${capturePage})(${JSON.stringify(cell.host)}, ${normalizeDom}, ${normalizeCalls})`);
+        const settle = (condition = "true") => evaluate(
+          `(${waitForSettled})(${JSON.stringify(cell.host)}, ${JSON.stringify(cell.scenario?.status ?? null)}, () => (${condition}))`,
+        );
+        await settle(cell.ready);
+        if (cell.scenario?.steps.length) {
+          await runScenario(client, cell.scenario.steps, settle);
+          await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
+          await settle();
+        }
+        const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls})`);
         if (errors.length) throw new Error(errors.join("\n"));
         const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
         await Promise.all([
@@ -87,7 +123,7 @@ async function main() {
     console.log(`Usage: node scripts/development/popup-baseline.mjs --out DIR [--url BASE | --ref GIT_REF] [--filter SUBSTRING]
 
 Without --url, start Vite on a free loopback port. --ref serves the selected commit from a temporary
-worktree, using the current fixture and dependencies. --filter matches a substring of HOST.FORM.THEME.WIDTH.LANG.
+worktree, using the current fixture and dependencies. --filter matches a substring of HOST.FORM.THEME.WIDTH.LANG[.SCENARIO].
 
 Matrix (${matrix.length} cells):
   Hosts: ${HOSTS.join(", ")}. Expanded single-request inbox: no sidebar (0 px).
@@ -96,6 +132,9 @@ Matrix (${matrix.length} cells):
   Viewport: widths ${WIDTHS.join(", ")} px, height ${HEIGHT} px, DPR ${DPR}.
   Main area: 380 ≤ 400, 420 and 480 in (400, 520], 600 > 520 in both hosts.
   Language: zh for every form, en also for note and question.
+  Notices: ${Object.keys(NOTICE_FORMS).join(", ")} (420 and 600 px, light, draft restored in inbox only).
+  Scenarios: ${[...new Set(scenarios.map(scenario => scenario.name))].join(", ")}.
+  Scenario widths: 420 and 600 px for single requests, 600 and 900 px for groups and multi-request lists.
   Platform and preferences: macOS solid material, reduced motion.`);
     return;
   }

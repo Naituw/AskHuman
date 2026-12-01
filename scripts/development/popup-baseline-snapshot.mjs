@@ -46,16 +46,20 @@ export function normalizeCalls(calls) {
   });
 }
 
-export async function capturePage(host, normalizeDom, normalizeCalls) {
+export async function waitForSettled(host, status, condition) {
   const app = document.querySelector("#app");
   let mutations = 0;
   const observer = new MutationObserver(() => mutations++);
   observer.observe(app, { subtree: true, attributes: true, childList: true, characterData: true });
 
+  const onScroll = () => mutations++;
+  app.addEventListener("scroll", onScroll, true);
+
   // In an expanded inbox, data-settled describes the collapsed mini-list. Wait for
   // the host's last layout transaction to finish while preserving the real attribute.
   function ready(calls) {
-    if (!app.firstElementChild || app.querySelector(".popup-status")) return false;
+    if (status) return app.querySelector(`.popup-status ${status}`) && calls.some(call => call.command === "popup_init");
+    if (!app.firstElementChild || [...app.querySelectorAll(".popup-status")].some(el => el.getClientRects().length)) return false;
     if (host === "standalone") return calls.some(call => call.command === "popup_show_window");
     const root = app.querySelector(".inbox-root");
     if (root?.getAttribute("data-settled") === "yes") return true;
@@ -74,17 +78,22 @@ export async function capturePage(host, normalizeDom, normalizeCalls) {
       const calls = window.__ng?.calls ?? [];
       const sample = `${mutations}:${calls.length}`;
       const animations = document.getAnimations();
-      const settled = ready(calls) && document.fonts.status === "loaded" && animations.length === 0;
+      const settled = ready(calls) && condition() && document.fonts.status === "loaded" && animations.length === 0;
       quietFrames = settled && sample === last ? quietFrames + 1 : 0;
       if (performance.now() > deadline) {
-        throw new Error(`Popup did not settle: ${app.innerText}\nAnimations: ${animations.map(a => a.animationName ?? a.playState)}\nIPC: ${calls.map(c => c.command)}`);
+        throw new Error(`Popup did not settle (${condition}): ${app.innerText}\nAnimations: ${animations.map(a => a.animationName ?? a.playState)}\nIPC: ${calls.map(c => c.command)}`);
       }
       last = sample;
     }
   } finally {
     observer.disconnect();
+    app.removeEventListener("scroll", onScroll, true);
   }
+}
 
+export function capturePage(normalizeDom, normalizeCalls) {
+  const app = document.querySelector("#app");
+  if (window.__ng.unmocked.length) throw new Error(`Unmocked popup IPC commands: ${window.__ng.unmocked.join(", ")}`);
   const elements = {};
   const scroll = {};
   const active = document.activeElement;

@@ -1,33 +1,39 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { withChrome } from "./popup-baseline-browser.mjs";
-import { comparePngs, compareSnapshots } from "./popup-baseline-diff.mjs";
+import { comparePngs, compareSnapshots, parseKinds } from "./popup-baseline-diff.mjs";
 
-const SUFFIXES = ["dom.json", "rects.json", "state.json", "png"];
+const FILE_KINDS = new Map([
+  ["dom.json", ["dom"]], ["rects.json", ["rects", "scroll"]], ["state.json", ["state"]], ["png", ["pixels"]],
+]);
 const DETAIL_LIMIT = 5;
-const usage = "Usage: node scripts/development/popup-baseline-compare.mjs BASE_DIR CAND_DIR";
+const usage = "Usage: node scripts/development/popup-baseline-compare.mjs BASE_DIR CAND_DIR [--kinds dom,rects,scroll,state,pixels] [--filter SUBSTRING]";
 
 async function main() {
-  const paths = process.argv.slice(2);
-  if (paths.length === 1 && paths[0] === "--help") {
+  const { positionals: paths, values } = parseArgs({
+    allowPositionals: true,
+    options: { kinds: { type: "string" }, filter: { type: "string" }, help: { type: "boolean" } },
+  });
+  if (values.help) {
     console.log(usage);
     return;
   }
   if (paths.length !== 2) throw new Error(usage);
+  const kinds = parseKinds(values.kinds);
   const inventories = await Promise.all(paths.map(async path => new Set(await readdir(path))));
-  const names = new Set();
-  for (const files of inventories) {
-    for (const file of files) {
-      const suffix = SUFFIXES.find(ext => file.endsWith(`.${ext}`));
-      if (suffix) names.add(file.slice(0, -suffix.length - 1));
-    }
-  }
-  if (!names.size) throw new Error("No popup baseline cells found");
+  const cellSets = inventories.map(files => new Set([...files].flatMap(file => {
+    const suffix = [...FILE_KINDS.keys()].find(ext => file.endsWith(`.${ext}`));
+    return suffix ? [file.slice(0, -suffix.length - 1)] : [];
+  })));
+  const names = [...new Set(cellSets.flatMap(set => [...set]))].filter(name => name.includes(values.filter ?? "")).sort();
+  if (!names.length) throw new Error("No matching popup baseline cells found");
+  const suffixes = [...FILE_KINDS].filter(([, types]) => types.some(type => kinds.has(type))).map(([ext]) => ext);
 
   const differences = new Map();
   const totals = new Map();
-  await withChrome(async ({ evaluate }) => {
-    for (const name of [...names].sort()) {
+  async function compare(evaluate) {
+    for (const name of names) {
       const groups = new Map();
       const report = (kind, detail) => {
         if (!groups.has(kind)) groups.set(kind, { count: 0, details: [] });
@@ -36,8 +42,14 @@ async function main() {
         if (group.details.length < DETAIL_LIMIT) group.details.push(detail);
         totals.set(kind, (totals.get(kind) ?? 0) + 1);
       };
+      const absent = paths.filter((_, i) => !cellSets[i].has(name));
+      if (absent.length) {
+        report("files", `cell missing from ${absent.join(" and ")}`);
+        differences.set(name, groups);
+        continue;
+      }
       const snapshots = [{}, {}];
-      for (const ext of SUFFIXES) {
+      for (const ext of suffixes) {
         const file = `${name}.${ext}`;
         const missing = paths.filter((_, i) => !inventories[i].has(file));
         if (missing.length) {
@@ -46,6 +58,7 @@ async function main() {
         }
         const [a, b] = await Promise.all(paths.map(path => readFile(join(path, file))));
         if (ext === "png") {
+          if (a.equals(b)) continue;
           const pixels = await evaluate(`(${comparePngs})(${JSON.stringify(a.toString("base64"))}, ${JSON.stringify(b.toString("base64"))})`);
           if (pixels) report("pixels", `${pixels.count} differing pixels, box x=${pixels.x} y=${pixels.y} width=${pixels.width} height=${pixels.height} (device pixels)`);
         } else {
@@ -54,17 +67,19 @@ async function main() {
           snapshots[1][key] = JSON.parse(b);
         }
       }
-      compareSnapshots(...snapshots, report);
+      compareSnapshots(...snapshots, report, kinds);
       if (groups.size) differences.set(name, groups);
     }
-  });
+  }
+  if (kinds.has("pixels")) await withChrome(({ evaluate }) => compare(evaluate));
+  else await compare();
 
   if (!differences.size) {
-    console.log(`${names.size} cells, no differences`);
+    console.log(`${names.length} cells, no differences`);
     return;
   }
   const formatCounts = groups => [...groups].map(([kind, count]) => `${kind} ${count}`).join(", ");
-  console.log(`${differences.size}/${names.size} cells differ (${formatCounts(totals)})`);
+  console.log(`${differences.size}/${names.length} cells differ (${formatCounts(totals)})`);
   for (const [name, groups] of differences) {
     console.log(`\n${name} (${formatCounts([...groups].map(([kind, group]) => [kind, group.count]))})`);
     for (const [kind, { count, details }] of groups) {

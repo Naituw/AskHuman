@@ -80,6 +80,7 @@ function question(index: number): PopupInboxRequest {
 
 interface Live {
   calls: { command: string; args: unknown }[];
+  unmocked: string[];
   /** What the `[note-group]` debug stand-ins wrote. */
   log: string[];
   items: PopupInboxRequest[];
@@ -121,7 +122,7 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
   const items = overrides?.items ?? Array.from({ length: params.n }, (_, i) => makeNote(i + 1, params));
   if (!overrides && params.company) items.push(question(1), makeNote(90, params, "other-session"));
   const live: Live = {
-    calls: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
+    calls: [], unmocked: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
     add(index) {
       const request = makeNote(index, params);
       items.push(request);
@@ -205,7 +206,10 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
       case "speech_available":
         return false;
       default:
-        if (overrides) throw new Error(`Unmocked popup IPC command: ${cmd}`);
+        if (overrides) {
+          live.unmocked.push(cmd);
+          throw new Error(`Unmocked popup IPC command: ${cmd}`);
+        }
         return null;
     }
   }, { shouldMockEvents: true });

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
-import { compareSnapshots } from "./development/popup-baseline-diff.mjs";
+import { compareSnapshots, parseKinds } from "./development/popup-baseline-diff.mjs";
 import { normalizeCalls, normalizeDom } from "./development/popup-baseline-snapshot.mjs";
 
 function dom(markup, visit) {
@@ -13,9 +18,9 @@ function dom(markup, visit) {
   }
 }
 
-function differences(base, cand) {
+function differences(base, cand, kinds) {
   const result = [];
-  compareSnapshots(base, cand, (kind, detail) => result.push([kind, detail]));
+  compareSnapshots(base, cand, (kind, detail) => result.push([kind, detail]), kinds);
   return result;
 }
 
@@ -129,4 +134,48 @@ test("reports a 0.01-pixel shift, scroll and selection changes, and reordered IP
     ["state", "IPC #1 removed: popup_init {}"],
     ["state", "IPC #2 added: popup_init {}"],
   ]);
+});
+
+test("selecting pixels, scroll and state skips DOM and rect differences", () => {
+  const base = {
+    dom: dom("<button>Send</button>"),
+    rects: { viewport: { width: 420 }, elements: { "#app": { x: 0 } }, scroll: { "#app": { scrollTop: 0 } } },
+    state: { focus: "/body", selection: null, ipc: [] },
+  };
+  const cand = structuredClone(base);
+  cand.dom = dom("<section><button>Send</button></section>");
+  cand.rects.elements["#app"].x = 1;
+  const kinds = parseKinds("pixels,scroll,state");
+  assert.deepEqual(differences(base, cand, kinds), []);
+  cand.rects.scroll["#app"].scrollTop = 10;
+  cand.state.focus = "#app/button[1]";
+  assert.deepEqual(differences(base, cand, kinds).map(([kind]) => kind), ["scroll", "state"]);
+  assert.throws(() => parseKinds("dom,unknown"), /Unknown comparison kind "unknown"/);
+});
+
+test("compare CLI filters cells and keeps reporting a missing cell with restricted kinds", () => {
+  const dir = mkdtempSync(join(tmpdir(), "popup-baseline-test-"));
+  try {
+    const base = join(dir, "base");
+    const cand = join(dir, "candidate");
+    const script = fileURLToPath(new URL("./development/popup-baseline-compare.mjs", import.meta.url));
+    const args = [script, base, cand, "--kinds", "scroll"];
+    const shared = "inbox.group.light.600.zh.group-2";
+    const missing = "inbox.group.light.900.zh.group-2";
+    const rects = { viewport: { width: 600 }, elements: {}, scroll: {} };
+    mkdirSync(base);
+    mkdirSync(cand);
+    writeFileSync(join(base, `${shared}.rects.json`), JSON.stringify(rects));
+    writeFileSync(join(cand, `${shared}.rects.json`), JSON.stringify({ ...rects, viewport: { width: 500 } }));
+    writeFileSync(join(base, `${shared}.dom.json`), "{}");
+    writeFileSync(join(base, `${missing}.dom.json`), "{}");
+    assert.equal(execFileSync(process.execPath, [...args, "--filter", ".600."], { encoding: "utf8" }).trim(), "1 cells, no differences");
+    const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /1\/2 cells differ \(files 1\)/);
+    assert.match(result.stdout, /cell missing from/);
+    assert.doesNotMatch(result.stdout, /rects|DOM/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
