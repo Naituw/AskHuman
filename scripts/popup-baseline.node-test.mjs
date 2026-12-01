@@ -155,10 +155,12 @@ test("selecting pixels, scroll and state skips DOM and rect differences", () => 
 
 const groupCell = "inbox.group.light.600.zh.group-2";
 const behaviorKinds = parseKinds("pixels,scroll,state");
+const rectKinds = parseKinds("rects");
 const groupDifferences = (base, cand, kinds = behaviorKinds) => differences(base, cand, kinds, groupCell);
 const draftSelector = '[data-note-reply="n1"] textarea';
 
-function groupSnapshot({ flat = false, focused = draftSelector, swapTools = false, selectedIndex = 0 } = {}) {
+function groupSnapshot({ flat = false, stacked = !flat, focused = draftSelector, swapTools = false,
+  selectedIndex = 0, members = ["n1", "n2"], banner = true, extraContent = "" } = {}) {
   const card = id => {
     const member = flat ? ` data-note-member="${id}"` : "";
     const tools = [
@@ -168,7 +170,7 @@ function groupSnapshot({ flat = false, focused = draftSelector, swapTools = fals
     if (swapTools) tools.reverse();
     const roots = `
       <header class="ng-head"${member}>Note</header>
-      <div class="markdown-body"${member}>Text</div>
+      <div class="markdown-body"${member}><p>Text</p></div>
       <div class="attachments"${member}>
         ${[0, 1].map(i => `<div tabindex="0" class="attachment${id === "n1" && selectedIndex === i ? " selected" : ""}" data-attachment-index="${i}">File</div>`).join("")}
       </div>
@@ -176,12 +178,17 @@ function groupSnapshot({ flat = false, focused = draftSelector, swapTools = fals
       <div class="question-pane" data-note-reply="${id}"${member}><textarea name="reply">Draft</textarea></div>`;
     return flat ? roots : `<section data-note-card="${id}"><div class="note-group-slot">${roots}</div></section>`;
   };
+  const cards = members.map(card).join("");
+  const verification = '<details class="dev-verification"><summary>Verify</summary></details>';
   const layer = '<div class="an-layer"><div class="an-editor" style="overflow-y:scroll"><textarea>Annotation</textarea></div></div>';
   const preview = '<aside class="attachment-preview"><div class="attachment-preview-body" style="overflow-y:scroll" tabindex="0"></div></aside>';
   const page = new JSDOM(`<div id="app"><div data-inbox-request="n1">
     <div class="popup-shell"><div class="popup-main">
       <header class="navbar"><button>Minimize</button></header>
-      <div class="content" style="overflow-y:scroll">${card("n1")}${card("n2")}</div>
+      <div class="content" style="overflow-y:scroll">${banner ? verification : ""}
+        ${stacked ? `<div class="note-group-stack">${cards}</div>` : cards}
+        <div class="todo-section"><button>Todos</button></div>${extraContent}
+      </div>
       <div class="footer"><button>Send</button></div>
     </div>${layer}${flat ? layer + preview : `<div class="note-group-layers">${layer}${preview}</div>`}</div>
   </div></div>`, { runScripts: "outside-only" });
@@ -190,6 +197,9 @@ function groupSnapshot({ flat = false, focused = draftSelector, swapTools = fals
     page.window.__ng = { unmocked: [], calls: [{ command: "popup_init", args: {} }, { command: "popup_show_window", args: {} }] };
     for (const scroll of document.querySelectorAll('[style*="overflow-y"]')) {
       Object.defineProperties(scroll, { scrollHeight: { value: 730 }, clientHeight: { value: 720 } });
+    }
+    for (const [index, head] of [...document.querySelectorAll(".ng-head")].entries()) {
+      head.getBoundingClientRect = () => ({ x: 0, y: 100 + 200 * index, width: 400, height: 20 });
     }
     document.querySelector(focused).focus();
     return JSON.parse(page.window.eval(`JSON.stringify((${capturePage})(${normalizeDom}, ${normalizeCalls}, ${groupAddress}))`));
@@ -203,15 +213,118 @@ function expectDifferences(t, actual, expected) {
   for (const [kind, detail] of actual) t.diagnostic(`${kind}  ${detail}`);
 }
 
-test("flattening a group changes only raw DOM and rectangle paths", () => {
+test("flattening a group preserves behavior and all non-shell rectangles", () => {
   for (const focused of [draftSelector, ".attachment-preview-body", ":is(.note-group-layers > .an-layer, .an-layer + .an-layer) textarea", ".footer button", ".navbar button"]) {
     const base = groupSnapshot({ focused });
     const cand = groupSnapshot({ flat: true, focused });
     assert.deepEqual(groupDifferences(base, cand), []);
+    assert.notDeepEqual(base.rects.elements, cand.rects.elements);
     const raw = groupDifferences(base, cand, parseKinds());
-    assert.deepEqual([...new Set(raw.map(([kind]) => kind))], ["DOM", "rects"]);
-    assert.ok(raw.some(([kind, detail]) => kind === "rects" && detail.includes("/section[")));
+    assert.deepEqual([...new Set(raw.map(([kind]) => kind))], ["DOM"]);
   }
+  const flat = groupSnapshot({ flat: true });
+  for (const [stacked, count] of [[true, 6], [false, 5]]) {
+    const legacy = groupSnapshot({ stacked });
+    assert.deepEqual(compareSnapshots(legacy, flat, assert.fail, rectKinds, groupCell), { base: count, candidate: 0 });
+    assert.deepEqual(compareSnapshots(flat, legacy, assert.fail, rectKinds, groupCell), { base: 0, candidate: count });
+  }
+});
+
+test("capture addresses every rectangle, including the shell and page regions", () => {
+  const { elements, elementAddresses } = groupSnapshot().rects;
+  assert.deepEqual(Object.keys(elementAddresses), Object.keys(elements));
+  const addresses = Object.values(elementAddresses);
+  assert.deepEqual(addresses.filter(([, , role]) => role === "shell"), [
+    ["n1", null, "shell", "stack"], ["n1", "n1", "shell", "card"], ["n1", "n1", "shell", "slot"],
+    ["n1", "n2", "shell", "card"], ["n1", "n2", "shell", "slot"], ["n1", null, "shell", "layers"],
+  ]);
+  assert.ok(addresses.some(address => JSON.stringify(address) === '["n1",null,"todo","button[1]"]'));
+  assert.ok(addresses.some(address => JSON.stringify(address) === '["n1",null,"banner","summary[1]"]'));
+});
+
+test("a 0.01-pixel change in a group member descendant fails", t => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  assert.deepEqual(groupDifferences(base, cand, rectKinds), []);
+  const path = Object.keys(cand.rects.elements).find(path => path.endsWith("/p[1]"));
+  cand.rects.elements[path].y += 0.01;
+  expectDifferences(t, groupDifferences(base, cand, rectKinds), [["rects", '["n1","n1","body","p[1]"] y: 0 → 0.01']]);
+});
+
+test("swapping same-role member roots at different positions fails even when raw rectangles match", t => {
+  const base = groupSnapshot({ flat: true });
+  const cand = groupSnapshot({ flat: true, members: ["n2", "n1"] });
+  assert.deepEqual(cand.rects.elements, base.rects.elements);
+  expectDifferences(t, groupDifferences(base, cand, rectKinds), [
+    ["rects", '["n1","n1","head",""] y: 100 → 300'],
+    ["rects", '["n1","n2","head",""] y: 300 → 100'],
+  ]);
+});
+
+test("capture rejects an unrecognized group content element", () => {
+  for (const flat of [false, true]) {
+    assert.throws(() => groupSnapshot({ flat, extraContent: '<div class="new-region"></div>' }),
+      /Unknown group content element at #app\/.*\/div\[\d+\] \(div\.new-region\) in visit n1/);
+  }
+});
+
+test("added and removed addressed page elements both fail group rectangle comparison", t => {
+  const withBanner = groupSnapshot();
+  const withoutBanner = groupSnapshot({ flat: true, banner: false });
+  const rect = '{"x":0,"y":0,"width":0,"height":0}';
+  for (const [base, cand, change] of [
+    [withoutBanner, withBanner, `(missing) → ${rect}`], [withBanner, withoutBanner, `${rect} → (missing)`],
+  ]) {
+    expectDifferences(t, groupDifferences(base, cand, rectKinds), [
+      ["rects", `["n1",null,"banner",""]: ${change}`],
+      ["rects", `["n1",null,"banner","summary[1]"]: ${change}`],
+    ]);
+  }
+});
+
+test("group rectangle address maps must be present on both sides", t => {
+  const complete = groupSnapshot();
+  const old = structuredClone(complete);
+  delete old.rects.elementAddresses;
+  for (const [base, cand, sides] of [[old, complete, ["base"]], [complete, old, ["candidate"]], [old, old, ["base", "candidate"]]]) {
+    expectDifferences(t, groupDifferences(base, cand, rectKinds),
+      sides.map(side => ["rects", `${side}: missing group rects.elementAddresses`]));
+  }
+  expectDifferences(t, groupDifferences(complete, {}, rectKinds), [["rects", "candidate: missing group rects.elementAddresses"]]);
+});
+
+test("group rectangles reject missing, extra, conflicting and colliding address entries", t => {
+  const snap = groupSnapshot();
+  const { elements, elementAddresses } = snap.rects;
+  const [scroller] = Object.keys(snap.rects.scroll);
+  const [card, slot] = Object.keys(elementAddresses).filter(path => elementAddresses[path][1] === "n1" && elementAddresses[path][2] === "shell");
+  const slotAddress = JSON.stringify(elementAddresses[slot]);
+  const cardAddress = JSON.stringify(elementAddresses[card]);
+  const scrollerAddress = JSON.stringify(elementAddresses[scroller]);
+  elementAddresses[scroller] = ["n1", null, "todo", "wrong"];
+  const wrongAddress = JSON.stringify(elementAddresses[scroller]);
+  delete elements[slot];
+  const anotherShell = Object.keys(elementAddresses).find(path => elementAddresses[path][3] === "layers");
+  elementAddresses[anotherShell] = elementAddresses[card];
+  delete elementAddresses["#app"];
+  const actual = groupDifferences(snap, snap, parseKinds("rects,scroll,state"));
+  expectDifferences(t, actual, ["base", "candidate"].flatMap(side => [
+    ["rects", `${side}: missing or invalid group address for #app: (missing)`],
+    ["rects", `${side}: conflicting group addresses for ${scroller}: ${scrollerAddress} and ${wrongAddress}`],
+    ["rects", `${side}: group address collision ${cardAddress}: ${card} and ${anotherShell}`],
+    ["rects", `${side}: group address without an element rectangle for ${slot}: ${slotAddress}`],
+  ]));
+});
+
+test("group rectangles still compare viewport and device pixel ratio", t => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  cand.rects.viewport.width--;
+  cand.rects.devicePixelRatio++;
+  expectDifferences(t, groupDifferences(base, cand, rectKinds), [
+    ["rects", `viewport width: ${base.rects.viewport.width} → ${cand.rects.viewport.width}`],
+    ["rects", `devicePixelRatio: ${base.rects.devicePixelRatio} → ${cand.rects.devicePixelRatio}`],
+  ]);
 });
 
 test("group focus on the adjacent card's same-name textarea fails", t => {
@@ -283,11 +396,25 @@ test("missing, conflicting and colliding group addresses fail even against thems
 });
 
 test("adding an element to a standalone cell still fails full comparison", t => {
-  const base = { dom: dom("<textarea>Draft</textarea>") };
-  const cand = { dom: dom("<textarea>Draft</textarea><button>Send</button>") };
+  const base = {
+    dom: dom("<textarea>Draft</textarea>"),
+    rects: { viewport: { width: 600 }, devicePixelRatio: 2, elements: { "#app/textarea[1]": { y: 0 } }, scroll: {} },
+  };
+  const cand = structuredClone(base);
+  cand.dom = dom("<textarea>Draft</textarea><button>Send</button>");
+  cand.rects.elements["#app/button[2]"] = { y: 25 };
   expectDifferences(t, differences(base, cand, parseKinds(), "standalone.note.light.600.zh"), [
     ["DOM", "#app/button[2]: node added <button>"],
+    ["rects", '#app/button[2]: (missing) → {"y":25}'],
   ]);
+});
+
+test("a non-group inbox compares rectangles by raw path even with address maps", () => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  assert.deepEqual(groupDifferences(base, cand, rectKinds), []);
+  const raw = differences(base, cand, rectKinds, "inbox.note.light.600.zh");
+  assert.ok(raw.some(([kind, detail]) => kind === "rects" && detail.startsWith("#app/") && detail.includes("/section[")));
 });
 
 test("compare CLI filters cells and keeps reporting a missing cell with restricted kinds", () => {

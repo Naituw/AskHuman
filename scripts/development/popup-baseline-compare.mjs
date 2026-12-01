@@ -32,6 +32,7 @@ async function main() {
 
   const differences = new Map();
   const totals = new Map();
+  const excludedShells = { cells: 0, base: 0, candidate: 0 };
   async function compare(evaluate) {
     for (const name of names) {
       const groups = new Map();
@@ -67,13 +68,21 @@ async function main() {
           snapshots[1][key] = JSON.parse(b);
         }
       }
-      compareSnapshots(...snapshots, report, kinds, name);
+      const shells = compareSnapshots(...snapshots, report, kinds, name);
+      if (shells) {
+        excludedShells.cells++;
+        excludedShells.base += shells.base;
+        excludedShells.candidate += shells.candidate;
+      }
       if (groups.size) differences.set(name, groups);
     }
   }
   if (kinds.has("pixels")) await withChrome(({ evaluate }) => compare(evaluate));
   else await compare();
 
+  if (excludedShells.cells) {
+    console.log(`Group rects excluded shell elements in ${excludedShells.cells} cells (base ${excludedShells.base}, candidate ${excludedShells.candidate})`);
+  }
   if (!differences.size) {
     console.log(`${names.length} cells, no differences`);
     return;
