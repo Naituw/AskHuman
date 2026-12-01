@@ -170,9 +170,11 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     n: scenario === "group-3-filled" ? 3 : 2, theme, long: scenario === "group-3-filled",
     files: scenario === "group-preview", company: false, wake: scenario === "group-footer-wake" ? [2] : [],
   };
-  const group = Array.from({ length: params.n }, (_, index) => ({
-    ...makeNote(index + 1, params), createdAtMs: createdAtMs - (params.n - index) * 40_000,
-  }));
+  const group = Array.from({ length: params.n }, (_, index) => {
+    const item = makeNote(index + 1, params);
+    if (scenario === "group-reply-off" && item.interaction.type === "ask") item.interaction.request.replyMode = "off";
+    return { ...item, createdAtMs: createdAtMs - (params.n - index) * 40_000 };
+  });
   const lone = {
     ...makeNote(90, params, "baseline-other-session"), createdAtMs: createdAtMs - 20_000,
     agentSessionTitle: "检查幂等键",
@@ -247,5 +249,6 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     },
   });
   if (scenario === "submit-error") window.__ng.failing.set(request.requestId, "Baseline submission failed");
+  if (scenario === "group-submit-error") window.__ng.failing.set("n1", "Baseline submission failed");
   Object.assign(window, { baselineEmit: emit });
 }

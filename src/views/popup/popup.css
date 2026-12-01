@@ -1724,6 +1724,7 @@ mark.popup-find-hit-current,
 
 /* A card's place to reply: a quiet row, the field, or the bubble of a reply that waits for the page to be sent. */
 .ng-reply { display: flex; flex-direction: column; min-width: 0; }
+.question-pane.ng-reply { gap: 0; }
 .ng-ghost {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin: 0 0 0 -6px; padding: 0 9px 0 7px;
   border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: default;

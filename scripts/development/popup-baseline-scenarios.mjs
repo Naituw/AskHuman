@@ -147,6 +147,25 @@ export const scenarios = [
     key("Meta+Enter"),
     wait(`${visible('[data-note-reply="n2"][data-reply-state="waiting"]')} && ${exists(`${activePane} .note-footer .note-send kbd`)}`),
   ]),
+  group("group-waiting-image", [
+    ...replyTo("n2", true),
+    evaluate(`(() => {
+      const clipboardData = new DataTransfer();
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48"><rect width="80" height="48" fill="teal"/></svg>';
+      clipboardData.items.add(new File([svg], "rollback.svg", { type: "image/svg+xml" }));
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    })()`),
+    wait(`${query('[data-note-reply="n2"] .thumbs img')}?.naturalWidth > 0`),
+    key("Meta+Enter"),
+    wait(visible('[data-note-reply="n2"][data-reply-state="waiting"] .thumbs img')),
+  ]),
+  group("group-submit-error", [
+    click(`${activePane} .note-footer .note-send`),
+    wait(visible('[data-note-reply="n1"] p.ng-error')),
+  ]),
+  group("group-reply-off", [
+    wait(`${visible('[data-note-reply="n1"] .ng-ghost:disabled')} && ${visible('[data-note-reply="n2"] textarea:disabled')}`),
+  ]),
   list("list-mixed", [wait(mixedRows)]),
   list("list-hidden-prepared", [
     click(".footer > .btn-primary"),

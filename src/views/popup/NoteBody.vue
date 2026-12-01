@@ -1,25 +1,30 @@
 <script setup lang="ts">
-// A card's place to reply on a note group page (docs/specs/agent-note-groups.md H5). It is in one of three states and says
-// nothing about them (G8): quiet (a row, "Reply to this one"), typing (the field, with a "Done" while it holds words) and
-// waiting (a dashed bubble with the reply, and the buttons to change or drop it). The press, not the release, opens or drops: the
-// field that was open folds when the press moves the focus, and everything under it shifts, so a click would land on whatever
+// The body of a note: its message and the place to reply. A lone note and a card on a note group page are the same component,
+// so the field stays one instance (one textarea, one draft, one caret) while a page forms or dissolves around it.
+// On a group page the card also wears a head, and its place to reply (docs/specs/agent-note-groups.md H5) is in one of three states
+// that say nothing about themselves (G8): quiet (a row, "Reply to this one"), typing (the field, with a "Done" while it holds words)
+// and waiting (a dashed bubble with the reply, and the buttons to change or drop it). The press, not the release, opens or drops:
+// the field that was open folds when the press moves the focus, and everything under it shifts, so a click would land on whatever
 // moved into its place.
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
+import MessageSection from "./MessageSection.vue";
+import NoteGroupCardHead from "./NoteGroupCardHead.vue";
 import { usePopupContext } from "./context";
 
 const { t } = useI18n();
-const { noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, submitKeyLabel, submissionError } = usePopupContext();
+const { onGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, submitKeyLabel, submissionError } = usePopupContext();
 
-const typing = computed(() => noteGroup?.openId.value === id.value);
-const state = computed(() => (typing.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet"));
+const state = computed(() => {
+  if (!onGroupPage.value) return undefined;
+  return noteGroup!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
+});
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
-const root = ref<HTMLElement | null>(null);
 
-const open = () => { if (!noteReplyDisabled.value) noteGroup?.open(id.value); };
-const clear = () => noteGroup?.clear(id.value);
+const open = () => { if (!noteReplyDisabled.value) noteGroup!.open(id.value); };
+const clear = () => noteGroup!.clear(id.value);
 /** The press of a button acts at once; a click that is not a press (the keyboard's Enter or Space, which has no click count) does too. */
 const press = (action: () => void) => (event: MouseEvent) => {
   if (event.type === "mousedown") {
@@ -36,27 +41,28 @@ const pressClear = press(clear);
 // While the field is being typed in, a press on anything of it but the text (its padding, a thumbnail, a button) leaves the focus
 // in the text: the field would fold under the press, and the click would be lost.
 function keepFocus(event: MouseEvent) {
-  if (!typing.value || event.button !== 0) return;
+  if (state.value !== "typing" || event.button !== 0) return;
   if (event.target instanceof Element && !event.target.closest("textarea")) event.preventDefault();
 }
 
 // The focus left the field and every control that belongs to it: it folds. A window that lost the focus as a whole (another
 // app, a file dialog) leaves the field the one being typed in.
 function onFocusOut(event: FocusEvent) {
-  if (!typing.value) return;
+  if (state.value !== "typing") return;
   const next = event.relatedTarget;
-  if (next instanceof Node && root.value?.contains(next)) return;
+  if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return;
   if (!document.hasFocus()) return;
-  noteGroup?.leave(id.value);
+  noteGroup!.leave(id.value);
 }
 </script>
 
 <template>
+  <NoteGroupCardHead v-if="onGroupPage" />
+  <MessageSection />
   <div
-    ref="root"
-    class="ng-reply"
-    :class="`is-${state}`"
-    :data-note-reply="id"
+    class="question-pane"
+    :class="state && ['ng-reply', `is-${state}`]"
+    :data-note-reply="onGroupPage ? id : undefined"
     :data-reply-state="state"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
@@ -102,16 +108,16 @@ function onFocusOut(event: FocusEvent) {
         </button>
       </span>
     </div>
-    <!-- Kept while the reply waits too, for its pictures and files; the field itself is hidden then. -->
-    <AnswerComposer v-if="state !== 'quiet'" collapsible :q-index="0">
+    <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
+    <AnswerComposer v-if="state !== 'quiet'" :collapsible="onGroupPage" :q-index="0">
       <template #actions>
-        <button v-if="typing && hasWords" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup?.finish(id)">
+        <button v-if="state === 'typing' && hasWords" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
           {{ t("popup.note.done") }}
           <kbd class="sc">{{ submitKeyLabel }}</kbd>
         </button>
       </template>
     </AnswerComposer>
     <!-- Why this note did not go, when the page stopped at it (H7). -->
-    <p v-if="submissionError" class="status-error ng-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
+    <p v-if="onGroupPage && submissionError" class="status-error ng-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
   </div>
 </template>
