@@ -3,6 +3,16 @@ import { isDeepStrictEqual as equal } from "node:util";
 const show = value => value === undefined ? "(missing)" : JSON.stringify(value);
 const change = (before, after) => `${show(before)} → ${show(after)}`;
 
+export const KINDS = ["dom", "rects", "scroll", "state", "pixels"];
+
+export function parseKinds(value) {
+  const kinds = new Set(value === undefined ? KINDS : value.split(","));
+  for (const kind of kinds) {
+    if (!KINDS.includes(kind)) throw new Error(`Unknown comparison kind ${JSON.stringify(kind)}. Use ${KINDS.join(",")}.`);
+  }
+  return kinds;
+}
+
 function childrenOf(node, path) {
   let elements = 0;
   let texts = 0;
@@ -118,17 +128,19 @@ function compareState(a, b, report) {
   for (const { call, index } of added) report(`IPC #${index + 1} added: ${call.command} ${show(call.args)}`);
 }
 
-export function compareSnapshots(base, cand, report) {
-  if (base.dom && cand.dom) compareDom(base.dom, cand.dom, detail => report("DOM", detail));
+export function compareSnapshots(base, cand, report, kinds = new Set(KINDS)) {
+  if (kinds.has("dom") && base.dom && cand.dom) compareDom(base.dom, cand.dom, detail => report("DOM", detail));
   if (base.rects && cand.rects) {
     const a = base.rects;
     const b = cand.rects;
-    compareFields(a.viewport, b.viewport, "viewport ", detail => report("rects", detail));
-    if (a.devicePixelRatio !== b.devicePixelRatio) report("rects", `devicePixelRatio: ${change(a.devicePixelRatio, b.devicePixelRatio)}`);
-    compareByPath(a.elements, b.elements, detail => report("rects", detail));
-    compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
+    if (kinds.has("rects")) {
+      compareFields(a.viewport, b.viewport, "viewport ", detail => report("rects", detail));
+      if (a.devicePixelRatio !== b.devicePixelRatio) report("rects", `devicePixelRatio: ${change(a.devicePixelRatio, b.devicePixelRatio)}`);
+      compareByPath(a.elements, b.elements, detail => report("rects", detail));
+    }
+    if (kinds.has("scroll")) compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
   }
-  if (base.state && cand.state) compareState(base.state, cand.state, detail => report("state", detail));
+  if (kinds.has("state") && base.state && cand.state) compareState(base.state, cand.state, detail => report("state", detail));
 }
 
 // Serialized into Chrome. PNGs are decoded in the same engine that captured them.

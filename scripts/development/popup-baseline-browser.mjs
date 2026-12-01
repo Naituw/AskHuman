@@ -130,3 +130,55 @@ export async function withChrome(run) {
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 }
+
+function targetPoint(selector, scroll) {
+  const target = document.querySelector(selector);
+  if (!target) throw new Error(`Missing input target: ${selector}`);
+  function center() {
+    const { x, y, width, height } = target.getBoundingClientRect();
+    return { x: Math.floor(x + width / 2), y: Math.floor(y + height / 2) };
+  }
+  function hit({ x, y }) {
+    return target.contains(document.elementFromPoint(x, y));
+  }
+  let point = center();
+  if (scroll && !hit(point)) {
+    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    point = center();
+  }
+  if (!hit(point)) throw new Error(`Input target is obscured or outside the viewport: ${selector}`);
+  return point;
+}
+
+const keyCodes = { Enter: 13 };
+
+export async function runScenario({ send, evaluate }, steps, settle) {
+  for (const step of steps) {
+    if ("click" in step) {
+      const point = await evaluate(`(${targetPoint})(${JSON.stringify(step.click)}, true)`);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+      const options = { ...point, button: "left", clickCount: 1 };
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", ...options, buttons: 1 });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...options, buttons: 0 });
+    } else if ("key" in step) {
+      const key = step.key.replace(/^Meta\+/, "");
+      const modifiers = key === step.key ? 0 : 4;
+      const code = key.length === 1 ? `Key${key.toUpperCase()}` : key;
+      const virtualKey = keyCodes[key] ?? key.toUpperCase().charCodeAt(0);
+      const options = { key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey };
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...options, modifiers });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...options, modifiers: 0 });
+    } else if ("type" in step) {
+      await send("Input.insertText", { text: step.type });
+    } else if ("scroll" in step) {
+      const point = await evaluate(`(${targetPoint})(${JSON.stringify(step.scroll)}, false)`);
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: step.deltaY });
+    } else if ("evaluate" in step) {
+      await evaluate(step.evaluate);
+    } else if ("wait" in step) {
+      await settle(step.wait);
+    } else {
+      throw new Error(`Unknown scenario step: ${JSON.stringify(step)}`);
+    }
+  }
+}

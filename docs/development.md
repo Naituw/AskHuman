@@ -165,26 +165,54 @@ sync when a design decision changes — it stays the reference for the next iter
 ### Popup baseline
 
 The baseline harness captures the real popup views in macOS headless Chrome with mocked Tauri IPC.
-Each cell writes normalized DOM, geometry and scroll metrics, focus and selection, the startup IPC
-sequence, and a viewport PNG. The capture uses a fixed clock, solid window material, and Chrome's
-reduced-motion preference. Compare captures on the same machine with the same Chrome version.
+Each cell writes normalized DOM, element rectangles, scroll metrics, focus and selection, the IPC
+sequence, and a viewport PNG. The fixture anchors wall time to a fixed epoch and lets it advance with
+the page's monotonic clock so Vue receives bubbling input events. It uses solid window material and
+Chrome's reduced-motion preference, stops caret blinking, and parks the pointer outside the viewport.
+Compare captures on the same machine with the same Chrome version.
 
-The matrix has **160 cells**. It covers standalone and one-request inbox hosts, light and dark themes,
-and widths of 380, 420, 480, and 600 CSS px at 720 px high and DPR 2. The expanded one-request inbox
-has a 0 px sidebar, so both hosts cover the same main-area ranges: ≤400, 401–520, and >520 px, plus the
-420 px narrow window. The eight forms are `note`, `question`, `strict`, `vertical`, `sequential`,
-`whats-next`, `permission`, and `stop`. All run in `zh`, with `en` also run for `note` and `question`.
+The matrix has **266 cells**, all 720 CSS px high at DPR 2.
+
+- **160 initial states** span standalone and one-request inbox hosts, light and dark themes, and widths
+  of 380, 420, 480, and 600 CSS px. The one-request inbox has no sidebar. The eight forms are `note`,
+  `question`, `strict`, `vertical`, `sequential`, `whats-next`, `permission`, and `stop`. All run in
+  `zh`, with `en` also run for `note` and `question`.
+- **18 static notices** cover `question-escalated`, `question-draft`, `question-dev`,
+  `question-dev-profile`, and `confirm-warning` at 420 and 600 px in light theme. The draft-restored
+  notice runs in the inbox, which claims saved drafts. The confirmation shows a protected-path edit warning.
+- **68 single-request scenario cells** run at 420 and 600 px in Chinese and light theme. `find`,
+  `docked`, and `preview` also run in dark theme.
+- **20 note-group and multi-request inbox cells** run at 600 and 900 px with sidebars in light theme.
+  `group-3-filled` also runs in dark theme.
+
+Scenario names follow `host.form.theme.width.lang.scenario`. The driver settles the page, sends CDP
+keyboard and mouse input, then waits for the target state and for the DOM, scroll, animations, and IPC
+to settle. It sets DOM selection ranges for annotation and emits the mocked connection event from the page.
+
+| Scenarios | Captured state |
+| --- | --- |
+| `find` on `question` and `sequential`, `sequential-q2` | ⌘F and a query matching the message and options, with the sequential form advanced to question 2 |
+| `docked`, `choice-picked`, `reply-typed` | A focused draft after scrolling back up into the message, an option plus free text, and a note reply with its send footer |
+| `armed`, `annotate`, `annotated`, `cancel-confirm` | An armed away directive from Quick Reply, an open annotation editor, a committed note with its list open, and Cancel's draft confirmation |
+| `preview`, `group-preview` | The divider and a DOM preview, using a fixture image for the question and the second note's Markdown file for the group |
+| `load`, `error`, `connection`, `submit-error` | Pending and rejected standalone initialization, the standalone updating notice, and a rejected inbox submission |
+| `group-2`, `group-3-filled`, `group-find` | A two-note page, a long three-note page with a committed first-card annotation, focused second-card reply and closed third composer, and find marks across cards |
+| `group-footer-wake`, `group-footer-typed` | The wake confirmation after finishing a reply, and a finished reply with the send keycap back on the page footer |
+| `list-mixed`, `list-hidden-prepared`, `list-collapsed` | A question, two-note group and lone note in the sidebar, an inert hidden successor prepared during a held submission, and the mini list after marking every row for later |
 
 ```bash
 node scripts/development/popup-baseline.mjs --out /tmp/rp-baseline/candidate
 node scripts/development/popup-baseline.mjs --ref HEAD --out /tmp/rp-baseline/reference
 node scripts/development/popup-baseline-compare.mjs /tmp/rp-baseline/reference /tmp/rp-baseline/candidate
+node scripts/development/popup-baseline-compare.mjs /tmp/rp-baseline/reference /tmp/rp-baseline/candidate --filter inbox.group --kinds pixels,scroll,state
 ```
 
-Use a fresh directory under `/tmp/rp-baseline/` for each capture. The script starts Vite automatically.
-`--url http://localhost:5180` reuses a running server, and `--filter inbox.question` selects cells by name.
-`--ref` uses the current fixture and dependencies with the selected revision's product code. Native
-macOS window geometry and input methods are outside this browser capture.
+Use a fresh directory under `/tmp/rp-baseline/` for each capture. The script starts Vite automatically,
+and `--url http://localhost:5180` reuses a running server. Both commands accept a substring `--filter`.
+Compare defaults to `dom,rects,scroll,state,pixels`. Missing cells are always reported.
+`--ref` uses the current fixture and dependencies with the selected revision's product code.
+The preview IPC responses select DOM renderers. Native macOS window geometry, PDF/Quick Look surfaces
+and input methods require separate verification.
 
 ### Optional local formatting hook and CI Clippy
 

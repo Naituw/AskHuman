@@ -1,12 +1,23 @@
-import type { AskRequest, ConfirmRequest, OptionItem, PopupInboxRequest, PopupInit, Question, TodoEntry } from "../lib/types";
-import { installLiveMock, makeNote, PROJECT } from "./noteGroupLiveMock";
+import { emit } from "@tauri-apps/api/event";
+import type { AskRequest, ConfirmRequest, DraftLoad, OptionItem, PopupInboxRequest, PopupInit, Question, TodoEntry } from "../lib/types";
+import { installLiveMock, makeNote, PROJECT, type LiveParams } from "./noteGroupLiveMock";
 
 type Theme = "light" | "dark";
 type Language = "zh" | "en";
 
 const option = (text: string, recommended = false): OptionItem => ({ text, recommended });
+const image = {
+  path: "/tmp/baseline-migration.svg", name: "baseline-migration.svg", size: 500, isImage: true,
+};
+const imageWidth = 320;
+const imageHeight = 200;
+const imageUrl = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${imageWidth}" height="${imageHeight}" viewBox="0 0 320 200">
+  <rect width="320" height="200" fill="#173c4e"/>
+  <path d="M0 168 102 53 181 150 244 79 320 168V200H0Z" fill="#66c4ab"/>
+  <circle cx="238" cy="42" r="20" fill="#ffca6b"/>
+</svg>`);
 
-function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: number) {
+function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null) {
   const say = (zh: string, en: string) => lang === "zh" ? zh : en;
   const item = makeNote(1, { long: false, files: false });
   const id = `baseline-${form}`;
@@ -52,6 +63,7 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
   };
   let interaction: PopupInboxRequest["interaction"] = { type: "ask", request: ask };
   let kind: PopupInboxRequest["kind"] = "ask";
+  let popupEdit: PopupInit["popupEdit"];
   switch (form) {
     case "note":
       Object.assign(ask, {
@@ -61,6 +73,25 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
       });
       break;
     case "question":
+      if (scenario === "preview") ask.message = { text: message.join("\n\n"), files: [image] };
+      if (scenario === "docked") ask.message.text = `${longMessage}\n\n${longMessage}`;
+      break;
+    case "question-escalated":
+      ask.escalated = "asked";
+      break;
+    case "question-draft":
+      break;
+    case "question-dev":
+    case "question-dev-profile":
+      ask.message.development = {
+        id: "baseline-verification", worktree: PROJECT, delivery: "local", relay: false,
+        build: {
+          version: 1, worktree: PROJECT, binary: `${PROJECT}/.askhuman-dev/bin/AskHuman`,
+          sourceFingerprint: "baseline-source", binaryFingerprint: "baseline-binary",
+          gitCommit: null, createdAtMs,
+        },
+        ...(form === "question-dev-profile" ? { testProfile: "baseline-profile" } : {}),
+      };
       break;
     case "strict":
       Object.assign(ask, { selectOnly: true, single: true, annotatable: false, quickReplies: [], message: { text: message.join("\n\n"), files: [] } });
@@ -75,7 +106,8 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
         questions: [{ message: say("接下来做什么？", "What should we do next?"), predefinedOptions: [...todoOptions, option(say("结束本轮", "End this turn"))] }],
       });
       break;
-    case "permission": {
+    case "permission":
+    case "confirm-warning": {
       kind = "permission";
       const confirm: ConfirmRequest = {
         id, title: say("允许运行命令？", "Allow this command?"),
@@ -88,6 +120,20 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
         presentation: { type: "singleSelectSubmit", submitLabel: say("提交", "Submit") },
         dismissActionId: "deny", createdAtMs, expiresAtMs: createdAtMs + 86_400_000,
       };
+      if (form === "confirm-warning") {
+        const path = `${PROJECT}/.git/config`;
+        confirm.title = say("允许编辑文件？", "Allow this file edit?");
+        confirm.context = [{ id: "tool", label: "Tool", value: "Edit", kind: "text" }];
+        confirm.detail = { summary: path, bodyMd: "" };
+        popupEdit = {
+          agentKind: "claude", nativeTool: "Edit", workspace: PROJECT,
+          operation: { type: "textReplace", path, oldText: "filemode = true", newText: "filemode = false", replaceAll: false },
+          initialDiff: {
+            requestId: id, snapshotStatus: "protected_path", files: [], totalFiles: 1,
+            additions: 0, deletions: 0, omittedFiles: 0, omittedHunks: 0, omittedLines: 0, truncated: false,
+          },
+        };
+      }
       interaction = { type: "confirm", request: confirm };
       break;
     }
@@ -112,38 +158,94 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
     project: PROJECT, projectName: "AskHuman", agentKind: item.agentKind, agentPid: 4242,
     agentConsoleSessionId: "baseline-session", agentSessionId: item.agentSessionId, agentSessionTitle,
     language: lang, speechLanguage: "auto", popupSubmitKey: "cmdEnter", verticalQuestions: form !== "sequential", createdAtMs,
+    ...(popupEdit ? { popupEdit } : {}),
   };
   return { request, init, todos: form === "whats-next" || form === "stop" ? todos : [] };
 }
 
-export function installBaselineMock(form: string, theme: Theme, lang: Language, createdAtMs: number) {
-  const { request, init, todos } = requestFor(form, theme, lang, createdAtMs);
+export function installBaselineMock(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null) {
+  const multi = form === "group" || form === "list";
+  const { request, init, todos } = requestFor(multi ? "question" : form, theme, lang, createdAtMs, scenario);
+  const params: LiveParams = {
+    n: scenario === "group-3-filled" ? 3 : 2, theme, long: scenario === "group-3-filled",
+    files: scenario === "group-preview", company: false, wake: scenario === "group-footer-wake" ? [2] : [],
+  };
+  const group = Array.from({ length: params.n }, (_, index) => ({
+    ...makeNote(index + 1, params), createdAtMs: createdAtMs - (params.n - index) * 40_000,
+  }));
+  const lone = {
+    ...makeNote(90, params, "baseline-other-session"), createdAtMs: createdAtMs - 20_000,
+    agentSessionTitle: "检查幂等键",
+  };
+  const question = { ...request, sequence: 0, agentSessionId: "baseline-question-session" };
+  const items = form === "group" ? group
+    : scenario === "list-hidden-prepared" ? [question, lone]
+    : form === "list" ? [question, ...group, lone] : [request];
   let revision = 0;
+  let inboxAllocation: { sidebar: boolean; preview: boolean; collapsed?: { width: number; height: number } };
   function layout(frozen: boolean) {
     const { innerWidth: width, innerHeight: height } = window;
-    // An expanded one-request inbox has no sidebar. Rebase the native canvas to the visible window's origin.
+    const { sidebar, preview, collapsed } = inboxAllocation;
+    const sidebarWidth = collapsed?.width ?? (sidebar ? width < 900 ? 180 : 240 : 0);
+    // Rebase the native canvas to the browser viewport, with the list at x=0.
+    const left = sidebarWidth > 0 ? sidebarWidth + 6 : 0;
+    const bodyWidth = width - left;
+    const previewWidth = preview ? Math.round(bodyWidth * 0.4) : 0;
+    const mainWidth = bodyWidth - (preview ? previewWidth + 6 : 0);
     return {
-      revision, sidebarWidth: 0, sidebarPreferred: 240, mainWidth: width, mainHeight: height, previewWidth: 0,
-      frame: { x: 0, y: 0, width, height }, canvas: { left: 0, width, height, frozen }, limited: false, collapsed: false,
+      revision, sidebarWidth, sidebarPreferred: 240, mainWidth, mainHeight: height, previewWidth,
+      frame: { x: 0, y: 0, width: collapsed?.width ?? width, height: collapsed?.height ?? height },
+      canvas: { left, width, height, frozen }, limited: false, collapsed: !!collapsed,
     };
   }
+  function previewLayout(args: unknown) {
+    const { open, version } = args as { open: boolean; version: number };
+    return {
+      revision: version, side: open ? "right" : "closed",
+      mainWidth: open ? window.innerWidth - Math.round(window.innerWidth * 0.4) - 6 : window.innerWidth,
+      mainHeight: window.innerHeight,
+    };
+  }
+  const draft: DraftLoad = {
+    answers: [{ userInput: "先验证迁移，再扩大范围。", selectedOptions: [], images: [], files: [] }],
+    annotations: [], missingImages: 0,
+  };
+  const warning = init.popupEdit?.initialDiff;
 
-  installLiveMock({ n: 1, theme, long: false, files: false, company: false, wake: [] }, {
-    items: [request],
+  installLiveMock(params, {
+    items,
     commands: {
-      popup_init: () => init,
-      popup_inbox_layout: () => { revision++; return layout(true); },
+      ...(!multi ? { popup_init: () => {
+        if (scenario === "load") return new Promise(() => {});
+        if (scenario === "error") throw new Error("Baseline initialization failed");
+        return init;
+      } } : {}),
+      popup_inbox_layout: args => { revision++; inboxAllocation = args as typeof inboxAllocation; return layout(true); },
       popup_inbox_commit: () => layout(true),
       popup_inbox_finish: () => layout(false),
       todos_list: () => todos,
       popup_update_state: () => ({ available: false, pending: false }),
-      popup_draft_claim: () => null,
+      popup_draft_claim: () => form === "question-draft" ? draft : null,
       popup_inbox_draft: () => null,
       popup_inbox_activate: () => null,
       popup_show_window: () => null,
       popup_preview_cancel_read: () => null,
+      popup_preview_prepare: previewLayout,
+      popup_preview_layout: previewLayout,
+      popup_preview_thumbnail: () => scenario === "preview" ? imageUrl : null,
+      popup_preview_native: () => null,
+      attachments_exist: args => (args as { paths: string[] }).paths.map(() => true),
+      file_icon_data_url: () => imageUrl,
+      ...(warning ? { enrich_permission_diff: () => warning } : {}),
+      ...(scenario === "preview" ? { popup_preview_read: (args: unknown) => {
+        const read = args as { requestId: string; index: number; generation: number };
+        return { ...read, content: { kind: "image", url: imageUrl, width: imageWidth, height: imageHeight } };
+      } } : {}),
+      ...(scenario === "list-hidden-prepared" ? { submit_popup: () => new Promise(() => {}) } : {}),
       confirm_popup_ready: () => null,
       "plugin:window|set_focus": () => null,
     },
   });
+  if (scenario === "submit-error") window.__ng.failing.set(request.requestId, "Baseline submission failed");
+  Object.assign(window, { baselineEmit: emit });
 }
