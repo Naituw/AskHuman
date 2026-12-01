@@ -144,9 +144,10 @@ describe("a note group page at work", () => {
     return w;
   }
 
-  const card = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"]`);
-  const slot = (id: string) => card(id)?.querySelector<HTMLElement>(".note-group-slot") ?? null;
-  const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-note-card]")).map(el => el.dataset.noteCard);
+  const memberRoot = (id: string, selector: string) =>
+    shown().querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`)!;
+  const head = (id: string) => memberRoot(id, ".ng-head");
+  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
   const sends = () => calls("submit_popup") as Sent[];
   /** What was sent, as "id" for a note taken as received and "id=words" for a reply, in the order the host took them. */
@@ -154,10 +155,10 @@ describe("a note group page at work", () => {
     const answer = submission.answers[0];
     return `${requestId}${answer.userInput ? `=${answer.userInput}` : answer.selectedOptions.length ? "" : "=(nothing)"}${wake ? "!" : ""}`;
   });
-  const reply = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-note-reply]")!;
+  const reply = (id: string) => memberRoot(id, "[data-note-reply]");
   const replyState = (id: string) => reply(id).dataset.replyState;
   const states = () => cards().map(id => `${id}:${replyState(id!)}`);
-  const box = (id: string) => slot(id)!.querySelector<HTMLTextAreaElement>("textarea")!;
+  const box = (id: string) => reply(id).querySelector<HTMLTextAreaElement>("textarea")!;
   const press = (target: EventTarget, init: KeyboardEventInit) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
   const emit = (name: string, payload: unknown) => mocks.events.get(name)!({ payload });
@@ -226,7 +227,7 @@ describe("a note group page at work", () => {
     it("marks quiet, typing and waiting replies on the question pane", async () => {
       await mountInbox();
       const expectState = (id: string, state: string) => {
-        const pane = slot(id)!.querySelector(".question-pane")!;
+        const pane = reply(id);
         expect([...pane.classList]).toEqual(["question-pane", "ng-reply", `is-${state}`]);
         expect(pane.getAttribute("data-note-reply")).toBe(id);
         expect(pane.getAttribute("data-reply-state")).toBe(state);
@@ -426,8 +427,8 @@ describe("a note group page at work", () => {
       await flushPromises();
       expect(calls("start_speech")).toHaveLength(1);
       expect(replyState("n2")).toBe("typing");
-      expect(slot("n2")!.querySelector(".mic-btn.loading, .mic-btn.recording")).not.toBeNull();
-      expect(slot("n3")!.querySelector(".mic-btn")).toBeNull();
+      expect(reply("n2").querySelector(".mic-btn.loading, .mic-btn.recording")).not.toBeNull();
+      expect(reply("n3").querySelector(".mic-btn")).toBeNull();
       await openField("n1");
       expect(calls("stop_speech")).toHaveLength(1);
       expect(replyState("n1")).toBe("typing");
@@ -460,7 +461,7 @@ describe("a note group page at work", () => {
 
     it("offers the check only on a card that holds nothing, and takes just that note as received", async () => {
       await mountInbox();
-      const check = (id: string) => card(id)!.querySelector<HTMLButtonElement>(".ng-ack");
+      const check = (id: string) => head(id).querySelector<HTMLButtonElement>(".ng-ack");
       expect([check("n1"), check("n2"), check("n3")].map(Boolean)).toEqual([true, true, true]);
       await type("n2", "a reply on two");
       expect([check("n1"), check("n2"), check("n3")].map(Boolean)).toEqual([true, false, true]);
@@ -474,7 +475,7 @@ describe("a note group page at work", () => {
   });
 
   describe("notes on passages", () => {
-    const root = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-annotation-root]")!;
+    const root = (id: string) => memberRoot(id, "[data-annotation-root]");
     function textNodeWith(from: HTMLElement, needle: string): { node: Text; index: number } {
       const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -505,7 +506,7 @@ describe("a note group page at work", () => {
       document.querySelector<HTMLButtonElement>(".an-editor .btn-primary")!.click();
       await flushPromises();
     }
-    const numbers = (id: string) => Array.from(slot(id)!.querySelectorAll<HTMLElement>("mark.an-last")).map(mark => mark.dataset.annotationN);
+    const numbers = (id: string) => Array.from(root(id).querySelectorAll<HTMLElement>("mark.an-last")).map(mark => mark.dataset.annotationN);
 
     it("numbers each card's notes from 1, shows the page's total on the footer's chip, and lists them grouped by card", async () => {
       await mountInbox();
@@ -526,7 +527,7 @@ describe("a note group page at work", () => {
     it("sends a card's notes with that card's own send, and the card that holds them is not offered the check", async () => {
       await mountInbox();
       await annotate("n2", "regression tests", "was it tested?");
-      expect(card("n2")!.querySelector(".ng-ack")).toBeNull();
+      expect(head("n2").querySelector(".ng-ack")).toBeNull();
       expect(footerText()).toContain("Interject");
       await sendPage();
       expect(sends().map(entry => entry.requestId)).toEqual(["n1", "n2", "n3"]);
@@ -614,15 +615,15 @@ describe("a note group page at work", () => {
       // The note that went leaves the page; the one that did not, and the one after it, stay with what they hold.
       await landed("n1");
       expect(cards()).toEqual(["n2", "n3"]);
-      expect(card("n2")!.querySelector(".ng-error")?.textContent).toContain("acknowledgement timed out");
-      expect(card("n3")!.querySelector(".ng-error")).toBeNull();
+      expect(reply("n2").querySelector(".ng-error")?.textContent).toContain("acknowledgement timed out");
+      expect(reply("n3").querySelector(".ng-error")).toBeNull();
       expect(states()).toEqual(["n2:waiting", "n3:waiting"]);
       expect(mainButton().disabled).toBe(false);
 
       turnedAway.clear();
       await sendPage();
       expect(sent()).toEqual(["n1", "n2=reply two", "n2=reply two", "n3=reply three"]);
-      expect(card("n2")!.querySelector(".ng-error")).toBeNull();
+      expect(reply("n2").querySelector(".ng-error")).toBeNull();
       await landed("n2", "n3");
       expect(cards()).toEqual([]);
     });

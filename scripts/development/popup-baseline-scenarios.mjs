@@ -39,33 +39,36 @@ function selectText(selector) {
   })()`);
 }
 
-function annotate(selector) {
+function annotate(selector, scope = selector => selector) {
   return [
     selectText(selector),
-    wait(visible(".an-fab")),
-    click(".an-fab"),
-    wait(focused(".an-textarea")),
+    wait(visible(scope(".an-fab"))),
+    click(scope(".an-fab")),
+    wait(focused(scope(".an-textarea"))),
     type(note),
-    wait(valueIs(".an-textarea", note)),
+    wait(valueIs(scope(".an-textarea"), note)),
   ];
 }
 
 function replyTo(id, open = false) {
-  const card = `[data-note-card="${id}"]`;
+  const pane = groupReply(id);
   return [
-    click(`${card} ${open ? "textarea" : ".ng-ghost"}`),
-    wait(focused(`${card} textarea`)),
+    click(`${pane} ${open ? "textarea" : ".ng-ghost"}`),
+    wait(focused(`${pane} textarea`)),
     type(reply),
-    wait(valueIs(`${card} textarea`, reply)),
+    wait(valueIs(`${pane} textarea`, reply)),
   ];
 }
 
-const groupCards = count => `document.querySelectorAll(".note-group-card").length === ${count}`;
 const mixedRows = `document.querySelectorAll(".inbox-row").length === 3 && ${visible('[data-note-group="2"]')}`;
 const activePane = '.inbox-request:not([inert])';
+const inVisit = selector => `${activePane} ${selector}`;
+const groupReply = id => inVisit(`[data-note-reply="${id}"]`);
+const groupMessage = id => inVisit(`[data-find-seg="${id}:message"]`);
+const groupCards = count => `document.querySelectorAll(${JSON.stringify(inVisit(".content .ng-head"))}).length === ${count}`;
 const edit = [click(composer), type(draft), wait(valueIs(composer, draft))];
 const question = (name, steps, options = {}) => ({ name, form: "question", steps, ...options });
-const group = (name, steps, options = {}) => ({ name, form: "group", host: "inbox", widths: [600, 900], steps, ...options });
+const group = (name, steps) => ({ name, form: "group", host: "inbox", dark: true, widths: [600, 900], steps });
 const list = (name, steps) => ({ name, form: "list", host: "inbox", widths: [600, 900], steps });
 
 export const scenarios = [
@@ -121,31 +124,31 @@ export const scenarios = [
   group("group-2", [wait(groupCards(2))]),
   group("group-3-filled", [
     wait(groupCards(3)),
-    ...annotate('[data-note-card="n1"] [data-annotation-root] > p'),
-    click(".an-editor .btn-primary"),
+    ...annotate(`${groupMessage("n1")}[data-annotation-root] > p:first-of-type`, inVisit),
+    click(inVisit(".an-editor .btn-primary")),
     ...replyTo("n2"),
-    wait(`${visible('[data-note-card="n1"] .an-mark')} && ${visible('[data-note-reply="n2"] .ng-finish kbd')} && ${visible('[data-note-reply="n3"][data-reply-state="quiet"]')}`),
-  ], { dark: true }),
+    wait(`${visible(`${groupMessage("n1")} .an-mark`)} && ${visible(`${groupReply("n2")} .ng-finish kbd`)} && ${visible(`${groupReply("n3")}[data-reply-state="quiet"]`)}`),
+  ]),
   group("group-preview", [
-    click('[data-note-card="n2"] .attachment[data-attachment-index="0"]'),
-    wait(`${visible(".attachment-preview-divider")} && ${visible(".attachment-preview-markdown")}`),
+    click(inVisit('.attachment[data-attachment-index="0"]:has([data-find-seg="n2:att-0"])')),
+    wait(`${visible(inVisit(".attachment-preview-divider"))} && ${visible(inVisit(".attachment-preview-markdown"))}`),
   ]),
   group("group-find", [
     key("Meta+f"),
-    wait(focused(".popup-find-input")),
+    wait(focused(inVisit(".popup-find-input"))),
     type("Note"),
-    wait(`${visible('[data-note-card="n1"] .popup-find-hit')} && ${visible('[data-note-card="n2"] .popup-find-hit')}`),
+    wait(`${visible(`${groupMessage("n1")} .popup-find-hit`)} && ${visible(`${groupMessage("n2")} .popup-find-hit`)}`),
   ]),
   group("group-footer-wake", [
     ...replyTo("n2", true),
     key("Meta+Enter"),
     click(`${activePane} .note-footer .note-send`),
-    wait(visible(".note-wake-confirm")),
+    wait(visible(inVisit(".note-wake-confirm"))),
   ]),
   group("group-footer-typed", [
     ...replyTo("n2", true),
     key("Meta+Enter"),
-    wait(`${visible('[data-note-reply="n2"][data-reply-state="waiting"]')} && ${exists(`${activePane} .note-footer .note-send kbd`)}`),
+    wait(`${visible(`${groupReply("n2")}[data-reply-state="waiting"]`)} && ${exists(inVisit(".note-footer .note-send kbd"))}`),
   ]),
   group("group-waiting-image", [
     ...replyTo("n2", true),
@@ -155,16 +158,16 @@ export const scenarios = [
       clipboardData.items.add(new File([svg], "rollback.svg", { type: "image/svg+xml" }));
       document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     })()`),
-    wait(`${query('[data-note-reply="n2"] .thumbs img')}?.naturalWidth > 0`),
+    wait(`${query(`${groupReply("n2")} .thumbs img`)}?.naturalWidth > 0`),
     key("Meta+Enter"),
-    wait(visible('[data-note-reply="n2"][data-reply-state="waiting"] .thumbs img')),
+    wait(visible(`${groupReply("n2")}[data-reply-state="waiting"] .thumbs img`)),
   ]),
   group("group-submit-error", [
     click(`${activePane} .note-footer .note-send`),
-    wait(visible('[data-note-reply="n1"] p.ng-error')),
+    wait(visible(`${groupReply("n1")} p.ng-error`)),
   ]),
   group("group-reply-off", [
-    wait(`${visible('[data-note-reply="n1"] .ng-ghost:disabled')} && ${visible('[data-note-reply="n2"] textarea:disabled')}`),
+    wait(`${visible(`${groupReply("n1")} .ng-ghost:disabled`)} && ${visible(`${groupReply("n2")} textarea:disabled`)}`),
   ]),
   list("list-mixed", [wait(mixedRows)]),
   list("list-hidden-prepared", [
@@ -174,7 +177,7 @@ export const scenarios = [
   list("list-collapsed", [
     wait(mixedRows),
     click(`${activePane} .btn-later`),
-    wait(visible(`${activePane} [data-note-card="n1"]`)),
+    wait(visible(groupReply("n1"))),
     click(`${activePane} .btn-later`),
     wait(visible('[data-inbox-request="n90"]:not([inert]) .note-footer')),
     click(`${activePane} .btn-later`),

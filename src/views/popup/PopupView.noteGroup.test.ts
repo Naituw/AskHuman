@@ -121,9 +121,13 @@ describe("a session's notes as one page", () => {
     return w;
   }
 
-  const card = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"]`);
-  const slot = (id: string) => card(id)?.querySelector<HTMLElement>(".note-group-slot") ?? null;
-  const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-note-card]")).map(el => el.dataset.noteCard);
+  const legacyCard = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"]`);
+  const shown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-request]")).find(el => el.style.display !== "none");
+  const memberRoot = (id: string, selector: string) =>
+    shown()!.querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`);
+  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
+  const root = (id: string) => memberRoot(id, "[data-annotation-root]")!;
+  const reply = (id: string) => memberRoot(id, "[data-note-reply]")!;
   const press = (target: EventTarget, init: KeyboardEventInit) =>
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 
@@ -131,12 +135,12 @@ describe("a session's notes as one page", () => {
     await mountInbox();
     expect(cards()).toEqual(["n1", "n2", "n3"]);
     for (const id of ["n1", "n2", "n3"]) {
-      expect(slot(id)!.querySelector("[data-annotation-root]")?.textContent).toContain(TEXTS[id].slice(0, 20));
-      expect(slot(id)!.querySelector("[data-note-reply]")).not.toBeNull();
+      expect(root(id)?.textContent).toContain(TEXTS[id].slice(0, 20));
+      expect(reply(id)).not.toBeNull();
     }
     // The cards are the shell's: they sit in the one scroll area the shell draws.
     const content = document.querySelector('[data-inbox-request="n1"] .content')!;
-    expect(content.contains(card("n3"))).toBe(true);
+    expect(content.contains(legacyCard("n3"))).toBe(true);
   });
 
   it("does not group notes of another session, or a note without a session", async () => {
@@ -144,8 +148,6 @@ describe("a session's notes as one page", () => {
     await mountInbox();
     expect(cards()).toEqual(["n1", "n2"]);
   });
-
-  const root = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-annotation-root]")!;
 
   function textNodeWith(from: HTMLElement, needle: string): { node: Text; index: number } {
     const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
@@ -192,9 +194,9 @@ describe("a session's notes as one page", () => {
       document.querySelector<HTMLButtonElement>(".an-editor .btn-primary")!.click();
       await flushPromises();
 
-      expect(slot("n2")!.querySelectorAll("mark.an-mark")).toHaveLength(1);
-      expect(slot("n1")!.querySelectorAll("mark.an-mark")).toHaveLength(0);
-      expect(slot("n3")!.querySelectorAll("mark.an-mark")).toHaveLength(0);
+      expect(root("n2").querySelectorAll("mark.an-mark")).toHaveLength(1);
+      expect(root("n1").querySelectorAll("mark.an-mark")).toHaveLength(0);
+      expect(root("n3").querySelectorAll("mark.an-mark")).toHaveLength(0);
       expect(document.querySelectorAll(".an-editor")).toHaveLength(0);
     });
 
@@ -217,14 +219,13 @@ describe("a session's notes as one page", () => {
       again.dispatchEvent(new Event("input", { bubbles: true }));
       press(again, { key: "Enter", ...PRIMARY });
       await flushPromises();
-      expect(slot("n2")!.querySelectorAll("mark.an-mark")).toHaveLength(1);
+      expect(root("n2").querySelectorAll("mark.an-mark")).toHaveLength(1);
       expect(calls("submit_popup")).toEqual([]);
     });
   });
 
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
-  const box = (id: string) => slot(id)!.querySelector<HTMLTextAreaElement>("textarea")!;
-  const reply = (id: string) => slot(id)!.querySelector<HTMLElement>("[data-note-reply]")!;
+  const box = (id: string) => reply(id).querySelector<HTMLTextAreaElement>("textarea")!;
   const replyState = (id: string) => reply(id).dataset.replyState;
   /** A press on the reply row (or on a waiting reply's edit button) opens the card's field. */
   async function openField(id: string) {
@@ -253,7 +254,7 @@ describe("a session's notes as one page", () => {
     window.dispatchEvent(event);
     await flushPromises();
   };
-  const thumbs = (id: string) => slot(id)!.querySelectorAll(".thumb").length;
+  const thumbs = (id: string) => reply(id).querySelectorAll(".thumb").length;
 
   describe("P0 · 2 · writing a reply in a card", () => {
     it("keeps each card's text in its own core: the draft each form reports is its own", async () => {
@@ -302,7 +303,7 @@ describe("a session's notes as one page", () => {
   });
 
   describe("P0 · 4 · files dropped on the window", () => {
-    const replyFiles = (id: string) => slot(id)!.querySelectorAll(".reply-file").length;
+    const replyFiles = (id: string) => reply(id).querySelectorAll(".reply-file").length;
     async function dropFile() {
       // jsdom has no layout: whatever is under the pointer is the page's body.
       (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () => document.querySelector(".inbox-body .content");
@@ -365,15 +366,15 @@ describe("a session's notes as one page", () => {
       const written: string[] = [];
       vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => { written.push(text); } } });
       await mountInbox();
-      const tools = (id: string) => slot(id)!.querySelectorAll<HTMLButtonElement>(".msg-tools .mt-btn");
+      const tools = (id: string) => memberRoot(id, ".msg-tools")!.querySelectorAll<HTMLButtonElement>(".mt-btn");
       tools("n2")[0].click();
       await flushPromises();
       expect(written).toEqual([TEXTS.n2]);
       tools("n2")[1].click();
       await flushPromises();
-      expect(slot("n2")!.querySelector("pre.plain-body")).not.toBeNull();
-      expect(slot("n1")!.querySelector("pre.plain-body")).toBeNull();
-      expect(slot("n3")!.querySelector("pre.plain-body")).toBeNull();
+      expect(memberRoot("n2", "pre.plain-body")).not.toBeNull();
+      expect(memberRoot("n1", "pre.plain-body")).toBeNull();
+      expect(memberRoot("n3", "pre.plain-body")).toBeNull();
     });
   });
 
@@ -385,7 +386,7 @@ describe("a session's notes as one page", () => {
       await emitEnd("n1");
       expect(cards()).toEqual(["n2", "n3"]);
       expect(box("n3")).toBe(area);
-      expect(slot("n3")!.contains(area)).toBe(true);
+      expect(legacyCard("n3")!.querySelector(".note-group-slot")!.contains(area)).toBe(true);
       expect(area.value).toBe("hello there");
       expect([area.selectionStart, area.selectionEnd]).toEqual([3, 8]);
       area.focus();
@@ -405,7 +406,7 @@ describe("a session's notes as one page", () => {
       const item = items.find((entry) => entry.requestId === id)!;
       if (item.interaction.type === "ask") item.interaction.request.message.files = names.map((name) => file(id, name));
     };
-    const pill = (id: string, index: number) => slot(id)!.querySelector<HTMLElement>(`.attachment[data-attachment-index="${index}"]`)!;
+    const pill = (id: string, index: number) => memberRoot(id, ".attachments")!.querySelector<HTMLElement>(`.attachment[data-attachment-index="${index}"]`)!;
     const panels = () => document.querySelectorAll<HTMLElement>(".attachment-preview");
     const panelName = () => panels()[0]?.querySelector(".attachment-preview-name")?.textContent;
     const layoutCalls = () => calls("popup_inbox_layout") as { preview: boolean }[];
@@ -485,7 +486,7 @@ describe("a session's notes as one page", () => {
       await mountInbox();
       await type("n3", "see below");
       await paste("shot");
-      slot("n3")!.querySelector<HTMLElement>(".thumb-preview")!.click();
+      reply("n3").querySelector<HTMLElement>(".thumb-preview")!.click();
       await settle();
       expect(panels()).toHaveLength(1);
       expect(panelName()).toBe("shot.png");

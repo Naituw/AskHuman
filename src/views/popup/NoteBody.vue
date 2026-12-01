@@ -62,6 +62,7 @@ function onFocusOut(event: FocusEvent) {
   <div
     class="question-pane"
     :class="state && ['ng-reply', `is-${state}`]"
+    :data-note-member="onGroupPage ? id : undefined"
     :data-note-reply="onGroupPage ? id : undefined"
     :data-reply-state="state"
     @mousedown="keepFocus"

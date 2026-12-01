@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { compareSnapshots, parseKinds } from "./development/popup-baseline-diff.mjs";
-import { normalizeCalls, normalizeDom } from "./development/popup-baseline-snapshot.mjs";
+import { capturePage, groupAddress, normalizeCalls, normalizeDom } from "./development/popup-baseline-snapshot.mjs";
 
 function dom(markup, visit) {
   const page = new JSDOM(`<div id="app">${markup}</div>`);
@@ -18,9 +18,9 @@ function dom(markup, visit) {
   }
 }
 
-function differences(base, cand, kinds) {
+function differences(base, cand, kinds, name) {
   const result = [];
-  compareSnapshots(base, cand, (kind, detail) => result.push([kind, detail]), kinds);
+  compareSnapshots(base, cand, (kind, detail) => result.push([kind, detail]), kinds, name);
   return result;
 }
 
@@ -151,6 +151,143 @@ test("selecting pixels, scroll and state skips DOM and rect differences", () => 
   cand.state.focus = "#app/button[1]";
   assert.deepEqual(differences(base, cand, kinds).map(([kind]) => kind), ["scroll", "state"]);
   assert.throws(() => parseKinds("dom,unknown"), /Unknown comparison kind "unknown"/);
+});
+
+const groupCell = "inbox.group.light.600.zh.group-2";
+const behaviorKinds = parseKinds("pixels,scroll,state");
+const groupDifferences = (base, cand, kinds = behaviorKinds) => differences(base, cand, kinds, groupCell);
+const draftSelector = '[data-note-reply="n1"] textarea';
+
+function groupSnapshot({ flat = false, focused = draftSelector, swapTools = false, selectedIndex = 0 } = {}) {
+  const card = id => {
+    const member = flat ? ` data-note-member="${id}"` : "";
+    const tools = [
+      '<button class="mt-btn" aria-label="Copy"><svg class="mt-copy"></svg></button>',
+      '<button class="mt-btn" aria-label="Source"><svg></svg></button>',
+    ];
+    if (swapTools) tools.reverse();
+    const roots = `
+      <header class="ng-head"${member}>Note</header>
+      <div class="markdown-body"${member}>Text</div>
+      <div class="attachments"${member}>
+        ${[0, 1].map(i => `<div tabindex="0" class="attachment${id === "n1" && selectedIndex === i ? " selected" : ""}" data-attachment-index="${i}">File</div>`).join("")}
+      </div>
+      <div class="msg-tools"${member}>${tools.join("")}</div>
+      <div class="question-pane" data-note-reply="${id}"${member}><textarea name="reply">Draft</textarea></div>`;
+    return flat ? roots : `<section data-note-card="${id}"><div class="note-group-slot">${roots}</div></section>`;
+  };
+  const layer = '<div class="an-layer"><div class="an-editor" style="overflow-y:scroll"><textarea>Annotation</textarea></div></div>';
+  const preview = '<aside class="attachment-preview"><div class="attachment-preview-body" style="overflow-y:scroll" tabindex="0"></div></aside>';
+  const page = new JSDOM(`<div id="app"><div data-inbox-request="n1">
+    <div class="popup-shell"><div class="popup-main">
+      <header class="navbar"><button>Minimize</button></header>
+      <div class="content" style="overflow-y:scroll">${card("n1")}${card("n2")}</div>
+      <div class="footer"><button>Send</button></div>
+    </div>${layer}${flat ? layer + preview : `<div class="note-group-layers">${layer}${preview}</div>`}</div>
+  </div></div>`, { runScripts: "outside-only" });
+  try {
+    const { document } = page.window;
+    page.window.__ng = { unmocked: [], calls: [{ command: "popup_init", args: {} }, { command: "popup_show_window", args: {} }] };
+    for (const scroll of document.querySelectorAll('[style*="overflow-y"]')) {
+      Object.defineProperties(scroll, { scrollHeight: { value: 730 }, clientHeight: { value: 720 } });
+    }
+    document.querySelector(focused).focus();
+    return JSON.parse(page.window.eval(`JSON.stringify((${capturePage})(${normalizeDom}, ${normalizeCalls}, ${groupAddress}))`));
+  } finally {
+    page.window.close();
+  }
+}
+
+function expectDifferences(t, actual, expected) {
+  assert.deepEqual(actual, expected);
+  for (const [kind, detail] of actual) t.diagnostic(`${kind}  ${detail}`);
+}
+
+test("flattening a group changes only raw DOM and rectangle paths", () => {
+  for (const focused of [draftSelector, ".attachment-preview-body", ":is(.note-group-layers > .an-layer, .an-layer + .an-layer) textarea", ".footer button", ".navbar button"]) {
+    const base = groupSnapshot({ focused });
+    const cand = groupSnapshot({ flat: true, focused });
+    assert.deepEqual(groupDifferences(base, cand), []);
+    const raw = groupDifferences(base, cand, parseKinds());
+    assert.deepEqual([...new Set(raw.map(([kind]) => kind))], ["DOM", "rects"]);
+    assert.ok(raw.some(([kind, detail]) => kind === "rects" && detail.includes("/section[")));
+  }
+});
+
+test("group focus on the adjacent card's same-name textarea fails", t => {
+  expectDifferences(t, groupDifferences(groupSnapshot(), groupSnapshot({ flat: true, focused: '[data-note-reply="n2"] textarea' })), [
+    ["state", 'focus: ["n1","n1","reply","textarea[1]"] → ["n1","n2","reply","textarea[1]"]'],
+  ]);
+});
+
+test("swapping the group copy and source buttons changes the focused control", t => {
+  const focused = ':is([data-note-card="n1"] .msg-tools, .msg-tools[data-note-member="n1"]) > button:first-child';
+  const base = groupSnapshot({ focused });
+  const cand = groupSnapshot({ flat: true, focused, swapTools: true });
+  expectDifferences(t, groupDifferences(base, cand), [
+    ["state", 'focus: ["n1","n1","tools","copy"] → ["n1","n1","tools","source"]'],
+  ]);
+});
+
+test("changing a group attachment index fails for the focused pill and the preview", t => {
+  const base = groupSnapshot({ focused: ".attachment.selected" });
+  const cand = groupSnapshot({ flat: true, focused: ".attachment.selected", selectedIndex: 1 });
+  const scroll = '{"scrollTop":0,"scrollHeight":730,"clientHeight":720}';
+  expectDifferences(t, groupDifferences(base, cand), [
+    ["scroll", `["n1","n1","preview","attachment[0]/div[1]"]: ${scroll} → (missing)`],
+    ["scroll", `["n1","n1","preview","attachment[1]/div[1]"]: (missing) → ${scroll}`],
+    ["state", 'focus: ["n1","n1","attachments","attachment[0]"] → ["n1","n1","attachments","attachment[1]"]'],
+  ]);
+});
+
+test("dropping a group scroll object fails", t => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  const path = Object.keys(cand.rects.scroll)[0];
+  delete cand.rects.scroll[path];
+  delete cand.rects.scrollAddresses[path];
+  expectDifferences(t, groupDifferences(base, cand), [
+    ["scroll", '["n1",null,"scroller",""]: {"scrollTop":0,"scrollHeight":730,"clientHeight":720} → (missing)'],
+  ]);
+});
+
+test("changing group scrollTop by one fails", t => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  cand.rects.scroll[Object.keys(cand.rects.scroll)[0]].scrollTop++;
+  expectDifferences(t, groupDifferences(base, cand), [
+    ["scroll", '["n1",null,"scroller",""] scrollTop: 0 → 1'],
+  ]);
+});
+
+test("dropping an ordered IPC call fails for a group", t => {
+  const base = groupSnapshot();
+  const cand = groupSnapshot({ flat: true });
+  cand.state.ipc.pop();
+  expectDifferences(t, groupDifferences(base, cand), [["state", "IPC #2 removed: popup_show_window {}"]]);
+});
+
+test("missing, conflicting and colliding group addresses fail even against themselves", t => {
+  const snap = groupSnapshot({ focused: ".attachment-preview-body" });
+  const [scroller, firstLayer, secondLayer] = Object.keys(snap.rects.scroll);
+  delete snap.rects.scrollAddresses[scroller];
+  snap.rects.scrollAddresses[secondLayer] = snap.rects.scrollAddresses[firstLayer];
+  snap.state.focusAddress = ["n1", "n2", "preview", "attachment[0]/div[1]"];
+  const result = groupDifferences(snap, snap);
+  for (const side of ["base", "candidate"]) {
+    assert.ok(result.some(([kind, detail]) => kind === "scroll" && detail === `${side}: missing or invalid group address for ${scroller}`));
+    assert.ok(result.some(([kind, detail]) => kind === "scroll" && detail.startsWith(`${side}: group address collision`)));
+    assert.ok(result.some(([kind, detail]) => kind === "state" && detail.startsWith(`${side}: conflicting group addresses for ${snap.state.focus}`)));
+  }
+  for (const [kind, detail] of result) t.diagnostic(`${kind}  ${detail}`);
+});
+
+test("adding an element to a standalone cell still fails full comparison", t => {
+  const base = { dom: dom("<textarea>Draft</textarea>") };
+  const cand = { dom: dom("<textarea>Draft</textarea><button>Send</button>") };
+  expectDifferences(t, differences(base, cand, parseKinds(), "standalone.note.light.600.zh"), [
+    ["DOM", "#app/button[2]: node added <button>"],
+  ]);
 });
 
 test("compare CLI filters cells and keeps reporting a missing cell with restricted kinds", () => {

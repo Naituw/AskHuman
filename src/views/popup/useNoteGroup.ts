@@ -6,6 +6,7 @@ import { primaryModifierPressed } from "../../lib/platform";
 import type { PopupInboxRequest } from "../../lib/types";
 import {
   memberFindPrefix,
+  noteMemberOf,
   REPLY_PRIMARY,
   type Caret,
   type NoteAction,
@@ -61,8 +62,8 @@ export function useNoteGroup(deps: {
 
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
-    if (!(node instanceof Node) || !page.value) return null;
-    return page.value.members.find(id => slots.get(id)?.contains(node)) ?? null;
+    const id = noteMemberOf(node);
+    return id !== null && page.value?.members.includes(id) ? id : null;
   }
 
   /**
@@ -87,7 +88,11 @@ export function useNoteGroup(deps: {
 
   /** The control a card's reply slot offers to the keyboard in the state it is in: its quiet row, or its bubble's edit button. */
   function refocus(id: string) {
-    void nextTick(() => slots.get(id)?.querySelector<HTMLElement>(REPLY_PRIMARY)?.focus({ preventScroll: true }));
+    void nextTick(() => {
+      if (!members.value.includes(id) || openId.value === id) return;
+      document.querySelector<HTMLElement>(`[data-note-reply="${CSS.escape(id)}"] ${REPLY_PRIMARY}`)!
+        .focus({ preventScroll: true });
+    });
   }
 
   function open(id: string) {
@@ -115,7 +120,7 @@ export function useNoteGroup(deps: {
     const port = ports.get(id);
     if (!port) return;
     // The keyboard's focus was on the cross, which goes with the bubble: it moves on to the card's quiet row.
-    const inside = !!slots.get(id)?.contains(document.activeElement);
+    const inside = cardOf(document.activeElement) === id;
     port.clearReply();
     if (rawOpen.value === id) rawOpen.value = null;
     if (inside) refocus(id);
@@ -311,7 +316,7 @@ export function useNoteGroup(deps: {
   watch(newestOf, (newest, before) => {
     if (!page.value || chosen || !newest || !before || rawOpen.value !== before || filled(before)) return;
     // Nobody has chosen a field and the default one holds nothing: it moves to the newcomer, the focus with it.
-    const focused = !!slots.get(before)?.contains(document.activeElement);
+    const focused = cardOf(document.activeElement) === before;
     rawOpen.value = newest;
     if (focused) void nextTick(() => { if (rawOpen.value === newest) ports.get(newest)?.focusReply(); });
   });

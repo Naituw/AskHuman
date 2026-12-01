@@ -91,31 +91,118 @@ export async function waitForSettled(host, status, condition) {
   }
 }
 
-export function capturePage(normalizeDom, normalizeCalls) {
+export function groupAddress(element, rawPath) {
+  const visit = element.closest("[data-inbox-request]");
+  if (!visit) return [null, null, "inbox", rawPath];
+  const visitId = visit.getAttribute("data-inbox-request");
+  const legacyRoots = ".popup-main > .content > section[data-note-card] > .note-group-slot > ";
+  const flatRoots = ".popup-main > .content > ";
+  const memberRoots = `${legacyRoots}*, ${flatRoots}[data-note-member]`;
+
+  function memberId(root) {
+    const card = root.closest("section[data-note-card]");
+    const legacy = card?.getAttribute("data-note-card");
+    const marked = root.getAttribute("data-note-member");
+    if (marked !== null && legacy !== undefined && marked !== legacy) {
+      throw new Error(`Group address ${rawPath}: member ${marked} disagrees with legacy card ${legacy}`);
+    }
+    return marked ?? legacy;
+  }
+
+  function relativePath(root, target) {
+    const parts = [];
+    for (let node = target; node !== root; node = node.parentElement) {
+      if (node.hasAttribute("data-attachment-index")) {
+        parts.push(`attachment[${node.getAttribute("data-attachment-index")}]`);
+      } else if (node.matches(".msg-tools > .mt-btn")) {
+        parts.push(node.querySelector(".mt-copy") ? "copy" : "source");
+      } else {
+        const index = Array.prototype.indexOf.call(node.parentElement.children, node) + 1;
+        parts.push(`${node.localName}[${index}]`);
+      }
+    }
+    return parts.reverse().join("/");
+  }
+
+  const root = element.closest(memberRoots);
+  if (root) {
+    const roles = [
+      [".ng-head", "head"], [".markdown-body, pre.plain-body", "body"], [".attachments", "attachments"],
+      [".msg-tools", "tools"], ["[data-note-reply]", "reply"],
+    ];
+    const role = roles.find(([selector]) => root.matches(selector));
+    if (!role) throw new Error(`Unknown group member root at ${rawPath}`);
+    return [visitId, memberId(root), role[1], relativePath(root, element)];
+  }
+
+  const preview = element.closest(".attachment-preview, .attachment-preview-divider");
+  if (preview) {
+    const selected = visit.querySelectorAll(".popup-main :is(.attachment.selected[data-attachment-index], .thumb.selected)");
+    if (selected.length !== 1) throw new Error(`Expected one selected preview item in visit ${visitId}, got ${selected.length}`);
+    const item = selected[0];
+    const ownerRoot = item.closest(memberRoots);
+    const fileIndex = item.getAttribute("data-attachment-index");
+    const slot = fileIndex === null
+      ? `reply-image[${item.querySelector(".thumb-preview").getAttribute("data-image-index")}]`
+      : `attachment[${fileIndex}]`;
+    const role = preview.matches(".attachment-preview") ? "preview" : "preview-divider";
+    return [visitId, ownerRoot ? memberId(ownerRoot) : visitId, role, [slot, relativePath(preview, element)].filter(Boolean).join("/")];
+  }
+
+  const layer = element.closest(".an-layer");
+  if (layer) {
+    const heads = [...visit.querySelectorAll(`${legacyRoots}.ng-head, ${flatRoots}.ng-head[data-note-member]`)];
+    const layers = [...visit.querySelectorAll(".an-layer")];
+    // The legacy host puts the representative's layer first, followed by the other members in render order.
+    const head = heads[layers.indexOf(layer)];
+    if (heads.length && (heads.length !== layers.length || !head)) {
+      throw new Error(`Cannot attribute annotation layers in visit ${visitId}`);
+    }
+    return [visitId, head ? memberId(head) : visitId, "layer", relativePath(layer, element)];
+  }
+
+  for (const [selector, role] of [
+    [".footer", "footer"], [".navbar", "navbar"], [".popup-find-bar", "find"],
+    [".popup-main > .content", "scroller"], [".composer-dock", "dock"], [".confirm-overlay", "overlay"],
+  ]) {
+    const region = element.closest(selector);
+    if (region) return [visitId, null, role, relativePath(region, element)];
+  }
+  return [visitId, null, "visit", relativePath(visit, element)];
+}
+
+export function capturePage(normalizeDom, normalizeCalls, addressOf) {
   const app = document.querySelector("#app");
   if (window.__ng.unmocked.length) throw new Error(`Unmocked popup IPC commands: ${window.__ng.unmocked.join(", ")}`);
   const elements = {};
   const scroll = {};
+  const scrollAddresses = {};
   const active = document.activeElement;
   let focus = active ? `/${active.localName}` : null;
+  let focusAddress = active && addressOf ? [null, null, "document", focus] : null;
   const round = number => Math.round(number * 100) / 100;
   const scrollable = (overflow, size, client) =>
     overflow === "scroll" || ((overflow === "auto" || overflow === "hidden") && size > client);
   const dom = normalizeDom(app, (element, path) => {
     const { x, y, width, height } = element.getBoundingClientRect();
     elements[path] = { x: round(x), y: round(y), width: round(width), height: round(height) };
-    if (element === active) focus = path;
+    if (element === active) {
+      focus = path;
+      if (addressOf) focusAddress = addressOf(element, path);
+    }
     const { overflowX, overflowY } = getComputedStyle(element);
     if (scrollable(overflowY, element.scrollHeight, element.clientHeight)
         || scrollable(overflowX, element.scrollWidth, element.clientWidth)) {
       scroll[path] = { scrollTop: round(element.scrollTop), scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
+      if (addressOf) scrollAddresses[path] = addressOf(element, path);
     }
   });
   return {
     dom,
-    rects: { viewport: { width: innerWidth, height: innerHeight }, devicePixelRatio, elements, scroll },
+    rects: { viewport: { width: innerWidth, height: innerHeight }, devicePixelRatio, elements, scroll, ...(addressOf && { scrollAddresses }) },
     state: {
       focus,
+      ...(addressOf && { focusAddress }),
       selection: active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
         ? { start: active.selectionStart, end: active.selectionEnd } : null,
       ipc: normalizeCalls(window.__ng.calls),

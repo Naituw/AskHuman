@@ -87,7 +87,7 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
-import { memberFindPrefix, type Caret, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
+import { memberFindPrefix, noteMemberOf, type Caret, type NoteGroupLink, type SubmitResult } from "./noteGroupLink";
 import { noteCardTime, noteExcerpt } from "./noteGroupText";
 import {
   canComposerDock,
@@ -3145,8 +3145,8 @@ export function usePopupCore(scope?: PopupScope) {
     findSegments: prefix => find.segmentsFor(prefix),
     attachmentKey: e => {
       // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
-      const target = e.target instanceof Element ? e.target : document.activeElement;
-      const own = !!target?.closest(`[data-note-card="${CSS.escape(scope?.requestId ?? "")}"]`)
+      const target = e.target instanceof Text ? e.target.parentElement : e.target instanceof Element ? e.target : document.activeElement;
+      const own = noteMemberOf(target) === scope!.requestId
         || (attach.previewOpen.value && !!target?.closest(".attachment-preview"));
       if (!own && !(e.key === "Escape" && attach.previewOpen.value)) return false;
       return attach.handleAttachmentKey(e);

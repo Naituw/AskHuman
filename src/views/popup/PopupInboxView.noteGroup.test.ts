@@ -116,17 +116,20 @@ describe("a session's notes in the inbox list", () => {
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`)!;
   const entry = (id: string) => row(id).closest<HTMLElement>(".inbox-entry")!;
   const flag = (id: string, kind: "ack" | "archive") => entry(id).querySelector<HTMLButtonElement>(`.flag-${kind}`);
-  const cards = () => Array.from(document.querySelectorAll<HTMLElement>("[data-note-card]")).map(el => el.dataset.noteCard);
-  const slot = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"] .note-group-slot`)!;
+  const shown = () => Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-request]")).find(el => el.style.display !== "none");
+  const cards = () => Array.from(shown()?.querySelectorAll<HTMLElement>(".content .ng-head[data-note-member]") ?? [], el => el.dataset.noteMember);
+  const memberRoot = (id: string, selector: string) =>
+    shown()!.querySelector<HTMLElement>(`.content ${selector}[data-note-member="${id}"]`);
+  const legacySlot = (id: string) => document.querySelector<HTMLElement>(`[data-note-card="${id}"] .note-group-slot`)!;
   const click = async (el: Element | null) => { (el as HTMLElement).click(); await settle(); };
   /** Opens a card's reply field the way a press on its row does, then types into it. */
   async function type(id: string, text: string) {
-    const reply = slot(id).querySelector<HTMLElement>("[data-note-reply]")!;
+    const reply = memberRoot(id, "[data-note-reply]")!;
     if (reply.dataset.replyState !== "typing") {
       reply.querySelector<HTMLElement>("[data-reply-primary]")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
       await flushPromises();
     }
-    const area = slot(id).querySelector<HTMLTextAreaElement>("textarea")!;
+    const area = reply.querySelector<HTMLTextAreaElement>("textarea")!;
     area.focus();
     area.value = text;
     area.dispatchEvent(new Event("input", { bubbles: true }));
@@ -196,7 +199,7 @@ describe("a session's notes in the inbox list", () => {
       expect(row("n1").classList.contains("selected")).toBe(true);
       expect(row("n1").classList.contains("unread")).toBe(false);
       expect(row("q1").classList.contains("selected")).toBe(false);
-      for (const id of ["n1", "n2", "n3"]) expect(slot(id).querySelector("[data-annotation-root]")?.textContent).toContain(`Note ${id}`);
+      for (const id of ["n1", "n2", "n3"]) expect(memberRoot(id, "[data-annotation-root]")?.textContent).toContain(`Note ${id}`);
     });
 
     it("activates every note once, each for its own reply mode, the oldest last so that it is the daemon's current request", async () => {
@@ -239,7 +242,7 @@ describe("a session's notes in the inbox list", () => {
       await settle();
       expect(row("n1").classList.contains("selected")).toBe(true);
       expect(cards()).toEqual(["n1", "n2", "n3"]);
-      for (const id of ["n1", "n2", "n3"]) expect(slot(id).children.length, id).toBeGreaterThan(0);
+      for (const id of ["n1", "n2", "n3"]) expect(legacySlot(id).children.length, id).toBeGreaterThan(0);
     });
 
     it("shows the page with the cards that are ready when a note's form does not answer, and the note joins when it does", async () => {
@@ -260,7 +263,7 @@ describe("a session's notes in the inbox list", () => {
       release();
       await settle();
       expect(cards()).toEqual(["n1", "n2", "n3"]);
-      expect(slot("n3").children.length).toBeGreaterThan(0);
+      expect(legacySlot("n3").children.length).toBeGreaterThan(0);
     });
 
     it("lets a note that has ended since leave the group instead of failing the opening", async () => {
