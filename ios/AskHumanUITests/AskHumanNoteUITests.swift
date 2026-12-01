@@ -107,6 +107,9 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[localized("All caught up", "已全部处理")].waitForExistence(timeout: 10))
         app.tabBars.buttons[localized("Todos", "待办")].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'todo-project-' AND label CONTAINS 'HumanInLoop'")).firstMatch
+        // A short screen lists fewer projects; the rows below it are not created until the list is scrolled to them.
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<4 where !project.exists { list.swipeUp(velocity: .slow) }
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Check the timeout'")).firstMatch.waitForExistence(timeout: 10))

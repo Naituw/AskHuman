@@ -40,7 +40,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         let page = app.scrollViews.firstMatch
         for _ in 0..<6 {
             let top = app.navigationBarBottom ?? 0
-            // The bar takes a tap on its button from the 10 pt of padding above it too, so a control that close is not clear.
+            // Stay clear of the bar: the page fades out under it.
             let foot = element("note-action").frame.minY - 12
             if control.exists, control.isHittable, control.frame.midY > top, control.frame.midY < foot {
                 control.tap()
@@ -356,6 +356,22 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         element("annotation-list-done").tap()
         XCTAssertEqual(button.label, "Annotations · 2")
         XCTAssertTrue(card("card-received", 2).exists)
+    }
+
+    func testATapInTheGapAboveTheBarLeavesItsButtonAlone() throws {
+        // The button of a floating bar took every tap on the bar's padding above it, and the notes' page has none now:
+        // the strip belongs to the page, so a tap there is for what is on the page (a reply slot may take the focus).
+        for gap in [9.0, 5.0, 1.0] {
+            launch()
+            let bar = element("note-action")
+            let window = app.windows.firstMatch.frame
+            let point = CGVector(dx: bar.frame.midX / window.width, dy: (bar.frame.minY - gap) / window.height)
+            app.windows.firstMatch.coordinate(withNormalizedOffset: point).tap()
+            _ = element("never-exists").waitForExistence(timeout: 1.5)
+            XCTAssertTrue(bar.exists, "a tap \(gap) pt above the button pressed it")
+            XCTAssertEqual(bar.label, "All received", "a tap \(gap) pt above the button pressed it")
+            XCTAssertTrue(card("slot", 1).exists, "a tap \(gap) pt above the button closed the page")
+        }
     }
 
     func testThe375PointBarFitsTheAnnotationsOfEveryCard() throws {

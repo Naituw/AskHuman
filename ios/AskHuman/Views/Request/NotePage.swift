@@ -57,7 +57,9 @@ struct NotePage: View {
                             .readableWidth()
                             .pageMargins()
                             .padding(.top)
-                            .padding(.bottom, 8)
+                            // The floating bar has no padding above its controls (see `NoteActionBar`), so the page keeps
+                            // that gap itself.
+                            .padding(.bottom, BottomBar.floats ? 18 : 8)
                             .background(RequestReadingAnchor(name: "request-top"))
                             .background(RequestScrollPosition(id: visit.id, store: store, ready: cards.allSatisfy {
                                 settledIDs.contains($0.id) || !awaitsWeb($0)
