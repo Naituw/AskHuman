@@ -1695,7 +1695,7 @@ mark.popup-find-hit-current,
   min-width: 0;
   box-sizing: border-box;
 }
-.content.ng-flat > .msg-tools {
+.content.ng-flat > .msg-tools:where(:not(.ask-tools)) {
   flex: 0 0 auto;
   align-self: center;
   margin-top: calc(-1 * var(--space-2));
@@ -1727,6 +1727,7 @@ mark.popup-find-hit-current,
 .content.ng-flat > .ng-card-enter {
   animation: ng-card-fade 240ms ease, ng-card-slide 240ms cubic-bezier(.2, 0, 0, 1);
 }
+.content.ng-flat > .ng-question-enter { animation: ng-card-fade 240ms ease; }
 @keyframes ng-card-fade {
   from { opacity: 0; }
   to { opacity: var(--ng-card-opacity, 1); }
@@ -1801,6 +1802,11 @@ mark.popup-find-hit-current,
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 38%, transparent);
 }
 .note-tag svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.note-tag.question-card-tag {
+  color: color-mix(in srgb, var(--accent) 70%, var(--text-primary));
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--accent) 38%, transparent);
+}
 .content > .note-message {
   padding: 14px 16px; border-radius: 12px;
   background: color-mix(in srgb, var(--note) 6.5%, transparent);

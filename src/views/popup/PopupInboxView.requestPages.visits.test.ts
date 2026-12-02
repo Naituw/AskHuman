@@ -85,6 +85,7 @@ describe("request page visits", () => {
 
   async function type(representative: string, message: string, member?: string) {
     const target = member === undefined ? pane(representative) : pane(representative).get(`[data-note-reply="${member}"]`);
+    if (target.attributes("data-reply-state") === "quiet") await target.get("[data-reply-primary]").trigger("mousedown");
     const field = target.get<HTMLTextAreaElement>("textarea");
     field.element.focus();
     await field.setValue(message);
@@ -153,6 +154,139 @@ describe("request page visits", () => {
     expectFrame("q1", existing);
     expectEditing("q1", typing);
     expect(scroller("q1").firstElementChild?.getAttribute("data-note-member")).toBe("n1");
+    expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
+  });
+
+  it("gives the question its own last card head and time without a receipt control", async () => {
+    const q = ask("q1", 3, { createdAtMs: new Date(2026, 11, 2, 14, 31).getTime() });
+    await mountInbox(note("n1", 1), note("n2", 2), q);
+    const heads = pane("q1").findAll(".ng-head");
+    expect(heads.map(head => head.attributes("data-note-member"))).toEqual(["n1", "n2", "q1"]);
+    expect(heads[2].get(".ng-time").attributes("title")).toBe(new Date(q.createdAtMs!).toLocaleString());
+    expect(heads[2].get(".question-card-tag").text()).toBe("Question");
+    expect(heads[2].find(".question-card-tag svg circle").exists()).toBe(true);
+    expect(heads[2].findAll("svg")).toHaveLength(1);
+    expect(heads.map(head => head.find(".ng-ack").exists())).toEqual([true, true, false]);
+  });
+
+  it("keeps the relative time and the original card shape when only the question remains", async () => {
+    await mountInbox(note("n1", 1), ask("q1", 2));
+    const original = frame("q1");
+    await end("n1");
+    expectFrame("q1", original);
+    expect(pane("q1").find(".brand-time").exists()).toBe(true);
+    expect(pane("q1").find(".ng-head, [data-note-member], .ng-flat").exists()).toBe(false);
+  });
+
+  it.each(["ready on arrival", "slow init"])("fades in only the question after %s", async timing => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1", 1), note("n2", 2));
+    const init = deferred();
+    if (timing === "slow init") rig.initGate.set("q1", init.promise);
+    await arrive(ask("q1", 3));
+    if (timing === "slow init") {
+      expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+      expect(pane("q1").get(".question-status").text()).toBe("Loading…");
+      init.release();
+      await flushPromises();
+    }
+    const roots = pane("q1").findAll('.content > [data-note-member="q1"]');
+    expect(roots.length).toBeGreaterThan(0);
+    for (const root of roots) expect(root.classes()).toContain("ng-question-enter");
+    expect(pane("q1").findAll('.ng-question-enter[data-note-member="n1"], .ng-question-enter[data-note-member="n2"], .ng-card-enter').length).toBe(0);
+    const finished = new Event("animationend", { bubbles: true });
+    Object.defineProperty(finished, "animationName", { value: "ng-card-fade" });
+    roots[0].element.dispatchEvent(finished);
+    await flushPromises();
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+  });
+
+  it.each(["initial paint", "reduced motion"])("does not animate the question on %s", async mode => {
+    vi.stubGlobal("matchMedia", () => ({ matches: mode === "reduced motion", addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const n1 = note("n1", 1), q = ask("q1", 2);
+    if (mode === "initial paint") await mountInbox(n1, q);
+    else { await mountInbox(n1); await arrive(q); }
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+  });
+
+  it("does not replay the question fade when a visit regains its flat layout", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1", 1));
+    await arrive(ask("q1", 2));
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(true);
+    await end("n1");
+    await arrive(note("n2", 3));
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+  });
+
+  it("clears the question fade when the user visits another row before it finishes", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1", 1), ask("b", 2, { agentSessionId: "other" }));
+    await arrive(ask("q1", 3));
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(true);
+    await row("b").trigger("click");
+    await flushPromises();
+    expect(pane("q1").attributes("data-answer-phase")).toBe("out");
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(false);
+  });
+
+  it("does not fade the note footer of the same visit after the question leaves", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1", 1), note("n2", 2));
+    await arrive(ask("q1", 3));
+    expect(pane("q1").find(".ng-question-enter").exists()).toBe(true);
+    await end("q1");
+    expect(pane("n1").find(".ng-question-enter").exists()).toBe(false);
+  });
+
+  it("does not end a question fade when an arriving note finishes its fade", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    await mountInbox(note("n1", 1));
+    await arrive(ask("q1", 2));
+    await arrive(note("n2", 3));
+    const fadeEnded = new Event("animationend", { bubbles: true });
+    Object.defineProperty(fadeEnded, "animationName", { value: "ng-card-fade" });
+    pane("q1").get('.ng-card-enter[data-note-member="n2"]').element.dispatchEvent(fadeEnded);
+    await flushPromises();
+    expect(pane("q1").find('.ng-question-enter[data-note-member="q1"]').exists()).toBe(true);
+  });
+
+  it("adds the question head only once a second card can actually be shown", async () => {
+    const init = deferred();
+    rig.initGate.set("n1", init.promise);
+    await mountInbox(ask("q1", 1));
+    await arrive(note("n1", 2));
+    expect(pane("q1").find('.ng-head[data-note-member="q1"]').exists()).toBe(false);
+    init.release();
+    await flushPromises();
+    expect(pane("q1").find('.ng-head[data-note-member="q1"]').exists()).toBe(true);
+  });
+
+  it.each(["visible", "out of view"])("opens mixed notes quietly when the question composer is %s", async visibility => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      return new DOMRect(0, visibility === "visible" ? 100 : 380, 400, 80);
+    });
+    try {
+      await mountInbox(note("n1", 1), note("n2", 2), ask("q1", 3));
+      const body = pane("q1");
+      const field = body.get('.question-pane[data-note-member="q1"] textarea').element;
+      expect(document.activeElement === field).toBe(visibility === "visible");
+      expect(body.findAll("[data-reply-state]").map(reply => reply.attributes("data-reply-state"))).toEqual(["quiet", "quiet"]);
+      expect(scroller("q1").scrollTop).toBe(0);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it("keeps the focused idle note editor in place when its first question joins", async () => {
+    await mountInbox(note("n1", 1));
+    const field = pane("n1").get("textarea").element;
+    field.focus();
+    const parent = field.parentElement;
+    await arrive(ask("q1", 2));
+    expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("typing");
+    expect(pane("q1").get('[data-note-reply="n1"] textarea').element).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.parentElement).toBe(parent);
   });
 
   it("keeps the last ready face and editor while a question loads", async () => {
@@ -424,7 +558,7 @@ describe("request page visits", () => {
     finally { geometry.mockRestore(); }
     const field = pane("q1").get<HTMLTextAreaElement>('.question-pane[data-note-member="q1"] textarea');
     expect(document.activeElement).toBe(field.element);
-    expect(pane("q1").find(".brand-time").exists()).toBe(true);
+    expect(pane("q1").find(".brand-time").exists()).toBe(false);
     await type("q1", "a note that requires wake", "n1");
     const group = pane("q1").getComponent(PopupRegions).props("members")[0].scope!.group!;
     group.sendPage();
@@ -481,6 +615,36 @@ describe("request page visits", () => {
     } finally { restore(); }
   });
 
+  it("keeps a composing note in its dock until compositionend when a slow question joins", async () => {
+    const { dock, restore } = mockQuestionDock();
+    try {
+      await mountInbox(note("n1", 1));
+      const field = (await type("n1", "draft")).field;
+      await dock(field, scroller("n1"));
+      const target = pane("n1").get(".composer-dock-target").element;
+      expect(target.contains(field)).toBe(true);
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.value = "draft组词";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      const init = deferred();
+      rig.initGate.set("q1", init.promise);
+      await arrive(ask("q1", 2));
+      expect(pane("q1").get(".composer-dock-target").element).toBe(target);
+      expect(target.contains(field)).toBe(true);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("draft组词");
+      init.release();
+      await flushPromises();
+      expect(target.contains(field)).toBe(true);
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "组词" }));
+      await flushPromises();
+      expect(target.contains(field)).toBe(false);
+      expect(pane("q1").get('[data-note-reply="n1"] textarea').element).toBe(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("draft组词");
+    } finally { restore(); }
+  });
+
   it.each(["sequential", "vertical"])("docks an arriving %s question into the note visit's only target", async mode => {
     const { dock, restore } = mockQuestionDock();
     try {
@@ -511,7 +675,7 @@ describe("request page visits", () => {
     expectDeclarations();
     expectFrame("q1", existing);
     expect(requestRows()).toEqual(["q1", "q2", "n3"]);
-    expect(Array.from(scroller("q1").querySelectorAll(".ng-head")).map(card => card.getAttribute("data-note-member"))).toEqual(["n1"]);
+    expect(Array.from(scroller("q1").querySelectorAll('.ng-head[data-note-member^="n"]')).map(card => card.getAttribute("data-note-member"))).toEqual(["n1"]);
 
     if (release === "switch") {
       await select("q2");

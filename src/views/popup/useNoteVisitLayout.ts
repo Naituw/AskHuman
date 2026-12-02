@@ -1,4 +1,4 @@
-import { shallowReactive, watch, type Ref } from "vue";
+import { shallowReactive, shallowRef, watch, type Ref } from "vue";
 
 interface Layout {
   ids: readonly string[];
@@ -56,6 +56,8 @@ export function useNoteVisitLayout(
 ) {
   const enteringReplies = shallowReactive(new Set<HTMLElement>());
   const replyIsEntering = (root: HTMLElement | null) => root !== null && enteringReplies.has(root);
+  const enteringQuestion = shallowRef<string | null>(null);
+  const questionIsEntering = (id: string) => enteringQuestion.value === id;
   let programmaticTop: number | undefined;
   let pending: {
     content: HTMLElement;
@@ -75,6 +77,7 @@ export function useNoteVisitLayout(
   });
 
   watch(layout, after => {
+    if (!after.shown || !after.flat) enteringQuestion.value = null;
     if (!after.shown) {
       enteringReplies.clear();
       for (const root of contentEl.value?.children ?? []) root.classList.remove("ng-card-enter");
@@ -103,6 +106,7 @@ export function useNoteVisitLayout(
     }
 
     if (entering.length && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      if (after.questionId && entering.includes(after.questionId)) enteringQuestion.value = after.questionId;
       for (const root of content.children) {
         if (!(root instanceof HTMLElement) || !root.dataset.noteMember || !entering.includes(root.dataset.noteMember)
           || root.dataset.noteMember === after.questionId) continue;
@@ -130,11 +134,12 @@ export function useNoteVisitLayout(
   }
 
   function finishEntry(event: AnimationEvent) {
-    if (event.animationName !== "ng-card-slide") return;
     const root = event.target as HTMLElement;
+    if (event.animationName === "ng-card-fade" && root.classList.contains("ng-question-enter")) enteringQuestion.value = null;
+    if (event.animationName !== "ng-card-slide") return;
     enteringReplies.delete(root);
     root.classList.remove("ng-card-enter");
   }
 
-  return { replyIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown, finishEntry };
+  return { replyIsEntering, questionIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown, finishEntry };
 }

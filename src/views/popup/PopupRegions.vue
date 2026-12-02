@@ -25,6 +25,7 @@ import PopupOverlays from "./PopupOverlays.vue";
 import PopupMemberPreview from "./PopupMemberPreview.vue";
 import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteBody from "./NoteBody.vue";
+import NoteGroupCardHead from "./NoteGroupCardHead.vue";
 import "./popup.css";
 
 const props = defineProps<{
@@ -96,12 +97,6 @@ function onMarkdownContentUpdated(event: Event) {
   page.value.refreshFind();
 }
 
-const regions = computed(() => readyMembers.value.map(member => {
-  const ctx = member.contexts.ctx;
-  const memberAttrs: NoteMemberAttrs | undefined = !ctx.isNote.value && ctx.onGroupPage.value
-    ? { "data-note-member": member.id } : undefined;
-  return { ...member, ctx, memberAttrs };
-}));
 // A mixed visit adopts its flat layout with the second visible card.
 const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
 // Vue's disabled Teleports still resolve the target when they mount.
@@ -118,11 +113,17 @@ const visitLayout = computed(() => ({
 const syncScroll = (top: number) => {
   for (const ctx of renderedCores.value) ctx.syncContentScrollTop(top);
 };
-const { replyIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown, finishEntry } = useNoteVisitLayout(
+const { replyIsEntering, questionIsEntering, consumeLayoutScroll, clearScrollMark, onContentKeydown, finishEntry } = useNoteVisitLayout(
   contentEl, visitLayout, ids => {
     for (const id of ids) readyMembers.value.find(member => member.id === id)!.contexts.ctx.suppressInitialComposerFocus();
   }, syncScroll,
 );
+const regions = computed(() => readyMembers.value.map(member => {
+  const ctx = member.contexts.ctx;
+  const memberAttrs: (NoteMemberAttrs & { class?: string }) | undefined = !ctx.isNote.value && ctx.onGroupPage.value
+    ? { "data-note-member": member.id, class: questionIsEntering(member.id) ? "ng-question-enter" : undefined } : undefined;
+  return { ...member, ctx, memberAttrs };
+}));
 watch(facePage, ctx => {
   if (props.visitFind && contentEl.value) ctx.syncContentScrollTop(contentEl.value.scrollTop);
 }, { flush: "post" });
@@ -235,6 +236,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
         <NoteBody v-else-if="member.ctx.isNote.value" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
+          <NoteGroupCardHead v-if="member.memberAttrs && flatNotes" kind="ask" v-bind="member.memberAttrs" />
           <MessageSection :member-attrs="member.memberAttrs" />
           <QuestionCards v-if="member.ctx.verticalMode.value" :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
           <SequentialPane v-else :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
@@ -249,11 +251,11 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <p v-else-if="waitingForQuestion" class="status-loading question-status" role="status">{{ t("popup.loading") }}</p>
       <MemberProvider v-if="actionRepresentative && !page.isConfirm.value && (!development || development.testProfile)"
         :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
-        <TodoSection />
+        <TodoSection :class="{ 'ng-question-enter': questionIsEntering(actionRepresentative.id) }" />
       </MemberProvider>
     </template>
     <template #composer-dock>
-      <ComposerDock v-if="noteDockTargetId && !waitingForQuestion" :owner="dockOwner" :target-id="noteDockTargetId" />
+      <ComposerDock v-if="noteDockTargetId && (!waitingForQuestion || dockOwner.dockedComposerQ.value !== null)" :owner="dockOwner" :target-id="noteDockTargetId" />
       <MemberProvider v-else-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <ComposerDock v-if="!page.isConfirm.value" :owner="page" :target-id="page.composerDockTargetId" />
       </MemberProvider>
