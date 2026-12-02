@@ -26,7 +26,8 @@ final class NotePageSendTests: XCTestCase {
     }
 
     private func sendPage(consent: Bool = false) -> Task<NotePageSendResult, Never> {
-        Task { await store.sendNotePage(wakeConsented: consent) }
+        let batch = store.captureRequestPage(store.noteVisit!)
+        return Task { await store.sendPage(batch, wakeConsented: consent) }
     }
 
     private func assertResult(
@@ -250,7 +251,9 @@ final class NotePageSendTests: XCTestCase {
         XCTAssertEqual(store.item(id: arrival.id)?.state, .pending)
         XCTAssertNil(store.receipt)
 
-        let rowSend = Task { await store.sendNoteBatch([arrival.id], wakeConsented: false) }
+        let batch = RequestPageBatch(visitID: nil, epoch: store.requestNavigationEpoch, noteIDs: [arrival.id],
+                                     questionID: nil, intent: .answer)
+        let rowSend = Task { await store.sendPage(batch) }
         await waitForSending(arrival)
         await accept(arrival)
         await assertResult(rowSend, .finished)
@@ -355,7 +358,9 @@ final class NotePageSendTests: XCTestCase {
         store.inboxPath = []
         store.describeError = { _ in "Localized connection error" }
         await backend.setUnreachable([item.macId])
-        let result = await store.sendNoteBatch([item.id], wakeConsented: false)
+        let batch = RequestPageBatch(visitID: nil, epoch: store.requestNavigationEpoch, noteIDs: [item.id],
+                                     questionID: nil, intent: .answer)
+        let result = await store.sendPage(batch)
         XCTAssertEqual(result, .stopped(id: item.id, reason: BackendError.macOffline.localizedDescription))
         XCTAssertEqual(store.banner?.subtitle, "Localized connection error")
     }
@@ -389,6 +394,6 @@ final class NotePageSendTests: XCTestCase {
     }
 }
 
-private extension MockBackend {
+extension MockBackend {
     func holdNoteAcknowledgements() { holdsSubmissionAcknowledgements = true }
 }

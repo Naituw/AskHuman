@@ -243,6 +243,8 @@ public actor MockBackend: RemoteBackend {
     private var submissionRefusals: [String: String] = [:]
     /// Tests can deliver the acknowledgement or an external finish themselves.
     var holdsSubmissionAcknowledgements = false
+    var beforeSendingSnapshot: (@Sendable (InboxItem) async -> Void)?
+    var beforeUploadReturns: (@Sendable () async -> Void)?
 
     // Previews (`MockBackend+Previews.swift`).
     /// The pictures whose file has been downloaded: a viewer shows that, whatever the Mac offers of a preview.
@@ -619,6 +621,7 @@ public actor MockBackend: RemoteBackend {
             return clientMsgId
         }
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
+        await beforeSendingSnapshot?(item)
         publish()
         if holdsSubmissionAcknowledgements { return clientMsgId }
         // The Mac acknowledges after a moment; the request then moves into the history.
@@ -659,6 +662,7 @@ public actor MockBackend: RemoteBackend {
         let item = state.inbox[index]
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
         publish()
+        if holdsSubmissionAcknowledgements { return }
         let delay = latency * 0.7
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -712,6 +716,7 @@ public actor MockBackend: RemoteBackend {
             await pause(0.12)
             progress(Double(step) / 4)
         }
+        await beforeUploadReturns?()
         counter += 1
         return "mock-upload-\(counter)"
     }
