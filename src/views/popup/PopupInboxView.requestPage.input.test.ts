@@ -6,7 +6,6 @@ import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import * as tauriEvent from "@tauri-apps/api/event";
 import { askToSend, holdSubmissions, noteToSend } from "./requestPageSend.testkit";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
 vi.hoisted(() => {
   Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (Macintosh)" });
 });

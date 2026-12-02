@@ -4,7 +4,6 @@ import type { AskRequest, ConfirmRequest, PopupInboxRequest } from "../../lib/ty
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, holdSubmissions, noteToSend } from "./requestPageSend.testkit";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
 vi.hoisted(() => {
   Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (Macintosh)" });
 });

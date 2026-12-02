@@ -49,8 +49,8 @@ export interface PageProjection {
   byRowKey: ReadonlyMap<string, PageRow>;
 }
 
-function sessionKeyFor(request: PopupInboxRequest, kind: ReturnType<typeof inboxKind>, includeAsk: boolean): string | null {
-  if (kind !== "note" && !(includeAsk && kind === "ask")) return null;
+function sessionKeyFor(request: PopupInboxRequest, kind: ReturnType<typeof inboxKind>): string | null {
+  if (kind !== "note" && kind !== "ask") return null;
   const project = request.project.trim(), agent = request.agentKind?.trim(), session = request.agentSessionId?.trim();
   return project && agent && session ? JSON.stringify([project, agent, session]) : null;
 }
@@ -58,7 +58,7 @@ function sessionKeyFor(request: PopupInboxRequest, kind: ReturnType<typeof inbox
 export function groupPages(
   pending: readonly PopupInboxRequest[],
   projectOrder: readonly string[],
-  { includeAsk, held }: { includeAsk: boolean; held: HeldPage | null },
+  held: HeldPage | null,
   marks: PageMarks,
 ): PageProjection {
   const projects = new Map<string, { path: string; requestCount: number; rows: PageRow[] }>(
@@ -96,7 +96,7 @@ export function groupPages(
   for (const request of pending) {
     projects.get(request.project)!.requestCount++;
     const kind = inboxKind(request);
-    const key = sessionKeyFor(request, kind, includeAsk);
+    const key = sessionKeyFor(request, kind);
     if (key === null) {
       addRow(null, [request], kind === "note" ? [request] : [], kind === "ask" ? request : null);
       continue;

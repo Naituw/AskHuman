@@ -7,7 +7,6 @@ import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
 import { note, question } from "./pageProjection.testkit";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFocus: vi.fn() }) }));
@@ -16,7 +15,7 @@ vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember(scope => onMounte
 vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions() }));
 import PopupInboxView from "../PopupInboxView.vue";
 
-it("projects a mixed inbox row when the build flag is enabled", async () => {
+it("projects a mixed inbox row", async () => {
   const requests = [question("separate", 0, { agentSessionId: "other" }), note("n1", 1), note("n2", 2), question("q", 3)];
   invoke.mockImplementation(async (command: string) => {
     if (command === "popup_inbox_init") return { recovered: false, requests, focusedRequestId: "separate" };

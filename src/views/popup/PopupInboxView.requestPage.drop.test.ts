@@ -5,8 +5,6 @@ import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import * as tauriEvent from "@tauri-apps/api/event";
 import { askToSend, noteToSend } from "./requestPageSend.testkit";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
-
 const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQm/AfAAJ9Aa5x8yHNAAAAAElFTkSuQmCC";
 const position = { x: 400, y: 300 };
 const path = "/tmp/report.pdf";

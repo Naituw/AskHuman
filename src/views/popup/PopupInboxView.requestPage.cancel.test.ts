@@ -5,7 +5,6 @@ import type { AskRequest, PopupInboxRequest } from "../../lib/types";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, noteToSend } from "./requestPageSend.testkit";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
 vi.mock("../../lib/platform", async original => ({
   ...(await original<typeof import("../../lib/platform")>()),
   isMac: true, desktopPlatform: "mac", primaryModifierPressed: (event: KeyboardEvent) => event.metaKey,

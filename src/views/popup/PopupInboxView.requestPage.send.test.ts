@@ -7,8 +7,6 @@ import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import { askToSend, holdSubmissions, noteToSend } from "./requestPageSend.testkit";
 import PopupRegions from "./PopupRegions.vue";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
-
 function form(item: PopupInboxRequest): AskRequest {
   if (item.interaction.type !== "ask") throw new Error("Expected an ask");
   return item.interaction.request;

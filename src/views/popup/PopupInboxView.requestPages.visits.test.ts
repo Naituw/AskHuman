@@ -7,8 +7,6 @@ import { useRequestPageInbox } from "./requestPageInbox.testkit";
 import PopupRegions from "./PopupRegions.vue";
 import ArmedDirectiveBar from "./ArmedDirectiveBar.vue";
 
-vi.mock("./requestPagesEnabled", () => ({ REQUEST_PAGES_ENABLED: true }));
-
 function ask(id: string, sequence: number, patch?: Partial<PopupInboxRequest>) {
   const request = question(id, sequence, patch);
   if (request.interaction.type !== "ask") throw new Error("Expected a question");
