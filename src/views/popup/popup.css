@@ -1630,6 +1630,10 @@ mark.popup-find-hit-current,
   border-top: var(--hairline) solid var(--border);
   background: transparent;
 }
+.popup-main .footer:not(.note-footer) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 /* 设置向导提示条（页脚上方） */
 .setup-hint {
   flex: 0 0 auto;

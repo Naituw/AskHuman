@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
+import { verifyFooterGeometry } from "./popup-request-page-footer-geometry.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const output = "/tmp/rp-codex/p3-4-shots";
@@ -207,6 +208,9 @@ await withVite(root, base => withChrome(async client => {
     assert.ok(await evaluate(`${field(chip)}.getBoundingClientRect().right <= innerWidth`));
     await shot("annotations-en-light-420");
     log({ scenario: "two real annotations, per-card numbering", captures: 6 });
+  }
+  if (!filter || filter === "geometry" || filter.startsWith("geometry-")) {
+    await verifyFooterGeometry({ client, base, wait, paint, click, run, filter });
   }
   assert.deepEqual(errors, []);
 }));
