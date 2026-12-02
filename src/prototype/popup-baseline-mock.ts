@@ -17,10 +17,9 @@ const imageUrl = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://
   <circle cx="238" cy="42" r="20" fill="#ffca6b"/>
 </svg>`);
 
-function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null) {
+function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null, id = `baseline-${form}`) {
   const say = (zh: string, en: string) => lang === "zh" ? zh : en;
   const item = makeNote(1, { long: false, files: false });
-  const id = `baseline-${form}`;
   const message = [
     say("### 会话存储迁移", "### Session storage migration"),
     say("测试环境已完成初次迁移。请确认如何发布这项改动，再把新配置交给下一批用户。", "The first migration passed in staging. Choose how to release the change before the new configuration reaches the next group of users."),
@@ -164,9 +163,25 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
 }
 
 export function installBaselineMock(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null) {
+  const query = new URLSearchParams(location.search);
+  const footerGeometry = query.has("footerGeometry");
+  const sidebarProbe = footerGeometry && query.has("sidebar");
   const multi = form === "group" || form === "list";
   const mixed = form === "mixed";
-  const { request, init, todos } = requestFor(multi || mixed ? "question" : form, theme, lang, createdAtMs, scenario);
+  const mixedFlow = scenario === "multi-vertical-last" ? "vertical" : scenario === "multi-sequential-last" ? "sequential" : null;
+  const { request, init, todos } = requestFor(mixedFlow ?? (multi || mixed ? "question" : form), theme, lang, createdAtMs, scenario,
+    mixedFlow ? "baseline-question" : undefined);
+  if (footerGeometry && request.interaction.type === "ask") {
+    const ask = request.interaction.request;
+    const strict = query.has("strictChoice");
+    ask.selectOnly = strict;
+    ask.single = strict;
+    ask.annotatable = !strict;
+    ask.message.text = lang === "zh" ? "回滚脚本已准备好。" : "The rollback script is ready.";
+    ask.questions = ask.questions.slice(0, 2).map(q => ({
+      ...q, predefinedOptions: [option(lang === "zh" ? "按计划发布" : "Release as planned")],
+    }));
+  }
   const noteCount = scenario === "group-3-filled" ? 3 : scenario === "mini" && theme === "light" && lang === "en" ? 1 : 2;
   const params: LiveParams = {
     n: noteCount, theme, long: scenario === "group-3-filled",
@@ -188,16 +203,16 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     agentSessionTitle: "检查幂等键",
   };
   const question = { ...request, sequence: 0, agentSessionId: "baseline-question-session" };
-  const items = mixed ? mixedItems(lang, group, request, scenario)
+  const items = mixed ? mixedItems(lang, group, request, scenario, mixedFlow !== null, footerGeometry)
     : form === "group" ? group
     : scenario === "list-hidden-prepared" ? [question, lone]
-    : form === "list" ? [question, ...group, lone] : [request];
+    : form === "list" ? [question, ...group, lone] : sidebarProbe ? [request, lone] : [request];
   let revision = 0;
   let inboxAllocation: { sidebar: boolean; preview: boolean; collapsed?: { width: number; height: number } };
   function layout(frozen: boolean) {
     const { innerWidth: width, innerHeight: height } = window;
     const { sidebar, preview, collapsed } = inboxAllocation;
-    const sidebarWidth = collapsed?.width ?? (sidebar ? width < 900 ? 180 : 240 : 0);
+    const sidebarWidth = collapsed?.width ?? (sidebar ? footerGeometry || width < 900 ? 180 : 240 : 0);
     // Rebase the native canvas to the browser viewport, with the list at x=0.
     const left = sidebarWidth > 0 ? sidebarWidth + 6 : 0;
     const bodyWidth = width - left;
@@ -226,7 +241,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   installLiveMock(params, {
     items,
     commands: {
-      ...(mixed ? { popup_init: (args: unknown) => {
+      ...(mixed || sidebarProbe ? { popup_init: (args: unknown) => {
         const { requestId } = args as { requestId: string };
         const item = items.find(item => item.requestId === requestId)!;
         if (scenario === "question-init-error" && requestId === request.requestId) {
@@ -281,7 +296,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   Object.assign(window, { baselineEmit: emit });
 }
 
-function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupInboxRequest, scenario: string | null) {
+function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupInboxRequest, scenario: string | null, multi: boolean, footerGeometry: boolean) {
   const zh = lang === "zh";
   const bodies = zh
     ? ["回滚脚本已准备好。", "测试组已完成迁移验证。"]
@@ -298,7 +313,10 @@ function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupI
   question.sequence = 3;
   const { request } = question.interaction;
   request.message.text = zh ? "回滚和验证都已就绪。" : "Rollback and validation are covered.";
-  request.questions = [{ message: zh ? "怎样发布新存储？" : "How should we release the new store?", predefinedOptions: [] }];
+  if (multi) request.questions = request.questions.slice(0, 2);
+  else if (!footerGeometry) {
+    request.questions = [{ message: zh ? "怎样发布新存储？" : "How should we release the new store?", predefinedOptions: [] }];
+  }
   const items = [...notes, question];
   if (scenario) {
     const bystander = structuredClone(question);
@@ -310,6 +328,7 @@ function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupI
     bystander.interaction.request.id = "b";
     bystander.interaction.request.message.text = zh ? "什么时候发布另一个版本？" : "When should the other release go out?";
     if (scenario === "mini") bystander.interaction.request.questions[0].message = bystander.interaction.request.message.text;
+    if (multi && !footerGeometry) return [bystander, ...items];
     items.push(bystander);
   }
   return items;

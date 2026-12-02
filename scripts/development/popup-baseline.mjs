@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
-import { mixedMiniScenario, mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
+import { mixedMiniScenario, mixedMultiLastScenario, mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
 import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -57,6 +57,12 @@ for (const [lang, theme] of [["en", "light"], ["zh", "dark"]]) for (const scenar
 for (const theme of THEMES) for (const lang of ["en", "zh"]) {
   const noteCount = theme === "light" && lang === "en" ? 1 : 2;
   addCell("inbox", "mixed", theme, 900, lang, mixedMiniScenario(lang, noteCount), mixedReady(654, { bystander: true, noteCount }));
+}
+for (const [lang, theme] of [["en", "light"], ["zh", "dark"]]) {
+  for (const width of [606, 900]) for (const flow of ["sequential", "vertical"]) {
+    const scenario = mixedMultiLastScenario(lang, flow, width);
+    addCell("inbox", "mixed", theme, width, lang, scenario, scenario.ready);
+  }
 }
 
 async function withRef(ref, run) {
@@ -157,6 +163,7 @@ Matrix (${matrix.length} cells):
   Scenarios: ${[...new Set(scenarios.map(scenario => scenario.name))].join(", ")}.
   Scenario widths: 420 and 600 px for single requests, 600 and 900 px for groups and multi-request lists.
   Mixed inbox: en/zh × light/dark at 566/606/666/786 px, plus editing, sending, cancel-confirm, question-init-error and mini at 900 px.
+  Mixed inbox at the last question: sequential and vertical at 606/900 px (English light, Chinese dark).
   Platform and preferences: macOS solid material, reduced motion.`);
     return;
   }
