@@ -21,7 +21,7 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { noteOnGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError } = usePopupContext();
+const { noteOnGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered } = usePopupContext();
 
 const state = computed(() => {
   if (!noteOnGroupPage.value) return undefined;
@@ -61,7 +61,7 @@ function keepFocus(event: MouseEvent) {
 // The focus left the field and every control that belongs to it: it folds. A window that lost the focus as a whole (another
 // app, a file dialog) leaves the field the one being typed in.
 function onFocusOut(event: FocusEvent) {
-  if (state.value !== "typing") return;
+  if (state.value !== "typing" || pageCancelCovered.value) return;
   const next = event.relatedTarget;
   if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return;
   if (!document.hasFocus()) return;

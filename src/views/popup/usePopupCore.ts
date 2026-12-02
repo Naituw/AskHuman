@@ -90,6 +90,7 @@ import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
+import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
 import { memberFindPrefix, noteMemberOf, type NoteGroupLink, type SendIntent, type SubmitResult } from "./noteGroupLink";
 import { noteCardTime, noteExcerpt } from "./noteGroupText";
 import {
@@ -187,6 +188,10 @@ export interface PopupScope {
   groupKind?: "note" | "ask";
   batchError?: Readonly<Ref<string | undefined>>;
   clearBatchError?: () => void;
+  pageCancelCovered?: Readonly<Ref<boolean>>;
+  pageCancelError?: Readonly<Ref<string | undefined>>;
+  canCancelPage?: () => boolean;
+  cancelPage?: () => void;
   noteFind?: NoteFindMember;
   requestId: string;
   active: Readonly<Ref<boolean>>;
@@ -205,7 +210,9 @@ let composerDockSeq = 0;
 
 export function usePopupCore(scope?: PopupScope) {
   const popupActive = computed(() => !scope || scope.active.value);
-  const acceptsInput = () => popupActive.value && !scope?.blocked.value;
+  const pageCancelCovered = computed(() => scope?.pageCancelCovered?.value === true);
+  const ordinaryInput = () => popupActive.value && !scope?.blocked.value;
+  const acceptsInput = () => ordinaryInput() && !pageCancelCovered.value;
   const acceptsWindowInput = () => acceptsInput() && (scope?.windowInput?.value ?? true);
   const noteUnavailable = Symbol("note unavailable");
   const submissionError = ref<string | typeof noteUnavailable | null>(null);
@@ -1204,6 +1211,7 @@ export function usePopupCore(scope?: PopupScope) {
     return directive ? { kind: "armed", directive: { ...directive } } : { kind: "answer" };
   }
   const mixedSend = computed(() => scope?.group?.mixedSend.value === true);
+  const canCancelMixedPage = computed(() => mixedSend.value && scope!.canCancelPage!());
   const canSendMixedPage = computed(() => mixedSend.value && scope!.group!.canSendPage(defaultSendIntent()));
   function requestSendIntent(intent: SendIntent) {
     scope!.group!.sendMixed(intent);
@@ -2381,7 +2389,7 @@ export function usePopupCore(scope?: PopupScope) {
     submitWithBareEnter,
     insertNewline: insertNewlineInFocusedTextarea,
     suspended: () =>
-      !acceptsInput() ||
+      !ordinaryInput() ||
       noteReplyDisabled.value ||
       wakeAsked.value ||
       showCancelConfirm.value ||
@@ -2394,6 +2402,20 @@ export function usePopupCore(scope?: PopupScope) {
   // an answer: they neither fill a question nor satisfy strict choice.
   const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
     (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
+  const discardReady = ref(false);
+  const discardSummary = computed<DiscardSummary>(() => {
+    const { answers, selectedTodos } = discardedSelections(questions.value, inputByQ.value, chosenByQ.value, todoChosenIds.value);
+    const editor = annotations.annotationEditor.value;
+    return {
+      noteReplies: isNote.value ? answers : 0,
+      answers: isNote.value ? 0 : answers,
+      annotations: annotations.annotationNotes.value.length + (editor?.id === null && editor.draft.trim() ? 1 : 0),
+      images: imagesByQ.value.reduce((count, images) => count + images.length, 0),
+      files: replyFilesByQ.value.reduce((count, files) => count + files.length, 0),
+      selectedTodos,
+      armedDirectives: quickReply.quickReplyDirective.value ? 1 : 0,
+    };
+  });
   const noteAction = computed(() => {
     if (noteReplyDisabled.value || !hasAnyContent.value) return "received";
     return noteReplyMode.value === "wake" ? "wake" : "interject";
@@ -2500,6 +2522,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   // 取消入口：有回答时二次确认，否则直接取消。只作用于本请求；合并窗口里同样如此。
   function requestCancel() {
+    if (mixedSend.value) return scope!.cancelPage!();
     if (submitting.value) return;
     if (hasAnyContent.value) {
       showCancelConfirm.value = true;
@@ -2873,9 +2896,10 @@ export function usePopupCore(scope?: PopupScope) {
     // A card of the shared window may take what an abandoned ask of the same session and question left behind
     // (docs/specs/popup-draft-on-cancel.md D6). Once the card is in the DOM, so the notes find their passages.
     if (scope && req) {
-      void nextTick(() =>
-        draftLoad.claimDraft(requestId, () => !disposed && request.value?.id === req.id),
-      );
+      void nextTick(async () => {
+        await draftLoad.claimDraft(requestId, () => !disposed && request.value?.id === req.id);
+        discardReady.value = true;
+      });
     }
     // Hidden windows have no display link, so readiness must not wait for rAF. nextTick is enough
     // to put this request into the DOM; daemon presentation restores rAF for afterPaint.
@@ -3197,6 +3221,8 @@ export function usePopupCore(scope?: PopupScope) {
       return attach.handleAttachmentKey(e);
     },
     state: {
+      discardSummary,
+      discardReady,
       hasContent: hasAnyContent,
       submitting,
       picturesPending,
@@ -3259,6 +3285,8 @@ export function usePopupCore(scope?: PopupScope) {
 
   return {
     popupActive,
+    pageCancelCovered,
+    pageCancelError: computed(() => scope?.pageCancelError?.value),
     submissionError: computed(() => scope?.batchError?.value
       ?? (submissionError.value === noteUnavailable ? t("popup.note.unavailable") : submissionError.value)),
     hasDraft,
@@ -3392,6 +3420,7 @@ export function usePopupCore(scope?: PopupScope) {
     lastSeen,
     canSubmit,
     mixedSend,
+    canCancelMixedPage,
     canSendMixedPage,
     picturesPending,
     submitting,

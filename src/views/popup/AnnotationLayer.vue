@@ -24,6 +24,7 @@ const {
   cancelAnnotation,
   removeAnnotation,
   onAnnotationHighlightClick,
+  pageCancelCovered,
 } = usePopupContext();
 
 const FAB_WIDTH = 112;
@@ -111,7 +112,7 @@ function onSelectionChange() {
 
 function onPointerDown(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null;
-  if (target?.closest(".an-fab")) return;
+  if (pageCancelCovered.value || target?.closest(".an-fab, [data-page-cancel-trigger]")) return;
   pointerDown = true;
   settling = false;
   window.clearTimeout(selectionTimer);

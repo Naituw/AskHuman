@@ -11,6 +11,7 @@ import {
 } from "./noteGroupLink";
 import type { PageProjection } from "./noteGroups";
 import { useMixedPageSend, type MixedSendPlan } from "./useMixedPageSend";
+import type { DiscardSummary } from "./mixedPageCancel";
 
 export function useNoteGroup(deps: {
   projection: Readonly<Ref<PageProjection>>;
@@ -148,6 +149,21 @@ export function useNoteGroup(deps: {
   /** One question for the whole page: it needs waking. */
   const wakeOpen = ref(false);
   const running = ref(false);
+  function cancellationMembers(id: string) {
+    const row = page.value;
+    if (running.value || row?.askId !== id || !deps.pending(id)) return;
+    const ids = row.memberIds.filter(deps.pending);
+    if (ids.length < 2) return;
+    const summaries = new Map<string, Readonly<DiscardSummary>>();
+    for (const member of ids) {
+      const port = ports.get(member);
+      // A draft claim can complete only after this request was registered and reported ready.
+      if (!port?.state.discardReady.value
+        || port.state.picturesPending.value || port.state.submitting.value) return;
+      summaries.set(member, port.state.discardSummary.value);
+    }
+    return { row, summaries };
+  }
   const mixedSend = useMixedPageSend({
     running,
     row: () => page.value,
@@ -397,5 +413,6 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, releaseSend: () => { running.value = false; } };
+  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, cancellationMembers,
+    reserveCancel: () => { running.value = true; }, releaseSend: () => { running.value = false; } };
 }

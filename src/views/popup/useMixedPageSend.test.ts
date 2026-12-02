@@ -17,6 +17,8 @@ function setup() {
   const ready = new Set(pending);
   const port = () => ({
     state: {
+      discardSummary: ref({ noteReplies: 0, answers: 0, annotations: 0, images: 0, files: 0, selectedTodos: 0, armedDirectives: 0 }),
+      discardReady: ref(true),
       submitting: ref(false), picturesPending: ref(false), hasContent: ref(false),
       listening: ref(false), modal: ref(false), notes: ref<GroupAnnotationRow[]>([]), heading: ref({ time: "", excerpt: "" }),
     },

@@ -231,6 +231,14 @@ export default {
       keep: "继续作答",
       confirm: "确定取消",
     },
+    pageCancel: {
+      title: "取消这一页？", failureTitle: "本页未完全取消", losses: "将丢弃的内容", keep: "保留", confirm: "取消这一页",
+      retry: "重试失败项", working: "正在取消这一页…",
+      failed: "还有 {n} 项未处理：", noteLabel: "留言 · {title}",
+      noteReplies: "{n} 条留言回复", answers: "{n} 道题的回答", annotations: "{n} 条附注",
+      images: "{n} 张图片", files: "{n} 个文件", selectedTodos: "{n} 项待办选择", armedDirectives: "{n} 条已装填指令",
+      noteError: "标为已读失败。{message}", askError: "取消提问失败。{message}",
+    },
     confirmClose: {
       title: "关闭并拒绝这次权限请求？",
       desc: "关闭代表明确拒绝，Agent 将收到 deny 决定。",

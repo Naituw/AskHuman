@@ -25,6 +25,7 @@ import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useNoteGroup } from "./popup/useNoteGroup";
 import type { MixedSendPlan } from "./popup/useMixedPageSend";
+import { cancelMembers, discardCategories, totalDiscard, type PageCancelTarget } from "./popup/mixedPageCancel";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
 import * as model from "./popup/inboxCollapse";
 import type { InboxState, View } from "./popup/inboxCollapse";
@@ -132,12 +133,30 @@ interface BatchOrigin {
   ids: readonly string[];
 }
 interface BatchTerminal { winner: string; completion?: CompletionFeedback }
+interface CancelPlan {
+  id: string;
+  visitKey: string;
+  order: Pick<PageRow, "sortSequence" | "sortId">;
+  targets: readonly PageCancelTarget[];
+}
+type PageCancel = { plan: CancelPlan } & ({ phase: "confirming" } | { phase: "executing"; settled: Promise<void> }
+  | { phase: "partial"; failures: Map<string, string> });
+const pageCancel = shallowRef<PageCancel | null>(null);
+const cancelDialog = ref<HTMLElement | null>(null);
+const pageCancelCovered = computed(() => pageCancel.value !== null);
 type Paging = BatchOrigin & { submitted: boolean } & ({
   kind: "notes";
 } | {
   kind: "mixed";
   order: Pick<PageRow, "sortSequence" | "sortId">;
   facts: Map<string, BatchTerminal>;
+} | {
+  kind: "cancel";
+  plan: CancelPlan;
+  order: CancelPlan["order"];
+  facts: Map<string, BatchTerminal>;
+  result: Awaited<ReturnType<typeof cancelMembers>>;
+  settle: () => void;
 });
 let paging: Paging | null = null;
 let pagingCompletion: CompletionFeedback | null = null;
@@ -288,7 +307,18 @@ function usesVisitFind(request: PopupInboxRequest) {
   return kind === "note" || (kind === "ask" && projection.value.byMember.get(request.requestId)!.sessionKey !== null);
 }
 watch([mounted, projection], () => reconcilePresentation({ kind: "registry" }), { immediate: true });
-const blocked = computed(() => !!modal.value || cancelBusy.value || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
+const ordinaryBlocked = computed(() => !!modal.value || (cancelBusy.value && pageCancel.value?.phase !== "executing")
+  || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
+const blocked = computed(() => ordinaryBlocked.value || pageCancelCovered.value);
+const cancelTargets = computed(() => {
+  const current = pageCancel.value;
+  if (!current) return [];
+  if (current.phase === "partial") return current.plan.targets.filter(({ id }) => current.failures.has(id));
+  return current.plan.targets.filter(({ id }) => requests.value.some(request => request.requestId === id));
+});
+const cancelLosses = computed(() => totalDiscard(cancelTargets.value.map(target => target.summary)));
+const lossCategories = computed(() => discardCategories.filter(category => cancelLosses.value[category] > 0));
+const cancelNoteCount = computed(() => cancelTargets.value.filter(target => target.acknowledgement).length);
 // Whether any request is still waiting (a Note is one like any other, C48); when none is, the expanded window is a "peek" (C27).
 const hasPrimary = computed(() => requests.value.some(r => !secondary.value.has(r.requestId)));
 const noteCount = computed(() => requests.value.filter(r => inboxKind(r) === "note").length);
@@ -574,7 +604,7 @@ function scopeFor(id: string): PopupScope {
     const kind = inboxKind(request);
     const visitFind = usesVisitFind(request)
       ? noteVisitFinds.get(visitKeys.value.get(id)!) : undefined;
-    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked, pin,
+    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked: ordinaryBlocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
       windowInput: computed(() => active.value === id && (noteGroup.page.value?.askId !== id || readyIds.has(id))),
@@ -582,6 +612,10 @@ function scopeFor(id: string): PopupScope {
       groupKind: kind === "note" || kind === "ask" ? kind : undefined,
       batchError: computed(() => batchErrors.get(id)),
       clearBatchError: () => { batchErrors.delete(id); },
+      pageCancelCovered,
+      pageCancelError: computed(() => pageCancel.value?.phase === "partial" ? pageCancel.value.failures.get(id) : undefined),
+      canCancelPage: () => !!noteGroup.cancellationMembers(id),
+      cancelPage: () => requestPageCancel(id),
       noteFind: visitFind && {
         session: shallowRef(visitFind.session), join: joinNoteFind,
         previewOwned: computed(() => previewOwnerOf(visitKeyOf(id)) === id),
@@ -754,6 +788,7 @@ function expandFromList() {
 // A peek (expanded, nothing left to answer) goes back to the small window; a request that is still waiting keeps the
 // window open, and marks and drafts are untouched.
 async function peekShrink() {
+  if (pageCancelCovered.value) return;
   const outcome = model.collapseWindow(collapseState());
   if (outcome.effect === "collapse") await shrink(outcome.state.active);
 }
@@ -1212,14 +1247,14 @@ function batchCollapseState(id: string, order?: Pick<PageRow, "sortSequence" | "
   return state;
 }
 
-function batchVisible(batch: BatchOrigin) {
+function batchVisible(batch: Pick<BatchOrigin, "visitKey">) {
   return view.value === "expanded" && presentedVisit() === batch.visitKey;
 }
 function retainsBatchFrame(key: string) {
-  return paging?.kind === "mixed" && paging.visitKey === key;
+  return paging !== null && paging.kind !== "notes" && paging.visitKey === key;
 }
 
-async function finishMixedPage(batch: Extract<Paging, { kind: "mixed" }>) {
+async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
   const ids = batch.ids.filter(id => batch.facts.has(id) && requests.value.some(request => request.requestId === id));
   if (!ids.length) return;
   const current = active.value;
@@ -1232,13 +1267,14 @@ async function finishMixedPage(batch: Extract<Paging, { kind: "mixed" }>) {
       if (await leavePage(member, batch.facts.get(member)!.winner, batch.facts)) return;
     }
     if (inRow.includes(current)) {
-      const question = batch.facts.get(batch.id);
+      const question = batch.kind === "mixed" ? batch.facts.get(batch.id) : undefined;
       if (batch.submitted && question?.winner === "popup" && question.completion === "sent") {
         await completed(batch.id, question.completion, undefined, batch.order);
         return;
       }
       const result = model.finish(batchCollapseState(current, batch.order), current,
-        { engaged: question?.winner === "popup" || appActive.value || !!modal.value });
+        { engaged: (batch.kind === "cancel" && batch.facts.get(current)?.winner === "popup")
+          || question?.winner === "popup" || appActive.value || !!modal.value });
       if (question && question.winner !== "popup" && !modal.value && result.effect === "switch") {
         await completed(batch.id, null, { source: question.winner }, batch.order);
         return;
@@ -1269,6 +1305,7 @@ function settlePaging(outcome: "all" | "stopped") {
 async function finishPage() {
   const sent = paging;
   if (!sent?.submitted) return;
+  if (sent.kind === "cancel") { await finishCancelPage(sent); return; }
   const question = sent.kind === "mixed" ? sent.facts.get(sent.id) : undefined;
   const lostQuestion = question && (question.winner !== "popup" || question.completion !== "sent");
   if (!lostQuestion && !sent.ids.every(id => sent.kind === "mixed" ? sent.facts.has(id)
@@ -1287,6 +1324,104 @@ async function finishPage() {
   else for (const id of sent.ids) removeLocal(id);
   if (modal.value && !snapshot.value.length) modal.value = null;
 }
+
+function requestPageCancel(id: string) {
+  if (blocked.value) return;
+  const selection = noteGroup.cancellationMembers(id);
+  if (!selection) return;
+  const { row: { sortSequence, sortId }, summaries } = selection;
+  const targets: PageCancelTarget[] = [...summaries].map(([member, summary]) => {
+    if (member === id) return { id, summary };
+    const interaction = requests.value.find(request => request.requestId === member)!.interaction as Extract<PopupInboxRequest["interaction"], { type: "ask" }>;
+    return { id: member, summary, acknowledgement: noteAcknowledgement(interaction.request) };
+  });
+  const plan: CancelPlan = { id, visitKey: presentedVisit()!, order: { sortSequence, sortId }, targets };
+  rememberFocus();
+  noteGroup.reserveCancel();
+  const losses = totalDiscard(targets.map(target => target.summary));
+  if (discardCategories.some(category => losses[category] > 0)) {
+    pageCancel.value = { phase: "confirming", plan };
+    focusCancelDialog();
+  } else executePageCancel(plan, targets);
+}
+
+function focusCancelDialog() {
+  void nextTick(() => {
+    const dialog = cancelDialog.value;
+    if (dialog) (dialog.querySelector<HTMLElement>("button:not(:disabled)") ?? dialog).focus({ preventScroll: true });
+  });
+}
+
+function closePageCancel(restore: boolean) {
+  const { plan } = pageCancel.value!;
+  pageCancel.value = null;
+  noteGroup.releaseSend();
+  if (restore) void nextTick(() => {
+    if (active.value !== null && batchVisible(plan)) restoreFocus(active.value);
+  });
+}
+
+function keepPageCancel() {
+  if (pageCancel.value && pageCancel.value.phase !== "executing") closePageCancel(true);
+}
+
+function confirmPageCancel() {
+  const current = pageCancel.value;
+  if (current) executePageCancel(current.plan, cancelTargets.value);
+}
+
+function executePageCancel(plan: CancelPlan, targets: readonly PageCancelTarget[]) {
+  let settle!: () => void;
+  const settled = new Promise<void>(resolve => { settle = resolve; });
+  pageCancel.value = { phase: "executing", plan, settled };
+  cancelBusy.value = true;
+  const batch: Extract<Paging, { kind: "cancel" }> = {
+    kind: "cancel", plan, id: plan.id, visitKey: plan.visitKey, order: plan.order, ids: targets.map(({ id }) => id),
+    submitted: false, facts: new Map(), result: { awaiting: [], failures: new Map() }, settle,
+  };
+  paging = batch;
+  focusCancelDialog();
+  void cancelMembers(targets, id => !terminals.has(id), submitPopup, cancelPopup).then(result => {
+    batch.result = result;
+    batch.submitted = true;
+    void enqueue(finishPage);
+  });
+}
+
+async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
+  const { awaiting, failures } = batch.result;
+  if (!awaiting.every(id => batch.facts.has(id))) return;
+  paging = null;
+  try {
+    await finishMixedPage(batch);
+  } finally {
+    for (const id of failures.keys()) if (terminals.has(id)) failures.delete(id);
+    cancelBusy.value = false;
+    if (failures.size) {
+      pageCancel.value = { phase: "partial", plan: batch.plan, failures };
+      focusCancelDialog();
+    } else closePageCancel(true);
+    batch.settle();
+  }
+}
+
+function closeInbox() {
+  if (pageCancel.value && pageCancel.value.phase !== "executing") closePageCancel(false);
+  openClose();
+}
+
+function focusInbox(id: string) {
+  void enqueue(async () => {
+    const current = pageCancel.value;
+    if (current?.phase === "executing") { void current.settled.then(() => focusInbox(id)); return; }
+    if (current) {
+      if (visitKeyOf(id) === current.plan.visitKey) return;
+      closePageCancel(false);
+    }
+    await select(id, true);
+  });
+}
+
 async function terminal(id: string, winner: string, completion?: CompletionFeedback) {
   terminals.add(id);
   if (!requests.value.some(r => r.requestId === id)) return;
@@ -1450,6 +1585,20 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
   });
 }
 function keydown(event: KeyboardEvent) {
+  if (pageCancel.value) {
+    const close = primaryModifierPressed(event) && event.key.toLowerCase() === "w";
+    if (close) { event.preventDefault(); closeInbox(); return; }
+    if (event.key === "Escape") { event.preventDefault(); keepPageCancel(); return; }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      const buttons = [...cancelDialog.value!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      if (buttons.length) {
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+      }
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) event.preventDefault();
+    return;
+  }
   if (event.isComposing) return;
   if (view.value === "collapsed" && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
     event.preventDefault();
@@ -1517,7 +1666,7 @@ onMounted(async () => {
     const { requestId, winner, completion, keepDraft } = event.payload;
     // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
     if (keepDraft) keepDraftOf(requestId);
-    const batch = paging?.kind === "mixed" && paging.ids.includes(requestId) ? paging : null;
+    const batch = paging && paging.kind !== "notes" && paging.ids.includes(requestId) ? paging : null;
     if (batch && !batch.facts.has(requestId)) {
       batch.facts.set(requestId, { winner, completion });
       void enqueue(finishPage);
@@ -1527,7 +1676,21 @@ onMounted(async () => {
     if (motion.value?.incoming === requestId) {
       motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
     }
-    if (!batch) void enqueue(() => terminal(requestId, winner, completion));
+    if (!batch) {
+      const cancel = pageCancel.value;
+      const kept = cancel?.phase === "confirming" && cancel.plan.id === requestId;
+      if (kept) closePageCancel(false);
+      const failedCancel = cancel?.phase === "partial" && cancel.failures.delete(requestId);
+      if (failedCancel) {
+        if (cancel.failures.size) pageCancel.value = { ...cancel };
+        else closePageCancel(false);
+      }
+      if (kept) void enqueue(async () => {
+        await terminal(requestId, winner, completion);
+        if (active.value !== null && batchVisible(cancel.plan)) restoreFocus(active.value);
+      });
+      else void enqueue(() => terminal(requestId, winner, failedCancel ? undefined : completion));
+    }
   }));
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
   // before the answer is newer than it.
@@ -1536,8 +1699,8 @@ onMounted(async () => {
   void invoke<boolean>("popup_app_active")
     .then(active => { if (!activityHeard && typeof active === "boolean") appActive.value = active; })
     .catch(() => {});
-  listeners.push(await listen("popup-inbox-close", openClose));
-  listeners.push(await listen<string>("popup-inbox-focus", event => { void enqueue(() => select(event.payload, true)); }));
+  listeners.push(await listen("popup-inbox-close", closeInbox));
+  listeners.push(await listen<string>("popup-inbox-focus", event => focusInbox(event.payload)));
   listeners.push(await listen<InboxLayout>("popup-inbox-layout", ({ payload }) => {
     if (payload.revision <= ignoredPreviewResizeRevision || (allocation.value && payload.revision < allocation.value.revision)
       || (pendingPreviewResize && !pendingPreviewResize())) return;
@@ -1623,6 +1786,45 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </Transition>
+    <div v-if="pageCancel" class="inbox-close-backdrop page-cancel-backdrop" @click.self="keepPageCancel">
+      <section ref="cancelDialog" class="confirm-box page-cancel-dialog" role="dialog" aria-modal="true"
+        aria-labelledby="page-cancel-title" :aria-busy="pageCancel.phase === 'executing'" tabindex="-1">
+        <p id="page-cancel-title" class="confirm-title">
+          {{ t(pageCancel.phase === 'executing' ? 'popup.pageCancel.working' : pageCancel.phase === 'partial' ? 'popup.pageCancel.failureTitle' : 'popup.pageCancel.title') }}
+        </p>
+        <template v-if="pageCancel.phase === 'partial'">
+          <p class="confirm-desc page-cancel-failed" role="status">{{ t('popup.pageCancel.failed', { n: cancelTargets.length }, cancelTargets.length) }}</p>
+          <ul class="page-cancel-failures">
+            <li v-for="target in cancelTargets" :key="target.id" :data-cancel-failure="target.id">
+              <p class="page-cancel-failure-label">
+                {{ target.acknowledgement
+                  ? t('popup.pageCancel.noteLabel', { title: shortTitle(requests.find(request => request.requestId === target.id)!) })
+                  : t('popup.question.single') }}
+              </p>
+              <p class="page-cancel-failure-reason">
+                {{ t(target.acknowledgement ? 'popup.pageCancel.noteError' : 'popup.pageCancel.askError', { message: pageCancel.failures.get(target.id) }) }}
+              </p>
+            </li>
+          </ul>
+        </template>
+        <template v-else-if="pageCancel.phase === 'confirming'">
+          <p v-if="cancelNoteCount" class="page-cancel-consequence">{{ t('popup.inbox.consequence.note', { n: cancelNoteCount }, cancelNoteCount) }}</p>
+          <p class="page-cancel-consequence">{{ t('popup.inbox.consequence.ask', { n: 1 }, 1) }}</p>
+        </template>
+        <div v-if="pageCancel.phase !== 'executing' && lossCategories.length" class="page-cancel-losses">
+          <p>{{ t('popup.pageCancel.losses') }}</p>
+          <ul>
+            <li v-for="category in lossCategories" :key="category" :data-discard="category">{{ t(`popup.pageCancel.${category}`, { n: cancelLosses[category] }, cancelLosses[category]) }}</li>
+          </ul>
+        </div>
+        <div v-if="pageCancel.phase !== 'executing'" class="confirm-actions">
+          <button class="btn page-cancel-keep" type="button" @click="keepPageCancel">{{ t('popup.pageCancel.keep') }}</button>
+          <button class="btn btn-danger page-cancel-apply" type="button" @click="confirmPageCancel">
+            {{ t(pageCancel.phase === 'partial' ? 'popup.pageCancel.retry' : 'popup.pageCancel.confirm') }}
+          </button>
+        </div>
+      </section>
+    </div>
     <div v-if="modal" class="inbox-close-backdrop" @click.self="continueAnswering">
       <section class="inbox-close-dialog" role="dialog" aria-modal="true" aria-labelledby="inbox-close-title">
         <h2 id="inbox-close-title">{{ t('popup.inbox.closeTitle') }}</h2>
@@ -1727,6 +1929,18 @@ onBeforeUnmount(() => {
   .inbox-hint-enter-from, .inbox-hint-leave-to { transform: translateX(-50%); }
 }
 .inbox-close-backdrop { position: absolute; inset: 0; z-index: 100; background: #0003; display: grid; place-items: center; }
+.page-cancel-dialog { text-align: start; }
+.page-cancel-dialog .confirm-actions { justify-content: flex-end; margin-top: 16px; }
+.page-cancel-consequence { margin: 5px 0; color: var(--text-secondary); font-size: 12px; }
+.page-cancel-failed { margin-bottom: 8px; }
+.page-cancel-failures { max-height: min(180px, 25vh); overflow-y: auto; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.page-cancel-failures li + li { margin-top: 8px; }
+.page-cancel-failures p { margin: 0; overflow-wrap: anywhere; }
+.page-cancel-failure-label { color: var(--text-primary); font-weight: 600; }
+.page-cancel-failure-reason { color: color-mix(in srgb, #e04036 66%, var(--text-primary)); }
+.page-cancel-losses { margin-top: 12px; font-size: 12px; color: var(--text-secondary); }
+.page-cancel-losses p { margin: 0; }
+.page-cancel-losses ul { margin: 4px 0 0; padding-inline-start: 20px; }
 .inbox-close-dialog { background: var(--surface-overlay, #fff); border-radius: 16px; padding: 24px; width: min(390px, calc(100% - 48px)); box-shadow: 0 12px 60px #0003; color: var(--text-primary, #222); }
 .inbox-close-dialog h2 { font-size: 16px; margin: 0 0 14px; }
 .inbox-close-dialog button small { display: block; font-size: 11px; font-weight: 400; opacity: .7; margin-top: 4px; }
