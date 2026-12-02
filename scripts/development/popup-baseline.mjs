@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
-import { mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
+import { mixedMiniScenario, mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
 import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -53,6 +53,10 @@ for (const theme of THEMES) for (const width of [566, 606, 666, 786]) for (const
 for (const [lang, theme] of [["en", "light"], ["zh", "dark"]]) for (const scenario of mixedScenarios(lang)) {
   const ready = mixedReady(654, { bystander: true, error: scenario.name === "question-init-error" });
   addCell("inbox", "mixed", theme, 900, lang, scenario, ready);
+}
+for (const theme of THEMES) for (const lang of ["en", "zh"]) {
+  const noteCount = theme === "light" && lang === "en" ? 1 : 2;
+  addCell("inbox", "mixed", theme, 900, lang, mixedMiniScenario(lang, noteCount), mixedReady(654, { bystander: true, noteCount }));
 }
 
 async function withRef(ref, run) {
@@ -105,7 +109,15 @@ async function capture(cells, out, base) {
           if (!cell.scenario.preserveHover) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
           await settle();
         }
-        const addressOf = cell.host === "inbox" && ["group", "mixed"].includes(cell.form) ? groupAddress : null;
+        if (cell.scenario?.cropTo) {
+          const size = await evaluate(`(() => {
+            const { width, height } = document.querySelector(${JSON.stringify(cell.scenario.cropTo)}).getBoundingClientRect();
+            return { width: Math.ceil(width), height: Math.ceil(height) };
+          })()`);
+          await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: DPR, mobile: false });
+          await settle();
+        }
+        const addressOf = cell.host === "inbox" && ["group", "mixed"].includes(cell.form) && cell.scenario?.name !== "mini" ? groupAddress : null;
         const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls}, ${addressOf})`);
         if (errors.length) throw new Error(errors.join("\n"));
         const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
@@ -143,7 +155,7 @@ Matrix (${matrix.length} cells):
   Notices: ${Object.keys(NOTICE_FORMS).join(", ")} (420 and 600 px, light, draft restored in inbox only).
   Scenarios: ${[...new Set(scenarios.map(scenario => scenario.name))].join(", ")}.
   Scenario widths: 420 and 600 px for single requests, 600 and 900 px for groups and multi-request lists.
-  Mixed inbox: en/zh × light/dark at 566/606/666/786 px, plus editing, sending, cancel-confirm and question-init-error at 900 px.
+  Mixed inbox: en/zh × light/dark at 566/606/666/786 px, plus editing, sending, cancel-confirm, question-init-error and mini at 900 px.
   Platform and preferences: macOS solid material, reduced motion.`);
     return;
   }

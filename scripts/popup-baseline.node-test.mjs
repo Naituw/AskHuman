@@ -16,16 +16,22 @@ test("the 312 legacy cells keep their enumeration and fixture inputs", () => {
   assert.equal(createHash("sha256").update(prefix).digest("hex"), "0cee32ad3ba6d33a984307fb12a2822b09af412f35271ecc2714474aae2d844c");
 });
 
-test("the 336-cell inventory deterministically appends the exact mixed keys", async () => {
+test("the first 336 cells keep their enumeration and fixture inputs", () => {
+  const prefix = JSON.stringify(matrix.slice(0, 336));
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "0448ba13a9cdc6699aff3e163cf7a8077427b4342019cc32bc3be5580575061a");
+});
+
+test("the 340-cell inventory deterministically appends the exact mixed keys", async () => {
   const base = ["light", "dark"].flatMap(theme => [566, 606, 666, 786].flatMap(width =>
     ["en", "zh"].map(lang => `inbox.mixed.${theme}.${width}.${lang}`)));
   const states = ["light.900.en", "dark.900.zh"].flatMap(variant => [
     "editing", "sending", "cancel-confirm", "question-init-error",
   ].map(state => `inbox.mixed.${variant}.${state}`));
+  const mini = ["light", "dark"].flatMap(theme => ["en", "zh"].map(lang => `inbox.mixed.${theme}.900.${lang}.mini`));
   const keys = matrix.map(cell => cell.name);
-  assert.equal(keys.length, 336);
-  assert.equal(new Set(keys).size, 336);
-  assert.deepEqual(keys.slice(312), [...base, ...states]);
+  assert.equal(keys.length, 340);
+  assert.equal(new Set(keys).size, 340);
+  assert.deepEqual(keys.slice(312), [...base, ...states, ...mini]);
   const rebuilt = await import("./development/popup-baseline.mjs?inventory-repeat");
   assert.deepEqual(rebuilt.matrix, matrix);
 });
