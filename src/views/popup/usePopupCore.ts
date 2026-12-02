@@ -1586,10 +1586,14 @@ export function usePopupCore(scope?: PopupScope) {
     const group = scope?.group;
     // Read the clipboard while the paste is still being dispatched.
     if (noteOnGroupPage.value && group!.routePaste(e)) return;
+    if (mixedSend.value && group!.routeNotePaste(e, title => {
+      showDropNotice({ level: "warn", text: t("popup.drop.notAccepting", { title }) });
+    })) return;
     await pasteImages(e);
   }
-  async function pasteImages(e: ClipboardEvent) {
-    if (replyAttachmentsDisabled.value) return;
+  async function pasteImages(e: ClipboardEvent, onRefused?: () => void) {
+    const disabled = replyAttachmentsDisabled.value;
+    if (disabled && !onRefused) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -1602,7 +1606,8 @@ export function usePopupCore(scope?: PopupScope) {
     }
     if (files.length) {
       e.preventDefault();
-      await addFiles(files, focusedQ.value ?? current.value);
+      if (disabled) onRefused!();
+      else await addFiles(files, focusedQ.value ?? current.value);
     }
   }
 
@@ -2593,8 +2598,13 @@ export function usePopupCore(scope?: PopupScope) {
     cmdHeld.value = false;
   }
 
-  function onKeydown(e: KeyboardEvent) {
-    if (!acceptsWindowInput()) return;
+  function onKeydown(e: KeyboardEvent): boolean {
+    if (!acceptsWindowInput()) return false;
+    handleWindowKeydown(e);
+    return true;
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
     const group = scope?.group;
     const onPage = noteOnGroupPage.value;
     const mod = primaryModifierPressed(e);
@@ -2674,10 +2684,11 @@ export function usePopupCore(scope?: PopupScope) {
       return;
     }
     // On a note group page the attachment keys go to the card they are for.
-    const attachmentKey = (event: KeyboardEvent) => onPage ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
+    const attachmentKey = (event: KeyboardEvent) => onPage || mixedSend.value
+      ? group!.routeAttachmentKey(event) : attach.handleAttachmentKey(event);
     if (e.key === "Escape" && attachmentKey(e)) return;
     // Esc in the reply field being typed in only leaves the field (it never closes the window).
-    if (e.key === "Escape" && onPage && group!.escapeKey(e)) return;
+    if (e.key === "Escape" && (onPage || mixedSend.value) && group!.escapeKey(e)) return;
     if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb .remove, .attachment-preview button, .attachment-preview a")) {
       if (attachmentKey(e)) return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return;
@@ -3001,7 +3012,11 @@ export function usePopupCore(scope?: PopupScope) {
       if (key.key === "interaction") return;
       if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) {
         find.value.openFind(true, "attachment", key.selection);
-      } else onKeydown(new KeyboardEvent("keydown", { key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true }));
+      } else {
+        const keydown = new KeyboardEvent("keydown", { key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true });
+        if (scope?.group?.onPage.value) scope.group.routeNativeKey(keydown);
+        else onKeydown(keydown);
+      }
       // Native responders do not deliver the matching DOM keyup event.
       cmdHeld.value = false;
     });
@@ -3215,6 +3230,11 @@ export function usePopupCore(scope?: PopupScope) {
   const groupPort = {
     modalKeydown: (e: KeyboardEvent) => annotations.handleAnnotationKeydown(e),
     paste: pasteImages,
+    nativeKeydown: (event: KeyboardEvent) => {
+      if (!onKeydown(event)) return false;
+      cmdHeld.value = false;
+      return true;
+    },
     attachmentKey: (e: KeyboardEvent) => {
       // The keys are this card's when the focus is in it or in the panel it opened; Esc closes the one panel that is open.
       const target = e.target instanceof Text ? e.target.parentElement : e.target instanceof Element ? e.target : document.activeElement;

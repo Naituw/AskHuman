@@ -79,6 +79,12 @@ export function useNoteGroup(deps: {
   /** The user chose a field (pressed a row, or was writing in one when the page formed): the default no longer moves. */
   let chosen = false;
   const openId = computed(() => (rawOpen.value && members.value.includes(rawOpen.value) ? rawOpen.value : null));
+  function focusedOpenReply() {
+    const id = openId.value;
+    if (id === null) return;
+    const port = notePort(id)!;
+    if (port.replyActivity(document.activeElement) !== null) return port;
+  }
 
   /** The control a card's reply slot offers to the keyboard in the state it is in: its quiet row, or its bubble's edit button. */
   function refocus(id: string) {
@@ -124,7 +130,7 @@ export function useNoteGroup(deps: {
   }
   function escapeKey(event: KeyboardEvent): boolean {
     const id = openId.value;
-    if (!id) return false;
+    if (!id || (mixedPage.value && !focusedOpenReply())) return false;
     event.preventDefault();
     rawOpen.value = null;
     refocus(id);
@@ -397,7 +403,14 @@ export function useNoteGroup(deps: {
         void port.paste(event);
         return true;
       },
-      routeAttachmentKey: event => portsOf().some(({ port }) => port.attachmentKey(event)),
+      routeNotePaste: (event, onRefused) => {
+        const port = focusedOpenReply();
+        if (!port) return false;
+        void port.paste(event, () => onRefused(port.state.heading.value.excerpt));
+        return true;
+      },
+      routeAttachmentKey: event => annotationPorts().some(({ port }) => port.attachmentKey(event)),
+      routeNativeKey: event => { annotationPorts().some(({ port }) => port.nativeKeydown(event)); },
     };
     links.set(id, link);
     return link;

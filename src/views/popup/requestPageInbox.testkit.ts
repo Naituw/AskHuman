@@ -11,10 +11,10 @@ const { invoke, events } = vi.hoisted(() => ({
 }));
 const drag = vi.hoisted(() => ({ handler: null as ((event: { payload: unknown }) => void) | null }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
   events.set(name, handler);
   return () => events.delete(name);
-} }));
+}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: vi.fn() }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (handler: typeof drag.handler) => {
   drag.handler = handler;

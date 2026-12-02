@@ -62,7 +62,9 @@ interface GroupMemberPort {
    */
   modalKeydown(event: KeyboardEvent): boolean;
   /** Pictures pasted while this card was the target (docs/specs/agent-note-groups.md H11). */
-  paste(event: ClipboardEvent): Promise<void>;
+  paste(event: ClipboardEvent, onRefused?: () => void): Promise<void>;
+  /** A validated native preview key. Only the window input core accepts it. */
+  nativeKeydown(event: KeyboardEvent): boolean;
   /**
    * The keys of this card's attachment pills and picture thumbnails, and of the panel it opened (arrows, Enter, Esc to
    * close). Returns true when it took the event.
@@ -161,8 +163,10 @@ export interface NoteGroupLink {
    * hands the event over before it returns: the clipboard is only readable while the event is being dispatched.
    */
   routePaste(event: ClipboardEvent): boolean;
+  routeNotePaste(event: ClipboardEvent, onRefused: (title: string) => void): boolean;
   /** The attachment keys go to the card they are for; false when none of them is. */
   routeAttachmentKey(event: KeyboardEvent): boolean;
+  routeNativeKey(event: KeyboardEvent): void;
 
   // ---- The reply slots (docs/specs/agent-note-groups.md H5) ----
   /** The card whose reply field is open, if any: one at a time. */
