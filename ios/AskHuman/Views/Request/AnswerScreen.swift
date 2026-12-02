@@ -43,21 +43,12 @@ struct AnswerScreen: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         if let history { SessionThreadView(history: history) }
-                        VStack(alignment: .leading, spacing: 16) {
-                            if case .failed = item.state { FailedSubmissionNotice(item: item) }
-                            if store.isEscalated(item), !ended { EscalationNotice(item: item) }
-                            RequestHeader(item: item)
-                            MessageCard(
-                                ask: ask, macId: item.macId,
-                                notes: ask.annotatable ? MessageNotes(composer: composer, host: annotations) : nil,
-                                onSettled: { tracker.messageSettled(); messageReady = true }
-                            )
-                            .endedDimming(ended)
-                            VStack(spacing: 0) {
-                                questions(ask, composer: composer, picker: picker, disabled: busy || ended)
-                            }
-                            .endedDimming(ended)
-                        }
+                        QuestionRequestCard(
+                            item: item, ask: ask, composer: composer, picker: picker, escalated: store.isEscalated(item),
+                            ended: ended, disabled: busy || ended, landing: landing, focus: $focused,
+                            inputTarget: inputs.target, annotations: annotations,
+                            onSettled: { tracker.messageSettled(); messageReady = true }
+                        )
                         .readableWidth()
                         .pageMargins()
                         .padding(.top)
@@ -135,29 +126,6 @@ struct AnswerScreen: View {
 
         }
     }
-
-    @ViewBuilder
-    private func questions(_ ask: AskView, composer: AnswerComposer, picker: RequestTodoPicker?, disabled: Bool) -> some View {
-        ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
-            QuestionCard(
-                index: index, count: ask.questions.count, ask: ask, question: question, composer: composer,
-                landing: landing, focus: $focused, inputReveal: inputs.target(index), picker: picker
-            )
-            .background(FrameReader(.card(index)))
-            .background(RequestReadingAnchor(name: Self.cardID(index)))
-            .disabled(disabled)
-            // "Next" scrolls to the gap as well so the card does not end flush with the bar.
-            .padding(.bottom, 16)
-            .id(Self.cardID(index))
-        }
-        if !ask.listsTodoQueue, let picker, picker.isVisible {
-            TodoPickCard(picker: picker)
-                .disabled(disabled)
-                .padding(.bottom, 16)
-        }
-    }
-
-    fileprivate static func cardID(_ index: Int) -> String { "question-\(index)" }
 
     /// The keyboard goes first (the list covers the form, and a text field that keeps the keyboard under it would
     /// bring it back up with it), then the list.
@@ -254,7 +222,7 @@ struct AnswerScreen: View {
         // A question that is all on screen is only pointed at.
         if target.anchor != .stay {
             withAnimation(.easeInOut(duration: 0.4)) {
-                proxy.scrollTo(Self.cardID(target.question), anchor: target.anchor == .bottom ? .bottom : .top)
+                proxy.scrollTo(QuestionRequestCard.cardID(target.question), anchor: target.anchor == .bottom ? .bottom : .top)
             }
         }
         landing.flash(target.question)
@@ -514,87 +482,7 @@ struct MessageCard: View {
     }
 }
 
-// MARK: questions
-
-private struct QuestionCard: View {
-    let index: Int
-    let count: Int
-    let ask: AskView
-    let question: QuestionView
-    let composer: AnswerComposer
-    let landing: Landing
-    var focus: Binding<Int?>
-    let inputReveal: InputRevealTarget
-    /// What's next and the Stop confirmation list the project's whole queue through it (D29, docs/specs/todo-list-actions.md);
-    /// other asks have a card of their own.
-    var picker: RequestTodoPicker?
-
-    /// The picker that lists the queue in place of the todos the question carries, when this is What's next or the
-    /// Stop confirmation and the Mac can give the queue.
-    private var queue: RequestTodoPicker? {
-        guard ask.listsTodoQueue, let picker, picker.listsQueue else { return nil }
-        return picker
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // A request that is only this question has it in the message area, above (`AskView.isDirectAsk`): the card
-            // has the options and the input.
-            if !ask.isDirectAsk {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    if count > 1 {
-                        Text("\(index + 1)")
-                            .font(.footnote.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(composer.isAnswered(index) ? Color.green : Color.accentColor, in: Circle())
-                            .accessibilityLabel("Question \(index + 1) of \(count)")
-                    }
-                    Group {
-                        if ask.isMarkdown {
-                            MarkdownView(text: question.text, baseFont: .body.weight(.semibold))
-                        } else {
-                            Text(verbatim: question.text).font(.body.weight(.semibold))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if !question.options.isEmpty {
-                let listing = self.queue
-                // The queue stands where the question's own todos are. With none it stands before the fixed choices that
-                // follow it: "end" for What's next, "continue" and "end" for the Stop confirmation.
-                let fixed = ask.whatsNext ? 1 : 2
-                let slot = listing == nil ? nil : (question.options.firstIndex { $0.todo } ?? max(question.options.count - fixed, 0))
-                VStack(spacing: 8) {
-                    ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
-                        if let listing, optionIndex == slot, listing.isVisible {
-                            TodoQueueRows(picker: listing)
-                        }
-                        if listing == nil || !option.todo {
-                            OptionRow(
-                                option: option, single: composer.single,
-                                selected: composer.isSelected(question: index, option: optionIndex)
-                            ) {
-                                composer.toggle(question: index, option: optionIndex)
-                            }
-                            .accessibilityIdentifier("option-\(index)-\(optionIndex)")
-                        }
-                    }
-                }
-            }
-            if !composer.selectOnly {
-                ReplyEditor(
-                    composer: composer, index: index,
-                    placeholder: question.options.isEmpty ? String(localized: "Your answer") : String(localized: "Add a note (optional)"),
-                    focus: focus, inputReveal: inputReveal
-                )
-            }
-        }
-        .card()
-        .overlay { LandingFlash(token: landing.question == index ? landing.token : nil) }
-    }
-}
+// MARK: reply editor
 
 struct ReplyEditor: View {
     let composer: AnswerComposer
@@ -622,32 +510,6 @@ struct ReplyEditor: View {
         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .background(InputRevealAnchor(target: inputReveal, part: .editor))
         ReplyAttachmentBar(composer: composer, question: index, revealTarget: inputReveal)
-    }
-}
-
-/// The flash of a card that "Next" has led to (the popup's `flashCard`): an accent wash that fades.
-private struct LandingFlash: View {
-    /// Changes every time the card is to flash; `nil` for a card that is not the one led to.
-    let token: Int?
-    @State private var strength = 0.0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(Color.accentColor.opacity(0.14))
-            .opacity(strength)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .task(id: token) {
-                guard token != nil, !reduceMotion else { return }
-                // Lights up as the scroll arrives, then fades.
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                withTransaction(Transaction(animation: nil)) { strength = 1 }
-                try? await Task.sleep(for: .milliseconds(40))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.9)) { strength = 0 }
-            }
     }
 }
 
