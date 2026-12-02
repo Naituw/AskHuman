@@ -203,10 +203,12 @@ export interface NoteGroupLink {
   readonly noteList: NoteGroupNoteList;
 
   // ---- Dictation: one at a time ----
-  /** The dictation hotkey was pressed: it goes to the card the focus is in, else the one being typed in, else the newest. */
-  routeSpeech(): void;
+  /** Route the dictation hotkey. A mixed page falls back to its question when no note reply is focused. */
+  routeSpeech(onQuestion: () => void): void;
   /** A card is about to start dictating: the one that was dictating stops first. */
   claimSpeech(id: string): void;
   /** Esc: stop whichever card is dictating; true when one was. */
   stopSpeech(): boolean;
+  /** A member whose card is still on screen may have ended during a batch. */
+  speechPending(): boolean;
 }

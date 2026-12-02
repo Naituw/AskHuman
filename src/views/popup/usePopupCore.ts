@@ -236,6 +236,9 @@ export function usePopupCore(scope?: PopupScope) {
   const isNote = computed(() => request.value?.async === true);
   const noteReplyMode = computed(() => request.value?.replyMode ?? "off");
   const noteReplyDisabled = computed(() => isNote.value && noteReplyMode.value === "off");
+  // Strict questions do not render an answer composer.
+  const selectOnly = computed(() => !isNote.value && (request.value?.selectOnly ?? false));
+  const canDictate = computed(() => !selectOnly.value && !noteReplyDisabled.value);
   const showWakeConfirm = ref(false);
   function updateNoteReplyMode(mode: NoteReplyMode) {
     if (!request.value?.async) return;
@@ -932,8 +935,6 @@ export function usePopupCore(scope?: PopupScope) {
   const inputRef = computed<HTMLTextAreaElement | null>(
     () => inputRefs.value[actionQuestionIndex.value] ?? null
   );
-  // 严格选择：隐藏补充输入 / 附件区，且必须选中才能提交（D11）。
-  const selectOnly = computed(() => !isNote.value && (request.value?.selectOnly ?? false));
   const replyAttachmentsDisabled = computed(() => selectOnly.value || noteReplyDisabled.value || wakeAsked.value);
   // 单选：选项渲染为 radio，每题恰好一个（D11）。
   const single = computed(() => request.value?.single ?? false);
@@ -2445,17 +2446,25 @@ export function usePopupCore(scope?: PopupScope) {
     nextTick(() => autoGrow(0));
   }
   /**
-   * On a note group page only one card dictates at a time (the speech engine is the window's, and every card's core hears
-   * its events): the one that was dictating stops before this one starts.
+   * A dictation action on a mixed page stops a running recording before focusing another editor. Native events have no
+   * session ID, so starting again takes a separate action. Note-only pages use claimSpeech to stop the previous card
+   * before starting the next. A single card toggles its own recording.
    */
-  function toggleSpeechHere() {
-    if (!speech.listening.value) scope?.group?.claimSpeech(scope.requestId);
+  function toggleSpeechHere(question?: number) {
+    const group = scope?.group;
+    // With a pending probe or an unsupported platform, the key stays inert for this editor as on a single card.
+    // A card held onscreen by a batch cannot start dictation once its request ends.
+    if (group?.mixedPage.value && (group.stopSpeech() || !speech.speechSupported.value || !group.speechPending())) return;
+    if (!canDictate.value) return;
+    if (question !== undefined) focusQuestionAction(question);
+    if (!speech.listening.value && scope) group?.claimSpeech(scope.requestId);
     speech.toggleSpeech();
   }
   watch(noteReplyDisabled, off => {
     if (off) { dismissWakeConfirm(); speech.stopListening(); }
   });
   watch(acceptsInput, active => { if (!active) dismissWakeConfirm(); });
+  watch(pageCancelCovered, covered => { if (covered) speech.stopListening(); });
   // What an abandoned ask of the same session and question left (docs/specs/popup-draft-on-cancel.md D6/D7); it fills
   // only what is still empty, so it never takes anything the user has typed since the card came up.
   const draftLoad = useDraftLoad({
@@ -2681,9 +2690,8 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // 录音中按 Esc：结束本次语音输入（不关闭弹窗）。
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Escape" && (speech.listening.value || (onPage && group!.stopSpeech()))) {
+    if (e.key === "Escape" && (speech.stopListening() || ((onPage || mixedSend.value) && group!.stopSpeech()))) {
       e.preventDefault();
-      speech.stopListening();
       return;
     }
     // On a note group page the attachment keys go to the card they are for.
@@ -2748,13 +2756,14 @@ export function usePopupCore(scope?: PopupScope) {
     }
     // 语音输入快捷键（可在设置中自定义；空串=关闭）。
     if (
-      !noteReplyDisabled.value && speech.speechSupported.value &&
+      (mixedSend.value || (canDictate.value && speech.speechSupported.value)) &&
       speech.speechShortcut.value &&
       matchShortcut(e, speech.speechShortcut.value)
     ) {
       e.preventDefault();
+      if (mixedSend.value && e.repeat) return;
       // On a group page the card the user is in owns dictation.
-      if (onPage) group!.routeSpeech();
+      if (onPage || mixedSend.value) group!.routeSpeech(toggleSpeechHere);
       else speech.toggleSpeech();
       return;
     }

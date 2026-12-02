@@ -65,8 +65,7 @@ const hasText = computed(
 );
 
 function handleSpeech() {
-  focusQuestionAction(props.qIndex);
-  toggleSpeech();
+  toggleSpeech(props.qIndex);
 }
 
 function handlePickFiles() {

@@ -135,11 +135,12 @@ export function useSpeech(deps: {
     });
   }
 
-  function stopListening() {
-    if (!listening.value) return;
+  function stopListening(): boolean {
+    if (!listening.value) return false;
     listening.value = false;
     speechReady.value = false;
     stopSpeech().catch(() => {});
+    return true;
   }
 
   // 首个识别文字到达时，删除「待替换选区」（实现：说话才替换选中文本）。
