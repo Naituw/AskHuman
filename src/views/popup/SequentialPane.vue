@@ -22,6 +22,7 @@ const {
   vAnnotationRoot,
   questionHeaderLabel,
   qHeaderRef,
+  sequentialAnswerRef,
   transitionName,
   onQuestionEntered,
   current,
@@ -59,7 +60,11 @@ const {
 
   <!-- 当前问题区（上一个/下一个左右滑动） -->
   <Transition :name="transitionName" mode="out-in" @after-enter="onQuestionEntered">
-    <div class="question-pane" :key="current" v-bind="memberAttrs">
+    <div class="question-pane" :key="current" v-bind="memberAttrs"
+      :ref="(el) => (sequentialAnswerRef = el as HTMLElement | null)"
+      :role="memberAttrs && selectOnly ? 'region' : undefined"
+      :aria-label="memberAttrs && selectOnly ? questionHeaderLabel : undefined"
+      :tabindex="memberAttrs && selectOnly ? -1 : undefined">
       <!-- A question that stands in for the Message is drawn by MessageSection, above the files. -->
       <MarkdownContent
         v-if="!questionAsMessage && request?.isMarkdown && !viewSource && currentQuestion?.message"

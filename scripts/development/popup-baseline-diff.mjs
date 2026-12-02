@@ -119,8 +119,12 @@ function compareByPath(a, b, report) {
   }
 }
 
-function compareState(a, b, report) {
-  compareFields({ focus: a.focus, selection: a.selection }, { focus: b.focus, selection: b.selection }, "", report);
+function compareState(a, b, report, mixedFocus) {
+  const addressed = mixedFocus && a.focusAddress != null && b.focusAddress != null;
+  compareFields(
+    { focus: addressed ? a.focusAddress : a.focus, selection: a.selection },
+    { focus: addressed ? b.focusAddress : b.focus, selection: b.selection }, "", report,
+  );
   const before = a.ipc.map((call, index) => ({ call, index }));
   const after = b.ipc.map((call, index) => ({ call, index }));
   const { removed, added } = align(before, after, (left, right) => equal(left.call, right.call));
@@ -193,7 +197,7 @@ function projectGroupAddresses({ rects, state }, report, side, kinds) {
   return { elements, excludedShells, scroll, state };
 }
 
-export function compareSnapshots(base, cand, report, kinds = new Set(KINDS), name = "") {
+export function compareSnapshots(base, cand, report, kinds = new Set(KINDS), name = "", { rawMixedFocus = false } = {}) {
   const group = name.startsWith("inbox.group.");
   const [a, b] = group
     ? [projectGroupAddresses(base, report, "base", kinds), projectGroupAddresses(cand, report, "candidate", kinds)]
@@ -207,7 +211,10 @@ export function compareSnapshots(base, cand, report, kinds = new Set(KINDS), nam
     if (!group || (a.elements && b.elements)) compareByPath(a.elements, b.elements, detail => report("rects", detail));
   }
   if (kinds.has("scroll") && base.rects && cand.rects) compareByPath(a.scroll, b.scroll, detail => report("scroll", detail));
-  if (kinds.has("state") && a.state && b.state) compareState(a.state, b.state, detail => report("state", detail));
+  if (kinds.has("state") && a.state && b.state) {
+    const mixedFocus = !rawMixedFocus && name.startsWith("inbox.mixed.");
+    compareState(a.state, b.state, detail => report("state", detail), mixedFocus);
+  }
   if (group && kinds.has("rects") && a.elements && b.elements) return { base: a.excludedShells, candidate: b.excludedShells };
 }
 

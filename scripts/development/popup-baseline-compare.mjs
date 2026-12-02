@@ -8,12 +8,12 @@ const FILE_KINDS = new Map([
   ["dom.json", ["dom"]], ["rects.json", ["rects", "scroll"]], ["state.json", ["state"]], ["png", ["pixels"]],
 ]);
 const DETAIL_LIMIT = 5;
-const usage = "Usage: node scripts/development/popup-baseline-compare.mjs BASE_DIR CAND_DIR [--kinds dom,rects,scroll,state,pixels] [--filter SUBSTRING]";
+const usage = "Usage: node scripts/development/popup-baseline-compare.mjs BASE_DIR CAND_DIR [--kinds dom,rects,scroll,state,pixels] [--filter SUBSTRING] [--raw-mixed-focus]";
 
 async function main() {
   const { positionals: paths, values } = parseArgs({
     allowPositionals: true,
-    options: { kinds: { type: "string" }, filter: { type: "string" }, help: { type: "boolean" } },
+    options: { kinds: { type: "string" }, filter: { type: "string" }, help: { type: "boolean" }, "raw-mixed-focus": { type: "boolean" } },
   });
   if (values.help) {
     console.log(usage);
@@ -68,7 +68,7 @@ async function main() {
           snapshots[1][key] = JSON.parse(b);
         }
       }
-      const shells = compareSnapshots(...snapshots, report, kinds, name);
+      const shells = compareSnapshots(...snapshots, report, kinds, name, { rawMixedFocus: values["raw-mixed-focus"] });
       if (shells) {
         excludedShells.cells++;
         excludedShells.base += shells.base;

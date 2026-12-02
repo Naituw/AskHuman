@@ -320,6 +320,7 @@ export function usePopupCore(scope?: PopupScope) {
   /** The wake confirmation is up: this note's own, or its page's, which stands over every card. */
   const wakeAsked = computed(() => showWakeConfirm.value || (noteOnGroupPage.value && scope!.group!.wakeOpen.value));
   const cardRefs = ref<(HTMLElement | null)[]>([]);
+  const sequentialAnswerRef = shallowRef<HTMLElement | null>(null);
   function setCardRef(el: HTMLElement | null, i: number, previous: HTMLElement | undefined) {
     if (el || cardRefs.value[i] === previous) cardRefs.value[i] = el;
   }
@@ -1637,6 +1638,18 @@ export function usePopupCore(scope?: PopupScope) {
     endOtherComposer(i);
     setActive(i, false);
     focusComposer(i, true);
+  }
+
+  function skipToQuestion() {
+    if (!acceptsInput()) return;
+    const i = actionQuestionIndex.value;
+    const target = selectOnly.value
+      ? verticalMode.value ? cardRefs.value[i] : sequentialAnswerRef.value
+      : inputRefs.value[i];
+    if (!target) return; // The outgoing step can be unmounted before its successor enters.
+    if (selectOnly.value) target.focus({ preventScroll: true });
+    else focusQuestionAction(i);
+    void nextTick(() => target.scrollIntoView({ block: "nearest" }));
   }
 
   // textarea 聚焦/失焦：维护 focusedQ + 切当前题（聚焦即展开）；失焦且空则折叠。
@@ -3388,6 +3401,7 @@ export function usePopupCore(scope?: PopupScope) {
     onComposerCompositionStart,
     onComposerCompositionEnd,
     focusQuestionAction,
+    skipToQuestion,
     // DOM refs
     setInputRef,
     setComposerAnchorRef,
@@ -3396,6 +3410,7 @@ export function usePopupCore(scope?: PopupScope) {
     composerDockTargetId,
     composerAnchorStyle,
     setCardRef,
+    sequentialAnswerRef,
     setSentinelRef,
     setThumbsRef,
     fileRef,
