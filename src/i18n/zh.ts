@@ -223,6 +223,7 @@ export default {
     question: {
       single: "问题",
       cardTag: "提问",
+      skipTo: "跳到提问",
       indexed: "问题 {i}/{n}",
     },
     confirmCancel: {

@@ -232,6 +232,7 @@ export default {
     question: {
       single: "Question",
       cardTag: "Question",
+      skipTo: "Go to question",
       indexed: "Question {i}/{n}",
     },
     confirmCancel: {

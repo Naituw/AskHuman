@@ -60,7 +60,7 @@ export async function runVerification(run) {
     let timer;
     try {
       await Promise.race([
-        run({ ...client, open, cards, wait, drive: steps => runScenario(client, steps, wait) }),
+        run({ ...client, base, open, cards, wait, drive: steps => runScenario(client, steps, wait) }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Browser verification exceeded 120 seconds")), 120_000); }),
       ]);
       if (errors.length) throw new Error(errors.join("\n"));

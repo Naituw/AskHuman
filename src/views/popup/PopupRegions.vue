@@ -14,6 +14,7 @@ import FindBar from "./FindBar.vue";
 import ConfirmPane from "./ConfirmPane.vue";
 import MessageSection from "./MessageSection.vue";
 import QuestionCards from "./QuestionCards.vue";
+import QuestionSkipLink from "./QuestionSkipLink.vue";
 import SequentialPane from "./SequentialPane.vue";
 import TodoSection from "./TodoSection.vue";
 import ComposerDock from "./ComposerDock.vue";
@@ -235,6 +236,8 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       </MemberProvider>
     </template>
     <template #content>
+      <QuestionSkipLink v-if="answerShown && questionId && flatNotes && actionRepresentative"
+        @activate="actionRepresentative.contexts.ctx.skipToQuestion()" />
       <DevVerificationBanner v-if="development" :info="development" />
       <MemberProvider v-for="(member, index) in regions" :key="member.id" :contexts="member.contexts">
         <ConfirmPane v-if="member.ctx.isConfirm.value" />

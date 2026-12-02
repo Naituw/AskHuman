@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { parse } from "vue/compiler-sfc";
 import { runVerification } from "./popup-note-group-verify-browser.mjs";
 import { VISIBLE } from "./popup-note-group-verify-ime.mjs";
 
@@ -42,7 +43,13 @@ async function assertSourceOrder() {
   files.push(...["views/PopupInboxView.vue", "components/MarkdownContent.vue", "styles/base.css", "styles/controls.css"]
     .map(name => new URL(`../../src/${name}`, import.meta.url)));
   for (const file of files) {
-    const source = (await readFile(file, "utf8")).replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "");
+    const text = await readFile(file, "utf8");
+    let source = text;
+    if (file.pathname.endsWith(".vue")) {
+      const { descriptor } = parse(text);
+      source = [descriptor.template?.content, ...descriptor.styles.map(style => style.content)].join("\n");
+    }
+    source = source.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "");
     assert.doesNotMatch(source, /(?:^|[;{]|style=["'])\s*order\s*:/m, `${file.pathname}: CSS order`);
     assert.doesNotMatch(source, /\btabindex\s*=\s*["']\s*\+?[1-9]\d*\s*["']/i, `${file.pathname}: positive tabindex`);
   }
@@ -50,7 +57,7 @@ async function assertSourceOrder() {
 
 await assertSourceOrder();
 await runVerification(async client => {
-  const { send, evaluate, drive, wait, open } = client;
+  const { send, evaluate, drive, wait, open, navigate, base } = client;
   await send("DOM.enable");
   await send("Accessibility.enable");
   const tab = reverse => drive([{ key: reverse ? "Shift+Tab" : "Tab" }]);
@@ -216,4 +223,173 @@ await runVerification(async client => {
     assert.equal(node?.name?.value.trim(), expected.name, `sending: AX still exposes ${expected.selector}`);
   }
   console.log(JSON.stringify({ sending: { noPointerRoots: sent.length, axIncludesSentContentAndTodo: true } }));
+  const button = `${content} > .question-skip`;
+  const question = `${content} [data-note-member=q1]`;
+  const answer = `${question}.question-pane textarea`;
+  const heldNote = `${content} [data-note-reply=n2] textarea`;
+  const actualFocus = () => evaluate("document.activeElement.outerHTML.slice(0, 180)");
+  const focused = async (selector, label) => {
+    assert.equal(await evaluate(`document.activeElement.matches(${text(selector)})`), true, `${label}: ${await actualFocus()}`);
+  };
+  async function openMixed(options = {}) {
+    const url = new URL("prototype/popup-note-group-live.html", base);
+    url.search = new URLSearchParams({ footerCheck: "", lang: "en", theme: "light", ...options }).toString();
+    await navigate(url.href);
+    await wait("ready footer fixture", 'window.__ng?.calls.some(call => call.command === "popup_inbox_finish") && verify.visit()?.querySelector(".footer")');
+    await evaluate("verify.paint()");
+  }
+
+  async function tabIntoContent() {
+    await evaluate(`(() => {
+      const navbar = verify.visit().querySelector(".navbar");
+      [...navbar.querySelectorAll("button")].filter(el => !el.disabled && el.getClientRects().length).at(-1).focus();
+      verify.content().scrollTop = 0;
+    })()`);
+    await tab(false);
+  }
+
+  async function enterContent(name) {
+    await tabIntoContent();
+    await focused(button, "first Tab in content");
+    await at("skip button AX", checks(".content > .question-skip", name));
+  }
+  async function pressEnter() {
+    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    await send("Input.dispatchKeyEvent", { ...key, type: "keyDown", text: "\r", unmodifiedText: "\r" });
+    await send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+  }
+  async function pressSpace() {
+    const key = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+    await send("Input.dispatchKeyEvent", { ...key, type: "rawKeyDown" });
+    await send("Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+  }
+  async function insideScroller(selector) {
+    const visible = await evaluate(`(() => {
+      const field = document.querySelector(${text(selector)}).getBoundingClientRect();
+      const page = verify.content().getBoundingClientRect();
+      return field.bottom > page.top && field.top < page.bottom;
+    })()`);
+    assert.equal(visible, true, `${selector} is scrolled into view`);
+  }
+  const terminalIpc = () => evaluate('__ng.calls.filter(call => ["submit_popup", "cancel_popup"].includes(call.command))');
+  const output = process.env.POPUP_A11Y_SHOTS;
+  if (output) await mkdir(output, { recursive: true });
+
+  for (const [lang, theme, name, activate] of [
+    ["en", "light", "Go to question", pressEnter],
+    ["zh", "dark", "跳到提问", pressSpace],
+  ]) {
+    await openMixed({ lang, theme, long: "", bareEnter: "" });
+    await wait("mixed answer field", `document.querySelector(${text(answer)})`);
+    const rowId = await backendNode('document.querySelector("[data-inbox-row=q1]")');
+    const row = (await axTree()).find(node => node.backendDOMNodeId === rowId && !node.ignored);
+    assert.equal(row.role.value, "button");
+    assert.match(row.name.value, lang === "en"
+      ? /^2 notes and 1 question: Add the idempotency key now\?.*Codex.*Review the pairing timeout/
+      : /^共 2 条留言和 1 个提问：.*要现在加幂等键吗？.*Codex.*核对配对接口的超时处理/);
+    const rest = await evaluate(`(() => {
+      const scroller = verify.content(), skip = document.querySelector(${text(button)});
+      const snapshot = () => ({
+        scroll: [scroller.scrollTop, scroller.scrollHeight, scroller.scrollWidth],
+        rects: [...scroller.children].filter(el => el !== skip).map(el => el.getBoundingClientRect().toJSON()),
+      });
+      const before = snapshot(), css = getComputedStyle(skip);
+      skip.remove();
+      const detached = snapshot();
+      scroller.prepend(skip);
+      return { before, detached, position: css.position, clipPath: css.clipPath };
+    })()`);
+    assert.deepEqual(rest.before, rest.detached, "hidden skip control does not affect any sibling rect or scrolling");
+    assert.equal(rest.position, "absolute");
+    assert.equal(rest.clipPath, "inset(50%)");
+    await evaluate(`document.querySelector(${text(content + " [data-note-reply=n2] [data-reply-primary]")}).click()`);
+    await wait("note editor", `document.querySelector(${text(heldNote)})`);
+    await evaluate(`(() => {
+      for (const [selector, value] of [[${text(heldNote)}, "draft on the note"], [${text(answer)}, "draft on the question"]]) {
+        const field = document.querySelector(selector);
+        field.value = value;
+        field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        field.setSelectionRange(2, 8, "backward");
+      }
+    })()`);
+    await enterContent(name);
+    const clip = await evaluate(`getComputedStyle(document.querySelector(${text(button)})).clipPath`);
+    assert.equal(clip, "none", "keyboard focus reveals the control");
+    await insideScroller(button);
+    const betweenLabels = await evaluate(`(() => {
+      const skip = document.querySelector(${text(button)}).getBoundingClientRect();
+      const head = verify.content().querySelector(".ng-head");
+      return skip.left > head.querySelector("time").getBoundingClientRect().right &&
+        skip.right < head.querySelector(".ng-ack").getBoundingClientRect().left;
+    })()`);
+    assert.equal(betweenLabels, true, "the focused pill leaves both the note label and its check unobscured");
+    if (output) {
+      await evaluate("verify.paint()");
+      const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
+      await writeFile(`${output}/skip-focused-${lang}-${theme}.png`, Buffer.from(data, "base64"));
+    }
+    await activate();
+    await focused(answer, "skip to existing textbox");
+    await insideScroller(answer);
+    assert.deepEqual(await evaluate(`(() => {
+      const field = document.activeElement;
+      return [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection, (document.querySelector(${text(heldNote)})?.value ?? document.querySelector(${text(content + " [data-note-reply=n2] .ng-bubble-text")})?.textContent)];
+    })()`), ["draft on the question", 2, 8, "backward", "draft on the note"]);
+    assert.deepEqual(await terminalIpc(), []);
+    console.log(JSON.stringify({ label: "free-text skip", lang, theme, name, rowName: row.name.value, terminalIpc: 0 }));
+  }
+
+  await openMixed({ strict: "", flow: "vertical", long: "" });
+  await enterContent("Go to question");
+  await pressSpace();
+  await focused(`${question}.q-card[data-q-index="0"][role="region"]`, "strict vertical answer region");
+  await insideScroller(`${question}.q-card[data-q-index="0"]`);
+  const strictId = await backendNode("document.activeElement");
+  const strictNode = (await axTree()).find(node => node.backendDOMNodeId === strictId && !node.ignored);
+  assert.deepEqual([strictNode.role.value, strictNode.name.value], ["region", "Question 1/2"]);
+  assert.deepEqual(await terminalIpc(), []);
+  console.log(JSON.stringify({ label: "strict vertical skip", role: strictNode.role.value, name: strictNode.name.value }));
+
+  await openMixed({ strict: "", flow: "sequential", long: "" });
+  await drive([{ click: `${VISIBLE} .footer > button:last-child` }]);
+  const stepTwo = `${question}.question-pane[role="region"][aria-label$="2/2"]`;
+  await wait("second step", `document.querySelector(${text(stepTwo)})`);
+  await enterContent("Go to question");
+  await pressEnter();
+  await focused(stepTwo, "strict step two");
+  await insideScroller(`${question}.question-pane[role="region"]`);
+  assert.deepEqual(await terminalIpc(), []);
+  console.log(JSON.stringify({ label: "strict sequential skip", step: 2 }));
+
+  await openMixed({ strict: "", flow: "sequential", long: "" });
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  await evaluate(`(() => {
+    const style = document.createElement("style");
+    style.textContent = ".q-slide-next-leave-active { transition-duration: 30s !important; }";
+    document.head.append(style);
+  })()`);
+  await drive([{ click: `${VISIBLE} .footer > button:last-child` }]);
+  await wait("outgoing step", 'verify.content().querySelector(".q-slide-next-leave-active")');
+  await enterContent("Go to question");
+  await pressEnter();
+  await focused(button, "while the step transition has no mounted focus target");
+  assert.deepEqual(await terminalIpc(), []);
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  console.log(JSON.stringify({ label: "skip during outgoing step", terminalIpc: 0 }));
+
+  for (const members of ["question", "notes", "slow", "failed"]) {
+    await openMixed(members === "question" || members === "notes" ? { members } : { slow: "" });
+    if (members === "slow" || members === "failed") {
+      await evaluate("__ng.addQuestion(1)");
+      await wait("held question", 'verify.content().querySelector(".question-status.status-loading")');
+    }
+    if (members === "failed") {
+      await evaluate("__ng.settleInit('question init failed')");
+      await wait("question init error", 'verify.content().querySelector(".question-status[role=alert]")');
+    }
+    assert.equal(await evaluate(`document.querySelector(${text(button)}) === null`), true, members);
+    await tabIntoContent();
+    await focused(`${content} *`, `${members}: normal content Tab stop`);
+    console.log(JSON.stringify({ label: "no skip", members }));
+  }
 });

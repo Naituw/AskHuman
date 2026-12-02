@@ -155,7 +155,7 @@ describe("request page visits", () => {
     expectDeclarations(["n1"], ["q1", ["n1", "q1"]]);
     expectFrame("q1", existing);
     expectEditing("q1", typing);
-    expect(scroller("q1").firstElementChild?.getAttribute("data-note-member")).toBe("n1");
+    expect(scroller("q1").querySelector(":scope > [data-note-member]")?.getAttribute("data-note-member")).toBe("n1");
     expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
   });
 

@@ -149,7 +149,7 @@ export function groupAddress(element, rawPath) {
     if (element === content) return [visitId, null, "scroller", ""];
     const status = element.closest(`${flatRoots}.question-status`);
     if (status) return [visitId, visitId, "question-status", relativePath(status, element)];
-    for (const [selector, role] of [[".todo-section", "todo"], [".dev-verification", "banner"]]) {
+    for (const [selector, role] of [[".todo-section", "todo"], [".dev-verification", "banner"], [".question-skip", "question-skip"]]) {
       const region = element.closest(`${flatRoots}${selector}`);
       if (region) return [visitId, null, role, relativePath(region, element)];
     }
