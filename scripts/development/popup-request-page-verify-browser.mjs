@@ -136,4 +136,4 @@ await withVite(root, base => withChrome(async ({ send, events, evaluate, navigat
     process.stdout.write(`${JSON.stringify({ order: example.label, anchor: [before.offset, after.offset], scrollTop: [before.scrollTop, after.scrollTop],
       scrollWrites: after.writes.length, selection: after.selection, ipc: actual })}\n`);
   }
-}), { requestPages: true });
+}));

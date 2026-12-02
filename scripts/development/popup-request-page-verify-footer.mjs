@@ -209,4 +209,4 @@ await withVite(root, base => withChrome(async client => {
     log({ scenario: "two real annotations, per-card numbering", captures: 6 });
   }
   assert.deepEqual(errors, []);
-}), { requestPages: true });
+}));

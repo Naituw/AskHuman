@@ -219,4 +219,4 @@ await withVite(root, base => withChrome(async client => {
     process.stdout.write(`${JSON.stringify({ scenario: "frozen confirmation and failed-item retry", lang, theme, calls: received, survivor: "n3", contrast: Number(contrast.toFixed(2)) })}\n`);
   }
   assert.deepEqual(errors, []);
-}), { requestPages: true });
+}));
