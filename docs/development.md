@@ -156,7 +156,9 @@ Current prototypes:
   images, no browser tab needed: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new
   --hide-scrollbars --force-device-scale-factor=2 --window-size=898,840 --virtual-time-budget=6000
   --screenshot=out.png "http://localhost:5180/prototype/popup-request-page.html?scene=page&w=600&h=800"` (the browser
-  window is never narrower than 500 px, so crop the `mini` scene afterwards).
+  window is never narrower than 500 px, so crop the `mini` scene afterwards). The desktop page has shipped, so for the
+  popup trust the real window and its vitest suites (the injected copies in `popup-request-page.html` are only the
+  baseline of the images); the iPhone board is still only this mock.
 
 **Workflow:** iterate UI ideas on the prototype first (cheap, instant feedback, user can review
 in a browser), get the design confirmed, then port to the real views. Keep the prototype in
@@ -169,9 +171,13 @@ Each cell writes normalized DOM, element rectangles, scroll metrics, focus and s
 sequence, and a viewport PNG. The fixture anchors wall time to a fixed epoch and lets it advance with
 the page's monotonic clock so Vue receives bubbling input events. It uses solid window material and
 Chrome's reduced-motion preference, stops caret blinking, and parks the pointer outside the viewport.
+The PNG is taken before the DOM snapshot: the snapshot's synchronous style and layout reads change which
+compositor frame a later screenshot sees, which made the pixels of some cells vary by a few antialiased
+values between otherwise identical runs.
 Compare captures on the same machine with the same Chrome version.
 
-The matrix has **312 cells**, all 720 CSS px high at DPR 2.
+The matrix has **348 cells**, all 720 CSS px high at DPR 2. The first 312 keep their enumeration and fixture inputs
+(a sha256 test pins them), so a capture minus its `inbox.mixed.*` files is still comparable with an older 312-cell capture.
 
 - **160 initial states** span standalone and one-request inbox hosts, light and dark themes, and widths
   of 380, 420, 480, and 600 CSS px. The one-request inbox has no sidebar. The eight forms are `note`,
@@ -184,6 +190,13 @@ The matrix has **312 cells**, all 720 CSS px high at DPR 2.
   `docked`, and `preview` also run in dark theme.
 - **66 note-group and multi-request inbox cells** run at 600 and 900 px with sidebars: the 15 group
   scenarios in light and dark theme, the three `list-*` scenarios in light theme only.
+- **36 session-page cells** (`inbox.mixed.*`: one session's two notes and a one-question free-text question,
+  with another session's question beside them) run in light/English and dark/Chinese variants or in all four
+  theme and language pairs: 16 base cells (sidebar 180 px plus a 6 px separator, viewports 566, 606, 666 and
+  786 px, i.e. main columns of 380, 420, 480 and 600 px), 8 state cells at 900 px (`editing`, `sending`,
+  `cancel-confirm`, `question-init-error`), 4 `mini` cells (the collapsed list at 900 px) and 8
+  `multi-sequential-last` / `multi-vertical-last` cells (a two-question form with the last answer typed, at 606
+  and 900 px).
 
 Scenario names follow `host.form.theme.width.lang.scenario`. The driver settles the page, sends CDP
 keyboard and mouse input, then waits for the target state and for the DOM, scroll, animations, and IPC
@@ -201,6 +214,8 @@ to settle. It sets DOM selection ranges for annotation and emits the mocked conn
 | `group-edge-file-only`, `group-edge-quiet-no-tools`, `group-edge-waiting-error` | A note with only a file, a quiet reply row beside no tools, and a waiting reply bubble with a multi-line send error |
 | `group-edge-sent`, `group-edge-narrow-preview`, `group-edge-hover-focus` | A card while its send is held (`data-sent`), a 210 px main column beside an open preview, and a hovered, keyboard-focused quiet reply |
 | `list-mixed`, `list-hidden-prepared`, `list-collapsed` | A question, two-note group and lone note in the sidebar, an inert hidden successor prepared during a held submission, and the mini list after marking every row for later |
+| `editing`, `sending`, `cancel-confirm`, `question-init-error` | A session page with a reply being written, a page whose second send step is held by the host, the whole-page cancel confirmation, and a question form that failed to load |
+| `mini`, `multi-sequential-last`, `multi-vertical-last` | The collapsed list that keeps a parked request, and a two-question session page after a real Later on the other request and a real Next, with the last answer typed |
 
 ```bash
 node scripts/development/popup-baseline.mjs --out /tmp/rp-baseline/candidate
@@ -212,6 +227,9 @@ node scripts/development/popup-baseline-compare.mjs /tmp/rp-baseline/reference /
 Use a fresh directory under `/tmp/rp-baseline/` for each capture. The script starts Vite automatically,
 and `--url http://localhost:5180` reuses a running server. Both commands accept a substring `--filter`.
 Compare defaults to `dom,rects,scroll,state,pixels`. Missing cells are always reported.
+In the expanded `inbox.mixed.*` cells, which carry a keyboard skip link that renumbers ordinal DOM paths, focus is
+compared through the recorded semantic address when both captures have one (DOM, rectangles, scroll, selection,
+pixels and the ordered IPC stay strict); `--raw-mixed-focus` restores the plain path reading.
 `--ref` uses the current fixture and dependencies with the selected revision's product code.
 The preview IPC responses select DOM renderers. Native macOS window geometry, PDF/Quick Look surfaces
 and input methods require separate verification.
@@ -244,6 +262,35 @@ happens when keyboard focus leaves an open editor of a non-representative note: 
 Shift+Tab lands on the folded reply button. The motion script pauses the entry animations at 0, 120 and 240 ms
 and reads every direct root's opacity and transform. None of them can show what VoiceOver says, how
 WKWebView paints, or how the native PDF layer behaves; try those in the installed app.
+
+### Session pages in a real browser
+
+The session page (a session's notes and its question on one page) has its own smokes. Each starts Vite, drives the
+real `PopupInboxView` and real cores in headless Chrome against a mocked host (the baseline fixture or the live
+prototype with `?verify`), prints one JSON line per step and exits non-zero on the first failed assertion:
+
+```bash
+node scripts/development/popup-request-page-verify-browser.mjs         # a question arriving after notes and a note arriving after the question: reading position, focus, page declarations to the host
+node scripts/development/popup-note-group-verify-scroll.mjs            # the reading position through arrivals and removals
+node scripts/development/popup-request-page-cancel-verify-browser.mjs  # whole-page cancel, keep, retry the failed items
+node scripts/development/popup-request-page-verify-appearance.mjs      # question card head, tools, palette, fade-in, reduced motion (optional filter, e.g. reduce-entry)
+node scripts/development/popup-request-page-verify-footer.mjs          # slow question, key caps, sending lock, per-card annotations, footer geometry (filters: slow, editing, sending, multi, annotations, geometry)
+node scripts/development/popup-request-page-verify-input.mjs           # paste destination, Esc order, find hits, refusal prompt
+node scripts/development/popup-request-page-verify-drop.mjs            # drop destinations, aim highlight, refusals (optional scenario filter)
+node scripts/development/popup-note-group-verify-motion.mjs            # entry animation frame by frame
+node scripts/development/popup-note-group-verify-a11y.mjs              # Tab order, AX tree, skip link (POPUP_A11Y_SHOTS=DIR keeps screenshots)
+POPUP_E4_OUT=DIR node scripts/development/popup-request-page-verify-batches.mjs   # outcome matrix of a whole-page send / cancel against a host fixture that releases responses and terminal events separately
+node scripts/development/popup-request-page-measure-input.mjs          # typing latency and first paint of a note, a question and both on one page, against written budgets
+```
+
+The footer geometry run opens each form (standalone, one-request inbox with and without a sidebar, session page)
+at main widths of 420, 480, 600 and 655 px in both languages, checks that no footer control leaves the footer's
+content box or the window, hits the centre of every control, tabs forward and back, opens the quick-reply menu and the
+annotation popover, arms an away directive, submits once with a trusted click and resizes a page 900 → 606 → 900 px
+(Submit keeps its key cap, the footer gains a row and the scroller gives up exactly that height); when a footer wraps, its
+last row must end at the right inset with only the column gap between neighbours, and a pure-note footer must stay unwrapped.
+`POPUP_FOOTER_SHOTS=DIR` keeps the width-ladder screenshots. It is Chromium only: the native window geometry, the
+real WKWebView paint and input latency, VoiceOver and a real input method still need the installed app.
 
 ### Optional local formatting hook and CI Clippy
 
