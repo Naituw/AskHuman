@@ -21,7 +21,7 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { noteOnGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered } = usePopupContext();
+const { noteOnGroupPage, noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropHint } = usePopupContext();
 
 const state = computed(() => {
   if (!noteOnGroupPage.value) return undefined;
@@ -81,6 +81,7 @@ function onFocusOut(event: FocusEvent) {
     :data-note-end-row="endRow"
     :data-note-reply="noteOnGroupPage ? id : undefined"
     :data-reply-state="state"
+    :data-drop-label="mixedPage ? dropHint : undefined"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
   >

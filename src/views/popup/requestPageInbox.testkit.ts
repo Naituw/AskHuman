@@ -4,23 +4,26 @@ import { afterEach, beforeEach, vi } from "vitest";
 import en from "../../i18n/en";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
+import type { DragPayload } from "./inboxDrop";
 
 const { invoke, events } = vi.hoisted(() => ({
   invoke: vi.fn(),
   events: new Map<string, (event: { payload: unknown }) => void>(),
 }));
-const drag = vi.hoisted(() => ({ handler: null as ((event: { payload: unknown }) => void) | null }));
+const drag = vi.hoisted(() => ({ handler: null as ((event: { payload: DragPayload }) => void) | null,
+  register: vi.fn(), focus: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
   events.set(name, handler);
   return () => events.delete(name);
 }) }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: vi.fn() }) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: drag.focus }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (handler: typeof drag.handler) => {
+  drag.register();
   drag.handler = handler;
   return () => { drag.handler = null; };
 } }) }));
-vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
+vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
 
 export function useRequestPageInbox(presented: boolean) {
   let initialFocus: string | undefined;
@@ -108,6 +111,7 @@ export function useRequestPageInbox(presented: boolean) {
   }
   return { get inbox() { return inbox; }, get initGate() { return initGate; },
     initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, arrive, end, pane, row, select, invoke, events,
+    dragEvent: (payload: DragPayload) => drag.handler!({ payload }), dragRegistration: drag.register, windowFocus: drag.focus,
     drop: (paths: string[]) => drag.handler!({ payload: { type: "drop", paths, position: { x: 300, y: 300 } } }),
   };
 }

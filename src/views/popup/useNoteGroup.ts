@@ -74,6 +74,13 @@ export function useNoteGroup(deps: {
     return row.faceId;
   }
 
+  function dropMember(id: string, sidebar: boolean): string {
+    const row = rowFor(id);
+    if (!row?.askId) return dropDestination(id);
+    if (sidebar || page.value !== row) return row.askId;
+    return focusedOpenReply()?.id ?? row.askId;
+  }
+
   // ---- The reply slots (H5): one card's field is open at a time ----
   const rawOpen = ref<string | null>(null);
   /** The user chose a field (pressed a row, or was writing in one when the page formed): the default no longer moves. */
@@ -83,7 +90,7 @@ export function useNoteGroup(deps: {
     const id = openId.value;
     if (id === null) return;
     const port = notePort(id)!;
-    if (port.replyActivity(document.activeElement) !== null) return port;
+    if (port.replyActivity(document.activeElement) !== null) return { id, port };
   }
 
   /** The control a card's reply slot offers to the keyboard in the state it is in: its quiet row, or its bubble's edit button. */
@@ -404,8 +411,9 @@ export function useNoteGroup(deps: {
         return true;
       },
       routeNotePaste: (event, onRefused) => {
-        const port = focusedOpenReply();
-        if (!port) return false;
+        const reply = focusedOpenReply();
+        if (!reply) return false;
+        const { port } = reply;
         void port.paste(event, () => onRefused(port.state.heading.value.excerpt));
         return true;
       },
@@ -435,6 +443,6 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropDestination, focusBack, openId, cancellationMembers,
+  return { rowFor, rowOf, page, linkFor, forget, dropMember, focusBack, openId, cancellationMembers,
     reserveCancel: () => { running.value = true; }, releaseSend: () => { running.value = false; } };
 }

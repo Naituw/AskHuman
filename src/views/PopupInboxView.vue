@@ -33,7 +33,7 @@ import { answerTransition, transitionClock, type CompletionFeedback, type InboxM
 import { formAnimation, measureMini, type FormAnimation, type FormChange } from "./popup/inboxMini";
 import { acceptsFiles, DRAG, type DropReport } from "./popup/inboxDrop";
 import { addedCount, createDragLog, describeIgnored, describeResult, NOTICE_MS, resultLog, type DropWords } from "./popup/dropFeedback";
-import { useInboxDrop } from "./popup/useInboxDrop";
+import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
 
 const { t } = useI18n();
 const layoutReview = new URLSearchParams(location.search).get("layoutReview") === "1";
@@ -451,6 +451,11 @@ let carrying = false;
 const droppable = computed<Set<string>>(() => new Set(requests.value
   .filter(r => acceptsFiles(r) && !terminals.has(r.requestId) && r.requestId !== drop.source.value)
   .map(r => r.requestId)));
+function droppableRows() {
+  return new Set(projection.value.projects.flatMap(project => project.rows
+    .filter(row => droppable.value.has(noteGroup.dropMember(row.representativeId, true)))
+    .map(row => row.representativeId)));
+}
 /** The request one of whose own attachments is being dragged out of the window, if any. */
 function draggingOutOf(): string | null {
   for (const [id, receiver] of receivers) if (receiver.draggingOut()) return id;
@@ -481,6 +486,12 @@ function reportDrop(report: DropReport) {
 const drop = useInboxDrop({
   root: () => root.value, layout: () => allocation.value, view: () => view.value, active: () => active.value,
   blocked: () => blocked.value, fallback: () => model.defaultOpenTarget(collapseState()),
+  destination: hit => {
+    const id = noteGroup.dropMember(hit.id, hit.kind === "row");
+    // A receiver that has never been mounted starts at its first question.
+    const question = hit.kind === "card" && id === hit.id ? hit.question : receivers.get(id)?.currentQuestion() ?? 0;
+    return { id, question };
+  },
   accepts: id => !terminals.has(id) && droppable.value.has(id),
   draggingOut: draggingOutOf,
   receiver: id => receivers.get(id),
@@ -628,8 +639,9 @@ function scopeFor(id: string): PopupScope {
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
       // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
       dropAim: computed<DropAim | null>(() => {
-        const hit = drop.aim.value;
-        return hit && hit.id === id && hit.kind !== "row" ? { question: hit.kind === "card" ? hit.question : null } : null;
+        const aim = drop.aim.value;
+        return aim && aim.destination.id === id && aim.hit.kind !== "row"
+          ? { question: aim.destination.question, card: aim.hit.kind === "card" && aim.hit.id === id } : null;
       }),
       completion: computed(() => motion.value?.from === id ? motion.value.completion : null),
       nativePreviewBlocked: computed(() => {
@@ -967,9 +979,7 @@ function say(message: string, level: "info" | "warn" = "info") {
 // A drop (C32): the files go to the question the pointer was on (a card), else the one the request is on; then the request
 // that received them is shown, with the window in front and focused, so that leaving AskHuman afterwards shrinks a peek (C23).
 // Whatever comes of the files is told to the user and logged (§6.9), including when nothing could be attached.
-async function deliverDrop(requested: string, paths: string[], question: number | null, landed: DropLogTarget, own: boolean) {
-  // A session's notes that are one page take the files into the note being written in, else the newest one (H11).
-  const id = noteGroup.dropDestination(requested);
+async function deliverDrop({ id, question }: DropDestination, paths: string[], landed: DropLogTarget, own: boolean) {
   dragLog.end();
   const log = (fields: Omit<DropLogEntry, "action">) => dragLog.send({ ...fields, action: "drop", paths, target: landed, requestId: id, ...(own ? { own } : {}) });
   const request = requests.value.find(r => r.requestId === id);
@@ -982,19 +992,18 @@ async function deliverDrop(requested: string, paths: string[], question: number 
     log({ outcome: gone ? "request_gone" : "no_receiver" });
     return;
   }
-  const target = question ?? receiver.currentQuestion();
-  const result = await receiver.acceptDrop(paths, target);
+  const result = await receiver.acceptDrop(paths, question);
   log(resultLog(result));
   if (terminals.has(id)) return;
   const several = request.interaction.type === "ask" && request.interaction.request.questions.length > 1;
-  const told = describeResult(result, dropWords(), { title, question: several ? target : null, announce: addedCount(result) > 0 });
+  const told = describeResult(result, dropWords(), { title, question: several ? question : null, announce: addedCount(result) > 0 });
   if (told) say(told.text, told.level);
   await enqueue(() => revealDropped(id));
 }
 async function revealDropped(id: string) {
   if (terminals.has(id) || !requests.value.some(r => r.requestId === id) || blocked.value) return;
   // Already open: nothing to switch to, only the focus to take.
-  if (active.value === id && view.value === "expanded") await getCurrentWindow().setFocus();
+  if (view.value === "expanded" && visitKeyOf(id) === presentedVisit()) await getCurrentWindow().setFocus();
   else await select(id, true, false, true);
 }
 function toggleReviewSidebar() {
@@ -1758,7 +1767,7 @@ onBeforeUnmount(() => {
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
     <InboxSidebar v-if="renderedSidebar" :projects="projection.projects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
-      :droppable="droppable" :drop-target="drop.aim.value?.kind === 'row' ? drop.aim.value.id : null" :dwell="drop.dwell.value"
+      :droppable="droppableRows()" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->

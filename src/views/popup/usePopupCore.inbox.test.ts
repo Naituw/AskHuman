@@ -243,7 +243,7 @@ describe("an inbox request whose window routes the drops", () => {
     const { ctx, aim } = await routed({ questions: 3, vertical: true });
     expect(ctx.dropTargetQ.value).toBeNull();
     expect(ctx.dropCardLabel.value).toBeUndefined();
-    aim.value = { question: 2 };
+    aim.value = { question: 2, card: true };
     expect(ctx.dropTargetQ.value).toBe(2);
     expect(ctx.dropCardLabel.value).toBe("Release to add to question 3");
     expect(ctx.dropHint.value).toBeNull();
@@ -254,10 +254,11 @@ describe("an inbox request whose window routes the drops", () => {
   it("frames the whole answer area when the page aims at the request and not at a card", async () => {
     const { ctx, aim } = await routed({ questions: 3, vertical: false });
     expect(ctx.dropHint.value).toBeNull();
-    aim.value = { question: null };
+    aim.value = { question: 0, card: false };
     expect(ctx.dropTargetQ.value).toBeNull();
     expect(ctx.dropHint.value).toBe("Release to add to question 1");
     ctx.setActive(1, false);
+    aim.value = { question: 1, card: false };
     expect(ctx.dropHint.value).toBe("Release to add to question 2");
     aim.value = null;
     expect(ctx.dropHint.value).toBeNull();
@@ -265,7 +266,7 @@ describe("an inbox request whose window routes the drops", () => {
 
   it("names the request rather than a question when there is only one", async () => {
     const { ctx, aim } = await routed({ questions: 1 });
-    aim.value = { question: null };
+    aim.value = { question: 0, card: false };
     expect(ctx.dropHint.value).toBe("Release to add to this request");
   });
 

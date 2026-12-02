@@ -18,6 +18,8 @@ import type { DropReceiver, InboxLayout } from "./usePopupCore";
 
 type Point = [number, number];
 type Probe = DropHit | "preview" | null;
+export interface DropDestination { id: string; question: number }
+interface DropAim { hit: DropHit; destination: DropDestination }
 
 export interface InboxDropEnv {
   root: () => HTMLElement | null;
@@ -29,6 +31,7 @@ export interface InboxDropEnv {
   blocked: () => boolean;
   /** The request the small window would open on its own. */
   fallback: () => string | null;
+  destination: (hit: DropHit) => DropDestination;
   /**
    * Whether a request can take the files being dragged: it has somewhere to put them (a confirmation or a select-only
    * request has not), and they are not its own attachment.
@@ -40,10 +43,10 @@ export interface InboxDropEnv {
   /** Open a request: the small window expands onto it, an open window switches its body. Resolves once the window has settled. */
   open: (id: string) => Promise<void>;
   /**
-   * Hand the files to a request (question null: the one it is on) and show it. `target` is what they landed on, for the
+   * Hand the files to a resolved request and question and show it. `target` is what they landed on, for the
    * log; `own` that they are an attachment of another request of this window.
    */
-  deliver: (id: string, paths: string[], question: number | null, target: DropLogTarget, own: boolean) => Promise<void>;
+  deliver: (destination: DropDestination, paths: string[], target: DropLogTarget, own: boolean) => Promise<void>;
   /** The drag starts or leaves, or a drop is turned away: the page tells the user about it and logs it. */
   report: (report: DropReport) => void;
   /** The drag opened the window and gave up: shrink it back (only a window with nothing left to answer does). */
@@ -55,7 +58,7 @@ export function useInboxDrop(env: InboxDropEnv) {
   /** Files are being dragged over the window. */
   const dragging = ref(false);
   /** What a drop would land on right now, when that request can take files: a row, a question card, or the open body. */
-  const aim = ref<DropHit | null>(null);
+  const aim = ref<DropAim | null>(null);
   /** The request a running wait will open, and how long the wait is. */
   const dwell = ref<{ id: string; ms: number } | null>(null);
   /** The request the dragged files are an attachment of, when the user took them out of one of the window's requests (R17). */
@@ -108,8 +111,14 @@ export function useInboxDrop(env: InboxDropEnv) {
   }
   /** Aim at what is lit for `hit`. Pointer moves come every few ms; only a change of target reaches the page's state. */
   function lightUp(hit: Probe) {
-    const next = hit && hit !== "preview" && env.accepts(hit.id) ? hit : null;
-    if (!sameHit(aim.value, next)) aim.value = next;
+    let next: DropAim | null = null;
+    if (hit && hit !== "preview") {
+      const destination = env.destination(hit);
+      if (env.accepts(destination.id)) next = { hit, destination };
+    }
+    const previous = aim.value;
+    if (!sameHit(previous?.hit ?? null, next?.hit ?? null) || previous?.destination.id !== next?.destination.id
+        || previous?.destination.question !== next?.destination.question) aim.value = next;
   }
 
   /**
@@ -179,7 +188,7 @@ export function useInboxDrop(env: InboxDropEnv) {
 
   async function drop(paths: string[], position: { x: number; y: number }) {
     const { hit } = probe(position);
-    const aimed = aim.value;
+    const aimed = aim.value?.hit;
     const collapsed = env.view() === "collapsed";
     const from = source.value;
     const own = from !== null;
@@ -196,15 +205,18 @@ export function useInboxDrop(env: InboxDropEnv) {
     }
     // Not on a row or a card: the open request (for the small window, the one it would open).
     const target = hit ?? aimed;
-    const id = target?.id ?? (collapsed ? env.fallback() : env.active());
     const landed: DropLogTarget = target?.kind ?? "none";
     // Nothing is dropped silently any more: every way of not delivering is told to the user and written to the log.
-    if (!id) { turnedAway("no_target", null, landed); return; }
+    const fallback = target ? null : collapsed ? env.fallback() : env.active();
+    const hitToResolve = target ?? (fallback === null ? null : { kind: "body" as const, id: fallback });
+    if (!hitToResolve) { turnedAway("no_target", null, landed); return; }
+    const destination = env.destination(hitToResolve);
+    const { id } = destination;
     // An attachment goes to any request but the one it came from, which has it already.
     if (id === from) { turnedAway("own_drag_out", id, landed); return; }
     if (!paths.length) { turnedAway("no_paths", id, landed); return; }
     if (!env.accepts(id)) { turnedAway("not_accepting", id, landed); return; }
-    await env.deliver(id, paths, target?.kind === "card" ? target.question : null, landed, own);
+    await env.deliver(destination, paths, landed, own);
   }
 
   async function handle(payload: DragPayload) {
