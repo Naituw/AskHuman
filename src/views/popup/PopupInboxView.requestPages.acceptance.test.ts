@@ -57,7 +57,7 @@ describe("request pages with the default inbox assembly", () => {
     expect(rows()).toEqual(["q", ...otherRows]);
     expect(current()).toBe("q");
     expect(row("q").attributes("aria-current")).toBe("true");
-    expect(row("q").get(".inbox-kind").text()).toBe(`+${notes.length} notes`);
+    expect(row("q").get(".inbox-kind").text()).toBe(notes.length === 1 ? "+1 note" : `+${notes.length} notes`);
     expect(cards("q")).toEqual([...notes, "q"]);
   }
 
