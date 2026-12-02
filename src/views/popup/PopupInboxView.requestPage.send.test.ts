@@ -1,6 +1,6 @@
 import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isMac } from "../../lib/platform";
+import { isMac, primaryShortcutLabel } from "../../lib/platform";
 import type { AskRequest, PopupInboxRequest, PopupInit } from "../../lib/types";
 import { permission } from "./pageProjection.testkit";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
@@ -14,6 +14,7 @@ function form(item: PopupInboxRequest): AskRequest {
   return item.interaction.request;
 }
 const primary = { [isMac ? "metaKey" : "ctrlKey"]: true };
+const sendHint = primaryShortcutLabel("enter");
 function press(target: EventTarget, init: KeyboardEventInit) {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
   target.dispatchEvent(event);
@@ -108,7 +109,8 @@ describe("mixed page sends from the real footer", () => {
   const preset = (index = 0) => pane("q").get<HTMLButtonElement>(`[data-item="preset-${index}"]`);
 
   async function annotate(id: string, text: string) {
-    const body = pane("q").get(`[data-annotation-root][data-note-member="${id}"]`).element;
+    const member = `[data-note-member="${id}"]`;
+    const body = pane("q").get(`${member}[data-annotation-root], ${member} [data-annotation-root]`).element;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const textNode = walker.nextNode()!;
     const range = document.createRange();
@@ -132,6 +134,167 @@ describe("mixed page sends from the real footer", () => {
       window.getSelection()!.removeAllRanges();
     }
   }
+
+  it.each(["single", "multi", "armed", "multi armed"])("shows one visit's %s sending state throughout the batch", async kind => {
+    const host = holdSubmissions(rig);
+    const q = kind.startsWith("multi") ? threeQuestions() : askToSend("q", 3);
+    const otherNote = noteToSend("b1", 4);
+    otherNote.agentSessionId = "other";
+    const other = askToSend("b", 5, { agentSessionId: "other" });
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), q, otherNote, other);
+    if (kind.startsWith("multi")) {
+      const last = pane("q").get('.q-card[data-q-index="2"]');
+      await last.trigger("mousedown");
+      await last.get("textarea").setValue("answer to Q");
+    } else await qField().setValue("answer to Q");
+    if (kind.endsWith("armed")) {
+      await pane("q").get(".qr-trigger:not(.an-chip)").trigger("click");
+      await pane("q").get('[data-item="mute"]').trigger("click");
+    }
+    await send();
+    expect(host.calls).toEqual([received(1, "n1")]);
+    expect(button().text()).toBe("Sending…");
+    expect(button().element.disabled).toBe(true);
+    expect(pane("q").get<HTMLButtonElement>(".btn-later").element.disabled).toBe(true);
+    await rig.select("b");
+    expect(button("b").text()).toMatch(/^Send/);
+    expect(pane("b").get<HTMLButtonElement>(".btn-later").element.disabled).toBe(false);
+
+    await host.settle("n1");
+    await host.settle("n2");
+    await host.settle("q");
+    expect(host.ids()).toEqual(["n1", "n2", "q"]);
+    await rig.select("q");
+    expect(button().text()).toBe("Sending…");
+    expect(pane("q").get<HTMLButtonElement>(".btn-later").element.disabled).toBe(true);
+    await host.terminal("n1", "popup", "sent");
+    await host.terminal("n2", "popup", "sent");
+    await host.terminal("q", "popup", "sent");
+  });
+
+  it.each(["single", "multi", "armed"])("locks %s quick reply only on the sending visit and releases it on failure", async kind => {
+    const host = holdSubmissions(rig);
+    const q = kind === "multi" ? threeQuestions() : askToSend("q", 3);
+    const otherNote = noteToSend("b1", 4);
+    otherNote.agentSessionId = "other";
+    const other = askToSend("b", 5, { agentSessionId: "other" });
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), q, otherNote, other);
+    if (kind === "multi") {
+      const last = pane("q").get('.q-card[data-q-index="2"]');
+      await last.trigger("mousedown");
+      await last.get("textarea").setValue("answer to Q");
+    } else await qField().setValue("answer to Q");
+    if (kind === "armed") {
+      await openPresets();
+      await pane("q").get('[data-item="mute"]').trigger("click");
+    }
+    const trigger = (id: string) => pane(id).get<HTMLButtonElement>(".qr-trigger");
+    const menuOpen = (id: string) => pane(id).find(".qr-menu").exists();
+    await send();
+    expect(host.calls).toEqual([received(1, "n1")]);
+    key(document.activeElement!, "k");
+    await flushPromises();
+    expect({ disabled: trigger("q").element.disabled, menuOpen: menuOpen("q") }).toEqual({ disabled: true, menuOpen: false });
+
+    await rig.select("b");
+    expect(trigger("b").element.disabled).toBe(false);
+    key(document.activeElement!, "k");
+    await flushPromises();
+    expect(menuOpen("b")).toBe(true);
+    await rig.select("q");
+    expect(trigger("q").element.disabled).toBe(true);
+    await host.settle("n1", "note delivery refused");
+    expect(trigger("q").element.disabled).toBe(false);
+    key(document.activeElement!, "k");
+    await flushPromises();
+    expect(menuOpen("q")).toBe(true);
+    expect(host.calls).toEqual([received(1, "n1")]);
+  });
+
+  it("shows the send key only when the question can be sent and a note does not own it", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), askToSend("q", 2));
+    expect(button().element.disabled).toBe(true);
+    expect(button().find("kbd").exists()).toBe(false);
+    await qField().setValue("Q can send");
+    expect(button().get("kbd").text()).toBe(sendHint);
+    const field = (await fill("n1", "")).element;
+    field.focus();
+    await flushPromises();
+    expect(button().find("kbd").exists()).toBe(true);
+    await fill("n1", "N can finish");
+    expect(button().find("kbd").exists()).toBe(false);
+    expect(pane("q").get(".ng-finish kbd").text()).toBe(sendHint);
+    qField().element.focus();
+    await flushPromises();
+    expect(button().find("kbd").exists()).toBe(true);
+    expect(pane("q").find(".ng-finish kbd").exists()).toBe(false);
+    expect(host.calls).toEqual([]);
+  });
+
+  it.each(["single", "multi"])("lists both cards' numbered annotations in the %s footer and routes by card", async kind => {
+    const host = holdSubmissions(rig);
+    const q = kind === "single" ? askToSend("q", 3) : threeQuestions();
+    form(q).annotatable = true;
+    form(q).message = { text: kind === "single" ? "" : "Question message for the list", files: [] };
+    await rig.mountInbox(noteToSend("n1", 1), q);
+    await pane("q").get(`[data-note-member="q"] textarea`).setValue("answer to Q");
+    await annotate("n1", "note annotation");
+    await annotate("q", "question annotation");
+    const chip = () => pane("q").get(".an-chip");
+    const listRows = () => pane("q").findAll(".an-list .an-row");
+    expect(chip().get(".an-count").text()).toBe("2");
+    await chip().trigger("click");
+    const groups = pane("q").findAll(".an-list [data-annotation-card]");
+    expect(groups.map(group => group.attributes("data-annotation-card"))).toEqual(["n1", "q"]);
+    expect(groups.map(group => group.get(".an-card-excerpt").text())).toEqual([
+      "Note n1", kind === "single" ? "Which?" : "Question message for the list",
+    ]);
+    expect(listRows().map(row => row.get(".an-num").text())).toEqual(["1", "1"]);
+
+    const marks = pane("q").findAll(".an-mark");
+    expect(marks.map(mark => mark.attributes("data-annotation-id"))).toEqual(["1", "1"]);
+    const located = vi.mocked(Element.prototype.scrollIntoView);
+    located.mockClear();
+    await listRows()[1].trigger("click");
+    expect(located.mock.contexts).toContain(marks[1].element);
+    expect(located.mock.contexts).not.toContain(marks[0].element);
+    await listRows()[1].findAll("button")[0].trigger("click");
+    const editor = pane("q").get<HTMLTextAreaElement>(".an-editor textarea");
+    expect(editor.element.value).toBe("question annotation");
+    await chip().trigger("click");
+    expect(listRows()).toHaveLength(0);
+    await editor.setValue("edited question annotation");
+    key(editor.element, "Enter");
+    await flushPromises();
+    expect(pane("q").find(".an-editor").exists()).toBe(false);
+    expect(host.calls).toEqual([]);
+    await chip().trigger("click");
+    expect(listRows().map(row => row.get(".an-row-text").text())).toEqual(["note annotation", "edited question annotation"]);
+    key(listRows()[1].element, "Enter");
+    await flushPromises();
+    expect(host.calls).toEqual([]);
+    press(listRows()[1].element, { key: "Escape" });
+    await flushPromises();
+    expect(listRows()).toHaveLength(0);
+    await chip().trigger("click");
+    await listRows()[1].findAll("button")[1].trigger("click");
+    expect(listRows().map(row => row.get(".an-row-text").text())).toEqual(["note annotation"]);
+    await listRows()[0].findAll("button")[0].trigger("click");
+    const noteEditor = pane("q").get<HTMLTextAreaElement>(".an-editor textarea");
+    await noteEditor.setValue("unfinished text from a note");
+    press(noteEditor.element, { key: "Escape" });
+    await flushPromises();
+    expect(pane("q").find(".an-editor").exists()).toBe(false);
+    await chip().trigger("click");
+    expect(listRows()[0].get(".an-row-text").text()).toBe("note annotation");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    key(listRows()[0].element, "w");
+    clock.mockRestore();
+    await flushPromises();
+    expect(rig.inbox.find(".inbox-close-dialog").exists()).toBe(true);
+    expect(host.calls).toEqual([]);
+  });
 
   it.each(["note first", "question first"])("sends each card's own wire payload once, %s", async order => {
     const q = askToSend("q", 5);
@@ -383,6 +546,9 @@ describe("mixed page sends from the real footer", () => {
     await flushPromises();
     await openPresets();
     preset().element.click();
+    expect(host.calls).toEqual([received(1, "n1")]);
+    await flushPromises();
+    expect(pane("q").find(".qr-menu").exists()).toBe(false);
     await expectBatch(host, received(1, "n1"), received(2, "n2"), questionReply(3, "A preset"));
   });
 
@@ -412,6 +578,10 @@ describe("mixed page sends from the real footer", () => {
     for (const [index, text] of ["first answer", "second answer", "third answer"].entries()) {
       expect(pane("q").get(".q-label").text()).toContain(`${index + 1}/3`);
       await qField().setValue(text);
+      const keyCaps = pane("q").findAll(".footer button")
+        .filter(button => button.findAll("kbd").some(badge => badge.text() === (bare ? "↵" : sendHint)));
+      expect(keyCaps.map(button => button.text().replace(bare ? "↵" : sendHint, "").trim()))
+        .toEqual([index < 2 ? "Next" : "Submit"]);
       press(qField().element, { key: "Enter", ...(bare ? {} : primary) });
       await flushPromises();
       if (index < 2) expect(host.calls).toEqual([]);
@@ -463,6 +633,91 @@ describe("mixed page sends from the real footer", () => {
     expect(scrollTo).toHaveBeenCalledTimes(3);
   });
 
+  it("updates a vertical footer's send key from the real viewport and next target", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), threeQuestions());
+    const scroller = pane("q").get<HTMLElement>(".content").element;
+    const card = (i: number) => pane("q").get(`.q-card[data-q-index="${i}"]`);
+    const hints = () => pane("q").findAll(".footer button")
+      .filter(button => button.findAll("kbd").some(badge => badge.text() === sendHint))
+      .map(button => button.text().replace(sendHint, "").trim());
+    const scrollTo = vi.fn(({ top }: { top: number }) => { scroller.scrollTop = top; });
+    Object.defineProperties(scroller, { clientHeight: { value: 300 }, scrollHeight: { value: 1800 }, scrollTo: { value: scrollTo } });
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+    for (const [index, top] of [450, 775, 1100].entries()) {
+      vi.spyOn(card(index).element, "getBoundingClientRect")
+        .mockImplementation(() => new DOMRect(0, top - scroller.scrollTop, 400, 100));
+    }
+    async function scroll(top: number) {
+      scroller.scrollTop = top;
+      scroller.dispatchEvent(new Event("scroll"));
+      await flushPromises();
+    }
+
+    await scroll(30);
+    expect(hints()).toEqual([]);
+    await scroll(434);
+    expect(hints()).toEqual(["Next"]);
+    await card(1).trigger("mousedown");
+    expect(hints()).toEqual([]);
+    await card(0).trigger("mousedown");
+    expect(hints()).toEqual(["Next"]);
+    await card(1).get("textarea").setValue("second answered");
+    expect(hints()).toEqual([]);
+    await card(2).trigger("mousedown");
+    await card(2).get("textarea").setValue("third answered");
+    await scroll(1084);
+    expect(hints()).toEqual(["Submit"]);
+    await scroll(20);
+    expect(hints()).toEqual([]);
+    expect(host.calls).toEqual([]);
+  });
+
+  it("does not draw a submit key on an armed button until the last sequential question", async () => {
+    configureQuestion({ verticalQuestions: false });
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), threeQuestions());
+    await openPresets();
+    await pane("q").get('[data-item="mute"]').trigger("click");
+    for (const step of [1, 2]) {
+      expect(pane("q").get(".q-label").text()).toContain(`${step}/3`);
+      expect(pane("q").find(".qr-send kbd").exists()).toBe(false);
+      key(qField().element, "Enter");
+      await flushPromises();
+      expect(host.calls).toEqual([]);
+    }
+    expect(pane("q").get(".qr-send kbd").text()).toBe(sendHint);
+    key(qField().element, "Enter");
+    await expectBatch(host, received(1, "n1"), ipc(2, "q", {
+      answers: [answer(), answer(), answer()], directive: { kind: "mute", scope: "session" },
+    }));
+  });
+
+  it("removes the Next key when its button becomes disabled in the question step", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), threeQuestions());
+    const scroller = pane("q").get<HTMLElement>(".content").element;
+    Object.defineProperty(scroller, "clientHeight", { value: 300 });
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+    const first = pane("q").get('.q-card[data-q-index="0"]');
+    const last = pane("q").get('.q-card[data-q-index="2"]');
+    vi.spyOn(first.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 10, 400, 100));
+    await last.trigger("mousedown");
+    await last.get("textarea").setValue("answer");
+    await first.trigger("mousedown");
+    const next = () => pane("q").findAll<HTMLButtonElement>(".footer > button").find(control => control.text().startsWith("Next"))!;
+    const submit = () => pane("q").findAll<HTMLButtonElement>(".footer > button").find(control => control.text().startsWith("Submit"))!;
+    expect(next().get("kbd").text()).toBe(sendHint);
+    expect(submit().find("kbd").exists()).toBe(false);
+    submit().element.click();
+    await flushPromises();
+    expect(next().get("kbd").text()).toBe(sendHint);
+    await host.settle("n1");
+    expect(next().element.disabled).toBe(true);
+    expect(next().find("kbd").exists()).toBe(false);
+    await host.settle("q", "test stop");
+  });
+
   it.each(["text", "only an image", "only a file"])("finishes the focused note reply with %s without sending", async content => {
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation((command, ...args) => command === "popup_drop_read_image" ? Promise.resolve(pic) : original(command, ...args));
@@ -479,6 +734,8 @@ describe("mixed page sends from the real footer", () => {
     }
     expect(document.activeElement).toBe(field);
     expect(reply().attributes("data-reply-state")).toBe("typing");
+    expect(reply().find(".ng-finish kbd").exists()).toBe(true);
+    expect(button().find("kbd").exists()).toBe(false);
     key(field, "Enter");
     await flushPromises();
     expect(host.calls).toEqual([]);
@@ -829,7 +1086,7 @@ describe("mixed page sends from the real footer", () => {
     await seed(askToSend("b", 4, { agentSessionId: "other" }));
     await rig.inbox.get('.inbox-entry:has([data-inbox-row="b"]) .flag-archive').trigger("click");
     await send();
-    await pane("q").get(".btn-later").trigger("click");
+    await rig.inbox.get('.inbox-entry:has([data-inbox-row="q"]) .flag-archive').trigger("click");
     await flushPromises();
     const root = rig.inbox.get(".inbox-root");
     expect(root.attributes("data-view")).toBe("collapsed");
@@ -851,7 +1108,7 @@ describe("mixed page sends from the real footer", () => {
     const host = holdSubmissions(rig);
     await seed();
     await send();
-    if (view === "collapsed") await pane("q").get(".btn-later").trigger("click");
+    if (view === "collapsed") await rig.inbox.get('.inbox-entry:has([data-inbox-row="q"]) .flag-archive').trigger("click");
     await flushPromises();
     expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe(view);
     await finishNotes(host);
@@ -1089,7 +1346,7 @@ describe("mixed page sends from the real footer", () => {
     await seed(askToSend("b", 4, { agentSessionId: "other" }));
     await rig.inbox.get('.inbox-entry:has([data-inbox-row="b"]) .flag-archive').trigger("click");
     await send();
-    await pane("q").get(".btn-later").trigger("click");
+    await rig.inbox.get('.inbox-entry:has([data-inbox-row="q"]) .flag-archive').trigger("click");
     await flushPromises();
     await finishNotes(host);
     const root = rig.inbox.get(".inbox-root");

@@ -1,6 +1,6 @@
 import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { isMac } from "../../lib/platform";
+import { isMac, primaryShortcutLabel } from "../../lib/platform";
 import type { PopupInboxRequest } from "../../lib/types";
 import { note, question } from "./pageProjection.testkit";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
@@ -74,8 +74,12 @@ describe("request page visits", () => {
     return { existing, navbar, typing, init };
   }
 
-  function expectNoQuestionActions() {
-    expect(pane("q1").find(".footer").exists()).toBe(false);
+  function expectNoQuestionActions(label = "Send") {
+    const current = pane("q1");
+    const buttons = current.findAll<HTMLButtonElement>(".footer button");
+    expect(buttons.map(button => [button.text(), button.element.disabled])).toEqual([[label, true]]);
+    expect(current.find(".footer kbd").exists()).toBe(false);
+    buttons[0].element.click();
     expect(pane("q1").find(".composer-dock").exists()).toBe(false);
     expect(pane("q1").find(".todo-section").exists()).toBe(false);
     expect(pane("q1").findComponent(ArmedDirectiveBar).exists()).toBe(false);
@@ -328,6 +332,19 @@ describe("request page visits", () => {
     expectEditing("n1", typing);
   });
 
+  it("shows only a disabled Submit while a multi-question form loads", async () => {
+    await mountInbox(note("n1", 1));
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    await arrive(verticalAsk("q1", 2));
+    expectNoQuestionActions("Submit");
+    init.release();
+    await flushPromises();
+    expect(pane("q1").findAll(".footer button").map(button => button.text())).toEqual(
+      expect.arrayContaining([expect.stringContaining("Next")]),
+    );
+  });
+
   it("shows the full loading state when the last ready note leaves", async () => {
     await mountInbox(note("n1", 1));
     const init = deferred();
@@ -338,6 +355,7 @@ describe("request page visits", () => {
     expect(pane("q1").find(".popup-status .status-loading").exists()).toBe(true);
     expect(pane("q1").get(".popup-status .status-loading").text()).toBe("Loading…");
     expect(pane("q1").find(".content").exists()).toBe(false);
+    expect(pane("q1").find(".footer").exists()).toBe(false);
 
     init.release();
     await flushPromises();
@@ -584,12 +602,12 @@ describe("request page visits", () => {
       if (this.matches(".composer-dock")) return new DOMRect(0, 240, 400, 60);
       return new DOMRect();
     });
-    async function dock(field: HTMLTextAreaElement, content: Element) {
-      content.scrollTop = 120;
+    async function dock(field: HTMLTextAreaElement, content: Element, scrolledBy = 60) {
+      content.scrollTop = 60 + scrolledBy;
       field.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       await flushPromises();
-      homeTop = 290;
-      content.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+      homeTop = 230 + scrolledBy;
+      content.dispatchEvent(new WheelEvent("wheel", { deltaY: -scrolledBy, bubbles: true }));
       content.scrollTop = 60;
       content.dispatchEvent(new Event("scroll"));
       await flushPromises();
@@ -662,6 +680,35 @@ describe("request page visits", () => {
       expect(targets).toHaveLength(1);
       expect(targets[0].element.id).toBe(targetId);
       expect(targets[0].element.contains(field.element)).toBe(true);
+    } finally { restore(); }
+  });
+
+  it("shows Next and advances from the focused dock of a fully offscreen question", async () => {
+    const { dock, restore } = mockQuestionDock();
+    try {
+      await mountInbox(note("n1", 1), verticalAsk("q1", 2));
+      const content = scroller("q1");
+      const first = pane("q1").get('.q-card[data-q-index="0"]');
+      const second = pane("q1").get('.q-card[data-q-index="1"]');
+      const editor = first.get<HTMLTextAreaElement>("textarea");
+      const next = () => pane("q1").findAll(".footer > button").find(button => button.text().startsWith("Next"))!;
+      Object.defineProperties(content, { clientHeight: { value: 300 }, scrollTo: { value: vi.fn() } });
+      Object.defineProperty(first.element, "getBoundingClientRect", {
+        value: () => new DOMRect(0, 375 - content.scrollTop, 400, 200),
+      });
+      editor.element.focus();
+      await editor.setValue("Continue to the next question");
+      await dock(editor.element, content, 250);
+      expect(first.element.getBoundingClientRect().top).toBeGreaterThanOrEqual(content.getBoundingClientRect().bottom);
+      expect(pane("q1").get(".composer-dock-target").element.contains(editor.element)).toBe(true);
+      expect(document.activeElement).toBe(editor.element);
+      const badges = next().findAll("kbd").map(badge => badge.text());
+
+      shortcut("Enter", editor.element);
+      await flushPromises();
+      expect(document.activeElement).toBe(second.get("textarea").element);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "submit_popup")).toEqual([]);
+      expect(badges).toEqual([primaryShortcutLabel("enter")]);
     } finally { restore(); }
   });
 

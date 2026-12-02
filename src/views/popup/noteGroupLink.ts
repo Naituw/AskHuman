@@ -49,6 +49,7 @@ interface GroupMemberState {
 
 export interface NoteGroupCardState extends GroupMemberState {
   replyFilled: Readonly<Ref<boolean>>;
+  focusedReplyActivity: Readonly<Ref<"idle" | "editing" | null>>;
   typed: Readonly<Ref<boolean>>;
   action: Readonly<Ref<NoteAction>>;
 }
@@ -135,6 +136,8 @@ export interface NoteGroupLink {
   /** This request is one of the displayed page's notes. */
   readonly onNotePage: Readonly<Ref<boolean>>;
   readonly mixedSend: Readonly<Ref<boolean>>;
+  readonly mixedPage: Readonly<Ref<boolean>>;
+  readonly mixedFinishId: Readonly<Ref<string | null>>;
   canSendPage(intent: SendIntent): boolean;
   sendMixed(intent: SendIntent): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */

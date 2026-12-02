@@ -187,6 +187,7 @@ export interface PopupScope {
   group?: NoteGroupLink;
   groupKind?: "note" | "ask";
   batchError?: Readonly<Ref<string | undefined>>;
+  mixedPageSending?: Readonly<Ref<boolean>>;
   clearBatchError?: () => void;
   pageCancelCovered?: Readonly<Ref<boolean>>;
   pageCancelError?: Readonly<Ref<string | undefined>>;
@@ -696,6 +697,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
   // 当前聚焦的问题索引（null = 无）；驱动折叠输入框展开。
   const focusedQ = ref<number | null>(null);
+  const sendKeyOffscreen = ref(false);
   // 待归属图片的目标题（「添加图片」按钮点选时设置）。
   let pendingPickQ = 0;
   // 弹窗刚上屏（原生「出现」动画期）短时吞掉 ⌘W：用户常按 ⌘W 关别的窗口，弹窗恰好此刻弹出会被误关。
@@ -789,6 +791,7 @@ export function usePopupCore(scope?: PopupScope) {
         }
       }
       measureComposerDock();
+      if (mixedSend.value && verticalMode.value) sendKeyOffscreen.value = isCardOffScreen(cmdEnterFromQ.value);
       // User wheel/trackpad input may intentionally override an in-flight navigation lock. Outside
       // the lock, any real content scroll is eligible (including scrollbar-driven scrolling).
       if (
@@ -1211,6 +1214,7 @@ export function usePopupCore(scope?: PopupScope) {
     return directive ? { kind: "armed", directive: { ...directive } } : { kind: "answer" };
   }
   const mixedSend = computed(() => scope?.group?.mixedSend.value === true);
+  const mixedPageSending = computed(() => scope?.mixedPageSending?.value === true);
   const canCancelMixedPage = computed(() => mixedSend.value && scope!.canCancelPage!());
   const canSendMixedPage = computed(() => mixedSend.value && scope!.group!.canSendPage(defaultSendIntent()));
   function requestSendIntent(intent: SendIntent) {
@@ -1230,6 +1234,18 @@ export function usePopupCore(scope?: PopupScope) {
   );
 
   const cmdEnterFromQ = computed(() => actionQuestionIndex.value);
+  watch([mixedSend, verticalMode, cmdEnterFromQ, contentRef], () => {
+    if (mixedSend.value && verticalMode.value) scheduleScrollWork();
+  }, { flush: "post" });
+
+  const mixedSendKey = computed<"next" | "submit" | null>(() => {
+    if (!mixedSend.value || scope!.group!.mixedFinishId.value !== null) return null;
+    if (!verticalMode.value) return isMulti.value && !onLastQuestion.value ? "next" : "submit";
+    const from = cmdEnterFromQ.value;
+    const target = verticalSendKeyTarget(from, sendKeyOffscreen.value);
+    if (target < 0) return "submit";
+    return target === from + 1 ? "next" : null;
+  });
   // 纵向模式下 ⌘↵ 是否会「提交」：已看完全部 且 快捷键目标题之后再无未答题（含焦点在末题时恒真）。
   // 与 onCmdEnter 的分支完全一致——「谁挂 ⌘↵ = ⌘↵ 就干谁」，故 ⌘↵ 角标据此挂在提交按钮上。
   const cmdEnterWillSubmit = computed(
@@ -1879,39 +1895,22 @@ export function usePopupCore(scope?: PopupScope) {
   // 纵向模式的 ⌘↵：从当前焦点向后找下一个未答题→跳过去（闪+滚入+置焦点）；后面没有未答了→已看完全部
   // 则提交，否则去下一个没看过的题继续读（推进「读完」门槛）。永不落到已答题（修「跳回已答」bug）。
   // 自由模式想留空提交：直接点底部「提交」按钮（阶段②/③ 可见）。
+  function verticalSendKeyTarget(from: number, offscreen: boolean): number {
+    // The current card is revealed first, unless its focused editor is already visible in the dock.
+    if (shouldRevealQuestionBeforeCmdEnter(from, focusedQ.value, dockedComposerQ.value, offscreen)) return from;
+    const unanswered = nextUnansweredAfter(from);
+    if (unanswered >= 0) return unanswered;
+    return lastSeen.value ? -1 : nextUnseenAfter(from);
+  }
+
   function onCmdEnter() {
     const from = cmdEnterFromQ.value;
-    // 当前题**完全在屏外**（长 message 顶开首题等）→ 先把它露出来 + 聚焦 + 闪一下，而非直接跳到后面的未答题。
-    // 但若该题输入框正在底部固定区获得焦点，编辑器已经可见，应直接继续 / 提交，不能跳回题卡。
-    if (
-      shouldRevealQuestionBeforeCmdEnter(
-        from,
-        focusedQ.value,
-        dockedComposerQ.value,
-        isCardOffScreen(from)
-      )
-    ) {
-      goToIdx(from);
-      flashCard(from);
-      return;
+    const target = verticalSendKeyTarget(from, isCardOffScreen(from));
+    if (target < 0) submit();
+    else {
+      goToIdx(target);
+      flashCard(target);
     }
-    const u = nextUnansweredAfter(from);
-    if (u >= 0) {
-      goToIdx(u);
-      flashCard(u);
-      return;
-    }
-    if (lastSeen.value) {
-      submit();
-      return;
-    }
-    const s = nextUnseenAfter(from);
-    if (s >= 0) {
-      goToIdx(s);
-      flashCard(s);
-      return;
-    }
-    submit();
   }
 
   /**
@@ -2351,6 +2350,7 @@ export function usePopupCore(scope?: PopupScope) {
     suspended: () =>
       !acceptsInput() ||
       isNote.value ||
+      mixedPageSending.value ||
       showCancelConfirm.value ||
       showConfirmCloseWarning.value ||
       annotationModalOpen.value,
@@ -2615,8 +2615,11 @@ export function usePopupCore(scope?: PopupScope) {
     // shortcut — an Enter meant for the add row must never send an answer or approve a permission card.
     // The quick-reply menu (⌘K) is modal and goes before it: while it is open ⌘T must not reach past it.
     // An annotation list or editor (focus inside it) is modal too, and goes before both: neither may open on top of it.
-    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && onPage && group!.routeKey(e)) return;
-    if (!showCancelConfirm.value && !showConfirmCloseWarning.value && annotations.handleAnnotationKeydown(e)) return;
+    if (!showCancelConfirm.value && !showConfirmCloseWarning.value) {
+      const handled = mixedSend.value ? group!.routeKey(e)
+        : (onPage && group!.routeKey(e)) || annotations.handleAnnotationKeydown(e);
+      if (handled) return;
+    }
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && quickReply.handleQuickReplyKeydown(e)) return;
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && todoActions.handleTodoKeydown(e)) return;
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
@@ -3227,7 +3230,10 @@ export function usePopupCore(scope?: PopupScope) {
       submitting,
       picturesPending,
       notes: computed(() => annotations.annotationNotes.value.map(({ id, quote, note, anchored }) => ({ id, quote, note, anchored }))),
-      heading: computed(() => ({ time: noteCardTime(createdAtMs.value), excerpt: noteExcerpt(messageText.value) })),
+      heading: computed(() => ({
+        time: noteCardTime(createdAtMs.value),
+        excerpt: noteExcerpt(!isNote.value && annotationTarget.value === "question" ? questions.value[0].message : messageText.value),
+      })),
       listening: speech.listening,
       modal: annotationModalOpen,
     },
@@ -3238,17 +3244,19 @@ export function usePopupCore(scope?: PopupScope) {
     toggleSpeech: toggleSpeechHere,
     stopSpeech: speech.stopListening,
   };
+  function replyActivity(element: Element | null) {
+    if (!element || inputRefs.value[0] !== element) return null;
+    return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
+  }
   if (scope?.groupKind === "note") scope.group!.register({
     ...groupPort,
     kind: "note",
     state: { ...groupPort.state, replyFilled: noteReplyFilled, action: noteAction,
+      focusedReplyActivity: computed(() => focusedQ.value === 0 ? replyActivity(document.activeElement) : null),
       typed: computed(() => (inputByQ.value[0] ?? "").trim().length > 0) },
     focusReply: focusNoteReply,
     focusDefaultReply: () => focusComposer(0, false),
-    replyActivity: element => {
-      if (!element || inputRefs.value[0] !== element) return null;
-      return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
-    },
+    replyActivity,
     clearReply: clearNoteReply,
     submit: wake => submitWith(undefined, wake),
     submitNote: () => submitWith(undefined, false, { kind: "note" }),
@@ -3422,6 +3430,8 @@ export function usePopupCore(scope?: PopupScope) {
     mixedSend,
     canCancelMixedPage,
     canSendMixedPage,
+    mixedPageSending,
+    mixedSendKey,
     picturesPending,
     submitting,
     submit,

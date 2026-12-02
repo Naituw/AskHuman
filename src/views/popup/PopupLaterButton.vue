@@ -4,6 +4,8 @@
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
 
+defineProps<{ busy?: boolean }>();
+
 const { t } = useI18n();
 const { laterAvailable, laterMarked, submitting, toggleLater } = usePopupContext();
 </script>
@@ -13,7 +15,7 @@ const { laterAvailable, laterMarked, submitting, toggleLater } = usePopupContext
     v-if="laterAvailable"
     class="btn btn-later"
     type="button"
-    :disabled="submitting"
+    :disabled="submitting || busy"
     :title="laterMarked ? t('popup.inbox.undoLaterHint') : t('popup.inbox.laterHint')"
     @click="toggleLater"
   >

@@ -20,6 +20,7 @@ const {
   chooseQuickReplyItem,
   closeQuickReply,
   submitting,
+  mixedPageSending,
   isMulti,
 } = usePopupContext();
 
@@ -82,7 +83,7 @@ function onFocusOut(event: FocusEvent) {
       type="button"
       aria-haspopup="menu"
       :aria-expanded="quickReplyOpen"
-      :disabled="submitting"
+      :disabled="submitting || mixedPageSending"
       :title="t('popup.quickReply.hint', { shortcut })"
       @click="toggleQuickReply()"
     >

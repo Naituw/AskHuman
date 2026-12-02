@@ -158,7 +158,7 @@ type Paging = BatchOrigin & { submitted: boolean } & ({
   result: Awaited<ReturnType<typeof cancelMembers>>;
   settle: () => void;
 });
-let paging: Paging | null = null;
+const paging = shallowRef<Paging | null>(null);
 let pagingCompletion: CompletionFeedback | null = null;
 const batchErrors = shallowReactive(new Map<string, string>());
 const listeners: UnlistenFn[] = [];
@@ -195,7 +195,7 @@ const noteGroup = useNoteGroup({
   ended: id => terminals.has(id),
   beginSend: ids => {
     const id = active.value!;
-    paging = { kind: "notes", id, visitKey: visitKeyOf(id)!, ids, submitted: false };
+    paging.value = { kind: "notes", id, visitKey: visitKeyOf(id)!, ids, submitted: false };
     pagingCompletion = null;
   },
   endSend: outcome => settlePaging(outcome),
@@ -231,6 +231,7 @@ interface InboxVisit {
   key: string;
   representative: string;
   questionId: string | null;
+  questionIsMulti: boolean;
   members: readonly PopupMemberEntry[];
 }
 const visits = computed<InboxVisit[]>((previous) => {
@@ -252,7 +253,10 @@ const visits = computed<InboxVisit[]>((previous) => {
     const representative = entries.find(member => member.id === logicalRepresentative)?.id
       ?? entries.find(member => member.id === prior?.representative)?.id ?? entries[0]?.id ?? logicalRepresentative;
     const priorMembers = prior?.members;
-    return { key, representative, questionId: row && row.noteIds.length ? row.askId : null,
+    const questionId = row && row.noteIds.length ? row.askId : null;
+    const interaction = row?.face.interaction;
+    const questionIsMulti = interaction?.type === "ask" && interaction.request.questions.length > 1;
+    return { key, representative, questionId, questionIsMulti,
       members: priorMembers?.length === entries.length && priorMembers.every((member, index) => member === entries[index]) ? priorMembers : entries };
   });
 });
@@ -611,6 +615,7 @@ function scopeFor(id: string): PopupScope {
       group: noteGroup.linkFor(id),
       groupKind: kind === "note" || kind === "ask" ? kind : undefined,
       batchError: computed(() => batchErrors.get(id)),
+      mixedPageSending: computed(() => paging.value?.kind === "mixed" && paging.value.visitKey === visitKeyOf(id)),
       clearBatchError: () => { batchErrors.delete(id); },
       pageCancelCovered,
       pageCancelError: computed(() => pageCancel.value?.phase === "partial" ? pageCancel.value.failures.get(id) : undefined),
@@ -1207,8 +1212,8 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
 async function leavePage(id: string, winner: string, facts?: ReadonlyMap<string, BatchTerminal>): Promise<boolean> {
   const page = noteGroup.page.value;
-  if (!page?.memberIds.includes(id) || paging?.ids.includes(id)) return false;
-  const held = (member: string) => paging?.ids.includes(member) === true;
+  if (!page?.memberIds.includes(id) || paging.value?.ids.includes(id)) return false;
+  const held = (member: string) => paging.value?.ids.includes(member) === true;
   const staying = page.memberIds.filter(member => !terminals.has(member) || held(member));
   if (!staying.length) return false;
   const gone = page.memberIds.filter(member => terminals.has(member) && !held(member) && (!facts || facts.has(member)));
@@ -1237,7 +1242,7 @@ function beginMixedSend({ askId: id, noteIds }: MixedSendPlan) {
   const { sortSequence, sortId } = noteGroup.rowFor(id)!;
   const ids = [...noteIds, id];
   for (const member of ids) batchErrors.delete(member);
-  paging = { kind: "mixed", id, visitKey: visitKeyOf(id)!, ids, submitted: false,
+  paging.value = { kind: "mixed", id, visitKey: visitKeyOf(id)!, ids, submitted: false,
     order: { sortSequence, sortId }, facts: new Map() };
 }
 
@@ -1251,7 +1256,7 @@ function batchVisible(batch: Pick<BatchOrigin, "visitKey">) {
   return view.value === "expanded" && presentedVisit() === batch.visitKey;
 }
 function retainsBatchFrame(key: string) {
-  return paging !== null && paging.kind !== "notes" && paging.visitKey === key;
+  return paging.value !== null && paging.value.kind !== "notes" && paging.value.visitKey === key;
 }
 
 async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
@@ -1291,11 +1296,11 @@ async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
 }
 
 function settlePaging(outcome: "all" | "stopped") {
-  const sent = paging;
+  const sent = paging.value;
   if (!sent) return;
   if (outcome === "all") { sent.submitted = true; void enqueue(finishPage); return; }
   // Stopped at a note that could not go: the notes that went leave the page, that one and the ones after it stay.
-  paging = null;
+  paging.value = null;
   noteGroup.releaseSend();
   if (sent.kind === "mixed") { void enqueue(() => finishMixedPage(sent)); return; }
   void enqueue(async () => {
@@ -1303,14 +1308,14 @@ function settlePaging(outcome: "all" | "stopped") {
   });
 }
 async function finishPage() {
-  const sent = paging;
+  const sent = paging.value;
   if (!sent?.submitted) return;
   if (sent.kind === "cancel") { await finishCancelPage(sent); return; }
   const question = sent.kind === "mixed" ? sent.facts.get(sent.id) : undefined;
   const lostQuestion = question && (question.winner !== "popup" || question.completion !== "sent");
   if (!lostQuestion && !sent.ids.every(id => sent.kind === "mixed" ? sent.facts.has(id)
     : terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
-  paging = null;
+  paging.value = null;
   noteGroup.releaseSend();
   if (sent.kind === "mixed") { await finishMixedPage(sent); return; }
   const completion = pagingCompletion;
@@ -1379,7 +1384,7 @@ function executePageCancel(plan: CancelPlan, targets: readonly PageCancelTarget[
     kind: "cancel", plan, id: plan.id, visitKey: plan.visitKey, order: plan.order, ids: targets.map(({ id }) => id),
     submitted: false, facts: new Map(), result: { awaiting: [], failures: new Map() }, settle,
   };
-  paging = batch;
+  paging.value = batch;
   focusCancelDialog();
   void cancelMembers(targets, id => !terminals.has(id), submitPopup, cancelPopup).then(result => {
     batch.result = result;
@@ -1391,7 +1396,7 @@ function executePageCancel(plan: CancelPlan, targets: readonly PageCancelTarget[
 async function finishCancelPage(batch: Extract<Paging, { kind: "cancel" }>) {
   const { awaiting, failures } = batch.result;
   if (!awaiting.every(id => batch.facts.has(id))) return;
-  paging = null;
+  paging.value = null;
   try {
     await finishMixedPage(batch);
   } finally {
@@ -1426,7 +1431,7 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   terminals.add(id);
   if (!requests.value.some(r => r.requestId === id)) return;
   // A note of the page that is being sent: its card stays until the whole page has gone.
-  if (paging?.kind === "notes" && paging.ids.includes(id)) {
+  if (paging.value?.kind === "notes" && paging.value.ids.includes(id)) {
     if (completion) pagingCompletion = completion;
     await finishPage();
     return;
@@ -1666,7 +1671,7 @@ onMounted(async () => {
     const { requestId, winner, completion, keepDraft } = event.payload;
     // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
     if (keepDraft) keepDraftOf(requestId);
-    const batch = paging && paging.kind !== "notes" && paging.ids.includes(requestId) ? paging : null;
+    const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
     if (batch && !batch.facts.has(requestId)) {
       batch.facts.set(requestId, { winner, completion });
       void enqueue(finishPage);
@@ -1763,7 +1768,7 @@ onBeforeUnmount(() => {
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
-        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
+        <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->

@@ -31,6 +31,7 @@ import "./popup.css";
 const props = defineProps<{
   members: readonly PopupMemberEntry[]; representativeId: string; updating?: boolean; visitFind?: NoteVisitFind;
   questionId?: string | null;
+  questionIsMulti?: boolean;
   // Undefined uses the standalone core, null means an inbox visit has no owner, and a string names the owner.
   previewOwnerId?: string | null;
   answerShown?: boolean;
@@ -283,6 +284,10 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <MemberProvider v-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <PopupFooter />
       </MemberProvider>
+      <div v-else-if="waitingForQuestion" class="footer" data-tauri-drag-region>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" type="button" disabled>{{ t(questionIsMulti ? "common.submit" : "popup.send") }}</button>
+      </div>
     </template>
     <template #preview>
       <MemberProvider v-if="previewOwnerId != null || face" :key="previewOwner.id" :contexts="previewOwner.contexts">
