@@ -35,7 +35,7 @@ final class NoteMemberWaiter {
 }
 
 extension AppStore {
-    public var notePagePlan: NotePagePlan { planNotes(noteVisit?.members ?? []) }
+    public var notePagePlan: NotePagePlan { planNotes(noteVisit?.notes ?? []) }
 
     private func planNotes(_ members: [InboxItem]) -> NotePagePlan {
         NotePagePlan(members: members, composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
@@ -44,10 +44,8 @@ extension AppStore {
     /// A swipe authorizes acknowledgements for exactly the group the person saw.
     @discardableResult
     public func receiveAll(_ row: NoteGroupRow) async -> NotePageSendResult {
-        guard let key = NoteGroupKey(row.anchor) else { return .paused }
-        let items = state.inbox.filter { NoteGroupKey($0) == key }
         let ids = row.members.map(\.id)
-        guard let live = projectNoteGroups(items, hasDraft: hasDraft(for:)).rowByMemberID[row.id],
+        guard let live = requestPages(state.inbox).rowByMemberID[row.id],
               live.members.map(\.id) == ids, canReceiveAll(live) else { return .paused }
         return await sendNoteBatch(ids, wakeConsented: false, receivedOnly: true)
     }
