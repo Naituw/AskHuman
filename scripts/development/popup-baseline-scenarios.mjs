@@ -226,9 +226,10 @@ const questionId = "baseline-question";
 const mixedPane = `[data-inbox-request="${questionId}"]:not([inert])`;
 const mixedSend = `${mixedPane} .footer > .btn-primary:last-child`;
 
-export function mixedReady(mainWidth, { error = false, bystander = false } = {}) {
+export function mixedReady(mainWidth, { error = false, bystander = false, noteCount = 2 } = {}) {
   const sidebarWidth = bystander ? 240 : 180;
-  const members = error ? ["n1", "n2"] : ["n1", "n2", questionId];
+  const members = Array.from({ length: noteCount }, (_, i) => `n${i + 1}`);
+  if (!error) members.push(questionId);
   const rows = bystander ? [questionId, "b"] : [questionId];
   const ids = (selector, attribute) => `Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => el.getAttribute("${attribute}"))`;
   return [
@@ -238,6 +239,25 @@ export function mixedReady(mainWidth, { error = false, bystander = false } = {})
     `${query(`${mixedPane} .popup-main`)}.getBoundingClientRect().width === ${mainWidth}`,
     `${visible(mixedSend)} && ${query(mixedSend)}.disabled`,
   ].join(" && ");
+}
+
+export function mixedMiniScenario(lang, noteCount) {
+  const bystander = '[data-inbox-request="b"]:not([inert])';
+  const entry = `.inbox-entry[data-note-group="${noteCount + 1}"]`;
+  const badge = lang === "zh" ? `+${noteCount} 留言` : noteCount === 1 ? "+1 note" : "+2 notes";
+  return {
+    name: "mini",
+    form: "mixed",
+    cropTo: ".mini-ring",
+    steps: [
+      click(`${mixedPane} .btn-later`),
+      wait(visible(`${bystander} .btn-later`)),
+      click(`${bystander} .btn-later`),
+      wait(`${visible('.inbox-root[data-view="collapsed"][data-settled="yes"] .mini-expand')}
+        && ${query(`${entry} [data-inbox-row="${questionId}"] .inbox-kind`)}?.textContent.trim() === ${JSON.stringify(badge)}
+        && ${visible('[data-inbox-row="b"]')}`),
+    ],
+  };
 }
 
 export function mixedScenarios(lang) {

@@ -167,8 +167,9 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   const multi = form === "group" || form === "list";
   const mixed = form === "mixed";
   const { request, init, todos } = requestFor(multi || mixed ? "question" : form, theme, lang, createdAtMs, scenario);
+  const noteCount = scenario === "group-3-filled" ? 3 : scenario === "mini" && theme === "light" && lang === "en" ? 1 : 2;
   const params: LiveParams = {
-    n: scenario === "group-3-filled" ? 3 : 2, theme, long: scenario === "group-3-filled",
+    n: noteCount, theme, long: scenario === "group-3-filled",
     files: scenario === "group-preview" || scenario === "group-edge-file-only" || scenario === "group-edge-narrow-preview",
     company: false, wake: scenario === "group-footer-wake" ? [2] : [],
   };
@@ -308,6 +309,7 @@ function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupI
     if (bystander.interaction.type !== "ask") throw new Error("Expected a separate question");
     bystander.interaction.request.id = "b";
     bystander.interaction.request.message.text = zh ? "什么时候发布另一个版本？" : "When should the other release go out?";
+    if (scenario === "mini") bystander.interaction.request.questions[0].message = bystander.interaction.request.message.text;
     items.push(bystander);
   }
   return items;
