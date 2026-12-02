@@ -372,9 +372,15 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testATapInTheGapAboveTheBarLeavesItsButtonAlone() throws {
-        // The button of a floating bar took every tap on the bar's padding above it, and the notes' page has none now:
-        // the strip belongs to the page, so a tap there is for what is on the page (a reply slot may take the focus).
-        for gap in [9.0, 5.0, 1.0] {
+        // The floating bar used to send taps in its top padding to the button. Probe down to 1 pt above its frame.
+        // The classic bar keeps its padding and can register taps 3 pt above the button on iOS 18.5.
+        let gaps: [CGFloat]
+        if #available(iOS 26, *) {
+            gaps = [9, 5, 1]
+        } else {
+            gaps = [9, 5]
+        }
+        for gap in gaps {
             launch()
             let bar = element("note-action")
             let window = app.windows.firstMatch.frame
