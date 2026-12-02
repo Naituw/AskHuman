@@ -1,6 +1,7 @@
 // What a request knows about its note group page. The request keeps its own core while the visit owns the frame.
 import type { Ref } from "vue";
 import type { PopupDirective } from "../../lib/types";
+import type { DiscardSummary } from "./mixedPageCancel";
 
 /** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
 export type NoteAction = "received" | "interject" | "wake";
@@ -28,6 +29,8 @@ export interface GroupAnnotationRow {
 
 /** What a card holds and shows, which the page's head, reply slot and footer read (docs/specs/agent-note-groups.md H4, H8, H10). */
 interface GroupMemberState {
+  discardSummary: Readonly<Ref<Readonly<DiscardSummary>>>;
+  discardReady: Readonly<Ref<boolean>>;
   /** Anything this card would send: a reply or a note on a passage. */
   hasContent: Readonly<Ref<boolean>>;
   /** The card is being sent. */

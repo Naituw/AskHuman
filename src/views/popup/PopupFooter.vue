@@ -29,6 +29,7 @@ const {
   setupHintDismiss,
   submitting,
   requestCancel,
+  canCancelMixedPage,
   cancelKeyHint,
   canGoPrev,
   goPrev,
@@ -104,7 +105,8 @@ const noteLabel = computed(() => {
 
   <!-- 多问题底部：取消(左) + 上一个/下一个/提交(右) -->
   <div v-else-if="!isConfirm && isMulti" class="footer" data-tauri-drag-region>
-    <button class="btn" type="button" :disabled="submitting" @click="requestCancel">
+    <button class="btn" type="button" :disabled="mixedSend ? !canCancelMixedPage : submitting"
+      :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
       {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
     </button>
     <PopupLaterButton />
@@ -159,7 +161,8 @@ const noteLabel = computed(() => {
 
   <!-- 单问题底部：取消(左) + 发送(右) -->
   <div v-else-if="!isConfirm" class="footer" data-tauri-drag-region>
-    <button class="btn" type="button" :disabled="submitting" @click="requestCancel">
+    <button class="btn" type="button" :disabled="mixedSend ? !canCancelMixedPage : submitting"
+      :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
       {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
     </button>
     <PopupLaterButton />

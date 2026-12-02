@@ -239,6 +239,9 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
           <QuestionCards v-if="member.ctx.verticalMode.value" :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
           <SequentialPane v-else :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
         </template>
+        <p v-if="member.ctx.pageCancelError.value" class="status-error page-cancel-error" role="alert" :data-cancel-error="member.id">
+          {{ t(member.ctx.isNote.value ? 'popup.pageCancel.noteError' : 'popup.pageCancel.askError', { message: member.ctx.pageCancelError.value }) }}
+        </p>
       </MemberProvider>
       <p v-if="waitingForQuestion && questionError" class="status-error question-status" role="alert">
         {{ t("popup.loadError", { msg: questionError }) }}

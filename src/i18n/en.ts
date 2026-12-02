@@ -240,6 +240,15 @@ export default {
       keep: "Keep answering",
       confirm: "Discard",
     },
+    pageCancel: {
+      title: "Cancel this page?", failureTitle: "Page cancellation incomplete", losses: "Content to discard", keep: "Keep", confirm: "Cancel page",
+      retry: "Retry failed items", working: "Canceling this page…",
+      failed: "{n} item remains: | {n} items remain:", noteLabel: "Note · {title}",
+      noteReplies: "1 note reply | {n} note replies", answers: "1 question answer | {n} question answers",
+      annotations: "1 annotation | {n} annotations", images: "1 image | {n} images", files: "1 file | {n} files",
+      selectedTodos: "1 to-do selection | {n} to-do selections", armedDirectives: "1 armed directive | {n} armed directives",
+      noteError: "Could not mark this note as received. {message}", askError: "Could not cancel this question. {message}",
+    },
     confirmClose: {
       title: "Close and deny this permission request?",
       desc: "Closing is an explicit denial. The agent will receive a deny decision.",
