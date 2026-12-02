@@ -97,13 +97,16 @@ final class AnnotationEngineTests: XCTestCase {
         await h.pair()
         let request = try await delivered(h)
         h.mac.ignoreAnswers = true
-        _ = try await h.engine.submitAnswer(
+        let id = try await h.engine.submitAnswer(
             macId: h.mac.macId, requestId: request.id, action: "send", answers: answers, todoIds: [], directive: nil,
             annotations: notes
         )
         await eventually("answer at the Mac") { h.mac.count(AnswerSubmit.type) == 1 }
 
         await h.mac.resolve(request.id, how: "answered", by: nil)
+        await eventually("resolution consumed") { await h.engine.macs[h.mac.macId]?.inboxRev == 2 }
+        XCTAssertTrue(h.store.history().isEmpty)
+        await h.mac.sendDown(AnswerAck(clientMsgId: id, requestId: request.id, status: "accepted"), to: h.phoneId)
         await eventually("finished") { await h.state().inbox.isEmpty }
         let entry = try unwrap(await h.engine.history().first)
         XCTAssertEqual(entry.outcome, .answered)

@@ -151,7 +151,7 @@ extension PhoneEngine {
         mac.inboxRev = message.rev
         macs[macId] = mac
         let key = CachedRequest.key(macId, message.requestId)
-        guard requests[key] != nil else { return }
+        guard let request = requests[key] else { return }
         let outcome: HistoryOutcome
         switch message.how {
         case "answered": outcome = .answered
@@ -160,32 +160,24 @@ extension PhoneEngine {
         case "answeredElsewhere": outcome = .answeredElsewhere
         default: outcome = .ended
         }
-        // If our own submission decided it, keep what we sent (the ack may arrive after this).
-        var answers: [AnswerItem] = []
-        var annotations: [AnnotationItem] = []
+        if let by = message.by {
+            finish(key, outcome: outcome, by: by)
+            return
+        }
         var choice: String?
         var input: String?
-        if outcome == .answered, let item = outbox.values.first(where: { $0.macId == macId && $0.subject == message.requestId }) {
-            if requests[key]?.cached.view?.ask?.isNote == true {
-                // An anonymous resolution does not identify our envelope. The answer ack records who won.
-                if message.by != nil { finish(key, outcome: outcome, by: message.by) }
-                return
-            }
-            if let submit = try? AHJSON.value(AnswerSubmit.self, from: item.body) {
-                answers = submit.answers
-                annotations = submit.annotations
-            }
-            if let decide = try? AHJSON.value(ConfirmDecide.self, from: item.body) {
+        if outcome == .answered {
+            let submissions = outbox.values.lazy.filter { $0.macId == macId && $0.subject == message.requestId }
+            // Only the answer ack identifies the winning envelope and whether it sent an answer or a cancellation.
+            if submissions.contains(where: { $0.kind == .answer }) { return }
+            if let item = submissions.first, let decide = try? AHJSON.value(ConfirmDecide.self, from: item.body) {
                 input = decide.input
-                if let index = decide.wireIndex, let confirm = requests[key]?.cached.view?.confirm {
+                if let index = decide.wireIndex, let confirm = request.cached.view?.confirm {
                     choice = confirm.choices.first { $0.wireIndex == index }?.label
                 }
             }
         }
-        finish(
-            key, outcome: outcome, by: message.by, answers: answers, annotations: annotations, confirmChoice: choice,
-            confirmInput: input
-        )
+        finish(key, outcome: outcome, by: nil, confirmChoice: choice, confirmInput: input)
     }
 
     /// Tells the Mac the request is stored on the phone (so no push is needed).
@@ -484,17 +476,23 @@ extension PhoneEngine {
                 key, outcome: cancelled ? .cancelled : .answered, by: nil, answers: answers, annotations: annotations,
                 confirmChoice: confirmChoice, confirmInput: confirmInput
             )
-        case "lost":
-            if requests[key]?.cached.view?.ask?.isNote == true,
-               let active = requests[key]?.state.submissionId, active != item.id, outbox[active] != nil {
-                // A later submission from this phone may have won. Its ack decides the local history.
+        case "lost", "expired":
+            // A negative ack settles this envelope. Another attempt for the same ask can still have an accepted receipt.
+            if item.kind == .answer, let remaining = outbox.values.filter({
+                $0.macId == item.macId && $0.subject == item.subject && $0.id != item.id
+            }).max(by: { $0.createdAt < $1.createdAt }) {
                 outbox[item.id] = nil
                 store.removeOutbox(item.id)
+                if requests[key]?.state.submissionId == item.id {
+                    if let failure = remaining.failure, timers["ack." + remaining.id] == nil {
+                        requests[key]?.state = .failed(clientMsgId: remaining.id, reason: failure)
+                    } else {
+                        requests[key]?.state = .sending(clientMsgId: remaining.id, since: clock.now())
+                    }
+                }
                 return
             }
-            finish(key, outcome: .answeredElsewhere, by: nil)
-        case "expired":
-            finish(key, outcome: .expired, by: nil)
+            finish(key, outcome: status == "lost" ? .answeredElsewhere : .expired, by: nil)
         default:
             outbox[item.clientMsgId] = nil
             store.removeOutbox(item.clientMsgId)
