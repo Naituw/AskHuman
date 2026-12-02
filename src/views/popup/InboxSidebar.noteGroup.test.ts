@@ -145,21 +145,20 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(w.findAll(".is-group")).toHaveLength(0);
     });
 
-    it("labels a mixed row in English and Chinese", () => {
-      for (const [locale, badge, spoken] of [
-        ["en", "+2 notes", "2 notes and 1 question:"],
-        ["zh", "+2 留言", "共 2 条留言和 1 个提问："],
-      ] as const) {
-        const w = sidebar({ requests: mixedRequests(), locale });
-        expect(rows(w)).toEqual(["q1"]);
-        const row = w.get('[data-inbox-row="q1"]');
-        expect(row.get(".inbox-kind").text()).toBe(badge);
-        expect(row.get(".inbox-kind").attributes("aria-hidden")).toBe("true");
-        expect(row.get(".inbox-sr-only").text()).toBe(spoken);
-        expect(row.attributes("title")).toBe("Question q1");
-      }
-      const singleNote = sidebar({ requests: mixedRequests().filter(r => r.requestId !== "n2") });
-      expect(singleNote.get(".inbox-sr-only").text()).toBe("1 note and 1 question:");
+    it.each([
+      ["en", 1, "+1 note", "1 note and 1 question:"],
+      ["en", 2, "+2 notes", "2 notes and 1 question:"],
+      ["zh", 1, "+1 留言", "共 1 条留言和 1 个提问："],
+      ["zh", 2, "+2 留言", "共 2 条留言和 1 个提问："],
+    ] as const)("labels a mixed row in %s with %i notes", (locale, count, badge, spoken) => {
+      const requests = mixedRequests().filter(request => count === 2 || request.requestId !== "n2");
+      const w = sidebar({ requests, locale });
+      expect(rows(w)).toEqual(["q1"]);
+      const row = w.get('[data-inbox-row="q1"]');
+      expect(row.get(".inbox-kind").text()).toBe(badge);
+      expect(row.get(".inbox-kind").attributes("aria-hidden")).toBe("true");
+      expect(row.get(".inbox-sr-only").text()).toBe(spoken);
+      expect(row.attributes("title")).toBe("Question q1");
     });
 
     it("keeps the same Vue row when a first note folds and unfolds", async () => {

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createI18n } from "vue-i18n";
+import en from "../../i18n/en";
+import zh from "../../i18n/zh";
 import type { OptionItem, TodoEntry } from "../../lib/types";
 import {
   addRowPosition,
@@ -38,33 +41,47 @@ describe("refreshWhatsNextTodos", () => {
     expect(refreshed.hiddenTodos).toBe(2);
   });
 
-  it("uses the localized bracket badge for attachment counts", () => {
+  it.each([
+    ["en", 1, "【1 attachment】"],
+    ["en", 2, "【2 attachments】"],
+    ["zh", 1, "【1 个附件】"],
+    ["zh", 2, "【2 个附件】"],
+  ] as const)("uses the localized bracket badge in %s for %i attachments", (locale, count, badge) => {
+    const { global: { t } } = createI18n({ legacy: false, locale, messages: { en, zh } });
     const entry = todo("todo-1", "review brief");
-    entry.attachments = [
-      {
-        id: "attachment-1",
-        name: "brief.md",
-        size: 1,
-        isImage: false,
-        sourcePath: "/tmp/brief.md",
-        path: "/tmp/brief.md",
-        storage: "reference",
-        available: true,
-      },
-    ];
+    entry.attachments = Array.from({ length: count }, (_, i) => ({
+      id: `attachment-${i}`,
+      name: `brief-${i}.md`,
+      size: 1,
+      isImage: false,
+      sourcePath: `/tmp/brief-${i}.md`,
+      path: `/tmp/brief-${i}.md`,
+      storage: "reference",
+      available: true,
+    }));
     const refreshed = refreshWhatsNextTodos(
       [end],
       [end],
       [entry],
       [],
       "Run todo: ",
-      (count) => `【${count} attachments】`,
+      (n) => t("common.attachmentBadge", { n }),
     );
     expect(refreshed.options[0]).toMatchObject({
-      text: "Run todo: review brief 【1 attachments】",
+      text: `Run todo: review brief ${badge}`,
       todoText: "review brief",
     });
     expect(refreshed.options[0].text).not.toContain("📎");
+  });
+
+  it.each([
+    ["en", 1, "…1 more todo not listed (view or reorder in the Todos window or /todo)."],
+    ["en", 2, "…2 more todos not listed (view or reorder in the Todos window or /todo)."],
+    ["zh", 1, "……还有 1 条待办未列出（可在待办窗口或 /todo 查看调序）。"],
+    ["zh", 2, "……还有 2 条待办未列出（可在待办窗口或 /todo 查看调序）。"],
+  ] as const)("labels the hidden todo count in %s with %i todos", (locale, n, expected) => {
+    const { global: { t } } = createI18n({ legacy: false, locale, messages: { en, zh } });
+    expect(t("popup.todos.more", { n })).toBe(expected);
   });
 
   it("freezes a selected TODO snapshot across edits and clears removed selections", () => {
