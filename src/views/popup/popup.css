@@ -1740,7 +1740,8 @@ mark.popup-find-hit-current,
 }
 @media (prefers-reduced-motion: reduce) {
   .content.ng-flat > [data-sent] { transition: none; }
-  .content.ng-flat > .ng-card-enter { animation: none; }
+  .content.ng-flat > .ng-card-enter,
+  .content.ng-flat > .ng-question-enter { animation: none; }
 }
 /* Why a note did not go, under its card. */
 .ng-error { margin: 6px 2px 0; font-size: 12px; line-height: 1.5; }

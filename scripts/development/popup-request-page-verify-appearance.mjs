@@ -127,6 +127,37 @@ await withVite(root, base => withChrome(async client => {
     log({ scenario: "slow Q fades in at readiness", dy, animations, ipc });
   }
 
+  if (!filter || filter === "reduce-entry") {
+    await motion("no-preference");
+    await start({ appearance: "", slow: "", lang: "en" });
+    await evaluate(`(() => {
+      const members = new Set(), canceled = new Set();
+      const scroller = ${field(body)};
+      scroller.addEventListener("animationstart", event => {
+        if (event.animationName === "ng-card-fade" && event.target.classList.contains("ng-question-enter")) {
+          members.add(event.target);
+        }
+      });
+      scroller.addEventListener("animationcancel", event => {
+        if (event.animationName === "ng-card-fade" && members.has(event.target)) canceled.add(event.target);
+      });
+      window.questionFade = () => ({
+        started: members.size,
+        canceled: canceled.size,
+        active: [...members].flatMap(el => el.getAnimations()).filter(animation => animation.animationName === "ng-card-fade").length,
+      });
+      __ng.addQuestion(1);
+    })()`);
+    await wait(exists(`${body} .question-status.status-loading`));
+    await evaluate("__ng.release()");
+    await wait("questionFade().started === 6");
+    assert.equal(await evaluate("questionFade().active"), 6);
+    await motion("reduce");
+    assert.equal(await evaluate("questionFade().active"), 0, "All six in-flight Q fades must cancel under reduced motion");
+    await wait(`questionFade().canceled === 6 && !${exists(`${body} .ng-question-enter`)}`);
+    log({ scenario: "reducing motion cancels the question entry", ...await evaluate("questionFade()") });
+  }
+
   if (!filter || filter === "ime") {
     await motion("reduce");
     await start({ verify: "", mixed: "", start: "3", paragraphs: "40", hold: "q1" });
