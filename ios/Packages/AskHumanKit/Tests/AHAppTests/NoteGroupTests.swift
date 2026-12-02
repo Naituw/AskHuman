@@ -29,6 +29,41 @@ func groupNote(
 }
 
 final class NoteGroupTests: XCTestCase {
+    func testProjectionWithQuestionsOffMatchesFrozenOracle() {
+        func permutations(_ items: [InboxItem]) -> [[InboxItem]] {
+            if items.isEmpty { return [[]] }
+            return items.indices.flatMap { index in
+                var rest = items
+                let first = rest.remove(at: index)
+                return permutations(rest).map { [first] + $0 }
+            }
+        }
+
+        var count = 0
+        for time in [Int64(1), 2] {
+            var old = groupNote("a", at: 1, agentKey: "codex:remote:session")
+            old.state = .failed(clientMsgId: "a", reason: "needsWake")
+            old.unread = true
+            var new = groupNote("b", at: time, agentKey: "codex:remote:session")
+            new.state = .sending(clientMsgId: "b", since: new.receivedAt)
+            var question = groupNote("q", at: time, agentKey: "codex:remote:session")
+            question.view?.ask?.isNote = false
+            let otherMac = groupNote("a", at: time, macId: "office", agentKey: "codex:remote:session")
+            let otherSession = groupNote("c", at: 1, agentKey: "codex:remote:other")
+            var incomplete = groupNote("missing", at: time)
+            incomplete.view = nil
+            for order in permutations([old, new, question, otherMac, otherSession, incomplete]) {
+                for drafts: Set<String> in [[], [old.id], [new.id], [otherMac.id, question.id]] {
+                    let expected = NoteGroupOracle.project(order) { drafts.contains($0.id) }
+                    let actual = NoteGroupOracle.Projection(projectNoteGroups(order) { drafts.contains($0.id) })
+                    XCTAssertEqual(actual, expected, "order \(order.map(\.id)), drafts \(drafts)")
+                    count += 1
+                }
+            }
+        }
+        XCTAssertEqual(count, 5_760)
+    }
+
     func testKeyUsesTheKindAndEntireSessionFromTheFullRequest() throws {
         let item = groupNote("note", agentKey: "codex:remote:session")
         let key = try XCTUnwrap(NoteGroupKey(item))

@@ -149,6 +149,8 @@ public final class AppStore {
         }
     }
     public var filter: InboxFilter = .all
+    /// Enabled only by model tests. Slice 6 enables mixed pages in the UI and removes this switch.
+    var mixedRequestPages = false
     public private(set) var noteVisit: NoteVisit?
     public private(set) var notePageBusy = false
     @ObservationIgnored var notePageTask: Task<NotePageSendResult, Never>? {
@@ -174,6 +176,7 @@ public final class AppStore {
                 requestReadPositions.removeAll()
             }
             syncNoteVisit()
+            refreshRequestNavigation()
             if let visit = noteVisit {
                 for arrival in requestArrivals where visit.members.contains(where: { $0.id == arrival.id }) {
                     finishRequestArrival(id: arrival.id)
@@ -409,18 +412,11 @@ public final class AppStore {
         if !next.foreground, notePageBusy { noteBatchBackgrounded = true }
         // The ended strip or receipt belongs to the completed visit. A later note opens a fresh page.
         if let visit = noteVisit, finished[visit.id] == nil {
-            noteVisit?.reconcile(inbox: next.inbox, removedForNow: next.removedForNowIds) { composers[$0]?.hasContent == true }
-        }
-        if var navigation = requestNavigation {
-            let sections = inboxSections(filter: navigation.filter)
-            let arrivals = sections.flatMap(\.items).sorted {
-                $0.receivedAt == $1.receivedAt ? $0.id < $1.id : $0.receivedAt < $1.receivedAt
-            }
-            navigation.append(arrivals.map(\.id))
-            registerNoteRows(in: sections, with: &navigation)
-            if navigation != requestNavigation { requestNavigation = navigation }
+            let projection = projectPages(next.inbox, holding: visit, excludingFinished: true) { _ in false }
+            noteVisit?.reconcile(projection: projection) { composers[$0]?.hasContent == true }
         }
         syncNoteVisit()
+        refreshRequestNavigation(appendArrivals: true)
         if let waiter = noteMemberWaiter, !next.macs.contains(where: { $0.id == waiter.macId }) {
             // Unpairing deletes the outbox and its timer, so this member can no longer get an ack.
             waiter.resolve(.stopped(id: waiter.id, reason: BackendError.unknownMac.localizedDescription))
@@ -518,9 +514,9 @@ public final class AppStore {
             let accepted = by == nil && (outcome == .answered || outcome == .cancelled || outcome == .dismissed)
             if noteMemberWaiter?.id == key { noteMemberWaiter?.resolve(.finished) }
             var pageID = inboxPath.contains(key) ? key : nil
-            // A snapshot can remove a group member before its finish arrives. Its retained item still names the group.
-            if let visit = noteVisit,
-               visit.contains(key) || (finished[visit.id] == nil && visit.key != nil && displayItem(id: key).flatMap(NoteGroupKey.init) == visit.key) {
+            // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
+            // after it disappears from the snapshot. A separate question from the same session never does.
+            if let visit = noteVisit, ownsTerminal(key, in: visit) {
                 noteVisit?.markFinished(key)
                 if noteVisit?.isEmpty == true {
                     // A single snapshot can remove several cards before their finish events arrive.
@@ -648,26 +644,51 @@ public final class AppStore {
         noteVisit?.id == id ? noteVisit : nil
     }
 
+    public func requestPages(_ items: [InboxItem]) -> NoteGroupProjection {
+        projectPages(items, holding: noteVisit, hasDraft: hasDraft(for:))
+    }
+
+    private func projectPages(
+        _ items: [InboxItem], holding visit: NoteVisit?, excludingFinished: Bool = false,
+        hasDraft: (InboxItem) -> Bool
+    ) -> NoteGroupProjection {
+        let mixed = mixedRequestPages
+        return projectRequestPages(
+            items, includeQuestions: mixed, openVisit: mixed ? visit : nil,
+            finishedIDs: mixed || excludingFinished ? (visit?.terminalIDs ?? []) : [], hasDraft: hasDraft
+        )
+    }
+
+    private func ownsTerminal(_ id: String, in visit: NoteVisit) -> Bool {
+        if mixedRequestPages { return visit.admittedIDs.contains(id) }
+        // The shipped note route also attributes a same-session note that finished just before opening.
+        if visit.contains(id) { return true }
+        guard finished[visit.id] == nil, let key = visit.key else { return false }
+        return displayItem(id: id).flatMap(NoteGroupKey.init) == key
+    }
+
     public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
     public func collapseNoteSlot() { noteVisit?.collapse() }
     public func clearNoteReply(_ item: InboxItem) { composer(for: item)?.clearReply() }
 
-    /// A push may open the detail before its full request identifies it as a note.
+    /// A push may open the detail before the full request identifies its role.
     private func syncNoteVisit() {
-        guard let id = inboxPath.last, let opener = displayItem(id: id), opener.view?.ask?.isNote == true else {
+        guard let id = inboxPath.last, let opener = displayItem(id: id) else {
             noteVisit = nil
             return
         }
         if noteVisit?.id != id {
-            noteVisit = NoteVisit(opener: opener, inbox: state.inbox)
+            let items = [opener] + state.inbox.filter { $0.id != id }
+            let projection = projectPages(items, holding: nil) { _ in false }
+            guard let row = projection.rowByMemberID[id], !row.notes.isEmpty || row.question != nil else {
+                noteVisit = nil
+                return
+            }
+            noteVisit = NoteVisit(opener: opener, row: row)
         }
         // The sidebar reads drafts and attachment work alongside the detail, from the same live forms.
         if let visit = noteVisit, visit.isGroup {
             for card in visit.members where composers[card.id] == nil { _ = composer(for: card) }
-        }
-        if let visit = noteVisit, visit.members.contains(where: { $0.id != id }), var navigation = requestNavigation {
-            navigation.registerPage(id, members: visit.members.map(\.id))
-            if navigation != requestNavigation { requestNavigation = navigation }
         }
     }
 
@@ -769,7 +790,7 @@ public final class AppStore {
 
     /// Only live composers can have transient attachment work. A closed card can still have a saved draft.
     public func canReceiveAll(_ row: NoteGroupRow) -> Bool {
-        row.isGroup && !notePageBusy && !row.hasDraft && !row.isSending && !row.hasFailure
+        row.isGroup && row.question == nil && !notePageBusy && !row.hasDraft && !row.isSending && !row.hasFailure
             && state.requestConnection(macId: row.anchor.macId) == .ready
             && row.members.allSatisfy { item in
                 guard let form = composers[item.id] else { return true }
@@ -785,27 +806,36 @@ public final class AppStore {
 
     private func beginRequestNavigation(filter: InboxFilter, current: String) {
         let sections = inboxSections(filter: filter)
-        var navigation = RequestNavigation(filter: filter, ids: sections.flatMap { $0.items.map(\.id) }, current: current)
-        registerNoteRows(in: sections, with: &navigation)
-        requestNavigation = navigation
+        requestNavigation = RequestNavigation(filter: filter, ids: sections.flatMap { $0.items.map(\.id) }, current: current)
         requestReadPositions.removeAll()
+    }
+
+    private func refreshRequestNavigation(appendArrivals: Bool = false) {
+        guard var navigation = requestNavigation else { return }
+        let sections = inboxSections(filter: navigation.filter)
+        if appendArrivals {
+            let arrivals = sections.flatMap(\.items).sorted {
+                ($0.receivedAt, $0.id) < ($1.receivedAt, $1.id)
+            }
+            navigation.append(arrivals.map(\.id))
+        }
+        registerNoteRows(in: sections, with: &navigation)
+        if navigation != requestNavigation { requestNavigation = navigation }
     }
 
     /// Fold even pages that haven't been opened. Their position in the queue is their inbox anchor.
     private func registerNoteRows(in sections: [InboxSection], with navigation: inout RequestNavigation) {
-        for section in sections {
-            let projection = projectNoteGroups(section.items) { _ in false }
-            for row in projection.rows where row.isGroup {
-                navigation.registerPage(row.id, members: row.members.map(\.id))
-            }
+        let projection = projectPages(sections.flatMap(\.items), holding: noteVisit) { _ in false }
+        navigation.registerRows(projection.rows)
+        if let visit = noteVisit, visit.members.contains(where: { $0.id != visit.id }) {
+            navigation.registerPage(visit.id, members: visit.members.map(\.id))
         }
     }
 
     public func adjacentRequest(to id: String, direction: Int) -> String? {
-        guard let next = requestNavigation?.neighbor(of: id, direction: direction, live: Set(state.inbox.map(\.id))) else { return nil }
-        guard let member = item(id: next), let key = NoteGroupKey(member) else { return next }
-        // A finished queue entry can lead through any survivor. Enter at today's visible row anchor.
-        return state.inbox.lazy.filter { NoteGroupKey($0) == key }.min(by: notePrecedes)?.id
+        let rows = projectPages(state.inbox, holding: noteVisit) { _ in false }.rowByMemberID
+        guard let next = requestNavigation?.neighbor(of: id, direction: direction, live: Set(rows.keys)) else { return nil }
+        return rows[next]!.id
     }
 
     /// Replaces the single detail page. The caller commits editing before calling this method.
