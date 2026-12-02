@@ -771,7 +771,8 @@ public actor PhoneEngine: RemoteBackend {
             return InboxItem(
                 macId: runtime.cached.macId, macName: mac.record.displayName, requestId: runtime.cached.requestId,
                 summary: runtime.cached.summary, view: runtime.cached.view, receivedAt: runtime.cached.receivedAt,
-                unread: runtime.cached.unread, state: state
+                unread: runtime.cached.unread, state: state,
+                submissionAction: runtime.state.submissionId.flatMap { outbox[$0]?.body["action"]?.stringValue }
             )
         }.sorted { $0.summary.createdAt > $1.summary.createdAt }
         return EngineState(

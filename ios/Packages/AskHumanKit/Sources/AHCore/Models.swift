@@ -147,6 +147,8 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
     public var receivedAt: Date
     public var unread: Bool
     public var state: RequestState
+    /// The visible answer.submit envelope's action. Confirmations have no action field.
+    public var submissionAction: String?
 
     public var noteReplyRejection: NoteReplyRejection? {
         guard view?.ask?.isNote == true, case .failed(_, let reason) = state else { return nil }
@@ -168,7 +170,7 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
 
     public init(
         macId: String, macName: String, requestId: String, summary: RequestSummary, view: RequestView?,
-        receivedAt: Date, unread: Bool, state: RequestState
+        receivedAt: Date, unread: Bool, state: RequestState, submissionAction: String? = nil
     ) {
         self.id = CachedRequest.key(macId, requestId)
         self.macId = macId
@@ -179,6 +181,7 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
         self.receivedAt = receivedAt
         self.unread = unread
         self.state = state
+        self.submissionAction = submissionAction
     }
 }
 

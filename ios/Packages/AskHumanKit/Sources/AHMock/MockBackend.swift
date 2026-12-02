@@ -572,7 +572,7 @@ public actor MockBackend: RemoteBackend {
             if let rejection {
                 return try await settle(
                     index: index, outcome: .answered, answers: answers, annotations: notes,
-                    choice: nil, input: nil, refusal: rejection.rawValue
+                    choice: nil, input: nil, refusal: rejection.rawValue, action: action
                 )
             }
         }
@@ -582,7 +582,7 @@ public actor MockBackend: RemoteBackend {
             && !takePickedTodos(macId: macId, projectKey: state.inbox[index].summary.project.key, ids: todoIds)
         return try await settle(
             index: index, outcome: action == "cancel" ? .cancelled : .answered, answers: answers, annotations: notes,
-            choice: nil, input: nil, refusal: refused ? Wire.todoGone : nil
+            choice: nil, input: nil, refusal: refused ? Wire.todoGone : nil, action: action
         )
     }
 
@@ -604,12 +604,13 @@ public actor MockBackend: RemoteBackend {
 
     private func settle(
         index: Int, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [], choice: String?,
-        input: String?, refusal: String? = nil
+        input: String?, refusal: String? = nil, action: String? = nil
     ) async throws -> String {
         let item = state.inbox[index]
         counter += 1
         let clientMsgId = "mock-msg-\(counter)"
         let injected = submissionRefusals.removeValue(forKey: item.id)
+        state.inbox[index].submissionAction = injected == nil && refusal == nil ? action : nil
         if let rejection = injected.flatMap(NoteReplyRejection.init(rawValue:)) {
             state.inbox[index].view?.ask?.replyMode = rejection.mode.rawValue
         }
@@ -666,7 +667,8 @@ public actor MockBackend: RemoteBackend {
         let delay = latency * 0.7
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            await self?.finish(item.id, outcome: .answered, answers: [], choice: nil, input: nil)
+            await self?.finish(item.id, outcome: item.submissionAction == "cancel" ? .cancelled : .answered,
+                               answers: [], choice: nil, input: nil)
         }
     }
 
@@ -675,6 +677,7 @@ public actor MockBackend: RemoteBackend {
             switch state.inbox[index].state {
             case .failed(let id, _) where id == clientMsgId, .sending(let id, _) where id == clientMsgId:
                 state.inbox[index].state = .pending
+                state.inbox[index].submissionAction = nil
             default: break
             }
         }

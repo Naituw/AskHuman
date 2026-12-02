@@ -5,30 +5,7 @@ import AHStore
 @testable import AHMock
 
 @MainActor
-final class RequestPageBatchTests: XCTestCase {
-    private var store: AppStore!
-    private var backend: MockBackend!
-    private let mac = MockData.homeMacId
-
-    private func note(_ n: Int) -> InboxItem {
-        var item = groupNote("n\(n)", at: Int64(n), macId: mac)
-        item.view?.ask?.replyMode = NoteReplyMode.interject.rawValue
-        return item
-    }
-
-    private func open(_ items: [InboxItem], hold: Bool = true) async {
-        backend = MockBackend(scenario: .noteGroup, latency: 0)
-        if hold { await backend.holdNoteAcknowledgements() }
-        await backend.setPageCapabilities()
-        await backend.replaceInboxForTest(items)
-        store = AppStore(backend: backend, drafts: MemoryDraftStore(), defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        store.mixedRequestPages = true
-        store.advanceTiming.hold = .seconds(60)
-        await store.start()
-        await eventually { self.store.state.inbox == items }
-        store.openFromList(items[0].id)
-    }
-
+final class RequestPageBatchTests: RequestPageTestCase {
     func testNoteArrivingDuringTheControlsYieldStaysUnreadByTheBatch() async {
         let a = note(1), b = note(2), arrival = note(3)
         await open([a, b], hold: false)
@@ -46,64 +23,6 @@ final class RequestPageBatchTests: XCTestCase {
         XCTAssertEqual(sent.map(\.requestId), [a.requestId, b.requestId])
         XCTAssertEqual(store.noteVisit?.members.map(\.id), [arrival.id])
         XCTAssertNil(store.receipt)
-    }
-    private func questionCard(_ questions: [QuestionView] = [question("Question", "A", "B")],
-                              strict: Bool = false, queue: Bool = false) -> InboxItem {
-        var q = pageQuestion("q", at: 0, macId: mac)
-        var ask = ask(questions, selectOnly: strict)
-        if !strict && !queue { ask.quickReplies = ["Proceed", "Next"] }
-        ask.annotatable = true
-        ask.whatsNext = queue
-        q.view!.ask = ask
-        return q
-    }
-
-    private func form(_ item: InboxItem) -> AnswerComposer { store.composer(for: item)! }
-    private func capture(_ intent: RequestPageIntent = .answer) -> RequestPageBatch {
-        store.captureRequestPage(store.noteVisit!, intent: intent)
-    }
-
-    private func send(_ intent: RequestPageIntent = .answer) -> Task<NotePageSendResult, Never> {
-        let batch = capture(intent)
-        return Task { await store.sendPage(batch) }
-    }
-
-    private func holdUploads() async -> AsyncStream<Void>.Continuation {
-        let (release, gate) = AsyncStream<Void>.makeStream()
-        await backend.holdPageUpload { for await _ in release {} }
-        return gate
-    }
-
-    private func check(_ task: Task<NotePageSendResult, Never>, _ expected: NotePageSendResult,
-                       file: StaticString = #filePath, line: UInt = #line) async {
-        let done = expectation(description: "Batch returns \(expected)")
-        Task {
-            let actual = await task.value
-            XCTAssertEqual(actual, expected, file: file, line: line)
-            done.fulfill()
-        }
-        await fulfillment(of: [done], timeout: 2)
-    }
-
-    private func snapshot(_ items: [InboxItem]) async {
-        await backend.replaceInboxForTest(items)
-        await eventually { self.store.state.inbox == items }
-    }
-
-    private func sending(_ item: InboxItem, file: StaticString = #filePath, line: UInt = #line) async {
-        await eventually("waiting for " + item.id, file: file, line: line) {
-            if case .sending = self.store.item(id: item.id)?.state { return true }
-            return false
-        }
-    }
-
-    private func accepted(_ item: InboxItem) async {
-        await backend.simulateFinished(requestId: item.requestId, macId: item.macId, outcome: .answered)
-    }
-
-    private func assertSent(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) async {
-        let actual = await backend.submissions.map(\.requestId)
-        XCTAssertEqual(actual, ids, file: file, line: line)
     }
 
     func testBusyMiddleNoteBlocksQuestion() async {
@@ -1127,39 +1046,5 @@ final class RequestPageBatchTests: XCTestCase {
         await accepted(q)
         await check(task, .finished)
         await assertSent(["n1", "q"])
-    }
-}
-
-private extension MockBackend {
-    func setPageCapabilities(supported: Bool = true) {
-        state.macs[0].caps.away = supported
-        state.macs[0].caps.answerTodos = supported
-        publish()
-    }
-
-    func finishEvent(_ item: InboxItem, _ outcome: HistoryOutcome, by: String? = nil) -> String {
-        eventOut.yield(.requestFinished(macId: item.macId, requestId: item.requestId, outcome: outcome, by: by))
-        return eventBarrier(item.macId)
-    }
-
-    func eventBarrier(_ mac: String) -> String {
-        let barrier = UUID().uuidString
-        eventOut.yield(.interjectConsumed(macId: mac, agentKey: barrier))
-        return AgentItem.key(mac, barrier)
-    }
-
-    func beforePageSendingSnapshot(_ observe: @escaping @Sendable (InboxItem) async -> Void) {
-        beforeSendingSnapshot = observe
-    }
-
-    func holdPageUpload(_ hold: @escaping @Sendable () async -> Void) { beforeUploadReturns = hold }
-
-    func removeWithoutPublishing(_ item: InboxItem) { state.inbox.removeAll { $0.id == item.id } }
-
-    func pageTodo(for item: InboxItem) -> String {
-        let id = TodoProjectId.of(key: item.summary.project.key)
-        let task = TodoItem(id: "todo-1", text: "Review")
-        todoLists[item.macId + "|" + id] = ProjectTodos(id: id, name: item.summary.project.name, pending: [task])
-        return task.id
     }
 }
