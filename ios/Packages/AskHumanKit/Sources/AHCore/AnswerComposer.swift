@@ -120,10 +120,12 @@ public final class AnswerComposer {
 
     /// Select-only requests need a selection for every question; others may be sent as they are.
     public var canSend: Bool {
-        if isSending || isPreparingAttachments { return false }
+        if !readyForSubmission { return false }
         if selectOnly { return answers.allSatisfy { !$0.selected.isEmpty } }
         return true
     }
+
+    var readyForSubmission: Bool { !isSending && !isPreparingAttachments }
 
     /// Whether the mixed page's proposed submission answers a question. Annotations travel with the
     /// answer but do not supply one. Attachments count before they have acquired an upload ID.

@@ -515,13 +515,14 @@ public final class AppStore {
             // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
             // after it disappears from the snapshot. A separate question from the same session never does.
             if var visit = noteVisit, ownsTerminal(key, in: visit) {
+                if key == visit.reservedQuestionID { visit.finishedQuestion = end }
                 visit.markFinished(key)
                 noteVisit = visit
                 let empty = visit.isEmpty
                 // A single snapshot can remove several cards before their finish events arrive.
                 pageID = empty && finished[visit.id] == nil ? visit.id : nil
                 let questionID = operation?.batch.questionID
-                if accepted, questionID != key, !empty || questionID != nil { sentTick += 1 }
+                if accepted, questionID != key, !empty || operation?.batch.ownsSettlement == true { sentTick += 1 }
             }
             let submissionEpoch = submissionNavigationEpochs.removeValue(forKey: key)
             pendingArrivals[key] = nil
@@ -531,7 +532,7 @@ public final class AppStore {
             )
             if let pageID {
                 // The question's batch settles its originating page once, after submit returns and the terminal arrives.
-                let owned = pageSubmission.map { $0.batch.questionID != nil && $0.batch.visitID == pageID } == true
+                let owned = pageSubmission.map { $0.batch.ownsSettlement && $0.batch.visitID == pageID } == true
                 if !owned {
                     finished[pageID] = end
                     let sentHere: Bool
@@ -552,7 +553,7 @@ public final class AppStore {
         case .submissionFailed(let macId, let requestId, let reason):
             let key = CachedRequest.key(macId, requestId)
             if let operation = pageSubmission, let waiter = operation.waiter, waiter.item.id == key {
-                let askForWake = reason == NoteReplyRejection.needsWake.rawValue && !operation.batch.isMixed
+                let askForWake = reason == NoteReplyRejection.needsWake.rawValue && operation.batch.allowsWakeConsent
                 waiter.resolve(.blocked(askForWake ? .needsWake : .stopped(id: key, reason: reason)))
             }
         case .macUnpaired(let macId, let macName):
@@ -574,14 +575,14 @@ public final class AppStore {
     }
 
     func settleQuestion(_ operation: PageSubmission) {
-        guard let end = operation.questionFinish, let visit = noteVisit,
-              visit.id == operation.batch.visitID, visit.isEmpty else { return }
+        let batch = operation.batch
+        guard let visit = noteVisit, visit.id == batch.visitID, visit.isEmpty,
+              let end = operation.questionFinish ?? (batch.intent == .cancel ? visit.finishedQuestion : nil) else { return }
         finished[visit.id] = end
-        if let sent = operation.submittedQuestion, end.outcome == .answered, end.by == nil {
-            if sent.epoch == requestNavigationEpoch {
-                advance(SentReceipt(from: visit.id, outcome: .answered, summary: sent.summary))
-            }
-        } else if operation.batch.epoch == requestNavigationEpoch {
+        guard batch.epoch == requestNavigationEpoch else { return }
+        if operation.submittedQuestion, end.outcome == batch.questionOutcome, end.by == nil {
+            advance(SentReceipt(from: visit.id, outcome: end.outcome, summary: batch.questionSummary))
+        } else {
             prepareEndedCountdown(for: visit.id)
         }
     }
@@ -884,6 +885,12 @@ public final class AppStore {
 
     public func clearRequestError(for id: String) { requestErrors[id] = nil }
 
+    private func clearSubmissionError(for id: String) {
+        // A confirmed Cancel clears its visit error once. Its opener can be a later member of that same pass.
+        if let batch = pageSubmission?.batch, batch.intent == .cancel, batch.visitID == id { return }
+        clearRequestError(for: id)
+    }
+
     /// A visit's fixed opener and every live card lead to the detail already on the stack.
     private func showsRequest(_ id: String) -> Bool {
         inboxPath.last == id || noteVisit?.members.contains(where: { $0.id == id }) == true
@@ -965,6 +972,16 @@ public final class AppStore {
 
     func hasTodoDraft(for id: String) -> Bool { todoPickers[id]?.hasDraft == true }
 
+    func discardContents(for visit: NoteVisit) -> [String: [RequestPageDiscardCategory: Int]] {
+        let members = Set(visit.members.map(\.id))
+        return composers.filter { members.contains($0.key) }.mapValues { $0.discardCounts(hasTodoDraft: hasTodoDraft(for: $0.key)) }
+    }
+
+    func discardCancelledDraft(for id: String) {
+        composers.removeValue(forKey: id)?.discard()
+        todoPickers[id] = nil
+    }
+
     /// The form left the screen: save, and forget the in-memory state of finished requests.
     public func closed(id: String) {
         if let visit = noteVisit(for: id) {
@@ -1031,7 +1048,7 @@ public final class AppStore {
         _ composer: AnswerComposer, item: InboxItem, quickReply: String?, noteAction: AnswerComposer.NoteAction?,
         epoch: UInt64, operation: PageSubmission?
     ) async throws {
-        clearRequestError(for: item.id)
+        clearSubmissionError(for: item.id)
         composer.isSending = true
         composer.uploadProgress = nil
         defer {
@@ -1076,7 +1093,7 @@ public final class AppStore {
             // Notes are written only where the Mac offered them (`AskView.annotatable`), so they go as they are.
             annotations: composer.annotationItems
         )
-        operation?.submittedQuestion = (item.summary, epoch)
+        operation?.submittedQuestion = true
     }
 
     /// A Mac from before the todo picker would drop the ids, and the answer would go without them silently:
@@ -1087,8 +1104,16 @@ public final class AppStore {
 
     public func cancel(_ item: InboxItem) async throws {
         guard !isReservedForPage(item) else { return }
-        submissionNavigationEpochs[item.id] = requestNavigationEpoch
-        clearRequestError(for: item.id)
+        if let visit = mixedVisit(forQuestion: item.id) {
+            _ = await cancelPage(captureRequestPage(visit, intent: .cancel))
+        } else {
+            try await cancel(item, epoch: requestNavigationEpoch)
+        }
+    }
+
+    func cancel(_ item: InboxItem, epoch: UInt64) async throws {
+        submissionNavigationEpochs[item.id] = epoch
+        clearSubmissionError(for: item.id)
         _ = try await backend.submitAnswer(macId: item.macId, requestId: item.requestId, action: "cancel", answers: [])
     }
 
@@ -1156,7 +1181,7 @@ public final class AppStore {
 
     public func retry(_ item: InboxItem) async throws {
         guard !isReservedForPage(item), case .failed(let message, _) = item.state else { return }
-        if let visit = mixedVisit(forQuestion: item.id) {
+        if item.submissionAction != "cancel", let visit = mixedVisit(forQuestion: item.id) {
             _ = await sendPage(captureRequestPage(visit, intent: .retry(clientMsgId: message)))
         } else {
             try await retry(message, item: item, epoch: requestNavigationEpoch)

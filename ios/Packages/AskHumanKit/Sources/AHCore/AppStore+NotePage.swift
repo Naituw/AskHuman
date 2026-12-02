@@ -1,5 +1,6 @@
 import Foundation
 import AHProtocol
+import AHStore
 
 public enum NotePageSendResult: Equatable, Sendable {
     case finished, needsWake, paused
@@ -7,19 +8,23 @@ public enum NotePageSendResult: Equatable, Sendable {
 }
 
 public enum RequestPageIntent: Equatable, Sendable {
-    case answer, preset(String), armed, retry(clientMsgId: String)
+    case answer, preset(String), armed, retry(clientMsgId: String), cancel
 }
 
 /// The cards authorized by one tap, in submission order. A wake confirmation holds this same value.
 public struct RequestPageBatch: Sendable {
     let visitID: String?
     let epoch: UInt64
-    let noteIDs: [String]
-    let questionID: String?
+    var noteIDs: [String]
+    var questionID: String?
     let intent: RequestPageIntent
+    var questionSummary: RequestSummary?
+    var discardContents: [String: [RequestPageDiscardCategory: Int]] = [:]
 
     var ids: [String] { noteIDs + (questionID.map { [$0] } ?? []) }
-    var isMixed: Bool { questionID != nil }
+    var allowsWakeConsent: Bool { questionID == nil && intent != .cancel }
+    var ownsSettlement: Bool { questionID != nil || intent == .cancel }
+    var questionOutcome: HistoryOutcome { intent == .cancel ? .cancelled : .answered }
 }
 
 enum PageMemberResult {
@@ -56,7 +61,8 @@ final class PageSubmission {
     var backgrounded = false
     var terminalIDs: Set<String> = []
     var questionFinish: FinishedRequest?
-    var submittedQuestion: (summary: RequestSummary, epoch: UInt64)?
+    var submittedQuestion = false
+    var failures: [RequestPageCancelResult.Failure] = []
     var waiter: PageMemberWaiter?
 
     init(_ batch: RequestPageBatch) { self.batch = batch }
@@ -65,7 +71,8 @@ final class PageSubmission {
         terminalIDs.insert(id)
         if batch.questionID == id { questionFinish = end }
         if let waiter, waiter.item.id == id {
-            waiter.resolve(end.outcome == .answered && end.by == nil ? .accepted : .ended)
+            let expected = batch.questionID == id ? batch.questionOutcome : .answered
+            waiter.resolve(end.outcome == expected && end.by == nil ? .accepted : .ended)
         }
     }
 }
@@ -78,8 +85,20 @@ extension AppStore {
     public func captureRequestPage(_ visit: NoteVisit, intent: RequestPageIntent = .answer) -> RequestPageBatch {
         var action = intent
         if intent == .answer, let question = visit.question, composer(for: question)!.directive != nil { action = .armed }
-        return RequestPageBatch(visitID: visit.id, epoch: requestNavigationEpoch, noteIDs: visit.notes.map(\.id),
-                                questionID: visit.question?.id, intent: action)
+        var batch = RequestPageBatch(visitID: visit.id, epoch: requestNavigationEpoch, noteIDs: visit.notes.map(\.id),
+                                     questionID: visit.question?.id, intent: action, questionSummary: visit.question?.summary)
+        if intent == .cancel { batch.discardContents = discardContents(for: visit) }
+        return batch
+    }
+
+    public func discardSummary(for batch: RequestPageBatch, unsavedAnnotationEdits: Int) -> RequestPageDiscardSummary {
+        var summary = RequestPageDiscardSummary()
+        for (id, counts) in batch.discardContents where !hasEnded(id, operation: pageSubmission) {
+            if id == batch.questionID { summary.questionCount += 1 } else { summary.noteCount += 1 }
+            summary.counts.merge(counts, uniquingKeysWith: +)
+        }
+        if unsavedAnnotationEdits > 0 { summary.counts[.unsavedAnnotationEdits] = unsavedAnnotationEdits }
+        return summary
     }
 
     /// A swipe authorizes acknowledgements for exactly the group the person saw.
@@ -88,7 +107,7 @@ extension AppStore {
         let ids = row.members.map(\.id)
         guard let live = requestPages(state.inbox).rowByMemberID[row.id],
               live.members.map(\.id) == ids, canReceiveAll(live) else { return .paused }
-        return await runPage(noteBatch(ids), wakeConsented: false, receivedOnly: true)
+        return await runPage(noteBatch(ids), wakeConsented: false, receivedOnly: true).result
     }
 
     private func noteBatch(_ ids: [String]) -> RequestPageBatch {
@@ -97,28 +116,35 @@ extension AppStore {
     }
 
     private enum PageStep {
-        case ended, blocked(NotePageSendResult)
+        case ended, offline, blocked(NotePageSendResult)
         case ready(InboxItem, AnswerComposer, AnswerComposer.NoteAction?)
+    }
+
+    private func hasEnded(_ id: String, operation: PageSubmission?) -> Bool {
+        operation?.terminalIDs.contains(id) == true || noteVisit?.terminalIDs.contains(id) == true
+            || (item(id: id) == nil && history.contains { $0.id == id })
     }
 
     private func step(_ id: String, in batch: RequestPageBatch, wakeConsented: Bool) -> PageStep {
         let question = id == batch.questionID
-        if pageSubmission?.terminalIDs.contains(id) == true || noteVisit?.terminalIDs.contains(id) == true {
-            return question ? .blocked(.paused) : .ended
+        if hasEnded(id, operation: pageSubmission) {
+            return question && batch.intent != .cancel ? .blocked(.paused) : .ended
         }
-        guard let item = item(id: id) else {
-            return !question && history.contains { $0.id == id } ? .ended : .blocked(.paused)
-        }
+        guard let item = item(id: id) else { return .blocked(.paused) }
         if case .sending = item.state { return .blocked(.paused) }
-        guard state.requestConnection(macId: item.macId) == .ready, let form = composer(for: item),
-              form.canSend, form.uploadProgress == nil else { return .blocked(.paused) }
+        guard state.requestConnection(macId: item.macId) == .ready else { return .offline }
+        guard let form = composer(for: item), form.uploadProgress == nil else { return .blocked(.paused) }
+        if batch.intent == .cancel {
+            return form.readyForSubmission ? .ready(item, form, question ? nil : .received) : .blocked(.paused)
+        }
+        guard form.canSend else { return .blocked(.paused) }
         if question {
             guard questionAllows(batch.intent, form: form, item: item) else { return .blocked(.paused) }
             return .ready(item, form, nil)
         }
         let action = noteAction(item, form)
         if action == .wake {
-            if batch.isMixed { return .blocked(.stopped(id: id, reason: NoteReplyRejection.needsWake.rawValue)) }
+            if !batch.allowsWakeConsent { return .blocked(.stopped(id: id, reason: NoteReplyRejection.needsWake.rawValue)) }
             if !wakeConsented { return .blocked(.needsWake) }
         }
         return .ready(item, form, action)
@@ -145,34 +171,65 @@ extension AppStore {
         guard !notePageBusy, state.foreground, !batch.ids.isEmpty else { return .paused }
         var firstWake: NotePageSendResult?
         for id in batch.ids {
-            if case .blocked(let reason) = step(id, in: batch, wakeConsented: wakeConsented) {
+            switch step(id, in: batch, wakeConsented: wakeConsented) {
+            case .offline: return .paused
+            case .blocked(let reason):
                 if reason == .paused { return .paused }
                 firstWake = firstWake ?? reason
+            case .ready, .ended: continue
             }
         }
         return firstWake
     }
 
     public func sendPage(_ batch: RequestPageBatch, wakeConsented: Bool = false) async -> NotePageSendResult {
-        await runPage(batch, wakeConsented: wakeConsented, receivedOnly: false)
+        await runPage(batch, wakeConsented: wakeConsented, receivedOnly: false).result
     }
 
-    private func runPage(_ batch: RequestPageBatch, wakeConsented: Bool, receivedOnly: Bool) async -> NotePageSendResult {
+    public func pageCancelBlock(_ batch: RequestPageBatch) -> NotePageSendResult? {
+        pageSendBlock(batch)
+    }
+
+    public func cancelPage(_ batch: RequestPageBatch) async -> RequestPageCancelResult {
+        await runPage(batch, wakeConsented: false, receivedOnly: false).cancellation
+    }
+
+    private func survivors(of batch: RequestPageBatch, observing operation: PageSubmission?) -> RequestPageBatch? {
+        var remaining = batch
+        remaining.noteIDs.removeAll { hasEnded($0, operation: operation) }
+        if let id = batch.questionID, hasEnded(id, operation: operation) {
+            remaining.questionID = nil
+            remaining.questionSummary = nil
+        }
+        let ids = Set(remaining.ids)
+        remaining.discardContents = remaining.discardContents.filter { ids.contains($0.key) }
+        return ids.isEmpty ? nil : remaining
+    }
+
+    private func runPage(_ batch: RequestPageBatch, wakeConsented: Bool, receivedOnly: Bool) async
+        -> (result: NotePageSendResult, cancellation: RequestPageCancelResult) {
         // Leaving the screen may cancel the caller. The store owns the already authorized operation.
         await Task {
-            if let block = pageSendBlock(batch, wakeConsented: wakeConsented) { return block }
+            let block = pageSendBlock(batch, wakeConsented: wakeConsented)
             let operation = PageSubmission(batch)
-            pageSubmission = operation
-            defer { pageSubmission = nil }
-            let result = await sendMembers(operation, wakeConsented: wakeConsented, receivedOnly: receivedOnly)
-            settleQuestion(operation)
-            return result
+            let result: NotePageSendResult
+            if let block {
+                result = block
+            } else {
+                pageSubmission = operation
+                if batch.intent == .cancel { clearRequestError(for: batch.visitID!) }
+                result = await sendMembers(operation, wakeConsented: wakeConsented, receivedOnly: receivedOnly)
+                pageSubmission = nil
+            }
+            let remaining = batch.intent == .cancel ? survivors(of: batch, observing: pageSubmission ?? operation) : nil
+            if block == nil, remaining == nil { settleQuestion(operation) }
+            return (result, RequestPageCancelResult(blockedBeforeStart: block != nil, failures: operation.failures, survivors: remaining))
         }.value
     }
 
     private func mayContinue(_ operation: PageSubmission) -> Bool {
         if operation.backgrounded { return false }
-        guard let id = operation.batch.questionID else { return true }
+        guard operation.batch.intent != .cancel, let id = operation.batch.questionID else { return true }
         return operation.questionFinish == nil && item(id: id) != nil
     }
 
@@ -180,21 +237,32 @@ extension AppStore {
         let batch = operation.batch
         for id in batch.ids {
             guard mayContinue(operation) else { return .paused }
+            let result: PageMemberResult
             switch step(id, in: batch, wakeConsented: wakeConsented) {
-            case .ended: continue
+            case .ended: result = .ended
+            case .offline:
+                guard batch.intent == .cancel else { return .paused }
+                result = .blocked(.stopped(id: id, reason: BackendError.macOffline.localizedDescription))
             case .blocked(let result): return result
             case .ready(let item, let form, let action):
                 if receivedOnly, form.hasContent || (item.state != .pending && item.noteReplyRejection == nil) { return .paused }
-                if action == .received, form.noteAction(mode: .interject, allowsAnnotations: true) != .received {
+                if batch.intent != .cancel, action == .received, form.noteAction(mode: .interject, allowsAnnotations: true) != .received {
                     return .stopped(id: id, reason: NoteReplyRejection.unavailable.rawValue)
                 }
-                switch await sendMember(item, form: form, action: action, operation: operation) {
-                case .blocked(let result): return result
+                result = await sendMember(item, form: form, action: action, operation: operation)
+            }
+            switch result {
+            case .blocked(.stopped(let id, let reason)) where batch.intent == .cancel:
+                operation.failures.append(.init(id: id, reason: reason))
+            case .blocked(let reason): return reason
+            case .ended:
+                operation.terminalIDs.insert(id)
+                // The question is last. Its external terminal satisfies Cancel and leaves the Send verdict paused.
+                if id == batch.questionID { return .paused }
+            case .accepted:
                 // An older local envelope can win during this question's upload, before this batch enqueues.
-                case .accepted where id == batch.questionID && operation.submittedQuestion == nil: return .paused
-                case .ended where id == batch.questionID: return .paused
-                case .accepted, .ended: break
-                }
+                if id == batch.questionID, !operation.submittedQuestion { return .paused }
+                if batch.intent == .cancel { discardCancelledDraft(for: id) }
             }
         }
         return .finished
@@ -216,17 +284,21 @@ extension AppStore {
         operation.waiter = waiter
         defer { operation.waiter = nil }
         do {
-            if action == nil, case .retry(let message) = batch.intent {
+            if action == nil, batch.intent == .cancel {
+                try await cancel(item, epoch: batch.epoch)
+                operation.submittedQuestion = true
+            } else if action == nil, case .retry(let message) = batch.intent {
                 try await retry(message, item: item, epoch: batch.epoch)
-                operation.submittedQuestion = (item.summary, batch.epoch)
+                operation.submittedQuestion = true
             } else {
                 let preset: String? = if case .preset(let text) = batch.intent { text } else { nil }
                 try await send(form, item: item, quickReply: preset, noteAction: action, epoch: batch.epoch, operation: operation)
             }
         } catch {
-            if error as? BackendError == .unknownRequest {
-                let ended = await backend.history().contains { $0.id == item.id }
-                waiter.resolve(ended ? .ended : .blocked(.paused))
+            if error as? BackendError == .unknownRequest, await backend.history().contains(where: { $0.id == item.id }) {
+                waiter.resolve(.ended)
+            } else if error as? BackendError == .unknownRequest, batch.intent != .cancel {
+                waiter.resolve(.blocked(.paused))
             } else if !waiter.isResolved {
                 reportRequestError(describeError?(error) ?? error.localizedDescription, for: batch.visitID ?? item.id)
                 waiter.resolve(.blocked(.stopped(id: item.id, reason: error.localizedDescription)))

@@ -12,6 +12,8 @@ public struct NoteVisit: Equatable, Sendable {
     public private(set) var questionID: String?
     /// A question that has shared this visit with notes remains its only possible question.
     public private(set) var reservedQuestionID: String?
+    /// Retained for a cancellation confirmed after the question ended, including a retry of just its notes.
+    var finishedQuestion: FinishedRequest?
     public private(set) var admittedIDs: Set<String>
     public private(set) var terminalIDs: Set<String> = []
     /// The newest readable card, kept when the final request ends.
