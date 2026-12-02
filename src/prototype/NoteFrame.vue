@@ -43,7 +43,7 @@ if (!asks.length) i18n.global.mergeLocaleMessage("zh", { popup: { inbox: { pendi
 // The third row (a note) has not been looked at yet: its unread dot shows.
 const visited = new Set(requests.filter((r) => r.sequence !== 3).map((r) => r.requestId));
 const none = new Set<string>();
-const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], null, {
   visited, drafts: none, secondary: none,
 });
 const selected = requests[0]?.requestId ?? null;

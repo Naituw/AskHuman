@@ -38,7 +38,6 @@ interface Options {
   flashed?: string[];
   selectedId?: string | null;
   grouped?: boolean;
-  includeAsk?: boolean;
   view?: "expanded" | "collapsed";
   locale?: "en" | "zh";
 }
@@ -56,7 +55,7 @@ describe("a session's notes as one row of the Sidebar", () => {
   const mixedRequests = () => [request("n1", 1), request("n2", 3), { ...question("q1", 2), agentSessionId: "s1" }];
   function projectsFor(requests: PopupInboxRequest[], options: Options = {}) {
     const pending = options.grouped === false ? requests.map(r => ({ ...r, agentSessionId: null })) : requests;
-    return groupPages(pending, [PROJECT], { includeAsk: options.includeAsk ?? false, held: null }, {
+    return groupPages(pending, [PROJECT], null, {
       visited: new Set(options.visited), drafts: new Set(options.drafts), secondary: new Set(options.secondary),
     }).projects;
   }
@@ -151,7 +150,7 @@ describe("a session's notes as one row of the Sidebar", () => {
         ["en", "+2 notes", "2 notes and 1 question:"],
         ["zh", "+2 留言", "共 2 条留言和 1 个提问："],
       ] as const) {
-        const w = sidebar({ requests: mixedRequests(), includeAsk: true, locale });
+        const w = sidebar({ requests: mixedRequests(), locale });
         expect(rows(w)).toEqual(["q1"]);
         const row = w.get('[data-inbox-row="q1"]');
         expect(row.get(".inbox-kind").text()).toBe(badge);
@@ -159,7 +158,7 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(row.get(".inbox-sr-only").text()).toBe(spoken);
         expect(row.attributes("title")).toBe("Question q1");
       }
-      const singleNote = sidebar({ requests: mixedRequests().filter(r => r.requestId !== "n2"), includeAsk: true });
+      const singleNote = sidebar({ requests: mixedRequests().filter(r => r.requestId !== "n2") });
       expect(singleNote.get(".inbox-sr-only").text()).toBe("1 note and 1 question:");
     });
 
@@ -179,9 +178,9 @@ describe("a session's notes as one row of the Sidebar", () => {
 
     it("uses a different Vue key for a mixed row and the same question alone", async () => {
       const pending = mixedRequests();
-      const w = sidebar({ requests: pending, includeAsk: true });
+      const w = sidebar({ requests: pending });
       const mixed = entry(w, "q1");
-      await w.setProps({ projects: projectsFor(pending.filter(r => r.requestId === "q1"), { includeAsk: true }) });
+      await w.setProps({ projects: projectsFor(pending.filter(r => r.requestId === "q1")) });
       expect(rows(w)).toEqual(["q1"]);
       expect(entry(w, "q1")).not.toBe(mixed);
       expect(entry(w, "q1").classList.contains("is-group")).toBe(false);
@@ -318,7 +317,7 @@ describe("a session's notes as one row of the Sidebar", () => {
     it("shows only Later for a mixed row in either window form", async () => {
       for (const view of ["expanded", "collapsed"] as const) {
         const requests = mixedRequests();
-        const options = { includeAsk: true, view, visited: ["q1", "n1"], drafts: ["n2"], secondary: ["q1", "n1"] };
+        const options = { view, visited: ["q1", "n1"], drafts: ["n2"], secondary: ["q1", "n1"] };
         const w = sidebar({ requests, ...options });
         expect(w.get(".inbox-group h2 span").text()).toBe("3");
         const row = w.get('[data-inbox-row="q1"]');

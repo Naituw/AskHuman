@@ -46,7 +46,7 @@ const noteCount = requests.filter(isNote).length;
 // The session's row is the one that is open; the notes' and the question's are read, so that only the other notes show a dot.
 const visited = new Set(requests.filter((r) => r.requestId !== "rp-n9").map((r) => r.requestId));
 const none = new Set<string>();
-const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: folded, held: null }, {
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], null, {
   visited, drafts: none, secondary: none,
 });
 const selected = QUESTION.id;

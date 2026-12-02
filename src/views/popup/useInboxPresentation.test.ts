@@ -60,14 +60,14 @@ describe("host declarations", () => {
 describe("the visible composition hold", () => {
   const n = note("n1", 1), q1 = question("q1", 2), q2 = question("q2", 3), fresh = note("n3", 4);
   const marks = { visited: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>() };
-  const existing = groupPages([n, q1], [PROJECT], { includeAsk: true, held: null }, marks).byMember.get("q1");
-  const incoming = groupPages([n, q1, q2], [PROJECT], { includeAsk: true, held: null }, marks).byMember.get("q2");
+  const existing = groupPages([n, q1], [PROJECT], null, marks).byMember.get("q1");
+  const incoming = groupPages([n, q1, q2], [PROJECT], null, marks).byMember.get("q2");
 
   it("captures the old composition before the competing ask is inserted", () => {
     expect(holdVisiblePage(existing, incoming, undefined)).toBeNull();
     const held = holdVisiblePage(existing, incoming, "v")!;
     expect(held).toEqual({ visitKey: "v", sessionKey: existing!.sessionKey, askId: "q1", memberIds: ["n1", "q1"] });
-    const project = (requests: (typeof n)[]) => groupPages(requests, [PROJECT], { includeAsk: true, held }, marks);
+    const project = (requests: (typeof n)[]) => groupPages(requests, [PROJECT], held, marks);
     expect(project([n, q1, q2]).byMember.get("q1")?.memberIds).toEqual(["n1", "q1"]);
     const locked = project([n, q1, q2, fresh]);
     expect(locked.byMember.get("n3")?.memberIds).toEqual(["n3"]);
@@ -83,7 +83,7 @@ describe("the visible composition hold", () => {
 it("readiness does not publish a mixed representative before the facts transaction", () => {
   const requests = ref([note("n1", 1)]);
   const marks = { visited: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>() };
-  const project = (pending: readonly PopupInboxRequest[]) => groupPages(pending, [PROJECT], { includeAsk: true, held: null }, marks);
+  const project = (pending: readonly PopupInboxRequest[]) => groupPages(pending, [PROJECT], null, marks);
   const enqueue = vi.fn(async (_work: () => Promise<unknown>) => {});
   const presentation = useInboxPresentation({
     requests, view: ref("expanded"), look: ref("expanded"), visible: () => true, selection: id => id,

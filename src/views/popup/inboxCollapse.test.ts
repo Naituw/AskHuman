@@ -421,7 +421,7 @@ describe("collapse decisions for projected rows", () => {
   const groupOrder = ["/outside", PROJECT];
   const project = (pending: PopupInboxRequest[], active: string) => ({
     ...emptyState(), active, groupOrder,
-    requests: collapseRequests(pending, groupPages(pending, groupOrder, { includeAsk: true, held: null }, marks)),
+    requests: collapseRequests(pending, groupPages(pending, groupOrder, null, marks)),
   });
 
   it("continues from the oldest member position", () => {

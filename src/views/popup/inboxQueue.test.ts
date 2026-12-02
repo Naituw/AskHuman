@@ -47,7 +47,7 @@ describe("navigation by projected row", () => {
   const other = question("b-next", 2, { agentSessionId: "other" });
   const projectOrder = ["/outside", PROJECT];
   const project = (pending: PopupInboxRequest[]) =>
-    groupPages(pending, projectOrder, { includeAsk: true, held: null }, marks);
+    groupPages(pending, projectOrder, null, marks);
   const queue = (projection: ReturnType<typeof groupPages>) => projection.projects.flatMap(group =>
     group.rows.map(row => ({ requestId: row.representativeId, project: row.project })));
 

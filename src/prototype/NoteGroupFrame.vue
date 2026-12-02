@@ -66,7 +66,7 @@ const noteCount = requests.filter(isNote).length + (grouped ? total - 1 : 0);
 const newest = NOTES[total - 1].id;
 const visited = new Set(requests.filter((r) => r.requestId !== newest && r.requestId !== "ng-n9").map((r) => r.requestId));
 const none = new Set<string>();
-const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], null, {
   visited, drafts: none, secondary: none,
 });
 const selected = newest;

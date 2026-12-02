@@ -10,7 +10,7 @@ const intent: SendIntent = { kind: "answer" };
 function setup() {
   const members = [note("n1", 1), note("n2", 2), question("q", 3)];
   const marks = { visited: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>() };
-  const original = groupPages(members, [PROJECT], { includeAsk: true, held: null }, marks).byMember.get("q")!;
+  const original = groupPages(members, [PROJECT], null, marks).byMember.get("q")!;
   const row = ref<PageRow | null>(original);
   const running = ref(false);
   const pending = new Set(["n1", "n2", "q"]);

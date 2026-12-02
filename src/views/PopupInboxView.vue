@@ -20,7 +20,6 @@ import { supersededActivation, useInboxPresentation } from "./popup/useInboxPres
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
 import { groupPages, type HeldPage, type PageRow } from "./popup/noteGroups";
-import { REQUEST_PAGES_ENABLED } from "./popup/requestPagesEnabled";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
 import { useNoteGroup } from "./popup/useNoteGroup";
@@ -181,10 +180,8 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   markSeen: id => visited.value.add(id),
   enqueue, nativeActivation, syncPreview: syncPresentedPreview, foreground: () => appActive.value,
 });
-const includeAsk = REQUEST_PAGES_ENABLED;
-const projectionOptions = computed(() => ({ includeAsk, held: held.value }));
 const projectRows = (pending: readonly PopupInboxRequest[], order: readonly string[] = groupOrder.value,
-  lock: HeldPage | null = projectionOptions.value.held) => groupPages(pending, order, { ...projectionOptions.value, held: lock }, {
+  lock: HeldPage | null = held.value) => groupPages(pending, order, lock, {
   visited: visited.value, drafts: drafts.value, secondary: secondary.value,
 });
 // The painted queue retains departing and submitted cards until their existing lifecycle removes them.

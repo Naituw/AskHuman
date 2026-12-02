@@ -31,7 +31,7 @@ const requests = sidebarRequests(params);
 // The third row has not been looked at yet, so the Sidebar also shows its unread dot.
 const visited = new Set(requests.filter((r) => r.sequence !== 3).map((r) => r.requestId));
 const none = new Set<string>();
-const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], { includeAsk: false, held: null }, {
+const { projects } = groupPages(requests, [...new Set(requests.map(r => r.project))], null, {
   visited, drafts: none, secondary: none,
 });
 
