@@ -8,12 +8,14 @@ final class AskHumanNoteUITests: XCTestCase {
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(_ scene: String, open: String? = nil, extra: [String] = []) {
+    private func launch(_ scene: String, open: String? = nil, webMarkdown: Bool = false,
+                        environment: [String: String] = [:], extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = [
             "-AHMock", "YES", "-AHScenario", scene, "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
-            "-AHWebMarkdown", "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
+            "-AHWebMarkdown", webMarkdown ? "YES" : "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
         ] + (open.map { ["-AHOpen", $0] } ?? []) + extra
+        app.launchEnvironment = environment
         app.launch()
     }
 
@@ -51,6 +53,17 @@ final class AskHumanNoteUITests: XCTestCase {
         if !field.isHittable { app.swipeUp() }
         field.tap()
         field.typeText("Can we retry writes too?")
+    }
+
+    func testSingleNoteBaseline() throws {
+        launch("noteGroupSingle", open: "req-note-group-1", webMarkdown: true,
+               environment: SingletonPageBaseline.environment, extra: SingletonPageBaseline.arguments + ["-AHWebTimeout", "60"])
+        XCTAssertTrue(element("request-title").waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["PairingClient"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.textViews["answer-text-0"].isHittable)
+        XCTAssertTrue(element("todo-add-row").isHittable)
+        XCTAssertTrue(action("Received", "已收到").isHittable)
+        try SingletonPageBaseline.capture("single-note", in: self)
     }
 
     func testTheNoteTagSharesTheInboxWithRequests() {

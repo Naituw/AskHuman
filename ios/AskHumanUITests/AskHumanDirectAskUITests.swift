@@ -21,12 +21,13 @@ final class AskHumanDirectAskUITests: XCTestCase {
 
     /// `webTimeout` is long because the simulator takes seconds to start web content the first time.
     @discardableResult
-    private func launch(open id: String, extra: [String] = []) -> XCUIApplication {
+    private func launch(open id: String, language: String = "en", environment: [String: String] = [:], extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-AHMock", "YES", "-AHScenario", "direct", "-AHLatency", "0.05", "-AHAutoAdvance", "NO", "-AHWebTimeout", "60",
-            "-AHOpen", id, "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            "-AHOpen", id, "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
         ] + extra
+        app.launchEnvironment = environment
         app.launch()
         self.app = app
         return app
@@ -120,6 +121,17 @@ final class AskHumanDirectAskUITests: XCTestCase {
     }
 
     // MARK: one question and nothing else
+
+    func testSingleQuestionBaseline() throws {
+        launch(open: "req-direct-short", language: SingletonPageBaseline.language,
+               environment: SingletonPageBaseline.environment, extra: SingletonPageBaseline.arguments)
+        _ = requireElement("request-title")
+        XCTAssertTrue(text("Should I carry on deploying to staging?").waitForExistence(timeout: 60))
+        XCTAssertTrue(requireElement("option-0-1").isHittable)
+        XCTAssertTrue(app.textViews["answer-text-0"].isHittable)
+        XCTAssertTrue(requireElement("send-button").isHittable)
+        try SingletonPageBaseline.capture("single-question", in: self)
+    }
 
     func testAShortQuestionIsInTheMessageAreaAboveTheOptions() {
         launch(open: "req-direct-short")
@@ -251,5 +263,26 @@ final class AskHumanDirectAskUITests: XCTestCase {
         XCTAssertTrue(element("filter-menu").waitForExistence(timeout: 10), "back at the list")
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(element("history-row-req-direct-short").waitForExistence(timeout: 10), "the request is in the history")
+    }
+}
+
+@MainActor
+enum SingletonPageBaseline {
+    static let language = ProcessInfo.processInfo.environment["AH_UI_LANG"] ?? "en"
+    static let environment = ["AH_UI_FIXTURE_EPOCH": "1767269100", "TZ": "UTC"]
+    static let arguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+
+    static func capture(_ name: String, in test: XCTestCase) throws {
+        let screenshot = XCUIScreen.main.screenshot()
+        if let path = ProcessInfo.processInfo.environment["AH_UI_SHOTS"], !path.isEmpty {
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try screenshot.pngRepresentation.write(to: folder.appendingPathComponent("\(name).png"))
+        } else {
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            test.add(attachment)
+        }
     }
 }
