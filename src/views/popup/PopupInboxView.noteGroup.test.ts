@@ -42,7 +42,7 @@ function note(id: string, session = "s1", sequence = Number(id.slice(1)) || 9): 
 }
 function question(id: string, sequence: number): PopupInboxRequest {
   return {
-    requestId: id, sequence, project: PROJECT, source: "Codex", lang: "en", createdAtMs: 1, agentKind: "codex", agentSessionId: "s1",
+    requestId: id, sequence, project: PROJECT, source: "Codex", lang: "en", createdAtMs: 1, agentKind: "codex", agentSessionId: "separate-question",
     interaction: { type: "ask", request: {
       id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
       message: { text: `Context ${id}`, files: [] }, questions: [{ message: `Question ${id}`, predefinedOptions: [] }],

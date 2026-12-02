@@ -1,1 +1,1 @@
-export const REQUEST_PAGES_ENABLED = false;
+export const REQUEST_PAGES_ENABLED = true;
