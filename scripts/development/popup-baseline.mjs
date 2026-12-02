@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
-import { scenarios, visible } from "./popup-baseline-scenarios.mjs";
+import { mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
 import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -25,7 +25,7 @@ const HEIGHT = 720;
 const DPR = 2;
 const GIT = promisify(execFile);
 
-const matrix = [];
+export const matrix = [];
 function addCell(host, form, theme, width, lang, scenario, ready) {
   const name = [host, form, theme, width, lang, ...(scenario ? [scenario.name] : [])].join(".");
   matrix.push({ host, form, theme, width, lang, name, scenario, ready });
@@ -46,6 +46,13 @@ for (const scenario of scenarios) {
       for (const width of scenario.widths ?? [420, 600]) addCell(host, scenario.form, theme, width, "zh", scenario);
     }
   }
+}
+for (const theme of THEMES) for (const width of [566, 606, 666, 786]) for (const lang of ["en", "zh"]) {
+  addCell("inbox", "mixed", theme, width, lang, undefined, mixedReady(width - 186));
+}
+for (const [lang, theme] of [["en", "light"], ["zh", "dark"]]) for (const scenario of mixedScenarios(lang)) {
+  const ready = mixedReady(654, { bystander: true, error: scenario.name === "question-init-error" });
+  addCell("inbox", "mixed", theme, 900, lang, scenario, ready);
 }
 
 async function withRef(ref, run) {
@@ -98,7 +105,7 @@ async function capture(cells, out, base) {
           if (!cell.scenario.preserveHover) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: -1, y: -1 });
           await settle();
         }
-        const addressOf = cell.host === "inbox" && cell.form === "group" ? groupAddress : null;
+        const addressOf = cell.host === "inbox" && ["group", "mixed"].includes(cell.form) ? groupAddress : null;
         const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls}, ${addressOf})`);
         if (errors.length) throw new Error(errors.join("\n"));
         const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
@@ -136,6 +143,7 @@ Matrix (${matrix.length} cells):
   Notices: ${Object.keys(NOTICE_FORMS).join(", ")} (420 and 600 px, light, draft restored in inbox only).
   Scenarios: ${[...new Set(scenarios.map(scenario => scenario.name))].join(", ")}.
   Scenario widths: 420 and 600 px for single requests, 600 and 900 px for groups and multi-request lists.
+  Mixed inbox: en/zh × light/dark at 566/606/666/786 px, plus editing, sending, cancel-confirm and question-init-error at 900 px.
   Platform and preferences: macOS solid material, reduced motion.`);
     return;
   }
@@ -151,4 +159,6 @@ Matrix (${matrix.length} cells):
   else await withVite(ROOT, run);
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+}

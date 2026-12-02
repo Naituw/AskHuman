@@ -221,3 +221,71 @@ export const scenarios = [
     wait(visible('.inbox-root[data-view="collapsed"][data-settled="yes"] .mini-expand')),
   ]),
 ];
+
+const questionId = "baseline-question";
+const mixedPane = `[data-inbox-request="${questionId}"]:not([inert])`;
+const mixedSend = `${mixedPane} .footer > .btn-primary:last-child`;
+
+export function mixedReady(mainWidth, { error = false, bystander = false } = {}) {
+  const sidebarWidth = bystander ? 240 : 180;
+  const members = error ? ["n1", "n2"] : ["n1", "n2", questionId];
+  const rows = bystander ? [questionId, "b"] : [questionId];
+  const ids = (selector, attribute) => `Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => el.getAttribute("${attribute}"))`;
+  return [
+    `JSON.stringify(${ids(`${mixedPane} .ng-head`, "data-note-member")}) === ${JSON.stringify(JSON.stringify(members))}`,
+    `JSON.stringify(${ids(".inbox-row", "data-inbox-row")}) === ${JSON.stringify(JSON.stringify(rows))}`,
+    `${query(".inbox-sidebar")}.getBoundingClientRect().width === ${sidebarWidth}`,
+    `${query(`${mixedPane} .popup-main`)}.getBoundingClientRect().width === ${mainWidth}`,
+    `${visible(mixedSend)} && ${query(mixedSend)}.disabled`,
+  ].join(" && ");
+}
+
+export function mixedScenarios(lang) {
+  const zh = lang === "zh";
+  const questionField = `${mixedPane} .question-pane[data-note-member="${questionId}"] textarea`;
+  const answer = zh ? "先向测试组发布。" : "Release to the test group first.";
+  const noteReply = zh ? "我会核对回滚脚本。" : "I will check the rollback script.";
+  const replyField = `${groupReply("n2")} textarea`;
+  const fillAnswer = [click(questionField), type(answer), wait(valueIs(questionField, answer))];
+  const fillReply = replyTo("n2", false, noteReply);
+  const terminalCalls = 'window.__ng.calls.filter(call => call.command === "submit_popup" || call.command === "cancel_popup")';
+  const ack = ["", [zh ? "已收到" : "Received"], [], []];
+  const noteSends = `JSON.stringify(${terminalCalls}.map(({ command, args }) => [
+    command, args.requestId, args.submission.answers.map(({ userInput, selectedOptions, images, files }) => [userInput, selectedOptions, images, files]),
+    Object.keys(args).sort()
+  ])) === ${JSON.stringify(JSON.stringify(["n1", "n2"].map(id => ["submit_popup", id, [ack], ["requestId", "submission"]])))}`;
+  const readText = selector => `${query(selector)}?.textContent.trim()`;
+  const visibleText = (selector, text) => `${visible(selector)} && ${readText(selector)} === ${JSON.stringify(text)}`;
+  const dialog = ".page-cancel-dialog";
+  const counts = [zh ? "2 条留言将标为已读" : "2 notes will be marked as read", zh ? "1 个提问将取消" : "1 question will be canceled"];
+  const dialogCounts = `JSON.stringify(Array.from(document.querySelectorAll("${dialog} .page-cancel-consequence"), el => el.textContent.trim())) === ${JSON.stringify(JSON.stringify(counts))}`;
+  const state = (name, steps) => ({ name, form: "mixed", steps });
+
+  return [
+    state("editing", [
+      ...fillAnswer, ...fillReply,
+      wait(`${focused(replyField)} && ${visible(`${groupReply("n2")} .ng-finish kbd`)} && !${exists(`${mixedSend} kbd`)} && !${query(mixedSend)}.disabled`),
+    ]),
+    state("sending", [
+      ...fillAnswer,
+      click(mixedSend),
+      wait(noteSends),
+      evaluate('window.__ng.end("n1")'),
+      wait(`${noteSends} && ${visibleText(mixedSend, zh ? "发送中…" : "Sending…")} && ${query(mixedSend)}.disabled && ${query(`${mixedPane} .btn-later`)}.disabled`),
+    ]),
+    state("cancel-confirm", [
+      ...fillAnswer, ...fillReply,
+      click(`${mixedPane} [data-page-cancel-trigger]`),
+      wait(`${dialogCounts} && ${visibleText(`${dialog} [data-discard="noteReplies"]`, zh ? "1 条留言回复" : "1 note reply")}
+        && ${visibleText(`${dialog} [data-discard="answers"]`, zh ? "1 道题的回答" : "1 question answer")}
+        && ${focused(`${dialog} .page-cancel-keep`)} && ${terminalCalls}.length === 0`),
+    ]),
+    state("question-init-error", [
+      wait(`${visibleText(`${mixedPane} .question-status[role="alert"]`, zh
+        ? "加载失败：Error: 问题表单不可用" : "Failed to load: Error: Question form unavailable")}
+        && ${visibleText(mixedSend, zh ? "发送" : "Send")} && ${query(mixedSend)}.disabled
+        && document.querySelectorAll(${JSON.stringify(`${mixedPane} .footer > button`)}).length === 1
+        && !${exists(questionField)} && ${terminalCalls}.length === 0`),
+    ]),
+  ];
+}

@@ -1,13 +1,34 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
+import { matrix } from "./development/popup-baseline.mjs";
 import { compareSnapshots, parseKinds } from "./development/popup-baseline-diff.mjs";
 import { capturePage, groupAddress, normalizeCalls, normalizeDom } from "./development/popup-baseline-snapshot.mjs";
+
+test("the 312 legacy cells keep their enumeration and fixture inputs", () => {
+  const prefix = JSON.stringify(matrix.slice(0, 312));
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "0cee32ad3ba6d33a984307fb12a2822b09af412f35271ecc2714474aae2d844c");
+});
+
+test("the 336-cell inventory deterministically appends the exact mixed keys", async () => {
+  const base = ["light", "dark"].flatMap(theme => [566, 606, 666, 786].flatMap(width =>
+    ["en", "zh"].map(lang => `inbox.mixed.${theme}.${width}.${lang}`)));
+  const states = ["light.900.en", "dark.900.zh"].flatMap(variant => [
+    "editing", "sending", "cancel-confirm", "question-init-error",
+  ].map(state => `inbox.mixed.${variant}.${state}`));
+  const keys = matrix.map(cell => cell.name);
+  assert.equal(keys.length, 336);
+  assert.equal(new Set(keys).size, 336);
+  assert.deepEqual(keys.slice(312), [...base, ...states]);
+  const rebuilt = await import("./development/popup-baseline.mjs?inventory-repeat");
+  assert.deepEqual(rebuilt.matrix, matrix);
+});
 
 function dom(markup, visit) {
   const page = new JSDOM(`<div id="app">${markup}</div>`);
