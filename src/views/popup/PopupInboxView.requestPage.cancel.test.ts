@@ -135,14 +135,14 @@ describe("canceling a real mixed request page", () => {
     await wire.settle("n1");
     await wire.terminal("n1", "popup", "sent");
     await wire.terminal("n2", "popup", "sent");
-    expect(visible().findAll(".ng-head")).toHaveLength(2);
+    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(2);
     await wire.settle("n2");
     expect(wire.calls).toEqual([noteCall("n1", "First receipt"), noteCall("n2", "Second receipt"), cancelCall()]);
     await wire.settle("q");
     expect(rows()).toEqual(["q"]);
     expect(dialog().exists()).toBe(true);
     expect(dialog().attributes("aria-busy")).toBe("true");
-    expect(visible().findAll(".ng-head")).toHaveLength(2);
+    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(2);
     await wire.terminal("q");
     expect(rows()).toEqual([]);
     expect(dialog().exists()).toBe(false);
@@ -166,7 +166,7 @@ describe("canceling a real mixed request page", () => {
     await apply();
     for (const id of ["n1", "n2"]) { await wire.terminal(id, "popup", "sent"); await wire.settle(id); }
     await wire.terminal("q");
-    expect(visible().findAll(".ng-head")).toHaveLength(3);
+    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(3);
     await wire.settle("q");
     expect(wire.calls).toEqual([noteCall("n1"), noteCall("n2"), cancelCall()]);
     expect(rows()).toEqual(["n3"]);
@@ -445,7 +445,7 @@ describe("canceling a real mixed request page", () => {
     await wire.terminal("q");
     await rig.arrive(noteToSend("n3", 4));
     expect(getComputedStyle(visible().element).display).not.toBe("none");
-    expect(visible().findAll(".ng-head")).toHaveLength(3);
+    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(3);
     await wire.settle("q");
     expect(rows()).toEqual(["n3"]);
   });

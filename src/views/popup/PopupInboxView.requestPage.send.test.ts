@@ -501,7 +501,9 @@ describe("mixed page sends from the real footer", () => {
     const host = holdSubmissions(rig);
     const q = askToSend("q", 3);
     form(q).message = { text: "", files: [{ name: "context.pdf", path: "/tmp/context.pdf", size: 1024, isImage: false }] };
-    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), q);
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
+    pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea').element.focus();
+    await arrive(q);
     await qField().setValue("answer to Q");
     await pane("q").get(".attachment").trigger("click");
     await flushPromises();
@@ -1080,6 +1082,42 @@ describe("mixed page sends from the real footer", () => {
     expect(rig.row("b").attributes("aria-current")).toBe("true");
     expect(rig.inbox.find(".inbox-close-dialog").exists()).toBe(true);
     expect(rig.inbox.find(".inbox-hint-source").exists()).toBe(false);
+  });
+
+  it("hands off a remote answer only after the pending window expansion settles", async () => {
+    const host = holdSubmissions(rig);
+    await seed(askToSend("b", 4, { agentSessionId: "other" }));
+    await rig.inbox.get('.inbox-entry:has([data-inbox-row="b"]) .flag-archive').trigger("click");
+    await send();
+    await pane("q").get(".btn-later").trigger("click");
+    await flushPromises();
+    await finishNotes(host);
+    const root = rig.inbox.get(".inbox-root");
+    expect(root.attributes("data-view")).toBe("collapsed");
+
+    let release!: () => void;
+    const layout = new Promise<void>(resolve => { release = resolve; });
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command === "popup_inbox_layout") await layout;
+      return original(command, ...args);
+    });
+    rig.events.get("popup-inbox-focus")!({ payload: "q" });
+    await flushPromises();
+    expect(root.attributes("data-shifting")).toBe("yes");
+    rig.events.get("popup-app-active")!({ payload: true });
+    await host.terminal("q", "agent");
+    await host.settle("q");
+    expect(root.attributes("data-shifting")).toBe("yes");
+    expect(rig.inbox.find(".inbox-hint-source").exists()).toBe(false);
+    expect(rig.row("b").attributes("aria-current")).toBeUndefined();
+
+    release();
+    await flushPromises();
+    expect(root.attributes("data-shifting")).toBe("no");
+    expect(rig.row("b").attributes("aria-current")).toBe("true");
+    expect(rig.inbox.get(".inbox-hint-source").text()).toBe("agent");
+    expect(host.ids()).toEqual(["n1", "n2", "q"]);
   });
 
   it("lets a late local terminal after timeout use the ordinary single-question completion", async () => {

@@ -315,13 +315,17 @@ export function useNoteGroup(deps: {
   watch(() => page.value?.rowKey ?? null, key => {
     closeList(false);
     chosen = false;
-    // The old textarea is still mounted, even if the new page would close its reply.
-    const editing = key && portsOf().find(({ port }) => port.replyActivity(document.activeElement) === "editing");
+    // A mixed page opens quietly. When it forms around a focused note, even its untouched default field stays open.
+    const mixed = !!page.value?.askId;
+    const editing = key && portsOf().find(({ port }) => {
+      const activity = port.replyActivity(document.activeElement);
+      return mixed ? activity !== null : activity === "editing";
+    });
     if (editing) {
       rawOpen.value = editing.id;
       chosen = true;
     } else {
-      rawOpen.value = key && !filled(newestOf()) ? newestOf() ?? null : null;
+      rawOpen.value = key && !mixed && !filled(newestOf()) ? newestOf() ?? null : null;
     }
   }, { immediate: true });
   watch(newestOf, (newest, before) => {

@@ -231,6 +231,7 @@ export default {
     },
     question: {
       single: "Question",
+      cardTag: "Question",
       indexed: "Question {i}/{n}",
     },
     confirmCancel: {

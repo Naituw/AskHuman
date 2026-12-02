@@ -164,7 +164,7 @@ await withVite(root, base => withChrome(async client => {
     await click(trigger);
     await wait(exists(`${dialog} [data-discard="noteReplies"]`));
     assert.equal(await evaluate(`${field("#page-cancel-title")}.textContent`), lang === "zh" ? "取消这一页？" : "Cancel this page?");
-    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head`)}).length`), 2);
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head[data-note-member^="n"]`)}).length`), 2);
     await evaluate("__ng.add(3)");
     await wait(exists(`${pane} .ng-head[data-note-member="n3"]`));
     await click(`${dialog} .page-cancel-apply`);
@@ -179,7 +179,7 @@ await withVite(root, base => withChrome(async client => {
     await evaluate(`__ng.settle("n2", ${JSON.stringify(lang === "zh" ? "留言助手暂不可用" : "The note handler is temporarily unavailable")})`);
     await wait(`${calls}.length === 3`);
     await evaluate(`__ng.terminal("q1")`);
-    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head`)}).length`), 3);
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head[data-note-member^="n"]`)}).length`), 3);
     await evaluate(`__ng.settle("q1")`);
     await wait(exists(`${pane} [data-cancel-error="n2"]`));
     const receipt = lang === "zh" ? "已收到" : "Received";
