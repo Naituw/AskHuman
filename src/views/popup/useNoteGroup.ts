@@ -358,10 +358,10 @@ export function useNoteGroup(deps: {
     if (activity === "idle") void nextTick(() => { if (rawOpen.value === newest) notePort(newest)!.focusDefaultReply(); });
   });
 
-  function stopSpeech(): boolean {
+  function stopSpeech(requestId?: string): boolean {
     let stopped = false;
-    for (const { port } of portsOf()) {
-      if (!port.state.listening.value) continue;
+    for (const { id, port } of annotationPorts()) {
+      if ((requestId !== undefined && id !== requestId) || !port.state.listening.value) continue;
       port.stopSpeech();
       stopped = true;
     }
@@ -372,7 +372,13 @@ export function useNoteGroup(deps: {
     openId, open, leave, finish, clear, escapeKey, action, sending, busy, keyOnFinish, noteList, sendPage, sendKey, finishReplyForSend,
     sent, wakeOpen, dismissWake, confirmWake, mixedPage, mixedFinishId,
     acknowledge: (id: string) => { deps.acknowledge?.(id); },
-    routeSpeech: () => {
+    routeSpeech: (onQuestion: () => void) => {
+      if (mixedPage.value) {
+        const reply = focusedOpenReply();
+        if (reply) reply.port.toggleSpeech();
+        else onQuestion();
+        return;
+      }
       // The card the focus is in, else the one that is dictating, else the one being typed in, else the newest.
       const target = cardOf(document.activeElement)
         ?? portsOf().find(({ port }) => port.state.listening.value)?.id
@@ -398,6 +404,7 @@ export function useNoteGroup(deps: {
       onPage: computed(() => page.value?.memberIds.includes(id) === true),
       onNotePage: computed(() => page.value?.noteIds.includes(id) === true),
       mixedSend: computed(() => page.value?.askId === id),
+      speechPending: () => deps.pending(id),
       canSendPage: intent => mixedSend.canSend(id, intent),
       sendMixed: intent => { void mixedSend.send(id, intent); },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
@@ -443,6 +450,6 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropMember, focusBack, openId, cancellationMembers,
+  return { rowFor, rowOf, page, linkFor, forget, dropMember, focusBack, openId, cancellationMembers, stopSpeech,
     reserveCancel: () => { running.value = true; }, releaseSend: () => { running.value = false; } };
 }

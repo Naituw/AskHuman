@@ -1,21 +1,32 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, vi } from "vitest";
+import type { Component } from "vue";
 import en from "../../i18n/en";
 import type { PopupInboxRequest, PopupInit } from "../../lib/types";
 import PopupInboxView from "../PopupInboxView.vue";
+import PopupView from "../PopupView.vue";
 import type { DragPayload } from "./inboxDrop";
 
-const { invoke, events } = vi.hoisted(() => ({
+type Listener = (event: { payload: unknown }) => void;
+const { invoke, listeners } = vi.hoisted(() => ({
   invoke: vi.fn(),
-  events: new Map<string, (event: { payload: unknown }) => void>(),
+  listeners: new Map<string, Set<Listener>>(),
 }));
+const events = {
+  get(name: string): Listener | undefined {
+    const subscribers = listeners.get(name);
+    if (subscribers?.size) return event => { for (const handler of [...subscribers]) handler(event); };
+  },
+};
 const drag = vi.hoisted(() => ({ handler: null as ((event: { payload: DragPayload }) => void) | null,
   register: vi.fn(), focus: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
-  events.set(name, handler);
-  return () => events.delete(name);
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, handler: Listener) => {
+  const subscribers = listeners.get(name) ?? new Set<Listener>();
+  subscribers.add(handler);
+  listeners.set(name, subscribers);
+  return () => { subscribers.delete(handler); };
 }) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn(), setFocus: drag.focus }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (handler: typeof drag.handler) => {
@@ -33,7 +44,7 @@ export function useRequestPageInbox(presented: boolean) {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    events.clear();
+    listeners.clear();
     initGate = new Map();
     initialFocus = undefined;
     vi.stubGlobal("CSS", { escape: (id: string) => id });
@@ -52,9 +63,10 @@ export function useRequestPageInbox(presented: boolean) {
         case "popup_inbox_layout": return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0,
           frame: { width: 806, height: 620 } };
         case "popup_init": {
-          const id = args!.requestId;
-          await initGate.get(id);
-          return { ...requests.get(id)!, theme: "light", alwaysOnTop: false, sourceName: "Codex", projectName: `Project ${id}`,
+          const item = args?.requestId === undefined ? requests.values().next().value : requests.get(args.requestId);
+          if (!item) throw new Error(`No popup_init fixture for ${args?.requestId}`);
+          await initGate.get(item.requestId);
+          return { ...item, theme: "light", alwaysOnTop: false, sourceName: "Codex", projectName: `Project ${item.requestId}`,
             language: "en", warm: true } satisfies Partial<PopupInit>;
         }
         case "popup_agent_resolved": return {};
@@ -70,12 +82,14 @@ export function useRequestPageInbox(presented: boolean) {
     vi.unstubAllGlobals();
   });
 
-  async function mountInbox(...items: PopupInboxRequest[]) {
+  async function mountForm(view: Component, items: PopupInboxRequest[]) {
     requests = new Map(items.map(request => [request.requestId, request]));
-    inbox = mount(PopupInboxView, { attachTo: document.body,
+    inbox = mount(view, { attachTo: document.body,
       global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
     await flushPromises();
   }
+  const mountInbox = (...items: PopupInboxRequest[]) => mountForm(PopupInboxView, items);
+  const mountStandalone = (item: PopupInboxRequest) => mountForm(PopupView, [item]);
 
   async function arrive(request: PopupInboxRequest) {
     requests.set(request.requestId, request);
@@ -110,7 +124,7 @@ export function useRequestPageInbox(presented: boolean) {
     await flushPromises();
   }
   return { get inbox() { return inbox; }, get initGate() { return initGate; },
-    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, arrive, end, pane, row, select, invoke, events,
+    initialFocus(id: string) { initialFocus = id; }, holdSnapshot, mountInbox, mountStandalone, arrive, end, pane, row, select, invoke, events,
     dragEvent: (payload: DragPayload) => drag.handler!({ payload }), dragRegistration: drag.register, windowFocus: drag.focus,
     drop: (paths: string[]) => drag.handler!({ payload: { type: "drop", paths, position: { x: 300, y: 300 } } }),
   };

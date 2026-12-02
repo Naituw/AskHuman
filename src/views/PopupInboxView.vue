@@ -1683,6 +1683,7 @@ onMounted(async () => {
     const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
     if (batch && !batch.facts.has(requestId)) {
       batch.facts.set(requestId, { winner, completion });
+      noteGroup.stopSpeech(requestId);
       void enqueue(finishPage);
     }
     if (terminals.has(requestId)) return;
