@@ -21,17 +21,24 @@ test("the first 336 cells keep their enumeration and fixture inputs", () => {
   assert.equal(createHash("sha256").update(prefix).digest("hex"), "0448ba13a9cdc6699aff3e163cf7a8077427b4342019cc32bc3be5580575061a");
 });
 
-test("the 340-cell inventory deterministically appends the exact mixed keys", async () => {
+test("the first 340 cells keep their enumeration and fixture inputs", () => {
+  const prefix = JSON.stringify(matrix.slice(0, 340));
+  assert.equal(createHash("sha256").update(prefix).digest("hex"), "4c7b51ac1d29812ccde8fdc25706a4c0c21999236d80063447f90432f5855c2d");
+});
+
+test("the 348-cell inventory deterministically appends the exact mixed keys", async () => {
   const base = ["light", "dark"].flatMap(theme => [566, 606, 666, 786].flatMap(width =>
     ["en", "zh"].map(lang => `inbox.mixed.${theme}.${width}.${lang}`)));
   const states = ["light.900.en", "dark.900.zh"].flatMap(variant => [
     "editing", "sending", "cancel-confirm", "question-init-error",
   ].map(state => `inbox.mixed.${variant}.${state}`));
   const mini = ["light", "dark"].flatMap(theme => ["en", "zh"].map(lang => `inbox.mixed.${theme}.900.${lang}.mini`));
+  const multi = [["light", "en"], ["dark", "zh"]].flatMap(([theme, lang]) => [606, 900].flatMap(width =>
+    ["sequential", "vertical"].map(flow => `inbox.mixed.${theme}.${width}.${lang}.multi-${flow}-last`)));
   const keys = matrix.map(cell => cell.name);
-  assert.equal(keys.length, 340);
-  assert.equal(new Set(keys).size, 340);
-  assert.deepEqual(keys.slice(312), [...base, ...states, ...mini]);
+  assert.equal(keys.length, 348);
+  assert.equal(new Set(keys).size, 348);
+  assert.deepEqual(keys.slice(312), [...base, ...states, ...mini, ...multi]);
   const rebuilt = await import("./development/popup-baseline.mjs?inventory-repeat");
   assert.deepEqual(rebuilt.matrix, matrix);
 });
@@ -267,6 +274,28 @@ test("capture addresses every rectangle, including the shell and page regions", 
   ]);
   assert.ok(addresses.some(address => JSON.stringify(address) === '["n1",null,"todo","button[1]"]'));
   assert.ok(addresses.some(address => JSON.stringify(address) === '["n1",null,"banner","summary[1]"]'));
+});
+
+test("mixed vertical cards of the same question request have distinct addresses", () => {
+  const extraContent = [0, 1].map(i =>
+    `<div class="q-card" data-note-member="q" data-q-index="${i}"><textarea></textarea></div>`).join("");
+  const snapshot = groupSnapshot({ flat: true, extraContent, focused: '[data-q-index="1"] textarea' });
+  const addresses = Object.values(snapshot.rects.elementAddresses);
+  assert.deepEqual(addresses.filter(([, id]) => id === "q"), [
+    ["n1", "q", "question", "q[0]"], ["n1", "q", "question", "q[0]/textarea[1]"],
+    ["n1", "q", "question", "q[1]"], ["n1", "q", "question", "q[1]/textarea[1]"],
+  ]);
+  assert.deepEqual(snapshot.state.focusAddress, ["n1", "q", "question", "q[1]/textarea[1]"]);
+});
+
+test("a retained singleton visit addresses its unmarked question content", () => {
+  const page = new JSDOM('<div data-inbox-request="b" inert><div class="popup-main"><div class="content"><div class="question-pane"><textarea></textarea></div></div></div></div>');
+  try {
+    assert.deepEqual(groupAddress(page.window.document.querySelector("textarea"), "#app"),
+      ["b", "b", "singleton", "div[1]/textarea[1]"]);
+  } finally {
+    page.window.close();
+  }
 });
 
 test("a 0.01-pixel change in a group member descendant fails", t => {

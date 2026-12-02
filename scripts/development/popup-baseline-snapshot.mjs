@@ -130,6 +130,10 @@ export function groupAddress(element, rawPath) {
 
   const root = element.closest(memberRoots);
   if (root) {
+    if (root.matches(".q-card")) {
+      const part = `q[${root.getAttribute("data-q-index")}]`;
+      return [visitId, memberId(root), "question", [part, relativePath(root, element)].filter(Boolean).join("/")];
+    }
     const roles = [
       [".ng-head", "head"], [".markdown-body, pre.plain-body", "body"], [".attachments", "attachments"],
       [".msg-tools", "tools"], ["[data-note-reply]", "reply"],
@@ -153,6 +157,8 @@ export function groupAddress(element, rawPath) {
       const region = element.closest(`${flatRoots}${selector}`);
       if (region) return [visitId, null, role, relativePath(region, element)];
     }
+    // A mixed cell can keep a visited singleton mounted after switching away.
+    if (!content.querySelector(memberRoots)) return [visitId, visitId, "singleton", relativePath(content, element)];
     throw new Error(`Unknown group content element at ${rawPath} (${element.localName}.${element.getAttribute("class") ?? ""}) in visit ${visitId}`);
   }
 

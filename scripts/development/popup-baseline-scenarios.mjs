@@ -260,6 +260,31 @@ export function mixedMiniScenario(lang, noteCount) {
   };
 }
 
+export function mixedMultiLastScenario(lang, flow, width) {
+  const bystander = '[data-inbox-request="b"]:not([inert])';
+  const first = flow === "vertical" ? `${mixedPane} .q-card[data-q-index="0"] textarea` : `${mixedPane} .question-pane[data-note-member="${questionId}"] textarea`;
+  const last = flow === "vertical" ? `${mixedPane} .q-card[data-q-index="1"] textarea` : first;
+  const previous = `${mixedPane} .footer > button:nth-of-type(3)`;
+  const next = `${mixedPane} .footer > button:nth-of-type(4)`;
+  const submit = `${mixedPane} .footer > button:last-child`;
+  const answer = lang === "zh" ? "保留尚未同步的草稿。" : "Keep drafts that have not synced.";
+  return {
+    name: `multi-${flow}-last`,
+    form: "mixed",
+    ready: `${visible(`${bystander} .btn-later`)} && ${query(`${bystander} .popup-main`)}.getBoundingClientRect().width === ${width - (width === 900 ? 246 : 186)}`,
+    steps: [
+      click(`${bystander} .btn-later`),
+      wait(`${visible(first)} && ${visible(next)} && !${query(next)}.disabled && ${query('[data-inbox-row="b"]')}.classList.contains("secondary")`),
+      click(first),
+      click(next),
+      wait(`${exists(`${mixedPane} [data-find-seg$="q-1-msg"]`)} && ${focused(last)}`),
+      type(answer),
+      wait(`${valueIs(last, answer)} && !${query(previous)}.disabled && ${query(next)}.disabled
+        && ${visible(submit)} && !${query(submit)}.disabled`),
+    ],
+  };
+}
+
 export function mixedScenarios(lang) {
   const zh = lang === "zh";
   const questionField = `${mixedPane} .question-pane[data-note-member="${questionId}"] textarea`;
