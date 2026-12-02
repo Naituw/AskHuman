@@ -22,7 +22,7 @@ function setup() {
       submitting: ref(false), picturesPending: ref(false), hasContent: ref(false),
       listening: ref(false), modal: ref(false), notes: ref<GroupAnnotationRow[]>([]), heading: ref({ time: "", excerpt: "" }),
     },
-    modalKeydown: () => false, attachmentKey: () => false, ownsDockElement: () => false, paste: async () => {},
+    modalKeydown: () => false, attachmentKey: () => false, nativeKeydown: () => false, ownsDockElement: () => false, paste: async () => {},
     locateNote() {}, editNote() {}, removeNote() {}, toggleSpeech() {}, stopSpeech() {},
   });
   function notePort(): NotePort & { submitNote: ReturnType<typeof vi.fn<() => Promise<SubmitResult>>> } {
