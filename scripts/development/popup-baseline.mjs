@@ -117,10 +117,11 @@ async function capture(cells, out, base) {
           await send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: DPR, mobile: false });
           await settle();
         }
+        // Sample the settled surface before the DOM snapshot's synchronous style and layout reads.
+        const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
         const addressOf = cell.host === "inbox" && ["group", "mixed"].includes(cell.form) && cell.scenario?.name !== "mini" ? groupAddress : null;
         const snapshot = await evaluate(`(${capturePage})(${normalizeDom}, ${normalizeCalls}, ${addressOf})`);
         if (errors.length) throw new Error(errors.join("\n"));
-        const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
         await Promise.all([
           ...Object.entries(snapshot).map(([key, value]) =>
             writeFile(join(out, `${cell.name}.${key}.json`), `${JSON.stringify(value, null, 2)}\n`)),
