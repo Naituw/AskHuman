@@ -37,11 +37,12 @@ public struct NoteVisit: Equatable, Sendable {
         id = opener.id
         key = row.question == nil ? NoteGroupKey(opener) : opener.sessionKey
         members = row.members
-        questionID = row.question?.id
+        // An unfolded question can occupy a row with no projected role.
+        questionID = row.notes.isEmpty ? opener.id : row.question?.id
         reservedQuestionID = row.isGroup ? questionID : nil
         admittedIDs = Set(row.members.map(\.id))
         lastReadable = row.displayed
-        expandedID = row.question == nil ? row.newest.id : nil
+        expandedID = questionID == nil ? row.newest.id : nil
         updateWebIDs()
     }
 
@@ -77,7 +78,7 @@ public struct NoteVisit: Equatable, Sendable {
                 live = projection.rowBySessionKey[key]?.members ?? []
             }
         } else {
-            // A visit opened without session identity keeps the opener as its only member.
+            // A visit without a grouping key follows only its opener.
             live = projection.rowByMemberID[id]?.members.filter { $0.id == id } ?? []
         }
         if questionID == nil, let last = live.last, projection.rowByMemberID[last.id]!.question?.id == last.id {

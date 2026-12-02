@@ -27,14 +27,14 @@ final class AppStoreTests: XCTestCase {
 
     // MARK: note visits
 
-    func testOnlyAnOpenNoteHasAVisit() async throws {
+    func testOnlyTheOpenFullAskHasAVisit() async throws {
         await make(.notes)
         let note = try item("req-note-interject"), question = try item("req-migration")
         store.openFromList(note.id)
         XCTAssertEqual(store.noteVisit(for: note.id)?.members, [note])
         XCTAssertNil(store.noteVisit(for: question.id))
         store.openFromList(question.id)
-        XCTAssertNil(store.noteVisit)
+        XCTAssertEqual(store.noteVisit(for: question.id)?.members, [question])
         store.openFromList(note.id)
         store.inboxPath = []
         XCTAssertNil(store.noteVisit)
