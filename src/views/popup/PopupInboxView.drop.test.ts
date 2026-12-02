@@ -58,7 +58,7 @@ vi.mock("./PopupRegions.vue", () => ({
   default: fakePopupRegions(scope => {
     const id = scope.requestId;
     const aim = scope.dropAim?.value;
-    return h("div", { class: "fake-request", "data-aim": !aim ? "none" : aim.question === null ? "request" : String(aim.question) }, [
+    return h("div", { class: "fake-request", "data-aim": !aim ? "none" : aim.card ? String(aim.question) : "request" }, [
       h("div", { class: "content" }, mock.stacked.has(id) ? Array.from({ length: mock.stacked.get(id)! }, (_, i) => h("div", { class: "q-card", "data-q-index": i })) : h("div", { class: "answer" })),
       h("div", { class: "footer" }, "Send"),
       ...(mock.previews.has(id) ? [h("div", { class: "attachment-preview" })] : []),

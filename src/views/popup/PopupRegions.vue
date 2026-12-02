@@ -60,6 +60,9 @@ function setContentRef(el: HTMLElement | null) {
   if (props.visitFind && (el !== null || props.visitFind.contentRef.value === previous)) props.visitFind.contentRef.value = el;
 }
 const renderedCores = computed(() => readyMembers.value.map(member => member.contexts.ctx));
+const bodyDropHint = computed(() => props.questionId
+  ? actionRepresentative.value?.contexts.ctx.dropHint.value
+  : renderedCores.value.find(ctx => ctx.dropHint.value)?.dropHint.value);
 function releaseContent(ctx: (typeof renderedCores.value)[number], el: HTMLElement | null) {
   if (ctx.contentRef.value === el) ctx.contentRef.value = null;
 }
@@ -198,7 +201,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <!-- Files over the answer area (inbox): a dashed frame and a pill that says where they will go. -->
         <Transition name="drop-hint">
-          <div v-if="facePage.dropHint.value" class="drop-hint" aria-hidden="true"><span>{{ facePage.dropHint.value }}</span></div>
+          <div v-if="bodyDropHint" class="drop-hint" aria-hidden="true"><span>{{ bodyDropHint }}</span></div>
         </Transition>
       </MemberProvider>
     </template>

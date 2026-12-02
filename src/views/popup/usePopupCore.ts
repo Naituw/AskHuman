@@ -148,8 +148,8 @@ export interface DropReceiver {
    */
   acceptDrop: (paths: string[], question: number) => Promise<DropResult>;
 }
-/** Where the controller is aiming inside a request: a question card (vertical layout), or null for the body as a whole. */
-export interface DropAim { question: number | null }
+/** The resolved question and whether the controller is aiming at the card itself. */
+export interface DropAim { question: number; card: boolean }
 export interface PopupScope {
   layout?: Readonly<Ref<InboxLayout | null>>;
   pin?: Ref<boolean | null>;
@@ -894,14 +894,17 @@ export function usePopupCore(scope?: PopupScope) {
   // In an inbox the page's window-level controller routes the drop and does the aiming (PopupScope.dropReceiver);
   // this request only shows what it is aimed at. A standalone popup listens and aims by itself.
   const routedByPage = !!scope?.dropReceiver;
-  const aimedQuestion = computed(() => routedByPage ? scope?.dropAim?.value?.question ?? null : dropTargetQ.value);
+  const inboxAim = computed(() => scope?.dropAim?.value);
+  const aimedQuestion = computed(() => routedByPage
+    ? inboxAim.value?.card ? inboxAim.value.question : null
+    : dropTargetQ.value);
   // The pill over the aimed card, and over the whole body when no card is aimed at (a single question reads "this request").
   const dropCardLabel = computed(() => routedByPage && aimedQuestion.value !== null
     ? t("popup.inbox.dropToQuestion", { n: aimedQuestion.value + 1 }) : undefined);
   const dropHint = computed(() => {
-    const aim = routedByPage ? scope?.dropAim?.value : null;
-    if (!aim || aim.question !== null) return null;
-    return isMulti.value ? t("popup.inbox.dropToQuestion", { n: current.value + 1 }) : t("popup.inbox.dropToRequest");
+    const aim = inboxAim.value;
+    if (!aim || aim.card) return null;
+    return isMulti.value ? t("popup.inbox.dropToQuestion", { n: aim.question + 1 }) : t("popup.inbox.dropToRequest");
   });
   // What became of the last drop, when it is worth saying (dropFeedback.ts). An inbox page shows its own notice, which also
   // names the request; a standalone popup shows this one under its title bar.
