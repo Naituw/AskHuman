@@ -103,4 +103,4 @@ await withVite(root, base => withChrome(async client => {
   assert.deepEqual(errors, []);
   process.stdout.write(JSON.stringify({ paste: [["n2", 0], ["q1", 1]], textPrevented: false,
     escape: ["quick reply", "note reply", "question preview"], find: ["n1:message", "n2:message"], refusedBy: "n2", terminalIpc: 0 }) + "\n");
-}), { requestPages: true });
+}));

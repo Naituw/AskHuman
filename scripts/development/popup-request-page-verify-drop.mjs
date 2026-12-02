@@ -121,4 +121,4 @@ await withVite(root, base => withChrome(async client => {
   }
   assert.deepEqual(errors, []);
   process.stdout.write(JSON.stringify({ scenarios: tested, screenshots: output, consoleErrors: errors.length }) + "\n");
-}), { requestPages: true });
+}));

@@ -215,4 +215,4 @@ await withVite(root, base => withChrome(async client => {
     log({ scenario: "appearance captures", expanded: 12, narrow, mini, output });
   }
   assert.deepEqual(errors, []);
-}), { requestPages: true });
+}));

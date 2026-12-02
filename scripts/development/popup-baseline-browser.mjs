@@ -46,17 +46,14 @@ async function freePort() {
   return port;
 }
 
-export async function withVite(cwd, run, { requestPages = false } = {}) {
+export async function withVite(cwd, run) {
   const port = await freePort();
   const temp = await mkdtemp(join("/tmp", "popup-baseline-vite-"));
   try {
     // The ref worktree links node_modules. Keep Vite's optimizer from replacing another server's cache.
     const config = join(temp, "vite.config.mts");
-    const flag = join(temp, "requestPagesEnabled.ts");
-    if (requestPages) await writeFile(flag, "export const REQUEST_PAGES_ENABLED = true;\n");
-    const alias = requestPages ? `, resolve: { alias: { "./popup/requestPagesEnabled": ${JSON.stringify(flag)} } }` : "";
     await writeFile(config, `import base from ${JSON.stringify(join(cwd, "vite.config.ts"))};
-export default { ...base, cacheDir: ${JSON.stringify(join(temp, "cache"))}${alias} };
+export default { ...base, cacheDir: ${JSON.stringify(join(temp, "cache"))} };
 `);
     return await withProcess("pnpm", ["exec", "vite", "--config", config, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
       cwd, /Local:\s+(http:\/\/127\.0\.0\.1:\d+\/)/, run);
