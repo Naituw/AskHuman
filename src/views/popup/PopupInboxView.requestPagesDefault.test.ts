@@ -2,7 +2,6 @@ import { flushPromises } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import { note, question } from "./pageProjection.testkit";
 import { useRequestPageInbox } from "./requestPageInbox.testkit";
-import { REQUEST_PAGES_ENABLED } from "./requestPagesEnabled";
 
 const activate = (requestId: string, page?: string[]) => ["popup_inbox_activate", page ? { requestId, page } : { requestId }];
 const showWindow = (requestId: string) => ["popup_show_window", { requestId }];
@@ -23,28 +22,32 @@ describe("the default request-page module", () => {
     expect(rig.pane("q1").get('[data-find-seg="q-0-msg"]').text()).toBe("Which?");
   });
 
-  it("restores a cold snapshot before explicitly reopening the focused request", async () => {
-    expect(REQUEST_PAGES_ENABLED).toBe(false);
+  it("restores the focused member in one cold mixed page", async () => {
     rig.initialFocus("n1");
     await mountInbox(note("n1", 1), note("n2", 2), question("q", 3));
-    expect(rig.inbox.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["n1", "q"]);
-    expect(rig.inbox.get('[data-inbox-row="n1"]').attributes("aria-current")).toBe("true");
+    expect(rig.inbox.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["q"]);
+    expect(rig.row("q").attributes("aria-current")).toBe("true");
+    expect(rig.pane("q").findAll(".ng-head").map(head => head.attributes("data-note-member"))).toEqual(["n1", "n2", "q"]);
+    const init = (requestId: string) => ["popup_init", { requestId }];
+    const cancelRead = (requestId: string, generation: number) => ["popup_preview_cancel_read", { requestId, generation }];
+    const claim = (requestId: string) => ["popup_draft_claim", { requestId }];
+    const todos = ["todos_list", { project: "/work/app" }];
+    const resolved = (requestId: string) => ["popup_agent_resolved", { requestId }];
     expect(invoke.mock.calls).toEqual([
-      ["popup_app_active"], ["popup_inbox_init"], activate("n1"), layout(false, false)[0],
-      ["popup_init", { requestId: "n1" }],
-      ["popup_preview_cancel_read", { generation: 1, requestId: "n1" }],
-      ["popup_set_session_title", { title: null }], layout(false, false)[1],
-      ["popup_draft_claim", { requestId: "n1" }], ["todos_list", { project: "/work/app" }], layout(false, false)[2],
-      showWindow("n1"), ...layout(false, true), ["speech_available"], ["popup_update_state"],
-      activate("n2"), activate("n1", ["n1", "n2"]),
-      ["popup_init", { requestId: "n2" }], showWindow("n2"), layout(true, true)[0],
-      ["popup_agent_resolved", { requestId: "n1" }],
-      ["popup_preview_cancel_read", { generation: 1, requestId: "n2" }], ["popup_setup_hint"],
-      ["popup_draft_claim", { requestId: "n2" }], ["todos_list", { project: "/work/app" }], ...layout(true, true).slice(1),
-      showWindow("q"), layout(true, true)[0], ["speech_available"], ["popup_update_state"], ...layout(true, true).slice(1),
-      ["popup_agent_resolved", { requestId: "n2" }], ["popup_setup_hint"],
-      activate("n2"), activate("n1", ["n1", "n2"]), ...layout(true, false), showWindow("n1"), showWindow("n1"),
+      ["popup_app_active"], ["popup_inbox_init"],
+      init("n1"), init("n2"), init("q"),
+      cancelRead("n1", 1), cancelRead("n2", 1), cancelRead("q", 1),
+      claim("n1"), claim("n2"), claim("q"), todos, todos, todos,
+      activate("n1"), activate("n2"), activate("q", ["n1", "n2", "q"]),
+      cancelRead("n1", 2), cancelRead("n2", 2), cancelRead("q", 2),
+      ["popup_set_session_title", { title: null }],
+      ["speech_available"], ["speech_available"], ["speech_available"],
+      layout(true, false)[0], ["popup_update_state"], ["popup_update_state"], ["popup_update_state"],
+      ...layout(true, false).slice(1), showWindow("q"),
+      resolved("n1"), resolved("n2"), resolved("q"), ["popup_setup_hint"], ["popup_setup_hint"], ["popup_setup_hint"],
+      showWindow("n1"), showWindow("n2"),
     ]);
+    expect(rig.windowFocus).toHaveBeenCalledTimes(1);
   });
 
   it("declares only the new note representative and retains the page field on a singleton", async () => {
