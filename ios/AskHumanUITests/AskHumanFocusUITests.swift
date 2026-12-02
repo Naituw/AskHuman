@@ -16,12 +16,12 @@ final class AskHumanFocusUITests: XCTestCase {
         add(attachment)
     }
 
-    private func launch(_ request: String) {
+    private func launch(_ request: String, extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = [
             "-AHMock", "YES", "-AHOpen", request, "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
             "-AHWebMarkdown", "NO", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-        ]
+        ] + extra
         lastEditor = 0
         app.launch()
     }
@@ -73,5 +73,36 @@ final class AskHumanFocusUITests: XCTestCase {
         XCTAssertTrue((first.value as? String)?.contains("Again") == true)
         XCTAssertFalse((first.value as? String)?.contains("Two") == true)
         XCTAssertEqual(editor(1).value as? String, "Two")
+    }
+
+    func testQuestionCardKeepsEditorSelectionThroughNext() {
+        launch("req-migration", extra: [
+            "-AHInputCaretDiagnostics", "YES", "-AHArrivalMarkedTextFixture", "YES",
+            "-AHArrival", "While answering", "-AHArrivalMotionDiagnostics", "YES", "-AHArrivalMotionSlowdown", "30",
+        ])
+        let source = focus(1)
+        let composition = app.descendants(matching: .any)["arrival-motion-state"]
+        let marked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'composition=preserved'"), object: composition)
+        XCTAssertEqual(XCTWaiter.wait(for: [marked], timeout: 20), .completed)
+
+        let next = app.buttons["next-button"]
+        next.tap()
+        let caret = app.descendants(matching: .any)["answer-text-2-caret-state"]
+        XCTAssertTrue(caret.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.value as? String, "ceshi")
+
+        let destination = editor(2)
+        app.typeText("Keep original")
+        app.typeKey(.leftArrow, modifierFlags: [.alternate, .shift])
+        let selected = NSPredicate(format: "value CONTAINS ';location=5;'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: caret)], timeout: 5), .completed)
+        _ = focus(1)
+        next.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: caret)], timeout: 5), .completed)
+        // Typing through the app replaces exactly the selected word in the responder that took the keyboard.
+        app.typeText("replacement")
+        XCTAssertEqual(destination.value as? String, "Keep replacement")
+        XCTAssertEqual(source.value as? String, "ceshi")
     }
 }
