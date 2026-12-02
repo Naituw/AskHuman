@@ -692,18 +692,14 @@ public final class AppStore {
 
     /// A push may open the detail before the full request identifies its role.
     private func syncNoteVisit() {
-        guard let id = inboxPath.last, let opener = displayItem(id: id) else {
+        guard let id = inboxPath.last, let opener = displayItem(id: id), opener.view?.ask != nil else {
             noteVisit = nil
             return
         }
         if noteVisit?.id != id {
             let items = [opener] + state.inbox.filter { $0.id != id }
             let projection = projectPages(items, holding: nil) { _ in false }
-            guard let row = projection.rowByMemberID[id], !row.notes.isEmpty || row.question != nil else {
-                noteVisit = nil
-                return
-            }
-            noteVisit = NoteVisit(opener: opener, row: row)
+            noteVisit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!)
         }
         // The sidebar reads drafts and attachment work alongside the detail, from the same live forms.
         if let visit = noteVisit, visit.isGroup {
