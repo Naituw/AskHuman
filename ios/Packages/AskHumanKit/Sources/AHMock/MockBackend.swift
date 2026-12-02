@@ -271,7 +271,9 @@ public actor MockBackend: RemoteBackend {
         self.syncDelay = scenario == .syncing ? syncDelay : nil
         self.noteOffInBackground = scenario == .noteOffInBackground
         self.now = now
-        let date = now()
+        // Screenshot captures pin the fixture dates without changing the clock of the running mock.
+        let date = ProcessInfo.processInfo.environment["AH_UI_FIXTURE_EPOCH"]
+            .flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) ?? now()
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
