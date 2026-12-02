@@ -35,6 +35,7 @@ const endRow = computed(() => noteOnGroupPage.value && props.last ? "" : undefin
 const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
+const mixedPage = computed(() => noteGroup?.mixedPage.value === true);
 
 const open = () => { if (!noteReplyDisabled.value) noteGroup!.open(id.value); };
 const clear = () => noteGroup!.clear(id.value);
@@ -127,9 +128,9 @@ function onFocusOut(event: FocusEvent) {
     <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
     <AnswerComposer v-if="state !== 'quiet'" :collapsible="noteOnGroupPage" :q-index="0" :dock-target-id="dockTargetId">
       <template #actions>
-        <button v-if="state === 'typing' && hasWords" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
+        <button v-if="state === 'typing' && (mixedPage ? noteReplyFilled : hasWords)" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
           {{ t("popup.note.done") }}
-          <kbd class="sc">{{ submitKeyLabel }}</kbd>
+          <kbd v-if="!mixedPage || noteGroup!.mixedFinishId.value === id" class="sc">{{ submitKeyLabel }}</kbd>
         </button>
       </template>
     </AnswerComposer>

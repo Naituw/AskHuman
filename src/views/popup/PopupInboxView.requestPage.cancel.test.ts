@@ -131,6 +131,8 @@ describe("canceling a real mixed request page", () => {
     else { await rig.mountInbox(ask()); await rig.arrive(n1); await rig.arrive(n2); }
     await clickCancel();
     expect(dialog().find(".page-cancel-apply").exists()).toBe(false);
+    expect(visible().get(".footer > .btn-primary:last-child").text()).toBe("Send");
+    expect(visible().get<HTMLButtonElement>(".btn-later").element.disabled).toBe(false);
     expect(wire.calls).toEqual([noteCall("n1", "First receipt")]);
     await wire.settle("n1");
     await wire.terminal("n1", "popup", "sent");
@@ -209,6 +211,8 @@ describe("canceling a real mixed request page", () => {
     await rig.arrive(noteToSend("n3", 4));
     await keep();
     expect(wire.calls).toEqual([]);
+    expect(visible().find(".an-chip").exists()).toBe(false);
+    expect(visible().find("mark[data-annotation-id]").exists()).toBe(false);
     expect(visible().get(".an-editor textarea").element).toBe(input.element);
     expect(visible().get(".an-quote").text()).toBe(quote);
     expect(document.activeElement).toBe(input.element);
@@ -216,7 +220,46 @@ describe("canceling a real mixed request page", () => {
       .toEqual(["partly written", 1, 6, "backward"]);
     await input.setValue("partly written, now complete");
     await visible().get(".an-editor .btn-primary").trigger("click");
-    expect(visible().findAll("mark[data-annotation-id]")).toHaveLength(1);
+    expect(visible().get("mark[data-annotation-id]").attributes("data-annotation-n")).toBe("1");
+    expect(visible().get(".an-chip .an-count").text()).toBe("1");
+  });
+
+  it("includes an unadded annotation only when the user sends after Keep", async () => {
+    const wire = host();
+    const q = ask();
+    form(q).annotatable = true;
+    await seed(q);
+    await qField().setValue("answer to Q");
+    const editor = await openAnnotation();
+    await editor.setValue("kept but not added");
+    await clickCancel();
+    await keep();
+    expect(wire.calls).toEqual([]);
+    expect(visible().get(".an-editor textarea").element).toBe(editor.element);
+    expect(editor.element.value).toBe("kept but not added");
+    expect(visible().find(".an-chip").exists()).toBe(false);
+    expect(visible().find("mark[data-annotation-id]").exists()).toBe(false);
+
+    visible().get<HTMLButtonElement>(".footer > .btn-primary:last-child").element.click();
+    await flushPromises();
+    expect(wire.calls).toEqual([noteCall("n1", "First receipt")]);
+    await wire.settle("n1");
+    expect(wire.calls).toEqual([noteCall("n1", "First receipt"), noteCall("n2", "Second receipt")]);
+    await wire.settle("n2");
+    expect(wire.calls).toStrictEqual([
+      noteCall("n1", "First receipt"),
+      noteCall("n2", "Second receipt"),
+      ["submit_popup", {
+        requestId: "q",
+        submission: {
+          answers: [answer("answer to Q")],
+          directive: undefined,
+          annotations: [{ quote: "Note q", note: "kept but not added" }],
+        },
+      }],
+    ]);
+    await wire.settle("q");
+    for (const id of ["n1", "n2", "q"]) await wire.terminal(id, "popup", "sent");
   });
 
   it("keeps an unfinished annotation through execution and a failed question cancellation", async () => {

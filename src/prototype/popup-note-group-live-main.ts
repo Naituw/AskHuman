@@ -11,6 +11,7 @@ const params = readLiveParams();
 const query = new URLSearchParams(location.search);
 const verification = query.has("verify") ? await import("./noteGroupLiveVerification") : null;
 if (query.has("cancelCheck")) (await import("./noteGroupCancelVerification")).installCancelVerificationMock(params, query);
+else if (query.has("footerCheck")) (await import("./noteGroupFooterVerification")).installFooterVerificationMock(params, query);
 else if (query.has("appearance")) (await import("./noteGroupAppearanceVerification")).installAppearanceVerificationMock(params, query);
 else if (verification) verification.installVerificationMock(params, query);
 else installLiveMock(params);

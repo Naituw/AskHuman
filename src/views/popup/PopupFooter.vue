@@ -46,6 +46,8 @@ const {
   canSubmit,
   mixedSend,
   canSendMixedPage,
+  mixedPageSending,
+  mixedSendKey,
   picturesPending,
   submit,
   confirmRequest,
@@ -56,6 +58,8 @@ const {
   noteGroup,
 } = usePopupContext();
 const page = computed(() => noteGroup?.onNotePage.value ? noteGroup : null);
+const sending = computed(() => submitting.value || mixedPageSending.value);
+const mixedCommitHint = computed(() => canSendMixedPage.value && mixedSendKey.value === "submit");
 const noteLabel = computed(() => {
   const action = page.value ? page.value.action.value : noteAction.value;
   if (page.value ? page.value.sending.value : submitting.value) return t("popup.inbox.sending");
@@ -109,10 +113,11 @@ const noteLabel = computed(() => {
       :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
       {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
     </button>
-    <PopupLaterButton />
+    <PopupLaterButton :busy="mixedPageSending" />
     <span class="spacer"></span>
     <QuickReplyMenu />
-    <AnnotationChip />
+    <NoteGroupAnnotationChip v-if="mixedSend" />
+    <AnnotationChip v-else />
     <!-- An armed directive is a commit: the navigation gives way to one button that says what Send will do. -->
     <button
       v-if="armedDirective"
@@ -121,8 +126,8 @@ const noteLabel = computed(() => {
       :disabled="mixedSend ? !canSendMixedPage : submitting || picturesPending"
       @click="submit"
     >
-      {{ submitting ? t("popup.inbox.sending") : t(`popup.quickReply.send.${armedDirective.kind}`) }}
-      <kbd class="sc">{{ submitKeyLabel }}</kbd>
+      {{ sending ? t("popup.inbox.sending") : t(`popup.quickReply.send.${armedDirective.kind}`) }}
+      <kbd v-if="!mixedSend || mixedCommitHint" class="sc">{{ submitKeyLabel }}</kbd>
     </button>
     <button
       v-if="!armedDirective"
@@ -144,7 +149,7 @@ const noteLabel = computed(() => {
       @click="goNext"
     >
       {{ t("popup.next") }}
-      <kbd v-if="!onLastQuestion && !submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
+      <kbd v-if="mixedSend ? !submitting && mixedSendKey === 'next' : !onLastQuestion && !submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
     </button>
     <button
       v-if="!armedDirective && (verticalMode ? lastSeen : allViewed)"
@@ -154,8 +159,8 @@ const noteLabel = computed(() => {
       :disabled="mixedSend ? !canSendMixedPage : submitting || !canSubmit"
       @click="submit"
     >
-      {{ submitting ? t("popup.inbox.sending") : t("common.submit") }}
-      <kbd v-if="submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
+      {{ sending ? t("popup.inbox.sending") : t("common.submit") }}
+      <kbd v-if="mixedSend ? mixedCommitHint : submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
     </button>
   </div>
 
@@ -165,10 +170,11 @@ const noteLabel = computed(() => {
       :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
       {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
     </button>
-    <PopupLaterButton />
+    <PopupLaterButton :busy="mixedPageSending" />
     <span class="spacer"></span>
     <QuickReplyMenu />
-    <AnnotationChip />
+    <NoteGroupAnnotationChip v-if="mixedSend" />
+    <AnnotationChip v-else />
     <button
       class="btn btn-primary"
       :class="{ 'qr-send': !!armedDirective }"
@@ -177,13 +183,13 @@ const noteLabel = computed(() => {
       @click="submit"
     >
       {{
-        submitting
+        sending
           ? t("popup.inbox.sending")
           : armedDirective
             ? t(`popup.quickReply.send.${armedDirective.kind}`)
             : t("popup.send")
       }}
-      <kbd class="sc">{{ submitKeyLabel }}</kbd>
+      <kbd v-if="!mixedSend || mixedCommitHint" class="sc">{{ submitKeyLabel }}</kbd>
     </button>
   </div>
 

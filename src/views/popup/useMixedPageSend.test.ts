@@ -27,7 +27,7 @@ function setup() {
   });
   function notePort(): NotePort & { submitNote: ReturnType<typeof vi.fn<() => Promise<SubmitResult>>> } {
     const common = port();
-    return { ...common, kind: "note", state: { ...common.state, replyFilled: ref(false), typed: ref(false), action: ref("received") },
+    return { ...common, kind: "note", state: { ...common.state, replyFilled: ref(false), focusedReplyActivity: ref(null), typed: ref(false), action: ref("received") },
       submit: async () => "sent", submitNote: vi.fn<() => Promise<SubmitResult>>(async () => "sent"),
       focusReply() {}, focusDefaultReply() {}, replyActivity: () => null, clearReply() {},
     };

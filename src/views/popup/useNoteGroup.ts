@@ -49,6 +49,10 @@ export function useNoteGroup(deps: {
   const links = new Map<string, NoteGroupLink>();
   const notePort = (id: string) => { const port = ports.get(id); return port?.kind === "note" ? port : undefined; };
   const portsOf = () => members.value.flatMap(id => { const port = notePort(id); return port ? [{ id, port }] : []; });
+  const annotationPorts = () => (page.value?.memberIds ?? []).flatMap(id => {
+    const port = ports.get(id);
+    return port ? [{ id, port }] : [];
+  });
   /** The member whose card holds `node`, if the page has one. */
   function cardOf(node: EventTarget | null): string | null {
     const id = noteMemberOf(node);
@@ -145,6 +149,13 @@ export function useNoteGroup(deps: {
     const id = openId.value;
     return !!id && notePort(id)?.state.typed.value === true;
   });
+  const mixedPage = computed(() => !!page.value?.askId);
+  const mixedFinishId = computed(() => {
+    const id = openId.value;
+    if (!mixedPage.value || !id) return null;
+    const port = notePort(id)!;
+    return port.state.replyFilled.value && port.state.focusedReplyActivity.value !== null ? id : null;
+  });
   // ---- Sending the page (H6–H9) ----
   /** One question for the whole page: it needs waking. */
   const wakeOpen = ref(false);
@@ -208,14 +219,8 @@ export function useNoteGroup(deps: {
     void sendAll();
   }
   function finishReplyForSend(): boolean {
-    const id = openId.value;
+    const id = mixedPage.value ? mixedFinishId.value : keyOnFinish.value ? openId.value : null;
     if (!id) return false;
-    const port = notePort(id);
-    if (!port) return false;
-    const finishReply = page.value?.askId
-      ? port.state.replyFilled.value && port.replyActivity(document.activeElement) !== null
-      : port.state.typed.value;
-    if (!finishReply) return false;
     finish(id);
     return true;
   }
@@ -235,7 +240,7 @@ export function useNoteGroup(deps: {
   const listOpen = ref(false);
   const listIndex = ref(0);
   let listReturnFocus: HTMLElement | null = null;
-  const noteGroups = computed(() => portsOf().flatMap(({ id, port }) => {
+  const noteGroups = computed(() => annotationPorts().flatMap(({ id, port }) => {
     const notes = port.state.notes.value;
     return notes.length ? [{ id, heading: port.state.heading.value, notes }] : [];
   }));
@@ -251,7 +256,7 @@ export function useNoteGroup(deps: {
     if (restore && target?.isConnected) target.focus({ preventScroll: true });
   }
   function openList() {
-    if (listOpen.value || noteCount.value === 0 || portsOf().some(({ port }) => port.state.modal.value)) return;
+    if (listOpen.value || noteCount.value === 0 || annotationPorts().some(({ port }) => port.state.modal.value)) return;
     const active = document.activeElement;
     listReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
     listIndex.value = 0;
@@ -352,7 +357,7 @@ export function useNoteGroup(deps: {
 
   const shared = {
     openId, open, leave, finish, clear, escapeKey, action, sending, busy, keyOnFinish, noteList, sendPage, sendKey, finishReplyForSend,
-    sent, wakeOpen, dismissWake, confirmWake,
+    sent, wakeOpen, dismissWake, confirmWake, mixedPage, mixedFinishId,
     acknowledge: (id: string) => { deps.acknowledge?.(id); },
     routeSpeech: () => {
       // The card the focus is in, else the one that is dictating, else the one being typed in, else the newest.
@@ -384,7 +389,7 @@ export function useNoteGroup(deps: {
       sendMixed: intent => { void mixedSend.send(id, intent); },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
-      routeKey: event => listOpen.value ? listKey(event) : portsOf().some(({ port }) => port.modalKeydown(event)),
+      routeKey: event => listOpen.value ? listKey(event) : annotationPorts().some(({ port }) => port.modalKeydown(event)),
       routePaste: event => {
         const target = cardOf(document.activeElement) ?? cardOf(event.target) ?? members.value[members.value.length - 1];
         const port = target ? ports.get(target) : undefined;

@@ -14,7 +14,7 @@ function footer(layout: Layout, options: { available?: boolean; marked?: boolean
   const toggleLater = vi.fn();
   const context = {
     isConfirm: layout === "confirm", isMulti: layout === "multi", verticalMode: false, setupHint: ref(null),
-    setupHintAct: vi.fn(), setupHintDismiss: vi.fn(), submitting: ref(options.submitting ?? false),
+    setupHintAct: vi.fn(), setupHintDismiss: vi.fn(), submitting: ref(options.submitting ?? false), mixedPageSending: ref(false),
     requestCancel: vi.fn(), canGoPrev: false, goPrev: vi.fn(), goNext: vi.fn(), actionQuestionIndex: 0, total: 2,
     onLastQuestion: false, submitShowsCmdEnter: false, submitKeyLabel: "⌘↵", submitPrimary: false, nextPrimary: true,
     lastSeen: true, allViewed: true, canSubmit: true, submit: vi.fn(), confirmRequest: null, confirmCanSubmit: true,
