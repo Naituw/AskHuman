@@ -125,6 +125,16 @@ public final class AnswerComposer {
         return true
     }
 
+    /// Whether the mixed page's proposed submission answers a question. Annotations travel with the
+    /// answer but do not supply one. Attachments count before they have acquired an upload ID.
+    func wouldAnswer(_ intent: RequestPageIntent, takesTodos: Bool, offersDirectives: Bool) -> Bool {
+        if case .preset(let text) = intent { return quickReplies.contains(text) && quickReplyTargets > 0 }
+        if intent == .armed { return offersDirectives && directive != nil }
+        return (takesTodos && !todoIds.isEmpty) || answers.contains {
+            !$0.selected.isEmpty || !$0.attachments.isEmpty || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     /// Why the send button is disabled, if it is.
     public var blockedReason: BlockedReason? {
         if selectOnly, !answers.allSatisfy({ !$0.selected.isEmpty }) { return .needsSelection }

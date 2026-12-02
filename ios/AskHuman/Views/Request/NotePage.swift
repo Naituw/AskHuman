@@ -32,7 +32,7 @@ struct NotePage: View {
     @State private var listing = false
     @State private var groupedList = false
     @State private var activePicker: RequestTodoPicker?
-    private enum WakeTarget { case card(String), page }
+    private enum WakeTarget { case card(String), page(RequestPageBatch) }
     @State private var wake: WakeTarget?
     @State private var swipes = SwipeCoordinator()
 
@@ -113,7 +113,7 @@ struct NotePage: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Wake and send") {
                     switch target {
-                    case .page: sendBatch(consented: true)
+                    case .page(let batch): Task { await sendBatch(batch, consented: true) }
                     case .card(let id):
                         if !ended, let item = store.item(id: id), item.noteMode != .off { send(item, action: .wake) }
                     }
@@ -281,14 +281,11 @@ struct NotePage: View {
 
     private func pressNote(_ composer: AnswerComposer, allowsAnnotations: Bool) {
         PageEditing.commit()
+        let batch = visit.isGroup ? store.captureRequestPage(visit) : nil
         Task { @MainActor in
             await Task.yield()
-            if visit.isGroup {
-                if store.notePagePlan.needsWakeConsent {
-                    wake = .page
-                } else {
-                    sendBatch(consented: false)
-                }
+            if let batch {
+                await sendBatch(batch, consented: false)
             } else {
                 let action = composer.noteAction(mode: newest.noteMode, allowsAnnotations: allowsAnnotations)
                 if action == .wake {
@@ -298,12 +295,9 @@ struct NotePage: View {
         }
     }
 
-    private func sendBatch(consented: Bool) {
-        Task {
-            guard store.noteVisit?.id == visit.id else { return }
-            if await store.sendNotePage(wakeConsented: consented) == .needsWake {
-                wake = .page
-            }
+    private func sendBatch(_ batch: RequestPageBatch, consented: Bool) async {
+        if await store.sendPage(batch, wakeConsented: consented) == .needsWake {
+            wake = .page(batch)
         }
     }
 }
