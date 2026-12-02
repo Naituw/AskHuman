@@ -112,6 +112,10 @@ extension PhoneEngine {
         // what the user saw.
         mac.fetching = []
         mac.seenSent = []
+        // The next inbox snapshot replays outstanding answers to recover acks lost with the previous connection.
+        for item in outbox.values where item.macId == macId && item.kind == .answer {
+            cancelTimer("ack." + item.id)
+        }
         mac.agents = [:]
         mac.agentsRev = nil
         mac.followRev = nil
