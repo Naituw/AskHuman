@@ -133,6 +133,7 @@ export function groupAddress(element, rawPath) {
     const roles = [
       [".ng-head", "head"], [".markdown-body, pre.plain-body", "body"], [".attachments", "attachments"],
       [".msg-tools", "tools"], ["[data-note-reply]", "reply"],
+      [".q-header", "question-heading"], [".question-pane", "question"],
     ];
     const role = roles.find(([selector]) => root.matches(selector));
     if (!role) throw new Error(`Unknown group member root at ${rawPath}`);
@@ -146,6 +147,8 @@ export function groupAddress(element, rawPath) {
   const content = element.closest(contentSelector);
   if (content) {
     if (element === content) return [visitId, null, "scroller", ""];
+    const status = element.closest(`${flatRoots}.question-status`);
+    if (status) return [visitId, visitId, "question-status", relativePath(status, element)];
     for (const [selector, role] of [[".todo-section", "todo"], [".dev-verification", "banner"]]) {
       const region = element.closest(`${flatRoots}${selector}`);
       if (region) return [visitId, null, role, relativePath(region, element)];

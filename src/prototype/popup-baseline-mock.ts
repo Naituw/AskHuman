@@ -165,7 +165,8 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
 
 export function installBaselineMock(form: string, theme: Theme, lang: Language, createdAtMs: number, scenario: string | null) {
   const multi = form === "group" || form === "list";
-  const { request, init, todos } = requestFor(multi ? "question" : form, theme, lang, createdAtMs, scenario);
+  const mixed = form === "mixed";
+  const { request, init, todos } = requestFor(multi || mixed ? "question" : form, theme, lang, createdAtMs, scenario);
   const params: LiveParams = {
     n: scenario === "group-3-filled" ? 3 : 2, theme, long: scenario === "group-3-filled",
     files: scenario === "group-preview" || scenario === "group-edge-file-only" || scenario === "group-edge-narrow-preview",
@@ -186,7 +187,8 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     agentSessionTitle: "检查幂等键",
   };
   const question = { ...request, sequence: 0, agentSessionId: "baseline-question-session" };
-  const items = form === "group" ? group
+  const items = mixed ? mixedItems(lang, group, request, scenario)
+    : form === "group" ? group
     : scenario === "list-hidden-prepared" ? [question, lone]
     : form === "list" ? [question, ...group, lone] : [request];
   let revision = 0;
@@ -223,7 +225,17 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   installLiveMock(params, {
     items,
     commands: {
-      ...(!multi ? { popup_init: () => {
+      ...(mixed ? { popup_init: (args: unknown) => {
+        const { requestId } = args as { requestId: string };
+        const item = items.find(item => item.requestId === requestId)!;
+        if (scenario === "question-init-error" && requestId === request.requestId) {
+          throw new Error(lang === "zh" ? "问题表单不可用" : "Question form unavailable");
+        }
+        return {
+          ...init, interaction: item.interaction, agentSessionId: item.agentSessionId,
+          agentSessionTitle: item.agentSessionTitle, createdAtMs: item.createdAtMs,
+        };
+      } } : !multi ? { popup_init: () => {
         if (scenario === "load") return new Promise(() => {});
         if (scenario === "error") throw new Error("Baseline initialization failed");
         return init;
@@ -250,6 +262,12 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
         return { ...read, content: { kind: "image", url: imageUrl, width: imageWidth, height: imageHeight } };
       } } : {}),
       ...(scenario === "list-hidden-prepared" || scenario === "group-edge-sent" ? { submit_popup: () => new Promise(() => {}) } : {}),
+      ...(mixed && scenario === "sending" ? { submit_popup: (args: unknown) => {
+        const { requestId } = args as { requestId: string };
+        if (requestId === "n1") return null;
+        if (requestId === "n2") return new Promise<void>(() => {});
+        throw new Error(`Unexpected submission while N2 is held: ${requestId}`);
+      } } : {}),
       confirm_popup_ready: () => null,
       "plugin:window|set_focus": () => null,
     },
@@ -260,4 +278,37 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     window.__ng.failing.set("n1", "连接中断，无法把这条留言交给代理。回复已保留，请检查会话是否仍在运行并重试。若问题持续，请重开会话后重新发出这段回复。".repeat(2));
   }
   Object.assign(window, { baselineEmit: emit });
+}
+
+function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupInboxRequest, scenario: string | null) {
+  const zh = lang === "zh";
+  const bodies = zh
+    ? ["回滚脚本已准备好。", "测试组已完成迁移验证。"]
+    : ["The rollback script is ready.", "The test group verified the migration."];
+  for (const [index, note] of notes.entries()) {
+    if (note.interaction.type !== "ask") throw new Error("Expected a baseline note");
+    const { request } = note.interaction;
+    request.message.text = bodies[index];
+    request.questions[0].predefinedOptions = [option(zh ? "已收到" : "Received")];
+    note.lang = lang;
+    note.agentSessionTitle = question.agentSessionTitle;
+  }
+  if (question.interaction.type !== "ask") throw new Error("Expected a baseline question");
+  question.sequence = 3;
+  const { request } = question.interaction;
+  request.message.text = zh ? "回滚和验证都已就绪。" : "Rollback and validation are covered.";
+  request.questions = [{ message: zh ? "怎样发布新存储？" : "How should we release the new store?", predefinedOptions: [] }];
+  const items = [...notes, question];
+  if (scenario) {
+    const bystander = structuredClone(question);
+    bystander.requestId = "b";
+    bystander.sequence = 4;
+    bystander.agentSessionId = "baseline-other-session";
+    bystander.agentSessionTitle = zh ? "独立发布" : "Separate release";
+    if (bystander.interaction.type !== "ask") throw new Error("Expected a separate question");
+    bystander.interaction.request.id = "b";
+    bystander.interaction.request.message.text = zh ? "什么时候发布另一个版本？" : "When should the other release go out?";
+    items.push(bystander);
+  }
+  return items;
 }
