@@ -102,6 +102,61 @@ final class AskHumanRequestNavigationUITests: XCTestCase {
         shot("152-navigation-reading-restored")
     }
 
+    func testCommonPagePreservesSingletonQuestionReadAnchor() throws {
+        launch(request: "req-history-tall", scenario: "sessionHistory", extra: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        require("request-menu").tap()
+        require("request-menu-session-history").tap()
+        _ = require("session-exchange")
+        let backToRequest = require("session-return")
+        backToRequest.tap()
+        XCTAssertTrue(backToRequest.waitForNonExistence(timeout: 10))
+
+        let editor = require("answer-text-0")
+        let visibleTop = try XCTUnwrap(app.navigationBarBottom)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        func point(_ y: CGFloat) -> XCUICoordinate {
+            origin.withOffset(CGVector(dx: app.frame.width * 0.12, dy: y))
+        }
+        editor.tap()
+        let draft = (1...10).map { "Line \($0)" }.joined(separator: "\n")
+        editor.typeText(draft)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists)
+        point(visibleTop + 40).press(forDuration: 0.05, thenDragTo: point(app.frame.maxY - 12))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+
+        // The heading is the first child of question-0, exactly the card's 14 pt inset below its read marker.
+        let heading = app.staticTexts["How should I continue?"].firstMatch
+        func distance() -> CGFloat { visibleTop - (heading.frame.minY - 14) }
+        // Leave the viewport just inside the card, with room to scroll in both directions.
+        let middle = point((visibleTop + require("answered-count").frame.minY) / 2)
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: distance() - 30)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+        let before = distance()
+        XCTAssertGreaterThan(before, 5, "question-0 must cross the visible top")
+        XCTAssertLessThan(before, 60)
+        XCTAssertGreaterThan(require("add-attachment-0").frame.maxY, try XCTUnwrap(app.answerBarTop) + 25,
+                             "the bottom of the question must extend beyond the viewport")
+
+        require("next-request").tap()
+        XCTAssertTrue(element("session-exchange").waitForNonExistence(timeout: 10))
+        require("previous-request").tap()
+        _ = require("answer-text-0")
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertFalse(keyboard.exists)
+        XCTAssertFalse(element("session-exchange").exists)
+        // Observe the returning layout without scrolling it or asking accessibility to reveal anything.
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            heading.exists && abs(distance() - before) <= 2
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [restored], timeout: 10)
+        let after = distance()
+        XCTContext.runActivity(named: "question-0 distance from visible top: \(before) → \(after) pt") { _ in }
+        XCTAssertEqual(after, before, accuracy: 2, "question-0's distance from the visible top")
+    }
+
     func testConfirmationChoiceAndInputSurviveAManualRoundTrip() {
         launch(request: "req-stop")
         require("choice-1").tap()

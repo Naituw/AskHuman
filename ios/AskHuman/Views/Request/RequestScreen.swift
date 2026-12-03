@@ -261,6 +261,17 @@ private struct RequestPage: View {
     let id: String
     let history: RequestHistory?
     @Environment(AppStore.self) private var store
+    @State private var presentedQuestion = PresentedQuestion()
+
+    /// The navigation stack still draws the departing route after the store selects its next visit.
+    private final class PresentedQuestion {
+        private var last: NoteVisit?
+
+        func visit(_ current: NoteVisit?) -> NoteVisit? {
+            if let current { last = current }
+            return last
+        }
+    }
 
     /// The receipt of this page, while it shows one.
     private var receipt: SentReceipt? {
@@ -276,8 +287,8 @@ private struct RequestPage: View {
                     } else {
                         LoadingRequest(item: item)
                     }
-                } else if item.view?.ask != nil {
-                    AnswerScreen(item: item, history: history)
+                } else if let visit = presentedQuestion.visit(store.noteVisit(for: id)) {
+                    SessionRequestPage(visit: visit, history: history)
                 } else if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)
                 } else {
