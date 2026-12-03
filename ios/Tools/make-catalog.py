@@ -324,6 +324,8 @@ ZH = {
     "%lld files": "%lld 个文件",
     "Draft": "草稿",
     "Questions": "提问",
+    "Question": "提问",
+    "Question · %@": "提问 · %@",
     "Confirmations": "确认",
     "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your Mac, then pair again.": "Broker 拒绝了连接。可能是它的设置变了，也可能是本月的免费流量额度已用完。请在 Mac 上检查，然后重新配对。",
     "This month's data use is close to %lld GB.": "本月流量快到 %lld GB 了。",

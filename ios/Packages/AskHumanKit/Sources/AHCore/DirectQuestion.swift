@@ -24,4 +24,6 @@ extension AskView {
         let text = isDirectAsk ? questions[0].text : message.text
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    public var hasMarkdownBody: Bool { isMarkdown && !messageAreaText.isEmpty }
 }

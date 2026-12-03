@@ -4295,6 +4295,16 @@
         }
       }
     },
+    "Question" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提问"
+          }
+        }
+      }
+    },
     "Question %lld" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4311,6 +4321,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "第 %1$lld 题，共 %2$lld 题"
+          }
+        }
+      }
+    },
+    "Question · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提问 · %@"
           }
         }
       }

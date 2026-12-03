@@ -17,8 +17,16 @@ struct Landing: Equatable {
 
 // MARK: reading progress
 
-/// What the form measured of its own layout, in the coordinate space of the scrolling screen.
+/// The cards and web bodies participating in one layout pass.
+struct ReadingLayout: Equatable {
+    let members: [String]
+    let grants: Set<String>
+    let pending: Set<String>
+}
+
+/// What the form measured in the coordinate space of the scrolling screen.
 struct Reading: Equatable {
+    var layout: ReadingLayout?
     /// The frame of every question card.
     var cards: [Int: CGRect] = [:]
     /// The part of the scrolling screen that can be seen: from under the navigation bar down to the top of
@@ -31,6 +39,7 @@ struct ReadingKey: PreferenceKey {
 
     static func reduce(value: inout Reading, nextValue: () -> Reading) {
         let next = nextValue()
+        if let layout = next.layout { value.layout = layout }
         value.cards.merge(next.cards) { $1 }
         if let visible = next.visible { value.visible = visible }
     }
@@ -75,41 +84,32 @@ final class ReadingTracker {
 
     @ObservationIgnored private var latest = Reading()
     @ObservationIgnored private var live = false
-    @ObservationIgnored private var messageIsLaidOut = false
+    @ObservationIgnored private var ready = false
+    @ObservationIgnored private var composer: AnswerComposer?
     @ObservationIgnored private var questionCount = 0
 
     /// A "Next" is under way and has not led anywhere yet, so that a second press does not start another.
     @ObservationIgnored var advancing = false
 
     /// The first layout passes are not trusted (the bars may not have their final size yet): the
-    /// questions on screen are counted a moment after the form appeared. A message drawn by a web page
-    /// has no height until the page reports it, and the cards below it would look like they are on screen
-    /// while it is one line tall: nothing is counted before it was laid out (but a page that never says
-    /// anything is not waited for for ever).
-    func begin(_ composer: AnswerComposer, awaitingMessage: Bool, patience: Duration = .seconds(3)) async {
+    /// questions on screen are counted a moment after the page appeared.
+    func begin() async {
         live = false
-        messageIsLaidOut = !awaitingMessage
         try? await Task.sleep(for: .milliseconds(150))
-        let deadline = ContinuousClock.now + patience
-        while !messageIsLaidOut, ContinuousClock.now < deadline, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        if awaitingMessage {
-            // The new height reaches the cards' frames a frame or two later.
-            try? await Task.sleep(for: .milliseconds(150))
-        }
         guard !Task.isCancelled else { return }
         live = true
-        markSeen(composer)
+        markSeen()
     }
 
-    /// The message's page reported its first layout (or the native renderer took over).
-    func messageSettled() { messageIsLaidOut = true }
-
-    func update(_ reading: Reading, composer: AnswerComposer) {
+    /// A sample carries the membership of the layout that produced its frames, and `ready` says that every
+    /// web body in it has been laid out: until then the cards below it look like they are on screen while it is
+    /// one line tall, and nothing is counted.
+    func update(_ reading: Reading, composer: AnswerComposer, ready: Bool) {
         latest = reading
+        self.composer = composer
+        self.ready = ready
         questionCount = composer.questionCount
-        if live { markSeen(composer) }
+        markSeen()
         let more = viewport().flatMap { QuestionNavigator.next(in: $0, count: questionCount) } != nil
         if more != moreBelow { moreBelow = more }
     }
@@ -139,8 +139,8 @@ final class ReadingTracker {
 
     /// A question counts as seen once its bottom is above the bottom bar, whether it is still on
     /// screen or already scrolled past (spec `multi-question-vertical.md` V1).
-    private func markSeen(_ composer: AnswerComposer) {
-        guard let visible = latest.visible else { return }
+    private func markSeen() {
+        guard live, ready, let composer, let visible = latest.visible else { return }
         for (index, frame) in latest.cards where frame.maxY <= visible.maxY + 1 {
             composer.markSeen(index)
         }
@@ -167,7 +167,7 @@ struct MessageCard: View {
 
     /// Whether a web page draws the message, whose height is then known only once the page said so.
     static func drawnByWebPage(_ ask: AskView, launch: LaunchOptions) -> Bool {
-        launch.webMarkdown && ask.isMarkdown && !text(of: ask).isEmpty
+        launch.webMarkdown && ask.hasMarkdownBody
     }
 
     var body: some View {
@@ -184,7 +184,6 @@ struct MessageCard: View {
                         } else {
                             MarkdownView(text: text)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .onAppear(perform: onSettled)
                         }
                     } else {
                         Text(verbatim: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)

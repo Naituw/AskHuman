@@ -8,6 +8,8 @@ struct QuestionRequestCard: View {
     let ask: AskView
     let composer: AnswerComposer
     let picker: RequestTodoPicker?
+    let grouped: Bool
+    let allowsWeb: Bool
     let escalated: Bool
     let ended: Bool
     let disabled: Bool
@@ -19,13 +21,21 @@ struct QuestionRequestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if grouped {
+                HStack {
+                    Chip(text: "Question", systemImage: "questionmark.bubble", tint: .accentColor)
+                    Text(verbatim: item.noteTime).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("question-card-time-\(item.requestId)")
+                    Spacer()
+                }
+            }
             if case .failed = item.state { FailedSubmissionNotice(item: item) }
             if escalated, !ended { EscalationNotice(item: item) }
-            RequestHeader(item: item)
+            if !grouped { RequestHeader(item: item) }
             MessageCard(
                 ask: ask, macId: item.macId,
                 notes: ask.annotatable ? MessageNotes(composer: composer, host: annotations) : nil,
-                onSettled: onSettled
+                allowsWeb: allowsWeb, onSettled: onSettled
             )
             .endedDimming(ended)
             VStack(spacing: 0) {

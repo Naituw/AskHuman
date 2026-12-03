@@ -24,6 +24,7 @@ public struct NoteVisit: Equatable, Sendable {
     public private(set) var chosen = false
     public static let webLimit = 4
     public private(set) var webIDs: Set<String> = []
+    public private(set) var lastReadableHadWeb = false
 
     public var notes: [InboxItem] { members.filter { $0.id != questionID } }
     public var question: InboxItem? { newest.flatMap { $0.id == questionID ? $0 : nil } }
@@ -112,17 +113,22 @@ public struct NoteVisit: Equatable, Sendable {
         admittedIDs.formUnion(nextIDs)
         if let question, isGroup { reservedQuestionID = question.id }
         updateWebIDs()
-        if let newest, newest.view != nil { lastReadable = newest }
         if let expandedID, !nextIDs.contains(expandedID) { self.expandedID = nil }
         return delta
     }
 
-    /// Keep each live renderer in place. Only a vacancy can give a different card a web view.
+    /// Retain occupied grants, then offer vacancies to the question and the newest notes.
+    /// A visit that has only known notes keeps its shipped candidate list until mixed pages launch.
     private mutating func updateWebIDs() {
-        webIDs.formIntersection(members.map(\.id))
-        for member in members.reversed() {
+        let candidates = questionID == nil ? members : members.filter { $0.view!.ask!.hasMarkdownBody }
+        webIDs.formIntersection(candidates.map(\.id))
+        for member in candidates.reversed() {
             if webIDs.count == Self.webLimit { break }
             webIDs.insert(member.id)
+        }
+        if let newest, newest.view != nil {
+            lastReadable = newest
+            lastReadableHadWeb = webIDs.contains(newest.id)
         }
     }
 }
