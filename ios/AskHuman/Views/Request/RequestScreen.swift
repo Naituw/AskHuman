@@ -261,10 +261,10 @@ private struct RequestPage: View {
     let id: String
     let history: RequestHistory?
     @Environment(AppStore.self) private var store
-    @State private var presentedQuestion = PresentedQuestion()
+    @State private var presentedVisit = PresentedVisit()
 
     /// The navigation stack still draws the departing route after the store selects its next visit.
-    private final class PresentedQuestion {
+    private final class PresentedVisit {
         private var last: NoteVisit?
 
         func visit(_ current: NoteVisit?) -> NoteVisit? {
@@ -280,16 +280,10 @@ private struct RequestPage: View {
 
     var body: some View {
         Group {
-            if let item = store.displayItem(id: id) {
-                if item.view?.ask?.isNote == true {
-                    if let visit = store.noteVisit(for: id) {
-                        NotePage(visit: visit, history: history)
-                    } else {
-                        LoadingRequest(item: item)
-                    }
-                } else if let visit = presentedQuestion.visit(store.noteVisit(for: id)) {
-                    SessionRequestPage(visit: visit, history: history)
-                } else if item.view?.confirm != nil {
+            if let visit = presentedVisit.visit(store.noteVisit(for: id)) {
+                SessionRequestPage(visit: visit, history: history)
+            } else if let item = store.displayItem(id: id) {
+                if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)
                 } else {
                     LoadingRequest(item: item)
