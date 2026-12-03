@@ -26,7 +26,7 @@ struct NoteVisitCard: View {
     let allowsWeb: Bool
     let ended: Bool
     let pageBusy: Bool
-    @Binding var focusedCard: String?
+    let focus: Binding<Int?>
     let receive: () -> Void
     let settled: () -> Void
 
@@ -34,18 +34,6 @@ struct NoteVisitCard: View {
     @State private var inputReveal = InputRevealTarget()
 
     private var busy: Bool { pageBusy || item.noteIsSending || composer.isSending }
-    private var focus: Binding<Int?> {
-        Binding(get: { focusedCard == item.id ? 0 : nil }, set: { value in
-            if value != nil {
-                focusedCard = item.id
-                // Even an empty, focused singleton must keep its slot if a sibling arrives.
-                if store.noteVisit?.key != nil { store.openNoteSlot(item.id) }
-            } else if focusedCard == item.id {
-                focusedCard = nil
-            }
-        })
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: grouped ? 6 : 16) {
             if grouped { header }
@@ -119,11 +107,6 @@ struct NoteVisitCard: View {
         }
     }
 
-    private func open() {
-        store.openNoteSlot(item.id)
-        focusedCard = item.id
-    }
-
     /// Only a card of a group has a "Done" for its reply (a single note's reply is sent with the page's button).
     private var finishAction: (() -> Void)? {
         guard grouped else { return nil }
@@ -132,11 +115,11 @@ struct NoteVisitCard: View {
 
     private func finishReply() {
         store.collapseNoteSlot()
-        focusedCard = nil
+        focus.wrappedValue = nil
     }
 
     private var quiet: some View {
-        Button(action: open) {
+        Button { focus.wrappedValue = 0 } label: {
             Label("Reply to this note", systemImage: "arrow.turn.down.left")
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
@@ -148,7 +131,7 @@ struct NoteVisitCard: View {
 
     private var bubble: some View {
         HStack(spacing: 8) {
-            Button(action: open) {
+            Button { focus.wrappedValue = 0 } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: composer.answers[0].text.isEmpty ? "paperclip" : "arrow.turn.down.left")
                         .foregroundStyle(Color.accentColor)

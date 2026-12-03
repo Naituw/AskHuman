@@ -1,6 +1,9 @@
 import SwiftUI
 import Observation
 import AHCore
+#if DEBUG
+import AHMock
+#endif
 import AHProtocol
 
 struct RootView: View {
@@ -33,6 +36,13 @@ struct RootView: View {
         tabsWithBanner
         .environment(links)
         .background { rootBackground }
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if let id = UserDefaults.standard.string(forKey: "AHNoteEditorFixture"), let backend = store.backend as? MockBackend {
+                NoteEditorFixture(fieldID: id, store: store, backend: backend)
+            }
+        }
+        #endif
         .sheet(isPresented: $presentation.showPairing) { PairingSheet() }
         .fullScreenCover(isPresented: $arrivalFullscreenFixture) {
             // A mock-only layout fixture verifies the no-navigation-bar presentation boundary.

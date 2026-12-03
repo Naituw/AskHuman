@@ -231,6 +231,65 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertTrue(element("inbox-row-req-migration").waitForExistence(timeout: 8))
     }
 
+    private func assertCompositionThroughMembershipChanges(in editor: XCUIElement, todo: Bool) {
+        let original = "ceshi@5..10/6..9"
+        let arm = app.buttons["Arm"]
+        arm.tap()
+        XCTAssertEqual(arm.value as? String, original, "composition must be armed on the original responder before admission")
+
+        func inspect(_ members: [Int], serial: Int) {
+            let ids = members.map { "req-note-group-\($0)" }
+            let expected = [ids.joined(separator: ","), original, todo ? ids.last! : "-", String(serial), ""].joined(separator: ";")
+            let sample = app.buttons["Sample"]
+            sample.tap()
+            let value = sample.value as? String
+            XCTContext.runActivity(named: "Native editor sample \(value ?? "missing")") { _ in }
+            XCTAssertEqual(value, expected, "the same native responder must keep its mark and both selection endpoints")
+            XCTAssertTrue(keyboard.exists)
+            XCTAssertEqual(app.textViews.matching(identifier: editor.identifier).count, 1)
+            if todo { XCTAssertTrue(element("add-todo-button").exists) }
+        }
+
+        inspect([1], serial: todo ? 1 : 0)
+        app.buttons["Admit"].tap()
+        XCTAssertTrue(card("card-time", 5).waitForExistence(timeout: 5))
+        inspect([1, 5], serial: 0)
+        app.buttons["Finish"].tap()
+        XCTAssertTrue(card("card-time", 5).waitForNonExistence(timeout: 5))
+        inspect([1], serial: todo ? 2 : 0)
+    }
+
+    func testNativeNoteEditorSurvivesMemberCountChanges() {
+        launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "answer-text-0"])
+        tap(field)
+        app.typeText("Keep ")
+        assertCompositionThroughMembershipChanges(in: field, todo: false)
+        app.typeText("!")
+        XCTAssertEqual(field.value as? String, "Keep !")
+        _ = action("Interject")
+    }
+
+    func testActiveProjectAddEditorSurvivesPickerReassignment() {
+        launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "todo-add-field"])
+        tap(element("todo-add-row"))
+        let todo = element("todo-add-field")
+        app.typeText("discard me")
+        element("discard-todo-button").tap()
+        app.alerts.firstMatch.buttons["Discard todo"].tap()
+        XCTAssertEqual(todo.value as? String, "")
+        todo.tap()
+        app.typeText("Plan ")
+        assertCompositionThroughMembershipChanges(in: todo, todo: true)
+
+        XCTAssertEqual(todo.value as? String, "Plan ceshi")
+        element("add-todo-button").tap()
+        XCTAssertEqual(todo.value as? String, "", "a real clear from the rebound picker must empty the live editor")
+        let sample = app.buttons["Sample"]
+        sample.tap()
+        XCTAssertEqual(sample.value as? String, "req-note-group-1;lost responder or composition;req-note-group-1;3;Plan ceshi",
+                       "exactly one todo with the final text reaches the mock Mac")
+    }
+
     func testArrivalPreservesTheSingleEditorAndItsKeyboard() {
         launch("noteGroupSingle", extra: ["-AHNoteGroupArrival", "10"])
         tap(field)
