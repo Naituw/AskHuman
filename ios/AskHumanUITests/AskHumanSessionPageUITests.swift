@@ -25,11 +25,11 @@ final class AskHumanSessionPageUITests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
-    private func launch(_ scenario: String, opener: String, web: Bool = false, extra: [String] = []) {
+    private func launch(_ scenario: String, opener: String, web: Bool = false, timeout: Int = 60, extra: [String] = []) {
         let lang = chinese ? "zh-Hans" : "en"
         app.launchArguments = ["-AHMock", "YES", "-AHScenario", scenario, "-AHOpen", opener, "-AHLatency", "0.05",
                                "-AHSessionPageFixture", token, "-AHAutoAdvance", "NO", "-AHWebMarkdown", web ? "YES" : "NO",
-                               "-AHWebTimeout", "60", "-AppleLanguages", "(\(lang))", "-AppleLocale", chinese ? "zh_CN" : "en_US"] + extra
+                               "-AHWebTimeout", "\(timeout)", "-AppleLanguages", "(\(lang))", "-AppleLocale", chinese ? "zh_CN" : "en_US"] + extra
         app.launch()
         XCTAssertTrue(element("request-title").waitForExistence(timeout: 15))
     }
@@ -244,7 +244,35 @@ final class AskHumanSessionPageUITests: XCTestCase {
         members([question])
         XCTAssertTrue(field.isHittable)
         command("finish|" + question)
-        XCTAssertTrue(field.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(element("finished-notice").waitForExistence(timeout: 6))
+        XCTAssertTrue(field.isHittable, "An ended page keeps the annotation being edited, as the singleton page always did")
+    }
+
+    func testTheEditorOfADepartingCardClosesWhileOtherCardsStay() {
+        launch("sessionPageMixed", opener: question, web: true, extra: ["-AHNotes", "1"])
+        _ = bodies(["Juniper", "Cedar"])
+        element("annotations-button").tap()
+        let row = element("annotation-row-" + note + "-0")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        app.buttons[chinese ? "编辑" : "Edit"].tap()
+        let field = element("annotation-field")
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        command("finish|" + note)
+        members([question])
+        XCTAssertTrue(field.waitForNonExistence(timeout: 6), "The editor of the card that left closes while the question stays")
+        XCTAssertTrue(element("send-button").exists || element("next-button").exists)
+    }
+
+    /// The layout above the question is held for good: only the bound of spec ios-web-markdown W13 (the page's watchdog
+    /// time plus a second) lets the reader's last question count as seen.
+    func testReadingDoesNotWaitForeverForABodyThatNeverSettles() {
+        launch("sessionPageReading", opener: note, web: true, timeout: 20)
+        wait("Await the held web layout above the question", timeout: 40) { self.command("sample")["held"] as? Bool == true }
+        app.scrollViews.firstMatch.swipeUp()
+        XCTAssertFalse((command("sample")["seen"] as! [Int]).contains(1), "Nothing counts before the bound")
+        wait("The bound of W13 must release the reader", timeout: 30) { (self.command("sample")["seen"] as! [Int]).contains(1) }
+        XCTAssertTrue(element("send-button").waitForExistence(timeout: 5))
     }
 
     func testMixedReadingWaitsForTheLastBodyAboveTheQuestion() {

@@ -109,6 +109,13 @@ struct SessionRequestPage: View {
         .onDisappear { picker?.clearTransient(); picker?.setOnScreen(false) }
         .task(id: picker.map(ObjectIdentifier.init)) { await picker?.load() }
         .task { await tracker.begin() }
+        // A page that never says it is laid out is not waited for for ever (spec ios-web-markdown W13).
+        .task(id: layout.pending) {
+            guard !layout.pending.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(launch.webTimeout + 1))
+            guard !Task.isCancelled else { return }
+            settledIDs.formUnion(layout.pending)
+        }
         .onChange(of: cards.map(\.id)) { _, ids in
             hosts.keep(Set(ids))
             if let focused, !ids.contains(focused.requestID) { self.focused = nil }
@@ -293,7 +300,7 @@ struct SessionRequestPage: View {
     }
 
     private var editor: Editor? {
-        for card in visit.members {
+        for card in cards {
             let host = hosts[card.id]
             if let edit = host.editing {
                 return Editor(owner: card.id, edit: edit, composer: store.composer(for: card)!, host: host)
