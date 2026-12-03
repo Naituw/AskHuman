@@ -121,6 +121,7 @@ final class RequestHistory {
 
     /// "Back to the current request".
     func returnToCurrent() {
+        thread.asked()
         scroller?.scrollToCurrent(animated: !UIAccessibility.isReduceMotionEnabled)
     }
 

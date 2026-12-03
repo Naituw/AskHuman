@@ -68,7 +68,6 @@ struct NoteVisitCard: View {
                     .disabled(pageBusy)
             }
         }
-        .background { if grouped { RequestReadingAnchor(name: item.id) } }
         .onChange(of: item.noteMode) { _, mode in
             if mode == .off { host.editing = nil }
         }

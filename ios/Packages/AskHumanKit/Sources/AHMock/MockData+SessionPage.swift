@@ -38,6 +38,18 @@ extension MockData {
         return items([(homeMacId, "Home MacBook Pro", view, true, 0)], now: date)[0]
     }
 
+    #if DEBUG
+    static func passageQuestion() -> InboxItem {
+        var item = sessionQuestion()
+        item.view!.ask!.message.text = (1...4).map { "Paragraph \($0). Review the pairing timeout and its proposed changes before answering." }.joined(separator: "\n\n")
+        item.view!.ask!.questions = (1...6).map { index in
+            QuestionView(text: "Passage \(index). Which part of the timeout review needs a change?",
+                         options: [OptionView(text: "Keep the current behavior", recommended: false)])
+        }
+        return item
+    }
+    #endif
+
     static func sessionPageInbox(_ scenario: MockBackend.Scenario) -> [InboxItem] {
         let cards: [InboxItem]
         switch scenario {
@@ -58,6 +70,16 @@ extension MockBackend {
     }
 
     public func admitSessionNote(_ number: Int) { admitSessionCards([MockData.sessionNote(number)]) }
+
+    #if DEBUG
+    public func admitPassageQuestion() { admitSessionCards([MockData.passageQuestion()]) }
+
+    public func admitHeldPassageNote(_ number: Int) {
+        var item = MockData.sessionNote(number)
+        item.view!.ask!.message.text = "Held passage \(number)"
+        admitSessionCards([item])
+    }
+    #endif
 
     private func admitSessionCards(_ cards: [InboxItem]) {
         state.inbox.insert(contentsOf: cards, at: 0)

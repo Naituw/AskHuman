@@ -15,6 +15,7 @@ struct SessionRequestPage: View {
     /// The earlier exchanges of this session above the form, when the page offers them.
     var history: RequestHistory?
     @Environment(AppStore.self) private var store
+    @State private var scrollCommands = RequestScrollCommands()
     @State private var tracker = ReadingTracker()
     /// The question "Next" last led to, which flashes once it has arrived.
     @State private var landing = Landing()
@@ -69,7 +70,7 @@ struct SessionRequestPage: View {
                         .background(RequestReadingAnchor(name: "request-top"))
                         .background(RequestScrollPosition(
                             id: visit.id, store: store, ready: layout.pending.isEmpty,
-                            intent: history?.thread.intent ?? 0, members: visit.isGroup ? ids : []
+                            intent: history?.thread.intent ?? 0, members: ids
                         ))
                         .transformPreference(ReadingKey.self) { $0.layout = layout }
                         .requestRoom(history)
@@ -96,12 +97,14 @@ struct SessionRequestPage: View {
             // A todo that was just added is shown: the list scrolls to it, once its row is there.
             .onChange(of: picker?.revealSerial) { _, _ in
                 guard let key = picker?.revealKey else { return }
+                scrollCommands.userMoved()
                 Task {
                     try? await Task.sleep(for: .milliseconds(80))
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("todo-\(key)", anchor: .center) }
                 }
             }
         }
+        .environment(\.requestScrollCommands, scrollCommands)
         .onChange(of: preferredPicker.map(ObjectIdentifier.init), initial: true) { _, _ in
             bindPicker(preferredPicker)
         }
@@ -208,6 +211,7 @@ struct SessionRequestPage: View {
                 VStack(alignment: .leading, spacing: 22) {
                     ForEach(cards) { item in
                         card(item)
+                            .background(RequestReadingAnchor(owner: item.id, name: item.id))
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: cards.map(\.id))
@@ -281,8 +285,8 @@ struct SessionRequestPage: View {
                 item: owner, composer: composer, moreBelow: !composer.ask.isNote && tracker.moreBelow, ended: ended, connection: connection,
                 picker: picker, addsTodo: addsTodo, allowsAnnotations: canList, pageAnnotationCount: count,
                 onSend: { send(composer, item: owner) }, onAddTodo: { addTodo(picker, proxy: proxy) },
-                onQuickReply: { reply in send(composer, item: owner, quickReply: reply) }, onNext: { next(composer, owner: owner.id, proxy: proxy) },
-                onAnnotations: showAnnotations, onJump: { jumpToMissing(composer, proxy: proxy) }
+                onQuickReply: { reply in send(composer, item: owner, quickReply: reply) }, onNext: { next(composer, owner: owner.id) },
+                onAnnotations: showAnnotations, onJump: { jumpToMissing(composer, owner: owner.id) }
             )
         }
     }
@@ -397,9 +401,10 @@ struct SessionRequestPage: View {
     /// to it and stays up (F13). Otherwise it leads to the first question whose bottom is not on screen yet:
     /// all of it when it fits (as the popup's "next" does), else its top, and on the next press its bottom.
     /// Nothing that was seen or answered before matters, only where the screen is now.
-    private func next(_ composer: AnswerComposer, owner: String, proxy: ScrollViewProxy) {
+    private func next(_ composer: AnswerComposer, owner: String) {
         // A second press while the keyboard is still being taken away would work out the same step twice.
         guard !tracker.advancing else { return }
+        scrollCommands.userMoved()
         tracker.advancing = true
         let typing = focus(for: owner).wrappedValue
         Task {
@@ -413,7 +418,7 @@ struct SessionRequestPage: View {
             let target = typing.flatMap { QuestionNavigator.next(after: $0, in: viewport, count: composer.questionCount) }
                 ?? QuestionNavigator.next(in: viewport, count: composer.questionCount)
             guard let target else { return }
-            go(to: target, proxy: proxy)
+            go(to: target, owner: owner)
         }
     }
 
@@ -433,25 +438,21 @@ struct SessionRequestPage: View {
 
     /// Leads to the first question of a select-only form that still has no selection (what "Send"
     /// is waiting for).
-    private func jumpToMissing(_ composer: AnswerComposer, proxy: ScrollViewProxy) {
+    private func jumpToMissing(_ composer: AnswerComposer, owner: String) {
+        scrollCommands.userMoved()
         Task {
             await putTheKeyboardAway()
             guard let question = composer.firstWithoutSelection else { return }
             if let viewport = tracker.viewport(), let target = QuestionNavigator.reveal(question, in: viewport) {
-                go(to: target, proxy: proxy)
+                go(to: target, owner: owner)
             } else {
                 landing.flash(question)
             }
         }
     }
 
-    private func go(to target: QuestionNavigator.Target, proxy: ScrollViewProxy) {
-        // A question that is all on screen is only pointed at.
-        if target.anchor != .stay {
-            withAnimation(.easeInOut(duration: 0.4)) {
-                proxy.scrollTo(QuestionRequestCard.cardID(target.question), anchor: target.anchor == .bottom ? .bottom : .top)
-            }
-        }
+    private func go(to target: QuestionNavigator.Target, owner: String) {
+        if target.anchor != .stay { scrollCommands.go(to: target, owner: owner) }
         landing.flash(target.question)
     }
 
