@@ -239,7 +239,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
 
         func inspect(_ members: [Int], serial: Int) {
             let ids = members.map { "req-note-group-\($0)" }
-            let expected = [ids.joined(separator: ","), original, todo ? ids.last! : "-", String(serial), ""].joined(separator: ";")
+            let expected = [ids.joined(separator: ","), original, todo ? "req-note-group-1" : "-", String(serial), ""].joined(separator: ";")
             let sample = app.buttons["Sample"]
             sample.tap()
             let value = sample.value as? String
@@ -253,10 +253,10 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         inspect([1], serial: todo ? 1 : 0)
         app.buttons["Admit"].tap()
         XCTAssertTrue(card("card-time", 5).waitForExistence(timeout: 5))
-        inspect([1, 5], serial: 0)
+        inspect([1, 5], serial: todo ? 1 : 0)
         app.buttons["Finish"].tap()
         XCTAssertTrue(card("card-time", 5).waitForNonExistence(timeout: 5))
-        inspect([1], serial: todo ? 2 : 0)
+        inspect([1], serial: todo ? 1 : 0)
     }
 
     func testNativeNoteEditorSurvivesMemberCountChanges() {
@@ -283,10 +283,10 @@ final class AskHumanNoteGroupUITests: XCTestCase {
 
         XCTAssertEqual(todo.value as? String, "Plan ceshi")
         element("add-todo-button").tap()
-        XCTAssertEqual(todo.value as? String, "", "a real clear from the rebound picker must empty the live editor")
+        XCTAssertEqual(todo.value as? String, "", "a real clear from the active writer must empty the live editor")
         let sample = app.buttons["Sample"]
         sample.tap()
-        XCTAssertEqual(sample.value as? String, "req-note-group-1;lost responder or composition;req-note-group-1;3;Plan ceshi",
+        XCTAssertEqual(sample.value as? String, "req-note-group-1;lost responder or composition;req-note-group-1;2;Plan ceshi",
                        "exactly one todo with the final text reaches the mock Mac")
     }
 
@@ -324,7 +324,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         // The opener ends elsewhere while the second card has the keyboard.
         XCTAssertTrue(app.staticTexts["Note · no reply needed"].waitForExistence(timeout: 18))
         XCTAssertTrue(keyboard.exists)
-        XCTAssertFalse(done.exists)
+        XCTAssertTrue(done.waitForNonExistence(timeout: 3), "The singleton editor removes its group-only keyboard accessory")
         field.typeText(" writing")
         XCTAssertEqual(field.value as? String, "Keep writing")
     }

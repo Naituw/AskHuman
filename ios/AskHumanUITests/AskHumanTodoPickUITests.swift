@@ -234,6 +234,7 @@ final class AskHumanTodoPickUITests: XCTestCase {
 
         let showAll = requireElement("todo-show-all")
         XCTAssertEqual(showAll.label, localized("Show all 7 todos", "显示全部 7 条待办"))
+        liftAboveTheBar(showAll)
         showAll.tap()
         reveal("todo-row-6")
         XCTAssertTrue(element("todo-row-6").exists)

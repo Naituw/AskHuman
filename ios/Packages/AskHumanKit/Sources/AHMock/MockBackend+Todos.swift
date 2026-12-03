@@ -51,6 +51,12 @@ extension MockBackend {
     }
 
     public func todoList(macId: String, projectId: String) async throws -> ProjectTodos {
+        #if DEBUG
+        if holdProjectList {
+            holdProjectList = false
+            await withCheckedContinuation { projectListRead = $0 }
+        }
+        #endif
         try requireTodoMac(macId)
         await pause(0.12)
         try requireTodoMac(macId)

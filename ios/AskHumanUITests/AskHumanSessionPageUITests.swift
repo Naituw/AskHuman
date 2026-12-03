@@ -124,7 +124,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         let window = app.windows.firstMatch
         for _ in 0..<10 {
             let top = (app.navigationBarBottom ?? 0) + 8
-            let bar = ["send-button", "next-button", "note-action"].map(element).first(where: \.exists)!
+            let bar = ["directive-panel", "send-button", "next-button", "note-action"].map(element).first(where: \.exists)!
             let bottom = bar.frame.minY - 12
             if control.exists, control.isHittable, (top...bottom).contains(control.frame.midY) {
                 control.tap()
@@ -501,5 +501,399 @@ extension AskHumanSessionPageUITests {
                         withVelocity: .slow, thenHoldForDuration: 0.15)
         }
         wait("The next page uses the original opener's cursor") { self.command("cursors")["values"] as? [String] == ["-", "ex-long-16"] }
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    func testShowAllKeepsTheMarkedAddCaretVisible() throws {
+        for opener in ["req-next", "req-stop-ask"] {
+            try measureProjectEditor(opener: opener)
+            app.terminate()
+        }
+    }
+
+    private func measureProjectEditor(opener: String) throws {
+        launch("todoPick", opener: opener)
+        let add = element("todo-add-row"), show = element("todo-show-all")
+        XCTAssertTrue(add.waitForExistence(timeout: 12))
+        for _ in 0..<6 where !app.isTappable(add) { app.lift(add) }
+        XCTAssertTrue(add.isHittable)
+        let prefix = "First line\nPlan "
+        let expectedMark = "ceshi@\(prefix.utf16.count)..\(prefix.utf16.count+5)/\(prefix.utf16.count+1)..\(prefix.utf16.count+4)"
+        var checks: [String] = []
+        func measure(_ stage: String) throws -> [String: Any] {
+            var sample = command("measureAdd")
+            func frame(_ node: XCUIElement) -> [Double] {
+                guard node.exists else { return [] }
+                let r = node.frame
+                return [r.minX, r.minY, r.width, r.height]
+            }
+            sample["show"] = frame(show)
+            sample["add"] = frame(add)
+            sample["addArrow"] = frame(element("todo-add-send"))
+            sample["footerAdd"] = frame(element("add-todo-button"))
+            sample["visibleOption"] = frame(element("option-0-2"))
+            sample["reply"] = frame(element("answer-text-0"))
+            sample["newRow"] = frame(element("todo-row-7"))
+            sample["keyboard"] = frame(app.keyboards.firstMatch)
+            sample["device"] = frame(app.windows.firstMatch)
+            sample["stage"] = stage
+            sample["opener"] = opener
+            let data = try JSONSerialization.data(withJSONObject: sample, options: [.sortedKeys])
+            print("ADD-PROBE " + String(decoding: data, as: UTF8.self))
+            if let dir = ProcessInfo.processInfo.environment["AH_UI_SHOTS"] {
+                let dest = URL(fileURLWithPath: dir)
+                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+                try data.write(to: dest.appendingPathComponent(opener + "-" + stage + ".json"))
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: dest.appendingPathComponent(opener + "-" + stage + ".png"))
+            }
+            return sample
+        }
+        func checkEdit(_ s: [String: Any], phase: String) {
+            if s["count"] as? Int != 1 || s["original"] as? Bool != true || s["first"] as? Bool != true || s["mark"] as? String != expectedMark {
+                checks.append(phase + " lost the original marked responder/selection")
+            }
+            let kb = (s["keyboard"] as! [Double])[1], caret = s["caretBottom"] as! Double
+            let visible = s["visibleBottom"] as! Double
+            if caret > s["keyboardTop"] as! Double + 1 { checks.append("\(phase) caret bottom \(caret) below keyboard layout guide \(s["keyboardTop"]!)") }
+            if caret > kb + 1 { checks.append("\(phase) caret bottom \(caret) behind keyboard top \(kb)") }
+            if caret > visible + 1 { checks.append("\(phase) caret bottom \(caret) below visible viewport \(visible)") }
+        }
+        _ = try measure("inactive")
+        add.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText(prefix)
+        XCTAssertEqual(command("armAdd")["mark"] as? String, expectedMark, "Arm once before changing the queue")
+        checkEdit(try measure("editing"), phase: "editing")
+        XCTAssertTrue(show.isHittable, "Show all is reachable before expansion")
+        show.tap()
+        XCTAssertEqual(show.label, chinese ? "收起" : "Show less")
+        _ = try measure("expanded")
+        let expanded = try measure("expanded-settled")
+        checkEdit(expanded, phase: "expanded")
+        let button = show.frame
+        let tapTop = max(try XCTUnwrap(app.navigationBarBottom), button.minY)
+        let tapBottom = min(expanded["visibleBottom"] as! Double, button.maxY)
+        if tapBottom - tapTop > 4 {
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: button.midX, dy: (tapBottom + tapTop) / 2)).tap()
+        } else {
+            print("ADD-PROBE Show less requires a user scroll after measuring the expanded field")
+            for _ in 0..<5 where !app.isTappable(show) { app.lift(show) }
+            XCTAssertTrue(show.isHittable)
+            show.tap()
+        }
+        XCTAssertEqual(show.label, chinese ? "显示全部 7 条待办" : "Show all 7 todos")
+        _ = try measure("collapsed")
+        checkEdit(try measure("collapsed-settled"), phase: "collapsed")
+        app.typeText("!")
+        let typed = try measure("typed")
+        XCTAssertEqual(typed["text"] as? String, prefix + "!")
+        XCTAssertEqual(typed["original"] as? Bool, true)
+        let footer = element("add-todo-button")
+        XCTAssertTrue(footer.isHittable)
+        footer.tap()
+        wait("One add operation reached the mock Mac") {
+            self.command("measureAdd")["writes"] as? [String] == [prefix + "!"]
+        }
+        XCTAssertTrue(element("todo-row-7").waitForExistence(timeout: 5))
+        _ = try measure("added")
+        let added = try measure("added-settled")
+        XCTAssertTrue(checks.isEmpty, checks.joined(separator: " / "))
+        let row = added["newRow"] as! [Double]
+        XCTAssertGreaterThanOrEqual(row[1], try XCTUnwrap(app.navigationBarBottom) - 1)
+        XCTAssertLessThanOrEqual(row[1] + row[3], added["visibleBottom"] as! Double + 1)
+        XCTAssertLessThanOrEqual(added["caretBottom"] as! Double, added["visibleBottom"] as! Double + 1)
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    func testShowAllLeavesAManuallyHiddenAddCaretAlone() throws {
+        launch("todoPick", opener: "req-next")
+        let add = element("todo-add-row"), show = element("todo-show-all")
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        tapInPage(add)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText("First line\nPlan ")
+        let mark = command("armAdd")["mark"] as! String
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let point = origin.withOffset(CGVector(dx: 20, dy: show.frame.minY - 65))
+        point.press(forDuration: 0.10, thenDragTo: point.withOffset(CGVector(dx: 0, dy: 50)), withVelocity: .slow, thenHoldForDuration: 0.25)
+        let before = command("measureAdd")
+        XCTAssertGreaterThan(before["caretBottom"] as! Double, before["visibleBottom"] as! Double, "The user has scrolled the caret out of the request")
+        XCTAssertTrue(show.isHittable)
+        origin.withOffset(CGVector(dx: show.frame.midX, dy: min(show.frame.midY, (before["visibleBottom"] as! Double) - 3))).tap()
+        XCTAssertEqual(show.label, chinese ? "收起" : "Show less")
+        let after = command("measureAdd")
+        print("Manual Add scroll before \(before) after \(after)")
+        XCTAssertEqual(after["offset"] as! Double, before["offset"] as! Double, accuracy: 1)
+        XCTAssertGreaterThan(after["caretBottom"] as! Double, before["caretBottom"] as! Double + 90)
+        XCTAssertEqual(after["mark"] as? String, mark)
+        XCTAssertEqual(after["original"] as? Bool, true)
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    private func projectPage() {
+        launch("sessionPageNotesFirst", opener: note)
+        command("project")
+    }
+
+    private func checkAddMark(_ phase: String, file: StaticString = #filePath, line: UInt = #line) {
+        let sample = command("measureAdd")
+        XCTAssertEqual(sample["count"] as? Int, 1, phase, file: file, line: line)
+        XCTAssertEqual(sample["original"] as? Bool, true, phase, file: file, line: line)
+        XCTAssertEqual(sample["first"] as? Bool, true, phase, file: file, line: line)
+        XCTAssertEqual(sample["mark"] as? String, mark, phase, file: file, line: line)
+        XCTAssertEqual(sample["selection"] as? [Int], [6, 9], phase, file: file, line: line)
+    }
+
+    func testTodoDraftKeepsKeyboardWhenQuestionArrives() {
+        for kind in ["ordinary", "next", "strict"] {
+            projectPage()
+            tapInPage(element("todo-add-row"))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            app.typeText("Keep ")
+            XCTAssertEqual(command("armAdd")["mark"] as? String, mark)
+            let holdsList = kind != "strict"
+            let original = command("measureAdd")
+            command("projectQ|" + kind + (holdsList ? "|hold" : ""))
+            members([note, question])
+            let arrival = command("measureAdd")
+            checkAddMark("Question arrived while its picker had no site")
+            func contentY(_ s: [String: Any]) -> Double {
+                (s["field"] as! [Double])[1] + (s["offset"] as! Double)
+            }
+            // A group heading can change height. The retained site precedes the question.
+            XCTAssertLessThan((arrival["field"] as! [Double])[1], element("question-card-time-" + question).frame.minY)
+            print("Add site before / with \(kind) question: \(contentY(original)) / \(contentY(arrival))")
+            XCTAssertEqual(command("writer")["questionSite"] as? Bool, false)
+            if holdsList {
+                command("listReady")
+                wait("The loaded question offers the writer a site") { self.command("writer")["questionSite"] as? Bool == true }
+                checkAddMark("Relocated to the \(kind) question")
+                XCTAssertGreaterThan((command("measureAdd")["field"] as! [Double])[1], element("question-card-time-" + question).frame.minY)
+                command("finish|" + question)
+                members([note])
+                checkAddMark("Question withdrew")
+            } else {
+                command("finish|" + note)
+                members([question])
+                checkAddMark("Completion-only slot after the last note")
+                let writer = command("writer")
+                XCTAssertEqual(writer["questionSite"] as? Bool, false)
+                XCTAssertEqual(writer["addCount"] as? Int, 1)
+                command("link|off")
+                wait("The completion writer follows the Mac offline") { self.command("writer")["writeable"] as? Bool == false }
+                XCTAssertFalse(element("add-todo-button").isEnabled)
+                checkAddMark("Offline preserves the unsubmitted composition")
+                command("link|on")
+                wait("The completion writer can add after reconnect") { self.command("writer")["writeable"] as? Bool == true }
+            }
+            app.typeText("!")
+            XCTAssertEqual(command("measureAdd")["text"] as? String, "Keep !")
+            element("add-todo-button").tap()
+            wait("One project write, with the final text") { self.command("measureAdd")["writes"] as? [String] == ["Keep !"] }
+            XCTAssertEqual(command("trace")["ids"] as? [String], [])
+            if kind == "strict" {
+                wait("Completing the retained write restores the strict form") { !self.element("todo-add-field").exists }
+            } else {
+                XCTAssertEqual(command("measureAdd")["text"] as? String, "")
+            }
+            app.terminate()
+        }
+    }
+
+    func testSavedProjectDraftResumesInTheSameMarkedEditor() {
+        for add in [true, false] {
+            projectPage()
+            command("splitProject")
+            func openRow(_ id: String) {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                let row = element("inbox-row-" + id)
+                XCTAssertTrue(row.waitForExistence(timeout: 8))
+                row.tap()
+                members([id])
+            }
+            openRow(question)
+            tapInPage(element("todo-add-row"))
+            app.typeText("Saved first")
+            openRow(note)
+            tapInPage(element("todo-add-row"))
+            app.typeText("Keep ")
+            XCTAssertEqual(command("armAdd")["mark"] as? String, mark)
+            command("finish|req-project-second")
+            members([note, question])
+            checkAddMark("The saved question draft meets the active note draft")
+            XCTAssertEqual(command("writer")["addCount"] as? Int, 2)
+            command("finish|" + note)
+            members([question])
+            checkAddMark("The note's project draft still owns the responder after its card leaves")
+            let firstWrites: [String]
+            if add {
+                element("add-todo-button").tap()
+                firstWrites = ["Keep ceshi"]
+            } else {
+                element("discard-todo-button").tap()
+                app.alerts.firstMatch.buttons[chinese ? "放弃待办" : "Discard todo"].tap()
+                firstWrites = []
+            }
+            print("Folded Add after submit: \(command("measureAdd")), writer \(command("writer"))")
+            wait("The saved question text appears in the same editor") { self.command("measureAdd")["text"] as? String == "Saved first" }
+            let resumed = command("measureAdd")
+            XCTAssertEqual(resumed["count"] as? Int, 1)
+            XCTAssertEqual(resumed["original"] as? Bool, true)
+            XCTAssertEqual(resumed["first"] as? Bool, true)
+            XCTAssertNil(resumed["mark"])
+            XCTAssertEqual(resumed["selection"] as? [Int], [11, 11])
+            XCTAssertEqual(resumed["writes"] as? [String], firstWrites)
+            app.typeText("!")
+            element("add-todo-button").tap()
+            wait("Only the explicitly added drafts reach the project, in order") {
+                self.command("measureAdd")["writes"] as? [String] == firstWrites + ["Saved first!"]
+            }
+            XCTAssertEqual(command("trace")["ids"] as? [String], [])
+            app.terminate()
+        }
+    }
+
+    private func showQuestionSend() {
+        let next = element("next-button"), send = element("send-button")
+        for _ in 0..<5 where !send.exists {
+            if next.waitForExistence(timeout: 2) { next.tap() }
+        }
+        XCTAssertTrue(send.waitForExistence(timeout: 4))
+    }
+
+    private func trace(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
+        var last: [String: Any] = [:]
+        wait("Expected ordered submissions \(ids)", file: file, line: line) {
+            last = self.command("trace")
+            return last["ids"] as? [String] == ids
+        }
+        return last
+    }
+
+    func testPresetSendsOtherwiseEmptyMixedQuestion() {
+        for existing in [false, true] {
+            projectPage()
+            let second = "req-note-group-2"
+            command("note|2")
+            command("draft|" + second + "|0|a live note")
+            command("projectQ|ordinary")
+            members([note, second, question])
+            showQuestionSend()
+            XCTAssertFalse(element("send-button").isEnabled, "Only note content does not answer the question")
+            if existing { command("draft|" + question + "|0|already answered") }
+            element("quick-reply-menu").tap()
+            let preset = element("quick-reply-0")
+            XCTAssertTrue(preset.isEnabled, "The preset fills the unanswered question even with an empty primary")
+            preset.tap()
+            _ = trace([note])
+            command("ack|" + note)
+            _ = trace([note, second])
+            command("ack|" + second)
+            let sent = trace([note, second, question])
+            XCTAssertEqual(sent["texts"] as? [[String]], [[""], ["a live note"], [existing ? "already answered" : "Proceed as planned", "Proceed as planned"]])
+            XCTAssertEqual(sent["choices"] as? [[[Int]]], [[[0]], [[]], [[], []]])
+            XCTAssertEqual(sent["wake"] as? [Bool], [false, false, false])
+            command("ack|" + question)
+            app.terminate()
+        }
+    }
+
+    func testMixedRetrySendsSuffixThenQuestion() throws {
+        projectPage()
+        let second = "req-note-group-2", third = "req-note-group-3"
+        command("note|2")
+        command("projectQ|ordinary")
+        members([note, second, question])
+        command("draft|" + question + "|0|answer")
+        command("draft|" + second + "|0|reply")
+        command("refuse|" + second + "|timeout")
+        showQuestionSend()
+        element("send-button").tap()
+        _ = trace([note])
+        command("ack|" + note)
+        _ = trace([note, second])
+        wait("The failed note releases the page") { self.command("trace")["busy"] as? Bool == false }
+        XCTAssertEqual((command("sample")["drafts"] as? [String: String])?[second], "reply")
+        command("refuse|" + question + "|timeout")
+        let retry = app.buttons[chinese ? "重新发送" : "Send again"].firstMatch
+        tapInPage(retry)
+        _ = trace([note, second, second])
+        XCTAssertEqual(command("trace")["retries"] as? [String], [])
+        command("ack|" + second)
+        let prefix = [note, second, second, question]
+        let failed = trace(prefix)
+        wait("Question failure releases the page") { self.command("trace")["busy"] as? Bool == false }
+        let envelope = try XCTUnwrap((failed["messages"] as? [String: String])?[question])
+        command("note|3")
+        members([third, question])
+        tapInPage(retry)
+        _ = trace(prefix + [third])
+        XCTAssertEqual(command("trace")["retries"] as? [String], [])
+        command("ack|" + third)
+        wait("Retry retransmits the same question envelope") { self.command("trace")["retries"] as? [String] == [envelope] }
+        let last = trace(prefix + [third])
+        XCTAssertEqual(last["texts"] as? [[String]], [[""], ["reply"], ["reply"], ["answer"], [""]])
+        XCTAssertEqual(last["wake"] as? [Bool], Array(repeating: false, count: 5))
+        XCTAssertNil(last["receipt"])
+        command("ack|" + question)
+        wait("Only the question's acknowledgement grants the page receipt") { self.command("trace")["receipt"] != nil }
+        XCTAssertEqual(command("trace")["tick"] as? Int, (last["tick"] as! Int) + 1)
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    func testMixedBarChecksStrictArmedAddAndUploadPrecedence() {
+        projectPage()
+        tapInPage(element("todo-add-row"))
+        app.typeText("project work")
+        command("projectQ|strict")
+        members([note, question])
+        XCTAssertTrue(element("add-todo-button").isEnabled)
+        element("add-todo-button").tap()
+        wait("The Add action writes to the project alone") {
+            self.command("measureAdd")["writes"] as? [String] == ["project work"]
+        }
+        showQuestionSend()
+        element("quick-reply-menu").tap()
+        element("directive-away").tap()
+        XCTAssertTrue(element("directive-panel").exists)
+        XCTAssertFalse(element("send-button").isEnabled, "A strict unanswered choice blocks an armed send")
+        tapInPage(element("option-0-0"))
+        XCTAssertTrue(element("send-button").isEnabled)
+        command("draft|" + note + "|0|keep this reply")
+        command("route|wake")
+        XCTAssertTrue(app.staticTexts[chinese ? "发送这条回复会唤醒 Agent。" : "Sending this reply would wake the agent."].waitForExistence(timeout: 5))
+        XCTAssertFalse(element("send-button").isEnabled)
+        command("route|off")
+        XCTAssertTrue(app.staticTexts[chinese ? "这条留言目前无法接收回复。" : "This note cannot receive a reply right now."].waitForExistence(timeout: 5))
+        XCTAssertFalse(element("send-button").isEnabled, "A known undeliverable reply blocks the mixed action before the first card")
+        XCTAssertEqual(command("trace")["ids"] as? [String], [])
+        app.terminate()
+
+        projectPage()
+        command("projectQ|ordinary")
+        members([note, question])
+        command("draft|" + question + "|0|answer")
+        command("upload|" + note)
+        showQuestionSend()
+        element("send-button").tap()
+        wait("The first note is uploading before its envelope") { self.command("trace")["uploadHeld"] as? Bool == true }
+        XCTAssertFalse(element("quick-reply-menu").isEnabled, "No preset can submit over the active upload")
+        XCTAssertFalse(element("send-button").isEnabled)
+        XCTAssertTrue(app.progressIndicators.firstMatch.exists, "The question footer shows the uploading note's progress")
+        XCTAssertEqual(command("trace")["ids"] as? [String], [])
+        command("releaseUpload")
+        _ = trace([note])
+        command("refuse|" + question + "|timeout")
+        command("ack|" + note)
+        _ = trace([note, question])
+        let why = app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."]
+        XCTAssertTrue(why.waitForExistence(timeout: 5))
+        tapInPage(app.buttons[chinese ? "放弃" : "Discard"].firstMatch)
+        wait("Discarding the failed envelope clears its reason from the question card") { !why.exists }
     }
 }

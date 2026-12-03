@@ -21,6 +21,7 @@ struct SessionRequestPage: View {
     @State private var landing = Landing()
     /// The input of each question, to hand the keyboard from one to the next (`carryTheKeyboard`).
     @State private var inputs = InputTargets()
+    @State private var addInput = InputRevealTarget()
     /// The request and sub-question whose native editor has the keyboard.
     @State private var focused: RequestInput?
     @State private var settledIDs: Set<String> = []
@@ -30,11 +31,11 @@ struct SessionRequestPage: View {
     @State private var swipes = SwipeCoordinator()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.launchOptions) private var launch
-    @State private var activePicker: RequestTodoPicker?
     @State private var listing = false
     @State private var groupedList = false
     private enum WakeTarget { case card(String), page(RequestPageBatch) }
     @State private var wake: WakeTarget?
+    @State private var stopped: (id: String, reason: String)?
 
     private var cards: [InboxItem] { visit.isEmpty ? [visit.lastReadable] : visit.members }
     private var representative: InboxItem { cards.last! }
@@ -42,7 +43,7 @@ struct SessionRequestPage: View {
     private var finished: FinishedRequest? { store.endedNotice(for: visit.id) }
     private var ended: Bool { finished != nil }
     private var busy: Bool {
-        cards.contains { item in
+        store.isSubmittingPage(visit.id) || cards.contains { item in
             (item.view!.ask!.isNote && store.notePageBusy) || item.noteIsSending || store.composer(for: item)!.isSending
         }
     }
@@ -56,61 +57,60 @@ struct SessionRequestPage: View {
         let ids = cards.map(\.id)
         let grants = Set(cards.filter(awaitsWeb).map(\.id))
         let layout = ReadingLayout(members: ids, grants: grants, pending: grants.subtracting(settledIDs))
-        let picker = activePicker ?? preferredPicker
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 0) {
-                    if let history { SessionThreadView(history: history) }
-                    content(picker)
-                        .readableWidth()
-                        .pageMargins()
-                        .padding(.top)
-                        // The floating note footer leaves its tap gap in the scroll content, even during Add.
-                        .padding(.bottom, owner.view!.ask!.isNote && BottomBar.floats ? 18 : 8)
-                        .background(RequestReadingAnchor(name: "request-top"))
-                        .background(RequestScrollPosition(
-                            id: visit.id, store: store, ready: layout.pending.isEmpty,
-                            intent: history?.thread.intent ?? 0, members: ids
-                        ))
-                        .transformPreference(ReadingKey.self) { $0.layout = layout }
-                        .requestRoom(history)
-                }
-                .background { if let history { ThreadScrollHook(history: history) } }
+        let picker = store.projectPicker(for: visit.id) ?? preferredPicker
+        let questionSite = question.flatMap { store.todoPicker(for: $0) }.flatMap { $0.isVisible ? $0 : nil }
+        let site = questionSite ?? picker
+        let questionEditorSite = picker?.isAdding == true ? questionSite : nil
+        ScrollView {
+            VStack(spacing: 0) {
+                if let history { SessionThreadView(history: history) }
+                content(picker)
+                    .readableWidth()
+                    .pageMargins()
+                    .padding(.top)
+                    // The floating note footer leaves its tap gap in the scroll content, even during Add.
+                    .padding(.bottom, owner.view!.ask!.isNote && BottomBar.floats ? 18 : 8)
+                    .background(RequestReadingAnchor(name: "request-top"))
+                    .background(RequestScrollPosition(
+                        id: visit.id, store: store, ready: layout.pending.isEmpty,
+                        intent: history?.thread.intent ?? 0, members: ids
+                    ))
+                    .transformPreference(ReadingKey.self) { $0.layout = layout }
+                    .requestRoom(history)
             }
-            .background(Color(.systemGroupedBackground))
-            // A background stays between the bars, so its frame is the part of the screen the form is seen in.
-            .background(FrameReader(.visible))
-            .overlay(alignment: .bottom) { if let history { SessionReturnCapsule(history: history) } }
-            // What the todo list says of a write: "Completed … · Undo", a refusal.
-            .overlay(alignment: .bottom) { if let picker { TodoNoteCapsules(picker: picker) } }
-            .environment(swipes)
-            .modifier(SwipeScrollLock(coordinator: swipes))
-            .scrollDismissesKeyboard(.interactively)
-            .actionBar { bar(owner, picker: picker, sectionCount: sectionCount, proxy: proxy) }
-            .endedStrip(finished, id: visit.id)
-            .endedCue(finished)
-            .coordinateSpace(name: FrameReader.space)
-            .onPreferenceChange(ReadingKey.self) { reading in
-                guard reading.layout == layout else { return }
-                tracker.update(reading, composer: composer, ready: layout.pending.isEmpty)
-            }
-            // A todo that was just added is shown: the list scrolls to it, once its row is there.
-            .onChange(of: picker?.revealSerial) { _, _ in
-                guard let key = picker?.revealKey else { return }
-                scrollCommands.userMoved()
-                Task {
-                    try? await Task.sleep(for: .milliseconds(80))
-                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("todo-\(key)", anchor: .center) }
-                }
-            }
+            .modifier(ProjectAddEditor(picker: picker, site: site, disabled: ended || busy, ended: ended, reveal: addInput, add: { addTodo(revealProblem: false) }))
+            .background { if let history { ThreadScrollHook(history: history) } }
+        }
+        .background(Color(.systemGroupedBackground))
+        // A background stays between the bars, so its frame is the part of the screen the form is seen in.
+        .background(FrameReader(.visible))
+        .overlay(alignment: .bottom) { if let history { SessionReturnCapsule(history: history) } }
+        // What the todo list says of a write: "Completed … · Undo", a refusal.
+        .overlay(alignment: .bottom) { if let site { TodoNoteCapsules(picker: site) } }
+        .environment(swipes)
+        .modifier(SwipeScrollLock(coordinator: swipes))
+        .scrollDismissesKeyboard(.interactively)
+        .actionBar { bar(owner, picker: picker, sectionCount: sectionCount) }
+        .endedStrip(finished, id: visit.id)
+        .endedCue(finished)
+        .coordinateSpace(name: FrameReader.space)
+        .onPreferenceChange(ReadingKey.self) { reading in
+            guard reading.layout == layout else { return }
+            tracker.update(reading, composer: composer, ready: layout.pending.isEmpty)
         }
         .environment(\.requestScrollCommands, scrollCommands)
-        .onChange(of: preferredPicker.map(ObjectIdentifier.init), initial: true) { _, _ in
-            bindPicker(preferredPicker)
+        .onChange(of: ids, initial: true) { _, _ in store.bindProjectPicker(for: visit.id) }
+        .onChange(of: questionEditorSite.map(ObjectIdentifier.init), initial: true) { _, _ in
+            questionEditorSite?.isExpanded = true
         }
-        .onAppear { picker?.setOnScreen(true) }
-        .onDisappear { picker?.clearTransient(); picker?.setOnScreen(false) }
-        .task(id: picker.map(ObjectIdentifier.init)) { await picker?.load() }
+        .onChange(of: store.projectDrafts(for: visit).first { $0.picker.canWrite }?.owner) { _, _ in
+            store.bindProjectPicker(for: visit.id)
+        }
+        .onChange(of: picker?.isAdding) { _, editing in
+            if editing == false { store.bindProjectPicker(for: visit.id) }
+        }
+        .onDisappear { store.leaveProjectPicker(for: visit.id) }
+        .task(id: preferredPicker.map(ObjectIdentifier.init)) { await preferredPicker?.load() }
         .task { await tracker.begin() }
         // A page that never says it is laid out is not waited for for ever (spec ios-web-markdown W13).
         .task(id: layout.pending) {
@@ -125,7 +125,7 @@ struct SessionRequestPage: View {
         }
         .onChange(of: grants) { _, live in settledIDs.formIntersection(live) }
         .onChange(of: owner.state) { _, state in
-            if case .failed(_, Wire.todoGone) = state { picker?.reload() }
+            if case .failed(_, Wire.todoGone) = state { preferredPicker?.reload() }
         }
         .alert("Wake the Agent?", isPresented: Binding(get: { wake != nil }, set: { if !$0 { wake = nil } }), presenting: wake) { target in
             Button("Cancel", role: .cancel) {}
@@ -157,25 +157,6 @@ struct SessionRequestPage: View {
                     .onChange(of: host.listing) { _, up in if !up { listing = false } }
             }
         }
-    }
-
-    /// A todo belongs to the project. Keep its editor mounted and hand its draft to the newest
-    /// card's picker when a member arrives or departs.
-    private func bindPicker(_ next: RequestTodoPicker?) {
-        guard activePicker !== next else { return }
-        if let old = activePicker {
-            if old.isAdding, let next {
-                next.beginAdd()
-                next.addText = old.addText
-                next.addFocusChanged(old.addFocused)
-                old.addFocusChanged(false)
-                old.discardDraft()
-            }
-            old.clearTransient()
-            old.setOnScreen(false)
-        }
-        next?.setOnScreen(true)
-        activePicker = next
     }
 
     private func allowsWeb(_ item: InboxItem) -> Bool {
@@ -212,11 +193,17 @@ struct SessionRequestPage: View {
                     ForEach(cards) { item in
                         card(item)
                             .background(RequestReadingAnchor(owner: item.id, name: item.id))
+                            .onChange(of: item.state) { old, _ in
+                                if case .failed = old, stopped?.id == item.id { stopped = nil }
+                            }
+                        if let picker, item.id == visit.notes.last?.id, usesNoteSite(picker) {
+                            TodoAddRow(picker: picker)
+                        }
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: cards.map(\.id))
                 .padding(.bottom, representative.view!.ask!.isNote ? 16 : 0)
-                if representative.view!.ask!.isNote, let picker {
+                if let picker, representative.view!.ask!.isNote || (visit.notes.isEmpty && usesNoteSite(picker)) {
                     TodoAddRow(picker: picker)
                         .disabled(busy || ended)
                         .padding(.bottom, 16)
@@ -224,6 +211,11 @@ struct SessionRequestPage: View {
                 }
             }
         }
+    }
+
+    private func usesNoteSite(_ picker: RequestTodoPicker?) -> Bool {
+        guard let picker, picker.isAdding, let question else { return false }
+        return store.todoPicker(for: question)?.isVisible != true
     }
 
     @ViewBuilder
@@ -234,7 +226,7 @@ struct SessionRequestPage: View {
         if !ask.isNote {
             QuestionRequestCard(
                 item: item, ask: ask, composer: composer, picker: store.todoPicker(for: item),
-                grouped: visit.isGroup, allowsWeb: allowsWeb(item), escalated: store.isEscalated(item),
+                grouped: visit.isGroup, failure: failure(for: item), allowsWeb: allowsWeb(item), escalated: store.isEscalated(item),
                 ended: ended, disabled: busy || ended, landing: landing, focus: focus(for: item.id),
                 inputTarget: { inputs.target(RequestInput(requestID: item.id, subquestion: $0)) },
                 annotations: host, onSettled: { settled(item) }
@@ -245,7 +237,8 @@ struct SessionRequestPage: View {
                 item: item, ask: ask, composer: composer, host: host,
                 grouped: visit.isGroup, escalated: question != nil && store.isEscalated(item),
                 expanded: visit.expandedID == item.id, allowsWeb: allowsWeb(item),
-                ended: ended, pageBusy: store.notePageBusy, focus: noteFocus(for: item.id),
+                ended: ended, pageBusy: store.notePageBusy,
+                failure: failure(for: item), focus: noteFocus(for: item.id),
                 receive: { send(item, action: .received) }, settled: { settled(item) }
             )
             .transition(.opacity)
@@ -257,12 +250,30 @@ struct SessionRequestPage: View {
         }
     }
 
+    private func failure(for item: InboxItem) -> String? {
+        if question != nil, item.view!.ask!.isNote,
+           store.composer(for: item)!.noteAction(mode: item.noteMode, allowsAnnotations: store.noteAllowsAnnotations(item)) == .wake {
+            return String(localized: "Sending this reply would wake the agent.")
+        }
+        let reason: String?
+        if visit.isGroup, question != nil, case .failed(_, let why) = item.state {
+            reason = why
+        } else {
+            reason = stopped.flatMap { $0.id == item.id ? $0.reason : nil }
+        }
+        switch reason {
+        case "timeout": return String(localized: "The Mac did not answer in time.")
+        case Wire.todoGone, NoteReplyRejection.needsWake.rawValue, NoteReplyRejection.unavailable.rawValue: return nil
+        default: return reason
+        }
+    }
+
     private func settled(_ item: InboxItem) {
         if awaitsWeb(item) { settledIDs.insert(item.id) }
     }
 
     @ViewBuilder
-    private func bar(_ owner: InboxItem, picker: RequestTodoPicker?, sectionCount: Int, proxy: ScrollViewProxy) -> some View {
+    private func bar(_ owner: InboxItem, picker: RequestTodoPicker?, sectionCount: Int) -> some View {
         let composer = store.composer(for: owner)!
         let connection = store.state.requestConnection(macId: owner.macId)
         let addsTodo = picker?.hasDraft == true && !busy && !ended
@@ -278,14 +289,29 @@ struct SessionRequestPage: View {
                 isAll: plan.isAll,
                 action: visit.isEmpty ? composer.noteAction(mode: owner.noteMode, allowsAnnotations: allows) : plan.action,
                 allowsAnnotations: canList, busy: busy, ended: ended, connection: connection,
-                onPress: { pressNote(owner, composer: composer, allowsAnnotations: allows) }, onAnnotations: showAnnotations
+                onPress: primaryAction, onAnnotations: showAnnotations
             )
         } else {
             SendBar(
                 item: owner, composer: composer, moreBelow: !composer.ask.isNote && tracker.moreBelow, ended: ended, connection: connection,
-                picker: picker, addsTodo: addsTodo, allowsAnnotations: canList, pageAnnotationCount: count,
-                onSend: { send(composer, item: owner) }, onAddTodo: { addTodo(picker, proxy: proxy) },
-                onQuickReply: { reply in send(composer, item: owner, quickReply: reply) }, onNext: { next(composer, owner: owner.id) },
+                picker: picker, addsTodo: addsTodo, allowsAnnotations: canList, pageBusy: busy,
+                uploadProgress: plan.uploadProgress ?? composer.uploadProgress,
+                allowsSend: { intent in
+                    if !composer.ask.isNote, visit.isGroup {
+                        return !ended && store.pageSendBlock(store.captureRequestPage(visit, intent: intent)) == nil
+                    }
+                    if case .preset = intent, composer.quickReplyTargets == 0 { return false }
+                    return composer.canSend && !ended && connection == .ready && !owner.noteIsSending
+                }, pageAnnotationCount: count,
+                onPrimary: primaryAction, onDiscardTodo: {
+                    addInput.textView?.unmarkText()
+                    store.projectPicker(for: visit.id)?.discardDraft()
+                    store.projectDraftDidEnd(in: visit.id)
+                },
+                onQuickReply: { reply in
+                    guard let current = store.noteVisit(for: visit.id)?.question else { return }
+                    send(store.composer(for: current)!, item: current, quickReply: reply)
+                }, onNext: { next(composer, owner: owner.id) },
                 onAnnotations: showAnnotations, onJump: { jumpToMissing(composer, owner: owner.id) }
             )
         }
@@ -342,7 +368,8 @@ struct SessionRequestPage: View {
 
     private func pressNote(_ owner: InboxItem, composer: AnswerComposer, allowsAnnotations: Bool) {
         PageEditing.commit()
-        let batch = visit.isGroup ? store.captureRequestPage(visit) : nil
+        guard let current = store.noteVisit(for: visit.id) else { return }
+        let batch = current.isGroup ? store.captureRequestPage(current) : nil
         Task { @MainActor in
             await Task.yield()
             if let batch {
@@ -380,19 +407,51 @@ struct SessionRequestPage: View {
     }
 
     private func send(_ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil) {
+        if store.projectPicker(for: visit.id)?.hasDraft == true { return }
+        PageEditing.commit()
+        stopped = nil
+        let submit = store.captureSend(composer, item: item, quickReply: quickReply)
         Task {
             do {
-                try await store.send(composer, item: item, quickReply: quickReply)
+                if case .stopped(let id, let reason) = try await submit() {
+                    stopped = (id, reason)
+                }
             } catch {
                 store.reportRequestError(error.userMessage, for: item.id)
             }
         }
     }
 
-    private func addTodo(_ picker: RequestTodoPicker?, proxy: ScrollViewProxy) {
-        picker?.submitAdd()
-        if picker?.addProblem != nil {
-            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(TodoAddRow.scrollID, anchor: .center) }
+    private func primaryAction() {
+        guard let current = store.noteVisit(for: visit.id), let owner = current.newest, !store.isSubmittingPage(current.id) else { return }
+        if store.projectPicker(for: current.id)?.hasDraft == true {
+            addTodo(revealProblem: true)
+            return
+        }
+        let form = store.composer(for: owner)!
+        if form.ask.isNote {
+            pressNote(owner, composer: form, allowsAnnotations: owner.noteMode != .off && store.noteAllowsAnnotations(owner))
+        } else if form.hasReachedEnd {
+            send(form, item: owner)
+        } else {
+            next(form, owner: owner.id)
+        }
+    }
+
+    private func addTodo(revealProblem: Bool) {
+        guard let writer = store.projectPicker(for: visit.id) else { return }
+        let questionList = store.noteVisit(for: visit.id)?.question.flatMap { store.todoPicker(for: $0) }
+            .flatMap { $0.isVisible ? $0 : nil }
+        let previous = questionList?.revealSerial
+        let clear = writer.draftClearSerial
+        // UIKit commits a marked range to its current binding before another draft occupies the field.
+        addInput.textView?.unmarkText()
+        writer.submitAdd(to: questionList)
+        if writer.draftClearSerial != clear { store.projectDraftDidEnd(in: visit.id) }
+        if revealProblem, writer.addProblem != nil {
+            scrollCommands.centerTodo(TodoAddRow.scrollID)
+        } else if let questionList, questionList.revealSerial != previous {
+            scrollCommands.centerTodo(questionList.revealKey!)
         }
     }
 

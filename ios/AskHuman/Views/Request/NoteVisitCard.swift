@@ -27,6 +27,7 @@ struct NoteVisitCard: View {
     let allowsWeb: Bool
     let ended: Bool
     let pageBusy: Bool
+    let failure: String?
     let focus: Binding<Int?>
     let receive: () -> Void
     let settled: () -> Void
@@ -62,6 +63,9 @@ struct NoteVisitCard: View {
             } else {
                 if hasReply { bubble } else { quiet }
                 if showUnavailable { unavailable }
+            }
+            if let failure {
+                Text(verbatim: failure).font(.footnote).foregroundStyle(.red)
             }
             if grouped, case .failed = item.state, item.noteReplyRejection == nil {
                 FailedSubmissionNotice(item: item)

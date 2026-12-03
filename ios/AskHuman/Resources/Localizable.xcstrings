@@ -4915,6 +4915,16 @@
         }
       }
     },
+    "Sending this reply would wake the agent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送这条回复会唤醒 Agent。"
+          }
+        }
+      }
+    },
     "Sending…" : {
       "localizations" : {
         "zh-Hans" : {

@@ -78,6 +78,8 @@ final class PageSubmission {
 }
 
 extension AppStore {
+    public func isSubmittingPage(_ visitID: String) -> Bool { pageSubmission?.batch.visitID == visitID }
+
     public var notePagePlan: NotePagePlan {
         NotePagePlan(members: noteVisit?.notes ?? [], composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
     }
@@ -116,7 +118,7 @@ extension AppStore {
     }
 
     private enum PageStep {
-        case ended, offline, blocked(NotePageSendResult)
+        case ended, offline, undeliverableReply, blocked(NotePageSendResult)
         case ready(InboxItem, AnswerComposer, AnswerComposer.NoteAction?)
     }
 
@@ -139,10 +141,13 @@ extension AppStore {
         }
         guard form.canSend else { return .blocked(.paused) }
         if question {
-            guard questionAllows(batch.intent, form: form, item: item) else { return .blocked(.paused) }
+            guard questionAllows(batch, form: form, item: item) else { return .blocked(.paused) }
             return .ready(item, form, nil)
         }
         let action = noteAction(item, form)
+        if action == .received, form.noteAction(mode: .interject, allowsAnnotations: true) != .received {
+            return .undeliverableReply
+        }
         if action == .wake {
             if !batch.allowsWakeConsent { return .blocked(.stopped(id: id, reason: NoteReplyRejection.needsWake.rawValue)) }
             if !wakeConsented { return .blocked(.needsWake) }
@@ -155,12 +160,15 @@ extension AppStore {
         return form.noteAction(mode: mode, allowsAnnotations: noteAllowsAnnotations(item))
     }
 
-    private func questionAllows(_ intent: RequestPageIntent, form: AnswerComposer, item: InboxItem) -> Bool {
+    private func questionAllows(_ batch: RequestPageBatch, form: AnswerComposer, item: InboxItem) -> Bool {
+        let adding = projectPicker(for: batch.visitID!)?.hasDraft ?? hasTodoDraft(for: item.id)
+        if adding { return false }
+        let intent = batch.intent
         if case .retry(let id) = intent {
             guard case .failed(id, _) = item.state else { return false }
             return true
         }
-        guard form.hasReachedEnd, !hasTodoDraft(for: item.id) else { return false }
+        guard form.hasReachedEnd else { return false }
         let offersMenu = offersDirectives(for: item)
         if case .preset = intent, !offersMenu { return false }
         return form.wouldAnswer(intent, takesTodos: macTakesPickedTodos(item.macId), offersDirectives: offersMenu)
@@ -169,17 +177,19 @@ extension AppStore {
     /// nil enables this page action. A note-only wake confirmation and a blocked card keep their own result.
     public func pageSendBlock(_ batch: RequestPageBatch, wakeConsented: Bool = false) -> NotePageSendResult? {
         guard !notePageBusy, state.foreground, !batch.ids.isEmpty else { return .paused }
-        var firstWake: NotePageSendResult?
+        var firstBlock: NotePageSendResult?
         for id in batch.ids {
             switch step(id, in: batch, wakeConsented: wakeConsented) {
+            case .undeliverableReply:
+                if batch.questionID != nil { firstBlock = firstBlock ?? .stopped(id: id, reason: NoteReplyRejection.unavailable.rawValue) }
             case .offline: return .paused
             case .blocked(let reason):
                 if reason == .paused { return .paused }
-                firstWake = firstWake ?? reason
+                firstBlock = firstBlock ?? reason
             case .ready, .ended: continue
             }
         }
-        return firstWake
+        return firstBlock
     }
 
     public func sendPage(_ batch: RequestPageBatch, wakeConsented: Bool = false) async -> NotePageSendResult {
@@ -240,15 +250,14 @@ extension AppStore {
             let result: PageMemberResult
             switch step(id, in: batch, wakeConsented: wakeConsented) {
             case .ended: result = .ended
+            case .undeliverableReply:
+                return receivedOnly ? .paused : .stopped(id: id, reason: NoteReplyRejection.unavailable.rawValue)
             case .offline:
                 guard batch.intent == .cancel else { return .paused }
                 result = .blocked(.stopped(id: id, reason: BackendError.macOffline.localizedDescription))
             case .blocked(let result): return result
             case .ready(let item, let form, let action):
                 if receivedOnly, form.hasContent || (item.state != .pending && item.noteReplyRejection == nil) { return .paused }
-                if batch.intent != .cancel, action == .received, form.noteAction(mode: .interject, allowsAnnotations: true) != .received {
-                    return .stopped(id: id, reason: NoteReplyRejection.unavailable.rawValue)
-                }
                 result = await sendMember(item, form: form, action: action, operation: operation)
             }
             switch result {
@@ -273,7 +282,7 @@ extension AppStore {
     func canSubmitAfterUpload(_ operation: PageSubmission, item: InboxItem, form: AnswerComposer, action: AnswerComposer.NoteAction?) -> Bool {
         guard mayContinue(operation), let live = self.item(id: item.id), state.requestConnection(macId: item.macId) == .ready else { return false }
         if let action { return !operation.terminalIDs.contains(item.id) && noteAction(live, form) == action }
-        return questionAllows(operation.batch.intent, form: form, item: live)
+        return questionAllows(operation.batch, form: form, item: live)
     }
 
     private func sendMember(

@@ -80,12 +80,24 @@ final class AskHumanFocusUITests: XCTestCase {
             "-AHInputCaretDiagnostics", "YES", "-AHArrivalMarkedTextFixture", "YES",
             "-AHArrival", "While answering", "-AHArrivalMotionDiagnostics", "YES", "-AHArrivalMotionSlowdown", "30",
         ])
-        let source = focus(1)
+        let next = app.buttons["next-button"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        // Approach the middle field with the page controls. A flick to the end can put the
+        // entire last card on screen, where the footer correctly offers only Send.
+        func focusSource() -> XCUIElement {
+            let field = app.textViews["answer-text-1"]
+            if !next.exists {
+                app.scrollViews.containing(.textView, identifier: "answer-text-1").firstMatch.swipeDown(velocity: .fast)
+            }
+            for _ in 0..<3 where !app.isTappable(field) { next.tap() }
+            XCTAssertTrue(app.isTappable(field))
+            return focus(1)
+        }
+        let source = focusSource()
         let composition = app.descendants(matching: .any)["arrival-motion-state"]
         let marked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'composition=preserved'"), object: composition)
         XCTAssertEqual(XCTWaiter.wait(for: [marked], timeout: 20), .completed)
 
-        let next = app.buttons["next-button"]
         next.tap()
         let caret = app.descendants(matching: .any)["answer-text-2-caret-state"]
         XCTAssertTrue(caret.waitForExistence(timeout: 5))
@@ -96,7 +108,7 @@ final class AskHumanFocusUITests: XCTestCase {
         app.typeKey(.leftArrow, modifierFlags: [.alternate, .shift])
         let selected = NSPredicate(format: "value CONTAINS ';location=5;'")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: caret)], timeout: 5), .completed)
-        _ = focus(1)
+        _ = focusSource()
         next.tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: caret)], timeout: 5), .completed)

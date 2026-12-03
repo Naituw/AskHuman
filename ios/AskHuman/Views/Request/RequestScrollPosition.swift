@@ -31,6 +31,10 @@ final class RequestScrollCommands {
         coordinator?.go(to: target, owner: owner)
     }
 
+    func centerTodo(_ key: String) {
+        coordinator?.centerTodo(key)
+    }
+
     func userMoved() {
         coordinator?.relinquish()
         // A focused caret may already be visible. It will produce no offset notification to record its new passage.
@@ -84,6 +88,7 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var restoredSize = CGSize.zero
         private var queued = false
         private var intent: Int
+        private var todoToCenter: String?
         var members: [String] = []
 
         init(id: String, store: AppStore, intent: Int) {
@@ -93,7 +98,14 @@ struct RequestScrollPosition: UIViewRepresentable {
             restoring = store.requestReadPosition(for: id).map(RequestReadTarget.marker)
         }
 
+        func centerTodo(_ key: String) {
+            relinquish()
+            todoToCenter = key
+            enqueue()
+        }
+
         func relinquish() {
+            todoToCenter = nil
             restoring = nil
             lastLayout = nil
             expectedOffset = nil
@@ -170,10 +182,30 @@ struct RequestScrollPosition: UIViewRepresentable {
             }
         }
 
+        private func todoFrame(_ key: String, in view: UIView, scroll: UIScrollView) -> CGRect? {
+            if let site = view as? RequestScrollAttachment, site.todo == key, !site.bounds.isEmpty {
+                return site.convert(site.bounds, to: scroll)
+            }
+            for child in view.subviews {
+                if let frame = todoFrame(key, in: child, scroll: scroll) { return frame }
+            }
+            return nil
+        }
+
         private func update() {
             guard let scroll, store.inboxPath.last == id else { return }
             let dragging = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
             if dragging { relinquish() }
+            if let key = todoToCenter, let frame = todoFrame(key, in: scroll, scroll: scroll) {
+                todoToCenter = nil
+                let inset = scroll.adjustedContentInset
+                let center = frame.midY - (scroll.bounds.height + inset.top - inset.bottom) / 2
+                let y = max(-inset.top, min(scroll.contentSize.height - scroll.bounds.height + inset.bottom, center))
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
+                }
+                return
+            }
             guard ready, CACurrentMediaTime() >= readyAt else { return }
             let marks = anchors(in: scroll)
             let laidOut = marks.filter { $0.isCard && $0.bottom > $0.top }.map(\.name)
@@ -208,7 +240,22 @@ struct RequestScrollPosition: UIViewRepresentable {
     }
 }
 
+/// A project write reveals its newly placed row. This destination is outside the reading-marker inventory.
+struct TodoScrollTarget: UIViewRepresentable {
+    let key: String
+    func makeUIView(context: Context) -> RequestScrollAttachment { RequestScrollAttachment(frame: .zero) }
+    func updateUIView(_ view: RequestScrollAttachment, context: Context) {
+        view.todo = key
+        let commands = context.environment.requestScrollCommands
+        view.changed = { [weak commands] _ in commands?.coordinator?.enqueue() }
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: RequestScrollAttachment, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
 final class RequestScrollAttachment: UIView {
+    var todo: String?
     var changed: ((UIView) -> Void)?
     override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

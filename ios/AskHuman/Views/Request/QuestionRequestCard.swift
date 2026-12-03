@@ -9,6 +9,7 @@ struct QuestionRequestCard: View {
     let composer: AnswerComposer
     let picker: RequestTodoPicker?
     let grouped: Bool
+    let failure: String?
     let allowsWeb: Bool
     let escalated: Bool
     let ended: Bool
@@ -30,6 +31,7 @@ struct QuestionRequestCard: View {
                 }
             }
             if case .failed = item.state { FailedSubmissionNotice(item: item) }
+            if let failure { Text(verbatim: failure).font(.footnote).foregroundStyle(.red) }
             if escalated, !ended { EscalationNotice(item: item) }
             if !grouped { RequestHeader(item: item) }
             MessageCard(

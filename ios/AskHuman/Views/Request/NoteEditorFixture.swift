@@ -35,13 +35,13 @@ struct NoteEditorFixture: View {
 
     private func sample() async {
         let members = store.noteVisit!.members
-        let newest = members.last!
-        let picker = store.todoPicker(for: newest)!
+        let picker = store.projectPicker(for: store.noteVisit!.id)!
+        let owner = members.first { store.todoPicker(for: $0) === picker }!
         let adds = await backend.todoOps.filter { $0.op == "add" }.compactMap(\.text)
         reading = [
             members.map(\.requestId).joined(separator: ","),
             probe.sample ?? "lost responder or composition",
-            picker.addFocused ? newest.requestId : "-",
+            picker.addFocused ? owner.requestId : "-",
             String(picker.draftClearSerial),
             adds.joined(separator: "|")
         ].joined(separator: ";")

@@ -45,6 +45,7 @@ struct TodoActionRow: View {
             .overlay { lit }
         }
         .id("todo-\(key)")
+        .background { if picker.revealKey == key { TodoScrollTarget(key: key) } }
         .contextMenu {
             Button {
                 picker.complete(todo.id)

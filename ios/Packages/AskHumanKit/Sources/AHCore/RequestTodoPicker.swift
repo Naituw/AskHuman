@@ -133,10 +133,10 @@ public final class RequestTodoPicker {
     /// inbox, another one is open) reads the queue when it opens, and a pick whose todo has gone since is refused by the
     /// Mac and let go of (`Wire.todoGone`): reading for a list nobody is looking at would be a request to every Mac that
     /// comes back, for each request that was ever opened.
-    public func update(mac next: MacState?) {
+    public func update(mac next: MacState?, showsList: Bool = false) {
         let couldBefore = canLoad
         mac = next
-        if onScreen, !couldBefore, canLoad { reload() }
+        if onScreen || showsList, !couldBefore, canLoad { reload() }
     }
 
     /// The request page is on screen: its queue follows the Mac's comings and goings (`update(mac:)`).
@@ -362,8 +362,8 @@ public final class RequestTodoPicker {
     }
 
     /// Adds what is written and clears the draft. The row stays an input while it has the keyboard.
-    public func submitAdd() {
-        switch add(addText) {
+    public func submitAdd(to visibleList: RequestTodoPicker? = nil) {
+        switch (visibleList ?? self).add(addText) {
         case .added:
             discardDraft()
         case .invalid(let error):

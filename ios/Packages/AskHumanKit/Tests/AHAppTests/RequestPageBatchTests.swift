@@ -1048,3 +1048,128 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await assertSent(["n1", "q"])
     }
 }
+
+extension RequestPageBatchTests {
+    func testQuestionTapFreezesSingletonOrMixedMembersBeforeItsTask() async throws {
+        let a = note(1), late = note(2), q = questionCard()
+        for mixed in [false, true] {
+            let initial = mixed ? [a, q] : [q]
+            await open(initial, hold: false)
+            let f = form(q)
+            f.setText("answer", question: 0)
+            f.markSeen(0)
+            let tapped = store.captureSend(f, item: q)
+            await snapshot(initial + [late])
+            form(late).setText("not submitted", question: 0)
+            let result = try await tapped()
+            await eventually { self.store.item(id: q.id) == nil }
+            await assertSent(mixed ? [a.requestId, q.requestId] : [q.requestId])
+            XCTAssertEqual(result, mixed ? .finished : nil)
+            XCTAssertEqual(form(late).answers[0].text, "not submitted")
+            XCTAssertNil(store.receipt)
+        }
+    }
+}
+
+extension RequestPageBatchTests {
+    func testFoldedProjectDraftsKeepTheirOwnersAndResumeInDisplayOrder() async {
+        let q = questionCard(), other = pageQuestion("other", at: 20, macId: mac), n = note(1)
+        for (add, noteLeaves) in [(false, false), (true, true)] {
+            await open([q, other, n])
+            let first = store.noteVisit!
+            XCTAssertEqual(first.members.map(\.id), [q.id])
+            store.bindProjectPicker(for: first.id)
+            let saved = store.projectPicker(for: first.id)!
+            await saved.load()
+            saved.beginAdd()
+            saved.addText = "saved on the question"
+            saved.addFocusChanged(false)
+            store.closed(id: first.id)
+            store.leaveProjectPicker(for: first.id)
+
+            store.openFromList(n.id)
+            let route = store.noteVisit!.id
+            XCTAssertEqual(store.noteVisit!.members.map(\.id), [n.id])
+            store.bindProjectPicker(for: route)
+            let writing = store.projectPicker(for: route)!
+            await writing.load()
+            writing.beginAdd()
+            writing.addText = "being written on the note"
+            await backend.simulateFinishedElsewhere(requestId: other.requestId, macId: mac)
+            await eventually { self.store.noteVisit?.members.map(\.id) == [n.id, q.id] }
+            store.bindProjectPicker(for: route)
+            var drafts = store.projectDrafts(for: store.noteVisit!)
+            XCTAssertEqual(drafts.map(\.owner), [n.id, q.id])
+            XCTAssertEqual(drafts.map { $0.picker.addText }, ["being written on the note", "saved on the question"])
+            XCTAssertTrue(store.projectPicker(for: route) === writing)
+            XCTAssertTrue(writing.addFocused)
+            if noteLeaves {
+                await backend.simulateFinishedElsewhere(requestId: n.requestId, macId: mac)
+                await eventually { self.store.noteVisit?.members.map(\.id) == [q.id] && self.store.item(id: n.id) == nil }
+                store.bindProjectPicker(for: route)
+                await backend.setLink(.macOffline, for: mac)
+                await eventually { !writing.canWrite && !saved.canWrite }
+                let remoteTodo = await backend.pageTodo(for: q)
+                await backend.setLink(.online, for: mac)
+                await eventually { writing.canWrite && saved.todos.contains { $0.id == remoteTodo } }
+            } else {
+                // A fresh visit has no active writer. Its first saved draft is the first displayed member.
+                writing.addFocusChanged(false)
+                store.closed(id: route)
+                store.leaveProjectPicker(for: route)
+                store.openFromList(q.id)
+                store.bindProjectPicker(for: store.noteVisit!.id)
+                XCTAssertTrue(store.projectPicker(for: store.noteVisit!.id) === writing)
+            }
+            let current = store.noteVisit!
+            XCTAssertEqual(store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0).counts[.addTodoDraft], 2)
+            if add { writing.submitAdd(to: saved) } else { writing.discardDraft() }
+            store.projectDraftDidEnd(in: current.id)
+            drafts = store.projectDrafts(for: current)
+            XCTAssertEqual(drafts.map(\.owner), [q.id])
+            XCTAssertEqual(writing.addText, "")
+            XCTAssertEqual(saved.addText, "saved on the question")
+            XCTAssertTrue(store.projectPicker(for: current.id) === saved)
+            XCTAssertEqual(saved.addFocused, add)
+            if add { await eventually { saved.confirmed?.pending.contains { $0.text == "being written on the note" } == true } }
+            let writes = await backend.todoOps.compactMap(\.text)
+            XCTAssertEqual(writes, add ? ["being written on the note"] : [])
+            saved.discardDraft()
+            store.projectDraftDidEnd(in: current.id)
+            XCTAssertTrue(store.projectDrafts(for: current).isEmpty)
+            await assertSent([])
+        }
+    }
+
+    func testProjectWriterOfADepartedNonOpenerStillOwnsOneDraft() async {
+        let a = note(1), b = note(2), q = questionCard(strict: true)
+        await open([a, b])
+        let visitID = store.noteVisit!.id
+        store.bindProjectPicker(for: visitID)
+        let writer = store.projectPicker(for: visitID)!
+        await writer.load()
+        writer.beginAdd()
+        writer.addText = "finish this project todo"
+        await snapshot([a, b, q])
+        form(q).toggle(question: 0, option: 0)
+        form(q).markSeen(0)
+        store.bindProjectPicker(for: visitID)
+        for retained in [true, false] {
+            if !retained {
+                await backend.simulateFinishedElsewhere(requestId: b.requestId)
+                await eventually { self.store.noteVisit?.notes.map(\.id) == [a.id] }
+            }
+            XCTAssertTrue(store.projectPicker(for: visitID) === writer)
+            XCTAssertEqual(store.pageSendBlock(capture()), .paused)
+            let summary = store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0)
+            XCTAssertEqual(summary.counts[.addTodoDraft], 1)
+        }
+        await backend.setLink(.macOffline, for: mac)
+        await eventually { !writer.canWrite }
+        XCTAssertEqual(writer.addText, "finish this project todo")
+        await backend.setLink(.online, for: mac)
+        await eventually { writer.canWrite }
+        writer.discardDraft()
+        XCTAssertNil(store.pageSendBlock(capture()))
+    }
+}

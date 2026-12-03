@@ -59,6 +59,7 @@ ZH = {
     "Wake the Agent?": "重新唤醒 Agent？",
     "Its turn has ended. Sending starts a new one.": "它这一轮已经结束了。发送后会开启新的一轮。",
     "Wake and send": "唤醒并发送",
+    "Sending this reply would wake the agent.": "发送这条回复会唤醒 Agent。",
     "This note cannot receive a reply right now.": "这条留言目前无法接收回复。",
     'Recorded devices': '已记录的设备',
     'Recorded message traffic': '已记录报文流量',

@@ -11,9 +11,10 @@ import AHProtocol
 /// takes free text (a select-only form cannot pick todos, and so is not given the list).
 struct TodoPickCard: View {
     let picker: RequestTodoPicker
+    @Environment(\.projectAddSite) private var addSite
 
     var body: some View {
-        if picker.showsEntry {
+        if picker.showsEntry, addSite !== picker {
             TodoEmptyEntry(picker: picker)
         } else {
             card

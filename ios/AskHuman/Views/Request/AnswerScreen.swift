@@ -398,10 +398,13 @@ struct SendBar: View {
     let picker: RequestTodoPicker?
     let addsTodo: Bool
     let allowsAnnotations: Bool
+    let pageBusy: Bool
+    let uploadProgress: Double?
+    let allowsSend: (RequestPageIntent) -> Bool
     var pageAnnotationCount: Int?
     private var annotationCount: Int { pageAnnotationCount ?? composer.annotations.count }
-    let onSend: () -> Void
-    let onAddTodo: () -> Void
+    let onPrimary: () -> Void
+    let onDiscardTodo: () -> Void
     /// A quick reply of the bar menu: sends the form with it.
     let onQuickReply: (String) -> Void
     let onNext: () -> Void
@@ -420,7 +423,7 @@ struct SendBar: View {
     var body: some View {
         VStack(spacing: 8) {
             // The floating bar shows the upload inside the count chip, with the text it belongs to.
-            if !BottomBar.floats, let progress = composer.uploadProgress {
+            if !BottomBar.floats, let progress = uploadProgress {
                 ProgressView(value: progress).progressViewStyle(.linear)
             }
             GlassGroup(spacing: 8) {
@@ -447,7 +450,7 @@ struct SendBar: View {
         .animation(.snappy(duration: 0.25), value: addsTodo)
         // Inline confirmation dialogs hide the cancel button; an alert keeps both choices visible.
         .alert("Discard this todo?", isPresented: $confirmDiscard) {
-            Button("Discard todo", role: .destructive) { picker?.discardDraft() }
+            Button("Discard todo", role: .destructive, action: onDiscardTodo)
             Button("Keep editing", role: .cancel) {}
         }
         // Once the question is over (sent, or answered elsewhere) there is nothing left to arm: the panel goes, and with
@@ -496,6 +499,9 @@ struct SendBar: View {
                 .layoutPriority(composer.directive == nil ? 0 : 1)
         }
         .fixedSize(horizontal: false, vertical: true)
+        // Resolve the count and buttons in the row's own coordinates. Their centers fall between device pixels, and the
+        // pixel they round to must not depend on where the page puts the footer.
+        .geometryGroup()
     }
 
     /// The count above the buttons: what the accessibility text sizes always show, and what the classic bar shows when
@@ -527,7 +533,7 @@ struct SendBar: View {
         // there. After that "Send" takes the main place, and "Next" stays beside it while there
         // are questions below the screen, as the popup's "Next" does until it reaches the last.
         if !composer.ask.isNote, store.offersDirectives(for: item) {
-            DirectiveMenu(composer: composer, disabled: ended || busy || addsTodo, canSend: enabled, onQuickReply: onQuickReply,
+            DirectiveMenu(composer: composer, disabled: ended || busy || addsTodo, canSend: { allowsSend(.preset($0)) }, onQuickReply: onQuickReply,
                           fillsRow: BottomBar.floats)
         }
         // Only once there is a note, and for as long as there is: notes the message page cannot take any more (it was
@@ -628,7 +634,7 @@ struct SendBar: View {
     }
 
     private func chip(_ label: some View) -> some View {
-        let uploading = composer.uploadProgress
+        let uploading = uploadProgress
         return label
             // The progress line is drawn over the bottom of the text, in room kept for it, so that it takes
             // the width of the text and does not widen the chip.
@@ -646,7 +652,7 @@ struct SendBar: View {
     private func primaryButton(fillsRow: Bool) -> some View {
         let reached = composer.hasReachedEnd
         let label: LocalizedStringKey = addsTodo ? "Add todo" : (reached ? (busy ? "Sending…" : sendTitle) : "Next question")
-        return Button(action: addsTodo ? onAddTodo : (reached ? onSend : onNext)) {
+        return Button(action: onPrimary) {
             ZStack {
                 if addsTodo {
                     Text("Add todo").font(.headline).lineLimit(1)
@@ -713,10 +719,10 @@ struct SendBar: View {
         return false
     }
 
-    private var busy: Bool { composer.isSending || sendingState }
+    private var busy: Bool { pageBusy }
 
     private var enabled: Bool {
-        composer.canSend && !ended && connection == .ready && !sendingState
+        allowsSend(.answer)
     }
 
     private var connectionNotice: RequestConnectionNotice? {
