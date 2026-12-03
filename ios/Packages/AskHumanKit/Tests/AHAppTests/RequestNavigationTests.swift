@@ -245,3 +245,59 @@ final class RequestNavigationTests: XCTestCase {
         XCTAssertEqual(store.banner?.title, migration.displayTitle)
     }
 }
+
+extension RequestNavigationTests {
+    private typealias Mark = (owner: String?, name: String, y: Double, end: Double)
+
+    private func layout(_ ids: [String], _ top: Double, _ bottom: Double, _ marks: [Mark]) -> RequestReadLayout {
+        .init(members: ids, markers: ([(nil, "request-top", 0, 1800)] + marks).map {
+            .init(owner: $0.owner, name: $0.name, top: $0.y, bottom: $0.end)
+        }, requestTop: 0, top: top, bottom: bottom)
+    }
+
+    func testInsertedPrefixPreservesQuestionOwnerAndSignedDistance() throws {
+        let q = "mac:question", n = "mac:note:0"
+        let old = layout([q], 530, 830, [(q, q, 16, 1500), (q, "question-0", 412, 1100)])
+        let inserted = layout([n, q], 530, 830, [(n, n, 16, 660), (n, "question-0", 40, 300),
+            (q, q, 682, 2200), (q, "question-0", 1078, 1766)])
+        let target = try XCTUnwrap(old.correction(to: inserted))
+        XCTAssertEqual(target, .marker(.init(owner: q, anchor: "question-0", distance: 118, fallback: 530)))
+        XCTAssertEqual(target.top(in: inserted, maximum: 1800), 1196)
+        let placingSubquestion = layout([n, q], 530, 830, [(n, n, 16, 660), (q, q, 682, 2200)])
+        XCTAssertNil(target.top(in: placingSubquestion, maximum: 1800))
+        let reopenedAfterDeparture = layout([n], 0, 300, [(n, n, 16, 660)])
+        XCTAssertEqual(target.top(in: reopenedAfterDeparture, maximum: 600), 530)
+    }
+
+    func testNearestSurvivingVisibleMarkerUsesItsOwnOffset() throws {
+        let a = "1", b = "2", c = "3", d = "4"
+        let old = layout([a,b,c,d], 568, 1287, [(a,a,0,229), (b,b,251,655), (c,c,678,987), (d,d,1009,1380)])
+        let next = layout([a,c,d], 248, 967, [(a,a,0,229), (c,c,251,560), (d,d,582,953)])
+        let target = try XCTUnwrap(old.correction(to: next))
+        XCTAssertEqual(target, .marker(.init(owner: c, anchor: c, distance: -110, fallback: 568)))
+        XCTAssertEqual(target.top(in: next, maximum: 700), 141)
+        let survivorsAtTop = layout([c,d], 0, 719, [(c,c,16,325), (d,d,347,1000)])
+        let leading = try XCTUnwrap(old.correction(to: survivorsAtTop))
+        XCTAssertEqual(leading.top(in: survivorsAtTop, maximum: 281), 0)
+    }
+
+    func testNoVisibleSurvivorClampsTheOldAbsolutePosition() throws {
+        let old = layout(["a","b"], 400, 700, [("a","a",20,900), ("b","b",922,1400)])
+        let next = layout(["b"], 200, 500, [("b","b",16,700)])
+        let target = try XCTUnwrap(old.correction(to: next))
+        XCTAssertEqual(target, .absolute(400))
+        XCTAssertEqual(target.top(in: next, maximum: 750), 400)
+        XCTAssertEqual(target.top(in: next, maximum: 240), 240)
+        XCTAssertEqual(target.top(in: next, maximum: 0), 0)
+    }
+
+    func testAppendBelowDoesNotReanchor() {
+        let old = layout(["a","b"], 300, 700, [("a","a",16,180), ("b","b",202,950)])
+        let next = layout(["a","b","c"], 301, 701, [("a","a",16,180), ("b","b",202,950), ("c","c",972,1400)])
+        XCTAssertNil(old.correction(to: next))
+        let single = layout(["a"], 40, 150, [("a","a",16,180)])
+        XCTAssertNil(single.correction(to: old))
+        let taller = layout(["a","b","c"], 301, 701, [("a","a",16,260), ("b","b",282,1030), ("c","c",1052,1480)])
+        XCTAssertEqual(old.correction(to: taller), .marker(old.position))
+    }
+}

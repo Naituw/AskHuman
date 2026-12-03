@@ -53,10 +53,10 @@ struct QuestionRequestCard: View {
                 landing: landing, focus: focus, inputReveal: inputTarget(index), picker: picker
             )
             .background(FrameReader(.card(index)))
-            .background(RequestReadingAnchor(name: Self.cardID(index)))
             .disabled(disabled)
             // "Next" scrolls to the gap as well so the card does not end flush with the bar.
             .padding(.bottom, 16)
+            .background(RequestReadingAnchor(owner: item.id, name: Self.cardID(index)))
             .id(Self.cardID(index))
         }
         if !ask.listsTodoQueue, let picker, picker.isVisible {

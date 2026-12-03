@@ -67,13 +67,112 @@ public struct RequestNavigation: Equatable, Sendable {
 
 /// A content anchor and its distance above the readable viewport, local to one request visit.
 public struct RequestReadPosition: Equatable, Sendable {
+    public var owner: String?
     public var anchor: String
     public var distance: Double
     public var fallback: Double
 
-    public init(anchor: String, distance: Double, fallback: Double) {
+    public init(owner: String? = nil, anchor: String, distance: Double, fallback: Double) {
+        self.owner = owner
         self.anchor = anchor
         self.distance = distance
         self.fallback = fallback
+    }
+}
+
+/// One settled layout, in scroll-content coordinates. A card's marker spans its body even when its top is offscreen.
+public struct RequestReadLayout {
+    public struct Marker {
+        public let owner: String?
+        public let name: String
+        public let top: Double
+        public let bottom: Double
+
+        public init(owner: String?, name: String, top: Double, bottom: Double) {
+            self.owner = owner
+            self.name = name
+            self.top = top
+            self.bottom = bottom
+        }
+
+        public var isCard: Bool { owner == name }
+    }
+
+    fileprivate let members: [String]
+    private let markers: [Marker]
+    private let requestTop: Double
+    private let top: Double
+    private let bottom: Double
+
+    public init(members: [String], markers: [Marker], requestTop: Double, top: Double, bottom: Double) {
+        self.members = members
+        self.requestTop = requestTop
+        self.markers = markers
+        self.top = top
+        self.bottom = bottom
+    }
+
+    private func position(at marker: Marker) -> RequestReadPosition {
+        .init(owner: marker.owner, anchor: marker.name, distance: top - marker.top, fallback: top)
+    }
+
+    public var position: RequestReadPosition {
+        if let marker = markers.filter({ $0.top <= top + 1 }).max(by: { $0.top < $1.top }) {
+            return position(at: marker)
+        }
+        // History above the request is discarded on an arrow round trip.
+        return .init(anchor: "request-top", distance: 0, fallback: 0)
+    }
+
+    fileprivate func marker(for position: RequestReadPosition) -> Marker? {
+        markers.first { $0.owner == position.owner && $0.name == position.anchor }
+    }
+
+    /// A geometry change within the request can move the passage without changing membership (e.g. a web body).
+    /// Measuring relative to request-top leaves movement of the history above the whole request to its own scroller.
+    public func correction(to next: Self) -> RequestReadTarget? {
+        let passage = position
+        guard let owner = passage.owner else { return nil }
+        if let index = next.members.firstIndex(of: owner) {
+            let oldPrefix = members.prefix { $0 != owner }
+            if oldPrefix != next.members[..<index] {
+                return .marker(passage)
+            }
+            func localTop(_ layout: Self) -> Double? {
+                layout.marker(for: passage).map { $0.top - layout.requestTop }
+            }
+            return localTop(self) != localTop(next) ? .marker(passage) : nil
+        }
+        // Keep the closest formerly visible survivor at its own signed distance. Display order breaks ties.
+        let visible = members.compactMap { id in
+            markers.first { $0.isCard && $0.owner == id && $0.bottom > top && $0.top < bottom && next.members.contains(id) }
+        }
+        if let nearest = visible.min(by: { abs($0.top - top) < abs($1.top - top) }) {
+            return .marker(position(at: nearest))
+        }
+        return .absolute(top)
+    }
+}
+
+public enum RequestReadTarget: Equatable {
+    case marker(RequestReadPosition)
+    case absolute(Double)
+
+    public func top(in layout: RequestReadLayout, maximum: Double) -> Double? {
+        let top: Double
+        switch self {
+        case let .marker(position):
+            if let marker = layout.marker(for: position) {
+                top = marker.top + position.distance
+            } else if let owner = position.owner, layout.members.contains(owner) {
+                // Its card is present, but SwiftUI has yet to place this sub-question.
+                return nil
+            } else {
+                top = position.fallback
+            }
+        case let .absolute(previous):
+            top = previous
+        }
+        return min(maximum, max(0, top))
     }
 }

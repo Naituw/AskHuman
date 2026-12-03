@@ -379,6 +379,15 @@ public actor MockBackend: RemoteBackend {
         for index in initial.macs.indices {
             initial.macs[index].pendingCount = initial.inbox.filter { $0.macId == initial.macs[index].id }.count
         }
+        #if DEBUG
+        if scenario.isSessionPage, UserDefaults.standard.bool(forKey: "AHReadingPassage") {
+            let home = initial.macs.firstIndex { $0.id == MockData.homeMacId }!
+            initial.macs[home].caps.sessionHistory = true
+            if scenario == .sessionPageQuestionFirst { initial.inbox[0] = MockData.passageQuestion() }
+            let earlier = MockData.sessionHistories(now: MockData.sessionPageDate.addingTimeInterval(-900))
+            sessionHistories = ["codex:pairing-timeouts": earlier[MockData.longSessionKey]!]
+        }
+        #endif
         state = initial
         if scenario == .sessionHistory { sessionHistories = MockData.sessionHistories(now: date) }
         if scenario == .sessionNotes { sessionHistories = [MockData.notesSessionKey: MockData.sessionNoteExchanges(now: date)] }

@@ -4,18 +4,46 @@ import AHCore
 
 /// Public UIKit geometry markers; no scroll delegate is replaced and no editor is focused.
 struct RequestReadingAnchor: UIViewRepresentable {
+    var owner: String? = nil
     let name: String
-    func makeUIView(context: Context) -> RequestReadingAnchorView { RequestReadingAnchorView(name: name) }
-    func updateUIView(_ view: RequestReadingAnchorView, context: Context) { view.name = name }
+    func makeUIView(context: Context) -> RequestReadingAnchorView { RequestReadingAnchorView(anchor: self) }
+    func updateUIView(_ view: RequestReadingAnchorView, context: Context) {
+        view.anchor = self
+        view.commands = context.environment.requestScrollCommands
+    }
 }
 
 final class RequestReadingAnchorView: UIView {
-    var name: String
-    init(name: String) { self.name = name; super.init(frame: .zero); isUserInteractionEnabled = false }
+    var anchor: RequestReadingAnchor
+    var name: String { anchor.name }
+    weak var commands: RequestScrollCommands?
+    override func didMoveToWindow() { super.didMoveToWindow(); commands?.coordinator?.enqueue() }
+    override func layoutSubviews() { super.layoutSubviews(); commands?.coordinator?.enqueue() }
+    init(anchor: RequestReadingAnchor) { self.anchor = anchor; super.init(frame: .zero); isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+/// A reader's explicit navigation takes the scroll view even if the new bodies have not settled yet.
+@MainActor
+final class RequestScrollCommands {
+    fileprivate weak var coordinator: RequestScrollPosition.Coordinator?
+    func go(to target: QuestionNavigator.Target, owner: String) {
+        coordinator?.go(to: target, owner: owner)
+    }
+
+    func userMoved() {
+        coordinator?.relinquish()
+        // A focused caret may already be visible. It will produce no offset notification to record its new passage.
+        coordinator?.enqueue()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var requestScrollCommands: RequestScrollCommands?
+}
+
 struct RequestScrollPosition: UIViewRepresentable {
+    @Environment(\.requestScrollCommands) private var commands
     let id: String
     let store: AppStore
     var ready = true
@@ -31,7 +59,8 @@ struct RequestScrollPosition: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: RequestScrollAttachment, context: Context) {
-        context.coordinator.setMembers(members)
+        commands?.coordinator = context.coordinator
+        context.coordinator.members = members
         context.coordinator.setIntent(intent)
         context.coordinator.setReady(ready)
         context.coordinator.attach(view)
@@ -47,40 +76,33 @@ struct RequestScrollPosition: UIViewRepresentable {
         let store: AppStore
         private weak var scroll: UIScrollView?
         private var observations: [NSKeyValueObservation] = []
-        private var restoring: RequestReadPosition?
+        private var restoring: RequestReadTarget?
+        private var lastLayout: RequestReadLayout?
         private var ready = false
         private var readyAt = 0.0
         private var expectedOffset: CGFloat?
         private var restoredSize = CGSize.zero
         private var queued = false
         private var intent: Int
-        private var members: [String] = []
+        var members: [String] = []
 
         init(id: String, store: AppStore, intent: Int) {
             self.id = id
             self.store = store
             self.intent = intent
-            restoring = store.requestReadPosition(for: id)
+            restoring = store.requestReadPosition(for: id).map(RequestReadTarget.marker)
         }
 
-        /// When a card above the reader disappears, preserve the visible card and its distance
-        /// from the top using the same geometry as a return visit. Appending below needs no scroll.
-        func setMembers(_ next: [String]) {
-            guard next != members else { return }
-            let previous = members
-            members = next
-            guard let position = store.requestReadPosition(for: id),
-                  let old = previous.firstIndex(of: position.anchor), let new = next.firstIndex(of: position.anchor),
-                  previous[..<old] != next[..<new] || (previous.count == 1) != (next.count == 1)
-            else { return }
-            restoring = position
+        func relinquish() {
+            restoring = nil
+            lastLayout = nil
             expectedOffset = nil
         }
 
         func setIntent(_ value: Int) {
             guard intent != value else { return }
             intent = value
-            restoring = nil
+            relinquish()
         }
 
         func setReady(_ value: Bool) {
@@ -113,7 +135,7 @@ struct RequestScrollPosition: UIViewRepresentable {
             scroll = nil
         }
 
-        private func enqueue() {
+        fileprivate func enqueue() {
             guard !queued else { return }
             queued = true
             DispatchQueue.main.async { [weak self] in
@@ -122,53 +144,66 @@ struct RequestScrollPosition: UIViewRepresentable {
             }
         }
 
-        private func anchors(in view: UIView) -> [(String, CGFloat)] {
-            guard let scroll else { return [] }
-            var result: [(String, CGFloat)] = []
+        private func anchors(in scroll: UIScrollView) -> [RequestReadLayout.Marker] {
+            var result: [RequestReadLayout.Marker] = []
             func visit(_ view: UIView) {
-                if let anchor = view as? RequestReadingAnchorView {
-                    result.append((anchor.name, anchor.convert(CGPoint.zero, to: scroll).y))
+                if let marker = view as? RequestReadingAnchorView {
+                    let frame = marker.convert(marker.bounds, to: scroll)
+                    result.append(.init(owner: marker.anchor.owner, name: marker.name, top: frame.minY, bottom: frame.maxY))
                 }
                 for child in view.subviews { visit(child) }
             }
-            visit(view)
+            visit(scroll)
             return result
+        }
+
+        /// A named ScrollViewReader destination can keep following the question after history takes over.
+        /// Move the page's own scroll view to the same padded sub-question frame that Next measures.
+        func go(to target: QuestionNavigator.Target, owner: String) {
+            let name = QuestionRequestCard.cardID(target.question)
+            guard let scroll, let mark = anchors(in: scroll).first(where: { $0.owner == owner && $0.name == name }) else { return }
+            let inset = scroll.adjustedContentInset
+            let edge = target.anchor == .bottom ? mark.bottom - scroll.bounds.height + inset.bottom : mark.top - inset.top
+            let y = max(-inset.top, min(scroll.contentSize.height - scroll.bounds.height + inset.bottom, edge))
+            UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
+            }
         }
 
         private func update() {
             guard let scroll, store.inboxPath.last == id else { return }
-            if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { restoring = nil }
+            let dragging = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+            if dragging { relinquish() }
             guard ready, CACurrentMediaTime() >= readyAt else { return }
-            let topInset = scroll.adjustedContentInset.top
             let marks = anchors(in: scroll)
-            if scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
-                restoring = nil
-            } else if let expectedOffset, restoredSize == scroll.contentSize,
-                      abs(scroll.contentOffset.y - expectedOffset) > 2 {
-                // A question jump, accessibility scroll, or editor reveal is a new reading intention.
-                restoring = nil
+            let laidOut = marks.filter { $0.isCard && $0.bottom > $0.top }.map(\.name)
+            // SwiftUI may publish membership before placing the new marker or while the outgoing card is fading.
+            guard Set(laidOut) == Set(members), let requestTop = marks.first(where: { $0.name == "request-top" }) else { return }
+            let inset = scroll.adjustedContentInset
+            func layout() -> RequestReadLayout {
+                let top = scroll.contentOffset.y + inset.top
+                return RequestReadLayout(members: members, markers: marks, requestTop: requestTop.top, top: top,
+                                         bottom: scroll.contentOffset.y + scroll.bounds.height - inset.bottom)
             }
-            if let position = restoring {
-                let top = marks.first(where: { $0.0 == position.anchor }).map { $0.1 + CGFloat(position.distance) } ?? CGFloat(position.fallback)
-                let minimum = -topInset
-                let maximum = max(minimum, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
-                let target = min(maximum, max(minimum, top - topInset))
+            let current = layout()
+            if let expectedOffset, restoredSize == scroll.contentSize, abs(scroll.contentOffset.y - expectedOffset) > 2 {
+                // Accessibility scrolling and UIKit moves after an applied restore take ownership too.
+                relinquish()
+            }
+            if let correction = lastLayout?.correction(to: current) { restoring = correction }
+            if let restoring {
+                let maximum = max(0, scroll.contentSize.height - scroll.bounds.height + inset.top + inset.bottom)
+                guard let top = restoring.top(in: current, maximum: maximum) else { return }
+                let target = top - inset.top
                 expectedOffset = target
                 restoredSize = scroll.contentSize
                 if abs(scroll.contentOffset.y - target) > 0.5 {
                     scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
                 }
             }
-            let top = scroll.contentOffset.y + topInset
-            if let anchor = marks.filter({ $0.1 <= top + 1 }).max(by: { $0.1 < $1.1 }) {
-                store.saveRequestReadPosition(.init(anchor: anchor.0, distance: Double(top - anchor.1), fallback: Double(top)), for: id)
-            } else if marks.contains(where: { $0.0 == "request-top" }) {
-                // Above the request: the earlier exchanges of the session are in view. They are not kept, so the way
-                // back to this page is to the top of the request, not to an offset that points into whatever is there.
-                store.saveRequestReadPosition(.init(anchor: "request-top", distance: 0, fallback: 0), for: id)
-            } else {
-                store.saveRequestReadPosition(.init(anchor: "request-top", distance: Double(top), fallback: Double(top)), for: id)
-            }
+            let measured = layout()
+            lastLayout = measured
+            store.saveRequestReadPosition(measured.position, for: id)
         }
     }
 }

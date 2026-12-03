@@ -7,6 +7,7 @@ import UIKit
 struct CaretTextView: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
+    @Environment(\.requestScrollCommands) private var requestScrollCommands
     var focused: Binding<Bool>
     let lines: ClosedRange<Int>
     let identifier: String
@@ -62,6 +63,7 @@ struct CaretTextView: UIViewRepresentable {
         view.textColor = enabled ? .label : .secondaryLabel
         view.setEditable(enabled)
         view.lineRange = lines
+        view.scrollCommands = requestScrollCommands
         view.revealTarget = revealTarget
         view.placeholder.text = placeholder
         view.placeholder.font = view.font
@@ -234,6 +236,7 @@ final class InlineTextView: UITextView {
         resignFirstResponder()
     }
 
+    weak var scrollCommands: RequestScrollCommands?
     var lineRange = 1...10
     var revealTarget: InputRevealTarget? {
         didSet {
@@ -372,7 +375,10 @@ final class InlineTextView: UITextView {
     /// Coalesce input, selection and layout changes into one correction after layout settles.
     func requestReveal(resuming: Bool = false) {
         guard isFirstResponder else { return }
-        if resuming { followsCaret = true }
+        if resuming {
+            followsCaret = true
+            scrollCommands?.userMoved()
+        }
         guard followsCaret, !revealQueued else { return }
         revealQueued = true
         DispatchQueue.main.async { [weak self] in

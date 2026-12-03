@@ -295,3 +295,211 @@ final class AskHumanSessionPageUITests: XCTestCase {
         wait("The question becomes seen in its final layout") { (self.command("sample")["seen"] as! [Int]).contains(1) }
     }
 }
+
+extension AskHumanSessionPageUITests {
+    private var largeText: [String] { ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
+
+    private func position(_ element: XCUIElement, at y: CGFloat, top: CGFloat, bottom: CGFloat) {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        func point(_ y: CGFloat) -> XCUICoordinate { origin.withOffset(CGVector(dx: 18, dy: y)) }
+        for _ in 0..<6 {
+            let delta = element.frame.minY - y
+            if abs(delta) < 15 { break }
+            let distance = max(-300, min(300, delta)), center = (top + bottom) / 2
+            point(center + distance / 2).press(forDuration: 0.06, thenDragTo: point(center - distance / 2),
+                                              withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+    }
+
+    func testOrdinaryNoteDeparturePreservesTheNextVisibleNote() throws {
+        launch("noteGroupMixed", opener: "req-note-group-2", extra: largeText + [
+            "-AHEndAfter", "24", "-AHEndHow", "answeredElsewhere", "-AHEndBy", "Mac"
+        ])
+        try checkNoteDeparture(positionedNote: 3, distance: 100) {}
+    }
+
+    func testNoteDeparturePreservesTheNextVisibleNoteInTheSessionVisit() throws {
+        launch("sessionPageWebLimit", opener: note, extra: largeText)
+        command("note|5")
+        command("note|6")
+        members((1...6).map { "req-note-group-\($0)" })
+        try checkNoteDeparture(positionedNote: 2, distance: -30) {
+            command("finish|req-note-group-2")
+            members([1,3,4,5,6].map { "req-note-group-\($0)" })
+        }
+    }
+
+    private func checkNoteDeparture(positionedNote: Int, distance: CGFloat, finish: () -> Void) throws {
+        func header(_ index: Int) -> XCUIElement { element("note-card-time-req-note-group-\(index)") }
+        let top = try XCTUnwrap(app.navigationBarBottom), bottom = element("note-action").frame.minY
+        position(header(positionedNote), at: top + distance, top: top, bottom: bottom)
+        let before = header(3).frame.minY - top, departed = header(2).frame.minY - top
+        XCTAssertLessThan(departed, -4)
+        XCTAssertGreaterThan(before, 15)
+        XCTAssertLessThan(header(3).frame.maxY, bottom - 10)
+        XCTAssertLessThan(header(1).frame.minY - top, -(before - departed), "Restoring note 3 is inside the scroll range")
+        finish()
+        XCTAssertTrue(header(2).waitForNonExistence(timeout: 32))
+        let after = header(3).frame.minY - top
+        print("Surviving note 3: \(before) → \(after) pt")
+        XCTAssertEqual(after, before, accuracy: 2, "Previously visible surviving note 3 keeps its own screen position")
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    private func geometry(_ index: Int) -> [String: Double] {
+        command("geometry|\(index)") as! [String: Double]
+    }
+
+    private func holdNote(_ number: Int) {
+        command("heldNote|\(number)")
+        wait("The inserted body's real web layout must be held", timeout: 40) {
+            self.command("sample")["held"] as? Bool == true
+        }
+    }
+
+    func testNoteInsertedAboveVisibleQuestionKeepsSelectionAndOffset() throws {
+        launch("sessionPageQuestionFirst", opener: question, web: true, extra: largeText + ["-AHReadingPassage", "YES"])
+        let field = element("answer-text-0")
+        let top = try XCTUnwrap(app.navigationBarBottom), barTop = try XCTUnwrap(app.answerBarTop)
+        position(field, at: (top + barTop) / 2, top: top, bottom: barTop)
+        XCTAssertTrue(field.isHittable)
+        field.tap()
+        app.typeText("Keep ")
+        XCTAssertEqual(command("arm|" + question)["mark"] as? String, mark)
+        let heading = app.staticTexts["Passage 1. Which part of the timeout review needs a change?"].firstMatch
+        if heading.frame.minY > top - 4 {
+            position(heading, at: top - 22, top: top, bottom: try XCTUnwrap(app.answerBarTop))
+        }
+        let before = geometry(0)
+        XCTAssertGreaterThan(before["distance"]!, 0, "The first sub-question must cross the visible top")
+        XCTAssertLessThan(before["distance"]!, before["height"]!)
+        XCTAssertGreaterThan(before["maximum"]! - before["top"]!, 40)
+        XCTAssertEqual(command("sample")["mark"] as? String, mark)
+        holdNote(1)
+        members([note, question])
+        command("release")
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let now = self.geometry(0)
+            return now["top"]! > before["top"]! + 25 && abs(now["distance"]! - before["distance"]!) <= 2
+                && abs((now["savedTop"] ?? -1) - now["top"]!) <= 2
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [restored], timeout: 10)
+        let after = geometry(0)
+        print("Insertion question-0: \(before) → \(after)")
+        XCTAssertEqual(after["distance"]!, before["distance"]!, accuracy: 2, "The visible question's signed distance after insertion")
+        XCTAssertGreaterThan(after["top"]!, before["top"]! + 25)
+        XCTAssertEqual(command("sample")["mark"] as? String, mark, "Original first responder, marked range and both selection endpoints")
+        app.typeText("!")
+        XCTAssertEqual((command("sample")["drafts"] as! [String: String])[question], "Keep !")
+    }
+
+    func testPendingRestoreYieldsToAQuestionCaretReveal() throws {
+        launch("sessionPageNotesFirst", opener: note, web: true, extra: ["-AHReadingPassage", "YES"])
+        command("passage")
+        members([note, question])
+        let top = try XCTUnwrap(app.navigationBarBottom), bottom = try XCTUnwrap(app.answerBarTop)
+        let editors = app.textViews.matching(identifier: "answer-text-0").allElementsBoundByIndex
+        let field = try XCTUnwrap(editors.max { $0.frame.minY < $1.frame.minY })
+        position(field, at: bottom - 185, top: top, bottom: bottom)
+        let original = geometry(0)
+        holdNote(2)
+        print("Question editor before focus: \(field.frame), viewport \(top)...\(bottom), reading \(original)")
+        XCTAssertLessThan(field.frame.midY, bottom)
+        XCTAssertTrue(field.isHittable)
+        field.tap()
+        app.typeText("Typing")
+        let typing = geometry(0)
+        print("Focused question editor: \(field.frame), reading \(typing)")
+        XCTAssertGreaterThan(typing["top"]! - original["top"]!, 40, "The keyboard must require an actual caret reveal")
+        command("release")
+        wait("The settled layout records the position requested by the caret") {
+            let now = self.geometry(0)
+            return abs((now["savedTop"] ?? -1) - now["top"]!) <= 2
+        }
+        let after = geometry(0)
+        print("Pending correction vs caret: \(original) → \(typing) → \(after)")
+        XCTAssertEqual(after["distance"]!, typing["distance"]!, accuracy: 2, "The caret owns the passage after release")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertEqual((command("sample")["drafts"] as! [String: String])[question], "Typing")
+    }
+
+    func testMixedRestoreYieldsToNextAndHistory() throws {
+        launch("sessionPageNotesFirst", opener: note, web: true, extra: ["-AHReadingPassage", "YES"])
+        let exchanges = app.descendants(matching: .any).matching(identifier: "session-exchange")
+        let newest = exchanges.element(boundBy: 7)
+        func history() {
+            element("request-menu").tap()
+            let entry = element("request-menu-session-history")
+            XCTAssertTrue(entry.waitForExistence(timeout: 5))
+            entry.tap()
+        }
+        history()
+        XCTAssertTrue(newest.waitForExistence(timeout: 10))
+        newest.tap()
+        let labels = exchanges.allElementsBoundByIndex.map(\.label)
+        command("passage")
+        members([note, question])
+        XCTAssertEqual(exchanges.allElementsBoundByIndex.map(\.label), labels, "The loaded thread belongs to the visit opener")
+        XCTAssertEqual(newest.value as? String, "Expanded")
+        let back = element("session-return")
+        let page = app.scrollViews.firstMatch
+        for _ in 0..<6 where !back.exists { page.swipeDown() }
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 8))
+        let top = try XCTUnwrap(app.navigationBarBottom)
+        let heading = app.staticTexts["Passage 1. Which part of the timeout review needs a change?"].firstMatch
+        position(heading, at: top - 26, top: top, bottom: try XCTUnwrap(app.answerBarTop))
+        let original = geometry(0)
+        XCTAssertGreaterThan(original["distance"]!, 0)
+        holdNote(2)
+        let next = element("next-button")
+        XCTAssertTrue(next.isHittable)
+        next.tap()
+        var previous: Double?
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let y = self.geometry(0)["top"]!
+            defer { previous = y }
+            return abs(y - original["top"]!) > 30 && previous == y
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 8), .completed, "Next must finish its animated scroll")
+        let destination = geometry(0)
+        XCTAssertGreaterThan(abs(destination["top"]! - original["top"]!), 30, "Next must move before the web body is released")
+        command("release")
+        wait("The first inserted body's layout must reach the saved position") {
+            let sample = self.geometry(0)
+            return abs((sample["savedTop"] ?? -1) - sample["top"]!) <= 2
+        }
+        let afterNext = geometry(0)
+        print("Pending correction vs Next: \(original) → \(destination) → \(afterNext)")
+        XCTAssertEqual(afterNext["distance"]!, destination["distance"]!, accuracy: 2, "Next owns the passage after the pending layout settles")
+
+        holdNote(3)
+        history()
+        let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(self.geometry(0)["exchangeY"]! - 8) <= 1
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [revealed], timeout: 8)
+        print("History reveal geometry \(geometry(0)), exchange \(newest.frame), nav \(top)")
+        XCTAssertEqual(geometry(0)["exchangeY"]!, 8, accuracy: 2, "History scrolls to the expanded newest exchange")
+        let historyTop = newest.frame.minY
+        command("release")
+        wait("The settled request must record that history owns the viewport") { self.geometry(0)["savedTop"] == 0 }
+        XCTAssertEqual(newest.value as? String, "Expanded")
+        command("finish|" + note)
+        members(["req-note-group-2", "req-note-group-3", question])
+        XCTAssertEqual(exchanges.allElementsBoundByIndex.map(\.label), labels)
+        XCTAssertEqual(newest.value as? String, "Expanded")
+        print("History exchange: \(historyTop) → \(newest.frame.minY) pt")
+        XCTAssertEqual(newest.frame.minY, historyTop, accuracy: 2, "History keeps its destination after release and opener departure")
+        let first = exchanges.element(boundBy: 0)
+        for _ in 0..<20 where first.frame.minY < top - 4 { page.swipeDown(velocity: .fast) }
+        if exchanges.count == 8 {
+            let start = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            start.press(forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)),
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        wait("The next page uses the original opener's cursor") { self.command("cursors")["values"] as? [String] == ["-", "ex-long-16"] }
+    }
+}

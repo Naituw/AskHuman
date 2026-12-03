@@ -14,7 +14,7 @@ final class SessionPageFixture {
     private let dir: URL
     private let composition = ArrivalCompositionProbe()
     private var armed = false
-    private var holdsHeight: Bool
+    private var heldBodyPrefix: String?
     private var releaseHeight: (() -> Void)?
 
     static func start(store: AppStore, backend: MockBackend, scenario: MockBackend.Scenario, drafts: DraftStore) -> SessionPageFixture? {
@@ -35,7 +35,7 @@ final class SessionPageFixture {
         self.store = store
         self.backend = backend
         self.scenario = scenario
-        holdsHeight = scenario == .sessionPageReading
+        heldBodyPrefix = scenario == .sessionPageReading ? "## A long report" : nil
         dir = URL(fileURLWithPath: "/tmp/ah-session-page-" + token)
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, observer, _, _, _ in
             let fixture = Unmanaged<SessionPageFixture>.fromOpaque(observer!).takeUnretainedValue()
@@ -45,7 +45,7 @@ final class SessionPageFixture {
 
     /// Hold this body at its actual placeholder. Release the renderer's own settled height.
     func hold(_ text: String, settled: Bool, deliver: @escaping () -> Void) -> Bool {
-        guard holdsHeight, text.hasPrefix("## A long report") else { return false }
+        guard let heldBodyPrefix, text.hasPrefix(heldBodyPrefix) else { return false }
         if settled { releaseHeight = deliver }
         return true
     }
@@ -59,6 +59,29 @@ final class SessionPageFixture {
         let parts = command.components(separatedBy: "|")
         var result: [String: Any] = [:]
         switch parts[1] {
+        case "passage": await backend.admitPassageQuestion()
+        case "heldNote":
+            heldBodyPrefix = "Held passage " + parts[2]
+            await backend.admitHeldPassageNote(Int(parts[2])!)
+        case "cursors":
+            result["values"] = await backend.sessionHistoryCalls.map { $0.beforeId ?? "-" }
+        case "geometry":
+            let visit = store.noteVisit!
+            let marker = ArrivalLayout.descendants(of: window).compactMap { $0 as? RequestReadingAnchorView }.first {
+                $0.anchor.owner == visit.question!.id && $0.name == "question-" + parts[2]
+            }!
+            var parent = marker.superview
+            while !(parent is UIScrollView) { parent = parent!.superview }
+            let scroll = parent as! UIScrollView
+            let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            result["top"] = top
+            result["maximum"] = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.top + scroll.adjustedContentInset.bottom
+            result["distance"] = top - marker.convert(marker.bounds, to: scroll).minY
+            result["height"] = marker.bounds.height
+            if let exchange = ArrivalLayout.descendants(of: scroll).compactMap({ $0 as? SessionThreadAnchorView }).first(where: { $0.name == "thread-newest" }) {
+                result["exchangeY"] = exchange.convert(exchange.bounds, to: scroll).minY - top
+            }
+            result["savedTop"] = store.requestReadPosition(for: visit.id)?.fallback
         case "question": await backend.admitSessionQuestion(withPlainBodies: scenario == .sessionPageWebLimit)
         case "note": await backend.admitSessionNote(Int(parts[2])!)
         case "finish": await backend.simulateFinishedElsewhere(requestId: parts[2])
@@ -68,7 +91,7 @@ final class SessionPageFixture {
                 result["mark"] = composition.arm(in: window, identifier: "answer-text-0", selection: NSRange(location: 1, length: 3))
             }
         case "release":
-            holdsHeight = false
+            heldBodyPrefix = nil
             releaseHeight!()
             releaseHeight = nil
         case "sample":
