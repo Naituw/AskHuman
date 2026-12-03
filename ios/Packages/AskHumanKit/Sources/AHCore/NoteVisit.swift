@@ -120,7 +120,8 @@ public struct NoteVisit: Equatable, Sendable {
     /// Retain occupied grants, then offer vacancies to the question and the newest notes.
     /// A visit that has only known notes keeps its shipped candidate list until mixed pages launch.
     private mutating func updateWebIDs() {
-        let candidates = questionID == nil ? members : members.filter { $0.view!.ask!.hasMarkdownBody }
+        // A summary has no body to draw: a retained question can be reconciled with one before its page is retired.
+        let candidates = questionID == nil ? members : members.filter { $0.view?.ask?.hasMarkdownBody == true }
         webIDs.formIntersection(candidates.map(\.id))
         for member in candidates.reversed() {
             if webIDs.count == Self.webLimit { break }
@@ -128,7 +129,8 @@ public struct NoteVisit: Equatable, Sendable {
         }
         if let newest, newest.view != nil {
             lastReadable = newest
-            lastReadableHadWeb = webIDs.contains(newest.id)
+            // Notes that never shared a page with a question draw their last card in the web renderer, as they always did.
+            lastReadableHadWeb = questionID == nil || webIDs.contains(newest.id)
         }
     }
 }

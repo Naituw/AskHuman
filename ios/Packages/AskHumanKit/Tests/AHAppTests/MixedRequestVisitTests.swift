@@ -450,6 +450,28 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertTrue(store.noteVisit!.webIDs.isEmpty)
     }
 
+    func testASummaryOnlyQuestionIsNoGrantCandidate() async {
+        let original = question("q", at: 1)
+        await make([original], mixed: false)
+        store.openFromList(original.id)
+        XCTAssertEqual(store.noteVisit?.webIDs, [original.id])
+        var summary = original
+        summary.view = nil
+        await snapshot([summary])
+        XCTAssertNil(store.noteVisit, "A page whose opener has no full request is retired")
+    }
+
+    func testNotesThatNeverSharedAQuestionDrawTheirLastCardInWebAfterEveryoneLeft() async {
+        let notes = (1...5).map { note("n\($0)", at: Int64($0)) }
+        await make(Array(notes.prefix(4)), mixed: false)
+        store.openFromList(notes[0].id)
+        await snapshot(notes)
+        XCTAssertFalse(store.noteVisit!.webIDs.contains(notes[4].id))
+        await snapshot([])
+        XCTAssertEqual(store.noteVisit!.lastReadable.id, notes[4].id)
+        XCTAssertTrue(store.noteVisit!.lastReadableHadWeb)
+    }
+
     func testQuestionArrivingAfterFourNotesKeepsOccupiedWebSlots() async {
         let notes = (1...4).map { note("n\($0)", at: Int64($0)) }
         let original = question("q", at: 5)
