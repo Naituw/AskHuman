@@ -209,6 +209,9 @@ final class AppEnvironment {
     let push: PushCoordinator
     let launch: LaunchOptions
     let mock: MockBackend?
+    #if DEBUG
+    private(set) var sessionPageFixture: SessionPageFixture?
+    #endif
     /// Pairings found in the keychain on the first launch after an install (they survive deleting the app).
     let leftoverPairings: Int
 
@@ -263,6 +266,11 @@ final class AppEnvironment {
             if let autoAdvance = launch.autoAdvance { suite.set(autoAdvance, forKey: "ah.autoAdvance") }
             if let developerMode = launch.developerMode { suite.set(developerMode, forKey: "ah.developerMode") }
             store = AppStore(backend: backend, drafts: drafts, defaults: suite)
+            #if DEBUG
+            if launch.scenario.isSessionPage {
+                sessionPageFixture = SessionPageFixture.start(store: store, backend: backend, scenario: launch.scenario, drafts: drafts)
+            }
+            #endif
             if let step = launch.trafficStep.flatMap(TrafficReminderStep.init(rawValue:)) { store.trafficReminderStep = step }
             if let hold = launch.advanceHold { store.advanceTiming.hold = .seconds(hold) }
             if let settle = launch.advanceSettle { store.advanceTiming.settle = .seconds(settle) }

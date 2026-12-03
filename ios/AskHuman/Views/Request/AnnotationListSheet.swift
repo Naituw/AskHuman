@@ -98,28 +98,34 @@ private struct AnnotationRowLabel: View {
     }
 }
 
+struct RequestAnnotationSection: Identifiable {
+    let item: InboxItem
+    let composer: AnswerComposer
+    let host: AnnotationHost
+    var id: String { item.id }
+}
+
 struct GroupAnnotationListSheet: View {
-    let cards: [InboxItem]
-    let hosts: NoteAnnotationHosts
+    let sections: [RequestAnnotationSection]
+    let total: Int
     let close: () -> Void
-    @Environment(AppStore.self) private var store
 
     var body: some View {
-        let total = store.notePagePlan.annotationCount
         NavigationStack {
             List {
-                ForEach(cards) { item in
-                    if item.noteMode != .off, store.noteAllowsAnnotations(item),
-                       let composer = store.composer(for: item), !composer.annotations.isEmpty {
-                        let host = hosts[item.id]
-                        Section {
-                            AnnotationListRows(composer: composer, prefix: "annotation-row-\(item.requestId)", canReveal: host.page != nil) { destination in
-                                host.leaveTheList(for: destination)
-                                close()
-                            }
-                        } header: {
-                            Text(verbatim: item.noteTime).accessibilityIdentifier("annotation-section-\(item.requestId)")
+                ForEach(sections) { section in
+                    let item = section.item
+                    Section {
+                        AnnotationListRows(composer: section.composer, prefix: "annotation-row-\(item.requestId)", canReveal: section.host.page != nil) { destination in
+                            section.host.leaveTheList(for: destination)
+                            close()
                         }
+                    } header: {
+                        Group {
+                            if item.view!.ask!.isNote { Text(verbatim: item.noteTime) }
+                            else { Text("Question · \(item.noteTime)") }
+                        }
+                        .accessibilityIdentifier("annotation-section-\(item.requestId)")
                     }
                 }
             }

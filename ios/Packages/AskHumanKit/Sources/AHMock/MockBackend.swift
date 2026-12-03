@@ -61,6 +61,7 @@ public actor MockBackend: RemoteBackend {
         case notes
         case noteInterject
         case noteGroup, noteGroupMixed, noteGroupSingle
+        case sessionPageMixed, sessionPageNotesFirst, sessionPageQuestionFirst, sessionPageWebLimit, sessionPageReading
         /// The note stops accepting replies while the app is in the background.
         case noteOffInBackground
         case noteWake
@@ -88,7 +89,8 @@ public actor MockBackend: RemoteBackend {
 
         var servesNotes: Bool {
             switch self {
-            case .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
+            case .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
+                 .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
             default: return false
             }
         }
@@ -280,6 +282,7 @@ public actor MockBackend: RemoteBackend {
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .away, .awayOn, .annotations, .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
@@ -291,6 +294,8 @@ public actor MockBackend: RemoteBackend {
             case .tall: inbox = MockData.tallMessageOnly(now: date)
             case .links: inbox = MockData.linksOnly(now: date)
             case .gallery: inbox = MockData.galleryOnly(now: date)
+            case .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading:
+                inbox = MockData.sessionPageInbox(scenario)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
             case .noteGroupSingle: inbox = Array(MockData.noteGroupInbox(mixed: false, now: date).prefix(1))
             case .noteGroup, .noteGroupMixed: inbox = MockData.noteGroupInbox(mixed: scenario == .noteGroupMixed, now: date)

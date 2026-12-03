@@ -1,0 +1,68 @@
+import Foundation
+import AHCore
+import AHProtocol
+
+extension MockBackend.Scenario {
+    public var isSessionPage: Bool {
+        switch self {
+        case .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading: true
+        default: false
+        }
+    }
+}
+
+extension MockData {
+    static let sessionPageDate = Date(timeIntervalSince1970: 1_796_112_000)
+    static let sessionWords = ["Juniper", "Willow", "Maple", "Birch", "Plain", ""]
+
+    static func sessionNote(_ number: Int, tall: Bool = false) -> InboxItem {
+        let text = tall ? annotationsTallMessage : sessionWords[number - 1]
+        var item = groupNote(number: number, mode: .interject, minutesAgo: 12 - number, text: text, now: sessionPageDate)
+        if number == 5 { item.view!.ask!.isMarkdown = false }
+        return item
+    }
+
+    static func sessionQuestion(strict: Bool = false, reading: Bool = false) -> InboxItem {
+        let id = "req-session-question"
+        let date = sessionPageDate
+        let origin = sessionNote(1).view!
+        let questions = (reading ? ["First choice", "Last choice"] : ["What should change?"]).map {
+            QuestionView(text: $0, options: [OptionView(text: "Proceed", recommended: false)])
+        }
+        let view = RequestView(
+            id: id, kind: "ask", createdAt: ms(date), agent: origin.agent, project: origin.project,
+            sessionTitle: "Review the timeout", agentKey: origin.agentKey, source: "codex", contentHash: "h-" + id, escalated: strict,
+            ask: AskView(isMarkdown: true, message: MessageView(text: "Cedar", files: []), questions: questions,
+                         selectOnly: strict || reading, single: true, annotatable: !strict)
+        )
+        return items([(homeMacId, "Home MacBook Pro", view, true, 0)], now: date)[0]
+    }
+
+    static func sessionPageInbox(_ scenario: MockBackend.Scenario) -> [InboxItem] {
+        let cards: [InboxItem]
+        switch scenario {
+        case .sessionPageNotesFirst: cards = [sessionNote(1)]
+        case .sessionPageQuestionFirst: cards = [sessionQuestion(strict: true)]
+        case .sessionPageWebLimit: cards = (1...4).map { sessionNote($0) }
+        case .sessionPageReading: cards = [sessionNote(1, tall: true), sessionQuestion(reading: true)]
+        default: cards = [sessionNote(1), sessionQuestion()]
+        }
+        return cards + items([(homeMacId, "Home MacBook Pro", migrationAsk(now: sessionPageDate), true, -3600)], now: sessionPageDate)
+    }
+}
+
+extension MockBackend {
+    public func admitSessionQuestion(withPlainBodies: Bool) {
+        let cards = [MockData.sessionQuestion()] + (withPlainBodies ? [MockData.sessionNote(5), MockData.sessionNote(6)] : [])
+        admitSessionCards(cards)
+    }
+
+    public func admitSessionNote(_ number: Int) { admitSessionCards([MockData.sessionNote(number)]) }
+
+    private func admitSessionCards(_ cards: [InboxItem]) {
+        state.inbox.insert(contentsOf: cards, at: 0)
+        refreshCounts()
+        publish()
+        for item in cards { eventOut.yield(.requestArrived(macId: item.macId, requestId: item.requestId)) }
+    }
+}

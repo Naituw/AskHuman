@@ -288,6 +288,14 @@ struct WebPage: UIViewRepresentable {
         private func report(_ body: Any, settled: Bool) {
             watchdog?.cancel()
             guard let page, let value = (body as? NSNumber)?.doubleValue, value.isFinite else { return }
+            #if DEBUG
+            if let fixture = AppEnvironment.current?.sessionPageFixture,
+               fixture.hold(page.text, settled: settled, deliver: { self.applyHeight(value, to: page, settled: settled) }) { return }
+            #endif
+            applyHeight(value, to: page, settled: settled)
+        }
+
+        private func applyHeight(_ value: Double, to page: WebPage, settled: Bool) {
             let height = CGFloat(min(max(value, 0), Double(WebHeights.limit)))
             logger.notice("\(settled ? "laid out" : "height"): \(Int(height)) pt")
             if abs(page.height - height) > 0.5 { page.height = height }

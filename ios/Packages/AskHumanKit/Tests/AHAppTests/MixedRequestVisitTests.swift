@@ -418,6 +418,38 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertNil(store.adjacentRequest(to: a.id, direction: -1))
     }
 
+    func testNotesThatHaveNeverSharedAQuestionKeepTheirOriginalWebCandidates() async {
+        var notes = (1...5).map { note("n\($0)", at: Int64($0)) }
+        notes[4].view!.ask!.isMarkdown = false
+        await make(notes, mixed: false)
+        store.openFromList(notes[0].id)
+        XCTAssertEqual(store.noteVisit?.webIDs, Set(notes.suffix(4).map(\.id)))
+    }
+
+    func testMixedGrantsFollowDrawableBodiesAndRetainTheDepartingRenderer() async {
+        let notes = (1...4).map { note("n\($0)", at: Int64($0)) }
+        var plain = note("plain", at: 10), empty = note("empty", at: 11), direct = question("q", at: 0)
+        plain.view!.ask!.isMarkdown = false
+        empty.view!.ask!.message.text = "  "
+        direct.view!.ask!.message.text = ""
+        direct.view!.ask!.questions[0].text = "Continue?"
+        await make(notes)
+        store.openFromList(notes[0].id)
+        await snapshot(notes + [plain, empty, direct])
+        XCTAssertEqual(store.noteVisit!.webIDs, Set(notes.map(\.id)))
+        await snapshot([])
+        XCTAssertEqual(store.noteVisit!.lastReadable.id, direct.id)
+        XCTAssertFalse(store.noteVisit!.lastReadableHadWeb)
+
+        await snapshot(notes + [plain, empty, direct])
+        store.inboxPath = []
+        store.openFromList(direct.id)
+        XCTAssertEqual(store.noteVisit!.webIDs, Set(notes.suffix(3).map(\.id) + [direct.id]))
+        await snapshot([])
+        XCTAssertTrue(store.noteVisit!.lastReadableHadWeb)
+        XCTAssertTrue(store.noteVisit!.webIDs.isEmpty)
+    }
+
     func testQuestionArrivingAfterFourNotesKeepsOccupiedWebSlots() async {
         let notes = (1...4).map { note("n\($0)", at: Int64($0)) }
         let original = question("q", at: 5)

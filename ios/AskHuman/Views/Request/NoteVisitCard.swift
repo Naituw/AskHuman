@@ -22,6 +22,7 @@ struct NoteVisitCard: View {
     let composer: AnswerComposer
     let host: AnnotationHost
     let grouped: Bool
+    let escalated: Bool
     let expanded: Bool
     let allowsWeb: Bool
     let ended: Bool
@@ -37,6 +38,7 @@ struct NoteVisitCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: grouped ? 6 : 16) {
             if grouped { header }
+            if escalated, !ended { EscalationNotice(item: item) }
             MessageCard(
                 ask: ask, macId: item.macId,
                 notes: item.noteMode != .off && store.noteAllowsAnnotations(item) && !busy && !ended
