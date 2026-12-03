@@ -560,11 +560,15 @@ struct FailedSubmissionNotice: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Send again") {
+                        PageEditing.commit()
+                        guard let live = store.item(id: item.id) else { return }
+                        let retry = store.captureRetry(live)
                         Task {
-                            do { try await store.retry(item) } catch { store.reportRequestError(error.userMessage, for: item.id) }
+                            do { _ = try await retry() } catch { store.reportRequestError(error.userMessage, for: item.id) }
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(!store.canRetry(item))
                     Button("Discard", role: .destructive) { Task { await store.discardFailure(item) } }
                         .buttonStyle(.bordered)
                 }

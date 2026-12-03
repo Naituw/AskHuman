@@ -12,7 +12,7 @@ struct DirectiveMenu: View {
     let composer: AnswerComposer
     let disabled: Bool
     /// The answer can be sent right now (the Mac is reachable, nothing is still being prepared): a quick reply sends it.
-    let canSend: Bool
+    let canSend: (String) -> Bool
     let onQuickReply: (String) -> Void
     /// The circle is as tall as the row it is in, which is laid out by the answer bar's `ButtonRow` (floating bar only):
     /// the glyph's box takes all the room it is offered. Otherwise it is `BottomBar.rowHeight` across.
@@ -23,7 +23,6 @@ struct DirectiveMenu: View {
             let replies = composer.quickReplies
             if !replies.isEmpty {
                 // Greyed out once every question has an answer: there is nothing left for a reply to answer.
-                let usable = canSend && composer.quickReplyTargets > 0
                 Section("Quick replies") {
                     ForEach(Array(replies.enumerated()), id: \.offset) { index, reply in
                         Button {
@@ -31,7 +30,7 @@ struct DirectiveMenu: View {
                         } label: {
                             Text(verbatim: reply)
                         }
-                        .disabled(!usable)
+                        .disabled(!canSend(reply))
                         .accessibilityIdentifier("quick-reply-\(index)")
                     }
                 }

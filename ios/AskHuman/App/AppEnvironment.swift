@@ -267,7 +267,7 @@ final class AppEnvironment {
             if let developerMode = launch.developerMode { suite.set(developerMode, forKey: "ah.developerMode") }
             store = AppStore(backend: backend, drafts: drafts, defaults: suite)
             #if DEBUG
-            if launch.scenario.isSessionPage {
+            if launch.scenario.isSessionPage || (launch.scenario == .todoPick && UserDefaults.standard.string(forKey: "AHSessionPageFixture") != nil) {
                 sessionPageFixture = SessionPageFixture.start(store: store, backend: backend, scenario: launch.scenario, drafts: drafts)
             }
             #endif

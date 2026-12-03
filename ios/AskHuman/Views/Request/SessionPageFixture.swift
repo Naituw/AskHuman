@@ -13,12 +13,14 @@ final class SessionPageFixture {
     private let scenario: MockBackend.Scenario
     private let dir: URL
     private let composition = ArrivalCompositionProbe()
+    private var upload: CheckedContinuation<Void, Never>?
+    private weak var originalAdd: InlineTextView?
     private var armed = false
     private var heldBodyPrefix: String?
     private var releaseHeight: (() -> Void)?
 
     static func start(store: AppStore, backend: MockBackend, scenario: MockBackend.Scenario, drafts: DraftStore) -> SessionPageFixture? {
-        store.mixedRequestPages = true
+        if scenario.isSessionPage { store.mixedRequestPages = true }
         if scenario == .sessionPageWebLimit {
             let saved = DraftAnnotation(id: 1, start: 0, end: 5, quote: "Cedar", note: "Saved on the question")
             drafts.save(Draft(answers: [DraftAnswer()], annotations: [saved]), key: CachedRequest.key(MockData.homeMacId, "req-session-question"))
@@ -54,11 +56,97 @@ final class SessionPageFixture {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first(where: \.isKeyWindow)!
     }
 
+    private func waitForUploadRelease() async {
+        await withCheckedContinuation { upload = $0 }
+    }
+
     private func runCommand() async {
         let command = try! String(contentsOf: dir.appendingPathComponent("command"), encoding: .utf8)
         let parts = command.components(separatedBy: "|")
         var result: [String: Any] = [:]
         switch parts[1] {
+        case "project": await backend.prepareSessionProject()
+        case "projectQ": await backend.admitProjectQuestion(parts[2], holdList: parts.last == "hold")
+        case "splitProject": await backend.admitSplitProjectQuestions()
+        case "listReady": await backend.releaseProjectList()
+        case "route": await backend.setSessionNoteRoute(parts[2])
+        case "link": await backend.setLink(parts[2] == "on" ? .online : .macOffline, for: MockData.homeMacId)
+        case "ack": await backend.simulateFinished(requestId: parts[2], outcome: .answered)
+        case "refuse": await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, parts[2]), reason: parts[3])
+        case "draft":
+            let item = store.state.inbox.first { $0.requestId == parts[2] }!
+            store.composer(for: item)!.setText(parts[4], question: Int(parts[3])!)
+        case "upload":
+            let item = store.state.inbox.first { $0.requestId == parts[2] }!
+            _ = try! store.composer(for: item)!.addAttachment(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
+            await backend.holdSessionUpload { await self.waitForUploadRelease() }
+        case "releaseUpload":
+            upload!.resume()
+            upload = nil
+            await backend.holdSessionUpload(nil)
+        case "writer":
+            let visit = store.noteVisit!
+            let writer = store.projectPicker(for: visit.id)
+            result["questionSite"] = visit.question.flatMap { store.todoPicker(for: $0)?.isVisible } == true
+            result["visible"] = visit.question.flatMap { store.todoPicker(for: $0)?.isVisible }
+            result["writeable"] = writer?.canWrite
+            result["draft"] = writer?.addText
+            let frozen = store.captureRequestPage(visit, intent: .cancel)
+            result["addCount"] = store.discardSummary(for: frozen, unsavedAnnotationEdits: 0).counts[.addTodoDraft] ?? 0
+        case "trace":
+            let submissions = await backend.submissions
+            result["ids"] = submissions.map(\.requestId)
+            result["texts"] = submissions.map { $0.answers.map { $0.text ?? "" } }
+            result["choices"] = submissions.map { $0.answers.map(\.sel) }
+            result["wake"] = submissions.map(\.wake)
+            result["retries"] = await backend.sessionRetries
+            result["busy"] = store.notePageBusy
+            result["uploadHeld"] = upload != nil
+            result["tick"] = store.sentTick
+            result["receipt"] = store.receipt?.from
+            result["messages"] = Dictionary(uniqueKeysWithValues: store.state.inbox.compactMap { item -> (String, String)? in
+                switch item.state {
+                case .failed(let id, _), .sending(let id, _): return (item.requestId, id)
+                default: return nil
+                }
+            })
+        case "armAdd":
+            let view = ArrivalLayout.descendants(of: window).compactMap { $0 as? InlineTextView }.first {
+                $0.accessibilityIdentifier == "todo-add-field" && $0.isFirstResponder
+            }!
+            precondition(originalAdd == nil)
+            originalAdd = view
+            result["mark"] = composition.arm(in: window, identifier: "todo-add-field", selection: NSRange(location: 1, length: 3))
+        case "measureAdd":
+            let fields = ArrivalLayout.descendants(of: window).compactMap { $0 as? InlineTextView }.filter {
+                $0.accessibilityIdentifier == "todo-add-field"
+            }
+            result["count"] = fields.count
+            result["writes"] = await backend.todoOps.filter { $0.op == "add" }.compactMap(\.text)
+            let root = window.rootViewController!.view!
+            let keyboard = root.convert(root.keyboardLayoutGuide.layoutFrame, to: window)
+            result["keyboardTop"] = keyboard.minY
+            var anchor: UIView = fields.first ?? ArrivalLayout.descendants(of: window).compactMap { $0 as? RequestReadingAnchorView }.first { $0.name == "request-top" }!
+            while !(anchor is UIScrollView) || anchor is UITextView { anchor = anchor.superview! }
+            let scroll = anchor as! UIScrollView
+            result["offset"] = scroll.contentOffset.y
+            result["visibleBottom"] = scroll.convert(scroll.bounds.inset(by: scroll.adjustedContentInset), to: window).maxY
+            if let field = fields.first {
+                let frame = field.convert(field.bounds, to: window)
+                result["field"] = [frame.minX, frame.minY, frame.width, frame.height]
+                result["identity"] = String(describing: ObjectIdentifier(field))
+                result["original"] = originalAdd === field
+                result["first"] = field.isFirstResponder
+                result["mark"] = composition.sample
+                result["text"] = field.text
+                if let selected = field.selectedTextRange {
+                    let caret = field.convert(field.caretRect(for: selected.end), to: window)
+                    result["caretTop"] = caret.minY
+                    result["caretBottom"] = caret.maxY
+                    result["selection"] = [field.offset(from: field.beginningOfDocument, to: selected.start),
+                                           field.offset(from: field.beginningOfDocument, to: selected.end)]
+                }
+            }
         case "passage": await backend.admitPassageQuestion()
         case "heldNote":
             heldBodyPrefix = "Held passage " + parts[2]

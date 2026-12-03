@@ -72,6 +72,52 @@ extension MockBackend {
     public func admitSessionNote(_ number: Int) { admitSessionCards([MockData.sessionNote(number)]) }
 
     #if DEBUG
+    public func prepareSessionProject() {
+        let home = state.macs.firstIndex { $0.id == MockData.homeMacId }!
+        state.macs[home].caps.answerTodos = true
+        state.macs[home].caps.away = true
+        holdsSubmissionAcknowledgements = true
+        publish()
+    }
+
+    public func admitProjectQuestion(_ kind: String, holdList: Bool) {
+        holdProjectList = holdList
+        var item = MockData.sessionQuestion(strict: kind == "strict")
+        switch kind {
+        case "ordinary":
+            item.view!.ask!.quickReplies = ["Proceed as planned"]
+            item.view!.ask!.questions.append(QuestionView(text: "Any other details?", options: []))
+        case "next": item.view!.ask!.whatsNext = true
+        case "strict": break
+        default: preconditionFailure("Unknown project question")
+        }
+        admitSessionCards([item])
+    }
+
+    public func admitSplitProjectQuestions() {
+        var question = MockData.sessionQuestion().view!
+        question.ask!.whatsNext = true
+        var other = question
+        other.id = "req-project-second"
+        other.contentHash = "h-" + other.id
+        admitSessionCards(MockData.items([(MockData.homeMacId, "Home MacBook Pro", question, true, 0),
+                                         (MockData.homeMacId, "Home MacBook Pro", other, true, -30)],
+                                        now: MockData.sessionPageDate))
+    }
+
+    public func setSessionNoteRoute(_ mode: String) {
+        let index = state.inbox.firstIndex { $0.requestId == "req-note-group-1" }!
+        state.inbox[index].view!.ask!.replyMode = mode
+        publish()
+    }
+
+    public func releaseProjectList() {
+        projectListRead!.resume()
+        projectListRead = nil
+    }
+
+    public func holdSessionUpload(_ hold: (@Sendable () async -> Void)?) { beforeUploadReturns = hold }
+
     public func admitPassageQuestion() { admitSessionCards([MockData.passageQuestion()]) }
 
     public func admitHeldPassageNote(_ number: Int) {

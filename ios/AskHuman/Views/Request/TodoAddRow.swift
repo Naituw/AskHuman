@@ -11,26 +11,24 @@ struct TodoAddRow: View {
     static let scrollID = "todo-add"
 
     let picker: RequestTodoPicker
-    /// Where the page scrolls to keep the caret on screen.
-    @State private var reveal = InputRevealTarget()
+    @Environment(\.projectAddHeight) private var editorHeight
+    @Environment(\.projectAddSite) private var site
 
     private let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if picker.isAdding { input } else { line }
-            if picker.addProblem == .tooLong {
-                Text("That todo is too long.")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier("todo-add-problem")
+        Group {
+            if site === picker {
+                Color.clear
+                    .frame(height: editorHeight)
+                    .accessibilityHidden(true)
+                    .background(TodoScrollTarget(key: Self.scrollID))
+                    .anchorPreference(key: ProjectAddSite.self, value: .bounds) { $0 }
+            } else if site == nil {
+                line
             }
         }
         .id(Self.scrollID)
-        .onChange(of: picker.draftClearSerial) { _, _ in
-            if picker.addText.isEmpty { reveal.textView?.clearText() }
-        }
     }
 
     /// "Add todo" as a dashed line, which opens the input.
@@ -53,6 +51,92 @@ struct TodoAddRow: View {
         .buttonStyle(.plain)
         .disabled(!picker.canWrite)
         .accessibilityIdentifier("todo-add-row")
+    }
+}
+
+private struct ProjectAddSite: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let site = nextValue() { value = site }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var projectAddHeight: CGFloat = 0
+    @Entry var projectAddSite: RequestTodoPicker?
+}
+
+/// The site reserves exactly the height of the one native editor, wherever it sits in the scroll content.
+struct ProjectAddEditor: ViewModifier {
+    let picker: RequestTodoPicker?
+    let site: RequestTodoPicker?
+    let disabled: Bool
+    let ended: Bool
+    let reveal: InputRevealTarget
+    let add: () -> Void
+    @State private var height: CGFloat = 0
+    @State private var lastSite: CGRect?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.projectAddHeight, height)
+            .environment(\.projectAddSite, picker?.isAdding == true ? site : nil)
+            .overlayPreferenceValue(ProjectAddSite.self) { anchor in
+                GeometryReader { geometry in
+                    let bounds = anchor.map { geometry[$0] }
+                    if let picker, picker.isAdding, site?.isExpanded == true, let frame = bounds ?? lastSite {
+                        ProjectAddInput(picker: picker, reveal: reveal, add: add)
+                            .frame(width: frame.width)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("project-add-content")).origin } action: { _ in
+                                reveal.geometryChanged()
+                            }
+                            .offset(x: frame.minX, y: frame.minY)
+                            .disabled(disabled)
+                            .endedDimming(ended)
+                    }
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .onChange(of: bounds, initial: true) { _, new in
+                            if let new { lastSite = new }
+                        }
+                }
+            }
+            .coordinateSpace(name: "project-add-content")
+    }
+}
+
+private struct ProjectAddInput: View {
+    let picker: RequestTodoPicker
+    let reveal: InputRevealTarget
+    let add: () -> Void
+    private let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            input
+            if picker.addProblem == .tooLong {
+                Text("That todo is too long.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier("todo-add-problem")
+            }
+        }
+        .onChange(of: ObjectIdentifier(picker)) { _, _ in
+            // An explicit Add or discard finished the previous composition in this same field.
+            if let view = reveal.textView {
+                let saved = picker.addText
+                view.text = saved
+                view.selectedRange = NSRange(location: saved.utf16.count, length: 0)
+                view.updatePlaceholder()
+                view.invalidateIntrinsicContentSize()
+            }
+        }
+        .onChange(of: picker.draftClearSerial) { _, _ in
+            if picker.addText.isEmpty { reveal.textView?.clearText() }
+        }
     }
 
     private var input: some View {
@@ -77,9 +161,7 @@ struct TodoAddRow: View {
             )
             .padding(.vertical, 11)
             .background(InputRevealAnchor(target: reveal, part: .editor))
-            Button {
-                picker.submitAdd()
-            } label: {
+            Button(action: add) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 30))
                     .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))

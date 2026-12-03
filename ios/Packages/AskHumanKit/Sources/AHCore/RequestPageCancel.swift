@@ -22,7 +22,7 @@ public struct RequestPageCancelResult: Sendable {
 }
 
 extension AnswerComposer {
-    func discardCounts(hasTodoDraft: Bool) -> [RequestPageDiscardCategory: Int] {
+    func discardCounts(todoDrafts: Int) -> [RequestPageDiscardCategory: Int] {
         let attachments = answers.flatMap(\.attachments)
         let images = attachments.filter(\.isImage).count
         let counts: [RequestPageDiscardCategory: Int] = [
@@ -31,7 +31,7 @@ extension AnswerComposer {
             .images: images, .files: attachments.count - images,
             .savedAnnotations: annotations.count, .selectedTodos: todoIds.count,
             .armedInstruction: directive == nil ? 0 : 1, .instructionNote: directive?.note.isEmpty == false ? 1 : 0,
-            .addTodoDraft: hasTodoDraft ? 1 : 0
+            .addTodoDraft: todoDrafts
         ]
         return counts.filter { $0.value > 0 }
     }

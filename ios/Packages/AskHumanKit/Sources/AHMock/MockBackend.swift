@@ -245,6 +245,11 @@ public actor MockBackend: RemoteBackend {
     private var submissionRefusals: [String: String] = [:]
     /// Tests can deliver the acknowledgement or an external finish themselves.
     var holdsSubmissionAcknowledgements = false
+    #if DEBUG
+    var holdProjectList = false
+    var projectListRead: CheckedContinuation<Void, Never>?
+    public private(set) var sessionRetries: [String] = []
+    #endif
     var beforeSendingSnapshot: (@Sendable (InboxItem) async -> Void)?
     var beforeUploadReturns: (@Sendable () async -> Void)?
 
@@ -675,6 +680,9 @@ public actor MockBackend: RemoteBackend {
             return false
         }) else { throw BackendError.unknownRequest }
         let item = state.inbox[index]
+        #if DEBUG
+        sessionRetries.append(clientMsgId)
+        #endif
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
         publish()
         if holdsSubmissionAcknowledgements { return }

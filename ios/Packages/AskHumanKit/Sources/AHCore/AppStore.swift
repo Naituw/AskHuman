@@ -259,6 +259,9 @@ public final class AppStore {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private var composers: [String: AnswerComposer] = [:]
     @ObservationIgnored private var confirmComposers: [String: ConfirmComposer] = [:]
+    /// The picker the open visit's one project Add editor writes through, and the card that owns it (that card can have left
+    /// the page already). Tracked, because the page places the editor by it.
+    private var projectPicker: (visit: String, owner: String, picker: RequestTodoPicker)?
     /// The todos a request can be answered with, by inbox item id (memory only; what is picked is the draft's). They are also
     /// what the request page completes, deletes and adds todos through.
     @ObservationIgnored private var todoPickers: [String: RequestTodoPicker] = [:]
@@ -425,7 +428,10 @@ public final class AppStore {
         todos.update(macs: next.macs, foreground: next.foreground)
         todos.update(agents: next.agents)
         developer.update(macs: next.macs)
-        for picker in todoPickers.values { picker.update(mac: next.macs.first { $0.id == picker.macId }) }
+        let visibleList = projectPicker.flatMap { noteVisit(for: $0.visit)?.newest?.id }
+        for (id, picker) in todoPickers {
+            picker.update(mac: next.macs.first { $0.id == picker.macId }, showsList: id == visibleList)
+        }
         let now = Date()
         presentedArrivalIds = presentedArrivalIds.filter { now.timeIntervalSince($0.value) < 600 }
         let liveArrivalIds = Set(next.inbox.map(\.id))
@@ -455,7 +461,7 @@ public final class AppStore {
         for key in confirmComposers.keys where !live.contains(key) && !inboxPath.contains(key) {
             confirmComposers[key] = nil
         }
-        for key in todoPickers.keys where !live.contains(key) && !inboxPath.contains(key) {
+        for key in todoPickers.keys where !live.contains(key) && !inboxPath.contains(key) && key != projectPicker?.owner {
             todoPickers[key] = nil
         }
         taskOptionsArrived()
@@ -966,11 +972,79 @@ public final class AppStore {
         return picker
     }
 
-    func hasTodoDraft(for id: String) -> Bool { todoPickers[id]?.hasDraft == true }
+    /// The writer follows its visit even if the card that opened Add has finished.
+    public func projectPicker(for visitID: String) -> RequestTodoPicker? {
+        projectPicker.flatMap { $0.visit == visitID ? $0.picker : nil }
+    }
+
+    /// Draft owners in card order. A writer whose card left can still finish its project write.
+    public func projectDrafts(for visit: NoteVisit) -> [(owner: String, picker: RequestTodoPicker)] {
+        var owners = visit.members.map(\.id)
+        if let writer = projectPicker, writer.visit == visit.id, !owners.contains(writer.owner) {
+            owners.append(writer.owner)
+        }
+        return owners.compactMap { id in
+            guard let picker = todoPickers[id], picker.hasDraft else { return nil }
+            return (id, picker)
+        }
+    }
+
+    public func bindProjectPicker(for visitID: String) {
+        guard let visit = noteVisit(for: visitID) else { return }
+        let item = visit.newest ?? visit.lastReadable
+        let old = projectPicker
+        let active = old.flatMap { $0.visit == visitID ? $0 : nil }
+        // A move between sites never assigns text to another owner's picker.
+        if active?.picker.hasDraft == true { return }
+        let saved = projectDrafts(for: visit).first { $0.picker.canWrite }
+        if saved == nil, active?.picker.isAdding == true { return }
+
+        let target = saved ?? todoPicker(for: item).map { (owner: item.id, picker: $0) }
+        if let active, target?.picker === active.picker { return }
+        if let saved, let active {
+            let focused = active.picker.addFocused
+            active.picker.addFocusChanged(false)
+            saved.picker.beginAdd()
+            saved.picker.addFocusChanged(focused)
+        }
+        old?.picker.clearTransient()
+        old?.picker.setOnScreen(false)
+        target?.picker.setOnScreen(true)
+        projectPicker = target.map { (visitID, $0.owner, $0.picker) }
+    }
+
+    /// Explicit Add or discard advances the field to the next saved draft.
+    public func projectDraftDidEnd(in visitID: String) {
+        guard let visit = noteVisit(for: visitID) else { return }
+        if visit.notes.isEmpty, let question = visit.question, todoPicker(for: question)?.isVisible != true {
+            projectPicker(for: visitID)?.addFocusChanged(false)
+        }
+        bindProjectPicker(for: visitID)
+    }
+
+    public func leaveProjectPicker(for visitID: String) {
+        guard let picker = projectPicker(for: visitID) else { return }
+        picker.clearTransient()
+        picker.setOnScreen(false)
+        projectPicker = nil
+    }
+
+    func hasTodoDraft(for id: String) -> Bool {
+        if let visit = noteVisit, visit.members.contains(where: { $0.id == id }) { return !projectDrafts(for: visit).isEmpty }
+        return todoPickers[id]?.hasDraft == true
+    }
 
     func discardContents(for visit: NoteVisit) -> [String: [RequestPageDiscardCategory: Int]] {
         let members = Set(visit.members.map(\.id))
-        return composers.filter { members.contains($0.key) }.mapValues { $0.discardCounts(hasTodoDraft: hasTodoDraft(for: $0.key)) }
+        var draftCounts: [String: Int] = [:]
+        for draft in projectDrafts(for: visit) {
+            if let card = members.contains(draft.owner) ? draft.owner : visit.newest?.id {
+                draftCounts[card, default: 0] += 1
+            }
+        }
+        return composers.filter { members.contains($0.key) }.mapValues {
+            $0.discardCounts(todoDrafts: draftCounts[$0.key, default: 0])
+        }
     }
 
     func discardCancelledDraft(for id: String) {
@@ -1030,14 +1104,23 @@ public final class AppStore {
     public func send(
         _ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
     ) async throws {
-        guard !isReservedForPage(item) else { return }
+        _ = try await captureSend(composer, item: item, quickReply: quickReply, noteAction: noteAction)()
+    }
+
+    /// Freeze what the control authorizes before its Task starts. A singleton tap can precede a note arrival.
+    public func captureSend(
+        _ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil, noteAction: AnswerComposer.NoteAction? = nil
+    ) -> @MainActor () async throws -> NotePageSendResult? {
         if let visit = mixedVisit(forQuestion: item.id) {
-            let intent = quickReply.map(RequestPageIntent.preset) ?? .answer
-            _ = await sendPage(captureRequestPage(visit, intent: intent))
-            return
+            let batch = captureRequestPage(visit, intent: quickReply.map(RequestPageIntent.preset) ?? .answer)
+            return { await self.sendPage(batch) }
         }
-        if noteAction != nil && composer.isSending { return }
-        try await send(composer, item: item, quickReply: quickReply, noteAction: noteAction, epoch: requestNavigationEpoch, operation: nil)
+        let epoch = requestNavigationEpoch
+        return {
+            guard !self.isReservedForPage(item), noteAction == nil || !composer.isSending else { return .paused }
+            try await self.send(composer, item: item, quickReply: quickReply, noteAction: noteAction, epoch: epoch, operation: nil)
+            return nil
+        }
     }
 
     func send(
@@ -1176,11 +1259,29 @@ public final class AppStore {
     }
 
     public func retry(_ item: InboxItem) async throws {
-        guard !isReservedForPage(item), case .failed(let message, _) = item.state else { return }
-        if item.submissionAction != "cancel", let visit = mixedVisit(forQuestion: item.id) {
-            _ = await sendPage(captureRequestPage(visit, intent: .retry(clientMsgId: message)))
-        } else {
-            try await retry(message, item: item, epoch: requestNavigationEpoch)
+        _ = try await captureRetry(item)()
+    }
+
+    private func retryBatch(_ item: InboxItem, message: String) -> RequestPageBatch? {
+        guard item.submissionAction != "cancel", let visit = noteVisit, visit.question != nil,
+              !visit.notes.isEmpty, visit.members.contains(where: { $0.id == item.id }) else { return nil }
+        let intent: RequestPageIntent = item.id == visit.questionID ? .retry(clientMsgId: message) : .answer
+        return captureRequestPage(visit, intent: intent)
+    }
+
+    public func canRetry(_ item: InboxItem) -> Bool {
+        guard case .failed(let message, _) = item.state, !isReservedForPage(item) else { return false }
+        return retryBatch(item, message: message).map { pageSendBlock($0) == nil } ?? true
+    }
+
+    public func captureRetry(_ item: InboxItem) -> @MainActor () async throws -> NotePageSendResult? {
+        guard case .failed(let message, _) = item.state else { return { .paused } }
+        if let batch = retryBatch(item, message: message) { return { await self.sendPage(batch) } }
+        let epoch = requestNavigationEpoch
+        return {
+            guard !self.isReservedForPage(item) else { return .paused }
+            try await self.retry(message, item: item, epoch: epoch)
+            return nil
         }
     }
 
