@@ -31,7 +31,7 @@ public struct RequestNavigation: Equatable, Sendable {
         for member in folded { aliases[member] = page }
     }
 
-    mutating func registerRows(_ rows: [NoteGroupRow], visit: NoteVisit?) {
+    mutating func registerRows(_ rows: [RequestPageRow], visit: NoteVisit?) {
         var rowIDs = Dictionary(uniqueKeysWithValues: rows.flatMap { row in row.members.map { ($0.id, row.id) } })
         // A retired opener keeps its current page's slot. A live opener reassigned to a sibling keeps its own row.
         if let visit, visit.admittedIDs.contains(visit.id), let anchor = visit.anchor {

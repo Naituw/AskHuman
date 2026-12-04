@@ -8,7 +8,7 @@ public struct NoteVisitDelta: Equatable, Sendable {
 public struct NoteVisit: Equatable, Sendable {
     public let id: String
     public let epoch: UInt64
-    public var key: NoteGroupKey? { lastReadable.sessionKey }
+    public var key: RequestSessionKey? { lastReadable.sessionKey }
     public private(set) var members: [InboxItem]
     public private(set) var questionID: String?
     /// A question that has shared this visit with notes remains its only possible question.
@@ -37,7 +37,7 @@ public struct NoteVisit: Equatable, Sendable {
     public var isLast: Bool { members.count == 1 }
     public var isEmpty: Bool { members.isEmpty }
 
-    init(opener: InboxItem, row: NoteGroupRow, epoch: UInt64 = 0) {
+    init(opener: InboxItem, row: RequestPageRow, epoch: UInt64 = 0) {
         self.epoch = epoch
         id = opener.id
         let owner = row.representative
@@ -70,7 +70,7 @@ public struct NoteVisit: Equatable, Sendable {
     /// moves to a newcomer only while nobody has chosen one and the slot holds nothing, so that arrivals never take
     /// over a field somebody is using.
     @discardableResult
-    mutating func reconcile(projection: NoteGroupProjection, editing: String? = nil, filled: (String) -> Bool) -> NoteVisitDelta {
+    mutating func reconcile(projection: RequestPageProjection, editing: String? = nil, filled: (String) -> Bool) -> NoteVisitDelta {
         let before = notes.last?.id
         let wasMixed = question != nil
         let rows = projection.rowByMemberID

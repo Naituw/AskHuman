@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor
-final class AskHumanNoteGroupUITests: XCTestCase {
+final class AskHumanNotesPageUITests: XCTestCase {
     private let app = XCUIApplication()
     private var field: XCUIElement { app.textViews["answer-text-0"] }
     private var keyboard: XCUIElement { app.keyboards.firstMatch }
@@ -9,7 +9,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(_ scenario: String = "noteGroup", latency: String = "0.05", inbox: Bool = false, extra: [String] = []) {
+    private func launch(_ scenario: String = "notesPage", latency: String = "0.05", inbox: Bool = false, extra: [String] = []) {
         app.launchArguments = [
             "-AHMock", "YES", "-AHScenario", scenario, "-AHLatency", latency,
             "-AHAutoAdvance", "NO",
@@ -94,7 +94,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertTrue(element("inbox-row-req-migration").exists)
     }
 
-    func testInboxGroupShowsTheNewestPreviewUnreadDotAndOpensTheNewestSlot() throws {
+    func testInboxRowShowsTheNewestPreviewUnreadDotAndOpensTheNewestSlot() throws {
         launch(inbox: true)
         XCTAssertTrue(inboxGroup.label.contains("3 notes"))
         XCTAssertFalse(inboxGroup.label.contains("×"))
@@ -112,7 +112,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertFalse(keyboard.exists)
     }
 
-    func testInboxSwipeAcknowledgesTheWholeGroup() throws {
+    func testInboxSwipeAcknowledgesTheWholeRow() throws {
         launch(inbox: true)
         revealInboxActions()
         let receive = element("swipe-receive-req-note-group-1")
@@ -123,7 +123,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         assertInboxClearedOfNotes()
     }
 
-    func testAnInboxGroupWithADraftKeepsItsReplyAndHasNoReceiveSwipe() throws {
+    func testAnInboxRowWithADraftKeepsItsReplyAndHasNoReceiveSwipe() throws {
         launch()
         tap(card("slot", 2))
         field.typeText("Leave this reply here")
@@ -142,7 +142,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testInboxArrivalUpdatesTheSameRowsCountAndPreview() throws {
-        launch(inbox: true, extra: ["-AHNoteGroupArrival", "10"])
+        launch(inbox: true, extra: ["-AHNoteArrivalDelay", "10"])
         XCTAssertTrue(inboxGroup.label.contains("3 notes"))
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "4 notes"), object: inboxGroup)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 15), .completed)
@@ -151,7 +151,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         try shot("inbox-arrival")
     }
 
-    func testOfflineInboxSwipeRemovesAllGroupMembersForNow() throws {
+    func testOfflineInboxSwipeRemovesAllRowMembersForNow() throws {
         launch(inbox: true, extra: ["-AHLink", "macOffline"])
         revealInboxActions()
         let remove = element("swipe-remove-req-note-group-1")
@@ -262,7 +262,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testNativeNoteEditorSurvivesMemberCountChanges() throws {
-        launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "answer-text-0"])
+        launch("singleNotePage", extra: ["-AHNoteEditorFixture", "answer-text-0"])
         tap(field)
         app.typeText("Keep ")
         try assertCompositionThroughMembershipChanges(in: field, todo: false)
@@ -272,7 +272,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testActiveProjectAddEditorSurvivesPickerReassignment() throws {
-        launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "todo-add-field"])
+        launch("singleNotePage", extra: ["-AHNoteEditorFixture", "todo-add-field"])
         tap(element("todo-add-row"))
         let todo = element("todo-add-field")
         app.typeText("discard me")
@@ -293,7 +293,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testArrivalPreservesTheSingleEditorAndItsKeyboard() {
-        launch("noteGroupSingle", extra: ["-AHNoteGroupArrival", "10"])
+        launch("singleNotePage", extra: ["-AHNoteArrivalDelay", "10"])
         tap(field)
         field.typeText("First")
         XCTAssertFalse(done.exists)
@@ -306,7 +306,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testArrivalKeepsTheKeyboardOnAnEmptyFocusedSingleNote() {
-        launch("noteGroupSingle", extra: ["-AHNoteGroupArrival", "10"])
+        launch("singleNotePage", extra: ["-AHNoteArrivalDelay", "10"])
         tap(field)
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         XCTAssertTrue(card("slot", 5).waitForExistence(timeout: 15))
@@ -331,8 +331,8 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, "Keep writing")
     }
 
-    func testLateCardLeavesTheChosenGroupSlotAndItsTextAlone() {
-        launch(extra: ["-AHNoteGroupArrival", "10"])
+    func testLateCardLeavesTheChosenReplySlotAndItsTextAlone() {
+        launch(extra: ["-AHNoteArrivalDelay", "10"])
         tap(card("slot", 1))
         field.typeText("Hold")
         // The page makes room for the keyboard while it slides in (slowly on some simulators): measure once it is still.
@@ -346,7 +346,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testMixedPageAsksOnceAndSendsAfterWakeConsent() throws {
-        launch("noteGroupMixed")
+        launch("notesPageMixedModes")
         XCTAssertFalse(card("slot", 3).isEnabled)
         tap(card("slot", 2))
         field.typeText("Please check")
@@ -374,7 +374,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
     }
 
     func testArrivalKeepsTheProjectTodoDraftAndItsKeyboard() {
-        launch("noteGroupSingle", extra: ["-AHNoteGroupArrival", "10"])
+        launch("singleNotePage", extra: ["-AHNoteArrivalDelay", "10"])
         tap(element("todo-add-row"))
         let todo = element("todo-add-field")
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))

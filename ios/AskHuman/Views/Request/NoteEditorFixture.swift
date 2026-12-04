@@ -16,7 +16,7 @@ struct NoteEditorFixture: View {
         HStack {
             Button { arm() } label: { Text(verbatim: "Arm") }
                 .accessibilityValue(Text(verbatim: armed))
-            Button { Task { await backend.simulateNoteGroupArrival() } } label: { Text(verbatim: "Admit") }
+            Button { Task { await backend.simulateNoteArrival() } } label: { Text(verbatim: "Admit") }
             Button { Task { await backend.simulateFinishedElsewhere(requestId: "req-note-group-5") } } label: { Text(verbatim: "Finish") }
             Button { Task { await sample() } } label: { Text(verbatim: "Sample") }
                 .accessibilityValue(Text(verbatim: reading))

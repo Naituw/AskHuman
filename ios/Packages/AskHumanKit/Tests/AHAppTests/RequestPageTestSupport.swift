@@ -17,7 +17,7 @@ class RequestPageTestCase: XCTestCase {
     }
 
     func open(_ items: [InboxItem], hold: Bool = true) async {
-        backend = MockBackend(scenario: .noteGroup, latency: 0)
+        backend = MockBackend(scenario: .notesPage, latency: 0)
         if hold { await backend.holdNoteAcknowledgements() }
         await backend.setPageCapabilities()
         await backend.replaceInboxForTest(items)

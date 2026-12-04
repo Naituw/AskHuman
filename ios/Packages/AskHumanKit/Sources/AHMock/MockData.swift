@@ -561,7 +561,7 @@ public enum MockData {
         return items([(homeMacId, "Home MacBook Pro", view, true, offset)], now: now)[0]
     }
 
-    static func noteGroupInbox(mixed: Bool, now: Date) -> [InboxItem] {
+    static func notesPageInbox(mixed: Bool, now: Date) -> [InboxItem] {
         var notes = [
             groupNote(number: 1, mode: .interject, minutesAgo: 6,
                       text: "On it. I will go through the timeout branch of `PairingClient` first.", now: now),

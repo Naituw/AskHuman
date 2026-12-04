@@ -688,7 +688,7 @@ public final class AppStore {
         noteVisit?.id == id ? noteVisit : nil
     }
 
-    public func requestPages(_ items: [InboxItem]) -> NoteGroupProjection {
+    public func requestPages(_ items: [InboxItem]) -> RequestPageProjection {
         projectRequestPages(items, openVisit: noteVisit, hasDraft: hasDraft(for:))
     }
 
@@ -823,7 +823,7 @@ public final class AppStore {
     }
 
     /// Only live composers can have transient attachment work. A closed card can still have a saved draft.
-    public func canReceiveAll(_ row: NoteGroupRow) -> Bool {
+    public func canReceiveAll(_ row: RequestPageRow) -> Bool {
         row.isGroup && row.question == nil && !notePageBusy && !row.hasDraft && !row.isSending && !row.hasFailure
             && state.requestConnection(macId: row.anchor.macId) == .ready
             && row.members.allSatisfy { item in
@@ -1258,13 +1258,13 @@ public final class AppStore {
         return !endedHere && self.item(id: item.id) != nil && state.requestConnection(macId: item.macId) == .macOffline
     }
 
-    func liveRow(matching row: NoteGroupRow) -> NoteGroupRow? {
+    func liveRow(matching row: RequestPageRow) -> RequestPageRow? {
         let current = requestPages(state.inbox).rowByMemberID[row.id]
         return current?.members.map(\.id) == row.members.map(\.id) ? current : nil
     }
 
     /// A list gesture authorizes exactly the row it began on.
-    public func removeForNow(_ row: NoteGroupRow) async {
+    public func removeForNow(_ row: RequestPageRow) async {
         guard let current = liveRow(matching: row), canRemoveForNow(current.anchor) else { return }
         let live = current.members
         removalPrompt = nil

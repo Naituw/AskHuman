@@ -19,7 +19,7 @@ final class MixedRequestVisitTests: XCTestCase {
     }
 
     private func make(_ items: [InboxItem]) async {
-        backend = MockBackend(scenario: .noteGroup, latency: 0)
+        backend = MockBackend(scenario: .notesPage, latency: 0)
         await backend.replaceInboxForTest(items)
         store = AppStore(
             backend: backend, drafts: MemoryDraftStore(), defaults: UserDefaults(suiteName: "ah-pages-" + UUID().uuidString)!

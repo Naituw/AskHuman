@@ -9,7 +9,7 @@ struct InboxRow: View {
     /// The list is a column beside the request (a wide window): the unread dot is where the arrival animation of a new
     /// request lands, so the animation can find it, and it is held back until the bubble has become it (`ArrivalDots`).
     var landsArrival = false
-    var group: NoteGroupRow?
+    var group: RequestPageRow?
     private var memberIDs: Set<String> { group.map { Set($0.members.map(\.id)) } ?? [item.id] }
     private var unread: Bool { group?.unread ?? item.unread }
 

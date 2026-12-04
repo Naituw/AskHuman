@@ -22,7 +22,7 @@ const pages = [
   },
   {
     name: "single-note", test: "AskHumanNoteUITests/testSingleNoteBaseline",
-    scene: "noteGroupSingle", requestID: "req-note-group-1", createdAt: "2026-01-01T11:59:00Z",
+    scene: "singleNotePage", requestID: "req-note-group-1", createdAt: "2026-01-01T11:59:00Z",
   },
 ];
 const settings = {
