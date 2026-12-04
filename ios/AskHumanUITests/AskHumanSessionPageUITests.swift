@@ -1307,6 +1307,25 @@ extension AskHumanSessionPageUITests {
             app.terminate()
         }
     }
+
+    func testFailedNoteCancellationLeavesItsRetryToMore() {
+        launch("sessionPageMixed", opener: note, extra: ["-AHAdvanceHold", "30"])
+        command("project")
+        command("refuse|" + note + "|timeout")
+        command("refuse|" + question + "|timeout")
+        openCancelDialog()
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note, question])
+        wait("Cancel returned both cards") { self.command("trace")["busy"] as? Bool == false }
+        members([note, question])
+        XCTAssertTrue(app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."].firstMatch.exists)
+        XCTAssertEqual(
+            app.staticTexts.matching(identifier: chinese ? "你的回复未送达" : "Your reply was not delivered").count, 1,
+            "Only the question offers its own cancel envelope again: sending the page again would answer it"
+        )
+        element("request-menu").tap()
+        XCTAssertTrue(element("retry-cancellation").waitForExistence(timeout: 5))
+    }
 }
 
 

@@ -28,6 +28,8 @@ struct NoteVisitCard: View {
     let ended: Bool
     let pageBusy: Bool
     let failure: String?
+    /// The failed envelope belongs to a cancellation, which More retries: sending the live page again would answer it.
+    let cancelFailed: Bool
     let focus: Binding<Int?>
     let receive: () -> Void
     let settled: () -> Void
@@ -67,7 +69,7 @@ struct NoteVisitCard: View {
             if let failure {
                 Text(verbatim: failure).font(.footnote).foregroundStyle(.red)
             }
-            if grouped, case .failed = item.state, item.noteReplyRejection == nil {
+            if grouped, case .failed = item.state, item.noteReplyRejection == nil, !cancelFailed {
                 FailedSubmissionNotice(item: item)
                     .disabled(pageBusy)
             }
