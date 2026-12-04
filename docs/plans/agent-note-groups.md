@@ -43,7 +43,7 @@
 | `keydown`（`onKeydown`） | 恰好一个核心 | `group.keyOwner(event)`：页面类的键（⌘F / ⌘G 与查找中的 Esc、⌘W、⌘T）→ 外壳；其余按焦点所在的卡 → 该成员；焦点不在任何卡里 → 外壳。发送键（⌘↵，或 Enter 模式下的 Enter）与输入框里的 Esc，在今天提交逻辑所在的位置交给 `group.handleKey`（H5、H6）——附注编辑器、待办、查找、唤醒确认这些模态处理仍排在它前面；它认领了就不再往下走；输入法组词中不进 `handleKey`（H6 ⑤） |
 | `keyup`、`blur`（⌘ 是否按住，驱动键帽高亮） | 外壳 | 成员不处理（键帽只在外壳的页脚上） |
 | `paste`（`onPaste`） | 恰好一个核心 | 粘贴目标 = 正在写的那条，没有就是最新一条（H11）；其余核心看到事件直接返回 |
-| 文件拖入（`useInboxDrop` → 各核心的 `dropReceiver`） | 恰好一个核心 | 组页上外壳的投递改道到「正在写的那条，没有就最新一条」（H11），不按落点分卡 |
+| 文件拖入（`useInboxDrop` → 各核心的 `dropReceiver`） | 恰好一个核心 | 组页上外壳的投递落在松手时指针下的那张留言卡（第 5 轮起，H11、`request-page.md` S18）；侧栏行与页内无卡处仍改道到「正在写的那条，没有就最新一条」。最初（P2）是不按落点分卡，一律改道 |
 | `selectionchange`、`pointerup`、`click`（`AnnotationLayer`，`document`） | 各成员各自 | 每个成员的层只响应落在**自己卡正文**里的选区（批注根是自己卡里带 `data-annotation-root` 的元素） |
 | `document` 的 `mouseup`（语音） | 不涉及 | 留言本来就停用语音（`speech` 的 `suspended` 含 `isNote`） |
 | `useTodoActions` 的 `document` click | 外壳 | 页末只有一份待办（H12） |
