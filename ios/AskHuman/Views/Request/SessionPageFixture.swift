@@ -216,6 +216,7 @@ final class SessionPageFixture {
             if !armed, store.noteVisit!.members.map(\.requestId).joined(separator: ",") == parts[2] {
                 armed = true
                 result["mark"] = composition.arm(in: window, identifier: "answer-text-0", selection: NSRange(location: 1, length: 3))
+                result["inputLanguage"] = composition.inputLanguage
             }
         case "probe":
             // `probe|start|<request>[|<marker>]` follows a card until `probe|stop|<request>` returns where each commit put it.

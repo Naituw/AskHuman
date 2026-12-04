@@ -231,11 +231,13 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertTrue(element("inbox-row-req-migration").waitForExistence(timeout: 8))
     }
 
-    private func assertCompositionThroughMembershipChanges(in editor: XCUIElement, todo: Bool) {
+    private func assertCompositionThroughMembershipChanges(in editor: XCUIElement, todo: Bool) throws {
         let original = "ceshi@5..10/6..9"
         let arm = app.buttons["Arm"]
         arm.tap()
-        XCTAssertEqual(arm.value as? String, original, "composition must be armed on the original responder before admission")
+        let observation = (arm.value as? String)?.components(separatedBy: ";")
+        XCTAssertEqual(observation?.first, original, "composition must be armed on the original responder before admission")
+        if !todo { try requireEnglishForAccessoryReload(observation?.dropFirst().first) }
 
         func inspect(_ members: [Int], serial: Int) {
             let ids = members.map { "req-note-group-\($0)" }
@@ -259,17 +261,17 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         inspect([1], serial: todo ? 1 : 0)
     }
 
-    func testNativeNoteEditorSurvivesMemberCountChanges() {
+    func testNativeNoteEditorSurvivesMemberCountChanges() throws {
         launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "answer-text-0"])
         tap(field)
         app.typeText("Keep ")
-        assertCompositionThroughMembershipChanges(in: field, todo: false)
+        try assertCompositionThroughMembershipChanges(in: field, todo: false)
         app.typeText("!")
         XCTAssertEqual(field.value as? String, "Keep !")
         _ = action("Interject")
     }
 
-    func testActiveProjectAddEditorSurvivesPickerReassignment() {
+    func testActiveProjectAddEditorSurvivesPickerReassignment() throws {
         launch("noteGroupSingle", extra: ["-AHNoteEditorFixture", "todo-add-field"])
         tap(element("todo-add-row"))
         let todo = element("todo-add-field")
@@ -279,7 +281,7 @@ final class AskHumanNoteGroupUITests: XCTestCase {
         XCTAssertEqual(todo.value as? String, "")
         todo.tap()
         app.typeText("Plan ")
-        assertCompositionThroughMembershipChanges(in: todo, todo: true)
+        try assertCompositionThroughMembershipChanges(in: todo, todo: true)
 
         XCTAssertEqual(todo.value as? String, "Plan ceshi")
         element("add-todo-button").tap()
