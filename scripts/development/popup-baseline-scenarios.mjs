@@ -241,6 +241,36 @@ export function mixedReady(mainWidth, { error = false, bystander = false, noteCo
   ].join(" && ");
 }
 
+export function splitScenarios(lang) {
+  const row = id => `[data-inbox-row="${id}"]`;
+  const late = `${activePane}[data-inbox-request="n3"]`;
+  const count = n => `document.querySelectorAll(".inbox-row").length === ${n}`;
+  const cards = (...ids) => ids.map(id => visible(inVisit(`.ng-head[data-note-member="${id}"]`))).join(" && ");
+  const tag = (id, text) => `${query(`${row(id)} .inbox-kind`)}?.textContent.trim() === ${JSON.stringify(text)}`;
+  const zh = lang === "zh";
+  const question = `${visible(mixedPane)} && ${cards("n1", "n2", questionId)}
+    && ${query(`${mixedPane} .popup-main`)}.getBoundingClientRect().width === 420
+    && ${tag(questionId, zh ? "+2 留言" : "+2 notes")}`;
+  const twoRows = `${count(2)} && ${visible(row(questionId))} && ${visible(row("n3"))}`;
+  const groupTag = tag("n3", zh ? "留言 ×2" : "Notes ×2");
+  const noteGroup = `${visible(late)} && ${cards("n3", "n4")}`;
+  return [
+    { name: "question-selected", ready: `${question} && ${twoRows} && ${groupTag}`, steps: [] },
+    { name: "late-single", ready: `${question} && ${twoRows}`,
+      steps: [click(row("n3")), wait(`${visible(late)} && ${tag("n3", zh ? "留言" : "Note")}`)] },
+    { name: "late-group", ready: `${question} && ${twoRows} && ${groupTag}`,
+      steps: [click(row("n3")), wait(noteGroup)] },
+    { name: "mini-list", ready: `${question} && ${twoRows} && ${groupTag}`, cropTo: ".mini-ring",
+      steps: [click(`${mixedPane} .btn-later`), wait(`${noteGroup} && ${visible(`${late} .btn-later`)}`),
+        click(`${late} .btn-later`), wait(`${twoRows} && ${visible('.inbox-root[data-view="collapsed"][data-settled="yes"] .mini-expand')}`)] },
+    { name: "newer-arrives", ready: `${question} && ${count(1)}`,
+      steps: [evaluate("baselineArrive()"), wait(`${question} && ${twoRows}`)] },
+    { name: "q2-before", ready: `${noteGroup} && ${count(1)}`, steps: [] },
+    { name: "q2-after", ready: `${noteGroup} && ${count(1)}`,
+      steps: [evaluate("baselineArrive()"), wait(`${count(1)} && ${visible(row("q2"))} && ${cards("n3", "n4", "q2")}`)] },
+  ];
+}
+
 export function mixedMiniScenario(lang, noteCount) {
   const bystander = '[data-inbox-request="b"]:not([inert])';
   const entry = `.inbox-entry[data-note-group="${noteCount + 1}"]`;

@@ -85,7 +85,7 @@ interface Live {
   log: string[];
   items: PopupInboxRequest[];
   params: LiveParams;
-  add(index: number): void;
+  add(index: number, sequence?: number): void;
   addQuestion(index: number): void;
   /** The request ended elsewhere: the popup is told as the daemon does (`keepDraft`: the caller went away). */
   end(id: string, keepDraft?: boolean): Promise<void>;
@@ -134,7 +134,10 @@ export function installLiveMock(params: LiveParams, overrides?: LiveOverrides): 
   }
   const live: Live = {
     calls: [], unmocked: [], log: [], items, params, failing: new Map(), sleeping: new Set(), sent: [], latency: 0,
-    add: index => add(overrides?.createNote?.(index) ?? makeNote(index, params)),
+    add(index, sequence) {
+      const note = overrides?.createNote?.(index) ?? makeNote(index, params);
+      add({ ...note, sequence: sequence ?? note.sequence });
+    },
     addQuestion: index => add(overrides?.createQuestion?.(index) ?? question(index)),
     async end(id, keepDraft = false) {
       const at = items.findIndex(item => item.requestId === id);

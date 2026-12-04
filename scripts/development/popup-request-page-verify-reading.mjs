@@ -123,5 +123,44 @@ await runVerification(async client => {
       }
     }
   }
+  for (const [kind, index, sequence, rows] of [
+    ["newer-after-question", 3, 102, ["q1", "n3"]],
+    ["delayed-older-above-question", 1, 1, ["q1"]],
+  ]) {
+    if (fixture && kind !== fixture) continue;
+    const url = new URL("prototype/popup-note-group-live.html", base);
+    url.search = new URLSearchParams({ verify: "", mixed: "", start: "2,q1", paragraphs: "60" });
+    await navigate(url.href);
+    await wait("settled question page", `verify.visit()?.dataset.inboxRequest === "q1" && ${layoutFinished}
+      && verify.content().querySelector('[data-note-member="n2"].note-message')`);
+    await disableAnchoring(client);
+    await evaluate(`(${prepareReading})("middle")`);
+    await paint();
+    await evaluate("verify.armReading()");
+    const before = await evaluate("verify.readReading()");
+    const sidebar = '[...document.querySelectorAll(".inbox-row")].map(row => row.dataset.inboxRow)';
+    assert.deepEqual(await evaluate(sidebar), ["q1"]);
+    await evaluate(`__ng.add(${index}, ${sequence})`);
+    await wait("arrival", kind === "newer-after-question"
+      ? `document.querySelector('[data-inbox-row="n3"]') && ${layoutFinished}`
+      : `verify.content().querySelector('.ng-head[data-note-member="n1"]') && ${layoutFinished}`);
+    await paint();
+    const after = await evaluate("verify.readReading()");
+    assert.deepEqual(await evaluate(sidebar), rows);
+    assert.ok(after.sameContent && after.sameText && after.focused, kind);
+    assert.deepEqual(after.focus, []);
+    const shift = after.y - before.y;
+    if (kind === "newer-after-question") {
+      assert.equal(shift, 0);
+      assert.equal(after.scrollTop, before.scrollTop);
+      assert.deepEqual(after.writes, []);
+      assert.deepEqual(after.roots, before.roots);
+    } else {
+      assert.ok(Math.abs(shift) <= 0.5, `Reading line moved by ${shift} px`);
+      assert.ok(after.scrollTop > before.scrollTop);
+      assert.equal(after.writes.length, 1);
+    }
+    console.log(JSON.stringify({ label: kind, shift, rows, before: before.scrollTop, after: after.scrollTop, writes: after.writes }));
+  }
   assert.deepEqual(failures, [], failures.join("\n"));
 });

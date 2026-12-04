@@ -208,8 +208,9 @@ function rowMembers(id: string) {
 const mounted = computed(() => {
   const ids = new Set<string>();
   const page = noteGroup.page.value;
+  const displayed = view.value === "expanded" ? active.value : null;
   for (const { requestId } of requests.value) {
-    if (visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.memberIds.includes(requestId)) {
+    if (requestId === displayed || visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.memberIds.includes(requestId)) {
       ids.add(requestId);
       // Even when only a hidden card is being prepared, its frame needs the row's core.
       ids.add(noteGroup.rowOf(requestId));
