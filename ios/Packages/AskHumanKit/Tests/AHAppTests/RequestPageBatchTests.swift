@@ -285,6 +285,13 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await snapshot([failed, q, late])
         form(late).setText("Keep on suffix", question: 0)
         form(q).setText("answer", question: 0)
+        store.openNoteSlot(first.id)
+        XCTAssertFalse(store.canRetry(failed), "A failed card must not send the page while its reply is open")
+        let blocked = try await store.captureRetry(failed)()
+        XCTAssertEqual(blocked, .paused)
+        await assertSent([first.requestId])
+        store.collapseNoteSlot()
+        XCTAssertTrue(store.canRetry(failed))
         let perform = store.captureRetry(failed)
         let task = Task { try await perform() }
         await sending(first)
@@ -1215,6 +1222,60 @@ extension RequestPageBatchTests {
 }
 
 extension RequestPageBatchTests {
+    func testOnlyAnExpandedGroupedReplyWithContentTakesThePrimaryButton() async throws {
+        let n = note(1), q = questionCard()
+        await open([n])
+        let reply = form(n)
+        func mode(busy: Bool = false, ended: Bool = false) -> RequestPagePrimaryMode {
+            store.primaryMode(for: store.noteVisit!, picker: nil, busy: busy, ended: ended)
+        }
+
+        reply.setText(" ", question: 0)
+        XCTAssertEqual(mode(), .ordinary, "A single note sends directly")
+        await snapshot([n, q])
+        store.openNoteSlot(n.id)
+        XCTAssertEqual(mode(), .finishReply, "An open reply needs no keyboard focus and preserves spaces")
+        XCTAssertEqual(mode(busy: true), .ordinary)
+        XCTAssertEqual(mode(ended: true), .ordinary)
+        reply.setText("", question: 0)
+        XCTAssertEqual(mode(), .ordinary)
+        reply.replyHasMarkedText = true
+        XCTAssertEqual(mode(), .finishReply, "The input method owns text that is not in the draft yet")
+        reply.replyHasMarkedText = false
+        let file = try reply.addAttachment(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
+        XCTAssertEqual(mode(), .finishReply)
+        store.collapseNoteSlot()
+        XCTAssertEqual(mode(), .ordinary)
+        store.openNoteSlot(n.id)
+        reply.removeAttachment(id: file.id, question: 0)
+        XCTAssertEqual(mode(), .ordinary)
+        reply.setText("leave with this card", question: 0)
+        await snapshot([q])
+        XCTAssertEqual(mode(), .ordinary)
+    }
+
+    func testFinishingAReplyLeavesTheExistingAddTodoDraftNextInLine() async {
+        let first = note(1), second = note(2)
+        await open([first, second])
+        let id = store.noteVisit!.id
+        store.bindProjectPicker(for: id)
+        let picker = store.projectPicker(for: id)!
+        await picker.load()
+        picker.beginAdd()
+        picker.addText = "Review the todo"
+        func mode() -> RequestPagePrimaryMode {
+            store.primaryMode(for: store.noteVisit!, picker: picker, busy: false, ended: false)
+        }
+        XCTAssertEqual(mode(), .addTodo)
+        store.openNoteSlot(first.id)
+        form(first).setText("Keep my reply", question: 0)
+        XCTAssertEqual(mode(), .finishReply)
+        store.collapseNoteSlot()
+        XCTAssertEqual(mode(), .addTodo)
+        XCTAssertEqual(picker.addText, "Review the todo")
+        XCTAssertEqual(form(first).answers[0].text, "Keep my reply")
+    }
+
     func testFoldedProjectDraftsKeepTheirOwnersAndResumeInDisplayOrder() async {
         let q = questionCard(), other = pageQuestion("other", at: 20, macId: mac), n = note(1)
         for (add, noteLeaves) in [(false, false), (true, true)] {

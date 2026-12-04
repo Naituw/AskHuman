@@ -72,12 +72,10 @@ final class AskHumanSessionPageUITests: XCTestCase {
         return bodies
     }
 
-    @discardableResult
-    private func armNote(_ initial: [String]) -> String? {
+    private func armNote(_ initial: [String]) {
         app.typeText("Keep ")
         let armed = command("arm|" + initial.joined(separator: ","))
         XCTAssertEqual(armed["mark"] as? String, mark, "Arm the original note responder before releasing membership")
-        return armed["inputLanguage"] as? String
     }
 
     private func checkNote(_ ids: [String]) {
@@ -92,10 +90,41 @@ final class AskHumanSessionPageUITests: XCTestCase {
         }
     }
 
+    func testDoneReplacesSendInThePageBarWhileWritingANoteReply() throws {
+        launch("sessionPageQuestionFirst", opener: question)
+        showQuestionSend()
+        tapInPage(element("option-0-0"))
+        XCTAssertTrue(element("send-button").isEnabled)
+        command("note|1")
+        members([note, question])
+        tapInPage(element("note-slot-" + note))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("Keep the timeout check")
+        let done = app.buttons["note-reply-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        let input = command("replyInput")
+        XCTAssertEqual(input["text"] as? String, "Keep the timeout check", "The probe must find the focused native reply")
+        try recordBoard("reply-finish")
+        XCTAssertFalse(element("send-button").exists, "Send must give its place to Done; focused editor has accessory: \(String(describing: input["hasAccessory"]))")
+        XCTAssertEqual(input["hasAccessory"] as? Bool, false)
+        XCTAssertEqual(done.label, chinese ? "完成" : "Done")
+        XCTAssertEqual(command("arm|" + [note, question].joined(separator: ","))["mark"] as? String, "ceshi@22..27/23..26")
+        let annotations = element("annotations-button")
+        XCTAssertEqual(done.frame.midY, annotations.frame.midY, accuracy: 2, "Done belongs to the page bar, beside annotations")
+        done.tap()
+        let bubble = element("note-bubble-" + note)
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        XCTAssertTrue(bubble.label.contains("Keep the timeout checkceshi"), bubble.label)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element("send-button").exists)
+        XCTAssertFalse(done.exists)
+        XCTAssertEqual(command("trace")["ids"] as? [String], [])
+    }
+
     func testQuestionArrivesDuringMarkedNoteEditing() throws {
         launch("sessionPageNotesFirst", opener: note)
         app.textViews["answer-text-0"].tap()
-        try requireEnglishForAccessoryReload(armNote([note]))
+        armNote([note])
         command("question")
         checkNote([note, question])
         element("note-reply-done").tap()
@@ -116,7 +145,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         element("note-slot-" + note).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        try requireEnglishForAccessoryReload(armNote([note, question]))
+        armNote([note, question])
         command("finish|" + question)
         checkNote([note])
         XCTAssertTrue(element("note-action").exists)
@@ -127,7 +156,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         for _ in 0..<10 {
             let top = (app.navigationBarBottom ?? 0) + 8
             // The floating bar of iOS 26 carries its hint or connection strip above the panel; the page ends above all of it.
-            let bar = ["hint-jump", "hint-remove", "request-hint", "request-connection", "directive-panel", "send-button", "next-button", "note-action"]
+            let bar = ["hint-jump", "hint-remove", "request-hint", "request-connection", "directive-panel", "send-button", "next-button", "note-action", "note-reply-done", "add-todo-button"]
                 .map(element).filter(\.exists).min { $0.frame.minY < $1.frame.minY }!
             let bottom = bar.frame.minY - 12
             if control.exists, control.isHittable, (top...bottom).contains(control.frame.midY) {
@@ -1128,6 +1157,7 @@ extension AskHumanSessionPageUITests {
             let second = "req-note-group-2"
             command("note|2")
             command("draft|" + second + "|0|a live note")
+            element("note-reply-done").tap()
             command("projectQ|ordinary")
             members([note, second, question])
             showQuestionSend()
@@ -1158,6 +1188,8 @@ extension AskHumanSessionPageUITests {
         members([note, second, question])
         command("draft|" + question + "|0|answer")
         command("draft|" + second + "|0|reply")
+        XCTAssertFalse(element("quick-reply-menu").isEnabled)
+        element("note-reply-done").tap()
         command("refuse|" + second + "|timeout")
         showQuestionSend()
         element("send-button").tap()
@@ -1213,6 +1245,7 @@ extension AskHumanSessionPageUITests {
         tapInPage(element("option-0-0"))
         XCTAssertTrue(element("send-button").isEnabled)
         command("draft|" + note + "|0|keep this reply")
+        element("note-reply-done").tap()
         command("route|wake")
         XCTAssertTrue(app.staticTexts[chinese ? "发送这条回复会唤醒 Agent。" : "Sending this reply would wake the agent."].waitForExistence(timeout: 5))
         XCTAssertFalse(element("send-button").isEnabled)
@@ -1227,6 +1260,7 @@ extension AskHumanSessionPageUITests {
         members([note, question])
         command("draft|" + question + "|0|answer")
         command("upload|" + note)
+        element("note-reply-done").tap()
         showQuestionSend()
         element("send-button").tap()
         wait("The first note is uploading before its envelope") { self.command("trace")["uploadHeld"] as? Bool == true }

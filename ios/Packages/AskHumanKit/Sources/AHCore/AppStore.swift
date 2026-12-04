@@ -1321,12 +1321,15 @@ public final class AppStore {
 
     public func canRetry(_ item: InboxItem) -> Bool {
         guard case .failed(let message, _) = item.state, !isReservedForPage(item) else { return false }
-        return retryBatch(item, message: message).map { pageSendBlock($0) == nil } ?? true
+        return retryBatch(item, message: message).map { !finishesOpenReply(in: noteVisit!) && pageSendBlock($0) == nil } ?? true
     }
 
     public func captureRetry(_ item: InboxItem) -> @MainActor () async throws -> NotePageSendResult? {
         guard case .failed(let message, _) = item.state else { return { .paused } }
-        if let batch = retryBatch(item, message: message) { return { await self.sendPage(batch) } }
+        if let batch = retryBatch(item, message: message) {
+            guard !finishesOpenReply(in: noteVisit!) else { return { .paused } }
+            return { await self.sendPage(batch) }
+        }
         let epoch = requestNavigationEpoch
         return {
             guard !self.isReservedForPage(item) else { return .paused }

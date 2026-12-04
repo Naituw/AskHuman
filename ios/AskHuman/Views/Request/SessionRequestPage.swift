@@ -302,17 +302,17 @@ struct SessionRequestPage: View {
     private func bar(_ owner: InboxItem, picker: RequestTodoPicker?, sectionCount: Int) -> some View {
         let composer = store.composer(for: owner)!
         let connection = store.state.requestConnection(macId: owner.macId)
-        let addsTodo = picker?.hasDraft == true && !busy && !ended
+        let mode = store.primaryMode(for: visit, picker: picker, busy: busy, ended: ended)
         // The departing route still draws its own footer after the store has selected a neighboring visit.
         let plan = NotePagePlan(members: visit.notes, composer: store.composer(for:), allowsAnnotations: store.noteAllowsAnnotations)
         let allows = !composer.ask.isNote || (owner.noteMode != .off && store.noteAllowsAnnotations(owner))
         let count = visit.isGroup ? sectionCount : composer.annotations.count
         let canList = visit.isGroup ? count > 0 : allows
-        if composer.ask.isNote, !addsTodo {
+        if composer.ask.isNote, mode != .addTodo {
             NoteActionBar(
                 annotationCount: count, uploadProgress: visit.isGroup ? plan.uploadProgress : composer.uploadProgress,
                 isPreparingAttachments: visit.isGroup ? plan.isPreparingAttachments : composer.isPreparingAttachments,
-                isAll: plan.isAll,
+                finishesReply: mode == .finishReply, isAll: plan.isAll,
                 action: visit.isEmpty ? composer.noteAction(mode: owner.noteMode, allowsAnnotations: allows) : plan.action,
                 allowsAnnotations: canList, busy: busy, ended: ended, connection: connection,
                 onPress: primaryAction, onAnnotations: showAnnotations
@@ -320,7 +320,7 @@ struct SessionRequestPage: View {
         } else {
             SendBar(
                 item: owner, composer: composer, moreBelow: !composer.ask.isNote && tracker.moreBelow, ended: ended, connection: connection,
-                picker: picker, addsTodo: addsTodo, allowsAnnotations: canList, pageBusy: busy,
+                picker: picker, mode: mode, allowsAnnotations: canList, pageBusy: busy,
                 uploadProgress: plan.uploadProgress ?? composer.uploadProgress,
                 allowsSend: { intent in
                     if !composer.ask.isNote, visit.isGroup {
@@ -432,7 +432,8 @@ struct SessionRequestPage: View {
     }
 
     private func send(_ composer: AnswerComposer, item: InboxItem, quickReply: String? = nil) {
-        if store.projectPicker(for: visit.id)?.hasDraft == true { return }
+        guard let current = store.noteVisit(for: visit.id),
+              store.primaryMode(for: current, picker: store.projectPicker(for: current.id), busy: busy, ended: ended) == .ordinary else { return }
         PageEditing.commit()
         stopped = nil
         let submit = store.captureSend(composer, item: item, quickReply: quickReply)
@@ -449,9 +450,16 @@ struct SessionRequestPage: View {
 
     private func primaryAction() {
         guard let current = store.noteVisit(for: visit.id), let owner = current.newest, !store.isSubmittingPage(current.id) else { return }
-        if store.projectPicker(for: current.id)?.hasDraft == true {
+        switch store.primaryMode(for: current, picker: store.projectPicker(for: current.id), busy: busy, ended: ended) {
+        case .finishReply:
+            PageEditing.commit()
+            store.collapseNoteSlot()
+            focused = nil
+            return
+        case .addTodo:
             addTodo(revealProblem: true)
             return
+        case .ordinary: break
         }
         let form = store.composer(for: owner)!
         if form.ask.isNote {

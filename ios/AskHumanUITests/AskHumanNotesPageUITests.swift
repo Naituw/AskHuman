@@ -41,7 +41,7 @@ final class AskHumanNotesPageUITests: XCTestCase {
         for _ in 0..<6 {
             let top = app.navigationBarBottom ?? 0
             // Stay clear of the bar: the page fades out under it.
-            let foot = element("note-action").frame.minY - 12
+            let foot = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["note-action", "note-reply-done", "add-todo-button"])).firstMatch.frame.minY - 12
             if control.exists, control.isHittable, control.frame.midY > top, control.frame.midY < foot {
                 control.tap()
                 return
@@ -186,6 +186,8 @@ final class AskHumanNotesPageUITests: XCTestCase {
         XCTAssertFalse(done.exists)
         field.typeText("Keep retries")
         XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertFalse(element("note-action").exists)
+        XCTAssertEqual(done.label, "Done")
         try shot("typing")
         done.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
@@ -235,9 +237,7 @@ final class AskHumanNotesPageUITests: XCTestCase {
         let original = "ceshi@5..10/6..9"
         let arm = app.buttons["Arm"]
         arm.tap()
-        let observation = (arm.value as? String)?.components(separatedBy: ";")
-        XCTAssertEqual(observation?.first, original, "composition must be armed on the original responder before admission")
-        if !todo { try requireEnglishForAccessoryReload(observation?.dropFirst().first) }
+        XCTAssertEqual(arm.value as? String, original, "composition must be armed on the original responder before admission")
 
         func inspect(_ members: [Int], serial: Int) {
             let ids = members.map { "req-note-group-\($0)" }
@@ -326,7 +326,7 @@ final class AskHumanNotesPageUITests: XCTestCase {
         // The opener ends elsewhere while the second card has the keyboard.
         XCTAssertTrue(app.staticTexts["Note · no reply needed"].waitForExistence(timeout: 18))
         XCTAssertTrue(keyboard.exists)
-        XCTAssertTrue(done.waitForNonExistence(timeout: 3), "The singleton editor removes its group-only keyboard accessory")
+        XCTAssertTrue(done.waitForNonExistence(timeout: 3), "The singleton page returns to its ordinary primary action")
         field.typeText(" writing")
         XCTAssertEqual(field.value as? String, "Keep writing")
     }

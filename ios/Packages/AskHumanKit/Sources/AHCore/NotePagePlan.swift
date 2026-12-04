@@ -1,5 +1,10 @@
 import AHProtocol
 
+/// Local editing actions take the place of the page's ordinary primary action.
+public enum RequestPagePrimaryMode: Equatable {
+    case ordinary, finishReply, addTodo
+}
+
 /// The bar reads the whole page. Each send step still belongs to a single request.
 public struct NotePagePlan: Equatable, Sendable {
     public struct Step: Equatable, Sendable {
