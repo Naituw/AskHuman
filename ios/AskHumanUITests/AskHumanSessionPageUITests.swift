@@ -427,7 +427,8 @@ final class AskHumanSessionPageUITests: XCTestCase {
         XCTAssertTrue((field.value as? String)?.contains("unsaved") == true)
         XCTAssertFalse(more.exists && more.isHittable, "A dirty annotation editor covers the page's More button")
         element("annotation-cancel").tap()
-        XCTAssertTrue(app.buttons[chinese ? "继续编辑" : "Keep editing"].waitForExistence(timeout: 4),
+        // iOS 26 shows the question as a popover without its "Keep editing" button; "Discard" is in both presentations.
+        XCTAssertTrue(app.buttons[chinese ? "放弃" : "Discard"].waitForExistence(timeout: 4),
                       "The editor owns the uncommitted text")
     }
 
@@ -1107,7 +1108,21 @@ extension AskHumanSessionPageUITests {
         let cancel = app.buttons[cancelTitle].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 4))
         cancel.tap()
-        XCTAssertTrue(cancelDialog.buttons[keepTitle].waitForExistence(timeout: 5))
+        // The destructive button is left out while the page cannot be cancelled, so wait for the dialog itself.
+        XCTAssertTrue(cancelDialog.waitForExistence(timeout: 5))
+    }
+
+    /// Keeps the request. iOS 18 shows the dialog as an action sheet with a "Keep it" button; iOS 26 anchors it to the
+    /// page as a popover that has no cancel button, and a tap outside it keeps the request. The tap lands in the
+    /// margin beside the popover, above the keyboard.
+    private func keepDialog() {
+        let keep = cancelDialog.buttons[keepTitle]
+        if keep.exists {
+            keep.tap()
+        } else {
+            app.otherElements["PopoverDismissRegion"].coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+        }
+        wait("The dialog went away") { !self.cancelDialog.exists }
     }
 
     private func summaryText() -> String {
@@ -1152,10 +1167,9 @@ extension AskHumanSessionPageUITests {
             ? "将取消 1 个提问。 将把 2 条留言标为已收到。 同时丢弃留言回复 1 条、已选选项 1 个、文字答案 1 段、图片 1 张、文件 1 个、已保存的附注 2 条、已选待办 1 项、已选指令 1 条、指令附言 1 条和待办草稿 1 份。"
             : "1 question will be cancelled. 2 notes will be marked as received. Also discard 1 note reply, 1 selected option, 1 text answer, 1 image, 1 file, 2 saved annotations, 1 selected todo, 1 armed instruction, 1 instruction note, and 1 todo draft."
         XCTAssertEqual(message, expected)
-        XCTAssertTrue(cancelDialog.buttons[keepTitle].isHittable)
         XCTAssertTrue(cancelDialog.buttons[cancelTitle].isHittable)
         try recordCancel("filled-discard-summary")
-        cancelDialog.buttons[keepTitle].tap()
+        keepDialog()
         XCTAssertEqual(command("sample")["mark"] as? String, mark, "Keep preserves the original responder, marked range and both selection endpoints")
         XCTAssertEqual(command("cancelDrafts") as NSDictionary, before, "Keep preserves replies, selections, saved annotations and draft save times")
         _ = trace([])
@@ -1189,7 +1203,7 @@ extension AskHumanSessionPageUITests {
         command("link|off")
         wait("The confirmed members went offline") { self.command("trace")["ready"] as? Bool == false }
         let destructive = cancelDialog.buttons[cancelTitle]
-        if destructive.exists && destructive.isEnabled { destructive.tap() } else { cancelDialog.buttons[keepTitle].tap() }
+        if destructive.exists && destructive.isEnabled { destructive.tap() } else { keepDialog() }
         _ = trace([])
         element("request-menu").tap()
         XCTAssertTrue(element("request-menu-remove").waitForExistence(timeout: 5), "An offline Mac offers to remove the page for now")
@@ -1210,7 +1224,7 @@ extension AskHumanSessionPageUITests {
         openCancelDialog()
         let destructive = cancelDialog.buttons[cancelTitle]
         XCTAssertFalse(destructive.exists && destructive.isEnabled, "A page that is still sending cannot start a second cancellation")
-        cancelDialog.buttons[keepTitle].tap()
+        keepDialog()
         _ = trace([note])
         command("ack|" + note)
         _ = trace([note, question])
