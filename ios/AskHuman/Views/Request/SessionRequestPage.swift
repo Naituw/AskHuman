@@ -178,6 +178,13 @@ struct SessionRequestPage: View {
         allowsWeb(item) && MessageCard.drawnByWebPage(item.view!.ask!, launch: launch)
     }
 
+    /// A card arrives with a fade where it stands and leaves at once. The cards' layout is never animated, so a change of
+    /// members moves the other cards in one layout pass, the same pass in which `RequestScrollPosition` puts the reader back.
+    /// An animated layout would disagree with the restored offset on every frame in between.
+    private var cardTransition: AnyTransition {
+        reduceMotion ? .identity : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25)), removal: .identity)
+    }
+
     private func content(_ picker: RequestTodoPicker?) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if representative.view!.ask!.isNote {
@@ -202,7 +209,6 @@ struct SessionRequestPage: View {
                         }
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: cards.map(\.id))
                 .padding(.bottom, representative.view!.ask!.isNote ? 16 : 0)
                 if let picker, representative.view!.ask!.isNote || (visit.notes.isEmpty && usesNoteSite(picker)) {
                     TodoAddRow(picker: picker)
@@ -232,7 +238,7 @@ struct SessionRequestPage: View {
                 inputTarget: { inputs.target(RequestInput(requestID: item.id, subquestion: $0)) },
                 annotations: host, onSettled: { settled(item) }
             )
-            .transition(.opacity)
+            .transition(cardTransition)
         } else {
             NoteVisitCard(
                 item: item, ask: ask, composer: composer, host: host,
@@ -242,7 +248,7 @@ struct SessionRequestPage: View {
                 failure: failure(for: item), focus: noteFocus(for: item.id),
                 receive: { send(item, action: .received) }, settled: { settled(item) }
             )
-            .transition(.opacity)
+            .transition(cardTransition)
             .onChange(of: item.noteReplyRejection) { _, rejection in
                 if rejection == .needsWake, visit.isLast, !store.notePageBusy, wake == nil {
                     wake = .card(item.id)
