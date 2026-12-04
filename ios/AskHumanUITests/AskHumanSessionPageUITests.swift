@@ -1374,4 +1374,19 @@ extension AskHumanSessionPageUITests {
         members([note, question])
         XCTAssertLessThanOrEqual(placesAfterQuiet(of: question).count, 2, "The question moved once, not through the places between")
     }
+
+    func testNoteWithAWebBodyArrivingAboveTheReaderLeavesTheQuestionWhereItIsWhileItLoads() throws {
+        launch("sessionPageQuestionFirst", opener: question, web: true, extra: largeText + ["-AHReadingPassage", "YES"])
+        let top = try XCTUnwrap(app.navigationBarBottom), barTop = try XCTUnwrap(app.answerBarTop)
+        position(element("answer-text-0"), at: (top + barTop) / 2, top: top, bottom: barTop)
+        let heading = app.staticTexts["Passage 1. Which part of the timeout review needs a change?"].firstMatch
+        if heading.frame.minY > top - 4 { position(heading, at: top - 22, top: top, bottom: barTop) }
+        XCTAssertGreaterThan(geometry(0)["distance"]!, 0, "The first sub-question crosses the visible top: it is the reader's passage")
+        command("probe|start|" + question + "|question-0")
+        holdNote(1)
+        members([note, question])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        command("release")
+        XCTAssertEqual(placesAfterQuiet(of: question).count, 1, "The question never leaves its place, while the body is held or after it is laid out")
+    }
 }
