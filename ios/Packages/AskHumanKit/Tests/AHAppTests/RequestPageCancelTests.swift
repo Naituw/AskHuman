@@ -272,13 +272,36 @@ final class RequestPageCancelTests: RequestPageTestCase {
         let result = await store.cancelPage(capture(.cancel))
         let retry = try XCTUnwrap(result.survivors)
         await snapshot(store.state.inbox + [late])
-        XCTAssertTrue(store.hasUnfinishedCancellation(retry))
+        XCTAssertNotNil(store.cancellationRetry(retry))
         await backend.simulateFinishedElsewhere(requestId: a.requestId)
         await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
-        XCTAssertFalse(store.hasUnfinishedCancellation(retry), "A late note cannot keep a finished cancellation retry available")
+        XCTAssertNil(store.cancellationRetry(retry), "A late note cannot keep a finished cancellation retry available")
         XCTAssertEqual(store.noteVisit?.members, [])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late])
         XCTAssertNil(store.receipt)
+    }
+
+    func testCancellationRetryReleasesALiveSurvivorReclassifiedOntoTheSibling() async throws {
+        var first = note(1), reclassified = note(2), q = questionCard()
+        first.view!.sequence = 1
+        reclassified.view!.sequence = 20
+        await open([first, reclassified, q], hold: false)
+        form(reclassified).setText("Still mine", question: 0)
+        for member in [reclassified, q] { await backend.failSubmission(id: member.id, reason: "refused") }
+        let pass = await store.cancelPage(capture(.cancel))
+        let confirmed = try XCTUnwrap(pass.survivors)
+        XCTAssertEqual(confirmed.ids, [reclassified.id, q.id])
+        q = store.item(id: q.id)!
+        q.view!.sequence = 10
+        await snapshot([q, store.item(id: reclassified.id)!])
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [q.id])
+        let retry = try XCTUnwrap(store.cancellationRetry(confirmed))
+        XCTAssertEqual(retry.ids, [q.id])
+        let result = await store.cancelPage(retry)
+        XCTAssertNil(result.survivors)
+        await assertSent([first.requestId, reclassified.requestId, q.requestId, q.requestId])
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
+        XCTAssertEqual(form(reclassified).answers[0].text, "Still mine")
     }
 
     func testRetryIsScopedToConfirmedSurvivors() async throws {

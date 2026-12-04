@@ -59,13 +59,15 @@ struct RequestScreen: View {
     /// request names its session. Made while the page is worked out, so that the first frame has the thread's place.
     private var history: RequestHistory? { historyHolder.history(for: store.displayItem(id: id), store: store) }
 
+    private var errorOwner: String { store.requestPageErrorOwner(for: id) }
+
     private var menuItem: InboxItem? {
         let visit = store.noteVisit(for: id)
-        return visit?.question ?? visit?.anchor ?? store.displayItem(id: id)
+        return visit.map { $0.question ?? $0.anchor ?? $0.lastReadable } ?? store.displayItem(id: id)
     }
 
     private var retry: RequestPageBatch? {
-        cancellationResult?.survivors.flatMap { store.hasUnfinishedCancellation($0) ? $0 : nil }
+        cancellationResult?.survivors.flatMap(store.cancellationRetry)
     }
 
     private var pageToCancel: NoteVisit? {
@@ -122,7 +124,7 @@ struct RequestScreen: View {
             switch target {
             case .single(let confirm):
                 Button("Cancel request", role: .destructive) {
-                    Task { do { try await confirm() } catch { store.reportRequestError(error.userMessage, for: id) } }
+                    Task { do { try await confirm() } catch { store.reportRequestError(error.userMessage, for: errorOwner) } }
                 }
             case .page(let batch, _):
                 Button("Cancel request", role: .destructive) { runCancellation(batch) }
@@ -154,22 +156,22 @@ struct RequestScreen: View {
             titleVisibility: .visible
         ) {
             Button("Remove for now") {
-                guard let item = menuItem else { return }
+                guard let item = menuItem, let row = store.requestPages(store.state.inbox).rowByMemberID[item.id] else { return }
                 PageEditing.commit()
                 Task { @MainActor in
                     // Let native editors publish their final composition before the form is saved.
                     await Task.yield()
-                    await store.removeForNow(item)
+                    await store.removeForNow(row)
                 }
             }
             Button("Keep it", role: .cancel) {}
         } message: {
             Text("Your Mac is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your Mac is back, it shows up here again. Your draft is kept.")
         }
-        .alert("Could not send", isPresented: Binding(get: { store.requestErrors[id] != nil }, set: { if !$0 { store.clearRequestError(for: id) } })) {
+        .alert("Could not send", isPresented: Binding(get: { store.requestErrors[errorOwner] != nil }, set: { if !$0 { store.clearRequestError(for: errorOwner) } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(store.requestErrors[id] ?? "")
+            Text(store.requestErrors[errorOwner] ?? "")
         }
         .overlay(alignment: .top) { if let history { SessionLoadingPill(history: history) } }
         .overlay(alignment: .bottomLeading) { if let history { SessionPullStateProbe(history: history) } }
@@ -356,13 +358,14 @@ private struct RequestPage: View {
 
     /// The receipt of this page, while it shows one.
     private var receipt: SentReceipt? {
-        store.receipt?.from == id ? store.receipt : nil
+        store.receipt.flatMap { $0.from == id && $0.next != id ? $0 : nil }
     }
 
     var body: some View {
         Group {
             if let visit = presentedVisit.visit(store.noteVisit(for: id)) {
                 SessionRequestPage(visit: visit, history: history, cancelFailures: cancelFailures)
+                    .id(visit.epoch)
             } else if let item = store.displayItem(id: id) {
                 if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)

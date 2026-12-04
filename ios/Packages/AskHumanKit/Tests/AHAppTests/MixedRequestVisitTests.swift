@@ -432,6 +432,135 @@ final class MixedRequestVisitTests: XCTestCase {
         }
     }
 
+    func testMemberAddressedOpensAndArrowPositionsBelongToTheTwoProjectedRows() async throws {
+        let a = note("n1", at: 1), b = note("n2", at: 2), q = question("q", at: 3)
+        let c = note("n3", at: 4), d = note("n4", at: 5)
+        await make([d, c, q, b, a])
+        for filter: InboxFilter in [.all, .asks, .mac(mac)] {
+            let rows = store.inboxSections(filter: filter).flatMap { store.requestPages($0.items).rows }
+            XCTAssertEqual(rows.map(\.id), [c.id, a.id])
+            XCTAssertEqual(rows.map(\.displayed), [d, q])
+        }
+        store.openNotification(macId: mac, rid: b.requestId, kind: "ask")
+        XCTAssertEqual(store.noteVisit?.members, [a, b, q])
+        XCTAssertNil(store.requestReadPosition(for: b.id), "A first open starts at the page top, even for N2")
+        let prefix = RequestReadPosition(owner: b.id, anchor: b.id, distance: 7, fallback: 119)
+        let suffix = RequestReadPosition(owner: d.id, anchor: d.id, distance: -8, fallback: 236)
+        store.saveRequestReadPosition(prefix, for: b.id)
+        store.open(macId: mac, requestId: q.requestId)
+        XCTAssertEqual(store.inboxPath, [b.id])
+        XCTAssertEqual(store.requestReadPosition(for: b.id), prefix)
+        store.switchRequest(from: b.id, direction: -1)
+        XCTAssertEqual(store.noteVisit?.members, [c, d])
+        XCTAssertNil(store.requestReadPosition(for: c.id))
+        store.saveRequestReadPosition(suffix, for: c.id)
+        store.switchRequest(from: c.id, direction: 1)
+        XCTAssertEqual(store.requestReadPosition(for: a.id), prefix)
+        store.switchRequest(from: a.id, direction: -1)
+        XCTAssertEqual(store.requestReadPosition(for: c.id), suffix)
+        store.openNotification(macId: mac, rid: d.requestId, kind: "ask")
+        XCTAssertEqual(store.inboxPath, [c.id])
+    }
+
+    func testDelayedSplitFollowsOnlyTheFocusedNoteReply() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        for blur in [false, true] {
+            await make([prefix, summary, suffix])
+            store.openFromList(prefix.id)
+            let reply = try XCTUnwrap(store.composer(for: suffix))
+            reply.setText("Unsent reply", question: 0)
+            store.noteReplyFocusChanged(prefix.id, focused: true)
+            store.noteReplyFocusChanged(suffix.id, focused: true)
+            store.noteReplyFocusChanged(prefix.id, focused: false)
+            let saved = store.drafts.draft(key: suffix.id)
+            let unread = store.item(id: suffix.id)?.unread
+            if blur { store.noteReplyFocusChanged(suffix.id, focused: false) }
+            XCTAssertEqual(store.noteVisit?.expandedID, suffix.id)
+            XCTAssertTrue(store.noteVisit!.chosen)
+            XCTAssertEqual(store.drafts.draft(key: suffix.id), saved)
+            XCTAssertEqual(store.item(id: suffix.id)?.unread, unread)
+            await snapshot([prefix, q, suffix])
+            XCTAssertEqual(store.noteVisit?.members, blur ? [prefix, q] : [suffix])
+            XCTAssertEqual(store.item(id: suffix.id)?.unread, unread)
+            XCTAssertEqual(store.drafts.draft(key: suffix.id), saved)
+            XCTAssertTrue(store.composer(for: suffix) === reply)
+            XCTAssertEqual(reply.answers[0].text, "Unsent reply")
+            if !blur {
+                await finishEvent(suffix)
+                XCTAssertNil(store.noteVisit?.focusedReplyID)
+            }
+        }
+    }
+
+    func testStaleRemovalAndReceiptSwipesCannotCrossAHydratedBoundary() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        await make([prefix, suffix, summary])
+        store.openFromList(suffix.id)
+        let old = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[prefix.id])
+        await snapshot([prefix, suffix, q])
+        XCTAssertEqual(store.noteVisit?.members, [prefix, q])
+        let received = await store.receiveAll(old)
+        XCTAssertEqual(received, .paused)
+        await backend.setLink(.macOffline, for: mac)
+        await eventually { self.store.canRemoveForNow(prefix) }
+        await store.removeForNow(old)
+        XCTAssertTrue(store.state.removedForNowIds.isEmpty)
+        let row = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[suffix.id])
+        await store.removeForNow(row)
+        await eventually { self.store.state.removedForNowIds == [suffix.id] }
+        XCTAssertEqual(store.noteVisit?.members, [prefix, q])
+        XCTAssertEqual(store.inboxPath, [suffix.id], "The historical opener now belongs to the removed sibling")
+    }
+
+    func testClosingTheEndedPrefixLeavesTheReassignedOpenersDraftAndFutureVisitAlone() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        await make([prefix, suffix, summary])
+        store.openFromList(suffix.id)
+        let form = try XCTUnwrap(store.composer(for: suffix))
+        form.setText("Saved on the sibling", question: 0)
+        form.flush()
+        await snapshot([prefix, suffix, q])
+        for member in [prefix, q] { await finishEvent(member) }
+        await snapshot([suffix])
+        let saved = store.drafts.draft(key: suffix.id)
+        XCTAssertNotNil(store.endedNotice(for: suffix.id))
+        store.inboxPath = []
+        XCTAssertEqual(store.drafts.draft(key: suffix.id), saved, "Closing the prefix must not resave the sibling's draft")
+        store.openFromList(suffix.id)
+        XCTAssertNil(store.endedNotice(for: suffix.id), "This is the still-pending sibling, not the ended visit")
+        let next = question("q2", at: 4)
+        await snapshot([next, suffix])
+        XCTAssertEqual(store.noteVisit?.members, [suffix, next])
+        XCTAssertTrue(store.composer(for: suffix) === form)
+        XCTAssertEqual(form.answers[0].text, "Saved on the sibling")
+    }
+
+    func testEndedPrefixDoesNotDisableTheOfflineSiblingAtTheOriginalOpener() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        await make([prefix, suffix, summary])
+        store.openFromList(suffix.id)
+        await snapshot([prefix, suffix, q])
+        for member in [prefix, q] { await finishEvent(member) }
+        await snapshot([suffix])
+        XCTAssertTrue(store.noteVisit!.isEmpty)
+        XCTAssertNotNil(store.endedNotice(for: suffix.id))
+        await backend.setLink(.macOffline, for: mac)
+        await eventually { self.store.state.requestConnection(macId: self.mac) == .macOffline }
+        XCTAssertTrue(store.canRemoveForNow(suffix))
+        let side = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[suffix.id])
+        await store.removeForNow(side)
+        await eventually { self.store.state.removedForNowIds == [suffix.id] }
+        XCTAssertEqual(store.inboxPath, [suffix.id], "The remote ending still belongs to the prefix detail")
+    }
+
     func testHydratingAQuestionSplitsTheAliasedNotesAtTheActiveWriter() async throws {
         let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
         var summary = q

@@ -223,6 +223,122 @@ final class RequestPageBatchTests: RequestPageTestCase {
         }
     }
 
+    func testInboxSwipeStopsAfterTheOnlyPrefixNoteIsAcknowledgedDuringASplit() async throws {
+        let first = note(1), q = questionCard(), late = note(11), last = note(12)
+        var summary = q
+        summary.view = nil
+        await open([first, summary, late, last])
+        store.inboxPath = []
+        let row = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[first.id])
+        let swipe = Task { await store.receiveAll(row) }
+        await sending(first)
+        await snapshot([store.item(id: first.id)!, q, late, last])
+        await accepted(first)
+        await check(swipe, .paused)
+        await assertSent([first.requestId])
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late, last])
+        XCTAssertEqual(store.item(id: q.id), q)
+        XCTAssertNil(store.receipt)
+    }
+
+    func testQuestionCannotSendAReclassifiedNoteBeforeOrDuringItsUpload() async throws {
+        for (duringUpload, leave) in [(false, false), (true, false), (true, true)] {
+            var n = note(2), q = questionCard()
+            n.view!.sequence = 20
+            await open([q, n])
+            let f = form(n)
+            _ = try f.addAttachment(name: "draft.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
+            form(q).setText("answer", question: 0)
+            let batch = capture()
+            let gate = await holdUploads()
+            let task: Task<NotePageSendResult, Never>?
+            if duringUpload {
+                task = Task { await store.sendPage(batch) }
+                await eventually { f.uploadProgress != nil }
+            } else { task = nil }
+            if leave { store.inboxPath = [] }
+            q.view!.sequence = 10
+            await snapshot([q, n])
+            XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[q.id]?.members, [q])
+            gate.finish()
+            if let task { await check(task, .paused) }
+            else { XCTAssertEqual(store.pageSendBlock(batch), .paused) }
+            await assertSent([])
+            XCTAssertEqual(f.answers[0].attachments.count, 1)
+            XCTAssertEqual(store.item(id: n.id), n)
+            XCTAssertNil(store.receipt)
+        }
+    }
+
+    func testRetryAfterHydrationSubmitsOnlyTheFailedNotesCurrentQuestionPage() async throws {
+        let first = note(1), q = questionCard()
+        var late = note(11)
+        late.unread = true
+        var summary = q
+        summary.view = nil
+        await open([first, summary, late])
+        form(first).setText("Retry on prefix", question: 0)
+        await backend.setFailNextSubmission(true)
+        try await store.send(form(first), item: first, noteAction: .interject)
+        await eventually { if case .failed = self.store.item(id: first.id)?.state { true } else { false } }
+        let failed = store.item(id: first.id)!
+        await snapshot([failed, q, late])
+        form(late).setText("Keep on suffix", question: 0)
+        form(q).setText("answer", question: 0)
+        let perform = store.captureRetry(failed)
+        let task = Task { try await perform() }
+        await sending(first)
+        await accepted(first)
+        await sending(q)
+        await accepted(q)
+        let result = try await task.value
+        XCTAssertEqual(result, .finished)
+        await assertSent([first.requestId, first.requestId, q.requestId])
+        XCTAssertEqual(store.receipt?.summary, q.summary)
+        XCTAssertEqual(store.item(id: late.id), late)
+        XCTAssertEqual(form(late).answers[0].text, "Keep on suffix")
+    }
+
+    func testFailureOnTheReassignedOpenerIsReportedOnItsOwnRow() async throws {
+        let first = note(1), q = questionCard(), late = note(11), last = note(12)
+        var summary = q
+        summary.view = nil
+        await open([late, first, last, summary], hold: false)
+        await snapshot([late, first, last, q])
+        let side = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[late.id])
+        await backend.setUnreachable([mac])
+        let result = await store.receiveAll(side)
+        XCTAssertEqual(result, .stopped(id: late.id, reason: BackendError.macOffline.localizedDescription))
+        XCTAssertEqual(store.banner?.subtitle, BackendError.macOffline.localizedDescription)
+        XCTAssertNil(store.requestErrors[store.requestPageErrorOwner(for: late.id)], "The prefix detail has no error to present")
+        XCTAssertNotNil(store.requestErrors[late.id])
+        await assertSent([])
+        XCTAssertEqual(store.noteVisit?.members, [first, q])
+    }
+
+    func testAutoAdvanceCanOpenTheLiveSiblingThatUsedToBeTheVisitsOpener() async {
+        let first = note(1), q = questionCard(), late = note(11)
+        var summary = q
+        summary.view = nil
+        await open([late, first, summary])
+        await snapshot([late, q, first])
+        XCTAssertEqual(store.noteVisit?.id, late.id)
+        XCTAssertEqual(store.noteVisit?.members, [first, q])
+        form(q).setText("answer", question: 0)
+        store.advanceTiming = .immediate
+        let epoch = store.requestNavigationEpoch
+        let task = send()
+        await sending(first)
+        await accepted(first)
+        await sending(q)
+        await accepted(q)
+        await check(task, .finished)
+        await eventually("Auto-advance opens the surviving row") { self.store.noteVisit?.members == [late] }
+        XCTAssertEqual(store.noteVisit?.id, late.id)
+        XCTAssertEqual(store.requestNavigationEpoch, epoch + 1)
+        await assertSent(["n1", "q"])
+    }
+
     func testLaterNotesKeepTheirDraftsAndUnreadMarksWhenTheQuestionPageSends() async {
         let a = note(1), q = questionCard()
         var late = note(11)

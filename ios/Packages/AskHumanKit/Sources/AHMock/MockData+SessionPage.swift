@@ -101,17 +101,37 @@ extension MockBackend {
         publish()
     }
 
-    public func admitNoteAfterSessionQuestion() {
-        let note = MockData.groupNote(number: 2, mode: .interject, minutesAgo: -1, text: "Willow", now: MockData.sessionPageDate)
+    /// The original clocks put every note before Q. The registry puts notes 3 and 4 after it.
+    public func setSessionBoundary(summaryOnly: Bool, legacy: Bool) {
+        var question = MockData.sessionQuestion()
+        if !legacy {
+            let first = state.inbox.firstIndex { $0.requestId == "req-note-group-1" }!
+            state.inbox[first].view!.sequence = 1
+            question.view!.sequence = 2
+        }
+        if summaryOnly { question.view = nil }
+        if let index = state.inbox.firstIndex(where: { $0.id == question.id }) {
+            state.inbox[index].view = question.view
+            publish()
+        } else {
+            admitSessionCards([question])
+        }
+    }
+
+    public func admitBoundaryNote(_ number: Int, legacy: Bool) {
+        var note = MockData.sessionNote(number)
+        if !legacy { note.view!.sequence = UInt64(number) }
         admitSessionCards([note])
     }
 
     public func admitSecondSessionQuestion() {
         var question = MockData.sessionQuestion().view!
         question.id = "req-session-second"
+        question.sequence = state.inbox.compactMap { $0.view?.sequence }.max().map { $0 + 1 }
         question.contentHash = "h-" + question.id
         question.sessionTitle = "Review the backoff"
-        question.createdAt += 120_000
+        // Exercise a clock rollback on the registry-ordered peer, including absorption by Q2.
+        question.createdAt += question.sequence == nil ? 120_000 : -1_800_000
         admitSessionCards(MockData.items([(MockData.homeMacId, "Home MacBook Pro", question, true, 120)], now: MockData.sessionPageDate))
     }
 
