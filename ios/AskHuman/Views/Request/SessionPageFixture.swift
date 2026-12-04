@@ -16,6 +16,7 @@ final class SessionPageFixture {
     private var upload: CheckedContinuation<Void, Never>?
     private weak var originalAdd: InlineTextView?
     private var armed = false
+    private weak var sampledScroll: UIScrollView?
     private var heldBodyPrefix: String?
     private var releaseHeight: (() -> Void)?
     private var probes: [String: CommitProbe] = [:]
@@ -182,6 +183,15 @@ final class SessionPageFixture {
             await backend.admitHeldPassageNote(Int(parts[2])!)
         case "cursors":
             result["values"] = await backend.sessionHistoryCalls.map { $0.beforeId ?? "-" }
+        case "pageScroll":
+            let top = ArrivalLayout.descendants(of: window).compactMap { $0 as? RequestReadingAnchorView }.first { $0.name == "request-top" }
+            var parent = top?.superview
+            while let current = parent, !(current is UIScrollView) { parent = current.superview }
+            if let scroll = parent as? UIScrollView {
+                if parts.last == "remember" { sampledScroll = scroll }
+                result["original"] = sampledScroll === scroll
+                result["top"] = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            }
         case "geometry":
             let visit = store.noteVisit!
             let marker = ArrivalLayout.descendants(of: window).compactMap { $0 as? RequestReadingAnchorView }.first {
@@ -200,7 +210,12 @@ final class SessionPageFixture {
             }
             result["savedTop"] = store.requestReadPosition(for: visit.id)?.fallback
         case "board": await backend.prepareRequestBoard()
-        case "newerNote": await backend.admitNoteAfterSessionQuestion()
+        case "boundary": await backend.setSessionBoundary(summaryOnly: parts[2] == "summary", legacy: parts[2] == "legacy")
+        case "boundaryNote": await backend.admitBoundaryNote(Int(parts[2])!, legacy: parts.last == "legacy")
+        case "rows":
+            let rows = store.requestPages(store.state.inbox).rows
+            result["members"] = Dictionary(uniqueKeysWithValues: rows.map { ($0.anchor.requestId, $0.members.map(\.requestId)) })
+            result["unread"] = store.state.inbox.filter(\.unread).map(\.requestId)
         case "secondQuestion": await backend.admitSecondSessionQuestion()
         case "notification": store.openNotification(macId: MockData.homeMacId, rid: parts[2], kind: "ask")
         case "neighbors":

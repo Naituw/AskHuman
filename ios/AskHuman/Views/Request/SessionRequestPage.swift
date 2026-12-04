@@ -387,7 +387,7 @@ struct SessionRequestPage: View {
         let composer = store.composer(for: item)!
         Task {
             do { try await store.send(composer, item: item, noteAction: action) }
-            catch { store.reportRequestError(error.userMessage, for: visit.id) }
+            catch { store.reportRequestError(error.userMessage, for: store.requestPageErrorOwner(for: visit.id)) }
         }
     }
 
@@ -427,7 +427,7 @@ struct SessionRequestPage: View {
         let scoped = focus(for: requestID)
         return Binding { scoped.wrappedValue } set: { index in
             scoped.wrappedValue = index
-            if index != nil, visit.key != nil { store.openNoteSlot(requestID) }
+            store.noteReplyFocusChanged(requestID, focused: index != nil)
         }
     }
 

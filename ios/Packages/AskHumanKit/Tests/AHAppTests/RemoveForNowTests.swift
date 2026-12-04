@@ -25,6 +25,10 @@ final class RemoveForNowTests: XCTestCase {
         try XCTUnwrap(store.state.inbox.first { $0.requestId == requestId })
     }
 
+    private func row(_ id: String) throws -> NoteGroupRow {
+        try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[id])
+    }
+
     private func link(_ link: MacLink, of macId: String = MockData.homeMacId) async {
         await backend.setLink(link, for: macId)
         await eventually("the link shows") { self.store.state.macs.first { $0.id == macId }?.link == link }
@@ -46,7 +50,7 @@ final class RemoveForNowTests: XCTestCase {
         await backend.simulateFinishedElsewhere(requestId: a.requestId, macId: mac)
         await eventually { self.store.item(id: a.id) == nil && self.store.noteVisit?.members.count == 2 }
         XCTAssertEqual(store.removalPrompt, a.id)
-        await store.removeForNow(a)
+        await store.removeForNow(try row(b.id))
         await eventually { self.store.state.inbox == [other] }
         XCTAssertTrue(store.inboxPath.isEmpty)
         XCTAssertNil(store.removalPrompt)
@@ -62,13 +66,15 @@ final class RemoveForNowTests: XCTestCase {
     func testSidebarRemovalUsesTheVisibleMembersAndKeepsAnUnrelatedDetailOpen() async throws {
         await make()
         let mac = MockData.homeMacId
-        let a = groupNote("a", at: 1, macId: mac), b = groupNote("b", at: 2, macId: mac), later = groupNote("c", at: 3, macId: mac)
+        let a = groupNote("a", at: 1, macId: mac), b = groupNote("b", at: 2, macId: mac)
+        var later = groupNote("c", at: 3, macId: mac)
         let other = try item("req-migration")
+        later.view!.agentKey = "codex:another-session"
         await backend.replaceInboxForTest([a, b, later, other])
         await eventually { self.store.item(id: later.id) != nil }
         store.openFromList(other.id)
         await link(.macOffline)
-        await store.removeForNow([a, b])
+        await store.removeForNow(try row(a.id))
         await eventually { self.store.state.removedForNowIds == [a.id, b.id] }
         XCTAssertEqual(store.inboxPath, [other.id])
         XCTAssertNotNil(store.item(id: later.id))
@@ -95,7 +101,7 @@ final class RemoveForNowTests: XCTestCase {
         XCTAssertEqual(store.inboxPath, [request.id])
         await link(.macOffline)
 
-        await store.removeForNow(request)
+        await store.removeForNow(try row(request.id))
         await eventually("off the list") { !self.store.state.inbox.contains { $0.id == request.id } }
 
         XCTAssertEqual(store.pendingCount, 4)
@@ -114,7 +120,7 @@ final class RemoveForNowTests: XCTestCase {
         store.openFromList(open.id)
         let neighbor = try XCTUnwrap(store.adjacentRequest(to: open.id, direction: 1))
 
-        await store.removeForNow(try XCTUnwrap(store.item(id: neighbor)))
+        await store.removeForNow(try row(neighbor))
         await eventually("the neighbor is off") { self.store.item(id: neighbor) == nil }
 
         XCTAssertNotEqual(store.adjacentRequest(to: open.id, direction: 1), neighbor)
@@ -125,7 +131,7 @@ final class RemoveForNowTests: XCTestCase {
         await make()
         let request = try item("req-migration")
 
-        await store.removeForNow(request)
+        await store.removeForNow(try row(request.id))
 
         XCTAssertEqual(store.pendingCount, 5)
         XCTAssertTrue(store.state.removedForNowIds.isEmpty)
@@ -139,7 +145,7 @@ final class RemoveForNowTests: XCTestCase {
         composer.setText("Half way through", question: 2)
         await link(.macOffline)
 
-        await store.removeForNow(request)
+        await store.removeForNow(try row(request.id))
         await eventually("off the list") { self.store.pendingCount == 4 }
         XCTAssertEqual(drafts.draft(key: request.id)?.answers[2].text, "Half way through", "saved when the page closed")
         XCTAssertTrue(store.composer(for: request) === composer, "the form is still there for when it returns")
@@ -161,7 +167,7 @@ final class RemoveForNowTests: XCTestCase {
         let composer = try XCTUnwrap(store.composer(for: request))
         composer.setText("Still mine", question: 2)
         await link(.macOffline)
-        await store.removeForNow(request)
+        await store.removeForNow(try row(request.id))
         await eventually("off the list") { self.store.pendingCount == 4 }
 
         store.closed(id: request.id)
@@ -180,8 +186,8 @@ final class RemoveForNowTests: XCTestCase {
         let office = try item("req-select")
         await link(.macOffline, of: MockData.homeMacId)
         await link(.macOffline, of: MockData.officeMacId)
-        await store.removeForNow(home)
-        await store.removeForNow(office)
+        await store.removeForNow(try row(home.id))
+        await store.removeForNow(try row(office.id))
         await eventually("both off") { self.store.pendingCount == 3 }
 
         await link(.online, of: MockData.officeMacId)
@@ -196,7 +202,7 @@ final class RemoveForNowTests: XCTestCase {
         await make()
         await link(.macOffline, of: MockData.homeMacId)
         await link(.macOffline, of: MockData.officeMacId)
-        for request in store.state.inbox { await store.removeForNow(request) }
+        for request in store.state.inbox { await store.removeForNow(try row(request.id)) }
         await eventually("all off") { self.store.pendingCount == 0 }
 
         XCTAssertTrue(store.inboxSections().isEmpty)
@@ -210,7 +216,7 @@ final class RemoveForNowTests: XCTestCase {
         await make()
         let request = try item("req-migration")
         await link(.macOffline)
-        await store.removeForNow(request)
+        await store.removeForNow(try row(request.id))
         await eventually("off the list") { self.store.pendingCount == 4 }
 
         XCTAssertNil(store.displayItem(id: request.id))

@@ -212,6 +212,150 @@ final class AskHumanSessionPageUITests: XCTestCase {
 
     private func inboxRow(_ id: String) -> XCUIElement { element("inbox-row-" + id) }
 
+    private func projected(_ owner: String, _ ids: [String]) {
+        wait("Expected projected row \(owner) = \(ids)") {
+            (self.command("rows")["members"] as? [String: [String]])?[owner] == ids
+        }
+    }
+
+    private func captureBoundary(_ state: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["AH_UI_SHOTS"] else { return }
+        // Fixture acknowledgements precede SwiftUI's membership transition. Export its settled frame.
+        var previous = Data()
+        wait("The acceptance screen settles: " + state) {
+            let frame = XCUIScreen.main.screenshot().pngRepresentation
+            defer { previous = frame }
+            return frame == previous
+        }
+        let file = URL(fileURLWithPath: path).appendingPathComponent("r8-" + state + ".png")
+        try previous.write(to: file)
+    }
+
+    func testDelayedQuestionSplitKeepsTheFocusedSuffixEditor() {
+        let third = "req-note-group-3", fourth = "req-note-group-4"
+        launch("sessionPageNotesFirst", opener: note)
+        command("boundary|summary")
+        command("boundaryNote|3")
+        command("boundaryNote|4")
+        members([note, third, fourth])
+        tapInPage(element("note-slot-" + third))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("Seed")
+        wait("The suffix editor contains the committed prefix before composition starts") {
+            (self.command("sample")["drafts"] as? [String: String])?[third] == "Seed"
+        }
+        let armed = command("arm|" + [note, third, fourth].joined(separator: ","))
+        let selection = "ceshi@4..9/5..8"
+        XCTAssertEqual(armed["mark"] as? String, selection)
+        command("boundary|full")
+        members([third, fourth])
+        projected(note, [note, question])
+        let sample = command("sample")
+        XCTAssertEqual(sample["mark"] as? String, selection, "The original native responder retains its marked range and both selection endpoints")
+        XCTAssertEqual(sample["expanded"] as? String, third)
+        app.typeText("!")
+        wait("Typing stays with the suffix reply without another tap") {
+            (self.command("sample")["drafts"] as? [String: String])?[third] == "Seed!"
+        }
+    }
+
+    func testOpeningTheReassignedOpenerStartsAFreshSiblingPage() throws {
+        let third = "req-note-group-3", fourth = "req-note-group-4"
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if wide { XCUIDevice.shared.orientation = .portrait } }
+        launch("sessionPageNotesFirst", opener: "req-migration")
+        command("boundary|summary")
+        command("boundaryNote|3")
+        command("boundaryNote|4")
+        command("notification|" + fourth)
+        members([note, third, fourth])
+        wait("The opener's scroll view is mounted") { self.command("pageScroll|remember")["original"] as? Bool == true }
+        command("boundary|full")
+        members([note, question])
+        XCTAssertEqual(command("pageScroll")["original"] as? Bool, true, "Hydration preserves the reading frame")
+        if wide { XCTAssertTrue(inboxRow(note).isSelected) }
+        command("finish|" + note)
+        command("finish|" + question)
+        members([])
+        if wide {
+            XCTAssertTrue(inboxRow(third).isHittable)
+            XCTAssertFalse(inboxRow(third).isSelected, "No live row owns the ended detail")
+        }
+        command("notification|" + fourth)
+        members([third, fourth])
+        wait("Reopening the same request ID now mounts the sibling's fresh scroll view") {
+            self.command("pageScroll")["original"] as? Bool == false
+        }
+        let position = try XCTUnwrap(command("pageScroll")["top"] as? Double)
+        XCTAssertEqual(position, 0, accuracy: 2, "R7 applies to the non-anchor notification too")
+        if wide { XCTAssertTrue(inboxRow(third).isSelected) }
+    }
+
+    func testLegacyMacUsesOneClockOrderForTheWholePage() {
+        launch("sessionPageNotesFirst", opener: note)
+        command("boundary|legacy")
+        command("boundaryNote|3|legacy")
+        members([note, "req-note-group-3", question])
+        projected(note, [note, "req-note-group-3", question])
+    }
+
+    func testLateRowSurvivesQuestionSubmissionAndBecomesTheNextQuestionPage() throws {
+        let third = "req-note-group-3", fourth = "req-note-group-4", next = "req-session-second"
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        if wide { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if wide { XCUIDevice.shared.orientation = .portrait } }
+        launch("sessionPageNotesFirst", opener: note)
+        command("project")
+        command("boundary|full")
+        members([note, question])
+        command("boundaryNote|3")
+        projected(third, [third])
+        members([note, question])
+        try captureBoundary("late-arrival")
+        command("boundaryNote|4")
+        projected(third, [third, fourth])
+        let selection = command("neighbors")
+        XCTAssertEqual(selection["members"] as? [String], [note, question])
+        let unread = try XCTUnwrap(command("rows")["unread"] as? [String])
+        XCTAssertTrue(Set([third, fourth]).isSubset(of: Set(unread)), "The open question has not read its sibling")
+        if !wide { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        let qRow = inboxRow(note), lateRow = inboxRow(third)
+        XCTAssertTrue(qRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(qRow.label.contains(chinese ? "+1 留言" : "+1 note"), qRow.label)
+        XCTAssertTrue(lateRow.exists)
+        XCTAssertTrue(lateRow.label.contains("Birch"), lateRow.label)
+        XCTAssertTrue(lateRow.label.contains(chinese ? "共 2 条留言" : "2 notes"), lateRow.label)
+        if wide { XCTAssertTrue(qRow.isSelected) }
+        try captureBoundary("two-rows")
+        lateRow.tap()
+        members([third, fourth])
+        if wide { XCTAssertTrue(lateRow.isSelected) }
+        command("draft|" + third + "|0|Keep for the next question")
+        try captureBoundary("late-row-selected")
+        command("notification|" + question)
+        members([note, question])
+        if wide { XCTAssertTrue(qRow.isSelected) }
+        try captureBoundary("question-selected")
+        command("draft|" + question + "|0|Proceed")
+        showQuestionSend()
+        element("send-button").tap()
+        _ = trace([note])
+        command("ack|" + note)
+        _ = trace([note, question])
+        command("ack|" + question)
+        wait("One local question receipt") { self.command("trace")["outcome"] as? String == "answered" }
+        projected(third, [third, fourth])
+        command("notification|" + third)
+        members([third, fourth])
+        try captureBoundary("before-q2")
+        command("secondQuestion")
+        members([third, fourth, next])
+        XCTAssertEqual((command("sample")["drafts"] as? [String: String])?[third], "Keep for the next question")
+        try captureBoundary("after-q2")
+        _ = trace([note, question])
+    }
+
     func testMixedRowCannotReceiveAll() throws {
         launch("sessionPageNotesFirst", opener: note)
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -224,7 +368,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         XCTAssertFalse(row.label.contains("+1 notes"), row.label)
         let count = chinese ? "2 个问题" : "2 questions"
         XCTAssertTrue(row.label.contains(count), row.label)
-        command("newerNote")
+        command("note|2")
         let plural = chinese ? "+2 留言" : "+2 notes"
         wait("The badge counts the notes") { row.label.contains(plural) }
         XCTAssertTrue(row.label.contains("Review the timeout") && row.label.contains("Cedar"), row.label)
@@ -296,7 +440,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         let tiled = app.windows.firstMatch.frame.width >= 700
         if sidebar { try XCTSkipUnless(tiled, "Requires the selected sidebar row beside the detail.") }
         else { try XCTSkipIf(tiled, "Exercises the phone notification and its arrow queue.") }
-        command("newerNote")
+        command("note|2")
         command("notification|" + opener)
         func page(_ visit: String, _ cards: [String], left: String?, right: String?) {
             var nav: [String: Any] = [:]
@@ -1275,16 +1419,22 @@ extension AskHumanSessionPageUITests {
         try recordCancel("cancel-survivor")
         command("note|2")
         let late = "req-note-group-2"
-        members([note, late])
+        projected(late, [late])
+        members([note])
+        command("draft|" + late + "|0|Only on the sibling")
         app.buttons[cancelTitle].tap()
-        XCTAssertEqual(summaryText(), chinese ? "将取消 0 个提问。 将把 2 条留言标为已收到。" : "0 questions will be cancelled. 2 notes will be marked as received.",
-                       "Plain Cancel counts the live survivor and late arrival")
+        XCTAssertEqual(summaryText(), chinese ? "将取消 0 个提问。 将把 1 条留言标为已收到。" : "0 questions will be cancelled. 1 note will be marked as received.",
+                       "Plain Cancel counts the survivor on the held page")
         cancelDialog.buttons[cancelTitle].tap()
         _ = trace([note, question, note])
         command("ack|" + note)
-        _ = trace([note, question, note, late])
-        command("ack|" + late)
         wait("A fresh notes-only confirmation ends with the ordinary note receipt") { self.command("trace")["outcome"] as? String == "answered" }
+        _ = trace([note, question, note])
+        projected(late, [late])
+        XCTAssertTrue((command("rows")["unread"] as? [String])?.contains(late) == true)
+        command("notification|" + late)
+        members([late])
+        XCTAssertEqual((command("sample")["drafts"] as? [String: String])?[late], "Only on the sibling")
         XCTAssertFalse(element("retry-cancellation").exists)
     }
 

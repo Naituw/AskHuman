@@ -7,6 +7,7 @@ public struct NoteVisitDelta: Equatable, Sendable {
 /// An open page keeps the identity it was opened with as cards arrive and leave.
 public struct NoteVisit: Equatable, Sendable {
     public let id: String
+    public let epoch: UInt64
     public var key: NoteGroupKey? { lastReadable.sessionKey }
     public private(set) var members: [InboxItem]
     public private(set) var questionID: String?
@@ -21,6 +22,7 @@ public struct NoteVisit: Equatable, Sendable {
     public private(set) var lastReadable: InboxItem
     /// The card whose reply slot is open. At most one is; a card that leaves takes the slot with it.
     public private(set) var expandedID: String?
+    var focusedReplyID: String?
     /// The person picked a slot (or was writing in one): the default one no longer follows the newest card.
     public private(set) var chosen = false
     public static let webLimit = 4
@@ -35,7 +37,8 @@ public struct NoteVisit: Equatable, Sendable {
     public var isLast: Bool { members.count == 1 }
     public var isEmpty: Bool { members.isEmpty }
 
-    init(opener: InboxItem, row: NoteGroupRow) {
+    init(opener: InboxItem, row: NoteGroupRow, epoch: UInt64 = 0) {
+        self.epoch = epoch
         id = opener.id
         let owner = row.representative
         members = row.members
@@ -114,6 +117,7 @@ public struct NoteVisit: Equatable, Sendable {
         admittedIDs.formUnion(nextIDs)
         if let question, isGroup { reservedQuestion = question }
         updateWebIDs()
+        if let focusedReplyID, !nextIDs.contains(focusedReplyID) { self.focusedReplyID = nil }
         if let expandedID, !nextIDs.contains(expandedID) { self.expandedID = nil }
         return delta
     }

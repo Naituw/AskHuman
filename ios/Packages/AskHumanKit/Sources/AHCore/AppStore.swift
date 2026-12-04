@@ -321,7 +321,7 @@ public final class AppStore {
     }
 
     public func setForeground(_ foreground: Bool) async {
-        if !foreground { pageSubmission?.backgrounded = true }
+        if !foreground { pageSubmission?.paused = true }
         Diagnostics.note("store", foreground ? "foreground" : "background")
         if foreground {
             if arrivalPresentationBegan == nil { arrivalPresentationBegan = .now }
@@ -406,14 +406,14 @@ public final class AppStore {
         noteDiagnostics(of: next)
         state = next
         hasState = true
-        if !next.foreground { pageSubmission?.backgrounded = true }
+        if !next.foreground { pageSubmission?.paused = true }
         // The ended strip or receipt belongs to the completed visit. A later note opens a fresh page.
         let previousSlot = noteVisit.map { readingSlot(of: $0.id) }
         if var visit = noteVisit, finished[visit.id] == nil {
             let projection = projectRequestPages(next.inbox, openVisit: visit) { _ in false }
             let writer = projectPicker.flatMap { $0.visit == visit.id ? $0 : nil }
             let editing = writer.flatMap { $0.picker.addFocused ? $0.owner : nil }
-            visit.reconcile(projection: projection, editing: editing) { composers[$0]?.hasContent == true }
+            visit.reconcile(projection: projection, editing: editing ?? visit.focusedReplyID) { composers[$0]?.hasContent == true }
             noteVisit = visit
             if let writer, !visit.admittedIDs.contains(writer.owner) {
                 // This writer has a live card on the sibling page. Its draft stays with that card.
@@ -421,6 +421,12 @@ public final class AppStore {
             }
         }
         syncNoteVisit()
+        if let operation = pageSubmission, operation.receivedOnly {
+            // A swipe can be in flight in the list, with no open visit. Remember the split even
+            // if its first acknowledgement removes the prefix before the next step runs.
+            let rows = projectRequestPages(next.inbox, openVisit: noteVisit) { _ in false }.rowByMemberID
+            if operation.batch.noteIDs.contains(where: { rows[$0]?.question != nil }) { operation.paused = true }
+        }
         refreshRequestNavigation(appendArrivals: true)
         if let previousSlot, let visit = noteVisit {
             let currentSlot = readingSlot(of: visit.id)
@@ -687,6 +693,15 @@ public final class AppStore {
     }
 
     public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
+
+    public func noteReplyFocusChanged(_ id: String, focused: Bool) {
+        if focused {
+            noteVisit?.focusedReplyID = id
+            if noteVisit?.key != nil { openNoteSlot(id) }
+        } else if noteVisit?.focusedReplyID == id {
+            noteVisit?.focusedReplyID = nil
+        }
+    }
     public func collapseNoteSlot() { noteVisit?.collapse() }
     public func clearNoteReply(_ item: InboxItem) { composer(for: item)?.clearReply() }
 
@@ -699,7 +714,7 @@ public final class AppStore {
         if noteVisit?.id != id {
             let items = [opener] + state.inbox.filter { $0.id != id }
             let projection = projectRequestPages(items) { _ in false }
-            noteVisit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!)
+            noteVisit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!, epoch: requestNavigationEpoch)
         }
         // The sidebar reads drafts and attachment work alongside the detail, from the same live forms.
         if let visit = noteVisit, visit.isGroup {
@@ -777,7 +792,7 @@ public final class AppStore {
             // Said before the path changes: the next page is made with it.
             self.receipt?.next = next.id
             beginRequestNavigation(filter: .all, current: next.id)
-            inboxPath = [next.id]
+            selectRequest(next.id)
             showSentNote(remaining: pendingCount)
         } else {
             inboxPath = []
@@ -819,7 +834,8 @@ public final class AppStore {
 
     /// The next request to look at after `id` was dealt with: the oldest unread, else the newest.
     public func nextPending(after id: String?) -> InboxItem? {
-        let candidates = state.inbox.filter { $0.id != id && ($0.state == .pending || $0.noteReplyRejection != nil) }
+        let finishedPage = id.flatMap { noteVisit(for: $0) }
+        let candidates = state.inbox.filter { !(finishedPage?.contains($0.id) ?? ($0.id == id)) && ($0.state == .pending || $0.noteReplyRejection != nil) }
         return candidates.first(where: \.unread) ?? candidates.first
     }
 
@@ -879,9 +895,15 @@ public final class AppStore {
         return (visit.anchor ?? visit.lastReadable).id
     }
 
+    /// The route string can now name a live sibling. Keep its error separate from the displayed page's.
+    public func requestPageErrorOwner(for id: String) -> String {
+        guard let visit = noteVisit(for: id), !visit.admittedIDs.contains(id) else { return id }
+        return readingSlot(of: id)
+    }
+
     public func reportRequestError(_ error: String, for id: String) {
         requestErrors[id] = error
-        if inboxPath.last != id {
+        if inboxPath.last.map(requestPageErrorOwner) != id {
             let source = displayItem(id: id)
             show(Banner(kind: .warning, title: source?.sessionTitle ?? source?.summary.agent.label ?? String(localized: "Could not send"), subtitle: error))
         }
@@ -1078,16 +1100,16 @@ public final class AppStore {
 
     /// The form left the screen: save, and forget the in-memory state of finished requests.
     public func closed(id: String) {
-        if let visit = noteVisit(for: id) {
-            let cards = Set(visit.members.map(\.id)).union([visit.lastReadable.id])
-            for card in cards where card != id { closeForm(id: card) }
-        }
-        closeForm(id: id)
+        if removalPrompt == id { removalPrompt = nil }
+        guard let visit = noteVisit(for: id) else { return closeForm(id: id) }
+        var cards = Set(visit.members.map(\.id)).union([visit.lastReadable.id])
+        if visit.admittedIDs.contains(id) { cards.insert(id) }
+        for card in cards { closeForm(id: card) }
+        finished[id] = nil
     }
 
     private func closeForm(id: String) {
         hints[id] = nil
-        if removalPrompt == id { removalPrompt = nil }
         composers[id]?.flush()
         if item(id: id) == nil {
             if state.removedForNowIds.contains(id) {
@@ -1232,30 +1254,26 @@ public final class AppStore {
     /// nothing can be sent to it, and the request has not ended meanwhile. The other states of the connection mend
     /// themselves or need the settings of the Mac, and a Mac that can be reached cancels the request properly.
     public func canRemoveForNow(_ item: InboxItem) -> Bool {
-        finished[item.id] == nil && self.item(id: item.id) != nil
-            && state.requestConnection(macId: item.macId) == .macOffline
+        let endedHere = finished[item.id] != nil && noteVisit(for: item.id)?.admittedIDs.contains(item.id) != false
+        return !endedHere && self.item(id: item.id) != nil && state.requestConnection(macId: item.macId) == .macOffline
     }
 
-    /// Takes the request off the lists until its Mac is back, and its page (when it is open) gives way to the list.
-    /// Nothing is sent: it is not a cancellation, the Agent keeps waiting, and the draft stays.
-    public func removeForNow(_ item: InboxItem) async {
-        if let visit = noteVisit, showsRequest(item.id) {
-            await removeForNow(visit.members)
-        } else {
-            await removeForNow([item])
-        }
+    func liveRow(matching row: NoteGroupRow) -> NoteGroupRow? {
+        let current = requestPages(state.inbox).rowByMemberID[row.id]
+        return current?.members.map(\.id) == row.members.map(\.id) ? current : nil
     }
 
-    /// A list swipe acts on the visible members. Close their detail once, flushing drafts before removal.
-    public func removeForNow(_ members: [InboxItem]) async {
-        let live = members.filter(canRemoveForNow)
-        guard !live.isEmpty else { return }
+    /// A list gesture authorizes exactly the row it began on.
+    public func removeForNow(_ row: NoteGroupRow) async {
+        guard let current = liveRow(matching: row), canRemoveForNow(current.anchor) else { return }
+        let live = current.members
         removalPrompt = nil
-        var ids = Set(live.map(\.id))
-        if let visit = noteVisit, visit.members.contains(where: { ids.contains($0.id) }) { ids.insert(visit.id) }
-        if inboxPath.contains(where: ids.contains) {
+        let ids = Set(live.map(\.id))
+        let showingRemoved = noteVisit.map { visit in visit.members.contains { ids.contains($0.id) } }
+            ?? inboxPath.contains(where: ids.contains)
+        if showingRemoved {
             cancelAdvance()
-            inboxPath.removeAll(where: ids.contains)
+            inboxPath = []
         }
         for member in live {
             await backend.removeRequestForNow(macId: member.macId, requestId: member.requestId)

@@ -118,7 +118,7 @@ private struct InboxList: View {
             }
             ForEach(sections) { section in
                 let projection = store.requestPages(section.items)
-                let selected = store.noteVisit?.anchor?.id ?? selection?.wrappedValue
+                let selected = store.noteVisit.map { $0.anchor?.id } ?? selection?.wrappedValue
                 let picked = selected.flatMap { projection.rowByMemberID[$0]?.id }
                 Section {
                     ForEach(projection.rows) { group in
@@ -126,7 +126,7 @@ private struct InboxList: View {
                             .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if store.canRemoveForNow(group.anchor) {
-                                    Button { Task { await store.removeForNow(group.members) } } label: {
+                                    Button { Task { await store.removeForNow(group) } } label: {
                                         Label("Remove for now", systemImage: "minus.circle")
                                     }
                                     .accessibilityIdentifier("swipe-remove-\(group.anchor.requestId)")
