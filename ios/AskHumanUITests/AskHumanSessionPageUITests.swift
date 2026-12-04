@@ -1495,6 +1495,35 @@ extension AskHumanSessionPageUITests {
         XCTAssertTrue(element("retry-cancellation").waitForExistence(timeout: 5))
     }
 
+    func testReopeningTheSameRouteShowsTheFailedNotesOwnRetry() {
+        let late = "req-note-group-3"
+        launch("sessionPageNotesFirst", opener: "req-migration")
+        command("project")
+        command("boundary|summary")
+        command("boundaryNote|3")
+        command("notification|" + late)
+        members([note, late])
+        command("boundary|full")
+        members([note, question])
+
+        command("refuse|" + note + "|timeout")
+        openCancelDialog()
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note, question])
+        command("ack|" + question)
+        members([note])
+        let timeout = app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."]
+        XCTAssertTrue(timeout.waitForExistence(timeout: 5))
+
+        command("notification|" + late)
+        members([note, late])
+        XCTAssertTrue(element("note-card-time-" + late).waitForExistence(timeout: 5))
+        let retry = app.buttons[chinese ? "重新发送" : "Send again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "The new visit shows the failed note's ordinary retry")
+        XCTAssertFalse(timeout.exists, "The previous visit owned the cancellation failure")
+        _ = trace([note, question])
+    }
+
     func testCancelStoppedByAnOfflineMacSaysSoInTheAppsLanguage() {
         launch("sessionPageMixed", opener: note, extra: ["-AHAdvanceHold", "30"])
         command("project")

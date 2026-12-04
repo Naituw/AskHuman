@@ -175,10 +175,11 @@ struct RequestScreen: View {
         }
         .overlay(alignment: .top) { if let history { SessionLoadingPill(history: history) } }
         .overlay(alignment: .bottomLeading) { if let history { SessionPullStateProbe(history: history) } }
+        // A sibling opened under the same route ID has its own cancellation result.
+        .onChange(of: store.noteVisit(for: id)?.epoch) { cancellationResult = nil }
         .onChange(of: id) { old, _ in
             switching = false
             cancellation = nil
-            cancellationResult = nil
             confirmDismiss = false
             if store.removalPrompt == old { store.removalPrompt = nil }
         }
