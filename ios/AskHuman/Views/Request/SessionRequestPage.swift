@@ -245,7 +245,7 @@ struct SessionRequestPage: View {
                 grouped: visit.isGroup, escalated: question != nil && store.isEscalated(item),
                 expanded: visit.expandedID == item.id, allowsWeb: allowsWeb(item),
                 ended: ended, pageBusy: store.notePageBusy,
-                failure: failure(for: item), focus: noteFocus(for: item.id),
+                failure: failure(for: item), cancelFailed: cancelFailures.contains { $0.id == item.id }, focus: noteFocus(for: item.id),
                 receive: { send(item, action: .received) }, settled: { settled(item) }
             )
             .transition(cardTransition)
