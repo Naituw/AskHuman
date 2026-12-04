@@ -265,6 +265,24 @@ describe("attachment ownership in the real inbox", () => {
     expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false]);
   });
 
+  it("keeps the open window's columns until native has prepared the closed one", async () => {
+    await start();
+    await open("n2", 1);
+    mocks.invoke.mockClear();
+    // The page follows the window, never the request to close: before native has prepared the closed window, the
+    // window is still wide and the main column must stay pinned to its open columns, or the reader's place jumps.
+    const shell: Record<string, string> = {};
+    intercept = command => {
+      if (command === "popup_inbox_layout" || command === "popup_inbox_commit") shell[command] = activeShell().element.getAttribute("style") ?? "";
+      return undefined;
+    };
+    await close();
+    expect(calls("popup_inbox_layout").map(call => call.preview)).toEqual([false]);
+    expect(shell.popup_inbox_layout).toContain("560px 6px 320px");
+    expect(shell.popup_inbox_commit).toContain("grid-template-columns: 560px;");
+    expect(activeShell().find(".attachment-preview-divider").exists()).toBe(false);
+  });
+
   it("remembers each visit's owner and reads its native attachment again on return", async () => {
     requests.push(note("m1", 4, "other"), note("m2", 5, "other"));
     await start();
