@@ -86,7 +86,10 @@ pub(super) async fn intercept(
     // A note only while the Agent-notes switch is on (docs/specs/agent-notes.md D24); off keeps
     // the "Unread report" card this feature always had.
     let report = saved_report(config.experimental.agent_notes, task, &key);
-    runtime.store.owned(&key, &Task::Ask(Box::new(report)))?;
+    let sequence = state.registry.reserve_sequence();
+    runtime
+        .store
+        .owned(&key, &Task::Ask(Box::new(report)), Some(sequence))?;
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
         text: receipt(lang, &id),
@@ -275,7 +278,10 @@ mod tests {
         let legacy_task = Task::Ask(Box::new(legacy.clone()));
         {
             let store = Store::open(&path).unwrap();
-            store.owned(key, &legacy_task).unwrap();
+            store.owned(key, &legacy_task, None).unwrap();
+            let old_record: serde_json::Value =
+                store.metadata(&format!("owned/{key}")).unwrap().unwrap();
+            assert!(old_record.get("sequence").is_none());
         }
         let store = Arc::new(Store::open(&path).unwrap());
         let mut records = store.owned_records(PREFIX).unwrap();
@@ -297,9 +303,12 @@ mod tests {
         store.accept(&request, &saved.call, "legacy").unwrap();
         let context = RequestContext::new(store, request.id, true);
         let registry = crate::daemon::request::RequestRegistry::new();
+        assert_eq!(saved.sequence, None);
+        registry.reserve_sequence();
         let (entry, _) = registry
             .create_recoverable(*task, None, None, context, None)
             .unwrap();
+        assert_eq!(entry.seq, 1);
         let ask = entry.show.interaction.ask().unwrap();
         assert!(!ask.r#async);
         assert!(!ask.annotatable);
@@ -313,6 +322,35 @@ mod tests {
         );
         assert!(ask.select_only && ask.single);
         assert_eq!(entry.show.source, "Cursor · Unread report");
+    }
+
+    #[tokio::test]
+    async fn an_away_report_reserves_its_sequence_before_returning_the_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = test_state(directory.path());
+        let server = Arc::get_mut(&mut state).unwrap();
+        let runtime = live_update::Runtime::open_at(
+            &directory.path().join("requests.sqlite3"),
+            &server.registry,
+        )
+        .unwrap();
+        server.recovery = Some(runtime.clone());
+        let config = server.config.get_mut().unwrap();
+        config.cursor_desktop.end_escalations_while_away = true;
+        config.experimental.agent_notes = true;
+        let mut report = task();
+        report.project = directory.path().display().to_string();
+        report.whats_next = true;
+
+        let reply = intercept(&state, &report, Some(EscalationReason::Asked), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reply.text.contains(RECEIPT));
+        let records = runtime.store.owned_records(PREFIX).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1.sequence, Some(0));
+        assert_eq!(state.registry.reserve_sequence(), 1);
     }
 
     #[test]
@@ -500,7 +538,7 @@ mod tests {
         let report = Task::Ask(Box::new(report_task(&original, &key)));
         let first = {
             let store = Store::open(&path).unwrap();
-            let first = store.owned(&key, &report).unwrap();
+            let first = store.owned(&key, &report, Some(17)).unwrap();
             let request = Request {
                 id: first.call.id.clone(),
                 task: report.clone(),
@@ -515,7 +553,7 @@ mod tests {
         let context = RequestContext::new(store.clone(), "original".into(), true);
         let reply = saved_receipt(&original, Some(&context)).unwrap().unwrap();
         assert_eq!(reply.text, receipt(Lang::En, "original"));
-        let restored = store.owned(&key, &report).unwrap();
+        let restored = store.owned(&key, &report, first.sequence).unwrap();
         assert_ne!(restored.call.id, first.call.id);
         assert_eq!(
             serde_json::to_value(&restored.task).unwrap(),
@@ -545,9 +583,14 @@ mod tests {
                 }),
             )
             .unwrap();
-        store.retry_owned(&key).unwrap();
-        let retry = store.owned(&key, &report).unwrap();
+        store.retry_owned(&key, &restored.call.id).unwrap();
+        // A second presenter can still be handling the same failure after the renewal.
+        store.retry_owned(&key, &restored.call.id).unwrap();
+        let store = Store::open(&path).unwrap();
+        let retry = store.owned(&key, &report, None).unwrap();
         assert_ne!(retry.call.id, restored.call.id);
+        assert_eq!(retry.sequence, Some(17));
+        assert_eq!(store.max_pending_sequence().unwrap(), Some(17));
         assert!(retry.effect == OwnedEffect::Waiting);
         assert!(retry.task.is_some());
         let request = Request {
@@ -579,8 +622,8 @@ mod tests {
             )
             .unwrap();
         store.complete_owned(&key, true).unwrap();
-        store.retry_owned(&key).unwrap();
-        let read = store.owned(&key, &report).unwrap();
+        store.retry_owned(&key, &retry.call.id).unwrap();
+        let read = store.owned(&key, &report, None).unwrap();
         assert!(read.effect == OwnedEffect::Complete);
         assert!(read.task.is_none());
         assert!(saved_receipt(&original, Some(&context)).unwrap().is_some());

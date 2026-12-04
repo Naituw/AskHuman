@@ -1151,8 +1151,9 @@ async fn serve(
     let agents = Arc::new(AgentRegistry::load(
         &failure_confirmations.retention_snapshot(),
     ));
+    let registry = RequestRegistry::new();
     let recovery = loop {
-        match live_update::Runtime::open() {
+        match live_update::Runtime::open(&registry) {
             Ok(runtime) => break Some(runtime),
             Err(error) => {
                 log(&format!("waiting to open request recovery: {error}"));
@@ -1173,7 +1174,7 @@ async fn serve(
         draining: AtomicBool::new(false),
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
-        registry: RequestRegistry::new(),
+        registry,
         recovery,
         popup_announcement: Default::default(),
         popup_focus: Mutex::new(PopupFocusArbiter::new()),
