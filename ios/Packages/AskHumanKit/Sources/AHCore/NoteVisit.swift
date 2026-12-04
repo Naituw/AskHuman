@@ -70,18 +70,20 @@ public struct NoteVisit: Equatable, Sendable {
     mutating func reconcile(projection: NoteGroupProjection, filled: (String) -> Bool) -> NoteVisitDelta {
         let before = notes.last?.id
         let wasMixed = question != nil
-        let live: [InboxItem]
+        let candidates: [InboxItem]
         if let key {
             if let questionID, reservedQuestionID == nil {
                 // A visit opened on a separate question cannot take the notes while two questions are waiting.
-                live = projection.rowByMemberID[questionID]?.members ?? []
+                candidates = projection.rowByMemberID[questionID]?.members ?? []
             } else {
-                live = projection.rowBySessionKey[key]?.members ?? []
+                candidates = projection.rowBySessionKey[key]?.members ?? []
             }
         } else {
             // A visit without a grouping key follows only its opener.
-            live = projection.rowByMemberID[id]?.members.filter { $0.id == id } ?? []
+            candidates = projection.rowByMemberID[id]?.members.filter { $0.id == id } ?? []
         }
+        // A page lives on through the cards it admitted: the rest of the session folds in beside one of them, never alone.
+        let live = candidates.contains { admittedIDs.contains($0.id) } ? candidates : []
         if questionID == nil, let last = live.last, projection.rowByMemberID[last.id]!.question?.id == last.id {
             questionID = last.id
         }
