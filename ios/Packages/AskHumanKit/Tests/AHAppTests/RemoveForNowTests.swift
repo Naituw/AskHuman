@@ -25,7 +25,7 @@ final class RemoveForNowTests: XCTestCase {
         try XCTUnwrap(store.state.inbox.first { $0.requestId == requestId })
     }
 
-    private func row(_ id: String) throws -> NoteGroupRow {
+    private func row(_ id: String) throws -> RequestPageRow {
         try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[id])
     }
 

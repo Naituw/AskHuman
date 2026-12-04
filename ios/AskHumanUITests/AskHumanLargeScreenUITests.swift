@@ -90,7 +90,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
     }
 
     func testOpeningANonAnchorNoteSelectsItsGroupRowAndArrowsStepOutOnce() throws {
-        try launch(request: "req-note-group-2", scenario: "noteGroup")
+        try launch(request: "req-note-group-2", scenario: "notesPage")
         try XCTSkipUnless(isTiled, "Both the detail and its selected row must be visible.")
         let row = require("inbox-row-req-note-group-1")
         becomes(row, "isSelected == true")

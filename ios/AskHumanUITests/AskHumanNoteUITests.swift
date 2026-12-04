@@ -56,7 +56,7 @@ final class AskHumanNoteUITests: XCTestCase {
     }
 
     func testSingleNoteBaseline() throws {
-        launch("noteGroupSingle", open: "req-note-group-1", webMarkdown: true,
+        launch("singleNotePage", open: "req-note-group-1", webMarkdown: true,
                environment: SingletonPageBaseline.environment, extra: SingletonPageBaseline.arguments + ["-AHWebTimeout", "60"])
         XCTAssertTrue(element("request-title").waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["PairingClient"].waitForExistence(timeout: 60))

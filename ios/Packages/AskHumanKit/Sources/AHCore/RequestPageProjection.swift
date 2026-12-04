@@ -10,11 +10,11 @@ extension InboxItem {
         return ask.isNote ? .note : .question
     }
 
-    var sessionKey: NoteGroupKey? { NoteGroupKey(self) }
+    var sessionKey: RequestSessionKey? { RequestSessionKey(self) }
 }
 
 /// The session that sent the requests. The same project and session can be open on two Macs.
-public struct NoteGroupKey: Hashable, Sendable {
+public struct RequestSessionKey: Hashable, Sendable {
     public let macId: String
     public let projectKey: String
     public let agentKind: String
@@ -35,7 +35,7 @@ public struct NoteGroupKey: Hashable, Sendable {
 }
 
 /// One inbox row. Placement, card order, preview and action ownership are independent.
-public struct NoteGroupRow: Identifiable, Equatable, Sendable {
+public struct RequestPageRow: Identifiable, Equatable, Sendable {
     public let members: [InboxItem]
     public let notes: [InboxItem]
     public let question: InboxItem?
@@ -77,23 +77,23 @@ public struct NoteGroupRow: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct NoteGroupProjection: Sendable {
-    public let rows: [NoteGroupRow]
-    public let rowByMemberID: [String: NoteGroupRow]
+public struct RequestPageProjection: Sendable {
+    public let rows: [RequestPageRow]
+    public let rowByMemberID: [String: RequestPageRow]
 }
 
 /// Projects a section at its placement anchors. A held mixed visit reserves the question it admitted.
 func projectRequestPages(
     _ items: [InboxItem], openVisit: NoteVisit? = nil,
     hasDraft: (InboxItem) -> Bool
-) -> NoteGroupProjection {
+) -> RequestPageProjection {
     let finished = openVisit?.terminalIDs ?? []
     let eligible = items.filter { !finished.contains($0.id) }
     let groups = Dictionary(grouping: eligible, by: \.sessionKey)
-    var rowByMemberID: [String: NoteGroupRow] = [:]
+    var rowByMemberID: [String: RequestPageRow] = [:]
     func record(_ members: [InboxItem]) {
         guard !members.isEmpty else { return }
-        let row = NoteGroupRow(members, hasDraft: hasDraft)
+        let row = RequestPageRow(members, hasDraft: hasDraft)
         for member in members { rowByMemberID[member.id] = row }
     }
     for (key, members) in groups {
@@ -152,9 +152,9 @@ func projectRequestPages(
         }
         for other in questions where other.id != question?.id { record([other]) }
     }
-    let rows = eligible.compactMap { member -> NoteGroupRow? in
+    let rows = eligible.compactMap { member -> RequestPageRow? in
         let row = rowByMemberID[member.id]!
         return row.id == member.id ? row : nil
     }
-    return NoteGroupProjection(rows: rows, rowByMemberID: rowByMemberID)
+    return RequestPageProjection(rows: rows, rowByMemberID: rowByMemberID)
 }

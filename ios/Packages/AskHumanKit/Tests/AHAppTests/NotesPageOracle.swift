@@ -3,7 +3,7 @@ import AHCore
 import AHProtocol
 
 // Frozen projection from before request pages. Keep it independent of the production classifier and ordering.
-enum NoteGroupOracle {
+enum NotesPageOracle {
     struct Row: Equatable {
         let members: [InboxItem]
         let anchor: InboxItem
@@ -13,7 +13,7 @@ enum NoteGroupOracle {
         let isSending: Bool
         let hasFailure: Bool
 
-        init(_ row: NoteGroupRow) {
+        init(_ row: RequestPageRow) {
             members = row.members
             anchor = row.anchor
             newest = row.newest
@@ -47,7 +47,7 @@ enum NoteGroupOracle {
         let rows: [Row]
         let rowByMemberID: [String: Row]
 
-        init(_ value: NoteGroupProjection) {
+        init(_ value: RequestPageProjection) {
             rows = value.rows.map(Row.init)
             rowByMemberID = value.rowByMemberID.mapValues(Row.init)
         }

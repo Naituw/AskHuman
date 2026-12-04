@@ -8,7 +8,7 @@ final class NoteVisitTests: XCTestCase {
         let opener = groupNote("opener", at: 1)
         let visit = NoteVisit(opener: opener)
         XCTAssertEqual(visit.id, opener.id)
-        XCTAssertEqual(visit.key, NoteGroupKey(opener))
+        XCTAssertEqual(visit.key, RequestSessionKey(opener))
         XCTAssertEqual(visit.members, [opener])
         XCTAssertEqual(visit.webIDs, [opener.id])
         XCTAssertEqual(visit.lastReadable, opener)

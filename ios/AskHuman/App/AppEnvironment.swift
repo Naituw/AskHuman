@@ -100,7 +100,7 @@ struct LaunchOptions {
     /// `-AHNotes 3`: the request `-AHOpen` names starts with this many notes written on its message (the number on the bar's
     /// "Annotations" button). It has to take notes: with `-AHScenario annotations`, or `-AHAnnotate YES`.
     var notes = 0
-    var noteGroupArrival: Double?
+    var noteArrivalDelay: Double?
     var failNote: String?
     var failNoteReason = "timeout"
     /// `-AHHistoryFail 1`: the next reads of a session's history get no answer from the (mock) Mac, that many times.
@@ -137,7 +137,7 @@ struct LaunchOptions {
         }
         if defaults.object(forKey: "AHLatency") != nil { latency = defaults.double(forKey: "AHLatency") }
         tab = defaults.string(forKey: "AHTab").flatMap(AppTab.init(rawValue:))
-        if defaults.object(forKey: "AHNoteGroupArrival") != nil { noteGroupArrival = defaults.double(forKey: "AHNoteGroupArrival") }
+        if defaults.object(forKey: "AHNoteArrivalDelay") != nil { noteArrivalDelay = defaults.double(forKey: "AHNoteArrivalDelay") }
         failNote = defaults.string(forKey: "AHFailNote")
         failNoteReason = defaults.string(forKey: "AHFailNoteReason") ?? "timeout"
         openRequest = defaults.string(forKey: "AHOpen")
@@ -243,10 +243,10 @@ final class AppEnvironment {
                     await backend.simulateFollowEvent(kind: kind)
                 }
             }
-            if let delay = launch.noteGroupArrival {
+            if let delay = launch.noteArrivalDelay {
                 Task {
                     try await Task.sleep(for: .seconds(delay))
-                    await backend.simulateNoteGroupArrival()
+                    await backend.simulateNoteArrival()
                 }
             }
             if let title = launch.arrival {

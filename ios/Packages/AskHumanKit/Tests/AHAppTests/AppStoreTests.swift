@@ -108,7 +108,7 @@ final class AppStoreTests: XCTestCase {
     }
 
     func testOpeningAnotherLiveMemberKeepsTheVisitSlotQueueAndReadingPosition() async throws {
-        await make(.noteGroup)
+        await make(.notesPage)
         let anchor = try item("req-note-group-1"), middle = try item("req-note-group-2"), newest = try item("req-note-group-3")
         store.openNotification(macId: middle.macId, rid: middle.requestId, kind: "ask")
         XCTAssertEqual(store.inboxPath, [middle.id])
@@ -131,14 +131,14 @@ final class AppStoreTests: XCTestCase {
     }
 
     func testNotificationForANewSessionNoteCanLeaveAnEndedVisit() async throws {
-        await make(.noteGroup)
+        await make(.notesPage)
         let opener = try item("req-note-group-1")
         store.openFromList(opener.id)
         for card in try XCTUnwrap(store.noteVisit).members {
             await backend.simulateFinishedElsewhere(requestId: card.requestId, macId: card.macId)
         }
         await eventually { self.store.endedNotice(for: opener.id) != nil && self.store.noteVisit?.isEmpty == true }
-        await backend.simulateNoteGroupArrival()
+        await backend.simulateNoteArrival()
         await eventually { self.store.state.inbox.contains { $0.requestId == "req-note-group-5" } }
         XCTAssertTrue(try XCTUnwrap(store.noteVisit).isEmpty)
         let newcomer = try item("req-note-group-5")
@@ -149,9 +149,9 @@ final class AppStoreTests: XCTestCase {
     }
 
     func testArrivalOnTheVisibleNotePageIsAlreadyCovered() async throws {
-        await make(.noteGroup)
+        await make(.notesPage)
         store.openFromList(try item("req-note-group-1").id)
-        await backend.simulateNoteGroupArrival()
+        await backend.simulateNoteArrival()
         await backend.simulateArrival(sessionTitle: "Another request")
         await eventually { self.store.noteVisit?.members.count == 4 && !self.store.requestArrivals.isEmpty }
         let other = try XCTUnwrap(store.state.inbox.first { $0.sessionTitle == "Another request" })

@@ -60,7 +60,7 @@ public actor MockBackend: RemoteBackend {
         /// An interjectable note beside the usual questions and confirmations.
         case notes
         case noteInterject
-        case noteGroup, noteGroupMixed, noteGroupSingle
+        case notesPage, notesPageMixedModes, singleNotePage
         case sessionPageMixed, sessionPageNotesFirst, sessionPageQuestionFirst, sessionPageWebLimit, sessionPageReading
         /// The note stops accepting replies while the app is in the background.
         case noteOffInBackground
@@ -90,7 +90,7 @@ public actor MockBackend: RemoteBackend {
         var servesNotes: Bool {
             switch self {
             case .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
-                 .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
+                 .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly, .sessionNotes: return true
             default: return false
             }
         }
@@ -286,7 +286,7 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .notes, .noteGroup, .noteGroupMixed, .noteGroupSingle, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .away, .awayOn, .annotations, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
@@ -302,8 +302,8 @@ public actor MockBackend: RemoteBackend {
             case .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading:
                 inbox = MockData.sessionPageInbox(scenario)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
-            case .noteGroupSingle: inbox = Array(MockData.noteGroupInbox(mixed: false, now: date).prefix(1))
-            case .noteGroup, .noteGroupMixed: inbox = MockData.noteGroupInbox(mixed: scenario == .noteGroupMixed, now: date)
+            case .singleNotePage: inbox = Array(MockData.notesPageInbox(mixed: false, now: date).prefix(1))
+            case .notesPage, .notesPageMixedModes: inbox = MockData.notesPageInbox(mixed: scenario == .notesPageMixedModes, now: date)
             case .notes: inbox = MockData.noteInbox([.interject], now: date) + MockData.inbox(now: date)
             case .noteInterject, .noteOffInBackground: inbox = MockData.noteInbox([.interject], now: date)
             case .noteWake: inbox = MockData.noteInbox([.wake], now: date)
@@ -857,7 +857,7 @@ public actor MockBackend: RemoteBackend {
         if !eventBeforeState && notify { eventOut.yield(arrival) }
     }
 
-    public func simulateNoteGroupArrival() {
+    public func simulateNoteArrival() {
         let item = MockData.groupNote(number: 5, mode: .interject, minutesAgo: 0, text: "The timeout review is ready.", now: now())
         state.inbox.insert(item, at: 0)
         refreshCounts()

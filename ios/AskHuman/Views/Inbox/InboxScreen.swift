@@ -161,7 +161,7 @@ private struct InboxList: View {
     }
 
     @ViewBuilder
-    private func row(_ row: NoteGroupRow, picked: Bool) -> some View {
+    private func row(_ row: RequestPageRow, picked: Bool) -> some View {
         let content = InboxRow(item: row.displayed, hasDraft: row.hasDraft, landsArrival: selection != nil,
                                group: row.isGroup ? row : nil)
         if let selection {

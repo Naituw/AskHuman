@@ -644,7 +644,7 @@ extension AskHumanSessionPageUITests {
     }
 
     func testOrdinaryNoteDeparturePreservesTheNextVisibleNote() throws {
-        launch("noteGroupMixed", opener: "req-note-group-2", extra: largeText + [
+        launch("notesPageMixedModes", opener: "req-note-group-2", extra: largeText + [
             "-AHEndAfter", "24", "-AHEndHow", "answeredElsewhere", "-AHEndBy", "Mac"
         ])
         try checkNoteDeparture(positionedNote: 3, distance: 100) {}

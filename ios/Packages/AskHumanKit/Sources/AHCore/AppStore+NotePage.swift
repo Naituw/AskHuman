@@ -120,7 +120,7 @@ extension AppStore {
 
     /// A swipe authorizes acknowledgements for exactly the group the person saw.
     @discardableResult
-    public func receiveAll(_ row: NoteGroupRow) async -> NotePageSendResult {
+    public func receiveAll(_ row: RequestPageRow) async -> NotePageSendResult {
         return await runPage(noteBatch(row.members.map(\.id)), wakeConsented: false, receiptRow: row).result
     }
 
@@ -244,7 +244,7 @@ extension AppStore {
         return ids.isEmpty ? nil : remaining
     }
 
-    private func runPage(_ batch: RequestPageBatch, wakeConsented: Bool, receiptRow: NoteGroupRow?) async
+    private func runPage(_ batch: RequestPageBatch, wakeConsented: Bool, receiptRow: RequestPageRow?) async
         -> (result: NotePageSendResult, cancellation: RequestPageCancelResult) {
         // Leaving the screen may cancel the caller. The store owns the already authorized operation.
         await Task {

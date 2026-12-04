@@ -282,7 +282,7 @@ final class NotePageSendTests: XCTestCase {
         let a = note(1), b = note(2)
         await open([a, b])
         store.inboxPath = []
-        func row() throws -> NoteGroupRow {
+        func row() throws -> RequestPageRow {
             try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id])
         }
         let shown = try row()

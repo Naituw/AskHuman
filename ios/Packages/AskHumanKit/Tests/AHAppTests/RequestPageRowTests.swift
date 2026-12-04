@@ -28,8 +28,8 @@ func groupNote(
     )
 }
 
-final class NoteGroupTests: XCTestCase {
-    func testUnchangedNoteGroupsMatchFrozenOracle() {
+final class RequestPageRowTests: XCTestCase {
+    func testNotesOnlyRowsMatchFrozenOracle() {
         func permutations(_ items: [InboxItem]) -> [[InboxItem]] {
             if items.isEmpty { return [[]] }
             return items.indices.flatMap { index in
@@ -54,8 +54,8 @@ final class NoteGroupTests: XCTestCase {
             incomplete.view = nil
             for order in permutations([old, new, question, otherMac, otherSession, incomplete]) {
                 for drafts: Set<String> in [[], [old.id], [new.id], [otherMac.id, question.id]] {
-                    let expected = NoteGroupOracle.project(order) { drafts.contains($0.id) }
-                    let actual = NoteGroupOracle.Projection(projectRequestPages(order) { drafts.contains($0.id) })
+                    let expected = NotesPageOracle.project(order) { drafts.contains($0.id) }
+                    let actual = NotesPageOracle.Projection(projectRequestPages(order) { drafts.contains($0.id) })
                     XCTAssertEqual(actual, expected, "order \(order.map(\.id)), drafts \(drafts)")
                     count += 1
                 }
@@ -66,7 +66,7 @@ final class NoteGroupTests: XCTestCase {
 
     func testKeyUsesTheKindAndEntireSessionFromTheFullRequest() throws {
         let item = groupNote("note", agentKey: "codex:remote:session")
-        let key = try XCTUnwrap(NoteGroupKey(item))
+        let key = try XCTUnwrap(RequestSessionKey(item))
         XCTAssertEqual(key.macId, item.macId)
         XCTAssertEqual(key.projectKey, item.summary.project.key)
         XCTAssertEqual(key.agentKind, "codex")
@@ -76,11 +76,11 @@ final class NoteGroupTests: XCTestCase {
     func testAnIncompleteKeyCannotGroupANote() {
         let incomplete: [String?] = [nil, "", "codex", ":session", " \t:session", "codex:", "codex: \n"]
         for key in incomplete {
-            XCTAssertNil(NoteGroupKey(groupNote("note", agentKey: key)), String(describing: key))
+            XCTAssertNil(RequestSessionKey(groupNote("note", agentKey: key)), String(describing: key))
         }
         var noProject = groupNote("note")
         noProject.summary.project.key = " \n"
-        XCTAssertNil(NoteGroupKey(noProject))
+        XCTAssertNil(RequestSessionKey(noProject))
     }
 
     func testMacProjectAndAgentEachScopeTheSessionID() throws {
@@ -88,7 +88,7 @@ final class NoteGroupTests: XCTestCase {
             groupNote("a"), groupNote("a", macId: "office"), groupNote("b", projectKey: "other"),
             groupNote("c", agentKey: "claude:session"), groupNote("d", agentKey: "codex:other")
         ]
-        let keys = try items.map { try XCTUnwrap(NoteGroupKey($0)) }
+        let keys = try items.map { try XCTUnwrap(RequestSessionKey($0)) }
         XCTAssertEqual(Set(keys).count, items.count)
         XCTAssertEqual(projectRequestPages(items) { _ in false }.rows.map(\.id), items.map(\.id))
     }
@@ -135,8 +135,8 @@ final class NoteGroupTests: XCTestCase {
         var summary = groupNote("summary")
         summary.view = nil
         let items = [question, confirm, summary, groupNote("missing", agentKey: nil), groupNote("blank", agentKey: "")]
-        XCTAssertEqual(NoteGroupKey(question)?.sessionId, "session")
-        XCTAssertTrue(items.dropFirst().allSatisfy { NoteGroupKey($0) == nil })
+        XCTAssertEqual(RequestSessionKey(question)?.sessionId, "session")
+        XCTAssertTrue(items.dropFirst().allSatisfy { RequestSessionKey($0) == nil })
         XCTAssertEqual(projectRequestPages(items) { _ in false }.rows.map(\.members), items.map { [$0] })
     }
 

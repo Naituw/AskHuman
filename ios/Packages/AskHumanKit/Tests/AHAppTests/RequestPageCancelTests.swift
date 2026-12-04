@@ -580,7 +580,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             if relaunch {
                 // The original store submits through the singleton API. Only the relaunched store
                 // subscribes to this backend's single-consumer snapshot and event streams.
-                backend = MockBackend(scenario: .noteGroup, latency: 0)
+                backend = MockBackend(scenario: .notesPage, latency: 0)
                 await backend.holdNoteAcknowledgements()
                 await backend.replaceInboxForTest([q])
                 let drafts = MemoryDraftStore()
