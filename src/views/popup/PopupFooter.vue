@@ -47,7 +47,7 @@ const primary = computed(() => {
   }
   if (note.value) {
     const { kind, label, disabled, key, send } = note.value;
-    return { classes: ["note-send", kind === "received" ? "note-received" : "btn-primary"], label, disabled, key, activate: send };
+    return { classes: ["note-send", kind === "received" ? "note-received" : "btn-primary"], label, disabled, key, activate: send, mode: kind };
   }
   if (ctx.isConfirm.value) {
     return { classes: "btn-primary", disabled: !ctx.confirmCanSubmit.value,
@@ -65,15 +65,40 @@ const primary = computed(() => {
     : ctx.submitting.value || (ctx.isMulti.value ? ctx.picturesPending.value : !ctx.canSubmit.value);
   return { classes: directive ? "btn-primary qr-send" : "btn-primary", disabled,
     label: sendingLabel.value ?? (directive ? t(`popup.quickReply.send.${directive.kind}`) : t("popup.send")),
-    key: !ctx.mixedSend.value || mixedKeyShown.value ? ctx.submitKeyLabel.value : null, activate: ctx.submit };
+    key: !ctx.mixedSend.value || mixedKeyShown.value ? ctx.submitKeyLabel.value : null, activate: ctx.submit, mode: directive?.kind };
 });
+
+function guardPress(read: () => { activate?: () => unknown; mode?: string }) {
+  let pressed: ReturnType<typeof read> | undefined;
+  return {
+    mousedown() { pressed = read(); },
+    click(event: MouseEvent) {
+      const current = read();
+      const previous = pressed;
+      pressed = undefined;
+      // A pointer click can reach a retained button after its action changed. Keyboard and element.click() have no press.
+      if (event.detail > 0 && (previous?.activate !== current.activate || previous?.mode !== current.mode)) return;
+      current.activate?.();
+    },
+  };
+}
+
+const primaryPress = guardPress(() => primary.value);
+const submitPress = guardPress(() => ({ activate: question.value?.submit }));
+const setupActPress = guardPress(() => ({ activate: action.value?.setupHintAct }));
+const setupDismissPress = guardPress(() => ({ activate: action.value?.setupHintDismiss }));
+
+function pressPrimary(event: MouseEvent) {
+  primaryPress.mousedown();
+  if (navigation.value) event.preventDefault();
+}
 </script>
 
 <template>
   <!-- The setup prompt belongs above the actions, in its own layout row. -->
   <div v-if="action && setupHint" class="setup-hint" data-testid="setup-hint">
     <span class="setup-hint-text">{{ t(`popup.setupHint.${setupHint.id}.text`) }}</span>
-    <button class="setup-hint-action" type="button" data-testid="setup-hint-action" @click="action.setupHintAct">
+    <button class="setup-hint-action" type="button" data-testid="setup-hint-action" v-on="setupActPress">
       {{ t(`popup.setupHint.${setupHint.id}.action`) }}
     </button>
     <button
@@ -81,7 +106,7 @@ const primary = computed(() => {
       type="button"
       data-testid="setup-hint-dismiss"
       :title="t(`popup.setupHint.${setupHint.id}.dismiss`)"
-      @click="action.setupHintDismiss"
+      v-on="setupDismissPress"
     >
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
         <line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -113,7 +138,7 @@ const primary = computed(() => {
     </MemberProvider>
     <span v-else class="spacer"></span>
     <button class="btn" :class="primary.classes" type="button" :disabled="primary.disabled"
-      @mousedown="navigation && $event.preventDefault()" @click="primary.activate?.()">
+      @mousedown="pressPrimary" @click="primaryPress.click">
       <svg v-if="note?.kind === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true">
         <path d="m5 12.5 4.5 4.5L19 7" />
       </svg>{{ (note ? " " : "") + primary.label + (action ? " " : "") }}<kbd
@@ -122,7 +147,7 @@ const primary = computed(() => {
     <button v-if="question && navigation && (question.verticalMode.value ? question.lastSeen.value : question.allViewed.value)"
       class="btn" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
       :disabled="question.mixedSend.value ? !question.canSendMixedPage.value : question.submitting.value || !question.canSubmit.value"
-      @click="question.submit">
+      v-on="submitPress">
       {{ sendingLabel ?? t("common.submit") }}
       <kbd v-if="question.mixedSend.value ? mixedKeyShown : question.submitShowsCmdEnter.value" class="sc">{{ question.submitKeyLabel.value }}</kbd>
     </button>
