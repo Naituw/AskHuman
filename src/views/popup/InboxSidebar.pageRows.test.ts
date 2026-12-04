@@ -7,7 +7,7 @@ import type { PopupInboxRequest } from "../../lib/types";
 import { createCascade, styleBlock } from "./cssCascade.testkit";
 import InboxSidebar from "./InboxSidebar.vue";
 import sidebarSource from "./InboxSidebar.vue?raw";
-import { groupPages } from "./noteGroups";
+import { groupPages } from "./requestPageProjection";
 
 // A session's notes as one row of the list (docs/specs/agent-note-groups.md H3), through the real Sidebar.
 const PROJECT = "/work/app";

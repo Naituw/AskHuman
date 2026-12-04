@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 import type { PopupInboxRequest } from "../../lib/types";
-import { groupPages } from "./noteGroups";
+import { groupPages } from "./requestPageProjection";
 import { note, PROJECT, question } from "./pageProjection.testkit";
 import { createDeclarationLedger, holdVisiblePage, retainHeldPage, sameDeclaration, useInboxPresentation, type HostDeclaration } from "./useInboxPresentation";
 

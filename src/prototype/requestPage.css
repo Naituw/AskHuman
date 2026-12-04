@@ -1,5 +1,5 @@
 /* Prototype-only styles for the "one page for a session's requests" design (docs/specs/request-page.md). The stage and the
-   fake window come from replyMenu.css, the note cards' pieces (head, ghost reply, field, bubble) from noteGroup.css, and the
+   fake window come from replyMenu.css, the note cards' pieces (head, ghost reply, field, bubble) from requestPageCards.css, and the
    product's own popup.css draws the real question; this file only adds what the design puts around it. Nothing here ships. */
 
 /* ---- Where the pieces sit in the popup's flex column -------------------------------------------------------------- */
@@ -11,7 +11,7 @@
 /* Each card carries its own time, so the title bar's relative time of the page is left out. */
 .rq-stage[data-folded="yes"] .navbar .brand-time { display: none; }
 .rq-stage .ng-sidebar .inbox-unread-ripple { display: none; }
-/* The real question is the page's body, so it keeps all of its own parts (noteGroup.css hides them for a note's page). */
+/* The real question is the page's body, so it keeps all of its own parts (requestPageCards.css hides them for a note's page). */
 .rq-stage .content > .msg-tools { display: flex; }
 .rq-stage .content > .q-header { display: flex; }
 .rq-stage .question-pane > .options { display: flex; }

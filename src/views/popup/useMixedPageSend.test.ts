@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
-import type { AskPort, GroupAnnotationRow, NoteGroupPort, NotePort, SendIntent, SubmitResult } from "./noteGroupLink";
-import { groupPages, type PageRow } from "./noteGroups";
+import type { AskPort, GroupAnnotationRow, PageMemberPort, NotePort, SendIntent, SubmitResult } from "./pageMemberLink";
+import { groupPages, type PageRow } from "./requestPageProjection";
 import { PROJECT, note, question } from "./pageProjection.testkit";
 import { useMixedPageSend } from "./useMixedPageSend";
 
@@ -36,7 +36,7 @@ function setup() {
   const ask = { ...port(), kind: "ask" as const, answersIntent: vi.fn(() => true),
     submitAnswer: vi.fn<() => Promise<SubmitResult>>(async () => "sent"),
   } satisfies AskPort;
-  const ports = new Map<string, NoteGroupPort>([["n1", one], ["n2", two], ["q", ask]]);
+  const ports = new Map<string, PageMemberPort>([["n1", one], ["n2", two], ["q", ask]]);
   const begin = vi.fn();
   const end = vi.fn(() => { running.value = false; });
   const failed = vi.fn();

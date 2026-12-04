@@ -3,15 +3,15 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
-import { noteCardTime } from "./noteGroupText";
+import { noteCardTime } from "./noteCardText";
 
 const { t } = useI18n();
 const props = withDefaults(defineProps<{ kind?: "note" | "ask" }>(), { kind: "note" });
-const { createdAtMs, popupTimeAbs, hasAnyContent, submitting, noteGroup, popupRequestId } = usePopupContext();
+const { createdAtMs, popupTimeAbs, hasAnyContent, submitting, pageLink, popupRequestId } = usePopupContext();
 const time = computed(() => noteCardTime(createdAtMs.value));
 // A card with something on it (a reply, a picture, a file, a note on a passage) goes out with the page, so the check
 // is only for a card with nothing; and not while the page is being sent, which takes every card with it.
-const canAcknowledge = computed(() => props.kind === "note" && !hasAnyContent.value && !submitting.value && !noteGroup?.busy.value);
+const canAcknowledge = computed(() => props.kind === "note" && !hasAnyContent.value && !submitting.value && !pageLink?.busy.value);
 </script>
 
 <template>
@@ -28,7 +28,7 @@ const canAcknowledge = computed(() => props.kind === "note" && !hasAnyContent.va
       type="button"
       :title="t('popup.note.ackOne')"
       :aria-label="t('popup.note.ackOne')"
-      @click="noteGroup?.acknowledge(popupRequestId)"
+      @click="pageLink?.acknowledge(popupRequestId)"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
     </button>

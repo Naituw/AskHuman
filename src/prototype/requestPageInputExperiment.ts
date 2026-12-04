@@ -1,5 +1,5 @@
 import type { PopupInit } from "../lib/types";
-import { installLiveMock, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, type LiveParams } from "./requestPageLiveMock";
 import { experimentNote, experimentQuestion } from "./requestPageExperimentFixtures";
 
 function observeHandlers() {

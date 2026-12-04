@@ -1,5 +1,5 @@
 import type { PopupInboxRequest } from "../lib/types";
-import { makeNote, type LiveParams } from "./noteGroupLiveMock";
+import { makeNote, type LiveParams } from "./requestPageLiveMock";
 
 export function experimentNote(index: number, params: LiveParams) {
   const note = makeNote(index, params);

@@ -1,6 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import type { PopupInit } from "../lib/types";
-import { installLiveMock, makeNote, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, makeNote, type LiveParams } from "./requestPageLiveMock";
 
 export function installCancelVerificationMock(params: LiveParams, query: URLSearchParams) {
   const language = query.get("lang") === "zh" ? "zh" : "en";

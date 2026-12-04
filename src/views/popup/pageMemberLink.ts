@@ -47,7 +47,7 @@ interface GroupMemberState {
   modal: Readonly<Ref<boolean>>;
 }
 
-export interface NoteGroupCardState extends GroupMemberState {
+export interface NoteCardState extends GroupMemberState {
   replyFilled: Readonly<Ref<boolean>>;
   focusedReplyActivity: Readonly<Ref<"idle" | "editing" | null>>;
   typed: Readonly<Ref<boolean>>;
@@ -83,7 +83,7 @@ interface GroupMemberPort {
 
 export interface NotePort extends GroupMemberPort {
   kind: "note";
-  state: NoteGroupCardState;
+  state: NoteCardState;
   /** Send this note on its own route (acknowledge, interject, wake); `wake` is the user's go-ahead for waking the Agent. */
   submit(wake: boolean): Promise<SubmitResult>;
   /** Sends on a mixed page without authorizing wake or acknowledging over existing content. */
@@ -103,10 +103,10 @@ export interface AskPort extends GroupMemberPort {
   submitAnswer(intent: SendIntent): Promise<SubmitResult>;
 }
 
-export type NoteGroupPort = NotePort | AskPort;
+export type PageMemberPort = NotePort | AskPort;
 
 /** The page's list of notes on passages: all cards' notes, grouped by card. */
-export interface NoteGroupNoteList {
+export interface PageAnnotationList {
   /** Every card that has notes, oldest first. */
   groups: Readonly<Ref<ReadonlyArray<{ id: string; heading: { time: string; excerpt: string }; notes: readonly GroupAnnotationRow[] }>>>;
   /** All the notes of the page. */
@@ -132,7 +132,7 @@ export function noteMemberOf(node: EventTarget | null): string | null {
 /** The control of a reply slot that takes the focus when the field folds (its quiet row, or its bubble's edit button). */
 export const REPLY_PRIMARY = "[data-reply-primary]";
 
-export interface NoteGroupLink {
+export interface PageMemberLink {
   /** This request belongs to the displayed multi-card page. */
   readonly onPage: Readonly<Ref<boolean>>;
   /** This request is one of the displayed page's notes. */
@@ -145,7 +145,7 @@ export interface NoteGroupLink {
   /** Keep the editor open when its full note form becomes a group card during typing. */
   keepFocusedReply(): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
-  register(port: NoteGroupPort | null): void;
+  register(port: PageMemberPort | null): void;
   /**
    * The representative's window-level key handler passes a modal's keys on to the card the focus is in; the answer says whether
    * one took them. A member's own window-level handlers do nothing on the page: one listener, one handling.
@@ -202,7 +202,7 @@ export interface NoteGroupLink {
   /** The send key sits on the reply field's "Done" (a reply with something in it is being typed), not on the footer's button (G8). */
   readonly keyOnFinish: Readonly<Ref<boolean>>;
   /** The notes on passages of the whole page, for the footer's chip and its list. */
-  readonly noteList: NoteGroupNoteList;
+  readonly noteList: PageAnnotationList;
 
   // ---- Dictation: one at a time ----
   /** Route the dictation hotkey. A mixed page falls back to its question when no note reply is focused. */

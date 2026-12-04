@@ -1,4 +1,4 @@
-import type { PageRow } from "./noteGroups";
+import type { PageRow } from "./requestPageProjection";
 
 type VisitRow = Pick<PageRow, "memberIds" | "representativeId">;
 

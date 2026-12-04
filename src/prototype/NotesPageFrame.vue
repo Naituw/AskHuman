@@ -2,16 +2,16 @@
 // One popup window for the "grouped notes" prototype. The real PopupView runs inside a fake window and shows the newest
 // note of a session as the product does; the real InboxSidebar lists the requests. What the design adds is drawn around
 // them: one row for the session's notes, the older notes as cards above the real one, where a reply is typed, and the
-// group's one primary action. The scene and the variant come from the URL (see noteGroupMock.ts).
+// group's one primary action. The scene and the variant come from the URL (see notesPageMock.ts).
 import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
-import { groupPages } from "../views/popup/noteGroups";
+import { groupPages } from "../views/popup/requestPageProjection";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import type { PopupInboxRequest } from "../lib/types";
-import { ANNOTATION, FIRST_REPLY, NOTES, REPLY_TEXT, readParams, sidebarRequests } from "./noteGroupMock";
+import { ANNOTATION, FIRST_REPLY, NOTES, REPLY_TEXT, readParams, sidebarRequests } from "./notesPageMock";
 import "./replyMenu.css";
-import "./noteGroup.css";
+import "./requestPageCards.css";
 
 const params = readParams();
 const scene = params.scene;

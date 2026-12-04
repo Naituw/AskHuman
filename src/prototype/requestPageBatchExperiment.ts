@@ -1,6 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import type { PopupInit, PopupSubmission } from "../lib/types";
-import { installLiveMock, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, type LiveParams } from "./requestPageLiveMock";
 import { experimentNote, experimentQuestion } from "./requestPageExperimentFixtures";
 
 interface Terminal {

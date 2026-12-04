@@ -1,7 +1,7 @@
 // Mock-only backend for the "grouped notes" design prototype (docs/specs/agent-notes.md, decisions D25+). The real
 // `PopupView` shows the newest note of a session, the real `InboxSidebar` lists the requests, and the real
 // `MarkdownContent` draws the older notes; what the design adds (one list row for the session, the stack of cards,
-// where a reply goes) is drawn around them by NoteGroupFrame.vue. Nothing here ships.
+// where a reply goes) is drawn around them by NotesPageFrame.vue. Nothing here ships.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AskRequest, PopupInboxRequest, PopupInit } from "../lib/types";
 

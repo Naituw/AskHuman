@@ -19,10 +19,10 @@ import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequ
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
-import { groupPages, type HeldPage, type PageRow } from "./popup/noteGroups";
+import { groupPages, type HeldPage, type PageRow } from "./popup/requestPageProjection";
 import type { NativePreviewDispatch } from "./popup/useNativeAttachmentPreview";
 import type { PreviewLayout } from "./popup/useAttachmentPreview";
-import { useNoteGroup } from "./popup/useNoteGroup";
+import { useRequestPage } from "./popup/useRequestPage";
 import type { MixedSendPlan } from "./popup/useMixedPageSend";
 import { cancelMembers, discardCategories, totalDiscard, type PageCancelTarget } from "./popup/mixedPageCancel";
 import { noteAcknowledgement } from "./popup/noteAcknowledgement";
@@ -174,7 +174,7 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   projection: () => projection.value, project: (pending, order, lock) => projectRows(pending, order, lock), mounted: () => mounted.value,
   reservedKeys: () => new Set([swap.value?.fromVisit, swap.value?.incomingVisit, motion.value?.fromVisit, motion.value?.incomingVisit]
     .filter((key): key is string => key !== undefined)),
-  editingMember: () => noteGroup.editingMember(document.activeElement),
+  editingMember: () => pageController.editingMember(document.activeElement),
   bindVisits, terminal: id => terminals.has(id), ready: id => readyIds.has(id),
   removeEnded: id => { terminals.add(id); removeLocal(id); },
   markSeen: id => visited.value.add(id),
@@ -186,7 +186,7 @@ const projectRows = (pending: readonly PopupInboxRequest[], order: readonly stri
 });
 // The painted queue retains departing and submitted cards until their existing lifecycle removes them.
 const projection = computed(() => projectRows(requests.value));
-const noteGroup = useNoteGroup({
+const pageController = useRequestPage({
   projection, active, expanded: computed(() => look.value === "expanded"),
   ready: id => readyIds.has(id),
   ended: id => terminals.has(id),
@@ -203,17 +203,17 @@ const noteGroup = useNoteGroup({
 });
 /** The requests a list row stands for: a group's notes that have not ended (oldest first), or the request itself. */
 function rowMembers(id: string) {
-  return (noteGroup.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || !terminals.has(member));
+  return (pageController.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || !terminals.has(member));
 }
 const mounted = computed(() => {
   const ids = new Set<string>();
-  const page = noteGroup.page.value;
+  const page = pageController.page.value;
   const displayed = view.value === "expanded" ? active.value : null;
   for (const { requestId } of requests.value) {
     if (requestId === displayed || visited.value.has(requestId) || preparedIds.value.has(requestId) || page?.memberIds.includes(requestId)) {
       ids.add(requestId);
       // Even when only a hidden card is being prepared, its frame needs the row's core.
-      ids.add(noteGroup.rowOf(requestId));
+      ids.add(pageController.rowOf(requestId));
     }
   }
   return requests.value.filter(request => ids.has(request.requestId));
@@ -243,10 +243,10 @@ const visits = computed<InboxVisit[]>((previous) => {
   const priorVisits = new Map(previous?.map(visit => [visit.key, visit]));
   return Array.from(idsByVisit, ([key, ids]) => {
     const first = ids.values().next().value!;
-    const row = noteGroup.rowFor(first);
+    const row = pageController.rowFor(first);
     const entries = (row?.memberIds ?? [first]).flatMap(id => ids.has(id) && members.has(id) ? [members.get(id)!] : []);
     const prior = priorVisits.get(key);
-    const logicalRepresentative = active.value !== null && ids.has(active.value) ? active.value : noteGroup.rowOf(first);
+    const logicalRepresentative = active.value !== null && ids.has(active.value) ? active.value : pageController.rowOf(first);
     // The logical representative can be published before its provider registers.
     const representative = entries.find(member => member.id === logicalRepresentative)?.id
       ?? entries.find(member => member.id === prior?.representative)?.id ?? entries[0]?.id ?? logicalRepresentative;
@@ -329,7 +329,7 @@ const newAfterModal = computed(() => requests.value.filter(r => !modal.value?.id
 // "Current" is what the window shows: a group's page is all of its notes.
 const currentSnapshot = computed(() => {
   const current = modal.value?.current;
-  const page = current ? noteGroup.rowFor(current)?.memberIds ?? [current] : [];
+  const page = current ? pageController.rowFor(current)?.memberIds ?? [current] : [];
   return snapshot.value.filter(r => page.includes(r.requestId));
 });
 function later(fn: () => void, ms: number) {
@@ -353,7 +353,7 @@ function arrivalSettled(id: string, reason: ArrivalEnd) {
 }
 // A note that joins a group arrives at the group's row.
 function arrivalRow(id: string) {
-  return root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(noteGroup.rowOf(id))}"]`);
+  return root.value?.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(pageController.rowOf(id))}"]`);
 }
 function measureArrival(id: string): ArrivalGeometry | null {
   if (!unreadArrival(id) || !root.value) return null;
@@ -429,14 +429,14 @@ async function prepareRequest(id: string, timer: ReturnType<typeof transitionClo
 function restoreFocus(id: string) {
   const saved = remembered.get(visitKeyOf(id)!);
   if (saved?.element.isConnected && saved.element.closest(`[data-inbox-request="${CSS.escape(id)}"]`)) {
-    noteGroup.focusBack(saved.element);
+    pageController.focusBack(saved.element);
     if (saved.element instanceof HTMLTextAreaElement || saved.element instanceof HTMLInputElement) {
       if (saved.start !== undefined) saved.element.setSelectionRange(saved.start, saved.end ?? saved.start, saved.direction);
     }
   } else {
     // On a group page the field that takes the focus is the open card's, whichever note that is.
-    const page = noteGroup.page.value;
-    focusRestorers.get(page?.representativeId === id && page.askId === null ? noteGroup.openId.value ?? id : id)?.();
+    const page = pageController.page.value;
+    focusRestorers.get(page?.representativeId === id && page.askId === null ? pageController.openId.value ?? id : id)?.();
   }
 }
 // Files dragged over the window (docs/specs/popup-inbox-collapse.md C28–C32): one window-level controller routes them to any
@@ -451,7 +451,7 @@ const droppable = computed<Set<string>>(() => new Set(requests.value
   .map(r => r.requestId)));
 function droppableRows() {
   return new Set(projection.value.projects.flatMap(project => project.rows
-    .filter(row => droppable.value.has(noteGroup.dropMember(row.representativeId)))
+    .filter(row => droppable.value.has(pageController.dropMember(row.representativeId)))
     .map(row => row.representativeId)));
 }
 /** The request one of whose own attachments is being dragged out of the window, if any. */
@@ -484,10 +484,10 @@ function reportDrop(report: DropReport) {
 const drop = useInboxDrop({
   root: () => root.value, layout: () => allocation.value, view: () => view.value, active: () => active.value,
   blocked: () => blocked.value, fallback: () => model.defaultOpenTarget(collapseState()),
-  noteCardAt: noteGroup.noteCardAt,
+  noteCardAt: pageController.noteCardAt,
   destination: hit => {
     if (hit.kind === "card") return { id: hit.id, question: hit.question };
-    const id = noteGroup.dropMember(hit.id);
+    const id = pageController.dropMember(hit.id);
     // A receiver that has never been mounted starts at its first question.
     return { id, question: receivers.get(id)?.currentQuestion() ?? 0 };
   },
@@ -621,15 +621,15 @@ function scopeFor(id: string): PopupScope {
     scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked: ordinaryBlocked, pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
-      windowInput: computed(() => active.value === id && (noteGroup.page.value?.askId !== id || readyIds.has(id))),
-      group: noteGroup.linkFor(id),
+      windowInput: computed(() => active.value === id && (pageController.page.value?.askId !== id || readyIds.has(id))),
+      group: pageController.linkFor(id),
       groupKind: kind === "note" || kind === "ask" ? kind : undefined,
       batchError: computed(() => batchErrors.get(id)),
       mixedPageSending: computed(() => paging.value?.kind === "mixed" && paging.value.visitKey === visitKeyOf(id)),
       clearBatchError: () => { batchErrors.delete(id); },
       pageCancelCovered,
       pageCancelError: computed(() => pageCancel.value?.phase === "partial" ? pageCancel.value.failures.get(id) : undefined),
-      canCancelPage: () => !!noteGroup.cancellationMembers(id),
+      canCancelPage: () => !!pageController.cancellationMembers(id),
       cancelPage: () => requestPageCancel(id),
       noteFind: visitFind && {
         session: shallowRef(visitFind.session), join: joinNoteFind,
@@ -655,7 +655,7 @@ function scopeFor(id: string): PopupScope {
         return owner === null || owner === id;
       },
       // A group's notes are set aside together, so the page's footer reads the row.
-      secondary: computed(() => noteGroup.rowFor(id)?.allLater ?? secondary.value.has(id)),
+      secondary: computed(() => pageController.rowFor(id)?.allLater ?? secondary.value.has(id)),
       markLater: () => markLater(id),
       unmarkLater: () => unmarkLater(id),
       shrinkWindow,
@@ -852,7 +852,7 @@ function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMar
 function unmarkLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, false)); }
 async function applyMark(requested: string, mark: boolean) {
   // Set aside and bring back just the members of this row.
-  const id = noteGroup.rowOf(requested);
+  const id = pageController.rowOf(requested);
   const request = requests.value.find(r => r.requestId === id);
   if (!request || terminals.has(id)) return;
   const state = collapseState();
@@ -905,7 +905,7 @@ async function awaitPage(id: string) {
   try { await prepareRow(id, timer); } finally { timer.cancel(); }
 }
 async function select(requested: string, explicit = false, arrival = false, animate = false) {
-  let id = noteGroup.rowOf(requested);
+  let id = pageController.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
   // R6/C9: opening a request from the small window expands it; the request keeps its mark.
@@ -1016,7 +1016,7 @@ function append(show: PopupInboxRequest) {
 }
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
-  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
+  const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
   const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
   if (existing >= 0) {
@@ -1060,12 +1060,12 @@ function removeLocal(id: string) {
   visited.value.delete(id); drafts.value.delete(id); flashed.value.delete(id);
   secondary.value.delete(id);
   reconcilePresentation({ kind: "removed", id });
-  readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
+  readyIds.delete(id); scopes.delete(id); pageController.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
   failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
 }
 
 async function removeAndReconcile(ids: readonly string[]) {
-  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
+  const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   ids.forEach(removeLocal);
   const declaration = reconcilePresentation({ kind: "factsChanged", previousRow });
   if (!declaration || await declaration === supersededActivation) return;
@@ -1129,7 +1129,7 @@ function tellEnded(id: string, source: string) {
 async function completed(id: string, completion: CompletionFeedback | null, ended?: { source: string },
   order?: Pick<PageRow, "sortSequence" | "sortId">) {
   // A page that has been answered leaves with all of its notes at once; a request that is in no group leaves alone.
-  const leaving = (noteGroup.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || terminals.has(member));
+  const leaving = (pageController.rowFor(id)?.memberIds ?? [id]).filter(member => member === id || terminals.has(member));
   const removeAnswered = () => leaving.forEach(removeLocal);
   // The answer's own transition takes over from a body swap that is still fading in.
   swap.value = null;
@@ -1229,7 +1229,7 @@ async function completed(id: string, completion: CompletionFeedback | null, ende
 // Notes that already ended leave with it so the visit never rests on a request that is gone.
 // Returns false when this is not a note leaving an open page that stays (the last note of a page leaves like any request).
 async function leavePage(id: string, winner: string, facts?: ReadonlyMap<string, BatchTerminal>): Promise<boolean> {
-  const page = noteGroup.page.value;
+  const page = pageController.page.value;
   if (!page?.memberIds.includes(id) || paging.value?.ids.includes(id)) return false;
   const held = (member: string) => paging.value?.ids.includes(member) === true;
   const staying = page.memberIds.filter(member => !terminals.has(member) || held(member));
@@ -1257,7 +1257,7 @@ async function leavePage(id: string, winner: string, facts?: ReadonlyMap<string,
 }
 // The page's notes are being sent: a card whose note has gone stays until the rest have, then the page leaves as one.
 function beginMixedSend({ askId: id, noteIds }: MixedSendPlan) {
-  const { sortSequence, sortId } = noteGroup.rowFor(id)!;
+  const { sortSequence, sortId } = pageController.rowFor(id)!;
   const ids = [...noteIds, id];
   for (const member of ids) batchErrors.delete(member);
   paging.value = { kind: "mixed", id, visitKey: visitKeyOf(id)!, ids, submitted: false,
@@ -1282,7 +1282,7 @@ async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
   if (!ids.length) return;
   const current = active.value;
   if (batchVisible(batch) && current !== null) {
-    const row = noteGroup.rowFor(current)!;
+    const row = pageController.rowFor(current)!;
     const inRow = ids.filter(id => row.memberIds.includes(id));
     const [member] = inRow;
     if (member) {
@@ -1319,7 +1319,7 @@ function settlePaging(outcome: "all" | "stopped") {
   if (outcome === "all") { sent.submitted = true; void enqueue(finishPage); return; }
   // Stopped at a note that could not go: the notes that went leave the page, that one and the ones after it stay.
   paging.value = null;
-  noteGroup.releaseSend();
+  pageController.releaseSend();
   if (sent.kind === "mixed") { void enqueue(() => finishMixedPage(sent)); return; }
   void enqueue(async () => {
     for (const id of sent.ids) if (terminals.has(id) && requests.value.some(r => r.requestId === id)) await leavePage(id, "popup");
@@ -1334,11 +1334,11 @@ async function finishPage() {
   if (!lostQuestion && !sent.ids.every(id => sent.kind === "mixed" ? sent.facts.has(id)
     : terminals.has(id) || !requests.value.some(r => r.requestId === id))) return;
   paging.value = null;
-  noteGroup.releaseSend();
+  pageController.releaseSend();
   if (sent.kind === "mixed") { await finishMixedPage(sent); return; }
   const completion = pagingCompletion;
   pagingCompletion = null;
-  const source = noteGroup.rowFor(sent.id);
+  const source = pageController.rowFor(sent.id);
   if (batchVisible(sent) && source?.askId && !sent.ids.includes(source.askId)) {
     // The old representative can have ended before the question joined this painted visit.
     preparedIds.value.add(source.askId);
@@ -1350,7 +1350,7 @@ async function finishPage() {
 
 function requestPageCancel(id: string) {
   if (blocked.value) return;
-  const selection = noteGroup.cancellationMembers(id);
+  const selection = pageController.cancellationMembers(id);
   if (!selection) return;
   const { row: { sortSequence, sortId }, summaries } = selection;
   const targets: PageCancelTarget[] = [...summaries].map(([member, summary]) => {
@@ -1360,7 +1360,7 @@ function requestPageCancel(id: string) {
   });
   const plan: CancelPlan = { id, visitKey: presentedVisit()!, order: { sortSequence, sortId }, targets };
   rememberFocus();
-  noteGroup.reserveCancel();
+  pageController.reserveCancel();
   const losses = totalDiscard(targets.map(target => target.summary));
   if (discardCategories.some(category => losses[category] > 0)) {
     pageCancel.value = { phase: "confirming", plan };
@@ -1378,7 +1378,7 @@ function focusCancelDialog() {
 function closePageCancel(restore: boolean) {
   const { plan } = pageCancel.value!;
   pageCancel.value = null;
-  noteGroup.releaseSend();
+  pageController.releaseSend();
   if (restore) void nextTick(() => {
     if (active.value !== null && batchVisible(plan)) restoreFocus(active.value);
   });
@@ -1551,7 +1551,7 @@ function acknowledgeNote(id: string) {
   dismissSnapshot([request]);
 }
 function acknowledgeRow(id: string) {
-  const row = noteGroup.rowFor(id);
+  const row = pageController.rowFor(id);
   if (blocked.value || !row?.canAcknowledgeAll) return;
   const members = rowMembers(row.representativeId);
   if (members.length < 2) return;
@@ -1690,7 +1690,7 @@ onMounted(async () => {
     const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
     if (batch && !batch.facts.has(requestId)) {
       batch.facts.set(requestId, { winner, completion });
-      noteGroup.stopSpeech(requestId);
+      pageController.stopSpeech(requestId);
       void enqueue(finishPage);
     }
     if (terminals.has(requestId)) return;

@@ -1,6 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import type { AskRequest, ConfirmRequest, DraftLoad, OptionItem, PopupInboxRequest, PopupInit, Question, TodoEntry } from "../lib/types";
-import { installLiveMock, makeNote, PROJECT, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, makeNote, PROJECT, type LiveParams } from "./requestPageLiveMock";
 
 type Theme = "light" | "dark";
 type Language = "zh" | "en";

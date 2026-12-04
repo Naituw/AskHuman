@@ -9,7 +9,7 @@ import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURE = "prototype/popup-baseline.html";
-const FIXTURE_FILES = [FIXTURE, "prototype/popup-baseline-main.ts", "prototype/popup-baseline-mock.ts", "prototype/noteGroupLiveMock.ts"];
+const FIXTURE_FILES = [FIXTURE, "prototype/popup-baseline-main.ts", "prototype/popup-baseline-mock.ts", "prototype/requestPageLiveMock.ts"];
 const HOSTS = ["standalone", "inbox"];
 const FORMS = ["note", "question", "strict", "vertical", "sequential", "whats-next", "permission", "stop"];
 const THEMES = ["light", "dark"];

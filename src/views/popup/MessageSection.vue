@@ -3,7 +3,7 @@
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
-import type { NoteMemberAttrs } from "./noteGroupLink";
+import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{
   memberAttrs?: NoteMemberAttrs | { "data-note-drop-member": string };
