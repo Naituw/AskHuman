@@ -69,25 +69,21 @@ export function useNoteGroup(deps: {
     return null;
   }
 
-  /**
-   * Where files dropped on a request go (docs/specs/agent-note-groups.md H11): into the note being written in, if the
-   * group's page is open, else into the newest note. A request that is in no group takes them itself.
-   */
-  function dropDestination(id: string): string {
+  /** The open page's note card under the pointer, including a note waiting for the question to load. */
+  function noteCardAt(element: Element): string | null {
+    return cardOf(element) ?? element.closest("[data-note-drop-member]")?.getAttribute("data-note-drop-member") ?? null;
+  }
+
+  /** Sidebar and body drops use the question, or the existing H11 rule for a notes-only page. */
+  function dropMember(id: string): string {
     const row = rowFor(id);
     if (!row || row.memberIds.length === 1) return id;
+    if (row.askId !== null) return row.askId;
     if (page.value === row) {
       const writing = cardOf(document.activeElement);
       if (writing) return writing;
     }
     return row.faceId;
-  }
-
-  function dropMember(id: string, sidebar: boolean): string {
-    const row = rowFor(id);
-    if (!row?.askId) return dropDestination(id);
-    if (sidebar || page.value !== row) return row.askId;
-    return focusedOpenReply()?.id ?? row.askId;
   }
 
   // ---- The reply slots (H5): one card's field is open at a time ----
@@ -466,6 +462,6 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropMember, editingMember, focusBack, openId, cancellationMembers, stopSpeech,
+  return { rowFor, rowOf, page, linkFor, forget, noteCardAt, dropMember, editingMember, focusBack, openId, cancellationMembers, stopSpeech,
     reserveCancel: () => { running.value = true; }, releaseSend: () => { running.value = false; } };
 }

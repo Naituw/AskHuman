@@ -22,21 +22,22 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropHint } = usePopupContext();
+const { noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropCardLabel } = usePopupContext();
 
 const state = computed(() => {
   if (!props.grouped) return undefined;
   return noteGroup!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
 });
+const mixedPage = computed(() => noteGroup?.mixedPage.value === true);
+// A note on the waiting page owns its drop surfaces even while it keeps its singleton layout.
 const memberAttrs = computed(() => props.grouped ? {
   "data-note-member": id.value,
   "data-sent": noteGroup!.sent.value.has(id.value) ? "" : undefined,
-} : undefined);
+} : mixedPage.value && noteGroup!.onNotePage.value ? { "data-note-drop-member": id.value } : undefined);
 const endRow = computed(() => props.grouped && props.last ? "" : undefined);
 const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
-const mixedPage = computed(() => noteGroup?.mixedPage.value === true);
 
 watch(() => props.grouped, grouped => {
   if (grouped && mixedPage.value) noteGroup!.keepFocusedReply();
@@ -86,7 +87,7 @@ function onFocusOut(event: FocusEvent) {
     :data-note-end-row="endRow"
     :data-note-reply="grouped ? id : undefined"
     :data-reply-state="state"
-    :data-drop-label="mixedPage ? dropHint : undefined"
+    :data-drop-label="dropCardLabel"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
   >

@@ -7,8 +7,11 @@ import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs"
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const output = "/tmp/rp-codex/p3-4c2-shots";
 const pane = ".inbox-request:not([inert])";
-const note = pane + ' [data-note-reply="n1"]';
+const noteReply = id => pane + ` [data-note-reply="${id}"]`;
+const note = noteReply("n1");
 const editor = note + " textarea";
+const noteMessage = pane + ' .note-message[data-note-member="n1"]';
+const secondNoteMessage = pane + ' .note-message[data-note-member="n2"]';
 const third = pane + ' .q-card[data-note-member="q1"][data-q-index="2"]';
 const field = selector => `document.querySelector(${JSON.stringify(selector)})`;
 const selected = process.argv[2];
@@ -32,23 +35,25 @@ await withVite(root, base => withChrome(async client => {
     }
     throw new Error(${JSON.stringify("Timed out: " + condition)});
   })()`);
-  async function prepare(strict, lang, theme) {
+  async function prepare(strict, lang, theme, notesOnly) {
     const url = new URL("prototype/popup-note-group-live.html", base);
-    url.search = new URLSearchParams({ dropCheck: "", lang, theme, ...(strict ? { strict: "" } : {}) }).toString();
+    url.search = new URLSearchParams({ dropCheck: "", lang, theme,
+      ...(strict ? { strict: "" } : {}), ...(notesOnly ? { notesOnly: "" } : {}) }).toString();
     await navigate(url.href);
-    await wait(`${field(third)} && __ng.calls.some(call => call.command === "popup_inbox_finish")`);
+    await wait(`${field(notesOnly ? secondNoteMessage : third)} && __ng.calls.some(call => call.command === "popup_inbox_finish")`);
   }
-  async function point() {
+  async function point(selector) {
     return evaluate(`(() => {
-      const card = ${field(third)};
-      const content = card.closest(".content");
+      const target = ${field(selector)};
+      const content = target.closest(".content");
       const viewport = content.getBoundingClientRect();
-      const box = card.getBoundingClientRect();
-      if (box.top + 20 > viewport.bottom - 70) content.scrollTop += box.top + 20 - viewport.bottom + 70;
-      const shown = card.getBoundingClientRect();
+      const box = target.getBoundingClientRect();
+      const inset = Math.min(20, box.height / 2);
+      if (box.top + inset > viewport.bottom - 70) content.scrollTop += box.top + inset - viewport.bottom + 70;
+      const shown = target.getBoundingClientRect();
       const x = Math.floor(shown.left + shown.width / 2);
-      const y = Math.floor(shown.top + 20);
-      if (document.elementFromPoint(x, y)?.closest(".q-card") !== card) throw new Error("Expected a real hit on Q3");
+      const y = Math.floor(shown.top + inset);
+      if (!target.contains(document.elementFromPoint(x, y))) throw new Error("Expected a real hit on the drop surface");
       return { x, y };
     })()`);
   }
@@ -67,54 +72,65 @@ await withVite(root, base => withChrome(async client => {
     const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
     await writeFile(join(output, name + ".png"), Buffer.from(data, "base64"));
   }
-  const variants = [["a", false, false], ["b", false, true], ["c", true, false], ["d", true, true]];
+  const variants = [
+    ["a", false, false, third], ["b", false, true, third],
+    ["c", true, false, third], ["d", true, true, third],
+    ["e", false, false, noteMessage],
+    ["f", false, true, secondNoteMessage, true],
+  ];
   let tested = 0;
-  for (const [scenario, strict, focused] of variants) {
+  for (const [scenario, strict, focused, target, notesOnly = false] of variants) {
     if (selected && selected !== scenario) continue;
     for (const lang of ["zh", "en"]) for (const theme of ["light", "dark"]) {
-      await prepare(strict, lang, theme);
+      await prepare(strict, lang, theme, notesOnly);
       if (focused) {
         await runScenario(client, [{ click: note + " [data-reply-primary]" }], wait);
         await wait(`${field(editor)} === document.activeElement`);
       } else {
         await evaluate("document.activeElement.blur()");
       }
-      const position = await point();
+      const intoNote = target !== third;
+      const targetId = intoNote ? notesOnly ? "n2" : "n1" : "q1";
+      const aimed = intoNote ? noteReply(targetId) : third;
+      const position = await point(target);
       const snapshots = await ledger();
       await evaluate(`window.dropSurface = { pane: ${field(pane)}, content: ${field(pane + " .content")},
-        input: ${field(editor)}, focused: document.activeElement }`);
+        reply: ${field(note)}, input: ${field(editor)}, focused: document.activeElement }`);
+      if (intoNote) assert.equal(await evaluate(field(aimed) + ".dataset.replyState"), "quiet");
       await drag("enter", position);
-      if (strict && !focused) {
+      if (strict) {
         await wait('document.querySelector(".inbox-root").dataset.dragging === "yes"');
         assert.deepEqual(await marks(), []);
       } else {
-        const aimed = focused ? note : third;
-        const text = focused ? (lang === "zh" ? "松手添加到当前请求" : "Release to add to this request")
+        const text = intoNote ? (lang === "zh" ? "松手添加到当前请求" : "Release to add to this request")
           : (lang === "zh" ? "松手添加到第 3 题" : "Release to add to question 3");
         await wait(`${field(aimed)}.hasAttribute("data-drop-label")`);
-        assert.deepEqual(await marks(), [[focused ? "n1" : "q1", focused ? null : "2", text, "dashed", '""', JSON.stringify(text), "relative", focused]]);
+        assert.deepEqual(await marks(), [[targetId, intoNote ? null : "2", text, "dashed", '""', JSON.stringify(text), "relative", intoNote]]);
+        assert.equal(await evaluate(field(pane + " .drop-hint") + " === null"), true);
         await shot(`${scenario}-${lang}-${theme}-900`);
       }
       await drag("drop", position);
       await wait('__ng.calls.some(call => call.command === "popup_drop_log" && call.args.entry.action === "drop")');
       const [{ args: { entry } }] = (await calls(["popup_drop_log"])).filter(call => call.args.entry.action === "drop");
       assert.deepEqual([entry.requestId, entry.target, entry.outcome, entry.paths],
-        [focused ? "n1" : "q1", "card", strict && !focused ? "not_accepting" : "added", paths]);
-      if (strict && !focused) {
+        [targetId, "card", strict ? "not_accepting" : "added", paths]);
+      if (strict) {
         await wait(field(".inbox-notice"));
         assert.match(await evaluate(field(".inbox-notice") + ".textContent"),
           lang === "zh" ? /不接收附件/ : /does not take attachments/);
         assert.equal(await evaluate("document.querySelectorAll('.reply-file').length"), 0);
         await shot(`${scenario}-${lang}-${theme}-900`);
       } else {
-        const destination = (focused ? note : third) + " .rf-name";
+        const destination = aimed + " .rf-name";
         await wait(field(destination));
         assert.equal(await evaluate(field(destination) + ".textContent"), "verification-report.pdf");
         assert.equal(await evaluate("document.querySelectorAll('.reply-file').length"), 1);
+        if (intoNote) assert.equal(await evaluate(field(aimed) + ".dataset.replyState"), "waiting");
       }
       assert.deepEqual(await ledger(), snapshots);
       assert.equal(await evaluate(`dropSurface.pane === ${field(pane)} && dropSurface.content === ${field(pane + " .content")}
-        && dropSurface.input === ${field(editor)} && dropSurface.focused === document.activeElement`), true);
+        && dropSurface.reply === ${field(note)} && (${intoNote && !focused} || dropSurface.input === ${field(editor)})
+        && dropSurface.focused === document.activeElement`), true);
       assert.deepEqual(await calls(["submit_popup", "cancel_popup"]), []);
       tested++;
     }

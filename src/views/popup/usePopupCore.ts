@@ -899,8 +899,10 @@ export function usePopupCore(scope?: PopupScope) {
     ? inboxAim.value?.card ? inboxAim.value.question : null
     : dropTargetQ.value);
   // The pill over the aimed card, and over the whole body when no card is aimed at (a single question reads "this request").
-  const dropCardLabel = computed(() => routedByPage && aimedQuestion.value !== null
-    ? t("popup.inbox.dropToQuestion", { n: aimedQuestion.value + 1 }) : undefined);
+  const dropCardLabel = computed(() => {
+    if (!routedByPage || aimedQuestion.value === null) return undefined;
+    return isNote.value ? t("popup.inbox.dropToRequest") : t("popup.inbox.dropToQuestion", { n: aimedQuestion.value + 1 });
+  });
   const dropHint = computed(() => {
     const aim = inboxAim.value;
     if (!aim || aim.card) return null;

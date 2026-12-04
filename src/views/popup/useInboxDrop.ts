@@ -31,6 +31,7 @@ export interface InboxDropEnv {
   blocked: () => boolean;
   /** The request the small window would open on its own. */
   fallback: () => string | null;
+  noteCardAt: (element: Element) => string | null;
   destination: (hit: DropHit) => DropDestination;
   /**
    * Whether a request can take the files being dragged: it has somewhere to put them (a confirmation or a select-only
@@ -95,7 +96,9 @@ export function useInboxDrop(env: InboxDropEnv) {
     if (element.closest(".attachment-preview, .attachment-preview-divider")) return "preview";
     const id = env.active();
     if (!id || !element.closest(".inbox-body")) return null;
-    // The vertical layout makes every question a card: the one under the pointer is the target.
+    const note = env.noteCardAt(element);
+    if (note !== null) return { kind: "card", id: note, question: 0 };
+    // Each question in the vertical layout has its own card and index.
     const card = element.closest<HTMLElement>(".q-card");
     const question = card?.dataset.qIndex === undefined ? NaN : Number(card.dataset.qIndex);
     return Number.isNaN(question) ? { kind: "body", id } : { kind: "card", id, question };

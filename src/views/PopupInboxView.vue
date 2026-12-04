@@ -451,7 +451,7 @@ const droppable = computed<Set<string>>(() => new Set(requests.value
   .map(r => r.requestId)));
 function droppableRows() {
   return new Set(projection.value.projects.flatMap(project => project.rows
-    .filter(row => droppable.value.has(noteGroup.dropMember(row.representativeId, true)))
+    .filter(row => droppable.value.has(noteGroup.dropMember(row.representativeId)))
     .map(row => row.representativeId)));
 }
 /** The request one of whose own attachments is being dragged out of the window, if any. */
@@ -484,11 +484,12 @@ function reportDrop(report: DropReport) {
 const drop = useInboxDrop({
   root: () => root.value, layout: () => allocation.value, view: () => view.value, active: () => active.value,
   blocked: () => blocked.value, fallback: () => model.defaultOpenTarget(collapseState()),
+  noteCardAt: noteGroup.noteCardAt,
   destination: hit => {
-    const id = noteGroup.dropMember(hit.id, hit.kind === "row");
+    if (hit.kind === "card") return { id: hit.id, question: hit.question };
+    const id = noteGroup.dropMember(hit.id);
     // A receiver that has never been mounted starts at its first question.
-    const question = hit.kind === "card" && id === hit.id ? hit.question : receivers.get(id)?.currentQuestion() ?? 0;
-    return { id, question };
+    return { id, question: receivers.get(id)?.currentQuestion() ?? 0 };
   },
   accepts: id => !terminals.has(id) && droppable.value.has(id),
   draggingOut: draggingOutOf,
@@ -635,11 +636,11 @@ function scopeFor(id: string): PopupScope {
         previewOwned: computed(() => previewOwnerOf(visitKeyOf(id)) === id),
       },
       dropReceiver: receiver => { if (receiver) receivers.set(id, receiver); else receivers.delete(id); },
-      // Only the open request shows an aim, and only inside the request: a row is the Sidebar's to light.
+      // The sidebar lights its own rows. Card and background hits light different surfaces.
       dropAim: computed<DropAim | null>(() => {
         const aim = drop.aim.value;
         return aim && aim.destination.id === id && aim.hit.kind !== "row"
-          ? { question: aim.destination.question, card: aim.hit.kind === "card" && aim.hit.id === id } : null;
+          ? { question: aim.destination.question, card: aim.hit.kind === "card" } : null;
       }),
       completion: computed(() => motion.value?.from === id ? motion.value.completion : null),
       nativePreviewBlocked: computed(() => {
@@ -974,8 +975,8 @@ function say(message: string, level: "info" | "warn" = "info") {
   noticeLevel.value = level;
   later(() => { if (notice.value === message) notice.value = ""; }, NOTICE_MS[level]);
 }
-// A drop (C32): the files go to the question the pointer was on (a card), else the one the request is on; then the request
-// that received them is shown, with the window in front and focused, so that leaving AskHuman afterwards shrinks a peek (C23).
+// A drop (C32, S18) goes to the resolved member and question; then the receiving page is shown and the window focused,
+// so that leaving AskHuman afterwards shrinks a peek (C23).
 // Whatever comes of the files is told to the user and logged (§6.9), including when nothing could be attached.
 async function deliverDrop({ id, question }: DropDestination, paths: string[], landed: DropLogTarget, own: boolean) {
   dragLog.end();

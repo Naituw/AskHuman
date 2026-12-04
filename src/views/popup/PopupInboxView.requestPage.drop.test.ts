@@ -60,18 +60,24 @@ describe("drop and chooser on a real mixed request page", () => {
     vi.restoreAllMocks();
   });
 
-  async function mount(strict = false) {
+  async function mount(strict = false, secondNote = false) {
     const n = noteToSend("n1", 1);
     form(n).message.text = "A note about the build";
     form(n).message.files = [{ path: "/tmp/note.pdf", name: "note.pdf", size: 12, isImage: false }];
-    const q = askToSend("q", 2);
+    const q = askToSend("q", 3);
     form(q).message.text = "A question about the build";
     form(q).selectOnly = strict;
     form(q).questions = ["First", "Second", "Third"].map(message => ({
       message, predefinedOptions: [{ text: "Yes", recommended: false }],
     }));
-    const b = askToSend("b", 3, { agentSessionId: "other" });
-    await rig.mountInbox(n, q, b);
+    const b = askToSend("b", 4, { agentSessionId: "other" });
+    const notes = [n];
+    if (secondNote) {
+      const sibling = noteToSend("n2", 2);
+      form(sibling).message = { text: "The second note", files: [{ path: "/tmp/second.pdf", name: "second.pdf", size: 12, isImage: false }] };
+      notes.push(sibling);
+    }
+    await rig.mountInbox(...notes, q, b);
     expect(rig.row("q").attributes("aria-current")).toBe("true");
   }
   async function editNote() {
@@ -91,39 +97,69 @@ describe("drop and chooser on a real mixed request page", () => {
     } finally { window.requestAnimationFrame = raf; }
   }
 
-  it("aims at the focused note, keeps the Q card dark and uses the existing note pill", async () => {
+  function pastePicture(editor: EventTarget) {
+    const file = new File([Uint8Array.from(atob(picture.split(",")[1]), char => char.charCodeAt(0))], "pasted.png", { type: "image/png" });
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { items: [{ kind: "file", type: file.type, getAsFile: () => file }] } });
+    editor.dispatchEvent(paste);
+    return paste;
+  }
+
+  it("drops at the third question and still pastes into the focused note reply", async () => {
     await mount();
-    await editNote();
+    const editor = await editNote();
     await drag("enter", question(2).element);
-    expect(note().attributes("data-drop-label")).toBe(label);
-    expect(question(2).classes()).not.toContain("drop-target");
+    expect(question(2).attributes("data-drop-label")).toBe("Release to add to question 3");
+    expect(question(2).classes()).toContain("drop-target");
+    expect(note().attributes("data-drop-label")).toBeUndefined();
     expect(pane().find(".drop-hint").exists()).toBe(false);
+    await drag("drop", question(2).element);
+    expect(files()).toEqual([["q", "2", "report.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "card", outcome: "added", paths: [path] })]);
+    expect(document.activeElement).toBe(editor.element);
+    const paste = pastePicture(editor.element);
+    await vi.waitFor(() => expect(images()).toEqual([["n1", "0"]]), { timeout: 300 });
+    expect(paste.defaultPrevented).toBe(true);
   });
 
-  it("re-aims at the same point when the editor focus changes", async () => {
+  it("keeps the same question aimed at the same point when editor focus changes", async () => {
     await mount();
     const card = question(0).element;
     await drag("enter", card);
     expect(question(0).classes()).toContain("drop-target");
     await editNote();
     await drag("over", card);
-    expect(note().attributes("data-drop-label")).toBe(label);
-    expect(question(0).classes()).not.toContain("drop-target");
+    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(question(0).classes()).toContain("drop-target");
   });
 
-  it("drops onto local note question zero even from the third Q card", async () => {
-    await mount();
-    await editNote();
-    await drag("drop", question(2).element);
-    expect(files()).toEqual([["n1", undefined, "report.pdf"]]);
-    expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "added", paths: [path] })]);
+  it.each([
+    '.ng-head[data-note-member="n2"] .note-tag',
+    '.note-message[data-note-member="n2"]',
+    '[data-note-reply="n2"] [data-reply-primary]',
+    '.attachments[data-note-member="n2"] .att-name',
+  ])("drops on the closed note at %s while a different reply has focus", async selector => {
+    await mount(false, true);
+    const editor = await editNote();
+    const target = () => pane().get(selector).element;
+    const other = () => pane().get('[data-note-reply="n2"]');
+    expect(other().attributes("data-reply-state")).toBe("quiet");
+    await drag("enter", target());
+    expect(other().attributes("data-drop-label")).toBe(label);
+    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(pane().find(".q-card.drop-target, .drop-hint").exists()).toBe(false);
+    await drag("drop", target());
+    expect(files()).toEqual([["n2", undefined, "report.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "n2", target: "card", outcome: "added", paths: [path] })]);
+    expect(other().attributes("data-reply-state")).toBe("waiting");
+    expect(document.activeElement).toBe(editor.element);
   });
 
-  it("snapshots focus again at release and only focuses the window for the same visit", async () => {
+  it("rechecks the card at release and keeps the editor and selection in the same visit", async () => {
     await mount();
     const card = question(2).element;
-    await drag("enter", card);
-    expect(question(2).classes()).toContain("drop-target");
+    await drag("enter", question(0).element);
+    expect(question(0).classes()).toContain("drop-target");
     const editor = await editNote();
     await editor.setValue("draft reply");
     editor.element.setSelectionRange(0, 5, "backward");
@@ -139,12 +175,14 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(document.activeElement).toBe(editor.element);
     expect([editor.element.value, editor.element.selectionStart, editor.element.selectionEnd, editor.element.selectionDirection])
       .toEqual(["draft reply", 0, 5, "backward"]);
-    expect(files()).toEqual([["n1", undefined, "report.pdf"]]);
+    expect(files()).toEqual([["q", "2", "report.pdf"]]);
   });
 
-  it("uses the third question when focus is on a note chip outside the open reply", async () => {
+  it("uses the question under the pointer even when a note chip has focus", async () => {
     await mount();
-    pane().get<HTMLElement>('[data-note-member="n1"] .attachment').element.focus();
+    const chip = pane().get<HTMLElement>('[data-note-member="n1"] .attachment').element;
+    chip.focus();
+    expect(document.activeElement).toBe(chip);
     await drag("enter", question(2).element);
     expect(question(2).attributes("data-drop-label")).toBe("Release to add to question 3");
     expect(pane().find(".drop-hint").exists()).toBe(false);
@@ -153,15 +191,17 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "card", outcome: "added" })]);
   });
 
-  it("keeps the Q receiver's current question for a drop on the body", async () => {
+  it("uses Q's current question on the page background while the note editor has focus", async () => {
     await mount();
     const navbar = pane().get(".navbar").element;
     await drag("enter", navbar);
     expect(pane().get(".drop-hint").text()).toBe("Release to add to question 1");
     await question(1).trigger("mousedown");
     expect(pane().get(".drop-hint").text()).toBe("Release to add to question 1");
+    await editNote();
     await drag("over", navbar);
     expect(pane().get(".drop-hint").text()).toBe("Release to add to question 2");
+    expect(note().attributes("data-drop-label")).toBeUndefined();
     await drag("drop", navbar);
     expect(files()).toEqual([["q", "1", "report.pdf"]]);
     expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "body", outcome: "added" })]);
@@ -213,14 +253,15 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(rig.inbox.get(".inbox-notice").text()).toMatch(/First.*does not take attachments/);
   });
 
-  it("uses a focused note's eligibility while the card under the pointer is strict", async () => {
+  it("refuses the strict card under the pointer even when a note can take files and has focus", async () => {
     await mount(true);
     await editNote();
     await drag("enter", question(2).element);
-    const aim = [note().attributes("data-drop-label"), question(2).classes("drop-target")];
+    expect(pane().find("[data-drop-label], .drop-hint").exists()).toBe(false);
     await drag("drop", question(2).element);
-    expect([aim, files()]).toEqual([[label, false], [["n1", undefined, "report.pdf"]]]);
-    expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "added" })]);
+    expect(files()).toEqual([]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "card", outcome: "not_accepting" })]);
+    expect(rig.inbox.get(".inbox-notice").text()).toMatch(/First.*does not take attachments/);
   });
 
   it("does not advertise a strict mixed sidebar row through the note's eligibility", async () => {
@@ -231,17 +272,21 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(rig.row("q").classes()).not.toContain("drop-target");
   });
 
-  it("names the declining note and never forwards to a permissive Q", async () => {
-    await mount();
+  it("names the note whose reply is off while another note has focus", async () => {
+    await mount(false, true);
     await editNote();
     for (const [event, listener] of vi.mocked(tauriEvent.listen).mock.calls) {
-      if (event === "agent-resolved") listener({ event, id: 1, payload: { requestId: "n1", replyMode: "off" } });
+      if (event === "agent-resolved") listener({ event, id: 1, payload: { requestId: "n2", replyMode: "off" } });
     }
-    // The IPC changes the member's mode synchronously, before the editor is repainted disabled.
-    await drag("drop", question(2).element);
+    await flushPromises();
+    expect(pane().get('[data-note-reply="n2"] button[data-reply-primary]').attributes("disabled")).toBeDefined();
+    const target = pane().get('.note-message[data-note-member="n2"]').element;
+    await drag("enter", target);
+    expect(pane().find("[data-drop-label], .drop-hint").exists()).toBe(false);
+    await drag("drop", target);
     expect(files()).toEqual([]);
-    expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "not_accepting" })]);
-    expect(rig.inbox.get(".inbox-notice").text()).toMatch(/A note about the build.*does not take attachments/);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "n2", target: "card", outcome: "not_accepting" })]);
+    expect(rig.inbox.get(".inbox-notice").text()).toMatch(/The second note.*does not take attachments/);
   });
 
   it("refuses the preview even when a note reply has focus", async () => {
@@ -254,17 +299,116 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(drops()).toEqual([expect.objectContaining({ target: "preview", outcome: "on_preview" })]);
   });
 
-  it("keeps a note's own drag silent when a Q card resolves back to the source note", async () => {
+  it("keeps a note's own drag silent on the source note's card", async () => {
     await mount();
     await editNote();
     await pane().get('[data-note-member="n1"] .attachment').trigger("dragstart");
     await flushPromises();
-    await drag("enter", question(2).element, ["/tmp/note.pdf"]);
+    const target = pane().get('.note-message[data-note-member="n1"]').element;
+    await drag("enter", target, ["/tmp/note.pdf"]);
     expect(pane().find("[data-drop-label], .drop-hint").exists()).toBe(false);
-    await drag("drop", question(2).element, ["/tmp/note.pdf"]);
+    await drag("drop", target, ["/tmp/note.pdf"]);
     expect(files()).toEqual([]);
     expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "own_drag_out", own: true })]);
     expect(rig.inbox.find(".inbox-notice").exists()).toBe(false);
+  });
+
+  it("can drag a note's existing attachment to the question under the pointer", async () => {
+    await mount();
+    await editNote();
+    await pane().get('[data-note-member="n1"] .attachment').trigger("dragstart");
+    await drag("drop", question(2).element, ["/tmp/note.pdf"]);
+    expect(files()).toEqual([["q", "2", "note.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "card", outcome: "added", own: true })]);
+  });
+
+  it("takes a file on the visible note while the question is loading", async () => {
+    const n = noteToSend("n1", 1);
+    form(n).message.text = "A note before the question";
+    await rig.mountInbox(n);
+    let ready!: () => void;
+    rig.initGate.set("q", new Promise<void>(resolve => { ready = resolve; }));
+    await rig.arrive(askToSend("q", 2));
+    expect(pane().get(".question-status").text()).toBe("Loading…");
+    const target = pane().get(".note-message").element;
+    try {
+      await drag("enter", target);
+      expect(pane().get(".question-pane").attributes("data-drop-label")).toBe(label);
+      await drag("drop", target);
+      expect(pane().get(".rf-name").text()).toBe("report.pdf");
+      expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "added" })]);
+    } finally {
+      ready();
+      await flushPromises();
+    }
+    expect(files()).toEqual([["n1", undefined, "report.pdf"]]);
+  });
+
+  async function mountNotesOnly(secondReplyMode: "interject" | "off" = "interject") {
+    const second = noteToSend("n2", 2);
+    form(second).message.text = "The second note";
+    form(second).replyMode = secondReplyMode;
+    await rig.mountInbox(noteToSend("n1", 1), second);
+    return rig.pane("n1");
+  }
+
+  async function editFirstNote() {
+    const reply = rig.pane("n1").get('[data-note-reply="n1"]');
+    await reply.get("[data-reply-primary]").trigger("mousedown");
+    const editor = reply.get("textarea").element;
+    expect(document.activeElement).toBe(editor);
+    return editor;
+  }
+
+  it.each([
+    { focused: true, hitId: "n2" },
+    { focused: false, hitId: "n1" },
+  ])("aims and drops on notes-only card $hitId with another reply focused: $focused", async ({ focused, hitId }) => {
+    const view = await mountNotesOnly();
+    const editor = focused ? await editFirstNote() : null;
+    if (!editor) (document.activeElement as HTMLElement).blur();
+    const target = view.get(`.ng-head[data-note-member="${hitId}"]`).element;
+    const reply = () => view.get(`[data-note-reply="${hitId}"]`);
+    expect(reply().attributes("data-reply-state")).toBe("quiet");
+    await drag("enter", target);
+    expect(view.findAll("[data-drop-label]").map(mark => mark.attributes("data-note-reply"))).toEqual([hitId]);
+    expect(reply().attributes("data-drop-label")).toBe(label);
+    expect(view.find(".drop-hint").exists()).toBe(false);
+    await drag("drop", target);
+    expect(files()).toEqual([[hitId, undefined, "report.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: hitId, target: "card", outcome: "added" })]);
+    expect(reply().attributes("data-reply-state")).toBe("waiting");
+    if (editor) {
+      expect(document.activeElement).toBe(editor);
+      expect(pastePicture(editor).defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(images()).toEqual([["n1", "0"]]), { timeout: 300 });
+    }
+  });
+
+  it.each(["body", "row"])("keeps the focused note as the notes-only %s destination", async surface => {
+    const view = await mountNotesOnly();
+    await editFirstNote();
+    const row = rig.row("n1");
+    const target = surface === "row" ? row.element : view.get(".content").element;
+    await drag("enter", target);
+    expect(view.find("[data-drop-label]").exists()).toBe(false);
+    if (surface === "row") expect(row.classes()).toContain("drop-target");
+    else expect(view.get(".drop-hint").text()).toBe(label);
+    await drag("drop", target);
+    expect(files()).toEqual([["n1", undefined, "report.pdf"]]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: surface, outcome: "added" })]);
+  });
+
+  it("keeps the other notes dark when the notes-only card under the pointer refuses files", async () => {
+    const view = await mountNotesOnly("off");
+    await editFirstNote();
+    const target = view.get('.note-message[data-note-member="n2"]').element;
+    await drag("enter", target);
+    expect(view.find("[data-drop-label], .drop-hint").exists()).toBe(false);
+    await drag("drop", target);
+    expect(files()).toEqual([]);
+    expect(drops()).toEqual([expect.objectContaining({ requestId: "n2", target: "card", outcome: "not_accepting" })]);
+    expect(rig.inbox.get(".inbox-notice").text()).toMatch(/The second note.*does not take attachments/);
   });
 
   async function chooseFrom(button: Element) {
