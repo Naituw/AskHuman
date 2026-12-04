@@ -78,8 +78,6 @@ describe("request page visits", () => {
     expect(buttons.map(button => [button.text(), button.element.disabled])).toEqual([[label, true]]);
     expect(current.find(".footer kbd").exists()).toBe(false);
     buttons[0].element.click();
-    expect(pane("q1").find(".composer-dock").exists()).toBe(false);
-    expect(pane("q1").find(".todo-section").exists()).toBe(false);
     expect(pane("q1").findComponent(ArmedDirectiveBar).exists()).toBe(false);
     shortcut("Enter", document.activeElement!);
     expect(invoke.mock.calls.filter(([command]) => command === "submit_popup")).toEqual([]);
@@ -195,6 +193,7 @@ describe("request page visits", () => {
     const roots = pane("q1").findAll('.content > [data-note-member="q1"]');
     expect(roots.length).toBeGreaterThan(0);
     for (const root of roots) expect(root.classes()).toContain("ng-question-enter");
+    expect(pane("q1").get(".todo-section").classes()).toContain("ng-question-enter");
     expect(pane("q1").findAll('.ng-question-enter[data-note-member="n1"], .ng-question-enter[data-note-member="n2"], .ng-card-enter').length).toBe(0);
     const finished = new Event("animationend", { bubbles: true });
     Object.defineProperty(finished, "animationName", { value: "ng-card-fade" });
@@ -308,6 +307,110 @@ describe("request page visits", () => {
     expect(pane("q1").find(".question-status").exists()).toBe(false);
     expect(pane("q1").find('.question-pane[data-note-member="q1"]').exists()).toBe(true);
     expect(pane("q1").find(".footer").exists()).toBe(true);
+  });
+
+  it.each(["loading", "error"])("keeps the single-note form while the question shows %s", async status => {
+    await mountInbox(note("n1", 1));
+    const existing = frame("n1");
+    const initial = pane("n1");
+    const tag = initial.get(".note-tag").element;
+    const time = initial.get(".brand-time").element;
+    const reply = initial.get(".question-pane").element;
+    const field = initial.get("textarea").element;
+    const todo = initial.get(".todo-section").element;
+    const dock = initial.get(".composer-dock-target").element;
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    await arrive(ask("q1", 2));
+    if (status === "error") {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        init.reject(new Error("question form unavailable"));
+        await flushPromises();
+      } finally { logged.mockRestore(); }
+    }
+    const current = pane("q1");
+    expectFrame("q1", existing);
+    expect(current.get(".note-tag").element).toBe(tag);
+    expect(current.get(".brand-time").element).toBe(time);
+    expect(current.get(".question-pane").element).toBe(reply);
+    expect(current.get("textarea").element).toBe(field);
+    expect(current.get(".todo-section").element).toBe(todo);
+    expect(current.get(".composer-dock-target").element).toBe(dock);
+    expect(current.find(".ng-flat, .ng-head, .ng-reply, .is-collapsible, [data-note-reply], [data-note-member], [data-note-end-row]").exists()).toBe(false);
+    const questionStatus = current.get(".question-status");
+    expect(questionStatus.attributes("role")).toBe(status === "loading" ? "status" : "alert");
+    expect(questionStatus.element.previousElementSibling).toBe(todo);
+    expectNoQuestionActions();
+  });
+
+  it.each(["quiet", "typing"])("switches the single note and ready question together with the reply %s", async replyState => {
+    await mountInbox(note("n1", 1));
+    const existing = frame("n1");
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    await arrive(ask("q1", 2));
+    const typing = replyState === "typing" ? await type("q1", "written while the question loads") : null;
+    const content = scroller("q1");
+    const beforeTodo = content.querySelector(".todo-section");
+    const snapshots: boolean[][] = [];
+    const observer = new MutationObserver(() => {
+      snapshots.push([
+        content.classList.contains("ng-flat"),
+        !!content.querySelector('.ng-head[data-note-member="n1"]'),
+        !!content.querySelector('.question-pane[data-note-member="q1"]'),
+        !!content.querySelector(":scope > div.note-tag"),
+        !!content.querySelector(".question-status"),
+      ]);
+    });
+    observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    try {
+      init.release();
+      await flushPromises();
+      expectFrame("q1", existing);
+      const current = pane("q1");
+      expect(snapshots.length).toBeGreaterThan(0);
+      for (const snapshot of snapshots) expect(snapshot).toEqual([true, true, true, false, false]);
+      expect(current.findAll(".ng-head").map(head => head.attributes("data-note-member"))).toEqual(["n1", "q1"]);
+      expect(current.get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe(replyState);
+      expect(current.get(".todo-section").element).not.toBe(beforeTodo);
+      expect(current.find(".brand-time").exists()).toBe(false);
+      if (typing) {
+        expect(current.get('[data-note-reply="n1"] .answer-composer').classes()).toContain("is-collapsible");
+        expectEditing("q1", typing);
+      }
+    } finally { observer.disconnect(); }
+  });
+
+  it("keeps an existing note submission error visible as its question loads", async () => {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command === "submit_popup") throw new Error("note submission refused");
+      return original(command, ...args);
+    });
+    await mountInbox(note("n1", 1));
+    await type("n1", "reply rejected by host");
+    await pane("n1").get(".footer .note-send").trigger("click");
+    await flushPromises();
+    const error = pane("n1").get(".popup-submission-error").element;
+    expect(error.textContent).toContain("note submission refused");
+    rig.initGate.set("q1", deferred().promise);
+    await arrive(ask("q1", 2));
+    expect(pane("q1").get(".popup-submission-error").element).toBe(error);
+    expect(pane("q1").find(".ng-error").exists()).toBe(false);
+  });
+
+  it("keeps the focused reply when a ready question leaves just one note", async () => {
+    await mountInbox(note("n1", 1), ask("q1", 2));
+    const existing = frame("q1");
+    const typing = await type("q1", "keep typing after withdrawal", "n1");
+    await end("q1");
+    expectFrame("n1", existing);
+    expectEditing("n1", typing);
+    const noteForm = pane("n1");
+    expect(noteForm.get("textarea").element).toBe(typing.field);
+    expect(noteForm.find(".note-tag").exists()).toBe(true);
+    expect(noteForm.find(".ng-flat, .ng-head, .ng-reply, .is-collapsible").exists()).toBe(false);
   });
 
   it("keeps the ready cards when the question's real init fails", async () => {

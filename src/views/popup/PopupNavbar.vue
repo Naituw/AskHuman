@@ -10,6 +10,8 @@ import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
 import { usePopupWindowTitle } from "./usePopupWindowTitle";
 
+defineProps<{ grouped: boolean }>();
+
 const { t } = useI18n();
 const {
   request,
@@ -30,7 +32,6 @@ const {
   onOpenWorkspace,
   popupTimeRel,
   popupTimeAbs,
-  onGroupPage,
   updateAvailable,
   updatePending,
   updateLatest,
@@ -131,7 +132,7 @@ usePopupWindowTitle(sessionTitle, popupActive);
       }}</span>
       <!-- On a note group page every card says when its note came, so the oldest one's time would only mislead. -->
       <span
-        v-if="popupTimeRel && !onGroupPage"
+        v-if="popupTimeRel && !grouped"
         class="brand-time"
         :title="popupTimeAbs"
         >· {{ popupTimeRel }}</span

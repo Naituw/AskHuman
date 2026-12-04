@@ -11,6 +11,7 @@ export function installVerificationMock(params: LiveParams, query: URLSearchPara
   const ready = new Promise<void>(resolve => { releaseReady = resolve; });
   const pendingSubmit = new Promise<void>(() => {});
   const paragraphs = Number(query.get("paragraphs"));
+  const questionCount = Number(query.get("questionCount") ?? 8);
   const createNote = (index: number) => {
     const note = makeNote(index, controls ? { ...params, files: true } : params, index >= 90 ? "other-session" : undefined);
     note.createdAtMs = Date.UTC(2026, 11, 1, 6, index);
@@ -29,8 +30,9 @@ export function installVerificationMock(params: LiveParams, query: URLSearchPara
     if (note.interaction.type !== "ask") throw new Error("Expected an ask fixture");
     return { ...note, requestId: id, sequence: 100 + index, interaction: { type: "ask" as const, request: {
       ...note.interaction.request, id, async: false, selectOnly: false, single: false, message: { text: "", files: [] },
-      questions: Array.from({ length: 8 }, (_, i) => ({
-        message: `Question ${i + 1}. ${"Regression tests cover the pairing client and wait for the result. ".repeat(10)}`,
+      questions: Array.from({ length: questionCount }, (_, i) => ({
+        message: questionCount === 1 ? "Ready to proceed?" :
+          `Question ${i + 1}. ${"Regression tests cover the pairing client and wait for the result. ".repeat(10)}`,
         predefinedOptions: [{ text: "Proceed", recommended: true }],
       })),
     } } };

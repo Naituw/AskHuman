@@ -407,6 +407,9 @@ export function useNoteGroup(deps: {
       speechPending: () => deps.pending(id),
       canSendPage: intent => mixedSend.canSend(id, intent),
       sendMixed: intent => { void mixedSend.send(id, intent); },
+      keepFocusedReply: () => {
+        if (notePort(id)!.replyActivity(document.activeElement) !== null) chooseReply(id);
+      },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.
       routeKey: event => listOpen.value ? listKey(event) : annotationPorts().some(({ port }) => port.modalKeydown(event)),
