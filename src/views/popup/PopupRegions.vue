@@ -208,7 +208,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
     </template>
     <template #navbar>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
-        <PopupNavbar />
+        <PopupNavbar :grouped="facePage.isNote.value ? flatNotes : facePage.onGroupPage.value" />
       </MemberProvider>
     </template>
     <template #notices>
@@ -230,7 +230,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
     <template #status>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
-        <p v-if="facePage.submissionError.value && !facePage.noteOnGroupPage.value" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: facePage.submissionError.value }) }}</p>
+        <p v-if="facePage.submissionError.value && !(facePage.isNote.value && flatNotes)" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: facePage.submissionError.value }) }}</p>
         <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
         <p v-if="facePage.dropNotice.value" class="drop-notice" :data-level="facePage.dropNotice.value.level" :role="facePage.dropNotice.value.level === 'warn' ? 'alert' : 'status'">{{ facePage.dropNotice.value.text }}</p>
       </MemberProvider>
@@ -241,7 +241,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       <DevVerificationBanner v-if="development" :info="development" />
       <MemberProvider v-for="(member, index) in regions" :key="member.id" :contexts="member.contexts">
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
-        <NoteBody v-else-if="member.ctx.isNote.value" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
+        <NoteBody v-else-if="member.ctx.isNote.value" :grouped="flatNotes" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
           <NoteGroupCardHead v-if="member.memberAttrs && flatNotes" kind="ask" v-bind="member.memberAttrs" />
           <MessageSection :member-attrs="member.memberAttrs" />
@@ -252,17 +252,17 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
           {{ t(member.ctx.isNote.value ? 'popup.pageCancel.noteError' : 'popup.pageCancel.askError', { message: member.ctx.pageCancelError.value }) }}
         </p>
       </MemberProvider>
+      <MemberProvider v-if="face && !page.isConfirm.value && (!development || development.testProfile)"
+        :key="face.id" :contexts="face.contexts">
+        <TodoSection :class="{ 'ng-question-enter': questionIsEntering(face.id) }" />
+      </MemberProvider>
       <p v-if="waitingForQuestion && questionError" class="status-error question-status" role="alert">
         {{ t("popup.loadError", { msg: questionError }) }}
       </p>
       <p v-else-if="waitingForQuestion" class="status-loading question-status" role="status">{{ t("popup.loading") }}</p>
-      <MemberProvider v-if="actionRepresentative && !page.isConfirm.value && (!development || development.testProfile)"
-        :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
-        <TodoSection :class="{ 'ng-question-enter': questionIsEntering(actionRepresentative.id) }" />
-      </MemberProvider>
     </template>
     <template #composer-dock>
-      <ComposerDock v-if="noteDockTargetId && (!waitingForQuestion || dockOwner.dockedComposerQ.value !== null)" :owner="dockOwner" :target-id="noteDockTargetId" />
+      <ComposerDock v-if="noteDockTargetId" :owner="dockOwner" :target-id="noteDockTargetId" />
       <MemberProvider v-else-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
         <ComposerDock v-if="!page.isConfirm.value" :owner="page" :target-id="page.composerDockTargetId" />
       </MemberProvider>

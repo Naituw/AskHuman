@@ -142,6 +142,8 @@ export interface NoteGroupLink {
   readonly mixedFinishId: Readonly<Ref<string | null>>;
   canSendPage(intent: SendIntent): boolean;
   sendMixed(intent: SendIntent): void;
+  /** Keep the editor open when its full note form becomes a group card during typing. */
+  keepFocusedReply(): void;
   /** A core tells the page how to reach it, and takes it back when it goes. */
   register(port: NoteGroupPort | null): void;
   /**
