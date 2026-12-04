@@ -191,6 +191,8 @@ final class AskHumanSessionPageUITests: XCTestCase {
 
     func testPureNotesReserveWebViewsOnlyForDrawableBodies() throws {
         launch("sessionPageWebLimit", opener: note, web: true)
+        // Only the stack's Back button leaves the page, so that the row opens a fresh visit with all six notes.
+        try XCTSkipIf(app.windows.firstMatch.frame.width >= 700, "The tiled layout shows the page beside the inbox.")
         command("note|5")
         command("note|6")
         let notes = (1...6).map { "req-note-group-\($0)" }
