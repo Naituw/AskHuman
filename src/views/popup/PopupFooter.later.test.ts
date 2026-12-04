@@ -1,10 +1,10 @@
 import { mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import PopupFooter from "./PopupFooter.vue";
-import { PopupCtxKey, type PopupContext } from "./context";
+import type { PopupContext, PopupMemberEntry } from "./context";
 
 // The "Answer later" button of the shared popup page (docs/specs/popup-inbox-collapse.md C10, C21, C24): one button in
 // the same place in all three footer layouts; its label follows the request's mark, and a standalone window has none.
@@ -12,19 +12,31 @@ import { PopupCtxKey, type PopupContext } from "./context";
 type Layout = "single" | "multi" | "confirm";
 function footer(layout: Layout, options: { available?: boolean; marked?: boolean; submitting?: boolean } = {}) {
   const toggleLater = vi.fn();
-  const context = {
-    isConfirm: layout === "confirm", isMulti: layout === "multi", verticalMode: false, setupHint: ref(null),
-    setupHintAct: vi.fn(), setupHintDismiss: vi.fn(), submitting: ref(options.submitting ?? false), mixedPageSending: ref(false),
-    requestCancel: vi.fn(), canGoPrev: false, goPrev: vi.fn(), goNext: vi.fn(), actionQuestionIndex: 0, total: 2,
-    onLastQuestion: false, submitShowsCmdEnter: false, submitKeyLabel: "⌘↵", submitPrimary: false, nextPrimary: true,
-    lastSeen: true, allViewed: true, canSubmit: true, submit: vi.fn(), confirmRequest: null, confirmCanSubmit: true,
+  const ctx: Partial<PopupContext> = {
+    isNote: computed(() => false), isConfirm: computed(() => layout === "confirm"), isMulti: computed(() => layout === "multi"),
+    verticalMode: computed(() => false), request: ref(null), setupHint: ref(null),
+    submitting: ref(options.submitting ?? false), mixedSend: computed(() => false), mixedPageSending: computed(() => false),
+    armedDirective: ref(null), actionQuestionIndex: computed(() => 0), total: computed(() => layout === "multi" ? 2 : 1),
+    canGoPrev: computed(() => false), onLastQuestion: computed(() => layout !== "multi"),
+    lastSeen: computed(() => false), allViewed: computed(() => false),
+    submitShowsCmdEnter: computed(() => false), submitKeyLabel: computed(() => "⌘↵"),
+    nextPrimary: computed(() => true), canSubmit: computed(() => true),
+    confirmRequest: ref(null), confirmCanSubmit: computed(() => true), cancelKeyHint: false,
+    requestCancel: vi.fn(), goPrev: vi.fn(), goNext: vi.fn(), submit: vi.fn(),
     submitConfirm: vi.fn(), requestConfirmClose: vi.fn(),
-    laterAvailable: options.available ?? true, laterMarked: options.marked ?? false, toggleLater,
-  } as unknown as PopupContext;
-  const wrapper = mount(PopupFooter, { global: {
-    plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
-    provide: { [PopupCtxKey as symbol]: context },
-  } });
+    laterAvailable: computed(() => options.available ?? true), laterMarked: computed(() => options.marked ?? false), toggleLater,
+  };
+  const member: PopupMemberEntry = {
+    id: "request",
+    contexts: { ctx: ctx as PopupContext, attachmentPanel: {} as PopupMemberEntry["contexts"]["attachmentPanel"] },
+  };
+  const wrapper = mount(PopupFooter, {
+    props: { member, questionIsMulti: layout === "multi" },
+    global: {
+      plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+      stubs: { AnnotationChip: true, QuickReplyMenu: true },
+    },
+  });
   return { wrapper, toggleLater };
 }
 

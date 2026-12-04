@@ -571,11 +571,12 @@ describe("inbox visits", () => {
     expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
   });
 
-  it("changes the representative regions in place when the oldest note ends", async () => {
+  it("keeps the footer while switching representatives after the oldest note ends", async () => {
     await mountInbox(note("n1"), note("n2"), note("n3"));
     const before = frame("n1");
     const navbar = pane("n1").get(".navbar");
     const footer = pane("n1").get(".footer");
+    const footerAction = footer.get(".note-send");
     expect(navbar.text()).toContain("Project n1");
     const n2 = await type("n1", "second draft", "n2");
     const n3 = await type("n1", "third draft", "n3");
@@ -585,7 +586,8 @@ describe("inbox visits", () => {
     expect(paneIds()).toEqual(["n2"]);
     expect(pane("n2").get(".navbar").text()).toContain("Project n2");
     expect(pane("n2").get(".navbar").element).not.toBe(navbar.element);
-    expect(pane("n2").get(".footer").element).not.toBe(footer.element);
+    expect(pane("n2").get(".footer").element).toBe(footer.element);
+    expect(pane("n2").get(".footer .note-send").element).toBe(footerAction.element);
     expect(cardIds("n2")).toEqual(["n2", "n3"]);
     expect(editor("n2", "n2").element).toBe(n2);
     expect(editor("n2", "n3").element).toBe(n3);

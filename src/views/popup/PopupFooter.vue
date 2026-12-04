@@ -1,77 +1,79 @@
 <script setup lang="ts">
-// 页脚区（多根组件）：设置向导提示条 + 三种底部按钮排布（多题导航 / 单题发送 / 确认提交）。
-import { useI18n } from "vue-i18n";
 import { computed } from "vue";
+import { useI18n } from "vue-i18n";
 import { primaryShortcutLabel } from "../../lib/platform";
+import type { PopupMemberEntry } from "./context";
 import AnnotationChip from "./AnnotationChip.vue";
-import NoteFooter from "./NoteFooter.vue";
+import MemberProvider from "./MemberProvider.vue";
 import NoteGroupAnnotationChip from "./NoteGroupAnnotationChip.vue";
+import NoteWakeConfirm from "./NoteWakeConfirm.vue";
 import PopupLaterButton from "./PopupLaterButton.vue";
 import QuickReplyMenu from "./QuickReplyMenu.vue";
-import { usePopupContext } from "./context";
 
+const props = defineProps<{ member?: PopupMemberEntry; questionIsMulti?: boolean }>();
 const { t } = useI18n();
 const cancelShortcut = primaryShortcutLabel("w");
 const previousShortcut = primaryShortcutLabel("[");
-const {
-  request,
-  popupActive,
-  isNote,
-  noteAction,
-  showWakeConfirm,
-  dismissWakeConfirm,
-  confirmWake,
-  isConfirm,
-  isMulti,
-  verticalMode,
-  setupHint,
-  setupHintAct,
-  setupHintDismiss,
-  submitting,
-  requestCancel,
-  canCancelMixedPage,
-  cancelKeyHint,
-  canGoPrev,
-  goPrev,
-  goNext,
-  actionQuestionIndex,
-  total,
-  onLastQuestion,
-  submitShowsCmdEnter,
-  submitKeyLabel,
-  submitPrimary,
-  nextPrimary,
-  lastSeen,
-  allViewed,
-  canSubmit,
-  mixedSend,
-  canSendMixedPage,
-  mixedPageSending,
-  mixedSendKey,
-  picturesPending,
-  submit,
-  confirmRequest,
-  confirmCanSubmit,
-  submitConfirm,
-  requestConfirmClose,
-  armedDirective,
-  noteGroup,
-} = usePopupContext();
-const page = computed(() => noteGroup?.onNotePage.value ? noteGroup : null);
-const sending = computed(() => submitting.value || mixedPageSending.value);
-const mixedCommitHint = computed(() => canSendMixedPage.value && mixedSendKey.value === "submit");
-const noteLabel = computed(() => {
-  const action = page.value ? page.value.action.value : noteAction.value;
-  if (page.value ? page.value.sending.value : submitting.value) return t("popup.inbox.sending");
-  return page.value && action === "received" ? t("popup.note.receivedAll") : t(`popup.note.${action}`);
+const action = computed(() => props.member?.contexts.ctx);
+const note = computed(() => {
+  const ctx = action.value;
+  if (!ctx?.isNote.value) return null;
+  const group = ctx.noteGroup?.onNotePage.value ? ctx.noteGroup : null;
+  const kind = group ? group.action.value : ctx.noteAction.value;
+  const busy = group ? group.sending.value : ctx.submitting.value;
+  return {
+    kind, busy, group,
+    label: busy ? t("popup.inbox.sending") : group && kind === "received" ? t("popup.note.receivedAll") : t(`popup.note.${kind}`),
+    disabled: group ? group.busy.value : ctx.submitting.value || ctx.picturesPending.value,
+    key: group?.keyOnFinish.value ? null : ctx.submitKeyLabel.value,
+    send: group ? group.sendPage : ctx.submit,
+    wakeOpen: group ? group.wakeOpen.value : ctx.showWakeConfirm.value,
+    dismissWake: group ? group.dismissWake : ctx.dismissWakeConfirm,
+    confirmWake: group ? group.confirmWake : ctx.confirmWake,
+    active: ctx.popupActive.value,
+  };
+});
+const question = computed(() => action.value && !action.value.isNote.value && !action.value.isConfirm.value ? action.value : null);
+const navigation = computed(() => question.value?.isMulti.value && !question.value.armedDirective.value);
+const setupHint = computed(() => action.value && !note.value && !action.value.request.value?.setupProbe
+  ? action.value.setupHint.value : null);
+const sendingLabel = computed(() => action.value?.submitting.value || action.value?.mixedPageSending.value ? t("popup.inbox.sending") : null);
+const mixedKeyShown = computed(() => action.value?.canSendMixedPage.value && action.value.mixedSendKey.value === "submit");
+
+const primary = computed(() => {
+  const ctx = action.value;
+  if (!ctx) {
+    return { classes: "btn-primary", disabled: true, label: t(props.questionIsMulti ? "common.submit" : "popup.send") };
+  }
+  if (note.value) {
+    const { kind, label, disabled, key, send } = note.value;
+    return { classes: ["note-send", kind === "received" ? "note-received" : "btn-primary"], label, disabled, key, activate: send };
+  }
+  if (ctx.isConfirm.value) {
+    return { classes: "btn-primary", disabled: !ctx.confirmCanSubmit.value,
+      label: ctx.submitting.value ? t("popup.inbox.submitting") : ctx.confirmRequest.value?.presentation.submitLabel ?? t("common.submit"),
+      key: ctx.submitKeyLabel.value, activate: ctx.submitConfirm };
+  }
+  if (navigation.value) {
+    const showKey = ctx.mixedSend.value ? !ctx.submitting.value && ctx.mixedSendKey.value === "next"
+      : !ctx.onLastQuestion.value && !ctx.submitShowsCmdEnter.value;
+    return { classes: ctx.nextPrimary.value ? "btn-primary" : "", disabled: ctx.submitting.value || ctx.actionQuestionIndex.value === ctx.total.value - 1,
+      label: t("popup.next"), key: showKey ? ctx.submitKeyLabel.value : null, activate: ctx.goNext };
+  }
+  const directive = ctx.armedDirective.value;
+  const disabled = ctx.mixedSend.value ? !ctx.canSendMixedPage.value
+    : ctx.submitting.value || (ctx.isMulti.value ? ctx.picturesPending.value : !ctx.canSubmit.value);
+  return { classes: directive ? "btn-primary qr-send" : "btn-primary", disabled,
+    label: sendingLabel.value ?? (directive ? t(`popup.quickReply.send.${directive.kind}`) : t("popup.send")),
+    key: !ctx.mixedSend.value || mixedKeyShown.value ? ctx.submitKeyLabel.value : null, activate: ctx.submit };
 });
 </script>
 
 <template>
-  <!-- 设置向导提示条：指向仍有未决问题的向导页（v1：未配置 IM 渠道时的一次性提示）；向导自己的测试提问上不显示 -->
-  <div v-if="setupHint && !isNote && !request?.setupProbe" class="setup-hint" data-testid="setup-hint">
+  <!-- The setup prompt belongs above the actions, in its own layout row. -->
+  <div v-if="action && setupHint" class="setup-hint" data-testid="setup-hint">
     <span class="setup-hint-text">{{ t(`popup.setupHint.${setupHint.id}.text`) }}</span>
-    <button class="setup-hint-action" type="button" data-testid="setup-hint-action" @click="setupHintAct">
+    <button class="setup-hint-action" type="button" data-testid="setup-hint-action" @click="action.setupHintAct">
       {{ t(`popup.setupHint.${setupHint.id}.action`) }}
     </button>
     <button
@@ -79,7 +81,7 @@ const noteLabel = computed(() => {
       type="button"
       data-testid="setup-hint-dismiss"
       :title="t(`popup.setupHint.${setupHint.id}.dismiss`)"
-      @click="setupHintDismiss"
+      @click="action.setupHintDismiss"
     >
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
         <line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -88,125 +90,43 @@ const noteLabel = computed(() => {
     </button>
   </div>
 
-  <!-- A note has nothing to cancel, but like any request it can wait: "answer later" sits where a question's does. The same
-       footer serves a page of notes: its button then acts on every card. -->
-  <NoteFooter
-    v-if="isNote"
-    :action="page ? page.action.value : noteAction"
-    :label="noteLabel"
-    :busy="page ? page.sending.value : submitting"
-    :disabled="page ? page.busy.value : submitting || picturesPending"
-    :key-label="page && page.keyOnFinish.value ? null : submitKeyLabel"
-    :wake-open="page ? page.wakeOpen.value : showWakeConfirm"
-    :active="popupActive"
-    @send="page ? page.sendPage() : submit()"
-    @dismiss-wake="page ? page.dismissWake() : dismissWakeConfirm()"
-    @confirm-wake="page ? page.confirmWake() : confirmWake()"
-  >
-    <template #later><PopupLaterButton /></template>
-    <template #notes><NoteGroupAnnotationChip v-if="page" /><AnnotationChip v-else /></template>
-  </NoteFooter>
-
-  <!-- 多问题底部：取消(左) + 上一个/下一个/提交(右) -->
-  <div v-else-if="!isConfirm && isMulti" class="footer" data-tauri-drag-region>
-    <button class="btn" type="button" :disabled="mixedSend ? !canCancelMixedPage : submitting"
-      :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
-      {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
+  <!-- The visit keeps its footer, action button and label text through promotion. Removing any of them during a
+       sidebar update lets WebKit lay out a shorter footer and clamp the reading position before the new one renders. -->
+  <div class="footer" :class="{ 'note-footer': note }" data-tauri-drag-region>
+    <MemberProvider v-if="member && action" :key="member.id" :contexts="member.contexts">
+      <button v-if="!note" class="btn" type="button"
+        :disabled="question?.mixedSend.value ? !question.canCancelMixedPage.value : action.submitting.value"
+        :data-page-cancel-trigger="question?.mixedSend.value ? '' : undefined"
+        @mousedown.left="question?.mixedSend.value && $event.preventDefault()"
+        @click="question ? question.requestCancel() : action.requestConfirmClose()">
+        {{ t("common.cancel") }} <kbd v-if="action.cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
+      </button>
+      <PopupLaterButton :busy="question?.mixedPageSending.value" />
+      <span class="spacer"></span>
+      <QuickReplyMenu v-if="question" />
+      <NoteGroupAnnotationChip v-if="note?.group || question?.mixedSend.value" />
+      <AnnotationChip v-else-if="note || question" />
+      <button v-if="question && navigation" class="btn" type="button"
+        :disabled="question.submitting.value || !question.canGoPrev.value" @mousedown.prevent @click="question.goPrev">
+        {{ t("popup.prev") }} <kbd v-if="question.canGoPrev.value" class="sc">{{ previousShortcut }}</kbd>
+      </button>
+    </MemberProvider>
+    <span v-else class="spacer"></span>
+    <button class="btn" :class="primary.classes" type="button" :disabled="primary.disabled"
+      @mousedown="navigation && $event.preventDefault()" @click="primary.activate?.()">
+      <svg v-if="note?.kind === 'received'" class="note-check" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m5 12.5 4.5 4.5L19 7" />
+      </svg>{{ (note ? " " : "") + primary.label + (action ? " " : "") }}<kbd
+        v-if="action?.isConfirm.value || primary.key" class="sc">{{ primary.key }}</kbd>
     </button>
-    <PopupLaterButton :busy="mixedPageSending" />
-    <span class="spacer"></span>
-    <QuickReplyMenu />
-    <NoteGroupAnnotationChip v-if="mixedSend" />
-    <AnnotationChip v-else />
-    <!-- An armed directive is a commit: the navigation gives way to one button that says what Send will do. -->
-    <button
-      v-if="armedDirective"
-      class="btn btn-primary qr-send"
-      type="button"
-      :disabled="mixedSend ? !canSendMixedPage : submitting || picturesPending"
-      @click="submit"
-    >
-      {{ sending ? t("popup.inbox.sending") : t(`popup.quickReply.send.${armedDirective.kind}`) }}
-      <kbd v-if="!mixedSend || mixedCommitHint" class="sc">{{ submitKeyLabel }}</kbd>
+    <button v-if="question && navigation && (question.verticalMode.value ? question.lastSeen.value : question.allViewed.value)"
+      class="btn" :class="{ 'btn-primary': question.submitPrimary.value }" type="button"
+      :disabled="question.mixedSend.value ? !question.canSendMixedPage.value : question.submitting.value || !question.canSubmit.value"
+      @click="question.submit">
+      {{ sendingLabel ?? t("common.submit") }}
+      <kbd v-if="question.mixedSend.value ? mixedKeyShown : question.submitShowsCmdEnter.value" class="sc">{{ question.submitKeyLabel.value }}</kbd>
     </button>
-    <button
-      v-if="!armedDirective"
-      class="btn"
-      type="button"
-      :disabled="submitting || !canGoPrev"
-      @mousedown.prevent
-      @click="goPrev"
-    >
-      {{ t("popup.prev") }} <kbd v-if="canGoPrev" class="sc">{{ previousShortcut }}</kbd>
-    </button>
-    <button
-      v-if="!armedDirective"
-      class="btn"
-      :class="{ 'btn-primary': nextPrimary }"
-      type="button"
-      :disabled="submitting || actionQuestionIndex === total - 1"
-      @mousedown.prevent
-      @click="goNext"
-    >
-      {{ t("popup.next") }}
-      <kbd v-if="mixedSend ? !submitting && mixedSendKey === 'next' : !onLastQuestion && !submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
-    </button>
-    <button
-      v-if="!armedDirective && (verticalMode ? lastSeen : allViewed)"
-      class="btn"
-      :class="{ 'btn-primary': submitPrimary }"
-      type="button"
-      :disabled="mixedSend ? !canSendMixedPage : submitting || !canSubmit"
-      @click="submit"
-    >
-      {{ sending ? t("popup.inbox.sending") : t("common.submit") }}
-      <kbd v-if="mixedSend ? mixedCommitHint : submitShowsCmdEnter" class="sc">{{ submitKeyLabel }}</kbd>
-    </button>
-  </div>
-
-  <!-- 单问题底部：取消(左) + 发送(右) -->
-  <div v-else-if="!isConfirm" class="footer" data-tauri-drag-region>
-    <button class="btn" type="button" :disabled="mixedSend ? !canCancelMixedPage : submitting"
-      :data-page-cancel-trigger="mixedSend ? '' : undefined" @mousedown.left="mixedSend && $event.preventDefault()" @click="requestCancel">
-      {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
-    </button>
-    <PopupLaterButton :busy="mixedPageSending" />
-    <span class="spacer"></span>
-    <QuickReplyMenu />
-    <NoteGroupAnnotationChip v-if="mixedSend" />
-    <AnnotationChip v-else />
-    <button
-      class="btn btn-primary"
-      :class="{ 'qr-send': !!armedDirective }"
-      type="button"
-      :disabled="mixedSend ? !canSendMixedPage : submitting || !canSubmit"
-      @click="submit"
-    >
-      {{
-        sending
-          ? t("popup.inbox.sending")
-          : armedDirective
-            ? t(`popup.quickReply.send.${armedDirective.kind}`)
-            : t("popup.send")
-      }}
-      <kbd v-if="!mixedSend || mixedCommitHint" class="sc">{{ submitKeyLabel }}</kbd>
-    </button>
-  </div>
-
-  <div v-else class="footer" data-tauri-drag-region>
-    <button class="btn" type="button" :disabled="submitting" @click="requestConfirmClose">
-      {{ t("common.cancel") }} <kbd v-if="cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
-    </button>
-    <PopupLaterButton />
-    <span class="spacer"></span>
-    <button
-      class="btn btn-primary"
-      type="button"
-      :disabled="!confirmCanSubmit"
-      @click="submitConfirm"
-    >
-      {{ submitting ? t("popup.inbox.submitting") : confirmRequest?.presentation.submitLabel ?? t("common.submit") }}
-      <kbd class="sc">{{ submitKeyLabel }}</kbd>
-    </button>
+    <NoteWakeConfirm v-if="note && member" :key="`wake:${member.id}`" :busy="note.busy" :wake-open="note.wakeOpen" :active="note.active"
+      @dismiss-wake="note.dismissWake" @confirm-wake="note.confirmWake" />
   </div>
 </template>
