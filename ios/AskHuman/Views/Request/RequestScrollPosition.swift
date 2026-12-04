@@ -209,7 +209,9 @@ struct RequestScrollPosition: UIViewRepresentable {
                 }
                 return
             }
-            guard ready, CACurrentMediaTime() >= readyAt else { return }
+            // A position saved for this page waits until its bodies have settled. Once the page has been measured, a
+            // change in it is answered at once: the reader's passage must not move while a body loads.
+            guard (ready && CACurrentMediaTime() >= readyAt) || lastLayout != nil else { return }
             let marks = anchors(in: scroll)
             let laidOut = marks.filter { $0.isCard && $0.bottom > $0.top }.map(\.name)
             // SwiftUI may publish membership before it has placed the new marker or taken the old one away.
