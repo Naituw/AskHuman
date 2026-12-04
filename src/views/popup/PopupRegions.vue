@@ -151,8 +151,11 @@ const previewOwner = computed(() => props.previewOwnerId == null
 const shownPreview = computed(() => {
   if (props.previewOwnerId === undefined) return page.value.previewLayout.value;
   const allocation = representative.value.scope!.layout!.value;
+  // The side follows the window native has laid out, never the request to open or close the preview (the owner id is
+  // that request). Until native has prepared the new window the old one is still on screen and the page is pinned to
+  // it; closing the side ahead of that lets the main column spread over the wide window and clamps the reader's place.
   return {
-    side: props.previewOwnerId !== null && allocation && allocation.previewWidth > 0 ? allocation.limited ? "inside" : "right" : "closed",
+    side: allocation && allocation.previewWidth > 0 ? allocation.limited ? "inside" : "right" : "closed",
     mainWidth: allocation?.mainWidth ?? facePage.value.previewLayout.value.mainWidth,
     revision: allocation?.revision ?? 0,
   } as const;

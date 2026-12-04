@@ -71,7 +71,10 @@ Daemon 首屏可传已有 Agent 标题，每次展示时异步读取当前会话
 分隔线调整独立记忆。macOS `popup_canvas.rs` / `swift/PopupCanvas.swift` 仅在 pane 过渡中
 关闭 WebKit autoresizing，以固定 viewport 及原生窗口裁切完成展开。WebKit、PDFKit /
 Quick Look 共用一个画布父视图；逐帧仅移动画布和窗口 frame，不使用截图遮罩。
-过渡前先固定 DOM 的实际宽度，结束后移除离屏 reserve，再切回自适应 CSS。普通外缘
+过渡前先固定 DOM 的实际宽度，结束后移除离屏 reserve，再切回自适应 CSS。收件箱外壳的列
+只跟事务产出的分配走，不跟「要打开 / 关闭预览」的意图走：意图在点击时就变，窗口到 commit 才
+收窄，列先收会让正文在仍然很宽的窗口里铺开、缩短文档并夹住滚动位置
+（`popup-request-page-verify-preview-window.mjs`）。普通外缘
 缩放由 AppKit 同步改变画布/WebKit/原生预览，Rust resize 事件只对账和保存，不能异步
 重设原生 frame。Sidebar 仅由分隔线改宽；预览关闭时正文吸收宽度变化，打开时预览吸收。
 Sidebar / 正文分隔线固定窗口外框，在两区之间分配宽度，Preview 的宽度和屏幕位置保持；
