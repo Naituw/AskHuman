@@ -375,6 +375,20 @@ final class RequestPageBatchTests: RequestPageTestCase {
         XCTAssertTrue(form(late) === editor)
         XCTAssertEqual(editor.answers[0].text, "later")
         XCTAssertEqual(store.requestReadPosition(for: late.id), position)
+
+        form(q2).toggle(question: 0, option: 0)
+        let nextBatch = send()
+        await sending(late)
+        await assertSent(["n1", "q", "n11"])
+        let reply = await backend.submissions.last?.answers
+        XCTAssertEqual(reply, [AnswerItem(q: 0, text: "later")])
+        await accepted(late)
+        await sending(last)
+        await accepted(last)
+        await sending(q2)
+        await assertSent(["n1", "q", "n11", "n12", "q2"])
+        await accepted(q2)
+        await check(nextBatch, .finished)
     }
 
     func testReturnToSameOpenerCannotClaimEarlierTap() async {

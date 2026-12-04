@@ -138,6 +138,14 @@ func projectRequestPages(
             }
             if let question { prefix.append(question) }
             record(prefix)
+            // An ended question reserves only the open page. Its successor can take the other notes.
+            if question == nil, questions.count == 1 {
+                let next = questions[0]
+                let split = separate.firstIndex { !precedes($0, next) } ?? separate.endIndex
+                record(Array(separate[..<split]) + [next])
+                record(Array(separate[split...]))
+                continue
+            }
             record(separate)
         } else {
             record(notes)
