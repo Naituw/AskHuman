@@ -11,38 +11,81 @@ func pageQuestion(
 }
 
 final class RequestPageProjectionTests: XCTestCase {
-    func testQuestionFirstStillRendersLastAtItsOwnRowPosition() throws {
+    func testQuestionFirstOwnsNoLaterNotesOrTheirRowMarks() throws {
         var q = pageQuestion("q", at: 1)
         q.state = .sending(clientMsgId: "question-send", since: q.receivedAt)
         q.unread = true
-        let old = groupNote("old", at: 2)
-        let unrelated = groupNote("other", at: 3, agentKey: "codex:other")
-        let new = groupNote("new", at: 4)
-        let projection = projectRequestPages([new, unrelated, old, q]) { $0.id == q.id }
-        XCTAssertEqual(projection.rows.map(\.id), [unrelated.id, q.id])
-        let row = try XCTUnwrap(projection.rowByMemberID[old.id])
-        XCTAssertEqual(row.members, [old, new, q])
-        XCTAssertEqual(row.notes, [old, new])
-        XCTAssertEqual(row.question, q)
-        XCTAssertEqual(row.placementAnchor, q)
-        XCTAssertEqual(row.newest, new)
-        XCTAssertEqual(row.displayed, q)
-        XCTAssertEqual(row.representative, q)
-        XCTAssertTrue(row.isSending && row.unread && row.hasDraft)
-        XCTAssertEqual(projection.rowByMemberID[q.id], row)
-        XCTAssertEqual(projection.rowByMemberID[new.id], row)
+        let first = groupNote("first", at: 2)
+        let other = groupNote("other", at: 3, agentKey: "codex:other")
+        let last = groupNote("last", at: 4)
+        let projection = projectRequestPages([last, other, first, q]) { $0.id == q.id }
+        XCTAssertEqual(projection.rows.map(\.id), [other.id, first.id, q.id])
+        let row = try XCTUnwrap(projection.rowByMemberID[first.id])
+        XCTAssertEqual(row.members, [first, last])
+        XCTAssertEqual(row.placementAnchor, first)
+        XCTAssertEqual(row.displayed, last)
+        XCTAssertEqual(row.representative, first)
+        XCTAssertFalse(row.isSending || row.unread || row.hasDraft)
+        let separate = try XCTUnwrap(projection.rowByMemberID[q.id])
+        XCTAssertEqual(separate.members, [q])
+        XCTAssertTrue(separate.isSending && separate.unread && separate.hasDraft)
     }
 
-    func testQuestionNewestAndTimestampTiesKeepNoteOrderAndUseRequestIDForPlacement() {
+    func testOlderPeerCutsAtTimestampAndBreaksTiesByRequestID() {
         let a = groupNote("a", at: 1), b = groupNote("b", at: 1)
-        for q in [pageQuestion("q", at: 2), pageQuestion("0", at: 1), pageQuestion("z", at: 1)] {
-            let expectedAnchor = q.requestId == "0" ? q : a
+        for (id, time, older) in [("q", Int64(2), [a, b]), ("0", 1, []), ("aa", 1, [a]), ("z", 1, [a, b])] {
+            let q = pageQuestion(id, at: time)
             for order in [[q, b, a], [a, b, q]] {
                 let projection = projectRequestPages(order) { _ in false }
-                XCTAssertEqual(projection.rows.map(\.anchor), [expectedAnchor])
-                XCTAssertEqual(projection.rows.map(\.members), [[a, b, q]])
+                XCTAssertEqual(projection.rowByMemberID[q.id]?.members, older + [q])
+                let later = [a, b].filter { !older.contains($0) }
+                for item in later { XCTAssertEqual(projection.rowByMemberID[item.id]?.members, later) }
             }
         }
+    }
+
+    func testRegistryCutAndWholeSessionClockFallbackInEveryArrivalOrder() throws {
+        var directory = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { directory.deleteLastPathComponent() }
+        let data = try Data(contentsOf: directory.appendingPathComponent("Fixtures/wire-v1/messages.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let samples = try XCTUnwrap(fixture["samples"] as? [[String: Any]]).filter {
+            ($0["name"] as? String)?.hasPrefix("page-order-") == true
+        }
+        let views = try samples.map { sample in
+            try JSONDecoder().decode(RequestFull.self, from: JSONSerialization.data(withJSONObject: sample["body"]!)).request
+        }
+        let items = views.map { view in
+            var item = groupNote(view.id, at: view.createdAt, agentKey: view.agentKey)
+            item.view = view
+            return item
+        }
+        func verify(_ ordered: [InboxItem], _ prefix: [String], _ suffix: [String]) {
+            let expected = [prefix, suffix]
+            func permute(_ placed: [InboxItem], _ remaining: [InboxItem]) {
+                if remaining.isEmpty {
+                    let projection = projectRequestPages(placed) { _ in false }
+                    XCTAssertEqual(projection.rows.map { $0.anchor.requestId },
+                                   placed.map(\.requestId).filter { $0 == prefix.first || $0 == suffix.first })
+                    for item in placed {
+                        XCTAssertEqual(projection.rowByMemberID[item.id]?.members.map(\.requestId),
+                                       expected.first { $0.contains(item.requestId) })
+                    }
+                    return
+                }
+                for index in remaining.indices {
+                    var rest = remaining
+                    let item = rest.remove(at: index)
+                    permute(placed + [item], rest)
+                }
+            }
+            permute([], ordered)
+        }
+        let order = try XCTUnwrap(fixture["pageOrder"] as? [String: [[String]]])
+        let modern = try XCTUnwrap(order["sequence"]), legacy = try XCTUnwrap(order["legacy"])
+        XCTAssertEqual(items.count, 6)
+        verify(items.filter { $0.view!.sequence != nil }, modern[0], modern[1])
+        verify(items, legacy[0], legacy[1])
     }
 
     func testFullSessionSuffixAndMacAreBothPartOfTheIdentity() {
@@ -62,7 +105,6 @@ final class RequestPageProjectionTests: XCTestCase {
         let n1 = groupNote("n1", at: 2), n2 = groupNote("n2", at: 3)
         let questions = projectRequestPages([q2, q1]) { _ in false }
         XCTAssertEqual(questions.rows.map(\.members), [[q2], [q1]])
-        XCTAssertTrue(questions.rowBySessionKey.isEmpty)
         let all = projectRequestPages([q2, n2, n1, q1]) { _ in false }
         XCTAssertEqual(all.rows.map(\.members), [[q2], [n1, n2], [q1]])
         XCTAssertEqual(all.rows[1].representative, n1)

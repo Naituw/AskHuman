@@ -523,6 +523,8 @@ public struct ConfirmView: Codable, Equatable, Hashable, Sendable {
 
 public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var id: String
+    /// Admission order on the originating Mac. Older Macs omit it.
+    public var sequence: UInt64?
     /// `ask` or `confirm`.
     public var kind: String
     /// Unix milliseconds.
@@ -545,11 +547,12 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var confirm: ConfirmView?
 
     public init(
-        id: String, kind: String, createdAt: Int64, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
+        id: String, kind: String, createdAt: Int64, sequence: UInt64? = nil, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
         agentKey: String? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
         ask: AskView? = nil, confirm: ConfirmView? = nil
     ) {
         self.id = id
+        self.sequence = sequence
         self.kind = kind
         self.createdAt = createdAt
         self.agent = agent

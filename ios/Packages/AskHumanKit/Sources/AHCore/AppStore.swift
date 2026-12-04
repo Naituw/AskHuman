@@ -408,12 +408,26 @@ public final class AppStore {
         hasState = true
         if !next.foreground { pageSubmission?.backgrounded = true }
         // The ended strip or receipt belongs to the completed visit. A later note opens a fresh page.
-        if let visit = noteVisit, finished[visit.id] == nil {
+        let previousSlot = noteVisit.map { readingSlot(of: $0.id) }
+        if var visit = noteVisit, finished[visit.id] == nil {
             let projection = projectRequestPages(next.inbox, openVisit: visit) { _ in false }
-            noteVisit?.reconcile(projection: projection) { composers[$0]?.hasContent == true }
+            let writer = projectPicker.flatMap { $0.visit == visit.id ? $0 : nil }
+            let editing = writer.flatMap { $0.picker.addFocused ? $0.owner : nil }
+            visit.reconcile(projection: projection, editing: editing) { composers[$0]?.hasContent == true }
+            noteVisit = visit
+            if let writer, !visit.admittedIDs.contains(writer.owner) {
+                // This writer has a live card on the sibling page. Its draft stays with that card.
+                leaveProjectPicker(for: visit.id)
+            }
         }
         syncNoteVisit()
         refreshRequestNavigation(appendArrivals: true)
+        if let previousSlot, let visit = noteVisit {
+            let currentSlot = readingSlot(of: visit.id)
+            if previousSlot != currentSlot, let position = requestReadPositions.removeValue(forKey: previousSlot) {
+                requestReadPositions[currentSlot] = position
+            }
+        }
         if let waiter = pageSubmission?.waiter, !next.macs.contains(where: { $0.id == waiter.item.macId }) {
             // Unpairing deletes the outbox and its timer, so this member can no longer get an ack.
             waiter.resolve(.blocked(.stopped(id: waiter.item.id, reason: BackendError.unknownMac.localizedDescription)))
@@ -474,7 +488,7 @@ public final class AppStore {
     }
 
     private func coversArrival(_ id: String) -> Bool {
-        inboxPath.last == id || (tab == .inbox && showsRequest(id))
+        (inboxPath.last == id || tab == .inbox) && showsRequest(id)
     }
 
     /// States and events can arrive in either order; release every ready event exactly once.
@@ -515,7 +529,7 @@ public final class AppStore {
             let end = FinishedRequest(outcome: outcome, by: by, at: Date())
             let operation = pageSubmission.flatMap { $0.batch.ids.contains(key) ? $0 : nil }
             operation?.finish(key, end)
-            var pageID = inboxPath.contains(key) ? key : nil
+            var pageID = noteVisit?.id != key && inboxPath.contains(key) ? key : nil
             // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
             // after it disappears from the snapshot. A separate question from the same session never does.
             if var visit = noteVisit, visit.admittedIDs.contains(key) {
@@ -831,15 +845,12 @@ public final class AppStore {
     /// Fold even pages that haven't been opened. Their position in the queue is their inbox anchor.
     private func registerNoteRows(in sections: [InboxSection], with navigation: inout RequestNavigation) {
         let projection = projectRequestPages(sections.flatMap(\.items), openVisit: noteVisit) { _ in false }
-        navigation.registerRows(projection.rows)
-        if let visit = noteVisit, visit.members.contains(where: { $0.id != visit.id }) {
-            navigation.registerPage(visit.id, members: visit.members.map(\.id))
-        }
+        navigation.registerRows(projection.rows, visit: noteVisit)
     }
 
     public func adjacentRequest(to id: String, direction: Int) -> String? {
         let rows = projectRequestPages(state.inbox, openVisit: noteVisit) { _ in false }.rowByMemberID
-        guard let next = requestNavigation?.neighbor(of: id, direction: direction, live: Set(rows.keys)) else { return nil }
+        guard let next = requestNavigation?.neighbor(of: navigationMember(for: id), direction: direction, live: Set(rows.keys)) else { return nil }
         return rows[next]!.id
     }
 
@@ -847,7 +858,7 @@ public final class AppStore {
     public func switchRequest(from id: String, direction: Int) {
         guard inboxPath.last == id, let next = adjacentRequest(to: id, direction: direction) else { return }
         cancelAdvance()
-        inboxPath = [next]
+        selectRequest(next)
     }
 
     public func requestReadPosition(for id: String) -> RequestReadPosition? { requestReadPositions[readingSlot(of: id)] }
@@ -858,7 +869,15 @@ public final class AppStore {
     }
 
     /// A page is one place to read. The arrows bring it back at its queue entry, not at the member that opened it.
-    private func readingSlot(of id: String) -> String { requestNavigation?.slot(of: id) ?? id }
+    private func readingSlot(of id: String) -> String {
+        let member = navigationMember(for: id)
+        return requestNavigation?.slot(of: member) ?? member
+    }
+
+    private func navigationMember(for id: String) -> String {
+        guard let visit = noteVisit(for: id), !visit.admittedIDs.contains(id) else { return id }
+        return (visit.anchor ?? visit.lastReadable).id
+    }
 
     public func reportRequestError(_ error: String, for id: String) {
         requestErrors[id] = error
@@ -878,10 +897,24 @@ public final class AppStore {
 
     /// A visit's fixed opener and every live card lead to the detail already on the stack.
     private func showsRequest(_ id: String) -> Bool {
-        inboxPath.last == id || noteVisit?.members.contains(where: { $0.id == id }) == true
+        if inboxPath.last == id { return noteVisit?.admittedIDs.contains(id) != false }
+        return noteVisit?.members.contains(where: { $0.id == id }) == true
     }
 
     // MARK: opening requests
+
+    private func selectRequest(_ id: String) {
+        // Hydration can assign the route's original request to the other row. Selecting it
+        // now starts a new visit even though the route string is the same.
+        if inboxPath.last == id {
+            closed(id: id)
+            leaveProjectPicker(for: id)
+            finished[id] = nil
+            noteVisit = nil
+            requestNavigationEpoch &+= 1
+        }
+        inboxPath = [id]
+    }
 
     /// Pushes a request on the inbox stack (from a tap, a banner or a notification).
     public func open(macId: String, requestId: String) {
@@ -891,7 +924,7 @@ public final class AppStore {
         // Going elsewhere on purpose ends the show of a request just sent.
         cancelAdvance()
         beginRequestNavigation(filter: .all, current: key)
-        inboxPath = [key]
+        selectRequest(key)
     }
 
     /// Opens a request picked in the list of a two-column layout, where the list stays on screen while
@@ -901,7 +934,7 @@ public final class AppStore {
         guard !showsRequest(id) else { return }
         cancelAdvance()
         beginRequestNavigation(filter: filter, current: id)
-        inboxPath = [id]
+        selectRequest(id)
     }
 
     func cancelAdvance() {

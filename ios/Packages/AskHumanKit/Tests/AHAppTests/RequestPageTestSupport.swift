@@ -30,7 +30,7 @@ class RequestPageTestCase: XCTestCase {
 
     func questionCard(_ questions: [QuestionView] = [question("Question", "A", "B")],
                       strict: Bool = false, queue: Bool = false) -> InboxItem {
-        var q = pageQuestion("q", at: 0, macId: mac)
+        var q = pageQuestion("q", at: 10, macId: mac)
         var ask = ask(questions, selectOnly: strict)
         if !strict && !queue { ask.quickReplies = ["Proceed", "Next"] }
         ask.annotatable = true

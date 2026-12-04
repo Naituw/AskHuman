@@ -223,29 +223,42 @@ final class RequestPageBatchTests: RequestPageTestCase {
         }
     }
 
-    func testLateNoteKeepsItsVisitAndReadingPosition() async {
-        let a = note(1), q = questionCard(), late = note(2)
-        await open([a, q])
+    func testLaterNotesKeepTheirDraftsAndUnreadMarksWhenTheQuestionPageSends() async {
+        let a = note(1), q = questionCard()
+        var late = note(11)
+        late.unread = true
+        let last = note(12)
+        await open([a, q, late])
         form(q).setText("answer", question: 0)
-        let position = RequestReadPosition(anchor: a.id, distance: 6, fallback: 90)
-        store.saveRequestReadPosition(position, for: a.id)
+        form(late).setText("later", question: 0)
+        form(late).flush()
+        for member in store.noteVisit!.members { await store.opened(member) }
         let task = send()
         await sending(a)
-        await snapshot(store.state.inbox + [late])
-        form(late).setText("later", question: 0)
+        await snapshot(store.state.inbox + [last])
         await accepted(a)
         await sending(q)
         await accepted(q)
         await check(task, .finished)
         await assertSent(["n1", "q"])
-        XCTAssertEqual(store.inboxPath, [a.id])
-        XCTAssertEqual(store.noteVisit?.members.map(\.id), [late.id])
-        XCTAssertEqual(store.requestReadPosition(for: a.id), position)
-        XCTAssertEqual(form(late).answers[0].text, "later")
-        XCTAssertEqual(store.sentTick, 1)
-        XCTAssertFalse(store.monitorsEndedNotice(a.id))
-        XCTAssertNil(store.receipt)
-        XCTAssertNil(store.pageSendBlock(capture()), "the remaining note can now send on its own")
+        let seen = await backend.seen
+        XCTAssertEqual(seen, [a.requestId])
+        XCTAssertEqual(store.item(id: late.id)?.unread, true)
+        XCTAssertEqual(store.noteVisit?.members, [])
+        XCTAssertEqual(store.receipt?.summary, q.summary)
+        XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[late, last]])
+        XCTAssertEqual(store.drafts.draft(key: late.id)?.answers[0].text, "later")
+        let q2 = pageQuestion("q2", at: 13, macId: mac)
+        store.openFromList(late.id)
+        let editor = form(late)
+        let position = RequestReadPosition(owner: late.id, anchor: late.id, distance: 6, fallback: 90)
+        store.saveRequestReadPosition(position, for: late.id)
+        await snapshot([late, last, q2])
+        XCTAssertEqual(store.noteVisit?.id, late.id)
+        XCTAssertEqual(store.noteVisit?.members, [late, last, q2])
+        XCTAssertTrue(form(late) === editor)
+        XCTAssertEqual(editor.answers[0].text, "later")
+        XCTAssertEqual(store.requestReadPosition(for: late.id), position)
     }
 
     func testReturnToSameOpenerCannotClaimEarlierTap() async {

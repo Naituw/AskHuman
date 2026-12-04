@@ -223,6 +223,7 @@ pub fn ask_view(
     request: &AskRequest,
     origin: &ConversationOrigin,
     created_at_ms: i64,
+    sequence: u64,
 ) -> BuiltView {
     let mut assets = Vec::new();
     let mut files = Vec::new();
@@ -254,6 +255,7 @@ pub fn ask_view(
         .collect();
     let view = RequestView {
         id: request.id.clone(),
+        sequence: Some(sequence),
         kind: "ask".into(),
         created_at: created_at_ms,
         agent: agent_ref(origin),
@@ -310,7 +312,11 @@ fn variant_visible(choice: &crate::models::ConfirmChoice) -> bool {
         .is_none_or(|variant| variant.recommended)
 }
 
-pub fn confirm_view(request: &ConfirmRequest, origin: &ConversationOrigin) -> RequestView {
+pub fn confirm_view(
+    request: &ConfirmRequest,
+    origin: &ConversationOrigin,
+    sequence: u64,
+) -> RequestView {
     let form = request.choice_form_view();
     let choices: Vec<ConfirmChoiceView> = request
         .choices
@@ -346,6 +352,7 @@ pub fn confirm_view(request: &ConfirmRequest, origin: &ConversationOrigin) -> Re
     });
     RequestView {
         id: request.id.clone(),
+        sequence: Some(sequence),
         kind: "confirm".into(),
         created_at: request.created_at_ms as i64,
         agent: agent_ref(origin),
@@ -410,10 +417,11 @@ mod tests {
             true,
         );
         request.single = true;
-        let built = ask_view(&request, &origin(), 42);
+        let built = ask_view(&request, &origin(), 42, 7);
         let view = built.view;
         assert_eq!(view.kind, "ask");
         assert_eq!(view.created_at, 42);
+        assert_eq!(view.sequence, Some(7));
         assert_eq!(view.agent.kind, "codex");
         assert_eq!(view.agent.label, "Codex");
         assert_eq!(view.project.name, "HumanInLoop");
@@ -432,7 +440,7 @@ mod tests {
     #[test]
     fn ask_view_says_whether_notes_may_be_written() {
         let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
-        let view = ask_view(&request, &origin(), 0).view;
+        let view = ask_view(&request, &origin(), 0, 0).view;
         assert!(!view.ask.as_ref().unwrap().annotatable);
         assert!(serde_json::to_value(view.ask.unwrap())
             .unwrap()
@@ -440,7 +448,7 @@ mod tests {
             .is_none());
 
         request.annotatable = true;
-        let ask = ask_view(&request, &origin(), 0).view.ask.unwrap();
+        let ask = ask_view(&request, &origin(), 0, 0).view.ask.unwrap();
         assert!(ask.annotatable);
         assert_eq!(serde_json::to_value(ask).unwrap()["annotatable"], true);
     }
@@ -452,7 +460,7 @@ mod tests {
         // The daemon never marks a note annotatable; a phone that knows notes decides from `async`.
         request.annotatable = false;
         request.reply_mode = Some(crate::models::ReplyMode::Wake);
-        let ask = ask_view(&request, &origin(), 0).view.ask.unwrap();
+        let ask = ask_view(&request, &origin(), 0, 0).view.ask.unwrap();
         assert!(ask.r#async && !ask.annotatable);
         assert_eq!(ask.reply_mode, None);
     }
@@ -461,7 +469,7 @@ mod tests {
     fn default_source_without_an_agent_is_labelled_by_the_source_name() {
         let origin = ConversationOrigin::new(DEFAULT_SOURCE_NAME, None, "");
         let request = AskRequest::new(MessagePrompt::default(), vec![], false);
-        let view = ask_view(&request, &origin, 0).view;
+        let view = ask_view(&request, &origin, 0, 0).view;
         assert_eq!(view.agent.kind, "other");
         assert_eq!(view.agent.label, DEFAULT_SOURCE_NAME);
         assert_eq!(view.source, "");
@@ -494,7 +502,7 @@ mod tests {
     #[test]
     fn views_start_without_a_session_title() {
         let request = AskRequest::new(MessagePrompt::default(), vec![], false);
-        assert_eq!(ask_view(&request, &origin(), 0).view.session_title, None);
+        assert_eq!(ask_view(&request, &origin(), 0, 0).view.session_title, None);
     }
 
     #[test]
@@ -537,7 +545,7 @@ mod tests {
             }],
             false,
         );
-        let built = ask_view(&request, &origin(), 0);
+        let built = ask_view(&request, &origin(), 0, 0);
         let files = built.view.ask.unwrap().message.files;
         assert_eq!(files.len(), 3);
         assert_eq!(files[0].mime, "image/png");
@@ -599,7 +607,7 @@ mod tests {
             false,
         );
 
-        let built = ask_view(&request, &origin(), 0);
+        let built = ask_view(&request, &origin(), 0, 0);
         let shown = built.view.ask.unwrap().message.files;
         let summary: Vec<(&str, bool, bool)> = shown
             .iter()
@@ -761,7 +769,8 @@ mod tests {
 
     #[test]
     fn confirm_view_offers_only_recommended_variants_and_keeps_wire_indices() {
-        let view = confirm_view(&confirm_request(), &origin());
+        let view = confirm_view(&confirm_request(), &origin(), 9);
+        assert_eq!(view.sequence, Some(9));
         assert_eq!(view.kind, "confirm");
         assert_eq!(view.created_at, 1_000);
         let confirm = view.confirm.unwrap();
@@ -790,7 +799,7 @@ mod tests {
             default_action_id, ..
         } = &mut request.presentation;
         *default_action_id = Some("prefix0".into());
-        let confirm = confirm_view(&request, &origin()).confirm.unwrap();
+        let confirm = confirm_view(&request, &origin(), 0).confirm.unwrap();
         assert_eq!(confirm.default_index, None);
     }
 

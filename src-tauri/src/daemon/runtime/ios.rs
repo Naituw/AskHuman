@@ -626,14 +626,14 @@ pub(super) async fn handle_ios_op(
 /// `session` is the Agent session that asks, for the title the phone shows.
 pub(super) fn ios_channel_for(
     state: &ServerState,
-    request_id: &str,
+    entry: &RequestEntry,
     session: Option<crate::channels::ios::SessionRef>,
 ) -> Option<Arc<dyn Channel>> {
     let gateway = ios_gateway(state)?;
     Some(Arc::new(
-        crate::channels::ios::IosChannel::new(gateway, request_id)
+        crate::channels::ios::IosChannel::new(gateway, &entry.request_id, entry.seq)
             .with_session(session)
-            .with_quiet_feedback(state.registry.quiet_feedback(request_id)),
+            .with_quiet_feedback(entry.quiet_feedback),
     ))
 }
 
@@ -658,6 +658,60 @@ pub(super) fn ios_session_ref(
 mod tests {
     use super::*;
     use crate::ios::gateway::testkit::Fixture;
+
+    #[tokio::test]
+    async fn the_full_phone_view_keeps_the_registry_sequence_after_recovery() {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "test");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .unwrap();
+
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Continue?"}, "questions": [], "isMarkdown": true,
+            "project": "project", "source": "Codex", "lang": "en"
+        }))
+        .unwrap();
+        let call = Call::new();
+        let store = Arc::new(Store::open(&fx.dir.path().join("order.sqlite3")).unwrap());
+        let saved = Request {
+            id: call.id.clone(),
+            task: Task::Ask(Box::new(task.clone())),
+            show: None,
+            created_at_ms: 300,
+        };
+        store.accept(&saved, &call, "task-hash").unwrap();
+        let first = RequestRegistry::new();
+        first.create(task.clone(), None);
+        let context = |restoring| RequestContext::new(store.clone(), call.id.clone(), restoring);
+        let (original, _) = first
+            .create_recoverable(task.clone(), None, None, context(false), None)
+            .unwrap();
+        assert_eq!(original.seq, 1);
+        let (restored, _) = state
+            .registry
+            .create_recoverable(task, None, None, context(true), None)
+            .unwrap();
+        let channel = ios_channel_for(&state, &restored, None).unwrap();
+        channel.start(
+            restored.request(),
+            &im_conversation_origin(&restored, None),
+            restored.coordinator.clone(),
+        );
+        let arrival: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(arrival.request.sequence, Some(original.seq));
+        phone
+            .send(&wire::RequestGet {
+                request_id: call.id,
+            })
+            .await;
+        let full: wire::RequestFull = phone.recv_body(wire::t::REQUEST_FULL).await;
+        assert_eq!(full.request, arrival.request);
+    }
 
     #[tokio::test]
     async fn a_phone_note_reply_is_queued_and_committed_with_its_receipt() {

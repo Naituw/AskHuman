@@ -34,11 +34,6 @@ public struct NoteGroupKey: Hashable, Sendable {
     }
 }
 
-/// The order of cards on a note page, including notes created in the same millisecond.
-func notePrecedes(_ lhs: InboxItem, _ rhs: InboxItem) -> Bool {
-    (lhs.summary.createdAt, lhs.requestId) < (rhs.summary.createdAt, rhs.requestId)
-}
-
 /// One inbox row. Placement, card order, preview and action ownership are independent.
 public struct NoteGroupRow: Identifiable, Equatable, Sendable {
     public let members: [InboxItem]
@@ -64,8 +59,7 @@ public struct NoteGroupRow: Identifiable, Equatable, Sendable {
         self.question = question
         let notes = ordered.filter { $0.pageRole == .note }
         self.notes = notes
-        let members = question.map { notes + [$0] } ?? ordered
-        self.members = members
+        members = ordered
         unread = members.contains(where: \.unread)
         self.hasDraft = members.contains(where: hasDraft)
         var sending = false
@@ -86,7 +80,6 @@ public struct NoteGroupRow: Identifiable, Equatable, Sendable {
 public struct NoteGroupProjection: Sendable {
     public let rows: [NoteGroupRow]
     public let rowByMemberID: [String: NoteGroupRow]
-    let rowBySessionKey: [NoteGroupKey: NoteGroupRow]
 }
 
 /// Projects a section at its placement anchors. A held mixed visit reserves the question it admitted.
@@ -94,49 +87,66 @@ func projectRequestPages(
     _ items: [InboxItem], openVisit: NoteVisit? = nil,
     hasDraft: (InboxItem) -> Bool
 ) -> NoteGroupProjection {
-    enum RowKey: Hashable {
-        case request(String)
-        case session(NoteGroupKey)
-    }
     let finished = openVisit?.terminalIDs ?? []
     let eligible = items.filter { !finished.contains($0.id) }
-    let groups = Dictionary(grouping: eligible) { member in
-        if let key = member.sessionKey { return RowKey.session(key) }
-        return .request(member.id)
-    }
+    let groups = Dictionary(grouping: eligible, by: \.sessionKey)
     var rowByMemberID: [String: NoteGroupRow] = [:]
-    var rowBySessionKey: [NoteGroupKey: NoteGroupRow] = [:]
-    func record(_ row: NoteGroupRow) {
-        for member in row.members { rowByMemberID[member.id] = row }
+    func record(_ members: [InboxItem]) {
+        guard !members.isEmpty else { return }
+        let row = NoteGroupRow(members, hasDraft: hasDraft)
+        for member in members { rowByMemberID[member.id] = row }
     }
-    for (bucket, members) in groups {
-        let ordered = members.sorted(by: notePrecedes)
-        switch bucket {
-        case .request:
-            record(NoteGroupRow(ordered, hasDraft: hasDraft))
-        case .session(let key):
-            let questions = ordered.filter { $0.pageRole == .question }
-            let questionID: String?
-            // The reservation keeps whole the cards a page still holds; a page with none left has nothing to protect.
-            if let openVisit, openVisit.key == key, !openVisit.isEmpty, let held = openVisit.reservedQuestionID {
-                questionID = held
-            } else {
-                questionID = questions.count == 1 ? questions[0].id : nil
-            }
-            let page = ordered.filter { $0.pageRole == .note || $0.id == questionID }
-            if !page.isEmpty {
-                let row = NoteGroupRow(page, hasDraft: hasDraft)
-                record(row)
-                rowBySessionKey[key] = row
-            }
-            for question in questions where question.id != questionID {
-                record(NoteGroupRow([question], hasDraft: hasDraft))
-            }
+    for (key, members) in groups {
+        guard let key else {
+            for item in members { record([item]) }
+            continue
         }
+        let questions = members.filter { $0.pageRole == .question }
+        let question: InboxItem?
+        let boundary: InboxItem?
+        let held: Set<String>?
+        if let visit = openVisit, visit.key == key, !visit.isEmpty, let reserved = visit.reservedQuestion {
+            question = questions.first { $0.id == reserved.id }
+            boundary = question ?? reserved
+            // While questions compete, or after ours ends, only the admitted prefix is reserved.
+            held = questions.count == 1 && question != nil ? nil : visit.admittedIDs
+        } else {
+            question = questions.count == 1 ? questions[0] : nil
+            boundary = question
+            held = nil
+        }
+
+        // One missing sequence selects the legacy clock for the entire session, including its retained boundary.
+        let bySequence = members.allSatisfy { $0.view!.sequence != nil } && (boundary.map { $0.view!.sequence != nil } ?? true)
+        func precedes(_ a: InboxItem, _ b: InboxItem) -> Bool {
+            if bySequence {
+                let lhs = a.view!.sequence!, rhs = b.view!.sequence!
+                if lhs != rhs { return lhs < rhs }
+            } else if a.summary.createdAt != b.summary.createdAt {
+                return a.summary.createdAt < b.summary.createdAt
+            }
+            return a.requestId.utf8.lexicographicallyPrecedes(b.requestId.utf8)
+        }
+
+        let notes = members.filter { $0.pageRole == .note }.sorted(by: precedes)
+        if let boundary {
+            var prefix: [InboxItem] = [], separate: [InboxItem] = []
+            for note in notes {
+                if precedes(note, boundary), held?.contains(note.id) != false {
+                    prefix.append(note)
+                } else { separate.append(note) }
+            }
+            if let question { prefix.append(question) }
+            record(prefix)
+            record(separate)
+        } else {
+            record(notes)
+        }
+        for other in questions where other.id != question?.id { record([other]) }
     }
     let rows = eligible.compactMap { member -> NoteGroupRow? in
         let row = rowByMemberID[member.id]!
         return row.id == member.id ? row : nil
     }
-    return NoteGroupProjection(rows: rows, rowByMemberID: rowByMemberID, rowBySessionKey: rowBySessionKey)
+    return NoteGroupProjection(rows: rows, rowByMemberID: rowByMemberID)
 }

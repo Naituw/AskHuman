@@ -2086,7 +2086,7 @@ pub(super) async fn build_im_channel(
                 super::entry_agent_kind(entry, None),
                 entry.agent_session_id.as_deref(),
             );
-            ios_channel_for(state, &entry.request().id, session)?
+            ios_channel_for(state, entry, session)?
         }
         _ => return None,
     };

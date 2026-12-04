@@ -735,6 +735,41 @@ fn messages_fixture_round_trips_through_the_typed_models() {
     );
 }
 
+/// The two clients use the order of the daemon's real queue. The phone also exercises the
+/// timestamp order in this fixture when a member came from an older Mac.
+#[test]
+fn the_phone_page_order_fixture_matches_the_daemon_queue() {
+    let data = std::fs::read(fixture_path("messages.json")).unwrap();
+    let fixture: Value = serde_json::from_slice(&data).unwrap();
+    let mut host = crate::daemon::popup_inbox::Host::default();
+    let mut legacy = Vec::new();
+    for sample in fixture["samples"].as_array().unwrap() {
+        if sample["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("page-order-"))
+        {
+            let full: wire::RequestFull = serde_json::from_value(sample["body"].clone()).unwrap();
+            let view = full.request;
+            if let Some(seq) = view.sequence {
+                host.enqueue(view.id.clone(), seq, ());
+            }
+            legacy.push((view.created_at, view.id));
+        }
+    }
+    legacy.sort();
+    let sequence = host
+        .requests()
+        .into_iter()
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    let timestamp = legacy.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+    for (key, actual) in [("sequence", sequence), ("legacy", timestamp)] {
+        let pages: Vec<Vec<String>> =
+            serde_json::from_value(fixture["pageOrder"][key].clone()).unwrap();
+        assert_eq!(actual, pages.concat(), "{key}");
+    }
+}
+
 /// `traffic.usage` is not in the registry the test above walks, so its samples are their own list: each decodes into the
 /// typed model and encodes back to the same JSON value, with `want` omitted when false.
 #[test]

@@ -656,6 +656,9 @@ pub struct ConfirmView {
 #[serde(rename_all = "camelCase")]
 pub struct RequestView {
     pub id: String,
+    /// Registry order on the originating Mac. Older peers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     /// `ask` or `confirm`.
     pub kind: String,
     /// Unix milliseconds.

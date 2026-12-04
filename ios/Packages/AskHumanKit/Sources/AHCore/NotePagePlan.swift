@@ -17,7 +17,8 @@ public struct NotePagePlan: Equatable, Sendable {
 
     @MainActor
     public init(members: [InboxItem], composer: (InboxItem) -> AnswerComposer?, allowsAnnotations: (InboxItem) -> Bool) {
-        for item in members.sorted(by: notePrecedes) {
+        // The projection orders the whole session, which may include a sibling row with an older wire model.
+        for item in members {
             guard let ask = item.view?.ask, ask.isNote, let form = composer(item) else { continue }
             let mode = item.noteReplyRejection?.mode ?? ask.noteReplyMode
             let allowed = mode != .off && allowsAnnotations(item)

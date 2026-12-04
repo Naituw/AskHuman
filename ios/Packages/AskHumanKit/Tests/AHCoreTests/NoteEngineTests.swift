@@ -200,6 +200,44 @@ final class NoteEngineTests: XCTestCase {
         XCTAssertEqual(h.mac.count(RequestGet.type), asked + 1)
     }
 
+    func testModelOneCacheRecoversTheRegistrySequenceOnceIncludingFromAnOlderMac() async throws {
+        for sequence: UInt64? in [7, nil] {
+            let h = Harness()
+            await h.pair()
+            var ask = sampleAsk()
+            ask.sequence = sequence
+            await h.mac.deliver(ask)
+            await eventually("full view cached") { h.store.cachedRequests().first?.view == ask }
+            await h.engine.setForeground(false)
+            var cached = try XCTUnwrap(h.store.cachedRequests().first)
+            cached.view?.sequence = nil
+            cached.model = 1
+            h.store.saveRequest(cached)
+            let gets = h.mac.count(RequestGet.type)
+            let restored = PhoneEngine(
+                vault: h.vault, store: h.store, broker: h.broker.makeClient(), clock: h.clock, relay: FakeRelay(),
+                config: EngineConfig(deviceName: "Test iPhone", appVersion: "1.0", bundleId: "b", pushEnv: "dev",
+                                     allowPlainLoopback: false, assetDirectory: h.root.appendingPathComponent("restored"))
+            )
+            await restored.start()
+            let before = await restored.snapshot().firstInbox
+            XCTAssertEqual(before?.requestId, ask.id)
+            XCTAssertNil(before?.view?.sequence)
+            await restored.setForeground(true)
+            await eventually("model-one full view fetched") { h.mac.count(RequestGet.type) == gets + 1 }
+            await eventually("current model stored") { h.store.cachedRequests().first?.model == CachedRequest.currentModel }
+            let after = await restored.snapshot().firstInbox
+            XCTAssertEqual(after?.view, ask)
+            await h.mac.sendInboxSnapshot(to: h.phoneId)
+            let next = sampleAsk()
+            await h.mac.deliver(next)
+            await eventually("following request arrived") { await restored.snapshot().inbox.contains { $0.requestId == next.id } }
+            XCTAssertEqual(h.mac.count(RequestGet.type), gets + 1)
+            let disk = LocalStore(root: h.root.appendingPathComponent("store"))
+            XCTAssertEqual(disk.cachedRequests().first { $0.requestId == ask.id }?.view, ask)
+        }
+    }
+
     func testUnavailableKeepsTheNoteAndReceivesTheLatestModeWhenOpenedAgain() async throws {
         let h = Harness()
         await h.pair()

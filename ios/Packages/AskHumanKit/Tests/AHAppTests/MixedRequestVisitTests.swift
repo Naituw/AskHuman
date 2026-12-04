@@ -46,7 +46,7 @@ final class MixedRequestVisitTests: XCTestCase {
         let sidebar = store.inboxSections().map { store.requestPages($0.items) }
         let expectedMembers = expected.map { $0.map(\.id) }
         let expectedMap = Dictionary(uniqueKeysWithValues: expected.flatMap { row in
-            row.map { ($0.id, row.min(by: notePrecedes)!.id) }
+            row.map { ($0.id, row.first!.id) }
         })
         XCTAssertEqual(inbox.rows.map { $0.members.map(\.id) }, expectedMembers, label, file: file, line: line)
         XCTAssertEqual(inbox.rowByMemberID.mapValues(\.id), expectedMap, label, file: file, line: line)
@@ -165,15 +165,15 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(store.requestNavigation?.ids, [original, neighbor, a, second].map(\.id))
     }
 
-    func testSplitAtALiveQuestionAnchorRestoresTheNotesWithoutMovingTheQuestion() async {
+    func testSecondQuestionLeavesAlreadySeparateLaterNotesAtTheirQueueSlot() async {
         let neighbor = note("neighbor", at: 35, session: nil)
         let a = note("n1", at: 40), b = note("n2", at: 50)
         let original = question("q1", at: 20), second = question("q2", at: 10)
         await make([b, a, neighbor, original])
         store.openFromList(neighbor.id)
-        XCTAssertEqual(store.requestNavigation?.ids, [neighbor, original].map(\.id))
+        XCTAssertEqual(store.requestNavigation?.ids, [a, neighbor, original].map(\.id))
         await snapshot([b, a, neighbor, original, second])
-        check("split at a live question anchor", rows: [[a, b], [neighbor], [original], [second]],
+        check("the earlier question already has a separate slot", rows: [[a, b], [neighbor], [original], [second]],
               visit: neighbor, members: [neighbor], left: a, right: original)
         XCTAssertEqual(store.requestNavigation?.ids, [a, neighbor, original, second].map(\.id))
     }
@@ -300,12 +300,12 @@ final class MixedRequestVisitTests: XCTestCase {
 
     func testOpenerDepartureKeepsHistoricalSlotAndBothTerminalOrdersWork() async {
         let bridge = note("bridge", at: 30, session: nil), after = note("after", at: 10, session: nil)
-        let a = note("n1", at: 40), b = note("n2", at: 50)
-        let original = question("q1", at: 20)
-        await make([b, a, bridge, original, after])
+        let a = note("n1", at: 20), b = note("n2", at: 21)
+        let original = question("q1", at: 50)
+        await make([original, bridge, b, a, after])
         store.openFromList(original.id)
         XCTAssertNil(store.noteVisit?.expandedID)
-        XCTAssertEqual(store.noteVisit?.anchor, original)
+        XCTAssertEqual(store.noteVisit?.anchor, a)
         await finishEvent(original)
         XCTAssertNotNil(store.item(id: original.id), "the snapshot still carries the request")
         XCTAssertEqual(store.noteVisit?.members, [a, b])
@@ -313,12 +313,12 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(store.noteVisit?.terminalIDs, [original.id])
         var stale = original
         stale.unread = true
-        await snapshot([b, a, bridge, stale, after])
+        await snapshot([stale, bridge, b, a, after])
         XCTAssertEqual(store.noteVisit?.members, [a, b])
-        await snapshot([b, a, bridge, after])
-        check("open question leaves, notes keep historical slot", rows: [[a, b], [bridge], [after]],
+        await snapshot([bridge, b, a, after])
+        check("open question leaves, notes keep historical slot", rows: [[bridge], [a, b], [after]],
               visit: original, members: [a, b], left: bridge, right: after)
-        XCTAssertEqual(store.requestNavigation?.ids, [bridge, original, after].map(\.id))
+        XCTAssertEqual(store.requestNavigation?.ids, [bridge, a, after].map(\.id))
         XCTAssertNil(store.endedNotice(for: original.id))
         await snapshot([a, bridge, after])
         XCTAssertFalse(store.noteVisit?.contains(b.id) == true)
@@ -355,7 +355,8 @@ final class MixedRequestVisitTests: XCTestCase {
         await snapshot([original, b, a])
         await snapshot([d, b, a])
         XCTAssertEqual(store.noteVisit?.expandedID, b.id)
-        XCTAssertEqual(store.noteVisit?.notes, [a, b, d])
+        XCTAssertEqual(store.noteVisit?.notes, [a, b])
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[d.id]?.members, [d])
     }
 
     func testTemporaryOfflineRemovalIsReversibleAndDoesNotMakeATombstone() async throws {
@@ -413,6 +414,184 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertNil(store.adjacentRequest(to: a.id, direction: -1))
     }
 
+    func testTheFooterAndTheCapturedBatchUseTheOrderingOfTheWholeSession() async throws {
+        var first = note("first", at: 3), second = note("second", at: 1), q = question("q", at: 5)
+        first.view!.sequence = 1
+        second.view!.sequence = 2
+        q.view!.sequence = 3
+        for sequence: UInt64? in [4, nil] {
+            var late = note("late", at: 6)
+            late.view!.sequence = sequence
+            await make([late, q, second, first])
+            store.openFromList(q.id)
+            let visit = try XCTUnwrap(store.noteVisit)
+            let ids = sequence == nil ? [second.id, first.id] : [first.id, second.id]
+            XCTAssertEqual(store.notePagePlan.steps.map(\.id), ids)
+            XCTAssertEqual(store.captureRequestPage(visit).ids, ids + [q.id])
+            XCTAssertEqual(store.captureRequestPage(visit, intent: .cancel).ids, ids + [q.id])
+        }
+    }
+
+    func testHydratingAQuestionSplitsTheAliasedNotesAtTheActiveWriter() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        for focused in [false, true] {
+            await make([suffix, summary, prefix])
+            store.openFromList(prefix.id)
+            store.openNoteSlot(suffix.id)
+            let form = try XCTUnwrap(store.composer(for: suffix))
+            form.setText("Reply on n3", question: 0)
+            store.bindProjectPicker(for: prefix.id)
+            let writer = try XCTUnwrap(store.projectPicker(for: prefix.id))
+            await writer.load()
+            writer.beginAdd()
+            writer.addText = "Project draft on n3"
+            writer.addFocusChanged(focused)
+            let owner = focused ? suffix.id : prefix.id
+            let passage = RequestReadPosition(owner: owner, anchor: owner, distance: 12, fallback: 280)
+            store.saveRequestReadPosition(passage, for: prefix.id)
+            XCTAssertEqual(store.requestNavigation?.slot(of: suffix.id), store.requestNavigation?.slot(of: prefix.id))
+
+            await snapshot([suffix, q, prefix])
+            let visit = try XCTUnwrap(store.noteVisit)
+            XCTAssertEqual(visit.id, prefix.id)
+            XCTAssertEqual(store.requestReadPosition(for: visit.id), passage)
+            XCTAssertEqual(visit.members, focused ? [suffix] : [prefix, q])
+            XCTAssertEqual(visit.admittedIDs, Set(visit.members.map(\.id)))
+            XCTAssertEqual(visit.expandedID, focused ? suffix.id : nil)
+            XCTAssertNotEqual(store.requestNavigation?.slot(of: suffix.id), store.requestNavigation?.slot(of: prefix.id))
+            let other = focused ? prefix.id : suffix.id
+            XCTAssertTrue([-1, 1].contains { store.adjacentRequest(to: visit.id, direction: $0) == other })
+            store.bindProjectPicker(for: visit.id)
+            XCTAssertEqual(store.projectDrafts(for: visit).map(\.owner), focused ? [suffix.id] : [])
+            XCTAssertEqual(store.discardSummary(for: store.captureRequestPage(visit, intent: .cancel)).counts[.addTodoDraft],
+                           focused ? 1 : nil)
+            XCTAssertEqual(writer.addText, "Project draft on n3")
+            XCTAssertEqual(writer.addFocused, focused)
+            XCTAssertTrue(store.composer(for: suffix) === form)
+            XCTAssertEqual(form.answers[0].text, "Reply on n3")
+
+            // A further snapshot cannot pull the old opener back into the editor's page.
+            await snapshot([prefix, suffix, q])
+            XCTAssertEqual(store.noteVisit?.members, visit.members)
+        }
+    }
+
+    func testTheRetiredNotesOpenerKeepsItsQueueSlotWhenTheQuestionHydrates() async {
+        let opener = note("opener", at: 0), n1 = note("n1", at: 1), q = question("q", at: 2), n3 = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        await make([n3, summary, n1, opener])
+        store.openFromList(opener.id)
+        await finishEvent(opener)
+        await snapshot([n3, summary, n1])
+        await snapshot([n3, q, n1])
+        XCTAssertEqual(store.noteVisit?.id, opener.id)
+        XCTAssertEqual(store.noteVisit?.members, [n1, q])
+        XCTAssertEqual(store.requestNavigation?.slot(of: n1.id), opener.id)
+        XCTAssertEqual(store.requestNavigation?.slot(of: n3.id), n3.id)
+        XCTAssertTrue([-1, 1].contains { store.adjacentRequest(to: opener.id, direction: $0) == n3.id })
+    }
+
+    func testAnUnfocusedNonAnchorOpenerKeepsThePrefixAndItsOldRequestStillOpensTheSuffix() async throws {
+        let first = note("n1", at: 1), q = question("q", at: 2), last = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        for entrance in ["arrow", "sidebar", "notification"] {
+            await make([last, summary, first])
+            store.openFromList(last.id)
+            store.openNoteSlot(last.id)
+            let reply = try XCTUnwrap(store.composer(for: last))
+            reply.setText("Saved but not focused", question: 0)
+            let originalEpoch = store.requestNavigationEpoch
+            await snapshot([last, q, first])
+            XCTAssertEqual(store.noteVisit?.members, [first, q])
+            XCTAssertEqual(store.noteVisit?.id, last.id)
+            XCTAssertEqual(store.requestNavigationEpoch, originalEpoch)
+            if entrance == "sidebar" {
+                store.openFromList(last.id)
+            } else if entrance == "notification" {
+                store.open(macId: mac, requestId: last.requestId)
+            } else {
+                let direction = try XCTUnwrap([-1, 1].first { store.adjacentRequest(to: last.id, direction: $0) == last.id })
+                store.switchRequest(from: last.id, direction: direction)
+            }
+            XCTAssertEqual(store.noteVisit?.members, [last], entrance)
+            XCTAssertEqual(store.requestNavigationEpoch, originalEpoch + 1, entrance)
+            XCTAssertTrue(store.composer(for: last) === reply, entrance)
+            XCTAssertEqual(reply.answers[0].text, "Saved but not focused")
+        }
+    }
+
+    func testReassignedLiveOpenerCannotFinishTheEditorsVisitInEitherEventOrder() async throws {
+        let prefix = note("n1", at: 1), q = question("q", at: 2), suffix = note("n3", at: 3)
+        var summary = q
+        summary.view = nil
+        for eventFirst in [true, false] {
+            await make([summary, prefix, suffix])
+            store.openFromList(prefix.id)
+            store.bindProjectPicker(for: prefix.id)
+            let writer = try XCTUnwrap(store.projectPicker(for: prefix.id))
+            writer.beginAdd()
+            writer.addFocusChanged(true)
+            await snapshot([q, prefix, suffix])
+            XCTAssertFalse(store.noteVisit!.contains(prefix.id))
+            if eventFirst { await finishEvent(prefix) }
+            await snapshot([q, suffix])
+            if !eventFirst { await finishEvent(prefix) }
+            XCTAssertEqual(store.noteVisit?.terminalIDs, [])
+            XCTAssertEqual(store.noteVisit?.admittedIDs, [suffix.id])
+            XCTAssertEqual(store.noteVisit?.members, [suffix])
+            XCTAssertNil(store.endedNotice(for: prefix.id))
+        }
+    }
+
+    func testRefetchingTheLastOldViewMovesTheFocusedReplyWithoutKeepingItsFormerQuestion() throws {
+        let cached = note("n3", at: 2)
+        var first = note("n1", at: 1), q = question("q", at: 3)
+        first.view!.sequence = 0
+        q.view!.sequence = 1
+        var full = cached
+        full.view!.sequence = 2
+        let initial = projectRequestPages([q, cached, first]) { _ in false }
+        for editing in [nil, cached.id] {
+            var visit = NoteVisit(opener: q, row: try XCTUnwrap(initial.rowByMemberID[q.id]))
+            visit.open(cached.id)
+            let hydrated = projectRequestPages([q, full, first], openVisit: visit) { _ in false }
+            visit.reconcile(projection: hydrated, editing: editing) { _ in true }
+            XCTAssertEqual(visit.members, editing == nil ? [first, q] : [full])
+            XCTAssertEqual(visit.questionID, editing == nil ? q.id : nil)
+            XCTAssertEqual(visit.reservedQuestionID, editing == nil ? q.id : nil)
+            XCTAssertEqual(visit.expandedID, editing)
+        }
+    }
+
+    func testHeldPrefixAndUnreservedNotesStaySeparateUntilTheReaderLeaves() async throws {
+        let n1 = note("n1", at: 1), n2 = note("n2", at: 2), q = question("q", at: 3)
+        let n3 = note("n3", at: 4), n4 = note("n4", at: 5), q2 = question("q2", at: 6)
+        let unseen = note("hydrated", at: 0)
+        for eventFirst in [true, false] {
+            await make([n1, n2, q])
+            store.openFromList(n2.id)
+            await snapshot([n1, n2, q, n3])
+            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[n1, n2, q], [n3]])
+            await snapshot([unseen, n1, n2, q, n3, n4, q2])
+            XCTAssertEqual(store.noteVisit?.members, [n1, n2, q])
+            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n3, n4], [n1, n2, q], [q2]])
+            if eventFirst { await finishEvent(q) }
+            await snapshot([unseen, n1, n2, n3, n4, q2])
+            if !eventFirst { await finishEvent(q) }
+            XCTAssertEqual(store.noteVisit?.members, [n1, n2])
+            XCTAssertEqual(store.noteVisit?.terminalIDs, [q.id])
+            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n3, n4], [n1, n2], [q2]])
+            store.inboxPath = []
+            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n1, n2, n3, n4, q2]])
+            store.openFromList(n3.id)
+            XCTAssertEqual(store.noteVisit?.question?.id, q2.id)
+        }
+    }
+
     func testPlainNotesLeaveTheirWebSlotForAnOlderDrawableBody() async {
         var notes = (1...5).map { note("n\($0)", at: Int64($0)) }
         notes[4].view!.ask!.isMarkdown = false
@@ -423,7 +602,7 @@ final class MixedRequestVisitTests: XCTestCase {
 
     func testMixedGrantsFollowDrawableBodiesAndRetainTheDepartingRenderer() async {
         let notes = (1...4).map { note("n\($0)", at: Int64($0)) }
-        var plain = note("plain", at: 10), empty = note("empty", at: 11), direct = question("q", at: 0)
+        var plain = note("plain", at: 10), empty = note("empty", at: 11), direct = question("q", at: 12)
         plain.view!.ask!.isMarkdown = false
         empty.view!.ask!.message.text = "  "
         direct.view!.ask!.message.text = ""

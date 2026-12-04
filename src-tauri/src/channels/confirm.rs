@@ -1011,7 +1011,7 @@ pub fn start_ios(
             Some(&entry.agent_kind),
             &entry.project,
         );
-        let mut view = crate::ios::views::confirm_view(&entry.request, &origin);
+        let mut view = crate::ios::views::confirm_view(&entry.request, &origin, entry.seq);
         if let Some(session) = &session {
             view.session_title = session.title(crate::channels::ios::TITLE_WAIT).await;
             view.agent_key = Some(session.agent_key());

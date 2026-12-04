@@ -18,6 +18,7 @@ pub const CHANNEL_ID: &str = "ios";
 pub struct IosChannel {
     gateway: Arc<IosGateway>,
     request_id: String,
+    sequence: u64,
     quiet_feedback: bool,
     /// The Agent session that asks, for the title the phone shows.
     session: Option<SessionRef>,
@@ -33,10 +34,11 @@ impl IosChannel {
         self
     }
 
-    pub fn new(gateway: Arc<IosGateway>, request_id: &str) -> Self {
+    pub fn new(gateway: Arc<IosGateway>, request_id: &str, sequence: u64) -> Self {
         Self {
             gateway,
             request_id: request_id.to_string(),
+            sequence,
             quiet_feedback: false,
             session: None,
             sink: Arc::new(OnceLock::new()),
@@ -148,6 +150,7 @@ impl Channel for IosChannel {
         let gateway = self.gateway.clone();
         let request = Arc::new(request.clone());
         let quiet_feedback = self.quiet_feedback;
+        let sequence = self.sequence;
         let origin = origin.clone();
         let interrupted = self.interrupted.clone();
         let session = self.session.clone();
@@ -175,7 +178,7 @@ impl Channel for IosChannel {
             let view = {
                 let request = request.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    views::ask_view(&request, &origin, created_at_ms)
+                    views::ask_view(&request, &origin, created_at_ms, sequence)
                 })
             };
             let title = async {

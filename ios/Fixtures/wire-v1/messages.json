@@ -1,6 +1,10 @@
 {
   "version": 1,
   "note": "One or more samples per message type. Every implementation decodes `body` into its typed model, encodes it back and must get a JSON value equal to `body` (keys unordered, absent optionals omitted).",
+  "pageOrder": {
+    "sequence": [["z-first", "question"], ["Åz", "Åa", "a-late"]],
+    "legacy": [["old-mac", "Åz", "a-late", "question"], ["Åa", "z-first"]]
+  },
   "samples": [
     {"type": "pair.request", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Wutian iPhone", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0 (1)", "proto": 1}},
     {"type": "pair.pending", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e"}},
@@ -33,6 +37,12 @@
     {"type": "inbox.snapshot", "name": "escalated", "body": {"epoch": "0123456789abcdef", "rev": 13, "items": [
       {"id": "req3", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "createdAt": 1792900002000, "preview": "Blocked: the migration needs a decision.", "contentHash": "sha256-esc", "size": 321, "escalated": true}
     ]}},
+    {"type": "request.full", "name": "page-order-z-first", "body": {"request": {"id": "z-first", "kind": "ask", "createdAt": 300, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "z-first", "ask": {"isMarkdown": true, "message": {"text": "z-first", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 0}}},
+    {"type": "request.full", "name": "page-order-question", "body": {"request": {"id": "question", "kind": "ask", "createdAt": 100, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "question", "ask": {"isMarkdown": true, "message": {"text": "question", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true}, "sequence": 2}}},
+    {"type": "request.full", "name": "page-order-a-late", "body": {"request": {"id": "a-late", "kind": "ask", "createdAt": 100, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "a-late", "ask": {"isMarkdown": true, "message": {"text": "a-late", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 3}}},
+    {"type": "request.full", "name": "page-order-Åz", "body": {"request": {"id": "Åz", "kind": "ask", "createdAt": 80, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "Åz", "ask": {"isMarkdown": true, "message": {"text": "Åz", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 2}}},
+    {"type": "request.full", "name": "page-order-Åa", "body": {"request": {"id": "Åa", "kind": "ask", "createdAt": 110, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "Åa", "ask": {"isMarkdown": true, "message": {"text": "Åa", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 2}}},
+    {"type": "request.full", "name": "page-order-old-mac", "body": {"request": {"id": "old-mac", "kind": "ask", "createdAt": 75, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "old-mac", "ask": {"isMarkdown": true, "message": {"text": "old-mac", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}}}},
     {"type": "request.new", "name": "ask", "body": {"rev": 8, "full": true, "request": {
       "id": "req1", "kind": "ask", "createdAt": 1792900000000,
       "agent": {"kind": "claude", "label": "Claude Code"}, "project": {"key": "p1", "name": "HumanInLoop"},
