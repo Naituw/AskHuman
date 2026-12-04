@@ -124,7 +124,9 @@ final class AskHumanSessionPageUITests: XCTestCase {
         let window = app.windows.firstMatch
         for _ in 0..<10 {
             let top = (app.navigationBarBottom ?? 0) + 8
-            let bar = ["directive-panel", "send-button", "next-button", "note-action"].map(element).first(where: \.exists)!
+            // The floating bar of iOS 26 carries its hint or connection strip above the panel; the page ends above all of it.
+            let bar = ["hint-jump", "hint-remove", "request-hint", "request-connection", "directive-panel", "send-button", "next-button", "note-action"]
+                .map(element).filter(\.exists).min { $0.frame.minY < $1.frame.minY }!
             let bottom = bar.frame.minY - 12
             if control.exists, control.isHittable, (top...bottom).contains(control.frame.midY) {
                 control.tap()
@@ -504,16 +506,17 @@ extension AskHumanSessionPageUITests {
         command("note|5")
         command("note|6")
         members((1...6).map { "req-note-group-\($0)" })
-        try checkNoteDeparture(positionedNote: 2, distance: -30) {
+        try checkNoteDeparture(positionedNote: 2, distance: -30, probing: true) {
             command("finish|req-note-group-2")
             members([1,3,4,5,6].map { "req-note-group-\($0)" })
         }
     }
 
-    private func checkNoteDeparture(positionedNote: Int, distance: CGFloat, finish: () -> Void) throws {
+    private func checkNoteDeparture(positionedNote: Int, distance: CGFloat, probing: Bool = false, finish: () -> Void) throws {
         func header(_ index: Int) -> XCUIElement { element("note-card-time-req-note-group-\(index)") }
         let top = try XCTUnwrap(app.navigationBarBottom), bottom = element("note-action").frame.minY
         position(header(positionedNote), at: top + distance, top: top, bottom: bottom)
+        if probing { command("probe|start|req-note-group-3") }
         let before = header(3).frame.minY - top, departed = header(2).frame.minY - top
         XCTAssertLessThan(departed, -4)
         XCTAssertGreaterThan(before, 15)
@@ -524,6 +527,20 @@ extension AskHumanSessionPageUITests {
         let after = header(3).frame.minY - top
         print("Surviving note 3: \(before) → \(after) pt")
         XCTAssertEqual(after, before, accuracy: 2, "Previously visible surviving note 3 keeps its own screen position")
+        if probing { XCTAssertEqual(placesAfterQuiet(of: "req-note-group-3").count, 1, "Not one frame shows note 3 anywhere else") }
+    }
+
+    /// The distinct places a card was put on screen, in order, one sample per Core Animation commit.
+    private func places(_ tops: [Double]) -> [Double] {
+        tops.reduce(into: []) { places, top in if places.last.map({ abs($0 - top) > 1 }) ?? true { places.append(top) } }
+    }
+
+    /// Waits out the third of a second in which a leaving card used to fade, then stops following the card.
+    private func placesAfterQuiet(of request: String) -> [Double] {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        let places = places(command("probe|stop|" + request)["tops"] as! [Double])
+        print("\(request) stood at \(places)")
+        return places
     }
 }
 
@@ -1289,5 +1306,37 @@ extension AskHumanSessionPageUITests {
             try recordCancel("cancelled-" + failed)
             app.terminate()
         }
+    }
+}
+
+
+extension AskHumanSessionPageUITests {
+    func testNoteDepartureInsideTheViewportMovesTheCardsAroundItInOneStep() throws {
+        launch("sessionPageWebLimit", opener: note, extra: largeText)
+        command("note|5")
+        command("note|6")
+        members((1...6).map { "req-note-group-\($0)" })
+        func header(_ index: Int) -> XCUIElement { element("note-card-time-req-note-group-\(index)") }
+        let top = try XCTUnwrap(app.navigationBarBottom), bottom = element("note-action").frame.minY
+        position(header(3), at: top + 90, top: top, bottom: bottom)
+        XCTAssertGreaterThan(header(3).frame.minY - top, 20, "The card that leaves is in view")
+        XCTAssertLessThan(header(4).frame.minY - top, bottom - top - 60, "The card after it is in view")
+        let around = ["req-note-group-2", "req-note-group-4"]
+        for id in around { command("probe|start|" + id) }
+        command("finish|req-note-group-3")
+        members([1, 2, 4, 5, 6].map { "req-note-group-\($0)" })
+        for id in around {
+            XCTAssertLessThanOrEqual(placesAfterQuiet(of: id).count, 2, "\(id) moved once, not through the places between")
+        }
+    }
+
+    func testNoteArrivingAboveTheReaderIsPutInWithoutSlidingTheQuestion() throws {
+        launch("sessionPageQuestionFirst", opener: question, extra: largeText + ["-AHReadingPassage", "YES"])
+        let top = try XCTUnwrap(app.navigationBarBottom), barTop = try XCTUnwrap(app.answerBarTop)
+        position(element("answer-text-0"), at: (top + barTop) / 2, top: top, bottom: barTop)
+        command("probe|start|" + question + "|question-0")
+        command("note|1")
+        members([note, question])
+        XCTAssertLessThanOrEqual(placesAfterQuiet(of: question).count, 2, "The question moved once, not through the places between")
     }
 }
