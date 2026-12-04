@@ -260,12 +260,11 @@ struct SessionRequestPage: View {
     private func failure(for item: InboxItem) -> String? {
         if let failure = cancelFailures.first(where: { $0.id == item.id }) {
             switch failure.reason {
-            case "timeout": return String(localized: "The Mac did not answer in time.")
             case NoteReplyRejection.needsWake.rawValue: return String(localized: "The Mac asked to wake the agent.")
             case NoteReplyRejection.unavailable.rawValue:
                 // The note card already shows the current refusal beside its editor.
                 return item.noteReplyRejection == .unavailable ? nil : String(localized: "This note cannot receive a reply right now.")
-            default: return failure.reason
+            default: return text(for: failure.reason)
             }
         }
         if question != nil, item.view!.ask!.isNote,
@@ -279,9 +278,19 @@ struct SessionRequestPage: View {
             reason = stopped.flatMap { $0.id == item.id ? $0.reason : nil }
         }
         switch reason {
-        case "timeout": return String(localized: "The Mac did not answer in time.")
         case Wire.todoGone, NoteReplyRejection.needsWake.rawValue, NoteReplyRejection.unavailable.rawValue: return nil
-        default: return reason
+        default: return reason.map(text(for:))
+        }
+    }
+
+    /// The words for a failure the app knows itself (the engine's reasons are English constants for logs and tests);
+    /// a reason the Mac gave is shown as it came.
+    private func text(for reason: String) -> String {
+        switch reason {
+        case "timeout": String(localized: "The Mac did not answer in time.")
+        case "not sent": String(localized: "The message was not sent.")
+        case BackendError.macOffline.localizedDescription: BackendError.macOffline.userMessage
+        default: reason
         }
     }
 
