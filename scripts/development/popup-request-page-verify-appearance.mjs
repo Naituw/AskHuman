@@ -70,12 +70,15 @@ await withVite(root, base => withChrome(async client => {
     questionPalette.forEach((color, index) => assert.notEqual(color, notePalette[index], "The question head uses the note palette"));
     await start({ appearance: "", slow: "", lang: "en" });
     await click(`${note} textarea`);
+    const replyGap = await evaluate(`${field(note)}.getBoundingClientRect().top
+      - ${field(`${body} > .msg-tools[data-note-member="n2"]`)}.getBoundingClientRect().bottom`);
+    assert.equal(replyGap, 12, `A reply on its own line sits ${replyGap}px below the tools above it, not the 12px row gap`);
     await evaluate(`${field(`${note} textarea`)}.blur()`);
     const lastTools = `${body} > .msg-tools[data-note-end-row]`;
     await wait(exists(lastTools));
     const lastMargin = await evaluate(`getComputedStyle(${field(lastTools)}).marginBottom`);
     assert.equal(lastMargin, "4px", "The compact tools rule overrode the pure-note end-row margin");
-    log({ scenario: "full-width question tools and compact note tools", widths, lastMargin });
+    log({ scenario: "full-width question tools and compact note tools", widths, replyGap, lastMargin });
   }
 
   if (!filter || filter === "arrival") {

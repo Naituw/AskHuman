@@ -1707,12 +1707,11 @@ mark.popup-find-hit-current,
   margin-top: calc(-1 * var(--space-2));
   margin-bottom: 0;
 }
-.content.ng-flat > .ng-reply {
-  margin-top: calc(-1 * var(--space-2));
-}
-/* The quiet reply leaves the same gutter even without tools. */
+/* Only the quiet reply is pulled up to the tools line, and it leaves the same gutter even without tools.
+   A reply that opens on its own line keeps the full row gap below the tools. */
 .content.ng-flat > .ng-reply.is-quiet {
   flex: 0 0 calc(100% - var(--space-2));
+  margin-top: calc(-1 * var(--space-2));
   margin-inline-end: auto;
   align-self: center;
 }
