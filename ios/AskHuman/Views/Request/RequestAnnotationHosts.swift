@@ -1,6 +1,6 @@
 /// Each composer and its selection bridge belong to the same request for the life of its card.
 @MainActor
-final class NoteAnnotationHosts {
+final class RequestAnnotationHosts {
     private var hosts: [String: AnnotationHost] = [:]
     var presentedEditor: AnnotationHost?
 

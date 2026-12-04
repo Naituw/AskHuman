@@ -27,7 +27,7 @@ struct SessionRequestPage: View {
     @State private var focused: RequestInput?
     @State private var settledIDs: Set<String> = []
     /// The writing of notes on the message that this page shares with its web page (docs/specs/message-annotations.md).
-    @State private var hosts = NoteAnnotationHosts()
+    @State private var hosts = RequestAnnotationHosts()
     /// Which row of a todo list is swiped open, and whether the page may scroll (`SwipeActionRow`).
     @State private var swipes = SwipeCoordinator()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
