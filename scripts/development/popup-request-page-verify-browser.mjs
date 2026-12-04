@@ -5,10 +5,14 @@ import { withChrome, withVite } from "./popup-baseline-browser.mjs";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const cases = [
   { label: "note → question", start: "1,2", representative: "n1", action: "__ng.addQuestion(1)",
-    anchor: '.question-pane[data-note-member="n1"]', calls: [["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]] },
+    note: "n1", members: ["n1", "n2", "q1"], rows: ["q1"], calls: [["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]] },
   // Keep the sidebar present so the fixed browser viewport models a stable native main column.
-  { label: "question → note", start: "q1,90", representative: "q1", action: "__ng.add(1)",
-    anchor: '.q-card[data-q-index="1"]', calls: [["n1"], ["q1", ["n1", "q1"]]] },
+  { label: "question → delayed older note", start: "q1,90", representative: "q1", action: "__ng.add(1,1)",
+    prepend: true, members: ["n1", "q1"], rows: ["q1", "n90"], calls: [["n1"], ["q1", ["n1", "q1"]]] },
+  { label: "question → separate newer note", start: "2,q1", representative: "q1", action: "__ng.add(3,102)",
+    members: ["n2", "q1"], rows: ["q1", "n3"], calls: [] },
+  { label: "late note group → second question", start: "3,4", representative: "n3", action: "__ng.addQuestion(2)",
+    note: "n3", members: ["n3", "n4", "q2"], rows: ["q2"], calls: [["n3"], ["n4"], ["q2", ["n3", "n4", "q2"]]] },
 ];
 
 function browserFixture() {
@@ -88,29 +92,34 @@ await withVite(root, base => withChrome(async ({ send, events, evaluate, navigat
   })()`);
 
   for (const example of cases) {
+    if (process.argv[2] && !example.label.includes(process.argv[2])) continue;
+    const questionId = example.members.at(-1);
+    const anchor = example.note ? `.question-pane[data-note-member="${example.note}"]` : '.q-card[data-q-index="1"]';
+    const ids = (selector, attribute) => `Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => el.getAttribute("${attribute}"))`;
+    const rows = ids(".inbox-row", "data-inbox-row");
     const url = new URL("prototype/popup-note-group-live.html", base);
     url.search = new URLSearchParams({ verify: "", mixed: "", start: example.start, paragraphs: "24" }).toString();
     await navigate(url.href);
     await wait("initial card", `verifyRequestPage.visiblePane()?.dataset.inboxRequest === ${JSON.stringify(example.representative)}
-      && !!verifyRequestPage.visiblePane().querySelector(${JSON.stringify(example.anchor)})
+      && !!verifyRequestPage.visiblePane().querySelector(${JSON.stringify(anchor)})
       && __ng.calls.some(c => c.command === "popup_inbox_finish")`);
-    if (example.representative === "n1") {
-      await evaluate(`verifyRequestPage.visiblePane().querySelector(${JSON.stringify(`${example.anchor} [data-reply-primary]`)})
+    if (example.note) {
+      await evaluate(`verifyRequestPage.visiblePane().querySelector(${JSON.stringify(`${anchor} [data-reply-primary]`)})
         .dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }))`);
     }
-    await wait("initial editor", `!!verifyRequestPage.visiblePane().querySelector(${JSON.stringify(`${example.anchor} textarea`)})`);
-    const before = await evaluate(`verifyRequestPage.capture(${JSON.stringify(example.anchor)})`);
+    await wait("initial editor", `!!verifyRequestPage.visiblePane().querySelector(${JSON.stringify(`${anchor} textarea`)})`);
+    const before = await evaluate(`verifyRequestPage.capture(${JSON.stringify(anchor)})`);
     assert.ok(before.focus, `${example.label}: initial editor did not take focus`);
     await evaluate(example.action);
-    await wait("mixed card and host layout", `verifyRequestPage.visiblePane()?.dataset.inboxRequest === "q1"
-      && !!verifyRequestPage.visiblePane().querySelector('.q-card[data-note-member="q1"]')
-      && !!verifyRequestPage.visiblePane().querySelector('.ng-head[data-note-member="n1"]')
-      && __ng.calls.findLastIndex(c => c.command === "popup_inbox_finish") > __ng.calls.findLastIndex(c => c.command === "popup_inbox_layout")`);
+    await wait("question and sidebar after arrival", `verifyRequestPage.visiblePane()?.dataset.inboxRequest === "${questionId}"
+      && JSON.stringify(${rows}) === ${JSON.stringify(JSON.stringify(example.rows))}
+      && JSON.stringify(${ids(".inbox-request:not([inert]) .ng-head", "data-note-member")}) === ${JSON.stringify(JSON.stringify(example.members))}
+      && (${example.calls.length === 0} || __ng.calls.findLastIndex(c => c.command === "popup_inbox_finish") > __ng.calls.findLastIndex(c => c.command === "popup_inbox_layout"))`);
     await evaluate("(async () => { await verifyRequestPage.paint(); await verifyRequestPage.paint(); })()");
     const after = await evaluate("verifyRequestPage.result()");
     await evaluate(`(() => {
-      const question = verifyRequestPage.visiblePane().querySelector('.q-card[data-note-member="q1"]');
-      if (!question.querySelector('[data-find-seg="q1:q-0-msg"]') || !question.querySelector('[data-find-seg="q1:q-0-opt-0"]')) {
+      const question = verifyRequestPage.visiblePane().querySelector('.q-card[data-note-member="${questionId}"]');
+      if (!question.querySelector('[data-find-seg="${questionId}:q-0-msg"]') || !question.querySelector('[data-find-seg="${questionId}:q-0-opt-0"]')) {
         throw new Error("The vertical question has unqualified find segments");
       }
     })()`);
@@ -121,7 +130,7 @@ await withVite(root, base => withChrome(async ({ send, events, evaluate, navigat
     assert.deepEqual(after.selection, before.selection);
     assert.ok(Math.abs(after.offset - before.offset) <= 0.5,
       `${example.label}: reading geometry ${JSON.stringify({ before, after })}`);
-    if (example.representative === "n1") {
+    if (!example.prepend) {
       assert.equal(after.scrollTop, before.scrollTop);
       assert.deepEqual(after.writes, []);
     } else {

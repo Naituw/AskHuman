@@ -133,10 +133,10 @@ export function installBatchExperiment(params: LiveParams, query: URLSearchParam
     checkpoint(label: string) { record("observation", { label, state: snapshot() }); },
     get trace() { return trace; },
     get awaiting() { return [...awaiting.keys()]; },
-    add(index: number) {
+    add(index: number, sequence: number) {
       pending.add(`n${index}`);
       record("arrival", { requestId: `n${index}` });
-      window.__ng.add(index);
+      window.__ng.add(index, sequence);
     },
     async focus(id: string) {
       record("external-focus", { requestId: id });

@@ -168,8 +168,9 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   const sidebarProbe = footerGeometry && query.has("sidebar");
   const multi = form === "group" || form === "list";
   const mixed = form === "mixed";
+  const split = form === "split";
   const mixedFlow = scenario === "multi-vertical-last" ? "vertical" : scenario === "multi-sequential-last" ? "sequential" : null;
-  const { request, init, todos } = requestFor(mixedFlow ?? (multi || mixed ? "question" : form), theme, lang, createdAtMs, scenario,
+  const { request, init, todos } = requestFor(mixedFlow ?? (multi || mixed || split ? "question" : form), theme, lang, createdAtMs, scenario,
     mixedFlow ? "baseline-question" : undefined);
   if (footerGeometry && request.interaction.type === "ask") {
     const ask = request.interaction.request;
@@ -203,7 +204,9 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     agentSessionTitle: "检查幂等键",
   };
   const question = { ...request, sequence: 0, agentSessionId: "baseline-question-session" };
-  const items = mixed ? mixedItems(lang, group, request, scenario, mixedFlow !== null, footerGeometry)
+  const splitPage = split ? splitItems(lang, params, group, request, theme, createdAtMs, scenario) : null;
+  const items = splitPage ? splitPage.items
+    : mixed ? mixedItems(lang, group, request, scenario, mixedFlow !== null, footerGeometry)
     : form === "group" ? group
     : scenario === "list-hidden-prepared" ? [question, lone]
     : form === "list" ? [question, ...group, lone] : sidebarProbe ? [request, lone] : [request];
@@ -241,7 +244,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
   installLiveMock(params, {
     items,
     commands: {
-      ...(mixed || sidebarProbe ? { popup_init: (args: unknown) => {
+      ...(mixed || split || sidebarProbe ? { popup_init: (args: unknown) => {
         const { requestId } = args as { requestId: string };
         const item = items.find(item => item.requestId === requestId)!;
         if (scenario === "question-init-error" && requestId === request.requestId) {
@@ -294,6 +297,35 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
     window.__ng.failing.set("n1", "连接中断，无法把这条留言交给代理。回复已保留，请检查会话是否仍在运行并重试。若问题持续，请重开会话后重新发出这段回复。".repeat(2));
   }
   Object.assign(window, { baselineEmit: emit });
+  if (splitPage) Object.assign(window, { baselineArrive: () => {
+    items.push(splitPage.arrival);
+    return emit("popup-inbox-show", splitPage.arrival);
+  } });
+}
+
+function splitItems(lang: Language, params: LiveParams, older: PopupInboxRequest[], question: PopupInboxRequest,
+  theme: Theme, createdAtMs: number, scenario: string | null) {
+  const page = mixedItems(lang, older, question, null, false, false);
+  const after = [
+    lang === "zh" ? "上线清单也已更新。" : "The rollout checklist is up to date.",
+    lang === "zh" ? "下一批测试将在明早开始。" : "The next round of testing starts tomorrow.",
+  ].map((body, index) => {
+    const note = makeNote(index + 3, params);
+    if (note.interaction.type !== "ask") throw new Error("Expected a baseline note");
+    note.interaction.request.message.text = body;
+    note.interaction.request.questions[0].predefinedOptions = [option(lang === "zh" ? "已收到" : "Received")];
+    return { ...note, lang, sequence: index + 4, createdAtMs, agentSessionTitle: question.agentSessionTitle };
+  });
+  const next = requestFor("question", theme, lang, createdAtMs, null, "q2").request;
+  next.sequence = 6;
+  if (next.interaction.type !== "ask") throw new Error("Expected a follow-up question");
+  next.interaction.request.message.text = lang === "zh" ? "上线清单已更新。" : "The rollout checklist has been updated.";
+  next.interaction.request.questions = [{ message: lang === "zh" ? "下一批什么时候开始？" : "When should the next round start?", predefinedOptions: [] }];
+  const absorbs = scenario === "q2-before" || scenario === "q2-after";
+  return {
+    items: absorbs ? after : [...page, ...after.slice(0, scenario === "newer-arrives" ? 0 : scenario === "late-single" ? 1 : 2)],
+    arrival: absorbs ? next : after[0],
+  };
 }
 
 function mixedItems(lang: Language, notes: PopupInboxRequest[], question: PopupInboxRequest, scenario: string | null, multi: boolean, footerGeometry: boolean) {

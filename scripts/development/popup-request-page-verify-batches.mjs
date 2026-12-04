@@ -55,6 +55,7 @@ await withVite(root, base => withChrome(async client => {
   const checkpoint = label => evaluate(`__e4.checkpoint(${JSON.stringify(label)})`);
   const action = (name, ...args) => evaluate(`__e4.${name}(...${JSON.stringify(args)})`);
   const shot = async name => {
+    if (process.env.POPUP_SKIP_SCREENSHOTS === "1") return;
     const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
     await writeFile(join(output, name + ".png"), Buffer.from(data, "base64"));
   };
@@ -126,8 +127,8 @@ await withVite(root, base => withChrome(async client => {
     assert.equal((await snap()).phase, null);
     await action("terminal", "q1");
   }
-  async function addLate(mode, duringConfirm = false) {
-    await action("add", 3);
+  async function addDelayedOlder(mode, duringConfirm = false) {
+    await action("add", 3, 2);
     await wait(exists(`${pane} .ng-head[data-note-member=n3]`));
     await evaluate(`window.lateCard = ${select(`${pane} [data-find-seg="n3:message"]`)}`);
     if (mode === "send") {
@@ -201,14 +202,30 @@ await withVite(root, base => withChrome(async client => {
     await action("resolve", "q1");
     await settled("b");
   });
-  await run("send-late-n3", "send", {}, [ack("n1"), noteWire, qWire], async originalPane => {
-    await n1(); await addLate("send"); await n2(); await completeQ();
+  await run("send-delayed-older-n3", "send", {}, [ack("n1"), noteWire, qWire], async originalPane => {
+    await n1(); await addDelayedOlder("send"); await n2(); await completeQ();
     await settled("n3");
     assert.equal((await snap()).pane, originalPane);
     assert.equal(await evaluate(`${select(`${pane} [data-find-seg="message"]`)} === lateCard`), true);
     assert.equal(await evaluate(`${select(lastReply)} === lateEditor`), true);
     await state("n3", lateText);
-    await shot("send-late-n3");
+    await shot("send-delayed-older-n3");
+  });
+  await run("send-newer-n3", "send", {}, [ack("n1"), noteWire, qWire], async originalPane => {
+    await n1();
+    await action("add", 3, 4);
+    await wait(exists('[data-inbox-row="n3"]'));
+    assert.deepEqual((await snap()).visibleCards, ["n1", "n2", "q1"]);
+    await click('[data-inbox-row="n3"]');
+    await settled("n3");
+    await type(lastReply, lateText);
+    const latePane = (await snap()).pane;
+    assert.notEqual(latePane, originalPane);
+    await evaluate(`window.lateEditor = ${select(lastReply)}; lateEditor.setSelectionRange(1, 4, "backward")`);
+    await n2(); await completeQ(); await settled("n3");
+    assert.equal((await snap()).pane, latePane);
+    assert.equal(await evaluate("document.activeElement === lateEditor"), true);
+    assert.deepEqual((await snap()).focused, { value: lateText, selection: [1, 4, "backward"] });
   });
   await run("send-n2-rejected", "send", {}, [ack("n1"), noteWire], async () => {
     await n1(); await action("resolve", "n2", errorN);
@@ -258,10 +275,10 @@ await withVite(root, base => withChrome(async client => {
     await n2(); await settled("b");
   });
   for (const duringConfirm of [true, false]) {
-    await run(`cancel-late-n3-${duringConfirm ? "confirm" : "n2"}`, "cancel", {}, [ack("n1"), ack("n2"), cancelWire], async originalPane => {
-      if (duringConfirm) await addLate("cancel", true);
+    await run(`cancel-delayed-older-n3-${duringConfirm ? "confirm" : "n2"}`, "cancel", {}, [ack("n1"), ack("n2"), cancelWire], async originalPane => {
+      if (duringConfirm) await addDelayedOlder("cancel", true);
       await apply(); await n1();
-      if (!duringConfirm) await addLate("cancel");
+      if (!duringConfirm) await addDelayedOlder("cancel");
       await n2();
       assert.deepEqual((await snap()).visibleCards, ["n1", "n2", "n3", "q1"]);
       await completeQ(); await settled("n3");

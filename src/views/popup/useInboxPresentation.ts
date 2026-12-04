@@ -120,7 +120,9 @@ export function useInboxPresentation(deps: {
   function registry(target?: string, followVisible = false) {
     const mounted = deps.mounted();
     const previous = state.value;
-    const key = previous.active !== null && deps.visible() ? visitKeys.value.get(previous.active) ?? null : null;
+    // The mini window will reopen the last browsed visit, even if its row has merged in the meantime.
+    const preferred = deps.visible() ? previous.active : deps.view.value === "collapsed" ? previous.lastBrowsed : null;
+    const key = preferred === null ? null : visitKeys.value.get(preferred) ?? null;
     const rows = deps.projection().projects.flatMap(project => project.rows);
     const keys = reconcileVisitKeys(previous.registry, rows, new Set(mounted.map(req => req.requestId)), key, deps.reservedKeys(), deps.editingMember());
     const survivor = followVisible && key !== null ? keys.byKey.get(key)?.representativeId : undefined;
@@ -270,7 +272,11 @@ export function useInboxPresentation(deps: {
       case "removed": {
         releaseHold(current);
         reportedReady.delete(intent.id);
-        if (lastBrowsed.value === intent.id) state.value = { ...state.value, lastBrowsed: null };
+        if (lastBrowsed.value === intent.id) {
+          const visit = visitKeys.value.get(intent.id)!;
+          const survivor = state.value.registry.byKey.get(visit)?.memberIds.find(pending);
+          state.value = { ...state.value, lastBrowsed: survivor ?? null };
+        }
         break;
       }
       case "collapsed": releaseHold(current, false); break;

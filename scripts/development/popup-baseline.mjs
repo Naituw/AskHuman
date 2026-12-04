@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { runScenario, withChrome, withVite } from "./popup-baseline-browser.mjs";
-import { mixedMiniScenario, mixedMultiLastScenario, mixedReady, mixedScenarios, scenarios, visible } from "./popup-baseline-scenarios.mjs";
+import { mixedMiniScenario, mixedMultiLastScenario, mixedReady, mixedScenarios, scenarios, splitScenarios, visible } from "./popup-baseline-scenarios.mjs";
 import { capturePage, groupAddress, normalizeCalls, normalizeDom, waitForSettled } from "./popup-baseline-snapshot.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -26,6 +26,7 @@ const DPR = 2;
 const GIT = promisify(execFile);
 
 export const matrix = [];
+export const splitMatrix = [];
 function addCell(host, form, theme, width, lang, scenario, ready) {
   const name = [host, form, theme, width, lang, ...(scenario ? [scenario.name] : [])].join(".");
   matrix.push({ host, form, theme, width, lang, name, scenario, ready });
@@ -62,6 +63,13 @@ for (const [lang, theme] of [["en", "light"], ["zh", "dark"]]) {
   for (const width of [606, 900]) for (const flow of ["sequential", "vertical"]) {
     const scenario = mixedMultiLastScenario(lang, flow, width);
     addCell("inbox", "mixed", theme, width, lang, scenario, scenario.ready);
+  }
+}
+
+for (const theme of THEMES) for (const lang of ["en", "zh"]) {
+  for (const scenario of splitScenarios(lang)) {
+    splitMatrix.push({ host: "inbox", form: "split", width: 606, theme, lang,
+      name: `inbox.split.${theme}.606.${lang}.${scenario.name}`, scenario, ready: scenario.ready });
   }
 }
 
@@ -144,13 +152,15 @@ async function capture(cells, out, base) {
 
 async function main() {
   const { values } = parseArgs({ options: {
-    out: { type: "string" }, url: { type: "string" }, ref: { type: "string" }, filter: { type: "string" }, help: { type: "boolean" },
+    out: { type: "string" }, url: { type: "string" }, ref: { type: "string" }, filter: { type: "string" },
+    split: { type: "boolean" }, help: { type: "boolean" },
   } });
   if (values.help) {
-    console.log(`Usage: node scripts/development/popup-baseline.mjs --out DIR [--url BASE | --ref GIT_REF] [--filter SUBSTRING]
+    console.log(`Usage: node scripts/development/popup-baseline.mjs --out DIR [--url BASE | --ref GIT_REF] [--filter SUBSTRING] [--split]
 
 Without --url, start Vite on a free loopback port. --ref serves the selected commit from a temporary
 worktree, using the current fixture and dependencies. --filter matches a substring of HOST.FORM.THEME.WIDTH.LANG[.SCENARIO].
+--split captures the separate ${splitMatrix.length}-cell question-boundary matrix at a 420 px main width.
 
 Matrix (${matrix.length} cells):
   Hosts: ${HOSTS.join(", ")}. Expanded single-request inbox: no sidebar (0 px).
@@ -169,7 +179,7 @@ Matrix (${matrix.length} cells):
   }
   if (!values.out) throw new Error("--out DIR is required (see --help)");
   if (values.url && values.ref) throw new Error("--ref starts its own Vite server and cannot be used with --url");
-  const cells = matrix.filter(cell => cell.name.includes(values.filter ?? ""));
+  const cells = (values.split ? splitMatrix : matrix).filter(cell => cell.name.includes(values.filter ?? ""));
   if (!cells.length) throw new Error(`No popup baseline cells match ${values.filter}`);
   const out = resolve(values.out);
   await mkdir(out, { recursive: true });

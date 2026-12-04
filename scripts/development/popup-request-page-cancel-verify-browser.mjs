@@ -61,6 +61,7 @@ await withVite(root, base => withChrome(async client => {
     await type("Check the paired build again.");
   };
   const shot = async name => {
+    if (process.env.POPUP_SKIP_SCREENSHOTS === "1") return;
     await mkdir(output, { recursive: true });
     const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
     await writeFile(join(output, `${name}.png`), Buffer.from(data, "base64"));
@@ -165,8 +166,9 @@ await withVite(root, base => withChrome(async client => {
     await wait(exists(`${dialog} [data-discard="noteReplies"]`));
     assert.equal(await evaluate(`${field("#page-cancel-title")}.textContent`), lang === "zh" ? "取消这一页？" : "Cancel this page?");
     assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head[data-note-member^="n"]`)}).length`), 2);
-    await evaluate("__ng.add(3)");
-    await wait(exists(`${pane} .ng-head[data-note-member="n3"]`));
+    await evaluate("__ng.add(3,4)");
+    await wait(exists('[data-inbox-row="n3"]'));
+    assert.equal(await evaluate(exists(`${pane} .ng-head[data-note-member="n3"]`)), false);
     await click(`${dialog} .page-cancel-apply`);
     await wait(`${calls}.length === 1`);
     const working = lang === "zh" ? "正在取消这一页…" : "Canceling this page…";
@@ -179,7 +181,7 @@ await withVite(root, base => withChrome(async client => {
     await evaluate(`__ng.settle("n2", ${JSON.stringify(lang === "zh" ? "留言助手暂不可用" : "The note handler is temporarily unavailable")})`);
     await wait(`${calls}.length === 3`);
     await evaluate(`__ng.terminal("q1")`);
-    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head[data-note-member^="n"]`)}).length`), 3);
+    assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(`${pane} .ng-head[data-note-member^="n"]`)}).length`), 2);
     await evaluate(`__ng.settle("q1")`);
     await wait(exists(`${pane} [data-cancel-error="n2"]`));
     const receipt = lang === "zh" ? "已收到" : "Received";
@@ -189,6 +191,7 @@ await withVite(root, base => withChrome(async client => {
     const received = await evaluate(calls);
     assert.deepEqual(received, [ack("n1"), ack("n2"), { command: "cancel_popup", args: { requestId: "q1" } }]);
     assert.equal(await evaluate(`${field(`${pane} .content`)} === contentBeforeCancel`), true);
+    assert.equal(await evaluate(exists(`${pane} .ng-head[data-note-member="n3"]`)), true);
     assert.equal(await evaluate(exists(questionField)), false);
     const failureReason = `${dialog} [data-cancel-failure="n2"] .page-cancel-failure-reason`;
     assert.equal(await evaluate(`${field(failureReason)}.textContent.trim()`), await evaluate(`${field(`${pane} [data-cancel-error="n2"]`)}.textContent.trim()`));
