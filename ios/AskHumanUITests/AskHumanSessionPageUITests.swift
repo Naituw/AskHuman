@@ -72,10 +72,12 @@ final class AskHumanSessionPageUITests: XCTestCase {
         return bodies
     }
 
-    private func armNote(_ initial: [String]) {
+    @discardableResult
+    private func armNote(_ initial: [String]) -> String? {
         app.typeText("Keep ")
-        XCTAssertEqual(command("arm|" + initial.joined(separator: ","))["mark"] as? String, mark,
-                       "Arm the original note responder before releasing membership")
+        let armed = command("arm|" + initial.joined(separator: ","))
+        XCTAssertEqual(armed["mark"] as? String, mark, "Arm the original note responder before releasing membership")
+        return armed["inputLanguage"] as? String
     }
 
     private func checkNote(_ ids: [String]) {
@@ -90,10 +92,10 @@ final class AskHumanSessionPageUITests: XCTestCase {
         }
     }
 
-    func testQuestionArrivesDuringMarkedNoteEditing() {
+    func testQuestionArrivesDuringMarkedNoteEditing() throws {
         launch("sessionPageNotesFirst", opener: note)
         app.textViews["answer-text-0"].tap()
-        armNote([note])
+        try requireEnglishForAccessoryReload(armNote([note]))
         command("question")
         checkNote([note, question])
         element("note-reply-done").tap()
@@ -109,12 +111,12 @@ final class AskHumanSessionPageUITests: XCTestCase {
         XCTAssertEqual(sample["expanded"] as? String, note, "Question focus preserves the chosen note reply")
     }
 
-    func testQuestionWithdrawalPreservesSurvivingNoteEditor() {
+    func testQuestionWithdrawalPreservesSurvivingNoteEditor() throws {
         launch("sessionPageMixed", opener: question)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         element("note-slot-" + note).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        armNote([note, question])
+        try requireEnglishForAccessoryReload(armNote([note, question]))
         command("finish|" + question)
         checkNote([note])
         XCTAssertTrue(element("note-action").exists)

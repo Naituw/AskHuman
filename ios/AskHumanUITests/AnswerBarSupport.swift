@@ -1,5 +1,12 @@
 import XCTest
 
+func requireEnglishForAccessoryReload(_ inputLanguage: String?, file: StaticString = #filePath, line: UInt = #line) throws {
+    let language = try XCTUnwrap(inputLanguage, "The armed editor must report its keyboard input mode", file: file, line: line)
+    try XCTSkipUnless(language.hasPrefix("en"),
+                      "Focused keyboard \(language). After the Done accessory reloads, a composing keyboard can cancel a marked range it did not create. The English keyboard keeps it.",
+                      file: file, line: line)
+}
+
 /// What the UI tests that type into a question form need to know about the bars over the page: the answer bar at its foot
 /// (`docs/specs/ios-answer-flow.md` §3.4) and, above, the navigation bar and the status bar.
 ///

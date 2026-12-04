@@ -7,6 +7,8 @@ final class ArrivalCompositionProbe {
     private weak var view: UIView?
     private var expected: String?
 
+    var inputLanguage: String? { view?.textInputMode?.primaryLanguage }
+
     func inspect(in window: UIWindow) -> String {
         if expected == nil, arm(in: window, identifier: nil, selection: NSRange(location: 5, length: 0)) == nil {
             return "waiting"
