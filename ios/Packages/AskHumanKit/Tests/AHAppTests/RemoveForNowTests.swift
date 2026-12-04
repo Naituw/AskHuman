@@ -54,7 +54,7 @@ final class RemoveForNowTests: XCTestCase {
         for card in [b, c] { XCTAssertEqual(drafts.draft(key: card.id)?.answers.first?.text, card.requestId) }
         await link(.online)
         await eventually { self.store.pendingCount == 3 }
-        let restored = projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rowByMemberID[b.id]
+        let restored = store.requestPages(store.state.inbox).rowByMemberID[b.id]
         XCTAssertEqual(restored?.members.map(\.id), [b.id, c.id])
         XCTAssertEqual(restored?.hasDraft, true)
     }

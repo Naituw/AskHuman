@@ -3,7 +3,7 @@ import UIKit
 import WebKit
 import AHMock
 import AHStore
-@testable import AHCore
+import AHCore
 
 /// Mock events and observations travel out of band so that a test never has to dismiss a keyboard, menu or sheet.
 @MainActor
@@ -20,7 +20,6 @@ final class SessionPageFixture {
     private var releaseHeight: (() -> Void)?
 
     static func start(store: AppStore, backend: MockBackend, scenario: MockBackend.Scenario, drafts: DraftStore) -> SessionPageFixture? {
-        if scenario.isSessionPage { store.mixedRequestPages = true }
         if scenario == .sessionPageWebLimit {
             let saved = DraftAnnotation(id: 1, start: 0, end: 5, quote: "Cedar", note: "Saved on the question")
             drafts.save(Draft(answers: [DraftAnswer()], annotations: [saved]), key: CachedRequest.key(MockData.homeMacId, "req-session-question"))
@@ -199,6 +198,16 @@ final class SessionPageFixture {
                 result["exchangeY"] = exchange.convert(exchange.bounds, to: scroll).minY - top
             }
             result["savedTop"] = store.requestReadPosition(for: visit.id)?.fallback
+        case "board": await backend.prepareRequestBoard()
+        case "newerNote": await backend.admitNoteAfterSessionQuestion()
+        case "secondQuestion": await backend.admitSecondSessionQuestion()
+        case "notification": store.openNotification(macId: MockData.homeMacId, rid: parts[2], kind: "ask")
+        case "neighbors":
+            let visit = store.noteVisit!
+            result["visit"] = visit.id
+            result["members"] = visit.members.map(\.requestId)
+            result["left"] = store.adjacentRequest(to: visit.id, direction: -1)
+            result["right"] = store.adjacentRequest(to: visit.id, direction: 1)
         case "question": await backend.admitSessionQuestion(withPlainBodies: scenario == .sessionPageWebLimit)
         case "note": await backend.admitSessionNote(Int(parts[2])!)
         case "finish": await backend.simulateFinishedElsewhere(requestId: parts[2])

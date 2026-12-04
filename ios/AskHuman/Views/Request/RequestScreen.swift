@@ -59,7 +59,10 @@ struct RequestScreen: View {
     /// request names its session. Made while the page is worked out, so that the first frame has the thread's place.
     private var history: RequestHistory? { historyHolder.history(for: store.displayItem(id: id), store: store) }
 
-    private var menuItem: InboxItem? { store.noteVisit(for: id)?.anchor ?? store.displayItem(id: id) }
+    private var menuItem: InboxItem? {
+        let visit = store.noteVisit(for: id)
+        return visit?.question ?? visit?.anchor ?? store.displayItem(id: id)
+    }
 
     private var retry: RequestPageBatch? {
         cancellationResult?.survivors.flatMap { store.hasUnfinishedCancellation($0) ? $0 : nil }

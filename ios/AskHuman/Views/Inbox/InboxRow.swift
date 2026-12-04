@@ -55,10 +55,17 @@ struct InboxRow: View {
                     .lineLimit(2)
                 if let group {
                     FlowLayout(spacing: 6, lineSpacing: 4) {
-                        Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text("\(group.count) notes"))
-                        if hasDraft { Chip(text: "Draft", systemImage: "pencil.line", tint: .blue) }
+                        if group.question != nil {
+                            Chip(text: "+\(group.notes.count) notes", systemImage: "square.stack", tint: NoteAppearance.ink)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text("+\(group.notes.count) notes"))
+                            flagChips
+                        } else {
+                            Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text("\(group.count) notes"))
+                            if hasDraft { Chip(text: "Draft", systemImage: "pencil.line", tint: .blue) }
+                        }
                         if group.isSending { sending }
                         if group.hasFailure { failure }
                     }
@@ -77,13 +84,16 @@ struct InboxRow: View {
         case .sending: sending
         case .failed: failure
         case .pending:
-            let chips = flags
-            if !chips.isEmpty {
+            if !flags.isEmpty {
                 FlowLayout(spacing: 6, lineSpacing: 4) {
-                    ForEach(chips, id: \.id) { Chip(text: $0.text, systemImage: $0.symbol, tint: $0.tint) }
+                    flagChips
                 }
             }
         }
+    }
+
+    private var flagChips: some View {
+        ForEach(flags, id: \.id) { Chip(text: $0.text, systemImage: $0.symbol, tint: $0.tint) }
     }
 
     private var sending: some View {

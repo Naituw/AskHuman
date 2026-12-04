@@ -534,7 +534,6 @@ final class RequestPageCancelTests: RequestPageTestCase {
                 let items = await backend.state.inbox + [a]
                 await backend.replaceInboxForTest(items)
                 store = AppStore(backend: backend, drafts: drafts)
-                store.mixedRequestPages = true
                 await store.start()
                 await eventually { self.store.state.inbox == items }
                 store.openFromList(q.id)

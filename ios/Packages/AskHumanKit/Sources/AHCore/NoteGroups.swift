@@ -10,7 +10,7 @@ extension InboxItem {
         return ask.isNote ? .note : .question
     }
 
-    var sessionKey: NoteGroupKey? { NoteGroupKey(sessionOf: self) }
+    var sessionKey: NoteGroupKey? { NoteGroupKey(self) }
 }
 
 /// The session that sent the requests. The same project and session can be open on two Macs.
@@ -21,13 +21,8 @@ public struct NoteGroupKey: Hashable, Sendable {
     public let sessionId: String
 
     public init?(_ item: InboxItem) {
-        guard item.pageRole == .note else { return nil }
-        self.init(sessionOf: item)
-    }
-
-    fileprivate init?(sessionOf item: InboxItem) {
-        guard item.hasProject,
-              let agentKey = item.view?.agentKey, let colon = agentKey.firstIndex(of: ":") else { return nil }
+        guard item.pageRole != nil, item.hasProject,
+              let agentKey = item.view!.agentKey, let colon = agentKey.firstIndex(of: ":") else { return nil }
         let kind = agentKey[..<colon]
         let session = agentKey[agentKey.index(after: colon)...]
         guard !kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -62,13 +57,14 @@ public struct NoteGroupRow: Identifiable, Equatable, Sendable {
     public let isSending: Bool
     public let hasFailure: Bool
 
-    fileprivate init(_ ordered: [PageMember], hasDraft: (InboxItem) -> Bool) {
-        placementAnchor = ordered[0].item
-        newest = ordered[ordered.count - 1].item
-        let question = ordered.first { $0.role == .question }?.item
+    fileprivate init(_ ordered: [InboxItem], hasDraft: (InboxItem) -> Bool) {
+        placementAnchor = ordered[0]
+        newest = ordered[ordered.count - 1]
+        let question = ordered.first { $0.pageRole == .question }
         self.question = question
-        notes = ordered.filter { $0.role == .note }.map(\.item)
-        let members = ordered.filter { $0.role != .question }.map(\.item) + (question.map { [$0] } ?? [])
+        let notes = ordered.filter { $0.pageRole == .note }
+        self.notes = notes
+        let members = question.map { notes + [$0] } ?? ordered
         self.members = members
         unread = members.contains(where: \.unread)
         self.hasDraft = members.contains(where: hasDraft)
@@ -93,32 +89,20 @@ public struct NoteGroupProjection: Sendable {
     let rowBySessionKey: [NoteGroupKey: NoteGroupRow]
 }
 
-fileprivate struct PageMember {
-    let item: InboxItem
-    let role: RequestPageRole?
-}
-
-/// The inbox view still presents note-only rows until request pages are wired into the UI.
-public func projectNoteGroups(_ items: [InboxItem], hasDraft: (InboxItem) -> Bool) -> NoteGroupProjection {
-    projectRequestPages(items, includeQuestions: false, hasDraft: hasDraft)
-}
-
 /// Projects a section at its placement anchors. A held mixed visit reserves the question it admitted.
 func projectRequestPages(
-    _ items: [InboxItem], includeQuestions: Bool, openVisit: NoteVisit? = nil,
-    finishedIDs: Set<String> = [], hasDraft: (InboxItem) -> Bool
+    _ items: [InboxItem], openVisit: NoteVisit? = nil,
+    hasDraft: (InboxItem) -> Bool
 ) -> NoteGroupProjection {
     enum RowKey: Hashable {
         case request(String)
         case session(NoteGroupKey)
     }
-    let eligible = items.filter { !finishedIDs.contains($0.id) }.map { item in
-        let role = item.pageRole
-        return PageMember(item: item, role: role == .question && !includeQuestions ? nil : role)
-    }
+    let finished = openVisit?.terminalIDs ?? []
+    let eligible = items.filter { !finished.contains($0.id) }
     let groups = Dictionary(grouping: eligible) { member in
-        if member.role != nil, let key = member.item.sessionKey { return RowKey.session(key) }
-        return .request(member.item.id)
+        if let key = member.sessionKey { return RowKey.session(key) }
+        return .request(member.id)
     }
     var rowByMemberID: [String: NoteGroupRow] = [:]
     var rowBySessionKey: [NoteGroupKey: NoteGroupRow] = [:]
@@ -126,32 +110,32 @@ func projectRequestPages(
         for member in row.members { rowByMemberID[member.id] = row }
     }
     for (bucket, members) in groups {
-        let ordered = members.sorted { notePrecedes($0.item, $1.item) }
+        let ordered = members.sorted(by: notePrecedes)
         switch bucket {
         case .request:
             record(NoteGroupRow(ordered, hasDraft: hasDraft))
         case .session(let key):
-            let questions = ordered.filter { $0.role == .question }
+            let questions = ordered.filter { $0.pageRole == .question }
             let questionID: String?
             if let openVisit, openVisit.key == key, let held = openVisit.reservedQuestionID {
                 questionID = held
             } else {
-                questionID = questions.count == 1 ? questions[0].item.id : nil
+                questionID = questions.count == 1 ? questions[0].id : nil
             }
-            let page = ordered.filter { $0.role == .note || $0.item.id == questionID }
+            let page = ordered.filter { $0.pageRole == .note || $0.id == questionID }
             if !page.isEmpty {
                 let row = NoteGroupRow(page, hasDraft: hasDraft)
                 record(row)
                 rowBySessionKey[key] = row
             }
-            for question in questions where question.item.id != questionID {
+            for question in questions where question.id != questionID {
                 record(NoteGroupRow([question], hasDraft: hasDraft))
             }
         }
     }
     let rows = eligible.compactMap { member -> NoteGroupRow? in
-        let row = rowByMemberID[member.item.id]!
-        return row.id == member.item.id ? row : nil
+        let row = rowByMemberID[member.id]!
+        return row.id == member.id ? row : nil
     }
     return NoteGroupProjection(rows: rows, rowByMemberID: rowByMemberID, rowBySessionKey: rowBySessionKey)
 }

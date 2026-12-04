@@ -18,7 +18,7 @@ final class RequestPageProjectionTests: XCTestCase {
         let old = groupNote("old", at: 2)
         let unrelated = groupNote("other", at: 3, agentKey: "codex:other")
         let new = groupNote("new", at: 4)
-        let projection = projectRequestPages([new, unrelated, old, q], includeQuestions: true) { $0.id == q.id }
+        let projection = projectRequestPages([new, unrelated, old, q]) { $0.id == q.id }
         XCTAssertEqual(projection.rows.map(\.id), [unrelated.id, q.id])
         let row = try XCTUnwrap(projection.rowByMemberID[old.id])
         XCTAssertEqual(row.members, [old, new, q])
@@ -38,7 +38,7 @@ final class RequestPageProjectionTests: XCTestCase {
         for q in [pageQuestion("q", at: 2), pageQuestion("0", at: 1), pageQuestion("z", at: 1)] {
             let expectedAnchor = q.requestId == "0" ? q : a
             for order in [[q, b, a], [a, b, q]] {
-                let projection = projectRequestPages(order, includeQuestions: true) { _ in false }
+                let projection = projectRequestPages(order) { _ in false }
                 XCTAssertEqual(projection.rows.map(\.anchor), [expectedAnchor])
                 XCTAssertEqual(projection.rows.map(\.members), [[a, b, q]])
             }
@@ -52,7 +52,7 @@ final class RequestPageProjectionTests: XCTestCase {
         let q1 = pageQuestion("q", at: 2, agentKey: "codex:remote:session")
         let q2 = pageQuestion("q", at: 2, macId: "office", agentKey: "codex:remote:session")
         let q3 = pageQuestion("q3", at: 2, agentKey: "codex:remote:other")
-        let projection = projectRequestPages([q1, q2, q3, n1, n2, n3], includeQuestions: true) { _ in false }
+        let projection = projectRequestPages([q1, q2, q3, n1, n2, n3]) { _ in false }
         XCTAssertEqual(projection.rows.map(\.members), [[n1, q1], [n2, q2], [n3, q3]])
         XCTAssertEqual(q1.sessionKey?.sessionId, "remote:session")
     }
@@ -60,10 +60,10 @@ final class RequestPageProjectionTests: XCTestCase {
     func testTwoQuestionsSplitEvenWhenThereAreNoNotesToPlace() {
         let q1 = pageQuestion("q1", at: 1), q2 = pageQuestion("q2", at: 4)
         let n1 = groupNote("n1", at: 2), n2 = groupNote("n2", at: 3)
-        let questions = projectRequestPages([q2, q1], includeQuestions: true) { _ in false }
+        let questions = projectRequestPages([q2, q1]) { _ in false }
         XCTAssertEqual(questions.rows.map(\.members), [[q2], [q1]])
         XCTAssertTrue(questions.rowBySessionKey.isEmpty)
-        let all = projectRequestPages([q2, n2, n1, q1], includeQuestions: true) { _ in false }
+        let all = projectRequestPages([q2, n2, n1, q1]) { _ in false }
         XCTAssertEqual(all.rows.map(\.members), [[q2], [n1, n2], [q1]])
         XCTAssertEqual(all.rows[1].representative, n1)
         XCTAssertEqual(all.rows[1].displayed, n2)
@@ -86,7 +86,7 @@ final class RequestPageProjectionTests: XCTestCase {
         noProject.summary.project.key = ""
         missing.append(noProject)
         let note = groupNote("peer", agentKey: next.view?.agentKey)
-        let projection = projectRequestPages([stop, next] + missing + [note], includeQuestions: true) { _ in false }
+        let projection = projectRequestPages([stop, next] + missing + [note]) { _ in false }
         XCTAssertEqual(projection.rowByMemberID[stop.id]?.members, [stop])
         for item in missing { XCTAssertEqual(projection.rowByMemberID[item.id]?.members, [item]) }
         XCTAssertEqual(projection.rowByMemberID[next.id]?.members, [note, next])
@@ -97,8 +97,8 @@ final class RequestPageProjectionTests: XCTestCase {
             let full = try hostItem(shape)
             let partial = try hostItem(shape, withIdentity: false)
             let peer = groupNote("peer", agentKey: full.view?.agentKey)
-            let withIdentity = projectRequestPages([full, peer], includeQuestions: true) { _ in false }
-            let withoutIdentity = projectRequestPages([partial, peer], includeQuestions: true) { _ in false }
+            let withIdentity = projectRequestPages([full, peer]) { _ in false }
+            let withoutIdentity = projectRequestPages([partial, peer]) { _ in false }
             let folds = shape != .stop && shape != .confirmation
             XCTAssertEqual(withIdentity.rowByMemberID[full.id]?.members, folds ? [peer, full] : [full], shape.rawValue)
             XCTAssertEqual(withoutIdentity.rowByMemberID[partial.id]?.members, [partial], shape.rawValue)
@@ -114,14 +114,14 @@ final class RequestPageProjectionTests: XCTestCase {
             XCTAssertEqual(item.view?.ask?.quickReplies, [])
             XCTAssertEqual(item.view?.ask?.annotatable, false)
             let peer = groupNote("peer", agentKey: item.view?.agentKey)
-            XCTAssertEqual(projectRequestPages([item, peer], includeQuestions: true) { _ in false }.rows.first?.question, item)
+            XCTAssertEqual(projectRequestPages([item, peer]) { _ in false }.rows.first?.question, item)
         }
     }
 
     func testAStopWithoutTheExplicitTodoQueueBitLooksLikeAnyOtherAsk() throws {
         let old = try hostItem(.stop, hasTodoQueue: false)
         let peer = groupNote("peer", agentKey: old.view?.agentKey)
-        let projection = projectRequestPages([old, peer], includeQuestions: true) { _ in false }
+        let projection = projectRequestPages([old, peer]) { _ in false }
         XCTAssertEqual(projection.rows.map(\.members), [[peer, old]])
     }
 

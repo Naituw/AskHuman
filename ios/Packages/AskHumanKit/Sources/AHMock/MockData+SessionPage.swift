@@ -72,6 +72,49 @@ extension MockBackend {
     public func admitSessionNote(_ number: Int) { admitSessionCards([MockData.sessionNote(number)]) }
 
     #if DEBUG
+    public func prepareRequestBoard() {
+        let date = MockData.sessionPageDate
+        let notes = [
+            MockData.groupNote(number: 1, mode: .interject, minutesAgo: 11,
+                               text: "收到，我先把 `PairingClient` 的超时分支梳理一遍，再回头看重试。", now: date),
+            MockData.groupNote(number: 2, mode: .interject, minutesAgo: 5, text: """
+                梳理完了，超时分支是这样的：
+
+                - 直接抛出 `TimeoutError`，没有经过 `retry()` 包装
+                - 两周前为了避免重复扣费，自动重试被去掉了，只在幂等的 `GET` 上保留
+                """, now: date)
+        ]
+        var view = MockData.sessionQuestion().view!
+        view.contentHash = "h-board-question"
+        view.sessionTitle = "重构配对接口的超时处理"
+        view.ask!.message.text = """
+            结论：现在的行为是有意的，不是 bug。
+
+            如果希望 `POST /pair` 也能在超时后重试，要先给它加幂等键，否则重试可能重复扣费。这是一个独立的改动，涉及客户端与服务端各一处。
+            """
+        view.ask!.questions = [QuestionView(text: "要现在加幂等键吗？", options: ["加，这一轮一起做掉", "加，但单独开一个改动", "先不加，保持现状"].map {
+            OptionView(text: $0, recommended: false)
+        })]
+        state.inbox = notes + MockData.items([(MockData.homeMacId, "Home MacBook Pro", view, true, 0),
+                                               (MockData.homeMacId, "Home MacBook Pro", MockData.migrationAsk(now: date.addingTimeInterval(-900)), true, -995)], now: date)
+        refreshCounts()
+        publish()
+    }
+
+    public func admitNoteAfterSessionQuestion() {
+        let note = MockData.groupNote(number: 2, mode: .interject, minutesAgo: -1, text: "Willow", now: MockData.sessionPageDate)
+        admitSessionCards([note])
+    }
+
+    public func admitSecondSessionQuestion() {
+        var question = MockData.sessionQuestion().view!
+        question.id = "req-session-second"
+        question.contentHash = "h-" + question.id
+        question.sessionTitle = "Review the backoff"
+        question.createdAt += 120_000
+        admitSessionCards(MockData.items([(MockData.homeMacId, "Home MacBook Pro", question, true, 120)], now: MockData.sessionPageDate))
+    }
+
     public func prepareSessionProject() {
         let home = state.macs.firstIndex { $0.id == MockData.homeMacId }!
         state.macs[home].caps.answerTodos = true

@@ -120,7 +120,7 @@ final class RequestNavigationTests: XCTestCase {
         let anchor = groupNote("first", at: 1, macId: mac)
         let middle = groupNote("z-middle", at: 3, macId: mac)
         let last = groupNote("a-last", at: 4, macId: mac)
-        var question = groupNote("question", at: 2, macId: mac)
+        var question = groupNote("question", at: 2, macId: mac, agentKey: "codex:other-session")
         question.view?.ask?.isNote = false
         let items = [last, middle, question, anchor]
         var summaries = items

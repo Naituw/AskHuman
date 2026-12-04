@@ -117,7 +117,7 @@ private struct InboxList: View {
                 SkeletonRows()
             }
             ForEach(sections) { section in
-                let projection = projectNoteGroups(section.items, hasDraft: store.hasDraft(for:))
+                let projection = store.requestPages(section.items)
                 let selected = store.noteVisit?.anchor?.id ?? selection?.wrappedValue
                 let picked = selected.flatMap { projection.rowByMemberID[$0]?.id }
                 Section {
@@ -162,7 +162,7 @@ private struct InboxList: View {
 
     @ViewBuilder
     private func row(_ row: NoteGroupRow, picked: Bool) -> some View {
-        let content = InboxRow(item: row.newest, hasDraft: row.hasDraft, landsArrival: selection != nil,
+        let content = InboxRow(item: row.displayed, hasDraft: row.hasDraft, landsArrival: selection != nil,
                                group: row.isGroup ? row : nil)
         if let selection {
             content.pickable(picked: picked) { selection.wrappedValue = row.id }

@@ -265,6 +265,7 @@ final class NotePageSendTests: XCTestCase {
         let first = note(1), second = note(2), third = note(3)
         var other = note(4)
         other.view?.ask?.isNote = false
+        other.view?.agentKey = "codex:other-session"
         await open([first, second, other])
         func destinations() -> [String] {
             [-1, 1].compactMap { store.adjacentRequest(to: first.id, direction: $0) }
@@ -282,7 +283,7 @@ final class NotePageSendTests: XCTestCase {
         await open([a, b])
         store.inboxPath = []
         func row() throws -> NoteGroupRow {
-            try XCTUnwrap(projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rowByMemberID[a.id])
+            try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id])
         }
         let shown = try row()
         XCTAssertTrue(store.canReceiveAll(shown))
@@ -320,7 +321,7 @@ final class NotePageSendTests: XCTestCase {
         let a = note(1), b = note(2)
         await open([a, b])
         store.inboxPath = []
-        let row = try XCTUnwrap(projectNoteGroups(store.state.inbox, hasDraft: store.hasDraft(for:)).rows.first)
+        let row = try XCTUnwrap(store.requestPages(store.state.inbox).rows.first)
         let send = Task { await store.receiveAll(row) }
         await waitForSending(a)
         store.openFromList(b.id)

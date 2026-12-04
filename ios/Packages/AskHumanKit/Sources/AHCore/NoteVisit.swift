@@ -36,10 +36,10 @@ public struct NoteVisit: Equatable, Sendable {
 
     init(opener: InboxItem, row: NoteGroupRow) {
         id = opener.id
-        key = row.question == nil ? NoteGroupKey(opener) : opener.sessionKey
+        let owner = row.representative
+        key = owner.sessionKey
         members = row.members
-        // An unfolded question can occupy a row with no projected role.
-        questionID = row.notes.isEmpty ? opener.id : row.question?.id
+        questionID = owner.view!.ask!.isNote ? nil : owner.id
         reservedQuestionID = row.isGroup ? questionID : nil
         admittedIDs = Set(row.members.map(\.id))
         lastReadable = row.displayed
@@ -118,10 +118,9 @@ public struct NoteVisit: Equatable, Sendable {
     }
 
     /// Retain occupied grants, then offer vacancies to the question and the newest notes.
-    /// A visit that has only known notes keeps its shipped candidate list until mixed pages launch.
     private mutating func updateWebIDs() {
         // A summary has no body to draw: a retained question can be reconciled with one before its page is retired.
-        let candidates = questionID == nil ? members : members.filter { $0.view?.ask?.hasMarkdownBody == true }
+        let candidates = members.filter { $0.view?.ask?.hasMarkdownBody == true }
         webIDs.formIntersection(candidates.map(\.id))
         for member in candidates.reversed() {
             if webIDs.count == Self.webLimit { break }

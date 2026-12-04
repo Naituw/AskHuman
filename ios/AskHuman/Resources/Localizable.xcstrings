@@ -846,6 +846,34 @@
         }
       }
     },
+    "+%lld notes" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "+%lld note"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "+%lld notes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+%lld 留言"
+          }
+        }
+      }
+    },
     "A Mac did not answer. Away mode is still on there." : {
       "localizations" : {
         "zh-Hans" : {
