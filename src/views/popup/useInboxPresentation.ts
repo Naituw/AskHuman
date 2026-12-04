@@ -96,14 +96,14 @@ export function useInboxPresentation(deps: {
 }) {
   const state = shallowRef<{
     active: string | null;
-    lastBrowsed: { id: string; key: string | undefined } | null;
+    lastBrowsed: string | null;
     registry: VisitRegistry;
     held: HeldPage | null;
   }>({ active: null, lastBrowsed: null, registry: emptyVisitRegistry, held: null });
   const active = computed(() => state.value.active);
   const visitKeys = computed(() => state.value.registry.byMember);
   const held = computed(() => state.value.held);
-  const lastBrowsed = computed(() => state.value.lastBrowsed?.id ?? null);
+  const lastBrowsed = computed(() => state.value.lastBrowsed);
   const selected = computed(() => deps.selection(active.value));
   const ledger = createDeclarationLedger();
   const reportedReady = new Set<string>();
@@ -117,25 +117,24 @@ export function useInboxPresentation(deps: {
   const pending = (id: string) => !deps.terminal(id) && exists(id);
   const noLongerPending = (e: unknown) => String(e).includes("no longer pending");
 
-  function registry(representative?: string) {
+  function registry(target?: string, followVisible = false) {
     const mounted = deps.mounted();
     const previous = state.value;
     const key = previous.active !== null && deps.visible() ? visitKeys.value.get(previous.active) ?? null : null;
     const rows = deps.projection().projects.flatMap(project => project.rows);
     const keys = reconcileVisitKeys(previous.registry, rows, new Set(mounted.map(req => req.requestId)), key, deps.reservedKeys(), deps.editingMember());
-    const last = previous.lastBrowsed;
-    const lastBrowsed = representative !== undefined ? { id: representative, key: keys.byMember.get(representative) }
-      : last && { ...last, key: keys.byMember.get(last.id) ?? last.key };
-    state.value = { ...previous, active: representative ?? previous.active, registry: keys, lastBrowsed };
+    const survivor = followVisible && key !== null ? keys.byKey.get(key)?.representativeId : undefined;
+    const representative = target === undefined ? previous.active : survivor ?? representativeOf(target);
+    state.value = { ...previous, active: representative, registry: keys,
+      lastBrowsed: target === undefined || (followVisible && representative === previous.active) ? previous.lastBrowsed : representative };
     deps.bindVisits(keys.byMember, mounted);
+    return representative;
   }
 
   function publish(id: string | null, browse: boolean) {
     const previous = state.value;
-    const last = previous.lastBrowsed;
-    if (previous.active === id && (!browse || (last?.id ?? null) === id)) return;
-    state.value = { ...previous, active: id,
-      lastBrowsed: browse ? id === null ? null : { id, key: visitKeys.value.get(id) } : last };
+    if (previous.active === id && (!browse || previous.lastBrowsed === id)) return;
+    state.value = { ...previous, active: id, lastBrowsed: browse ? id : previous.lastBrowsed };
   }
 
   function releaseHold(target: string | null, expanded = deps.view.value === "expanded") {
@@ -175,7 +174,7 @@ export function useInboxPresentation(deps: {
     return { visitKey: key, representativeId: row.representativeId, orderedPendingIds: row.memberIds };
   }
 
-  async function mixedClaim(id: string, force: boolean, lock?: null): Activation {
+  async function declarePage(id: string, force: boolean, lock?: null): Activation {
     const target = desired(id, lock);
     if (target === null) return supersededActivation;
     try {
@@ -208,7 +207,9 @@ export function useInboxPresentation(deps: {
         if (current !== null) break;
         const pending = intent.requests.filter(({ requestId }) => !deps.terminal(requestId));
         const full = deps.project(pending, pending.map(request => request.project));
-        if (!Array.from(full.byRowKey.values()).some(mixed)) break;
+        const rows = [...full.byRowKey.values()];
+        const notes = new Set(rows.filter(row => row.noteCount > 0).map(row => row.sessionKey));
+        if (!rows.some(row => row.askId !== null && row.sessionKey !== null && notes.has(row.sessionKey))) break;
         const focused = intent.focused && full.byMember.has(intent.focused) ? intent.focused : null;
         return intent.open(pending, focused ?? pending[0].requestId, focused !== null);
       }
@@ -227,18 +228,25 @@ export function useInboxPresentation(deps: {
       case "add":
       case "factsChanged": {
         releaseHold(current);
-        if (current === null || !exists(current) || deps.look.value !== "expanded" || (mixedChange && !pending(current))) break;
+        if (current === null || !exists(current) || deps.look.value !== "expanded") break;
         const row = rowFor(current)!;
-        const joins = intent.kind === "add" && intent.fresh && !deps.terminal(intent.id)
-          && row.memberIds.length > 1 && row.memberIds.includes(intent.id);
-        if (joins) deps.markSeen(intent.id);
-        if (mixedChange) {
-          if (before?.representativeId === row.representativeId && before.memberIds.length === row.memberIds.length
-            && before.memberIds.every((id, i) => id === row.memberIds[i])) break;
-          registry(row.representativeId !== current ? row.representativeId : undefined);
-          return mixedClaim(row.representativeId, false);
+        const arriving = intent.kind === "add" && intent.fresh && !deps.terminal(intent.id) ? intent.id : null;
+        const joining = (page: PageRow) => page.memberIds.length > 1 && arriving !== null && page.memberIds.includes(arriving) ? arriving : null;
+        const joined = joining(row);
+        const changed = before?.representativeId !== row.representativeId || before.memberIds.length !== row.memberIds.length
+          || before.memberIds.some((id, index) => id !== row.memberIds[index]);
+        if (mixed(before) || mixed(row) || (changed && (intent.kind === "factsChanged" || (arriving !== null && joined === null)))) {
+          if (!changed || !pending(current)) break;
+          // The old visit can follow the edited note when that note and the old representative split.
+          const id = registry(current, true)!;
+          const member = joining(rowFor(id)!);
+          if (member !== null) deps.markSeen(member);
+          return declarePage(id, false);
         }
-        if (joins) return legacyNotes(current);
+        if (joined !== null) {
+          deps.markSeen(joined);
+          return legacyNotes(current);
+        }
         break;
       }
       case "arrivalShown":
@@ -247,14 +255,14 @@ export function useInboxPresentation(deps: {
       case "activate": {
         const requested = intent.requested ?? intent.id;
         if (held.value && !retainHeldPage(held.value, live(), requested, deps.view.value === "expanded")) {
-          return mixedClaim(requested, true, null);
+          return declarePage(requested, true, null);
         }
-        if (mixedChange) return mixedClaim(representativeOf(requested), true);
+        if (mixedChange) return declarePage(representativeOf(requested), true);
         return membersOf(intent.id).length > 1 ? legacyNotes(intent.id) : legacyClaim(intent.id);
       }
       case "browsed": {
         const requested = intent.requested ?? intent.id;
-        if (releaseHold(requested)) registry(representativeOf(requested));
+        if (releaseHold(requested)) registry(requested);
         else publish(intent.id, true);
         break;
       }
@@ -262,8 +270,7 @@ export function useInboxPresentation(deps: {
       case "removed": {
         releaseHold(current);
         reportedReady.delete(intent.id);
-        const last = state.value.lastBrowsed;
-        if (last?.id === intent.id) state.value = { ...state.value, lastBrowsed: null };
+        if (lastBrowsed.value === intent.id) state.value = { ...state.value, lastBrowsed: null };
         break;
       }
       case "collapsed": releaseHold(current, false); break;
@@ -276,12 +283,12 @@ export function useInboxPresentation(deps: {
       case "leave": {
         releaseHold(intent.staying[0]);
         const id = representativeOf(intent.staying[0]);
-        if (mixedChange) registry(id);
+        if (mixedChange) registry(id, true);
         else if (intent.reanchor) publish(id, true);
         break;
       }
       case "claimLeave":
-        if (mixedChange) return mixedClaim(representativeOf(intent.staying[0]), false);
+        if (mixedChange) return declarePage(active.value!, false);
         if (intent.reanchor) return legacyClaim(intent.staying[0], intent.staying);
         break;
       case "ready": {
@@ -307,7 +314,7 @@ export function useInboxPresentation(deps: {
       case "foreground": {
         if (current === null || deps.view.value !== "expanded" || !deps.foreground() || !pending(current) || !next!.noteIds.length) break;
         const visit = visitKeys.value.get(current);
-        const claim = mixedChange ? intent.returned && mixedClaim(current, true)
+        const claim = mixedChange ? intent.returned && declarePage(current, true)
           : membersOf(current).length > 1 ? legacyNotes(current) : legacyClaim(current);
         if (claim) return refresh(visit, claim, mixedChange);
         break;

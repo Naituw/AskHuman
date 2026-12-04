@@ -98,6 +98,7 @@ import {
   composerHomeVisibleRatio,
   DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT,
   isComposerHomeFullyVisible,
+  newComposerDockTargetId,
   projectedDockedComposerHomeHeight,
   resolveActionQuestionIndex,
   resolveComposerDocked,
@@ -204,10 +205,6 @@ export interface PopupScope {
   draft: (id: string, hasDraft: boolean) => void;
   preview: PreviewDelegate;
 }
-
-// The shared window mounts one popup form per request in the same document, and each form has its own composer
-// dock. A fixed Teleport target id would make every form resolve to whichever dock comes first in the document.
-let composerDockSeq = 0;
 
 export function usePopupCore(scope?: PopupScope) {
   const popupActive = computed(() => !scope || scope.active.value);
@@ -342,8 +339,7 @@ export function usePopupCore(scope?: PopupScope) {
   const composerAnchorRefs = ref<(HTMLElement | null)[]>([]);
   const composerHomeRefs = ref<(HTMLElement | null)[]>([]);
   const composerDockRef = ref<HTMLElement | null>(null);
-  /** Teleport target of this form's own dock (see composerDockSeq): never shared with another form. */
-  const composerDockTargetId = `popup-composer-dock-target-${++composerDockSeq}`;
+  const composerDockTargetId = newComposerDockTargetId();
   /**
    * Set once a docking attempt left the editor outside this form's dock. The editor then stays inline for the rest of
    * the request (spec popup-pinned-composer §9): an unpinned editor beats an empty dock bar and an invisible editor.

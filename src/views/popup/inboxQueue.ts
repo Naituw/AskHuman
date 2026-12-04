@@ -6,7 +6,16 @@ interface Queued {
   project: string;
 }
 export function compareInboxPosition(aSequence: number, aId: string, bSequence: number, bId: string): number {
-  return aSequence - bSequence || aId.localeCompare(bId);
+  const sequence = aSequence - bSequence;
+  if (sequence || aId === bId) return sequence;
+  // Match the daemon's UTF-8 ordering, including IDs with supplementary code points.
+  for (let i = 0; i < Math.min(aId.length, bId.length);) {
+    const a = aId.codePointAt(i)!;
+    const b = bId.codePointAt(i)!;
+    if (a !== b) return a - b;
+    i += a > 0xffff ? 2 : 1;
+  }
+  return aId.length - bId.length;
 }
 export function compareInboxRequests(a: Queued & { sequence: number }, b: Queued & { sequence: number }): number {
   return compareInboxPosition(a.sequence, a.requestId, b.sequence, b.requestId);

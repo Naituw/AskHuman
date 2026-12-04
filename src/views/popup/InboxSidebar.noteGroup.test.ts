@@ -52,7 +52,7 @@ describe("a session's notes as one row of the Sidebar", () => {
 
   const defaults = () => [question("q1", 1), request("n1", 2), request("n2", 3), request("n3", 4, { agentSessionTitle: "Fix the cache" }, "Third note: the rollback script is ready")];
 
-  const mixedRequests = () => [request("n1", 1), request("n2", 3), { ...question("q1", 2), agentSessionId: "s1" }];
+  const mixedRequests = () => [request("n1", 1), request("n2", 2), { ...question("q1", 3), agentSessionId: "s1" }];
   function projectsFor(requests: PopupInboxRequest[], options: Options = {}) {
     const pending = options.grouped === false ? requests.map(r => ({ ...r, agentSessionId: null })) : requests;
     return groupPages(pending, [PROJECT], null, {
@@ -175,13 +175,13 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(firstNote.hasAttribute("data-note-group")).toBe(false);
     });
 
-    it("uses a different Vue key for a mixed row and the same question alone", async () => {
+    it("keeps the question's Vue row when its last older note leaves", async () => {
       const pending = mixedRequests();
       const w = sidebar({ requests: pending });
       const mixed = entry(w, "q1");
       await w.setProps({ projects: projectsFor(pending.filter(r => r.requestId === "q1")) });
       expect(rows(w)).toEqual(["q1"]);
-      expect(entry(w, "q1")).not.toBe(mixed);
+      expect(entry(w, "q1")).toBe(mixed);
       expect(entry(w, "q1").classList.contains("is-group")).toBe(false);
     });
 
@@ -340,6 +340,35 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(w.emitted("choose")).toEqual([["q1"]]);
         expect(w.emitted("acknowledge")).toBeUndefined();
       }
+    });
+
+    it("keeps counts, arrival marks, selection and menus on their own row in a split session", async () => {
+      const requests = [...mixedRequests(), request("n3", 4), request("n4", 5)];
+      const w = sidebar({ requests, locale: "zh", visited: ["n1", "n2", "q1"], selectedId: "n2",
+        arriving: ["n4"], flashed: ["n4"] });
+      expect(rows(w)).toEqual(["q1", "n3"]);
+      expect(w.get(".inbox-group h2 span").text()).toBe("5");
+      const q = w.get('[data-inbox-row="q1"]'), late = w.get('[data-inbox-row="n3"]');
+      expect(q.get(".inbox-kind").text()).toBe("+2 留言");
+      expect(late.get(".inbox-kind").text()).toBe("留言 ×2");
+      expect(q.attributes("aria-current")).toBe("true");
+      expect(q.classes()).not.toContain("flash");
+      expect(late.classes()).toContain("flash");
+      expect(late.attributes("aria-current")).toBeUndefined();
+      expect(late.find(".inbox-dot.unread").exists()).toBe(false);
+      await w.setProps({ arriving: new Set() });
+      expect(late.find(".inbox-dot.unread").exists()).toBe(true);
+      rightClick(late.element);
+      await w.vm.$nextTick();
+      expect(items()).toHaveLength(2);
+      items()[1].click();
+      await w.vm.$nextTick();
+      expect(w.emitted("acknowledge")).toEqual([["n3"]]);
+      rightClick(q.element);
+      await w.vm.$nextTick();
+      expect(items()).toHaveLength(1);
+      items()[0].click();
+      expect(w.emitted("mark")).toEqual([["q1"]]);
     });
 
     it("sets the group aside by the id that stands for the row, and closes", async () => {

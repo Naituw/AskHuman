@@ -19,7 +19,8 @@ describe("which notes form a group (docs/specs/agent-note-groups.md H1)", () => 
   });
 
   it("orders notes that arrived together by their id", () => {
-    expect(ids(groupedRows([note("b", 5), note("a", 5)]))).toEqual([["a", "b"]]);
+    const ordered = ["B", "a", "a1", "b", "\uE000", "\u{10000}"];
+    expect(ids(groupedRows([...ordered].reverse().map(id => note(id, 5))))).toEqual([ordered]);
   });
 
   it("does not group a single note: the page stays the single-note page", () => {
@@ -106,16 +107,32 @@ describe("page projection", () => {
       memberIds: ["a-note", "b-note", "q"], noteIds: ["a-note", "b-note"], askId: "q", sessionTitle: "Question title",
     });
     expect(row.face).toBe(q);
-    expect(row.rowKey).not.toBe(project([q]).byMember.get("q")!.rowKey);
-    expect(row.rowKey).not.toBe(q.requestId);
+    expect(row.rowKey).toBe(project([q]).byMember.get("q")!.rowKey);
+    expect(row.rowKey).toBe(JSON.stringify(["ask", "q"]));
     const earlyQ = { ...q, sequence: 1, agentSessionTitle: "" };
     expect(project([n2, n1, earlyQ]).byMember.get("q")).toMatchObject({
       firstId: "q", sortId: "q", sortSequence: 1, representativeId: "q", faceId: "q",
-      memberIds: ["a-note", "b-note", "q"], sessionTitle: "Latest note",
+      memberIds: ["q"], sessionTitle: "",
     });
     expect(project([n2, n1]).byMember.get("a-note")).toMatchObject({
       firstId: "a-note", representativeId: "a-note", faceId: "b-note", faceTime: 2, sessionTitle: "Latest note",
     });
+  });
+
+  it("gives both sides of an equal-sequence question independent keys and marks", () => {
+    const n1 = note("B", 5), q = question("a", 5), n3 = note("a1", 5), n4 = note("b", 5);
+    const pending = [n4, n1, n3, q];
+    const result = project(pending, null, {
+      visited: new Set(["B", "a"]), drafts: new Set(["b"]), secondary: new Set(["B", "a"]),
+    });
+    expectIndexes(pending, result);
+    expect(ids(rows(result))).toEqual([["B", "a"], ["a1", "b"]]);
+    expect(result.projects[0].requestCount).toBe(4);
+    expect(result.byMember.get("a")).toMatchObject({ representativeId: "a", faceId: "a", unread: false, allLater: true, hasDraft: false });
+    expect(result.byMember.get("b")).toMatchObject({ representativeId: "a1", faceId: "b", unread: true, allLater: false, hasDraft: true });
+    expect(result.byMember.get("b")!.rowKey).toBe(project([q, n3]).byMember.get("a1")!.rowKey);
+    expect(result.byMember.get("b")!.rowKey).toBe(JSON.stringify(["notes", "a1"]));
+    expect(ids(rows(project([n4, n3, question("q2", 6)])))).toEqual([["a1", "b", "q2"]]);
   });
 
   it("projects 0–3 asks by display eligibility", () => {
@@ -148,13 +165,13 @@ describe("page projection", () => {
       expectIndexes(pending, result);
     }
     check([n1, n2, q1, q2], held, [["n1", "n2", "q1"], ["q2"]]);
-    check([n1, n2, q1, q2, n3, n4, q3], held, [["n1", "n2", "q1"], ["q2"], ["n3"], ["n4"], ["q3"]]);
-    check([n2, q1, q2, n3, n4], held, [["n2", "q1"], ["q2"], ["n3"], ["n4"]]);
+    check([n1, n2, q1, q2, n3, n4, q3], held, [["n1", "n2", "q1"], ["q2"], ["n3", "n4"], ["q3"]]);
+    check([n2, q1, q2, n3, n4], held, [["n2", "q1"], ["q2"], ["n3", "n4"]]);
     check([q1, q2, n3, n4], held, [["q1"], ["q2"], ["n3", "n4"]]);
-    check([n1, n2, q2, n3], held, [["n1", "n2", "n3", "q2"]]);
+    check([n1, n2, q2, n3], held, [["n1", "n2", "q2"], ["n3"]]);
     check([n1, n2, q2, n3, q3], held, [["n1", "n2", "n3"], ["q2"], ["q3"]]);
-    check([n1, n2, q1, n3], held, [["n1", "n2", "n3", "q1"]]);
+    check([n1, n2, q1, n3], held, [["n1", "n2", "q1"], ["n3"]]);
     check([n1, n2, q1, q2, n3], null, [["n1", "n2", "n3"], ["q1"], ["q2"]]);
-    check([n1, n2, q1, n3], null, [["n1", "n2", "n3", "q1"]]);
+    check([n1, n2, q1, n3], null, [["n1", "n2", "q1"], ["n3"]]);
   });
 });

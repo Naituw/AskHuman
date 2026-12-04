@@ -55,7 +55,6 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 
 const isFolded = (row: PageRow) => row.memberIds.length > 1;
 const isMixed = (row: PageRow) => row.askId !== null && row.noteCount > 0;
-const listKey = (row: PageRow) => isMixed(row) ? row.rowKey : row.representativeId;
 const isSelected = (row: PageRow) => props.selectedId !== null && row.memberIds.includes(props.selectedId);
 const isArriving = (row: PageRow) => row.memberIds.some(id => props.arriving.has(id));
 const isFlashed = (row: PageRow) => row.memberIds.some(id => props.flashed.has(id));
@@ -63,11 +62,11 @@ const canDrop = (row: PageRow) => row.memberIds.some(id => props.droppable?.has(
 
 // A folded row has a right-click menu with the actions of its hover icons (H3). Other rows keep what a right click does today.
 const menu = ref<{ key: string; x: number; y: number } | null>(null);
-const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => isFolded(row) && listKey(row) === menu.value?.key));
+const menuRow = computed(() => props.projects.flatMap(group => group.rows).find(row => isFolded(row) && row.rowKey === menu.value?.key));
 function openMenu(event: MouseEvent, row: PageRow) {
   if (!isFolded(row) || props.blocked) return;
   event.preventDefault();
-  menu.value = { key: listKey(row), x: event.clientX, y: event.clientY };
+  menu.value = { key: row.rowKey, x: event.clientX, y: event.clientY };
 }
 // The menu belongs to the row it opened on: when the row goes (all received, one note left) or the window is busy, it goes too.
 watch([menuRow, () => props.blocked], ([row, blocked]) => { if (!row || blocked) menu.value = null; });
@@ -97,7 +96,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
         <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
           <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.requestCount }}</span></h2>
-          <div v-for="row in group.rows" :key="listKey(row)" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
+          <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
               <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>

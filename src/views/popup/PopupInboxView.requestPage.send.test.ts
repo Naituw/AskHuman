@@ -944,37 +944,39 @@ describe("mixed page sends from the real footer", () => {
     await host.settle("q", "test stop");
   });
 
-  it("waits for the real completion and keeps a late N3 in the same view without an exit", async () => {
+  it("waits for the real completion and leaves the separate late row unread", async () => {
     const host = holdSubmissions(rig);
-    await seed();
+    await seed(askToSend("b", 4, { agentSessionId: "other" }));
     const existing = pane("q").element;
     await send();
     await host.settle("n1");
     await host.terminal("n1", "popup", "sent");
-    await arrive(noteToSend("n3", 4));
-    const late = await fill("n3", "do not submit this");
+    await arrive(noteToSend("n3", 5));
     await host.settle("n2");
     await host.terminal("n2", "popup", "sent");
     await host.settle("q");
     expect(pane("q").element).toBe(existing);
-    expect(rows()).toEqual(["q"]);
+    expect(rows()).toEqual(["q", "b", "n3"]);
+    expect(rig.row("n3").classes()).toContain("unread");
     await host.terminal("q", "popup", "sent");
     expect(host.ids()).toEqual(["n1", "n2", "q"]);
-    expect(rows()).toEqual(["n3"]);
-    expect(pane("n3").element).toBe(existing);
-    expect(pane("n3").get("textarea").element).toBe(late.element);
-    expect(late.element.value).toBe("do not submit this");
+    expect(rows()).toEqual(["b", "n3"]);
+    expect(rig.row("b").attributes("aria-current")).toBe("true");
+    expect(rig.row("n3").classes()).toContain("unread");
     expect(rig.inbox.get(".inbox-root").attributes("data-completion-phase")).toBeUndefined();
   });
 
   it("lets an outside terminal queued after Q save and remove its own late note", async () => {
     const host = holdSubmissions(rig);
     await seed();
-    const existing = pane("q").element;
     await send();
     await arrive(noteToSend("n3", 4));
-    await fill("n3", "keep the late note's draft");
     await arrive(noteToSend("n4", 5));
+    await rig.select("n3");
+    const existing = pane("n3").element;
+    const reply = pane("n3").get('[data-note-reply="n3"]');
+    await reply.get("[data-reply-primary]").trigger("mousedown");
+    await reply.get("textarea").setValue("keep the late note's draft");
     await finishNotes(host);
     await host.settle("q");
     invoke.mockClear();
@@ -992,6 +994,28 @@ describe("mixed page sends from the real footer", () => {
     ]);
   });
 
+  it("redeclares the open late visit when Q ends elsewhere during a stopped batch", async () => {
+    const host = holdSubmissions(rig);
+    await seed(noteToSend("n3", 4), noteToSend("n4", 5));
+    await send();
+    expect(host.ids()).toEqual(["n1"]);
+    await rig.select("n3");
+    const frame = pane("n3").element;
+    invoke.mockClear();
+    await host.terminal("q", "phone");
+    await host.settle("n1", "note failed");
+    expect(host.ids()).toEqual(["n1"]);
+    expect(rows()).toEqual(["n1"]);
+    expect(pane("n1").element).toBe(frame);
+    expect(rig.row("n1").attributes("aria-current")).toBe("true");
+    expect(invoke.mock.calls.filter(([command]) => command === "popup_inbox_activate")).toEqual([
+      ["popup_inbox_activate", { requestId: "n2" }],
+      ["popup_inbox_activate", { requestId: "n3" }],
+      ["popup_inbox_activate", { requestId: "n4" }],
+      ["popup_inbox_activate", { requestId: "n1", page: ["n1", "n2", "n3", "n4"] }],
+    ]);
+  });
+
   it.each(["surviving note", "empty page"])("cleans up a batch note that moved out of the current row, %s", async presence => {
     const host = holdSubmissions(rig);
     await seed();
@@ -999,7 +1023,7 @@ describe("mixed page sends from the real footer", () => {
     await send();
     await arrive({ ...noteToSend("n1", 1), agentSessionId: "other" });
     expect(rows()).toEqual(["n1", "q"]);
-    if (presence === "surviving note") await arrive(noteToSend("n3", 4));
+    if (presence === "surviving note") await arrive(noteToSend("n3", 2));
     await finishNotes(host);
     expect(rows()).toContain("n1");
     await host.settle("q");

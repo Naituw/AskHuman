@@ -174,7 +174,7 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   projection: () => projection.value, project: (pending, order, lock) => projectRows(pending, order, lock), mounted: () => mounted.value,
   reservedKeys: () => new Set([swap.value?.fromVisit, swap.value?.incomingVisit, motion.value?.fromVisit, motion.value?.incomingVisit]
     .filter((key): key is string => key !== undefined)),
-  editingMember: () => document.activeElement?.closest<HTMLElement>("[data-note-member]")?.dataset.noteMember ?? null,
+  editingMember: () => noteGroup.editingMember(document.activeElement),
   bindVisits, terminal: id => terminals.has(id), ready: id => readyIds.has(id),
   removeEnded: id => { terminals.add(id); removeLocal(id); },
   markSeen: id => visited.value.add(id),
@@ -741,14 +741,15 @@ async function geometry(arrival = false, form: Form = {}) {
 }
 // The page's requests as the pure model sees them. Requests whose end is already known (queued behind the current
 // work) are left out, except the one a decision is about (`keep`) or one that is about to be added (`without`).
-// The model decides over the list's rows: a session's notes are one row, standing at its oldest note, set aside once every
-// note is and unread while any is (docs/specs/agent-note-groups.md H3, H13). So "the next request" is never one of the
-// notes folded under another, and putting a group away looks past all of its notes.
+// The model visits projected rows, each placed at its oldest member, set aside when every member is and unread while any is.
 function collapseState(options: { keep?: string } = {}): InboxState {
   const live = requests.value.filter(r => !terminals.has(r.requestId) || r.requestId === options.keep);
+  const projected = projectRows(live);
+  const remembered = lastBrowsed.value;
   return {
-    requests: model.collapseRequests(live, projectRows(live)),
-    groupOrder: groupOrder.value, active: active.value, view: view.value, lastBrowsed: lastBrowsed.value,
+    requests: model.collapseRequests(live, projected),
+    groupOrder: groupOrder.value, active: active.value, view: view.value,
+    lastBrowsed: remembered === null ? null : projected.byMember.get(remembered)?.representativeId ?? null,
   };
 }
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -848,7 +849,7 @@ async function openArrival(id: string, arrival: boolean) {
 function markLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, true)); }
 function unmarkLater(id: string) { if (!blocked.value) void enqueue(() => applyMark(id, false)); }
 async function applyMark(requested: string, mark: boolean) {
-  // A session's notes are set aside, and brought back, together (docs/specs/agent-note-groups.md H13).
+  // Set aside and bring back just the members of this row.
   const id = noteGroup.rowOf(requested);
   const request = requests.value.find(r => r.requestId === id);
   if (!request || terminals.has(id)) return;
@@ -902,7 +903,6 @@ async function awaitPage(id: string) {
   try { await prepareRow(id, timer); } finally { timer.cancel(); }
 }
 async function select(requested: string, explicit = false, arrival = false, animate = false) {
-  // A session's notes are one row and one page: opening any of them opens the page, which is the oldest note's (H3, E7).
   let id = noteGroup.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
@@ -1060,6 +1060,16 @@ function removeLocal(id: string) {
   reconcilePresentation({ kind: "removed", id });
   readyIds.delete(id); scopes.delete(id); noteGroup.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
   failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
+}
+
+async function removeAndReconcile(ids: readonly string[]) {
+  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
+  ids.forEach(removeLocal);
+  const declaration = reconcilePresentation({ kind: "factsChanged", previousRow });
+  if (!declaration || await declaration === supersededActivation) return;
+  // Declaring new page members hides the native surface. Restore the retained preview after the frame patches.
+  await nextTick();
+  await syncPresentedPreview(active.value!);
 }
 // The caller went away (the host closed this request with `keepDraft`): read what the form holds now, while it still
 // exists, and hand it to the host to keep. The form goes on closing at once; keeping is the host's, and nothing it
@@ -1296,7 +1306,7 @@ async function finishMixedPage(batch: Exclude<Paging, { kind: "notes" }>) {
       return;
     }
   }
-  ids.forEach(removeLocal);
+  await removeAndReconcile(ids);
   if (!requests.value.length) await finishRound();
   else if (view.value === "collapsed") await shrink(active.value && !ids.includes(active.value) ? active.value : null);
 }
@@ -1457,10 +1467,7 @@ async function terminal(id: string, winner: string, completion?: CompletionFeedb
   if (wasActive && winner !== "popup" && !modal.value && view.value === "expanded" && !shifting.value && outcome.effect === "switch") {
     await completed(id, null, { source: winner }); return;
   }
-  const previousRow = active.value === null ? undefined : noteGroup.rowFor(active.value);
-  removeLocal(id);
-  const declaration = reconcilePresentation({ kind: "factsChanged", previousRow });
-  if (declaration) await declaration;
+  await removeAndReconcile([id]);
   if (modal.value && !snapshot.value.length) modal.value = null;
   if (!requests.value.length) await finishRound();
   else if (!modal.value && outcome.effect === "collapse") await shrinkAfterCompletion(outcome.state.active);
@@ -1526,8 +1533,9 @@ function showCloseDialog() {
 function continueAnswering() {
   if (cancelBusy.value) return;
   modal.value = null; error.value = "";
-  const saved = active.value && remembered.get(active.value);
-  if (saved) noteGroup.focusBack(saved.element);
+  void nextTick(() => {
+    if (active.value !== null) restoreFocus(active.value);
+  });
 }
 function cancelSnapshot(all: boolean) {
   if (modal.value) dismissSnapshot(all ? snapshot.value : currentSnapshot.value);

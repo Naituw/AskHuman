@@ -144,17 +144,178 @@ describe("request page visits", () => {
       expect(pane(representative).attributes("data-answer-phase")).toBeUndefined();
     });
 
-  it("a note joins an already open question", async () => {
+  it("leaves a newer note unread in its own row without changing the open question", async () => {
     await mountInbox(ask("q1", 1));
     const existing = frame("q1");
     const typing = await type("q1", "answer in progress");
+    scroller("q1").scrollTop = 23;
     invoke.mockClear();
     await arrive(note("n1", 2));
-    expectDeclarations(["n1"], ["q1", ["n1", "q1"]]);
+    expectDeclarations();
+    expect(requestRows()).toEqual(["q1", "n1"]);
+    expect(row("n1").classes()).toContain("unread");
+    expect(row("n1").get(".inbox-kind").text()).toBe("Note");
     expectFrame("q1", existing);
     expectEditing("q1", typing);
-    expect(scroller("q1").querySelector(":scope > [data-note-member]")?.getAttribute("data-note-member")).toBe("n1");
-    expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
+    expect(scroller("q1").scrollTop).toBe(23);
+    expect(scroller("q1").querySelector("[data-note-member]")).toBeNull();
+  });
+
+  it("opens the late row independently from a slow and then snoozed question", async () => {
+    const { existing, init } = await slowQuestion();
+    await arrive(note("n3", 4));
+    expect(requestRows()).toEqual(["q1", "n3"]);
+    expect(row("n3").get(".inbox-kind").text()).toBe("Note");
+    const lateRow = row("n3").element;
+    await arrive(note("n4", 5));
+    expect(row("n3").element).toBe(lateRow);
+    expect(row("n3").get(".inbox-kind").text()).toBe("Notes ×2");
+    expect(row("n3").classes()).toContain("unread");
+    expect(pane("q1").get(".question-status").text()).toBe("Loading…");
+    expect(pane("q1").findAll(".ng-head").map(card => card.attributes("data-note-member"))).toEqual(["n1", "n2"]);
+    expectDeclarations();
+
+    init.release();
+    await flushPromises();
+    await pane("q1").get(".btn-later").trigger("click");
+    await flushPromises();
+    const late = frame("n3");
+    expect(late[0]).not.toBe(existing[0]);
+    expect(row("q1").classes()).toContain("secondary");
+    expect(row("n3").classes()).not.toContain("secondary");
+    expect(row("n3").attributes("aria-current")).toBe("true");
+    expectDeclarations(["n4"], ["n3", ["n3", "n4"]]);
+
+    rig.events.get("popup-inbox-focus")!({ payload: "n2" });
+    await flushPromises();
+    expectFrame("q1", existing);
+    expect(row("q1").classes()).toContain("secondary");
+    expect(row("q1").attributes("aria-current")).toBe("true");
+    expectDeclarations(["n1"], ["n2"], ["q1", ["n1", "n2", "q1"]]);
+    rig.events.get("popup-inbox-focus")!({ payload: "n4" });
+    await flushPromises();
+    expectFrame("n3", late);
+    expect(rig.inbox.findAll('.inbox-row[aria-current="true"]').map(entry => entry.attributes("data-inbox-row"))).toEqual(["n3"]);
+    expectDeclarations(["n4"], ["n3", ["n3", "n4"]]);
+    shortcut("f");
+    await flushPromises();
+    const find = pane("n3").get(".popup-find-input");
+    await find.setValue("Note");
+    expect(pane("n3").findAll("[data-popup-find]").map(hit => hit.element.closest("[data-find-seg]")!.getAttribute("data-find-seg")))
+      .toEqual(["n3:message", "n4:message"]);
+  });
+
+  it("redeclares and anchors an open late visit when an external Q end reunites the notes", async () => {
+    await mountInbox(note("n1", 1), note("n2", 2), ask("q1", 3), note("n3", 4), note("n4", 5));
+    await select("n3");
+    const existing = frame("n3");
+    const content = scroller("n3");
+    const typing = await type("n3", "typing on the late page", "n4");
+    const anchor = pane("n3").get('[data-note-reply="n4"]').element;
+    vi.spyOn(content, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
+    vi.spyOn(anchor, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 70 - content.scrollTop
+      + (content.querySelector('[data-note-member="n1"]') ? 50 : 0), 400, 100));
+    Object.defineProperty(content, "scrollHeight", { value: 800 });
+    Object.defineProperty(content, "clientHeight", { value: 300 });
+    content.scrollTop = 20;
+    invoke.mockClear();
+    await end("q1");
+    expectDeclarations(["n2"], ["n3"], ["n4"], ["n1", ["n1", "n2", "n3", "n4"]]);
+    expect(requestRows()).toEqual(["n1"]);
+    expectFrame("n1", existing);
+    expectEditing("n1", typing);
+    expect(content.scrollTop).toBe(70);
+    expect(row("n1").attributes("aria-current")).toBe("true");
+
+    await arrive(ask("q2", 6));
+    expectDeclarations(["n1"], ["n2"], ["n3"], ["n4"], ["q2", ["n1", "n2", "n3", "n4", "q2"]]);
+    expectFrame("q2", existing);
+    expectEditing("q2", typing);
+    expect(content.scrollTop).toBe(70);
+    expect(row("q2").attributes("aria-current")).toBe("true");
+
+    rig.events.get("popup-inbox-close")!({ payload: undefined });
+    await flushPromises();
+    expect(document.activeElement).toBe(rig.inbox.get(".inbox-continue").element);
+    await rig.inbox.get(".inbox-continue").trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(typing.field);
+    expect([typing.field.selectionStart, typing.field.selectionEnd, typing.field.selectionDirection]).toEqual([2, 5, "backward"]);
+  });
+
+  it("keeps the edited side of a notes visit when an older Q splits it", async () => {
+    await mountInbox(note("n1", 1), note("n3", 3), note("n4", 4));
+    const existing = frame("n1");
+    const typing = await type("n1", "keep editing the late note", "n4");
+    invoke.mockClear();
+    await arrive(ask("q1", 2));
+    expectDeclarations(["n4"], ["n3", ["n3", "n4"]]);
+    expect(requestRows()).toEqual(["q1", "n3"]);
+    expect(row("q1").classes()).toContain("unread");
+    expect(row("n3").attributes("aria-current")).toBe("true");
+    expectFrame("n3", existing);
+    expectEditing("n3", typing);
+  });
+
+  it("keeps an unfocused open reply on the same visit when Q absorbs it", async () => {
+    await mountInbox(note("n3", 4), note("n4", 5));
+    const existing = frame("n3");
+    const typing = await type("n3", "open reply", "n3");
+    const appBlur = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try { typing.field.blur(); }
+    finally { appBlur.mockRestore(); }
+    expect(pane("n3").get('[data-note-reply="n3"]').attributes("data-reply-state")).toBe("typing");
+    await arrive(ask("q2", 6));
+    expectFrame("q2", existing);
+    const reply = pane("q2").get('[data-note-reply="n3"]');
+    expect(reply.attributes("data-reply-state")).toBe("typing");
+    expect(reply.get("textarea").element).toBe(typing.field);
+    expect(document.activeElement).not.toBe(typing.field);
+  });
+
+  it("absorbs the late group in the background without taking the foreground visit", async () => {
+    await mountInbox(note("n3", 4), note("n4", 5), ask("b", 6, { agentSessionId: "other" }));
+    const late = frame("n3");
+    const draft = await type("n3", "draft stays on n4", "n4");
+    await select("b");
+    await rig.inbox.get('.inbox-entry:has([data-inbox-row="n3"]) .flag-archive').trigger("click");
+    await flushPromises();
+    expect(row("n3").classes()).toContain("secondary");
+    const foreground = frame("b");
+    const typing = await type("b", "still on B");
+    invoke.mockClear();
+    await arrive(ask("q2", 7));
+    expect(requestRows()).toEqual(["q2", "b"]);
+    expect(row("q2").classes()).not.toContain("secondary");
+    expectDeclarations();
+    expectFrame("b", foreground);
+    expectEditing("b", typing);
+    expect(row("b").attributes("aria-current")).toBe("true");
+    rig.events.get("popup-inbox-focus")!({ payload: "n4" });
+    await flushPromises();
+    expectFrame("q2", late);
+    expect(pane("q2").get('[data-note-reply="n4"] textarea').element).toBe(draft.field);
+    expect(draft.field.value).toBe("draft stays on n4");
+    expectDeclarations(["n3"], ["n4"], ["q2", ["n3", "n4", "q2"]]);
+  });
+
+  it("opens an absorbed remembered member from the mini window after the competing Q ends", async () => {
+    await mountInbox(ask("b", 0, { agentSessionId: "other" }), note("n1", 1), ask("q1", 2), ask("q2", 3));
+    await select("q1");
+    await select("n1");
+    for (const id of ["b", "q1", "q2", "n1"]) {
+      await rig.inbox.get(`.inbox-entry:has([data-inbox-row="${id}"]) .flag-archive`).trigger("click");
+      await flushPromises();
+    }
+    expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe("collapsed");
+    await end("q2");
+    expect(requestRows()).toEqual(["b", "q1"]);
+    expect(row("b").classes()).not.toContain("unread");
+    expect(row("q1").classes()).not.toContain("unread");
+    await rig.inbox.get(".mini-expand").trigger("click");
+    await flushPromises();
+    expect(row("q1").attributes("aria-current")).toBe("true");
+    expect(row("q1").classes()).toContain("secondary");
   });
 
   it("gives the question its own last card head and time without a receipt control", async () => {
@@ -240,11 +401,11 @@ describe("request page visits", () => {
     expect(pane("n1").find(".ng-question-enter").exists()).toBe(false);
   });
 
-  it("does not end a question fade when an arriving note finishes its fade", async () => {
+  it("does not end a question fade when a delayed older note finishes its fade", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     await mountInbox(note("n1", 1));
-    await arrive(ask("q1", 2));
-    await arrive(note("n2", 3));
+    await arrive(ask("q1", 3));
+    await arrive(note("n2", 2));
     const fadeEnded = new Event("animationend", { bubbles: true });
     Object.defineProperty(fadeEnded, "animationName", { value: "ng-card-fade" });
     pane("q1").get('.ng-card-enter[data-note-member="n2"]').element.dispatchEvent(fadeEnded);
@@ -255,8 +416,8 @@ describe("request page visits", () => {
   it("adds the question head only once a second card can actually be shown", async () => {
     const init = deferred();
     rig.initGate.set("n1", init.promise);
-    await mountInbox(ask("q1", 1));
-    await arrive(note("n1", 2));
+    await mountInbox(ask("q1", 2));
+    await arrive(note("n1", 1));
     expect(pane("q1").find('.ng-head[data-note-member="q1"]').exists()).toBe(false);
     init.release();
     await flushPromises();
@@ -466,10 +627,10 @@ describe("request page visits", () => {
   it("updates the declared row, holds it, and ignores readiness of the retired question", async () => {
     const { existing, navbar, init } = await slowQuestion();
     await arrive(note("n3", 4));
-    expectDeclarations(["n1"], ["n2"], ["n3"], ["q1", ["n1", "n2", "n3", "q1"]]);
+    expectDeclarations();
     await arrive(ask("q2", 5));
     expectDeclarations();
-    expect(requestRows()).toEqual(["q1", "q2"]);
+    expect(requestRows()).toEqual(["q1", "n3", "q2"]);
     expect(pane("q1").get(".navbar").element).toBe(navbar);
     await end("q1");
     expectDeclarations(["n1"], ["n2"], ["n3"], ["q2", ["n1", "n2", "n3", "q2"]]);
@@ -564,7 +725,7 @@ describe("request page visits", () => {
     attempted: [string, string[]?][]; surviving: [string, string[]?][] }[])
     ("waits for the terminal event when the $position note activation reports no longer pending",
       async ({ existing, arrival, rejected, attempted, surviving }) => {
-        await mountInbox(ask("q1", 1), ...existing);
+        await mountInbox(ask("q1", 5), ...existing);
         const opened = frame("q1");
         const original = invoke.getMockImplementation()!;
         invoke.mockImplementation((command, ...args) => {
@@ -623,7 +784,7 @@ describe("request page visits", () => {
   });
 
   it("expands from the mini window onto the competing question without keeping the old grouping", async () => {
-    await mountInbox(ask("q1", 1), note("n1", 2));
+    await mountInbox(ask("q1", 2), note("n1", 1));
     await pane("q1").get(".btn-later").trigger("click");
     await flushPromises();
     expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe("collapsed");
@@ -632,13 +793,13 @@ describe("request page visits", () => {
     await arrive(ask("q2", 3));
     expectDeclarations(["q2"]);
     expect(rig.inbox.get(".inbox-root").attributes("data-view")).toBe("expanded");
-    expect(requestRows()).toEqual(["q1", "n1", "q2"]);
+    expect(requestRows()).toEqual(["n1", "q1", "q2"]);
     expect(row("q2").attributes("aria-current")).toBe("true");
   });
 
   it("keeps the question's find bar and logical hit as the note joins its search", async () => {
-    const q = ask("q1", 1);
-    const n = note("n1", 2);
+    const q = ask("q1", 2);
+    const n = note("n1", 1);
     if (q.interaction.type !== "ask" || n.interaction.type !== "ask") throw new Error("Expected ask fixtures");
     q.interaction.request.message = { text: "Description", files: [{ path: "/tmp/Orbit.md", name: "Orbit.md", size: 4, isImage: false }] };
     q.interaction.request.questions = [{ message: "Orbit question", predefinedOptions: [{ text: "Orbit option", recommended: false }] }];
@@ -716,17 +877,41 @@ describe("request page visits", () => {
     return { dock, restore: () => geometry.mockRestore() };
   }
 
+  it("keeps a docked late editor and its target when an older question splits the visit", async () => {
+    const { dock, restore } = mockQuestionDock();
+    try {
+      await mountInbox(note("n4", 4));
+      const field = (await type("n4", "docked late reply")).field;
+      const target = pane("n4").get(".composer-dock-target").element;
+      const targetId = target.id;
+      await dock(field, scroller("n4"));
+      expect(target.contains(field)).toBe(true);
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      await arrive(note("n1", 1));
+      expect(row("n1").attributes("aria-current")).toBe("true");
+      expect(pane("n1").get(".composer-dock-target").element).toBe(target);
+      expect(target.id).toBe(targetId);
+      expect(target.contains(field)).toBe(true);
+      await arrive(ask("q1", 2));
+      expect(row("n4").attributes("aria-current")).toBe("true");
+      expect(pane("n4").get(".composer-dock-target").element).toBe(target);
+      expect(target.id).toBe(targetId);
+      expect(target.contains(field)).toBe(true);
+      expect(document.activeElement).toBe(field);
+    } finally { restore(); }
+  });
+
   it("docks the question through the same target before and after a note joins", async () => {
     const { dock, restore } = mockQuestionDock();
     try {
-      await mountInbox(ask("q1", 1));
+      await mountInbox(ask("q1", 2));
       const field = (await type("q1", "docked question draft")).field;
       const target = pane("q1").get(".composer-dock-target").element;
       await dock(field, scroller("q1"));
       expect(target.contains(field)).toBe(true);
 
       invoke.mockClear();
-      await arrive(note("n1", 2));
+      await arrive(note("n1", 1));
       expectDeclarations(["n1"], ["q1", ["n1", "q1"]]);
       expect(pane("q1").get(".composer-dock-target").element).toBe(target);
       expect(target.contains(field)).toBe(true);
@@ -818,11 +1003,13 @@ describe("request page visits", () => {
     await arrive(ask("q1", 2));
     const existing = frame("q1");
     invoke.mockClear();
-    await arrive(ask("q2", 3));
-    await arrive(note("n3", 4));
+    await arrive(ask("q2", 4));
+    await arrive(note("n3", 3));
+    await arrive(note("n4", 5));
     expectDeclarations();
     expectFrame("q1", existing);
-    expect(requestRows()).toEqual(["q1", "q2", "n3"]);
+    expect(requestRows()).toEqual(["q1", "n3", "q2"]);
+    expect(row("n3").get(".inbox-kind").text()).toBe("Notes ×2");
     expect(Array.from(scroller("q1").querySelectorAll('.ng-head[data-note-member^="n"]')).map(card => card.getAttribute("data-note-member"))).toEqual(["n1"]);
 
     if (release === "switch") {
@@ -830,12 +1017,16 @@ describe("request page visits", () => {
       expectDeclarations(["q2"]);
       expect(requestRows()).toEqual(["n1", "q1", "q2"]);
       expect(row("q2").attributes("aria-current")).toBe("true");
-    } else {
-      const survivor = release === "q1" ? "q2" : "q1";
+    } else if (release === "q1") {
       await end(release);
-      expectDeclarations(["n1"], ["n3"], [survivor, ["n1", "n3", survivor]]);
-      expectFrame(survivor, existing);
-      expect(requestRows()).toEqual([survivor]);
+      expectDeclarations(["n1"], ["n3"], ["q2", ["n1", "n3", "q2"]]);
+      expectFrame("q2", existing);
+      expect(requestRows()).toEqual(["q2", "n4"]);
+    } else {
+      await end(release);
+      expectDeclarations();
+      expectFrame("q1", existing);
+      expect(requestRows()).toEqual(["q1", "n3"]);
     }
   });
 
@@ -959,5 +1150,27 @@ describe("first presentation of a cold mixed snapshot", () => {
     ]);
     expect(showsQuestion()).toEqual([["popup_show_window", { requestId: "q1" }]]);
     expect(rig.pane("q1").find('.question-pane[data-note-member="q1"]').exists()).toBe(true);
+  });
+
+  it("opens the focused late group directly from a cold split snapshot with a slow question", async () => {
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    rig.initialFocus("n4");
+    await rig.mountInbox(ask("q1", 1), note("n3", 2), note("n4", 3));
+    const ipc = (command: string) => rig.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+    expect(ipc("popup_init")).toEqual([{ requestId: "n3" }, { requestId: "n4" }]);
+    expect(ipc("popup_inbox_activate")).toEqual([{ requestId: "n4" }, { requestId: "n3", page: ["n3", "n4"] }]);
+    expect(ipc("popup_inbox_finish")).toEqual([{ revision: 1, arrival: false }]);
+    expect(rig.row("n3").attributes("aria-current")).toBe("true");
+    expect(rig.row("q1").classes()).toContain("unread");
+    expect(rig.windowFocus).toHaveBeenCalledTimes(1);
+    rig.events.get("popup-inbox-focus")!({ payload: "q1" });
+    await flushPromises();
+    expect(rig.row("q1").attributes("aria-current")).toBe("true");
+    expect(rig.pane("q1").find(".status-loading").exists()).toBe(true);
+    init.release();
+    await flushPromises();
+    expect(rig.pane("q1").find(".question-pane textarea").exists()).toBe(true);
+    expect(rig.pane("q1").find("[data-note-member]").exists()).toBe(false);
   });
 });

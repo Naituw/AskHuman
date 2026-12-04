@@ -188,7 +188,7 @@ describe("drop and chooser on a real mixed request page", () => {
 
   it("does not lend another visit's note to the last physical hit when release has no point", async () => {
     await mount();
-    const otherNote = noteToSend("other", 5);
+    const otherNote = noteToSend("other", 0);
     otherNote.agentSessionId = "other";
     await rig.arrive(otherNote);
     await drag("enter", question(2).element);

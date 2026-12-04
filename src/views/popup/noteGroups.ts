@@ -71,8 +71,7 @@ export function groupPages(
   function addRow(
     sessionKey: string | null, members: readonly PopupInboxRequest[], notes: readonly PopupInboxRequest[], ask: PopupInboxRequest | null,
   ) {
-    // Card order puts the question last even when it arrived first.
-    const first = ask && compareInboxRequests(ask, members[0]) < 0 ? ask : members[0];
+    const first = members[0];
     const representative = ask ?? first;
     const face = ask ?? members[members.length - 1];
     const memberIds = members.map(request => request.requestId);
@@ -81,7 +80,7 @@ export function groupPages(
     let sessionTitle = "";
     for (let i = members.length - 1; i >= 0 && !sessionTitle; i--) sessionTitle = members[i].agentSessionTitle?.trim() || "";
     const row: PageRow = {
-      rowKey: members.length === 1 ? JSON.stringify(["request", first.requestId]) : JSON.stringify(["session", sessionKey]),
+      rowKey: JSON.stringify([ask ? "ask" : notes.length ? "notes" : "request", representative.requestId]),
       sessionKey, project: first.project, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
       memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
       faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
@@ -108,20 +107,27 @@ export function groupPages(
 
   for (const [key, { notes, asks }] of sessions) {
     notes.sort(compareInboxRequests);
+    const addNotes = (members: PopupInboxRequest[]) => {
+      if (members.length) addRow(key, members, members, null);
+    };
     if (held?.sessionKey === key && asks.length > 1) {
       const ask = asks.find(request => request.requestId === held.askId);
       const heldNotes = notes.filter(request => held.memberIds.includes(request.requestId));
       if (ask && heldNotes.length) {
         addRow(key, [...heldNotes, ask], heldNotes, ask);
-        for (const note of notes) if (!held.memberIds.includes(note.requestId)) addRow(key, [note], [note], null);
+        addNotes(notes.filter(note => !held.memberIds.includes(note.requestId)));
         for (const other of asks) if (other !== ask) addRow(key, [other], [], other);
         continue;
       }
     }
-    if (notes.length > 0 && asks.length === 1) {
-      addRow(key, [...notes, asks[0]], notes, asks[0]);
+    if (asks.length === 1) {
+      const [ask] = asks;
+      const boundary = notes.findIndex(note => compareInboxRequests(note, ask) >= 0);
+      const older = boundary < 0 ? notes : notes.slice(0, boundary);
+      addRow(key, [...older, ask], older, ask);
+      if (boundary >= 0) addNotes(notes.slice(boundary));
     } else {
-      if (notes.length > 0) addRow(key, notes, notes, null);
+      addNotes(notes);
       for (const ask of asks) addRow(key, [ask], [], ask);
     }
   }

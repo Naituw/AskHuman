@@ -115,13 +115,14 @@ describe("request pages with the default inbox assembly", () => {
       declaration("n1"), declaration("n2"), declaration("q", ["n1", "n2", "q"])] },
     { order: ["n1", "q", "n2"], ledger: [declaration("n1"), declaration("n1"), declaration("q", ["n1", "q"]),
       declaration("n1"), declaration("n2"), declaration("q", ["n1", "n2", "q"])] },
-  ])("opens and sends the live order $order through one visit", async ({ order, ledger }) => {
+  ] as const)("opens and sends earlier notes delivered in order $order through one visit", async ({ order, ledger }) => {
     const host = holdSubmissions(rig);
+    const requests = { n1: noteToSend("n1", 1), n2: noteToSend("n2", 2), q: askToSend("q", 3) };
     await mountInbox();
-    await arrive(order[0] === "q" ? askToSend("q", 1) : noteToSend(order[0], 1));
+    await arrive(requests[order[0]]);
     const frame = pane(order[0]).element;
     const scroller = content(order[0]);
-    for (const [index, id] of order.slice(1).entries()) await arrive(id === "q" ? askToSend(id, index + 2) : noteToSend(id, index + 2));
+    for (const id of order.slice(1)) await arrive(requests[id]);
     expectMixed(["n1", "n2"]);
     expect(declarations()).toEqual(ledger);
     expect(pane("q").element).toBe(frame);
@@ -207,8 +208,8 @@ describe("request pages with the default inbox assembly", () => {
     expectMixed(["n1", "n2"], ["q2", "n3", "b"]);
     expect(declarations()).toEqual([]);
     await end("q2");
-    expectMixed(["n1", "n2", "n3"], ["b"]);
-    expect(declarations()).toEqual([declaration("n1"), declaration("n2"), declaration("n3"), declaration("q", ["n1", "n2", "n3", "q"])]);
+    expectMixed(["n1", "n2"], ["n3", "b"]);
+    expect(declarations()).toEqual([]);
     expect(pane("q").element).toBe(frame);
     expect(content("q")).toBe(scroller);
     expect(document.activeElement).toBe(field);
@@ -353,7 +354,7 @@ describe("request pages with the default inbox assembly", () => {
   });
 
   it("does not hold a mixed page in the mini window as a second Q arrives", async () => {
-    await mountInbox(askToSend("q", 1), noteToSend("n1", 2));
+    await mountInbox(askToSend("q", 2), noteToSend("n1", 1));
     expectMixed(["n1"]);
     await pane("q").get(".btn-later").trigger("click");
     await flushPromises();
@@ -361,7 +362,7 @@ describe("request pages with the default inbox assembly", () => {
     expect(key("Enter", window)).toBe(true);
     invoke.mockClear();
     await arrive(askToSend("q2", 3));
-    expect(rows()).toEqual(["q", "n1", "q2"]);
+    expect(rows()).toEqual(["n1", "q", "q2"]);
     expect(current()).toBe("q2");
     expect(declarations()).toEqual([declaration("q2")]);
     expect(ipc("submit_popup")).toEqual([]);
@@ -518,7 +519,7 @@ describe("request pages with the default inbox assembly", () => {
     } finally { completion.disconnect(); }
   });
 
-  it("keeps a late note outside the batch and shrinks onto its same editor", async () => {
+  it("finishes the question batch while the late note is open in its own visit", async () => {
     const host = await seed();
     const frame = pane("q").element;
     button().click();
@@ -526,7 +527,12 @@ describe("request pages with the default inbox assembly", () => {
     await host.settle("n1");
     await host.terminal("n1", "popup", "sent");
     await arrive(noteToSend("n3", 4));
-    const editor = await noteField("q", "n3", "later reply");
+    await select("n3");
+    const lateFrame = pane("n3").element;
+    expect(lateFrame).not.toBe(frame);
+    const field = pane("n3").get<HTMLTextAreaElement>("textarea");
+    field.element.focus();
+    await field.setValue("later reply");
     await host.settle("n2");
     await host.terminal("n2", "popup", "sent");
     expect(host.ids()).toEqual(["n1", "n2", "q"]);
@@ -534,9 +540,10 @@ describe("request pages with the default inbox assembly", () => {
     await host.terminal("q", "popup", "sent");
     expect(host.calls).toStrictEqual([receipt(1, "n1"), receipt(2, "n2"), wire(3, "q", [answer("answer to Q")])]);
     expect(rows()).toEqual(["n3"]);
-    expect(pane("n3").element).toBe(frame);
-    expect(pane("n3").get("textarea").element).toBe(editor);
-    expect(editor.value).toBe("later reply");
+    expect(pane("n3").element).toBe(lateFrame);
+    expect(pane("n3").get("textarea").element).toBe(field.element);
+    expect(document.activeElement).toBe(field.element);
+    expect(field.element.value).toBe("later reply");
     expect(rig.inbox.find("[data-completion-phase]").exists()).toBe(false);
   });
 
@@ -577,10 +584,11 @@ describe("request pages with the default inbox assembly", () => {
     await finishNotes(host);
     expect(host.calls).toStrictEqual([receipt(1, "n1"), receipt(2, "n2")]);
     expect(ipc("cancel_popup")).toEqual([{ requestId: "q" }]);
-    expect(cards("q")).toEqual(["n1", "n2", "n3", "q"]);
+    expect(cards("q")).toEqual(["n1", "n2", "q"]);
+    expect(row("n3").classes()).toContain("unread");
     await host.terminal("q", "popup");
     expect(rows()).toEqual(["n3"]);
-    expect(pane("n3").element).toBe(frame);
+    expect(pane("n3").element).not.toBe(frame);
     expect(rig.inbox.find("[data-completion-phase]").exists()).toBe(false);
   });
 });

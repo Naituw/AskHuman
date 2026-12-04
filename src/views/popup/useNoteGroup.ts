@@ -60,6 +60,15 @@ export function useNoteGroup(deps: {
     return portsOf().find(({ port }) => port.ownsDockElement(node))?.id ?? null;
   }
 
+  function editingMember(element: Element | null): string | null {
+    const id = noteMemberOf(element);
+    if (id !== null) return id;
+    for (const [id, port] of ports) {
+      if (port.kind === "note" && port.ownsDockElement(element)) return id;
+    }
+    return null;
+  }
+
   /**
    * Where files dropped on a request go (docs/specs/agent-note-groups.md H11): into the note being written in, if the
    * group's page is open, else into the newest note. A request that is in no group takes them itself.
@@ -332,9 +341,13 @@ export function useNoteGroup(deps: {
   const filled = (id: string | undefined) => !!id && notePort(id)?.state.replyFilled.value === true;
   watch(() => page.value?.rowKey ?? null, key => {
     closeList(false);
-    chosen = false;
     // A mixed page opens quietly. When it forms around a focused note, even its untouched default field stays open.
     const mixed = !!page.value?.askId;
+    if (rawOpen.value !== null && page.value?.noteIds.includes(rawOpen.value)) {
+      if (mixed) chosen = true;
+      return;
+    }
+    chosen = false;
     const editing = key && portsOf().find(({ port }) => {
       const activity = port.replyActivity(document.activeElement);
       return mixed ? activity !== null : activity === "editing";
@@ -453,6 +466,6 @@ export function useNoteGroup(deps: {
     } else element.focus({ preventScroll: true });
   }
 
-  return { rowFor, rowOf, page, linkFor, forget, dropMember, focusBack, openId, cancellationMembers, stopSpeech,
+  return { rowFor, rowOf, page, linkFor, forget, dropMember, editingMember, focusBack, openId, cancellationMembers, stopSpeech,
     reserveCancel: () => { running.value = true; }, releaseSend: () => { running.value = false; } };
 }
