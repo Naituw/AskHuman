@@ -31,11 +31,13 @@ public struct RequestNavigation: Equatable, Sendable {
         for member in folded { aliases[member] = page }
     }
 
-    mutating func registerRows(_ rows: [NoteGroupRow]) {
-        let rowIDs = Dictionary(uniqueKeysWithValues: rows.flatMap { row in row.members.map { ($0.id, row.id) } })
-        let questionEntries = Set(rows.compactMap { row in row.question.map { aliases[$0.id] ?? $0.id } })
-        // A live entry keeps its own row. If the entry retired, its notes keep that historical
-        // position when the question splits off.
+    mutating func registerRows(_ rows: [NoteGroupRow], visit: NoteVisit?) {
+        var rowIDs = Dictionary(uniqueKeysWithValues: rows.flatMap { row in row.members.map { ($0.id, row.id) } })
+        // A retired opener keeps its current page's slot. A live opener reassigned to a sibling keeps its own row.
+        if let visit, visit.admittedIDs.contains(visit.id), let anchor = visit.anchor {
+            rowIDs[visit.id] = rowIDs[anchor.id]
+        }
+        // A live entry keeps its row. A retired entry can still be the historical slot of its surviving notes.
         var owners = rowIDs
         for row in rows {
             for note in row.notes {
@@ -43,12 +45,15 @@ public struct RequestNavigation: Equatable, Sendable {
                 if owners[entry] == nil { owners[entry] = row.id }
             }
         }
-        for (member, entry) in aliases where questionEntries.contains(entry) {
+        for (member, entry) in aliases {
             if let row = rowIDs[member], let owner = owners[entry], row != owner {
                 aliases[member] = nil
             }
         }
         for row in rows where row.isGroup { registerPage(row.id, members: row.members.map(\.id)) }
+        if let visit, visit.admittedIDs.contains(visit.id), visit.members.contains(where: { $0.id != visit.id }) {
+            registerPage(visit.id, members: visit.members.map(\.id))
+        }
     }
 
     public func neighbor(of current: String, direction: Int, live: Set<String>) -> String? {

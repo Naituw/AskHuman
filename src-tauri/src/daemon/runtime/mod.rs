@@ -3512,7 +3512,7 @@ async fn handle_submit_recoverable(
             entry_agent_kind(&entry, kind_env),
             entry.agent_session_id.as_deref(),
         );
-        if let Some(channel) = ios_channel_for(state, &request_id, session) {
+        if let Some(channel) = ios_channel_for(state, &entry, session) {
             let origin = im_conversation_origin(&entry, kind_env);
             ios_attached = attach_channel(
                 &entry,
@@ -4891,7 +4891,7 @@ async fn attach_im_channels(
             entry_agent_kind(entry, agent_kind),
             entry.agent_session_id.as_deref(),
         );
-        match ios_channel_for(state, &request.id, session) {
+        match ios_channel_for(state, entry, session) {
             Some(ch) => {
                 let origin = im_conversation_origin(entry, agent_kind);
                 attached |= attach_channel(entry, ch, &request, &origin, &sink);

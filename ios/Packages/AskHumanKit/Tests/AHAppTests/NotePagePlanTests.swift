@@ -12,7 +12,7 @@ final class NotePagePlanTests: XCTestCase {
         wake.state = .failed(clientMsgId: "rejected", reason: "needsWake")
         forbidden.view?.ask?.replyMode = "wake"
         off.view?.ask?.replyMode = "off"
-        let items = [off, forbidden, wake, reply]
+        let items = [reply, wake, forbidden, off]
         let drafts = MemoryDraftStore()
         var forms: [String: AnswerComposer] = [:]
         for item in items {
@@ -40,7 +40,7 @@ final class NotePagePlanTests: XCTestCase {
         uploading.uploadProgress = 0.75
         forbidden.state = .sending(clientMsgId: "received", since: forbidden.receivedAt)
         forms[off.id]?.setAttachmentPreparation(UUID(), active: true)
-        let busy = plan([wake, forbidden, reply, off])
+        let busy = plan([reply, wake, forbidden, off])
         XCTAssertEqual(busy.steps.map(\.id), [reply.id, off.id])
         XCTAssertEqual(busy.action, .interject)
         XCTAssertFalse(busy.needsWakeConsent)

@@ -7,11 +7,12 @@ public struct NoteVisitDelta: Equatable, Sendable {
 /// An open page keeps the identity it was opened with as cards arrive and leave.
 public struct NoteVisit: Equatable, Sendable {
     public let id: String
-    public let key: NoteGroupKey?
+    public var key: NoteGroupKey? { lastReadable.sessionKey }
     public private(set) var members: [InboxItem]
     public private(set) var questionID: String?
     /// A question that has shared this visit with notes remains its only possible question.
-    public private(set) var reservedQuestionID: String?
+    private(set) var reservedQuestion: InboxItem?
+    public var reservedQuestionID: String? { reservedQuestion?.id }
     /// Retained for a cancellation confirmed after the question ended, including a retry of just its notes.
     var finishedQuestion: FinishedRequest?
     public private(set) var admittedIDs: Set<String>
@@ -28,7 +29,7 @@ public struct NoteVisit: Equatable, Sendable {
 
     public var notes: [InboxItem] { members.filter { $0.id != questionID } }
     public var question: InboxItem? { newest.flatMap { $0.id == questionID ? $0 : nil } }
-    public var anchor: InboxItem? { members.min(by: notePrecedes) }
+    public var anchor: InboxItem? { members.first }
     public var newest: InboxItem? { members.last }
     public var isGroup: Bool { members.count > 1 }
     public var isLast: Bool { members.count == 1 }
@@ -37,10 +38,9 @@ public struct NoteVisit: Equatable, Sendable {
     init(opener: InboxItem, row: NoteGroupRow) {
         id = opener.id
         let owner = row.representative
-        key = owner.sessionKey
         members = row.members
         questionID = owner.view!.ask!.isNote ? nil : owner.id
-        reservedQuestionID = row.isGroup ? questionID : nil
+        reservedQuestion = row.isGroup ? row.question : nil
         admittedIDs = Set(row.members.map(\.id))
         lastReadable = row.displayed
         expandedID = questionID == nil ? row.newest.id : nil
@@ -48,7 +48,7 @@ public struct NoteVisit: Equatable, Sendable {
     }
 
     public func contains(_ id: String) -> Bool {
-        id == self.id || terminalIDs.contains(id) || members.contains { $0.id == id }
+        (id == self.id && admittedIDs.contains(id)) || terminalIDs.contains(id) || members.contains { $0.id == id }
     }
 
     /// The person chose a card's slot (pressed its row, or is writing in it).
@@ -67,26 +67,25 @@ public struct NoteVisit: Equatable, Sendable {
     /// moves to a newcomer only while nobody has chosen one and the slot holds nothing, so that arrivals never take
     /// over a field somebody is using.
     @discardableResult
-    mutating func reconcile(projection: NoteGroupProjection, filled: (String) -> Bool) -> NoteVisitDelta {
+    mutating func reconcile(projection: NoteGroupProjection, editing: String? = nil, filled: (String) -> Bool) -> NoteVisitDelta {
         let before = notes.last?.id
         let wasMixed = question != nil
-        let candidates: [InboxItem]
-        if let key {
-            if let questionID, reservedQuestionID == nil {
-                // A visit opened on a separate question cannot take the notes while two questions are waiting.
-                candidates = projection.rowByMemberID[questionID]?.members ?? []
-            } else {
-                candidates = projection.rowBySessionKey[key]?.members ?? []
-            }
-        } else {
-            // A visit without a grouping key follows only its opener.
-            candidates = projection.rowByMemberID[id]?.members.filter { $0.id == id } ?? []
+        let rows = projection.rowByMemberID
+        // When hydration splits cards already on screen, the editor keeps the frame.
+        // Without an editor, the visit continues on the question side of the split.
+        let surviving = members.compactMap { rows[$0.id] }
+        let openerRow = admittedIDs.contains(id) ? rows[id] : nil
+        let row = editing.flatMap { rows[$0] } ?? surviving.first { $0.question != nil } ?? openerRow ?? surviving.first
+            ?? projection.rows.first { $0.members.contains { admittedIDs.contains($0.id) } }
+        let live = row?.members ?? []
+        // A still-live card now on another page no longer owns terminal events here. Missing cards
+        // retain ownership because their finish can follow the snapshot that removed them.
+        admittedIDs.subtract(rows.compactMap { member, owner in owner.id == row?.id ? nil : member })
+        if let questionID, !admittedIDs.contains(questionID) {
+            self.questionID = nil
+            reservedQuestion = nil
         }
-        // A page lives on through the cards it admitted: the rest of the session folds in beside one of them, never alone.
-        let live = candidates.contains { admittedIDs.contains($0.id) } ? candidates : []
-        if questionID == nil, let last = live.last, projection.rowByMemberID[last.id]!.question?.id == last.id {
-            questionID = last.id
-        }
+        if questionID == nil { questionID = row?.question?.id }
         let delta = replaceMembers(with: live)
         if !wasMixed, question == nil, !chosen, let before, let newest = notes.last?.id, newest != before,
            expandedID == before, !filled(before) {
@@ -113,7 +112,7 @@ public struct NoteVisit: Equatable, Sendable {
         )
         members = next
         admittedIDs.formUnion(nextIDs)
-        if let question, isGroup { reservedQuestionID = question.id }
+        if let question, isGroup { reservedQuestion = question }
         updateWebIDs()
         if let expandedID, !nextIDs.contains(expandedID) { self.expandedID = nil }
         return delta

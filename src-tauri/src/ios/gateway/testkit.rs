@@ -829,6 +829,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
     let view = RequestView {
         id: id.to_string(),
         kind: "ask".into(),
+        sequence: None,
         created_at: BASE_MS,
         agent: AgentRef {
             kind: "codex".into(),
@@ -885,6 +886,7 @@ pub fn sample_confirm(id: &str, expires_at: i64) -> RequestView {
     RequestView {
         id: id.to_string(),
         kind: "confirm".into(),
+        sequence: None,
         created_at: BASE_MS,
         agent: AgentRef {
             kind: "claude".into(),

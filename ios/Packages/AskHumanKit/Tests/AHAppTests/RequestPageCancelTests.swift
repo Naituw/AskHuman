@@ -96,8 +96,37 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertNil(form(q).directive)
     }
 
+    func testLaterNotesKeepTheirDraftsAndUnreadMarksWhenTheQuestionPageCancels() async throws {
+        let a = note(1), q = questionCard(), last = note(12)
+        var late = note(11)
+        late.unread = true
+        await open([q, last, a, late])
+        form(late).setText("Keep this reply", question: 0)
+        form(late).flush()
+        for member in store.noteVisit!.members { await store.opened(member) }
+        let batch = capture(.cancel)
+        let summary = store.discardSummary(for: batch)
+        XCTAssertEqual(summary.noteCount, 1)
+        XCTAssertEqual(summary.questionCount, 1)
+        XCTAssertNil(summary.counts[.noteReplies])
+        let task = cancel(batch)
+        await sending(a)
+        await accepted(a)
+        await sending(q)
+        await cancelAck(q)
+        let pass = try await result(task)
+        XCTAssertNil(pass.survivors)
+        await assertPayloads([a], question: q)
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[last.id]?.members, [late, last])
+        let seen = await backend.seen
+        XCTAssertEqual(seen, [a.requestId])
+        XCTAssertEqual(store.item(id: late.id)?.unread, true)
+        XCTAssertEqual(store.drafts.draft(key: late.id)?.answers[0].text, "Keep this reply")
+    }
+
     func testCancelContinuesAfterFailedNoteAndLeavesNewArrival() async throws {
-        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let a = note(1), b = note(2), q = questionCard(), late = note(11)
         await open([q, b, a])
         form(a).setText("survivor", question: 0)
         form(a).flush()
@@ -114,12 +143,15 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertEqual(form(a).answers[0].text, "survivor")
         XCTAssertEqual(store.drafts.draft(key: a.id)?.answers[0].text, "survivor")
         XCTAssertEqual(store.item(id: a.id)?.noteReplyRejection, .needsWake)
-        XCTAssertEqual(store.noteVisit?.members.map(\.id), [a.id, late.id])
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [a.id])
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late])
         XCTAssertEqual(store.item(id: late.id)?.state, .pending)
         XCTAssertEqual(store.sentTick, 1)
         XCTAssertNil(store.receipt)
         XCTAssertNil(store.endedNotice(for: q.id))
         await assertPayloads([a, b], question: q)
+        store.inboxPath = []
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[a.id]?.members.map(\.id), [a.id, late.id])
     }
 
     func testDiscardSummaryCountsFrozenContentWithoutChangingFormsOrDrafts() async throws {
@@ -193,7 +225,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
     }
 
     func testConfirmedProjectDraftsEndWithTheirCardAndALateDraftSurvives() async throws {
-        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let a = note(1), b = note(2), q = questionCard(), late = note(11)
         let other = pageQuestion("other", at: 20, macId: mac)
         await open([q, other, a, b], hold: false)
         store.bindProjectPicker(for: q.id)
@@ -228,13 +260,13 @@ final class RequestPageCancelTests: RequestPageTestCase {
         store.bindProjectPicker(for: store.noteVisit!.id)
         XCTAssertTrue(store.projectDrafts(for: store.noteVisit!).isEmpty,
                       "The accepted card discards the two project drafts attributed to it at confirmation")
-        XCTAssertEqual(store.projectPicker(for: a.id)?.addText, "", "The late note does not inherit the discarded draft")
+        XCTAssertEqual(store.todoPicker(for: late)?.addText, "", "The late note does not inherit the discarded draft")
         XCTAssertEqual(form(late).answers[0].text, "Outside confirmation")
-        XCTAssertNil(store.receipt)
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
     }
 
     func testConfirmedRetryBecomesUnavailableWhenItsLastSurvivorEnds() async throws {
-        let a = note(1), q = questionCard(), late = note(2)
+        let a = note(1), q = questionCard(), late = note(11)
         await open([a, q], hold: false)
         await backend.failSubmission(id: a.id, reason: "unavailable")
         let result = await store.cancelPage(capture(.cancel))
@@ -244,12 +276,13 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await backend.simulateFinishedElsewhere(requestId: a.requestId)
         await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
         XCTAssertFalse(store.hasUnfinishedCancellation(retry), "A late note cannot keep a finished cancellation retry available")
-        XCTAssertEqual(store.noteVisit?.members.map(\.id), [late.id])
+        XCTAssertEqual(store.noteVisit?.members, [])
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late])
         XCTAssertNil(store.receipt)
     }
 
     func testRetryIsScopedToConfirmedSurvivors() async throws {
-        let a = note(1), b = note(2), q = questionCard(), arrival = note(3)
+        let a = note(1), b = note(2), q = questionCard(), arrival = note(11)
         for questionFails in [false, true] {
             await open([a, b, q], hold: false)
             let batch = capture(.cancel)
@@ -273,8 +306,9 @@ final class RequestPageCancelTests: RequestPageTestCase {
             XCTAssertEqual(final.failures, [])
             XCTAssertNil(final.survivors)
             await assertSent(["n1", "n2", "q", questionFails ? "q" : "n1"])
-            XCTAssertEqual(store.noteVisit?.members.map(\.id), [arrival.id])
-            XCTAssertNil(store.receipt)
+            XCTAssertEqual(store.noteVisit?.members, [])
+            XCTAssertEqual(store.item(id: arrival.id), arrival)
+            XCTAssertEqual(store.receipt?.outcome, .cancelled)
         }
     }
 
@@ -336,7 +370,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
     }
 
     func testLateConfirmationArrivalAndBackgroundPausePreserveTheUnstartedSuffix() async throws {
-        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let a = note(1), b = note(2), q = questionCard(), late = note(11)
         await open([a, b, q])
         let batch = capture(.cancel)
         await snapshot([a, b, q, late])
@@ -360,8 +394,9 @@ final class RequestPageCancelTests: RequestPageTestCase {
         let completed = try await result(next)
         XCTAssertNil(completed.survivors)
         await assertPayloads([a, b], question: q)
-        XCTAssertEqual(store.noteVisit?.members.map(\.id), [late.id])
-        XCTAssertNil(store.receipt)
+        XCTAssertEqual(store.noteVisit?.members, [])
+        XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late])
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
     }
 
     func testCancelPreflightChecksEveryReadyMemberBeforeEffects() async throws {
@@ -585,9 +620,9 @@ final class RequestPageCancelTests: RequestPageTestCase {
     }
 
     func testCancelRetrySettlesOnlyTheOriginalLocallyCancelledQuestion() async throws {
-        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let a = note(1), b = note(2), q = questionCard(), late = note(11)
         let other = groupNote("other", macId: mac, agentKey: "codex:other")
-        for scenario in ["accepted", "older answer", "named cancel", "expired", "unsubmitted", "return", "late"] {
+        for scenario in ["accepted", "older answer", "named cancel", "expired", "unsubmitted", "return", "late", "older hydration"] {
             await open([q, other])
             if scenario == "unsubmitted" || scenario == "older answer" {
                 await backend.setFailNextSubmission(true)
@@ -610,6 +645,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             await backend.failSubmission(id: a.id, reason: "timeout")
             let first = cancel(batch)
             await sending(b)
+            if scenario == "older hydration" { await snapshot(store.state.inbox + [note(3)]) }
             if scenario == "unsubmitted" { await cancelAck(q) }
             await accepted(b)
             if scenario != "unsubmitted" {
@@ -637,7 +673,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             await accepted(a)
             let final = try await result(last)
             XCTAssertNil(final.survivors, scenario)
-            if scenario == "accepted" {
+            if scenario == "accepted" || scenario == "late" {
                 XCTAssertEqual(store.receipt?.summary, q.summary, "The accepted question keeps its confirmation-time summary")
                 XCTAssertEqual(store.receipt?.outcome, .cancelled)
                 XCTAssertEqual(store.receipt?.from, a.id)

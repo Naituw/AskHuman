@@ -972,15 +972,6 @@ impl RequestRegistry {
     }
 
     /// 当前所有在途请求项的快照（供「补推在途」把已发问题补发到新激活的渠道）。
-    pub fn quiet_feedback(&self, request_id: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
-            .by_id
-            .get(request_id)
-            .is_some_and(|entry| entry.quiet_feedback)
-    }
-
     pub fn in_flight_entries(&self) -> Vec<Arc<RequestEntry>> {
         self.inner.lock().unwrap().by_id.values().cloned().collect()
     }
