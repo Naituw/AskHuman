@@ -696,7 +696,7 @@ final class MixedRequestVisitTests: XCTestCase {
         }
     }
 
-    func testHeldPrefixAndUnreservedNotesStaySeparateUntilTheReaderLeaves() async throws {
+    func testWaitingQuestionAbsorbsUnreservedNotesWhenTheHeldQuestionEnds() async {
         let n1 = note("n1", at: 1), n2 = note("n2", at: 2), q = question("q", at: 3)
         let n3 = note("n3", at: 4), n4 = note("n4", at: 5), q2 = question("q2", at: 6)
         let unseen = note("hydrated", at: 0)
@@ -713,12 +713,30 @@ final class MixedRequestVisitTests: XCTestCase {
             if !eventFirst { await finishEvent(q) }
             XCTAssertEqual(store.noteVisit?.members, [n1, n2])
             XCTAssertEqual(store.noteVisit?.terminalIDs, [q.id])
-            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n3, n4], [n1, n2], [q2]])
+            XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n3, n4, q2], [n1, n2]])
             store.inboxPath = []
             XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[unseen, n1, n2, n3, n4, q2]])
             store.openFromList(n3.id)
             XCTAssertEqual(store.noteVisit?.question?.id, q2.id)
         }
+    }
+
+    func testQuestionArrivingAfterTheHeldQuestionEndsAbsorbsOnlyUnreservedOlderNotes() async {
+        let n1 = note("n1", at: 1), q1 = question("q1", at: 2), n3 = note("n3", at: 3)
+        let q2 = question("q2", at: 4), newer = note("newer", at: 5)
+        await make([q1, n1])
+        store.openFromList(n1.id)
+        await snapshot([n3, q1, n1])
+        await snapshot([n3, n1])
+        await finishEvent(q1)
+        XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[n3], [n1]])
+
+        await snapshot([newer, q2, n3, n1])
+        check("new question uses the unreserved older notes", rows: [[newer], [n3, q2], [n1]],
+              visit: n1, members: [n1], left: nil, right: n3)
+
+        store.inboxPath = []
+        XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[newer], [n1, n3, q2]])
     }
 
     func testPlainNotesLeaveTheirWebSlotForAnOlderDrawableBody() async {
