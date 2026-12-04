@@ -150,7 +150,7 @@ describe("canceling a real mixed request page", () => {
     expect(rig.invoke.mock.calls.filter(([name]) => name === "popup_inbox_idle")).toEqual([["popup_inbox_idle"]]);
   });
 
-  it.each(["notes first", "question first"])("freezes the %s confirmation and leaves a later note in the same visit", async order => {
+  it.each(["notes first", "question first"])("freezes the %s confirmation when a delayed older note joins", async order => {
     const wire = host();
     const n1 = noteToSend("n1", 1), n2 = noteToSend("n2", 2);
     if (order === "notes first") { await rig.mountInbox(n1, n2); await rig.arrive(ask()); }
@@ -162,7 +162,7 @@ describe("canceling a real mixed request page", () => {
     await clickCancel();
     expect(losses()).toEqual([["noteReplies", "1 note reply"], ["answers", "1 question answer"]]);
     expect(wire.calls).toEqual([]);
-    await rig.arrive(noteToSend("n3", 4));
+    await rig.arrive(noteToSend("n3", 2));
     expect(dialog().text()).toContain("2 notes");
     await apply();
     for (const id of ["n1", "n2"]) { await wire.terminal(id, "popup", "sent"); await wire.settle(id); }
@@ -487,9 +487,35 @@ describe("canceling a real mixed request page", () => {
     await wire.terminal("q");
     await rig.arrive(noteToSend("n3", 4));
     expect(getComputedStyle(visible().element).display).not.toBe("none");
-    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(3);
+    expect(visible().findAll('.ng-head[data-note-member^="n"]')).toHaveLength(2);
+    expect(rig.row("n3").classes()).toContain("unread");
     await wire.settle("q");
     expect(rows()).toEqual(["n3"]);
+  });
+
+  it("cancels an empty question page without counting or clearing another row's draft and unread note", async () => {
+    const wire = host();
+    await seed(ask(), askToSend("b", 4, { agentSessionId: "other" }), noteToSend("n3", 5));
+    await rig.select("n3");
+    const field = rig.pane("n3").get<HTMLTextAreaElement>("textarea");
+    await field.setValue("keep this out of Q's cancellation");
+    await rig.select("q");
+    await rig.arrive(noteToSend("n4", 6));
+    const late = rig.row("n3");
+    expect(late.classes()).toContain("unread");
+    expect(late.get("em").text()).toBe("Draft");
+    await clickCancel();
+    expect(dialog().find(".page-cancel-apply").exists()).toBe(false);
+    for (const id of ["n1", "n2"]) { await wire.terminal(id, "popup", "sent"); await wire.settle(id); }
+    await wire.settle("q");
+    await wire.terminal("q");
+    expect(wire.calls).toEqual([noteCall("n1", "First receipt"), noteCall("n2", "Second receipt"), cancelCall()]);
+    expect(rows()).toEqual(["b", "n3"]);
+    expect(visible().attributes("data-inbox-request")).toBe("b");
+    expect(late.classes()).toContain("unread");
+    expect(late.get("em").text()).toBe("Draft");
+    await rig.select("n3");
+    expect(visible().get<HTMLTextAreaElement>('[data-note-reply="n3"] textarea').element.value).toBe("keep this out of Q's cancellation");
   });
 
   it("waits for restored draft facts even after the card is ready", async () => {

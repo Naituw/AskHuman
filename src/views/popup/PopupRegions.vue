@@ -5,6 +5,7 @@ import { type PopupContext, type PopupMemberEntry } from "./context";
 import { noteMemberOf, type NoteMemberAttrs } from "./noteGroupLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
+import { newComposerDockTargetId } from "./composerDock";
 import { frozenMainStyle } from "./usePreviewDivider";
 import MemberProvider from "./MemberProvider.vue";
 import PopupFrame from "./PopupFrame.vue";
@@ -104,8 +105,9 @@ function onMarkdownContentUpdated(event: Event) {
 
 // A mixed visit adopts its flat layout with the second visible card.
 const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
-// Vue's disabled Teleports still resolve the target when they mount.
-const noteDockTargetId = props.visitFind ? props.members[0].contexts.ctx.composerDockTargetId : undefined;
+// The visit owns the target even when a different member becomes its first card.
+const visitDockTargetId = newComposerDockTargetId();
+const noteDockTargetId = computed(() => props.visitFind ? visitDockTargetId : undefined);
 const dockOwner = computed(() => renderedCores.value.find(ctx => ctx.dockedComposerQ.value !== null) ?? page.value);
 const development = computed(() => facePage.value.request.value?.message.development);
 

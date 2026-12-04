@@ -1,3 +1,9 @@
+// All composer docks in a window share one Teleport target namespace.
+let composerDockSequence = 0;
+export function newComposerDockTargetId() {
+  return `popup-composer-dock-target-${++composerDockSequence}`;
+}
+
 export interface ComposerDockGeometry {
   homeTop: number;
   homeBottom: number;

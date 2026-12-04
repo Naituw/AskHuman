@@ -426,9 +426,9 @@ describe("collapse decisions for projected rows", () => {
 
   it("continues from the oldest member position", () => {
     const state = project([q, other, outside, n2, n1], "z-question");
-    expect(orderedRequests(state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
+    expect(orderedRequests(state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next", "n2"]);
     expect(putAway(state).state.active).toBe("b-next");
-    expect(putAway({ ...state, active: "b-next" }).state.active).toBe("z-question");
+    expect(putAway({ ...state, active: "b-next" }).state.active).toBe("n2");
   });
 
   it("uses a frozen outgoing row as a cursor only", () => {
@@ -440,6 +440,6 @@ describe("collapse decisions for projected rows", () => {
     expect(result.effect).toBe("switch");
     expect(result.state.active).toBe("z-question");
     expect(result.state.requests).toEqual(live.requests);
-    expect(orderedRequests(result.state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
+    expect(orderedRequests(result.state).map(r => r.requestId)).toEqual(["outside", "z-question", "b-next", "n2"]);
   });
 });

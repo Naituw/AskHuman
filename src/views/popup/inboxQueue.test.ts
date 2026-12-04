@@ -14,6 +14,11 @@ describe("request inbox navigation", () => {
     const groups = inboxGroups([c, a, d, b], [a.project, b.project, d.project], compareInboxRequests);
     expect(groups.map(g => g.requests.map(r => r.requestId))).toEqual([["a", "c"], ["b"], ["d"]]);
   });
+  it("orders rows with tied sequences by request ID code point", () => {
+    const items = ["b", "a1", "B", "a"].map(id => question(id, 1, { agentSessionId: id }));
+    const projection = groupPages(items, [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() });
+    expect(projection.projects[0].rows.map(row => row.representativeId)).toEqual(["B", "a", "a1", "b"]);
+  });
   it("continues within the current project before moving to the next group", () => {
     const ordered = [a, c, b, d];
     expect(nextInboxRequest(ordered, "a", new Set(["a"]))).toBe("c");
@@ -53,10 +58,10 @@ describe("navigation by projected row", () => {
 
   it("continues from the oldest member position", () => {
     const ordered = queue(project([q, other, outside, n2, n1]));
-    expect(ordered.map(r => r.requestId)).toEqual(["outside", "z-question", "b-next"]);
+    expect(ordered.map(r => r.requestId)).toEqual(["outside", "z-question", "b-next", "n2"]);
     expect(nextInboxRequest(ordered, "z-question", new Set(["z-question"]))).toBe("b-next");
-    expect(nextInboxRequest(ordered, "b-next", new Set(["b-next"]))).toBe("z-question");
-    expect(nextInboxRequest(ordered, "b-next", new Set(["b-next", "z-question"]))).toBe("outside");
+    expect(nextInboxRequest(ordered, "b-next", new Set(["b-next"]))).toBe("n2");
+    expect(nextInboxRequest(ordered, "n2", new Set(["b-next", "z-question", "n2"]))).toBe("outside");
   });
 
   it("uses a frozen outgoing row as a cursor only", () => {
@@ -66,7 +71,7 @@ describe("navigation by projected row", () => {
     const before = [live[0], { requestId: frozen.representativeId, project: frozen.project }, ...live.slice(1)];
     const terminal = new Set(["outgoing"]);
     expect(nextInboxRequest(before, "outgoing", terminal)).toBe("z-question");
-    expect(nextInboxRequest(before, "b-next", new Set(["outgoing", "b-next", "z-question"]))).toBe("outside");
+    expect(nextInboxRequest(before, "b-next", new Set(["outgoing", "b-next", "z-question"]))).toBe("n2");
     expect(live.map(r => r.requestId)).not.toContain("outgoing");
   });
 });

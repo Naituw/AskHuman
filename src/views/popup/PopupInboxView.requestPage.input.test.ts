@@ -536,6 +536,34 @@ describe("window input on a real mixed request page", () => {
     } finally { restore(); }
   });
 
+  it("keeps previews separate between the two rows of one session", async () => {
+    const restore = withPreviews();
+    const activeView = () => rig.inbox.get('.inbox-request[inert="false"]');
+    const activePreview = () => activeView().get(".attachment-preview-name").text();
+    try {
+      const { n, q } = withAttachments();
+      const n3 = noteToSend("n3", 4), n4 = noteToSend("n4", 5);
+      form(n3).message.files = [{ path: "/tmp/n3.pdf", name: "n3.pdf", size: 24, isImage: false }];
+      await rig.mountInbox(n, q, n3, n4);
+      await openPreview("q");
+      expect(activePreview()).toBe("q.pdf");
+      await rig.select("n3");
+      expect(activeView().find(".attachment-preview").exists()).toBe(false);
+      await activeView().get('[data-note-member="n3"] .attachment').trigger("click");
+      await flushPromises();
+      expect(activePreview()).toBe("n3.pdf");
+      await rig.select("q");
+      expect(activePreview()).toBe("q.pdf");
+      await rig.select("n3");
+      expect(activePreview()).toBe("n3.pdf");
+      invoke.mockClear();
+      await rig.end("q");
+      expect(activePreview()).toBe("n3.pdf");
+      expect(activeView().attributes("data-inbox-request")).toBe("n1");
+      expect(invocations("popup_preview_native").map(([, args]) => [args.requestId, args.index])).toEqual([["n3", 0]]);
+    } finally { restore(); }
+  });
+
   it.each(["n1", "q"])("sends a DOM attachment Enter to the %s card that owns the file", async id => {
     const restore = withPreviews();
     try {
