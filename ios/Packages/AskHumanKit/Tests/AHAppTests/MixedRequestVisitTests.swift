@@ -18,13 +18,12 @@ final class MixedRequestVisitTests: XCTestCase {
         pageQuestion(id, at: time, macId: mac)
     }
 
-    private func make(_ items: [InboxItem], mixed: Bool = true) async {
+    private func make(_ items: [InboxItem]) async {
         backend = MockBackend(scenario: .noteGroup, latency: 0)
         await backend.replaceInboxForTest(items)
         store = AppStore(
             backend: backend, drafts: MemoryDraftStore(), defaults: UserDefaults(suiteName: "ah-pages-" + UUID().uuidString)!
         )
-        if mixed { store.mixedRequestPages = true }
         await store.start()
         await eventually { self.store.hasState && self.store.state.inbox == items }
     }
@@ -196,44 +195,40 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(store.noteVisit?.terminalIDs, [original.id])
     }
 
-    func testTheDefaultStoreKeepsTheSeparateQuestionAndLegacyLateNoteRouting() async {
+    func testDefaultStoreFoldsTheQuestionAndOnlyRoutesAdmittedTerminals() async {
         let old = note("old", at: 1), a = note("n1", at: 2), b = note("n2", at: 3), original = question("q", at: 4)
-        await make([original, b, a, old], mixed: false)
+        await make([original, b, a, old])
         await snapshot([original, b, a])
         store.openFromList(a.id)
-        XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[original], [a, b]])
-        XCTAssertEqual(store.noteVisit?.admittedIDs, [a.id, b.id])
-        XCTAssertEqual(store.adjacentRequest(to: a.id, direction: -1), original.id)
+        XCTAssertEqual(store.requestPages(store.state.inbox).rows.map(\.members), [[a, b, original]])
+        XCTAssertEqual(store.noteVisit?.admittedIDs, [a.id, b.id, original.id])
+        XCTAssertNil(store.adjacentRequest(to: a.id, direction: -1))
         await finishEvent(old)
-        XCTAssertEqual(store.noteVisit?.terminalIDs, [old.id])
-        XCTAssertEqual(store.noteVisit?.members, [a, b])
+        XCTAssertEqual(store.noteVisit?.terminalIDs, [])
         await finishEvent(a)
-        XCTAssertEqual(store.noteVisit?.terminalIDs, [old.id, a.id])
+        XCTAssertEqual(store.noteVisit?.terminalIDs, [a.id])
         var stale = a
         stale.unread = true
         await snapshot([original, b, stale])
-        XCTAssertEqual(store.noteVisit?.members, [b])
-        XCTAssertNotNil(store.requestPages(store.state.inbox).rowByMemberID[a.id], "the old row waits for the removal snapshot")
-        store.openFromList(original.id)
-        XCTAssertEqual(store.noteVisit?.question, original)
-        XCTAssertEqual(store.noteVisit?.notes, [])
+        XCTAssertEqual(store.noteVisit?.members, [b, original])
+        XCTAssertNil(store.requestPages(store.state.inbox).rowByMemberID[a.id])
     }
 
     func testDefaultVisitWaitsForAFullAskAndKeepsItsQuestionAlone() async {
         let now = Date()
-        let cases: [(RequestView, String?, Bool)] = [
-            (MockData.migrationAsk(now: now), "cursor:session", true),
-            (MockData.whatsNextAsk(now: now), "codex:session", true),
-            (MockData.stopAsk(now: now), "claude:session", true),
-            (MockData.freshProjectAsk(now: now), nil, true),
-            (MockData.permissionConfirm(now: now), "claude:session", false)
+        let cases: [(RequestView, String?, Bool, Bool)] = [
+            (MockData.migrationAsk(now: now), "cursor:session", true, true),
+            (MockData.whatsNextAsk(now: now), "codex:session", true, true),
+            (MockData.stopAsk(now: now), "claude:session", true, false),
+            (MockData.freshProjectAsk(now: now), nil, true, false),
+            (MockData.permissionConfirm(now: now), "claude:session", false, false)
         ]
-        for (var view, agentKey, expectsVisit) in cases {
+        for (var view, agentKey, expectsVisit, expectsKey) in cases {
             view.agentKey = agentKey
             let item = MockData.items([(mac, "Home", view, false, 0)], now: now)[0]
             var summary = item
             summary.view = nil
-            await make([summary], mixed: false)
+            await make([summary])
             store.openNotification(macId: mac, rid: view.id, kind: view.kind)
             XCTAssertNil(store.noteVisit, view.id)
 
@@ -244,7 +239,7 @@ final class MixedRequestVisitTests: XCTestCase {
                 XCTAssertEqual(visit?.members, [item], view.id)
                 XCTAssertEqual(visit?.question, item, view.id)
                 XCTAssertEqual(visit?.notes, [], view.id)
-                XCTAssertNil(visit?.key, view.id)
+                XCTAssertEqual(visit?.key?.sessionId, expectsKey ? "session" : nil, view.id)
                 XCTAssertNil(visit?.reservedQuestionID, view.id)
                 XCTAssertNil(visit?.expandedID, view.id)
             } else {
@@ -255,7 +250,7 @@ final class MixedRequestVisitTests: XCTestCase {
 
     func testDefaultQuestionVisitKeepsItsTerminalWhenTheEventPrecedesRemoval() async {
         let q = question("q", at: 2)
-        await make([q], mixed: false)
+        await make([q])
         store.openFromList(q.id)
 
         await finishEvent(q)
@@ -272,8 +267,8 @@ final class MixedRequestVisitTests: XCTestCase {
     }
 
     func testDefaultQuestionVisitWaitsForItsOwnTerminalAfterSnapshotRemoval() async {
-        let q = question("q", at: 2), peer = note("same-session", at: 1)
-        await make([q, peer], mixed: false)
+        let q = question("q", at: 2), peer = note("other-session", at: 1, session: "codex:other")
+        await make([q, peer])
         store.openFromList(q.id)
         await snapshot([])
         XCTAssertEqual(store.noteVisit?.members, [])
@@ -292,7 +287,7 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertNil(store.receipt)
     }
 
-    func testMixedModeOnlyAttributesTerminalsToNotesActuallyAdmittedToTheVisit() async {
+    func testOnlyAttributesTerminalsToNotesActuallyAdmittedToTheVisit() async {
         let old = note("old", at: 1), a = note("n", at: 2), original = question("q", at: 3)
         await make([original, a, old])
         await snapshot([original, a])
@@ -418,12 +413,12 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertNil(store.adjacentRequest(to: a.id, direction: -1))
     }
 
-    func testNotesThatHaveNeverSharedAQuestionKeepTheirOriginalWebCandidates() async {
+    func testPlainNotesLeaveTheirWebSlotForAnOlderDrawableBody() async {
         var notes = (1...5).map { note("n\($0)", at: Int64($0)) }
         notes[4].view!.ask!.isMarkdown = false
-        await make(notes, mixed: false)
+        await make(notes)
         store.openFromList(notes[0].id)
-        XCTAssertEqual(store.noteVisit?.webIDs, Set(notes.suffix(4).map(\.id)))
+        XCTAssertEqual(store.noteVisit?.webIDs, Set(notes.prefix(4).map(\.id)))
     }
 
     func testMixedGrantsFollowDrawableBodiesAndRetainTheDepartingRenderer() async {
@@ -452,7 +447,7 @@ final class MixedRequestVisitTests: XCTestCase {
 
     func testASummaryOnlyQuestionIsNoGrantCandidate() async {
         let original = question("q", at: 1)
-        await make([original], mixed: false)
+        await make([original])
         store.openFromList(original.id)
         XCTAssertEqual(store.noteVisit?.webIDs, [original.id])
         var summary = original
@@ -463,7 +458,7 @@ final class MixedRequestVisitTests: XCTestCase {
 
     func testNotesThatNeverSharedAQuestionDrawTheirLastCardInWebAfterEveryoneLeft() async {
         let notes = (1...5).map { note("n\($0)", at: Int64($0)) }
-        await make(Array(notes.prefix(4)), mixed: false)
+        await make(Array(notes.prefix(4)))
         store.openFromList(notes[0].id)
         await snapshot(notes)
         XCTAssertFalse(store.noteVisit!.webIDs.contains(notes[4].id))
@@ -517,6 +512,9 @@ final class MixedRequestVisitTests: XCTestCase {
         let old = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id])
         XCTAssertTrue(store.canReceiveAll(old))
         await snapshot([original, b, a])
+        let current = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id])
+        XCTAssertEqual(current.id, old.id)
+        XCTAssertEqual(current.question, original)
         let result = await store.receiveAll(old)
         XCTAssertEqual(result, .paused)
         let submissions = await backend.submissions

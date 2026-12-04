@@ -174,6 +174,167 @@ final class AskHumanSessionPageUITests: XCTestCase {
         }
     }
 
+    private func recordBoard(_ name: String) throws {
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let path = ProcessInfo.processInfo.environment["AH_UI_SHOTS"] {
+            let directory = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try screenshot.pngRepresentation.write(to: directory.appendingPathComponent(name + ".png"))
+        }
+    }
+
+    func testPureNotesReserveWebViewsOnlyForDrawableBodies() throws {
+        launch("sessionPageWebLimit", opener: note, web: true)
+        command("note|5")
+        command("note|6")
+        let notes = (1...6).map { "req-note-group-\($0)" }
+        members(notes)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        element("inbox-row-" + note).tap()
+        members(notes)
+        _ = bodies(["Juniper", "Willow", "Maple", "Birch"])
+        app.staticTexts["Juniper"].firstMatch.press(forDuration: 1.2)
+        wait("The older note can select a passage in its own web body") {
+            (self.command("web")["bodies"] as? [String: [String]])?["Juniper"]?[1] == "Juniper"
+        }
+        try recordBoard("pure-notes-body-allocation")
+    }
+
+    private func inboxRow(_ id: String) -> XCUIElement { element("inbox-row-" + id) }
+
+    func testMixedRowCannotReceiveAll() throws {
+        launch("sessionPageNotesFirst", opener: note)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        command("projectQ|ordinary")
+        let row = inboxRow(note)
+        let single = chinese ? "+1 留言" : "+1 note"
+        wait("The folded row announces its question and one note") {
+            row.exists && row.label.contains("Cedar") && row.label.contains(single)
+        }
+        XCTAssertFalse(row.label.contains("+1 notes"), row.label)
+        let count = chinese ? "2 个问题" : "2 questions"
+        XCTAssertTrue(row.label.contains(count), row.label)
+        command("newerNote")
+        let plural = chinese ? "+2 留言" : "+2 notes"
+        wait("The badge counts the notes") { row.label.contains(plural) }
+        XCTAssertTrue(row.label.contains("Review the timeout") && row.label.contains("Cedar"), row.label)
+        XCTAssertFalse(row.label.contains("Willow"), row.label)
+        XCTAssertEqual(row.label.components(separatedBy: count).count - 1, 1, row.label)
+        XCTAssertFalse(inboxRow(question).exists)
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        let end = row.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertFalse(element("swipe-receive-" + note).exists, "A mixed row cannot acknowledge all its members")
+        XCTAssertEqual(command("trace")["ids"] as? [String], [])
+    }
+
+    func testRequestBoardShowsTheQuestionCountAndTheCompletedNoteReply() throws {
+        let second = "req-note-group-2"
+        launch("sessionPageMixed", opener: "req-migration")
+        command("project")
+        command("board")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let row = inboxRow(note)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains(chinese ? "+2 留言" : "+2 notes"))
+        XCTAssertTrue(row.label.contains("结论：现在的行为是有意的"), row.label)
+        try recordBoard("board-1-inbox")
+        row.tap()
+        members([note, second, question])
+        let header = element("question-card-time-" + question)
+        let firstTime = element("note-card-time-" + note), secondTime = element("note-card-time-" + second)
+        XCTAssertTrue(firstTime.waitForExistence(timeout: 5))
+        XCTAssertLessThan(firstTime.frame.minY, secondTime.frame.minY)
+        XCTAssertLessThan(secondTime.frame.minY, header.frame.minY)
+        try recordBoard("board-2-stack")
+        let option = element("option-0-0")
+        showQuestionSend()
+        wait("The question was read") { self.element("send-button").exists }
+        XCTAssertFalse(element("send-button").isEnabled)
+        XCTAssertTrue(element("answered-count").label.contains("0/1"))
+        let top = app.navigationBars.firstMatch.frame.maxY, bottom = element("send-button").frame.minY
+        position(option, at: top + 150, top: top, bottom: bottom)
+        XCTAssertTrue(option.isHittable)
+        try recordBoard("board-3-unanswered")
+        tapInPage(element("note-slot-" + second))
+        app.typeText("Which commit removed retries?")
+        element("note-reply-done").tap()
+        let bubble = element("note-bubble-" + second)
+        XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+        tapInPage(option)
+        XCTAssertTrue(element("answered-count").label.contains("1/1"))
+        XCTAssertTrue(element("send-button").isEnabled)
+        XCTAssertTrue(bubble.label.contains("Which commit removed retries?"), bubble.label)
+        position(bubble, at: top + 8, top: top, bottom: bottom)
+        XCTAssertTrue(bubble.isHittable)
+        try recordBoard("board-4-ready")
+    }
+
+    func testNonAnchorNotificationKeepsMixedVisitThenSplitsAtSecondQuestion() throws {
+        try checkNonAnchorSplit(sidebar: false)
+    }
+
+    func testNonAnchorSidebarOpenKeepsMixedSelectionThenSplitsAtSecondQuestion() throws {
+        try checkNonAnchorSplit(sidebar: true)
+    }
+
+    private func checkNonAnchorSplit(sidebar: Bool) throws {
+        let neighbor = "req-migration", opener = "req-note-group-2", second = "req-session-second"
+        if sidebar && UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if sidebar && UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .portrait } }
+        launch("sessionPageMixed", opener: neighbor)
+        let tiled = app.windows.firstMatch.frame.width >= 700
+        if sidebar { try XCTSkipUnless(tiled, "Requires the selected sidebar row beside the detail.") }
+        else { try XCTSkipIf(tiled, "Exercises the phone notification and its arrow queue.") }
+        command("newerNote")
+        command("notification|" + opener)
+        func page(_ visit: String, _ cards: [String], left: String?, right: String?) {
+            var nav: [String: Any] = [:]
+            func request(_ key: String) -> String? { (nav[key] as? String)?.components(separatedBy: "/").last }
+            wait("Visit \(visit), cards \(cards)") {
+                nav = self.command("neighbors")
+                return request("visit") == visit && nav["members"] as? [String] == cards
+            }
+            XCTAssertEqual(request("left"), left, "Previous from \(visit)")
+            XCTAssertEqual(request("right"), right, "Next from \(visit)")
+            XCTAssertEqual(element("previous-request").isEnabled, left != nil)
+            XCTAssertEqual(element("next-request").isEnabled, right != nil)
+            if sidebar {
+                let selected = self.inboxRow(cards.contains(self.note) ? self.note : visit)
+                wait("The sidebar selects the actual projected row") { selected.isHittable && selected.isSelected }
+            }
+        }
+        page(opener, [note, opener, question], left: neighbor, right: nil)
+        command("secondQuestion")
+        page(opener, [note, opener, question], left: neighbor, right: second)
+        if sidebar {
+            XCTAssertTrue(inboxRow(second).isHittable)
+            XCTAssertFalse(inboxRow(question).exists, "The first question is still reserved by the open page")
+        }
+        command("finish|" + opener)
+        page(opener, [note, question], left: neighbor, right: second)
+        if sidebar { inboxRow(second).tap() } else { element("next-request").tap() }
+        page(second, [second], left: sidebar ? nil : note, right: sidebar ? question : nil)
+        if sidebar {
+            XCTAssertTrue(inboxRow(note).isHittable && inboxRow(question).isHittable)
+            element("next-request").tap()
+            page(question, [question], left: second, right: neighbor)
+        } else {
+            element("previous-request").tap()
+            page(note, [note], left: neighbor, right: second)
+            element("previous-request").tap()
+            page(neighbor, [neighbor], left: question, right: note)
+            element("previous-request").tap()
+            page(question, [question], left: nil, right: neighbor)
+        }
+        command("finish|" + second)
+        page(question, [note, question], left: neighbor, right: nil)
+    }
+
     func testQuestionSharesFourthWebSlot() {
         let original = ["Juniper", "Willow", "Maple", "Birch"]
         launch("sessionPageWebLimit", opener: note, web: true)
@@ -204,7 +365,7 @@ final class AskHumanSessionPageUITests: XCTestCase {
         command("question")
         members((1...6).map { "req-note-group-\($0)" } + [question])
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let row = element("inbox-row-" + question)
+        let row = inboxRow(note)
         XCTAssertTrue(row.waitForExistence(timeout: 6))
         row.tap()
         members((1...6).map { "req-note-group-\($0)" } + [question])

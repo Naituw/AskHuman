@@ -1,5 +1,5 @@
 import XCTest
-import AHCore
+@testable import AHCore
 import AHProtocol
 import AHMock
 
@@ -29,7 +29,7 @@ func groupNote(
 }
 
 final class NoteGroupTests: XCTestCase {
-    func testProjectionWithQuestionsOffMatchesFrozenOracle() {
+    func testUnchangedNoteGroupsMatchFrozenOracle() {
         func permutations(_ items: [InboxItem]) -> [[InboxItem]] {
             if items.isEmpty { return [[]] }
             return items.indices.flatMap { index in
@@ -46,7 +46,7 @@ final class NoteGroupTests: XCTestCase {
             old.unread = true
             var new = groupNote("b", at: time, agentKey: "codex:remote:session")
             new.state = .sending(clientMsgId: "b", since: new.receivedAt)
-            var question = groupNote("q", at: time, agentKey: "codex:remote:session")
+            var question = groupNote("q", at: time, agentKey: "codex:another:session")
             question.view?.ask?.isNote = false
             let otherMac = groupNote("a", at: time, macId: "office", agentKey: "codex:remote:session")
             let otherSession = groupNote("c", at: 1, agentKey: "codex:remote:other")
@@ -55,7 +55,7 @@ final class NoteGroupTests: XCTestCase {
             for order in permutations([old, new, question, otherMac, otherSession, incomplete]) {
                 for drafts: Set<String> in [[], [old.id], [new.id], [otherMac.id, question.id]] {
                     let expected = NoteGroupOracle.project(order) { drafts.contains($0.id) }
-                    let actual = NoteGroupOracle.Projection(projectNoteGroups(order) { drafts.contains($0.id) })
+                    let actual = NoteGroupOracle.Projection(projectRequestPages(order) { drafts.contains($0.id) })
                     XCTAssertEqual(actual, expected, "order \(order.map(\.id)), drafts \(drafts)")
                     count += 1
                 }
@@ -90,20 +90,20 @@ final class NoteGroupTests: XCTestCase {
         ]
         let keys = try items.map { try XCTUnwrap(NoteGroupKey($0)) }
         XCTAssertEqual(Set(keys).count, items.count)
-        XCTAssertEqual(projectNoteGroups(items) { _ in false }.rows.map(\.id), items.map(\.id))
+        XCTAssertEqual(projectRequestPages(items) { _ in false }.rows.map(\.id), items.map(\.id))
     }
 
-    func testTheSecondNoteFoldsAcrossAQuestionAtTheOldestNotesPosition() throws {
+    func testTheSecondNoteFoldsAcrossAnUnrelatedQuestionAtTheOldestNotesPosition() throws {
         let older = groupNote("older", at: 1)
-        var question = groupNote("question", at: 2)
+        var question = groupNote("question", at: 2, agentKey: "codex:other")
         question.view?.ask?.isNote = false
         let newer = groupNote("newer", at: 3)
 
-        let single = try XCTUnwrap(projectNoteGroups([older]) { _ in false }.rows.first)
+        let single = try XCTUnwrap(projectRequestPages([older]) { _ in false }.rows.first)
         XCTAssertFalse(single.isGroup)
         XCTAssertEqual(single.count, 1)
         XCTAssertEqual(single.anchor, single.newest)
-        let section = projectNoteGroups([newer, question, older]) { _ in false }
+        let section = projectRequestPages([newer, question, older]) { _ in false }
         XCTAssertEqual(section.rows.map(\.id), [question.id, older.id])
         let row = try XCTUnwrap(section.rowByMemberID[newer.id])
         XCTAssertEqual(section.rowByMemberID[older.id], row)
@@ -119,14 +119,14 @@ final class NoteGroupTests: XCTestCase {
     func testTiedTimestampsUseRequestIDForBothTheAnchorAndThePreview() throws {
         let a = groupNote("a"), b = groupNote("b"), c = groupNote("c")
         let other = groupNote("other", agentKey: nil)
-        let section = projectNoteGroups([b, a, other, c]) { _ in false }
+        let section = projectRequestPages([b, a, other, c]) { _ in false }
         XCTAssertEqual(section.rows.map(\.id), [a.id, other.id])
         let row = try XCTUnwrap(section.rows.first)
         XCTAssertEqual(row.members, [a, b, c])
         XCTAssertEqual(row.newest, c)
     }
 
-    func testRequestsWithoutAFullyIdentifiedNoteEachKeepTheirOwnRow() {
+    func testASingleQuestionAndRequestsWithoutIdentityEachKeepTheirOwnRow() {
         var question = groupNote("question")
         question.view?.ask?.isNote = false
         var confirm = groupNote("confirm")
@@ -135,8 +135,9 @@ final class NoteGroupTests: XCTestCase {
         var summary = groupNote("summary")
         summary.view = nil
         let items = [question, confirm, summary, groupNote("missing", agentKey: nil), groupNote("blank", agentKey: "")]
-        XCTAssertTrue(items.allSatisfy { NoteGroupKey($0) == nil })
-        XCTAssertEqual(projectNoteGroups(items) { _ in false }.rows.map(\.members), items.map { [$0] })
+        XCTAssertEqual(NoteGroupKey(question)?.sessionId, "session")
+        XCTAssertTrue(items.dropFirst().allSatisfy { NoteGroupKey($0) == nil })
+        XCTAssertEqual(projectRequestPages(items) { _ in false }.rows.map(\.members), items.map { [$0] })
     }
 
     func testRowFlagsIncludeEveryMemberAndStayWithinTheirRow() throws {
@@ -148,7 +149,7 @@ final class NoteGroupTests: XCTestCase {
         failed.unread = true
         let newer = groupNote("new", at: 4)
         let other = groupNote("other", at: 5, agentKey: "codex:other")
-        let section = projectNoteGroups([other, newer, failed, sending, older]) { $0.id == sending.id }
+        let section = projectRequestPages([other, newer, failed, sending, older]) { $0.id == sending.id }
         let row = try XCTUnwrap(section.rowByMemberID[older.id])
         XCTAssertTrue(row.unread)
         XCTAssertTrue(row.hasDraft)
@@ -166,11 +167,11 @@ final class NoteGroupTests: XCTestCase {
         wake.state = .failed(clientMsgId: "refused", reason: "needsWake")
         var unavailable = groupNote("unavailable", at: 2)
         unavailable.state = .failed(clientMsgId: "refused", reason: "unavailable")
-        let row = try XCTUnwrap(projectNoteGroups([unavailable, wake]) { _ in false }.rows.first)
+        let row = try XCTUnwrap(projectRequestPages([unavailable, wake]) { _ in false }.rows.first)
         XCTAssertNotNil(wake.noteReplyRejection)
         XCTAssertFalse(row.hasFailure, "the card says so itself, as a single note's row does")
         var lost = groupNote("lost", at: 3)
         lost.state = .failed(clientMsgId: "lost", reason: "timeout")
-        XCTAssertTrue(try XCTUnwrap(projectNoteGroups([lost, wake]) { _ in false }.rows.first).hasFailure)
+        XCTAssertTrue(try XCTUnwrap(projectRequestPages([lost, wake]) { _ in false }.rows.first).hasFailure)
     }
 }

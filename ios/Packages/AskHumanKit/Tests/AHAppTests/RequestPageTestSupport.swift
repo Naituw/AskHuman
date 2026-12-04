@@ -22,7 +22,6 @@ class RequestPageTestCase: XCTestCase {
         await backend.setPageCapabilities()
         await backend.replaceInboxForTest(items)
         store = AppStore(backend: backend, drafts: MemoryDraftStore(), defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        store.mixedRequestPages = true
         store.advanceTiming.hold = .seconds(60)
         await store.start()
         await eventually { self.store.state.inbox == items }

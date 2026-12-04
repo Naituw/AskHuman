@@ -149,8 +149,6 @@ public final class AppStore {
         }
     }
     public var filter: InboxFilter = .all
-    /// Enabled only by model tests. Slice 6 enables mixed pages in the UI and removes this switch.
-    var mixedRequestPages = false
     public private(set) var noteVisit: NoteVisit?
     var pageSubmission: PageSubmission?
     public var notePageBusy: Bool { pageSubmission != nil }
@@ -411,7 +409,7 @@ public final class AppStore {
         if !next.foreground { pageSubmission?.backgrounded = true }
         // The ended strip or receipt belongs to the completed visit. A later note opens a fresh page.
         if let visit = noteVisit, finished[visit.id] == nil {
-            let projection = projectPages(next.inbox, holding: visit, excludingFinished: true) { _ in false }
+            let projection = projectRequestPages(next.inbox, openVisit: visit) { _ in false }
             noteVisit?.reconcile(projection: projection) { composers[$0]?.hasContent == true }
         }
         syncNoteVisit()
@@ -520,7 +518,7 @@ public final class AppStore {
             var pageID = inboxPath.contains(key) ? key : nil
             // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
             // after it disappears from the snapshot. A separate question from the same session never does.
-            if var visit = noteVisit, ownsTerminal(key, in: visit) {
+            if var visit = noteVisit, visit.admittedIDs.contains(key) {
                 if key == visit.reservedQuestionID { visit.finishedQuestion = end }
                 visit.markFinished(key)
                 noteVisit = visit
@@ -671,26 +669,7 @@ public final class AppStore {
     }
 
     public func requestPages(_ items: [InboxItem]) -> NoteGroupProjection {
-        projectPages(items, holding: noteVisit, hasDraft: hasDraft(for:))
-    }
-
-    private func projectPages(
-        _ items: [InboxItem], holding visit: NoteVisit?, excludingFinished: Bool = false,
-        hasDraft: (InboxItem) -> Bool
-    ) -> NoteGroupProjection {
-        let mixed = mixedRequestPages
-        return projectRequestPages(
-            items, includeQuestions: mixed, openVisit: mixed ? visit : nil,
-            finishedIDs: mixed || excludingFinished ? (visit?.terminalIDs ?? []) : [], hasDraft: hasDraft
-        )
-    }
-
-    private func ownsTerminal(_ id: String, in visit: NoteVisit) -> Bool {
-        if mixedRequestPages { return visit.admittedIDs.contains(id) }
-        // The shipped note route also attributes a same-session note that finished just before opening.
-        if visit.contains(id) { return true }
-        guard finished[visit.id] == nil, let key = visit.key else { return false }
-        return displayItem(id: id).flatMap(NoteGroupKey.init) == key
+        projectRequestPages(items, openVisit: noteVisit, hasDraft: hasDraft(for:))
     }
 
     public func openNoteSlot(_ id: String) { noteVisit?.open(id) }
@@ -705,7 +684,7 @@ public final class AppStore {
         }
         if noteVisit?.id != id {
             let items = [opener] + state.inbox.filter { $0.id != id }
-            let projection = projectPages(items, holding: nil) { _ in false }
+            let projection = projectRequestPages(items) { _ in false }
             noteVisit = NoteVisit(opener: opener, row: projection.rowByMemberID[id]!)
         }
         // The sidebar reads drafts and attachment work alongside the detail, from the same live forms.
@@ -851,7 +830,7 @@ public final class AppStore {
 
     /// Fold even pages that haven't been opened. Their position in the queue is their inbox anchor.
     private func registerNoteRows(in sections: [InboxSection], with navigation: inout RequestNavigation) {
-        let projection = projectPages(sections.flatMap(\.items), holding: noteVisit) { _ in false }
+        let projection = projectRequestPages(sections.flatMap(\.items), openVisit: noteVisit) { _ in false }
         navigation.registerRows(projection.rows)
         if let visit = noteVisit, visit.members.contains(where: { $0.id != visit.id }) {
             navigation.registerPage(visit.id, members: visit.members.map(\.id))
@@ -859,7 +838,7 @@ public final class AppStore {
     }
 
     public func adjacentRequest(to id: String, direction: Int) -> String? {
-        let rows = projectPages(state.inbox, holding: noteVisit) { _ in false }.rowByMemberID
+        let rows = projectRequestPages(state.inbox, openVisit: noteVisit) { _ in false }.rowByMemberID
         guard let next = requestNavigation?.neighbor(of: id, direction: direction, live: Set(rows.keys)) else { return nil }
         return rows[next]!.id
     }
