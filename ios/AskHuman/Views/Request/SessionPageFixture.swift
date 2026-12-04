@@ -18,6 +18,7 @@ final class SessionPageFixture {
     private var armed = false
     private var heldBodyPrefix: String?
     private var releaseHeight: (() -> Void)?
+    private var probes: [String: CommitProbe] = [:]
 
     static func start(store: AppStore, backend: MockBackend, scenario: MockBackend.Scenario, drafts: DraftStore) -> SessionPageFixture? {
         if scenario == .sessionPageWebLimit {
@@ -216,6 +217,17 @@ final class SessionPageFixture {
                 armed = true
                 result["mark"] = composition.arm(in: window, identifier: "answer-text-0", selection: NSRange(location: 1, length: 3))
             }
+        case "probe":
+            // `probe|start|<request>[|<marker>]` follows a card until `probe|stop|<request>` returns where each commit put it.
+            if parts[2] == "start" {
+                let id = CachedRequest.key(MockData.homeMacId, parts[3])
+                let marker = ArrivalLayout.descendants(of: window).compactMap { $0 as? RequestReadingAnchorView }.first {
+                    $0.anchor.owner == id && (parts.count < 5 || $0.name == parts[4])
+                }!
+                probes[parts[3]] = CommitProbe(marker: marker, window: window)
+            } else {
+                result["tops"] = probes.removeValue(forKey: parts[3])!.stop()
+            }
         case "release":
             heldBodyPrefix = nil
             releaseHeight!()
@@ -256,6 +268,31 @@ final class SessionPageFixture {
         }
         let data = try! JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         try! data.write(to: dir.appendingPathComponent(parts[0]), options: .atomic)
+    }
+}
+
+/// Where one card stands on screen after each Core Animation commit, so a test can see every frame that was put up.
+@MainActor
+private final class CommitProbe {
+    private var observer: CFRunLoopObserver?
+    private var tops: [CGFloat] = []
+
+    init(marker: RequestReadingAnchorView, window: UIWindow) {
+        // Order after the commit observer, which runs at 2,000,000.
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_001_000) { [weak self, weak marker, weak window] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, let marker, let window, marker.window != nil else { return }
+                let shown = marker.layer.presentation() ?? marker.layer
+                self.tops.append(shown.convert(shown.bounds, to: window.layer).minY)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
+    }
+
+    func stop() -> [CGFloat] {
+        CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+        return tops
     }
 }
 #endif
