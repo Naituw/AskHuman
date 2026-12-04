@@ -34,6 +34,13 @@ enum PageEditing {
         window.endEditing(true)
     }
 
+    /// Puts the keyboard away and lets UIKit settle what the editor is composing; the editor publishes its final text as
+    /// editing ends. It does not `unmarkText()` first as `commit()` does: UIKit presents an inline completion as marked
+    /// text, and unmarking it would store the suggestion as if it had been typed.
+    static func resign() {
+        window?.endEditing(true)
+    }
+
     private static func firstResponder(in view: UIView) -> UIView? {
         if view.isFirstResponder { return view }
         for child in view.subviews { if let found = firstResponder(in: child) { return found } }
