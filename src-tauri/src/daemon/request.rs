@@ -32,7 +32,7 @@ pub struct ResolvedAgent {
 /// 一个活动请求的共享状态。
 pub struct RequestEntry {
     pub request_id: String,
-    /// 单调递增序号（创建顺序）：托盘「待答」子菜单据此稳定按时间排序，不随 HashMap 迭代乱序。
+    /// Acceptance order, including notes retained before their cards were presented.
     pub seq: u64,
     /// 一次性 token：GUI Helper 连回握手出示。
     pub token: String,
@@ -468,7 +468,7 @@ struct Inner {
 /// 全局请求登记表（Daemon 内唯一）。
 pub struct RequestRegistry {
     inner: Mutex<Inner>,
-    /// 下一个请求序号（创建顺序，单调递增）。
+    /// The next position available to a request or a retained note.
     next_seq: AtomicU64,
 }
 
@@ -478,6 +478,16 @@ impl RequestRegistry {
             inner: Mutex::new(Inner::default()),
             next_seq: AtomicU64::new(0),
         })
+    }
+
+    pub fn reserve_sequence(&self) -> u64 {
+        self.next_seq.fetch_add(1, Ordering::SeqCst)
+    }
+
+    pub(super) fn restore_sequence(&self, sequence: u64) -> u64 {
+        self.next_seq
+            .fetch_max(sequence.saturating_add(1), Ordering::SeqCst);
+        sequence
     }
 
     /// 建立一个请求：分配 request_id / token，建 Coordinator（Ipc）+ popup adapter。
@@ -499,7 +509,14 @@ impl RequestRegistry {
         agent_console_session_id: Option<String>,
         escalated: Option<crate::models::EscalationReason>,
     ) -> (Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>) {
-        self.create_ask(task, agent_console_session_id, escalated, None, None, None)
+        self.create_ask(
+            task,
+            agent_console_session_id,
+            escalated,
+            None,
+            (self.reserve_sequence(), None),
+            None,
+        )
     }
 
     pub fn create_recoverable(
@@ -515,19 +532,27 @@ impl RequestRegistry {
             .request(&recovery.id)?
             .ok_or_else(|| anyhow::anyhow!("saved recovery request is missing"))?
             .request;
-        let restored = saved.show.clone();
+        let restored = saved.show.take();
+        let sequence = match (&restored, task.native_request_id.as_deref()) {
+            (Some(show), _) => Some(show.sequence),
+            (None, Some(key)) => recovery
+                .store
+                .owned_call(key)?
+                .and_then(|record| record.sequence),
+            _ => None,
+        };
+        let seq =
+            sequence.map_or_else(|| self.reserve_sequence(), |seq| self.restore_sequence(seq));
         saved.task = super::recovery::Task::Ask(Box::new(task.clone()));
         let (entry, receiver) = self.create_ask(
             task,
             agent_console_session_id,
             escalated,
             Some(recovery.clone()),
-            restored,
+            (seq, restored),
             interjection_source,
         );
-        let mut show = entry.show.clone();
-        show.sequence = entry.seq;
-        saved.show = Some(show);
+        saved.show = Some(entry.show.clone());
         if let Err(error) = recovery.store.present(&saved) {
             self.remove(&entry.request_id);
             return Err(error);
@@ -541,7 +566,7 @@ impl RequestRegistry {
         agent_console_session_id: Option<String>,
         escalated: Option<crate::models::EscalationReason>,
         recovery: Option<Arc<super::recovery::RequestContext>>,
-        restored: Option<ShowPayload>,
+        (seq, restored): (u64, Option<ShowPayload>),
         interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
     ) -> (Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>) {
         let request_id = recovery
@@ -640,7 +665,7 @@ impl RequestRegistry {
         let mut show = ShowPayload {
             caller_cwd: task.caller_cwd,
             request_id: request_id.clone(),
-            sequence: 0,
+            sequence: seq,
             kind: popup_kind,
             interaction: InteractionRequest::Ask(request),
             popup_edit: None,
@@ -660,19 +685,13 @@ impl RequestRegistry {
             created_at_ms: crate::perf::now_ms() as u64,
             draft_key: draft_key.clone(),
         };
-        let seq = if let Some(original) = restored {
-            let seq = original.sequence;
+        if let Some(original) = restored {
             let interaction = show.interaction;
             show = original;
             show.interaction = interaction;
             // A request saved by a build before the key existed still gets one.
             show.draft_key = draft_key;
-            self.next_seq
-                .fetch_max(seq.saturating_add(1), Ordering::SeqCst);
-            seq
-        } else {
-            self.next_seq.fetch_add(1, Ordering::SeqCst)
-        };
+        }
 
         let entry = Arc::new(RequestEntry {
             request_id: request_id.clone(),
@@ -866,12 +885,10 @@ impl RequestRegistry {
             draft_key: None,
         };
         let (show, seq) = if let Some(original) = restored {
-            self.next_seq
-                .fetch_max(original.sequence.saturating_add(1), Ordering::SeqCst);
-            let seq = original.sequence;
+            let seq = self.restore_sequence(original.sequence);
             (original, seq)
         } else {
-            (show, self.next_seq.fetch_add(1, Ordering::SeqCst))
+            (show, self.reserve_sequence())
         };
         let entry = Arc::new(ConfirmEntry {
             development: task.development,
@@ -988,9 +1005,8 @@ impl RequestRegistry {
 
     /// The project key of every request still waiting for an answer (asks and confirmations,
     /// held cards included), verbatim as the surfaces show it: the phone hashes this same string
-    /// into the project id it writes todos under (docs/specs/todo-quick-add.md D14). Blank keys
-    /// are skipped and duplicates collapsed; asks come first, then confirmations, each in
-    /// creation order, so the answer is stable.
+    /// into the project id it writes todos under (docs/specs/todo-quick-add.md D14). It skips
+    /// blanks and duplicates and lists asks first, then confirmations, each in acceptance order.
     pub fn in_flight_projects(&self) -> Vec<String> {
         let inner = self.inner.lock().unwrap();
         let mut asks: Vec<&Arc<RequestEntry>> = inner.by_id.values().collect();
@@ -1129,7 +1145,7 @@ impl RequestRegistry {
         out
     }
 
-    /// 在途请求摘要（按创建顺序，托盘「待答」子菜单用）：每条 `{id, 预览}`。
+    /// Pending request previews for the tray, sorted by acceptance order.
     pub fn pending_infos(&self) -> Vec<PendingRequestInfo> {
         let mut entries: Vec<(u64, PendingRequestInfo)> = {
             let inner = self.inner.lock().unwrap();

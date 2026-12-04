@@ -385,7 +385,7 @@ pub(crate) async fn run_owned_observed(
             &crate::paths::config_dir().join("state/requests.sqlite3"),
         );
         if let Ok(store) = opened {
-            match store.owned(&key, &task) {
+            match store.owned(&key, &task, None) {
                 Ok(saved) => {
                     let handle = OwnedHandle {
                         store: std::sync::Arc::new(store),

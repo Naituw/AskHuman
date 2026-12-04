@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::daemon::recovery::{
-    Call, ClientOperation, Event, Outcome, OwnedEffect, Request, RequestContext, Store, Task,
-    VERSION,
+    Call, ClientOperation, Event, Outcome, OwnedCall, OwnedEffect, Request, RequestContext, Store,
+    Task, VERSION,
 };
 use anyhow::{Context, Result};
 use sha2::Digest;
@@ -194,12 +194,19 @@ impl Runtime {
         Ok(())
     }
 
-    pub fn open() -> Result<Arc<Self>> {
-        Self::open_at(&crate::paths::config_dir().join("state/requests.sqlite3"))
+    pub fn open(registry: &RequestRegistry) -> Result<Arc<Self>> {
+        Self::open_at(
+            &crate::paths::config_dir().join("state/requests.sqlite3"),
+            registry,
+        )
     }
 
-    pub(super) fn open_at(path: &std::path::Path) -> Result<Arc<Self>> {
+    pub(super) fn open_at(path: &std::path::Path, registry: &RequestRegistry) -> Result<Arc<Self>> {
         let store = Store::open(path)?;
+        // Legacy submissions can arrive while workers are still being restored.
+        if let Some(sequence) = store.max_pending_sequence()? {
+            registry.restore_sequence(sequence);
+        }
         Ok(Arc::new(Self {
             store: Arc::new(store),
             workers: Mutex::new(HashMap::new()),
@@ -629,34 +636,63 @@ pub(super) async fn maintain_owned_asks(state: &Arc<ServerState>, prefix: &str) 
     let Some(runtime) = &state.recovery else {
         return Ok(());
     };
-    if runtime.is_restoring()
-        || runtime.suspending.load(Ordering::SeqCst)
-        || state.closing.load(Ordering::SeqCst)
-    {
+    if !can_present_owned(state, runtime) {
         return Ok(());
     }
     for (key, record) in runtime.store.owned_records(prefix)? {
         if state.closing.load(Ordering::SeqCst) || runtime.suspending.load(Ordering::SeqCst) {
             break;
         }
-        if record.effect != OwnedEffect::Waiting {
-            continue;
-        }
-        let Some(task) = record.task else { continue };
-        let record = runtime.store.owned(&key, &task)?;
-        let events = runtime.submit(&record.call, task, state).await?;
-        let event = events.borrow().clone();
-        if let Some(Event::Final { outcome }) = event {
-            let decided = runtime
-                .store
-                .resume(&record.call, None)?
-                .is_some_and(|call| call.decided);
-            if decided {
-                runtime.store.complete_owned(&key, true)?;
-            } else if !matches!(outcome, Outcome::Cancelled) {
-                // A delivery failure is not an acknowledgement. Renew the owned call next tick.
-                runtime.store.retry_owned(&key)?;
-            }
+        present_owned_record(state, runtime, &key, record).await?;
+    }
+    Ok(())
+}
+
+/// Shows a retained note without waiting for the next maintenance tick.
+pub(super) async fn present_owned(state: &Arc<ServerState>, key: &str) -> Result<()> {
+    let Some(runtime) = &state.recovery else {
+        return Ok(());
+    };
+    if !can_present_owned(state, runtime) {
+        return Ok(());
+    }
+    match runtime.store.owned_call(key)? {
+        Some(record) => present_owned_record(state, runtime, key, record).await,
+        None => Ok(()),
+    }
+}
+
+fn can_present_owned(state: &ServerState, runtime: &Runtime) -> bool {
+    !(runtime.is_restoring()
+        || runtime.suspending.load(Ordering::SeqCst)
+        || state.closing.load(Ordering::SeqCst))
+}
+
+async fn present_owned_record(
+    state: &Arc<ServerState>,
+    runtime: &Arc<Runtime>,
+    key: &str,
+    record: OwnedCall,
+) -> Result<()> {
+    if record.effect != OwnedEffect::Waiting {
+        return Ok(());
+    }
+    let Some(task) = record.task else {
+        return Ok(());
+    };
+    let record = runtime.store.owned(key, &task, record.sequence)?;
+    let events = runtime.submit(&record.call, task, state).await?;
+    let event = events.borrow().clone();
+    if let Some(Event::Final { outcome }) = event {
+        let decided = runtime
+            .store
+            .resume(&record.call, None)?
+            .is_some_and(|call| call.decided);
+        if decided {
+            runtime.store.complete_owned(key, true)?;
+        } else if !matches!(outcome, Outcome::Cancelled) {
+            // A delivery failure is not an acknowledgement. Renew the owned call next tick.
+            runtime.store.retry_owned(key, &record.call.id)?;
         }
     }
     Ok(())

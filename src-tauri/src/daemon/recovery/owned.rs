@@ -16,6 +16,8 @@ pub enum OwnedEffect {
 pub struct OwnedCall {
     pub call: Call,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Task>,
     pub effect: OwnedEffect,
     pub touched_ms: i64,
@@ -66,7 +68,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn owned(&self, key: &str, task: &Task) -> Result<OwnedCall> {
+    pub fn owned(&self, key: &str, task: &Task, sequence: Option<u64>) -> Result<OwnedCall> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
         if let Some(saved) = read(&transaction, key)? {
@@ -82,6 +84,7 @@ impl Store {
         call.daemon_owned = true;
         let record = OwnedCall {
             call,
+            sequence,
             task: Some(task.clone()),
             effect: OwnedEffect::Waiting,
             touched_ms: chrono::Utc::now().timestamp_millis(),
@@ -93,6 +96,26 @@ impl Store {
 
     pub fn owned_exists(&self, key: &str) -> Result<bool> {
         Ok(read(&self.connection.lock().unwrap(), key)?.is_some())
+    }
+
+    /// The durable record of one owned call.
+    pub fn owned_call(&self, key: &str) -> Result<Option<OwnedCall>> {
+        read(&self.connection.lock().unwrap(), key)
+    }
+
+    /// Includes retained cards that have not created a request or saved a show yet.
+    pub fn max_pending_sequence(&self) -> Result<Option<u64>> {
+        Ok(self.connection.lock().unwrap().query_row(
+            "SELECT MAX(sequence) FROM (
+                SELECT json_extract(payload, '$.sequence') AS sequence FROM metadata
+                WHERE key GLOB 'owned/*' AND json_extract(payload, '$.effect') = 'waiting'
+                UNION ALL
+                SELECT coalesce(json_extract(payload, '$.show.sequence'), 0) FROM requests
+                WHERE outcome IS NULL AND json_type(payload, '$.show') = 'object'
+            )",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn cancel_owned(&self, key: &str) -> Result<()> {
@@ -174,10 +197,13 @@ impl Store {
     }
 
     /// Renew a failed delivery without clearing the durable source or retrying a human decision.
-    pub fn retry_owned(&self, key: &str) -> Result<()> {
+    pub fn retry_owned(&self, key: &str, observed_call_id: &str) -> Result<()> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
         let mut saved = read(&transaction, key)?.context("owned request is missing")?;
+        if saved.call.id != observed_call_id {
+            return Ok(());
+        }
         let call = lookup(&transaction, &saved.call, None)?.context("owned call is missing")?;
         if saved.effect != OwnedEffect::Waiting || call.decided || call.outcome.is_none() {
             return Ok(());
@@ -275,11 +301,17 @@ mod tests {
         let path = dir.path().join("requests.sqlite3");
         let first = {
             let store = Store::open(&path).unwrap();
-            store.owned("codex/request", &task("original")).unwrap()
+            store
+                .owned("codex/request", &task("original"), None)
+                .unwrap()
         };
         let store = Store::open(&path).unwrap();
         let restored = store
-            .owned("codex/request", &task("changed locale or presentation"))
+            .owned(
+                "codex/request",
+                &task("changed locale or presentation"),
+                None,
+            )
             .unwrap();
         assert_eq!(restored.call.id, first.call.id);
         assert_eq!(
@@ -293,7 +325,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("requests.sqlite3");
         let store = Store::open(&path).unwrap();
-        let owned = store.owned("codex/request", &task("question")).unwrap();
+        let owned = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
         accept(&store, &owned);
         assert!(
             !store.pending_daemon_results().unwrap(),
@@ -304,7 +338,9 @@ mod tests {
         assert!(store.pending_daemon_results().unwrap());
         store.complete_owned("codex/request", true).unwrap();
         assert!(!store.pending_daemon_results().unwrap());
-        let completed = store.owned("codex/request", &task("different")).unwrap();
+        let completed = store
+            .owned("codex/request", &task("different"), None)
+            .unwrap();
         assert!(completed.task.is_none());
         assert!(completed.effect == OwnedEffect::Complete);
         assert!(store.resume(&owned.call, None).unwrap().unwrap().delivered);
@@ -316,13 +352,17 @@ mod tests {
         let path = dir.path().join("requests.sqlite3");
         {
             let store = Store::open(&path).unwrap();
-            let owned = store.owned("codex/request", &task("question")).unwrap();
+            let owned = store
+                .owned("codex/request", &task("question"), None)
+                .unwrap();
             accept(&store, &owned);
             assert!(store.claim_owned("codex/request").unwrap());
         }
         let store = Store::open(&path).unwrap();
         store.recover_owned_effects().unwrap();
-        let restored = store.owned("codex/request", &task("question")).unwrap();
+        let restored = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
         assert!(restored.effect == OwnedEffect::Unknown);
         assert!(!store.claim_owned("codex/request").unwrap());
         assert!(!store.pending_daemon_results().unwrap());
@@ -332,7 +372,9 @@ mod tests {
     fn an_unanswered_native_request_can_return_with_a_fresh_identity_after_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
-        let first = store.owned("codex/request", &task("question")).unwrap();
+        let first = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
         let request = Request {
             id: first.call.id.clone(),
             task: first.task.unwrap(),
@@ -341,7 +383,9 @@ mod tests {
         };
         store.accept(&request, &first.call, "task").unwrap();
         store.cancel_call(&first.call).unwrap();
-        let returned = store.owned("codex/request", &task("question")).unwrap();
+        let returned = store
+            .owned("codex/request", &task("question"), None)
+            .unwrap();
         assert_ne!(returned.call.id, first.call.id);
     }
 }

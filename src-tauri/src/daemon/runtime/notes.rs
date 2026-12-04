@@ -32,10 +32,11 @@ pub(super) fn saved_receipt(
     Ok(exists.then(|| context.id.clone()))
 }
 
-/// Keeps a note as an owned call before its caller is released; `maintain` presents the card.
+/// Keeps a note as an owned call before its caller is released and presents the card at once;
+/// `maintain` repeats the presentation if it fails and after a restart.
 /// Returns the identity the receipt carries.
 pub(super) fn intercept(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     task: &TaskRequest,
     context: Option<&RequestContext>,
 ) -> Result<Option<String>> {
@@ -56,7 +57,17 @@ pub(super) fn intercept(
     card.agent_pid = None;
     card.perf_id.clear();
     card.perf_autodismiss = false;
-    runtime.store.owned(&key, &Task::Ask(Box::new(card)))?;
+    let sequence = state.registry.reserve_sequence();
+    runtime
+        .store
+        .owned(&key, &Task::Ask(Box::new(card)), Some(sequence))?;
+    // The caller's submission holds the lock that presentation needs until it receives the receipt.
+    let state = state.clone();
+    tokio::spawn(async move {
+        if let Err(error) = super::live_update::present_owned(&state, &key).await {
+            log(&format!("cannot present retained note: {error:#}"));
+        }
+    });
     Ok(Some(id))
 }
 
@@ -429,11 +440,23 @@ mod tests {
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         let mut state = test_state(directory);
         let server = Arc::get_mut(&mut state).unwrap();
-        server.recovery =
-            Some(live_update::Runtime::open_at(&directory.join("requests.sqlite3")).unwrap());
+        server.recovery = Some(
+            live_update::Runtime::open_at(&directory.join("requests.sqlite3"), &server.registry)
+                .unwrap(),
+        );
         server.config.get_mut().unwrap().channels.popup.enabled = false;
         server.draining.store(false, Ordering::SeqCst);
         state
+    }
+
+    fn question() -> TaskRequest {
+        serde_json::from_value(json!({
+            "message": {"text": "Which one?"},
+            "questions": [{"message": "Which one?", "predefinedOptions": ["A", "B"]}],
+            "isMarkdown": true, "source": "Claude Code", "lang": "en",
+            "agentKind": "claude", "agentSessionId": "session", "fromMcp": true,
+        }))
+        .unwrap()
     }
 
     async fn receipt(result: Result<Option<String>>) -> (String, String, i32) {
@@ -864,6 +887,9 @@ mod tests {
             panic!("expected one durable note");
         };
         assert!(owned.effect == OwnedEffect::Waiting);
+        let (question, _) = state.registry.create(question(), None);
+        assert!(question.seq > owned.sequence.unwrap());
+        state.registry.remove(&question.request_id);
         assert_eq!(*key, format!("{PREFIX}{}", original.id));
         let Some(Task::Ask(card)) = &owned.task else {
             panic!("expected the durable note card");
@@ -879,6 +905,7 @@ mod tests {
         maintain(&state).await.unwrap();
         let saved = runtime.store.request(&owned.call.id).unwrap().unwrap();
         let show = saved.request.show.unwrap();
+        assert_eq!(Some(show.sequence), owned.sequence);
         assert_eq!(show.kind, ipc::PopupRequestKind::Ask);
         let wire = serde_json::to_value(&show.interaction).unwrap();
         let ask = show.interaction.ask().unwrap();
@@ -889,6 +916,32 @@ mod tests {
         assert_eq!(ask.message.files[0].path, "/report.md");
         assert_eq!(state.agents.snapshot()[0]["lastActivity"], before);
         assert!(!state.registry.waiting_for_session("session"));
+    }
+
+    #[tokio::test]
+    async fn a_note_presented_after_the_question_keeps_its_earlier_sequence() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        let runtime = state.recovery.as_ref().unwrap();
+        runtime.restore(&state).await.unwrap();
+        let gate = runtime.close_admission().await;
+        let (id, _, _) = receipt(intercept(&state, &task(), None)).await;
+        let owned = runtime
+            .store
+            .owned_call(&format!("{PREFIX}{id}"))
+            .unwrap()
+            .unwrap();
+        let (question, _waiter) = state.registry.create(question(), None);
+        drop(gate);
+
+        // The worker notifies Watch after saving the show. No maintenance loop runs in this test.
+        tokio::time::timeout(Duration::from_secs(5), state.watch.notify.notified())
+            .await
+            .expect("eager note presentation");
+        let saved = runtime.store.request(&owned.call.id).unwrap().unwrap();
+        let sequence = saved.request.show.unwrap().sequence;
+        assert_eq!(owned.sequence, Some(sequence));
+        assert!(sequence < question.seq);
     }
 
     #[tokio::test]
