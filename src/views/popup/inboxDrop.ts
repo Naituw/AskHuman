@@ -50,7 +50,7 @@ export type DropReport =
    */
   | { kind: "turned_away"; reason: "no_paths" | "on_preview" | "not_accepting" | "busy" | "own_drag_out" | "no_target"; paths: string[]; id: string | null; target: DropLogTarget; own?: boolean };
 
-/** What is under the pointer. A card is only ever a target in the vertical layout, where every question is one. */
+/** What is under the pointer. A card is a note on a multi-card page or one question in the vertical layout. */
 export type DropHit =
   | { kind: "row"; id: string }
   | { kind: "card"; id: string; question: number }

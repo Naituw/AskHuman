@@ -6,7 +6,7 @@ import { usePopupContext } from "./context";
 import type { NoteMemberAttrs } from "./noteGroupLink";
 
 defineProps<{
-  memberAttrs?: NoteMemberAttrs;
+  memberAttrs?: NoteMemberAttrs | { "data-note-drop-member": string };
   toolsEndRow?: string;
 }>();
 
@@ -45,7 +45,7 @@ const {
 
 <template>
   <!-- On a note group page the card's head says it. -->
-  <div v-if="isNote && !memberAttrs" class="note-tag" data-find-skip>
+  <div v-if="isNote && !(memberAttrs && 'data-note-member' in memberAttrs)" class="note-tag" data-find-skip v-bind="memberAttrs">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
     {{ t("popup.note.tag") }}
   </div>

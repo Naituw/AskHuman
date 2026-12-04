@@ -1184,7 +1184,7 @@ mark.popup-find-hit-current,
    （hover 会随滚轮把卡片移到光标下而乱跳）；也**不再有常驻**底色块/竖条（旧版常驻大色块 + 左侧蓝条会随焦点搬家）。
    上一个/下一个/⌘[/⌘]/⌘↵ 跳转时用 `.q-card::before` 给整题「闪一下」（圆角、accent 淡底），一次性 opacity
    1→0 渐隐（加 `.flash` 类触发，见 script flashCard）。 */
-.q-card::before, .ng-reply[data-drop-label]::before {
+.q-card::before, .question-pane[data-drop-label]::before {
   content: "";
   position: absolute;
   /* 上/右/下维持不变（勿覆盖题间分割线）；只把**左边**外扩到 -9px：比 -6px 多一点蓝、又不贴窗口边框（留 ~7px 呼吸位）。 */
@@ -1204,14 +1204,14 @@ mark.popup-find-hit-current,
   animation: q-flash 0.55s ease-out;
 }
 /* 拖拽悬停：复用闪光层做常显高亮 + 虚线描边，指明附件会落进哪一题（松手即消失）。 */
-.q-card.drop-target::before, .ng-reply[data-drop-label]::before {
+.q-card.drop-target::before, .question-pane[data-drop-label]::before {
   opacity: 1;
   outline: 1.5px dashed color-mix(in srgb, var(--accent) 60%, transparent);
   outline-offset: -1.5px;
 }
 /* In the inbox the card also names its question in a pill (the page sets the label only there). */
-.ng-reply[data-drop-label] { position: relative; }
-:is(.q-card, .ng-reply)[data-drop-label]::after {
+.question-pane[data-drop-label] { position: relative; }
+:is(.q-card, .question-pane)[data-drop-label]::after {
   content: attr(data-drop-label);
   position: absolute;
   z-index: 3;
@@ -1227,7 +1227,7 @@ mark.popup-find-hit-current,
   font-weight: 600;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 6px 18px rgb(0 0 0 / 28%);
 }
-.ng-reply[data-drop-label]::after { top: calc(100% + 4px); }
+.question-pane[data-drop-label]::after { top: calc(100% + 4px); }
 /* Files dragged over the answer area of an inbox request (docs/specs/popup-inbox-collapse.md R15): a dashed frame
    with a pill says where they will go. `.popup-main` is a containing block (container-type), so this hugs the answer
    area and leaves an attachment preview beside it out. */
