@@ -1,6 +1,6 @@
 // The note group page as the user works with it (docs/specs/agent-note-groups.md H4–H14; docs/plans/agent-note-groups.md P2 and
 // P3): the reply slot of each card and its three states, the one footer, sending the page note by note, and a note that
-// leaves or arrives while the page is open. It runs the real inbox with the real forms, like `PopupView.noteGroup.test.ts`
+// leaves or arrives while the page is open. It runs the real inbox with the real forms, like `PopupView.notesPage.test.ts`
 // (the feasibility items of P0), whose harness it follows.
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
@@ -70,7 +70,7 @@ interface Sent {
   wake?: boolean;
 }
 
-describe("a note group page at work", () => {
+describe("a request page at work", () => {
   const wrappers: VueWrapper[] = [];
   let items: PopupInboxRequest[];
   /** How the host answers a send: a note listed here is turned away with that message. */

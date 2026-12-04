@@ -3,7 +3,7 @@ import {
   arrive, browse, collapseRequests, collapseWindow, defaultOpenTarget, emptyState, finish, markSecondary, orderedRequests, putAway, unmark,
   type CollapseRequest, type InboxState, type Outcome,
 } from "./inboxCollapse";
-import { groupPages } from "./noteGroups";
+import { groupPages } from "./requestPageProjection";
 import { note, question, PROJECT } from "./pageProjection.testkit";
 import type { PopupInboxRequest } from "../../lib/types";
 

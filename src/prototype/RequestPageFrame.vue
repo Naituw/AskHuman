@@ -7,13 +7,13 @@
 import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
-import { groupPages } from "../views/popup/noteGroups";
+import { groupPages } from "../views/popup/requestPageProjection";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import type { PopupInboxRequest } from "../lib/types";
 import { inboxKind } from "../views/popup/inboxQueue";
 import { NOTES, QUESTION, REPLY_TEXT, readParams, sidebarRequests } from "./requestPageMock";
 import "./replyMenu.css";
-import "./noteGroup.css";
+import "./requestPageCards.css";
 import "./requestPage.css";
 
 const params = readParams();

@@ -10,7 +10,7 @@ import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
 import { inboxKind, inboxTitle } from "./inboxQueue";
-import type { PageRow, ProjectRows } from "./noteGroups";
+import type { PageRow, ProjectRows } from "./requestPageProjection";
 import type { InboxMotion } from "./inboxTransition";
 
 const props = defineProps<{

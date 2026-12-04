@@ -7,9 +7,9 @@ import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
 
 const { t } = useI18n();
-const { noteGroup } = usePopupContext();
-const list = noteGroup!.noteList;
-const sending = noteGroup!.sending;
+const { pageLink } = usePopupContext();
+const list = pageLink!.noteList;
+const sending = pageLink!.sending;
 
 const menuEl = ref<HTMLElement | null>(null);
 /** Each card's notes with the place of its first row in the whole list: the highlighted row is counted over every card's. */

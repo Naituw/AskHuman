@@ -8,7 +8,7 @@ import TodoAddRow from "./TodoAddRow.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 import { optionDisplayText } from "./optionDisplay";
 
-import type { NoteMemberAttrs } from "./noteGroupLink";
+import type { NoteMemberAttrs } from "./pageMemberLink";
 
 defineProps<{ memberAttrs?: NoteMemberAttrs; dockTargetId?: string }>();
 const { t } = useI18n();

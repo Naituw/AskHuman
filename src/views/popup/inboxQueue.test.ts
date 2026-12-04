@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./inboxQueue";
-import { groupPages } from "./noteGroups";
+import { groupPages } from "./requestPageProjection";
 import { note, question, PROJECT } from "./pageProjection.testkit";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
   return { requestId: id, project, sequence, lang: "en", source: "Codex", createdAtMs: 1,

@@ -5,15 +5,15 @@ import {
   noteMemberOf,
   REPLY_PRIMARY,
   type NoteAction,
-  type NoteGroupLink,
-  type NoteGroupNoteList,
-  type NoteGroupPort,
-} from "./noteGroupLink";
-import type { PageProjection } from "./noteGroups";
+  type PageMemberLink,
+  type PageAnnotationList,
+  type PageMemberPort,
+} from "./pageMemberLink";
+import type { PageProjection } from "./requestPageProjection";
 import { useMixedPageSend, type MixedSendPlan } from "./useMixedPageSend";
 import type { DiscardSummary } from "./mixedPageCancel";
 
-export function useNoteGroup(deps: {
+export function useRequestPage(deps: {
   projection: Readonly<Ref<PageProjection>>;
   /** The request whose page is shown. */
   active: Readonly<Ref<string | null>>;
@@ -45,8 +45,8 @@ export function useNoteGroup(deps: {
   const members = computed<readonly string[]>(() => (page.value?.noteIds ?? []).filter(deps.ready));
 
   // Reactive, because the page's footer and lists follow whichever cards have registered.
-  const ports = shallowReactive(new Map<string, NoteGroupPort>());
-  const links = new Map<string, NoteGroupLink>();
+  const ports = shallowReactive(new Map<string, PageMemberPort>());
+  const links = new Map<string, PageMemberLink>();
   const notePort = (id: string) => { const port = ports.get(id); return port?.kind === "note" ? port : undefined; };
   const portsOf = () => members.value.flatMap(id => { const port = notePort(id); return port ? [{ id, port }] : []; });
   const annotationPorts = () => (page.value?.memberIds ?? []).flatMap(id => {
@@ -258,12 +258,12 @@ export function useNoteGroup(deps: {
   const listOpen = ref(false);
   const listIndex = ref(0);
   let listReturnFocus: HTMLElement | null = null;
-  const noteGroups = computed(() => annotationPorts().flatMap(({ id, port }) => {
+  const annotationGroups = computed(() => annotationPorts().flatMap(({ id, port }) => {
     const notes = port.state.notes.value;
     return notes.length ? [{ id, heading: port.state.heading.value, notes }] : [];
   }));
-  const noteCount = computed(() => noteGroups.value.reduce((sum, group) => sum + group.notes.length, 0));
-  const noteRows = computed(() => noteGroups.value.flatMap(group => group.notes.map(note => ({ id: group.id, note: note.id }))));
+  const noteCount = computed(() => annotationGroups.value.reduce((sum, group) => sum + group.notes.length, 0));
+  const noteRows = computed(() => annotationGroups.value.flatMap(group => group.notes.map(note => ({ id: group.id, note: note.id }))));
 
   function closeList(restore = true) {
     if (!listOpen.value) return;
@@ -280,8 +280,8 @@ export function useNoteGroup(deps: {
     listIndex.value = 0;
     listOpen.value = true;
   }
-  const noteList: NoteGroupNoteList = {
-    groups: noteGroups,
+  const noteList: PageAnnotationList = {
+    groups: annotationGroups,
     count: noteCount,
     open: listOpen,
     index: listIndex,
@@ -404,7 +404,7 @@ export function useNoteGroup(deps: {
     stopSpeech,
   };
 
-  function linkFor(id: string): NoteGroupLink {
+  function linkFor(id: string): PageMemberLink {
     let link = links.get(id);
     if (link) return link;
     link = {

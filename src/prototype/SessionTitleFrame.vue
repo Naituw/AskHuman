@@ -7,7 +7,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
-import { groupPages } from "../views/popup/noteGroups";
+import { groupPages } from "../views/popup/requestPageProjection";
 import SessionIcon from "../components/SessionIcon.vue";
 import { readParams, sidebarRequests, type Variant } from "./sessionTitleMock";
 import "./sessionTitle.css";

@@ -1,5 +1,5 @@
 import type { PopupInit } from "../lib/types";
-import { installLiveMock, makeNote, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, makeNote, type LiveParams } from "./requestPageLiveMock";
 
 export function installAppearanceVerificationMock(params: LiveParams, query: URLSearchParams) {
   const language = query.get("lang") === "en" ? "en" : "zh";

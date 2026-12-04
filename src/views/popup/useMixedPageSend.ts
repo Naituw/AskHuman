@@ -1,6 +1,6 @@
 import type { Ref } from "vue";
-import type { NoteGroupPort, SendIntent } from "./noteGroupLink";
-import type { PageRow } from "./noteGroups";
+import type { PageMemberPort, SendIntent } from "./pageMemberLink";
+import type { PageRow } from "./requestPageProjection";
 
 export interface MixedSendPlan {
   askId: string;
@@ -13,7 +13,7 @@ export function useMixedPageSend(deps: {
   row: () => PageRow | null;
   pending: (id: string) => boolean;
   ready: (id: string) => boolean;
-  port: (id: string) => NoteGroupPort | undefined;
+  port: (id: string) => PageMemberPort | undefined;
   begin: (plan: MixedSendPlan) => void;
   end: (outcome: "all" | "stopped") => void;
   failed: (id: string, reason: "member" | "answer") => void;
@@ -32,7 +32,7 @@ export function useMixedPageSend(deps: {
     if (question.answersIntent(intent)) return noteIds;
   }
 
-  function canUse(id: string, port: NoteGroupPort) {
+  function canUse(id: string, port: PageMemberPort) {
     return deps.ready(id) && !port.state.submitting.value && !port.state.picturesPending.value;
   }
 

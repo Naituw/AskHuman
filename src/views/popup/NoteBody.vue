@@ -10,7 +10,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import AnswerComposer from "./AnswerComposer.vue";
 import MessageSection from "./MessageSection.vue";
-import NoteGroupCardHead from "./NoteGroupCardHead.vue";
+import PageCardHead from "./PageCardHead.vue";
 import { usePopupContext } from "./context";
 
 const props = defineProps<{
@@ -22,29 +22,29 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { noteGroup, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropCardLabel } = usePopupContext();
+const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropCardLabel } = usePopupContext();
 
 const state = computed(() => {
   if (!props.grouped) return undefined;
-  return noteGroup!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
+  return pageLink!.openId.value === id.value ? "typing" : noteReplyFilled.value ? "waiting" : "quiet";
 });
-const mixedPage = computed(() => noteGroup?.mixedPage.value === true);
+const mixedPage = computed(() => pageLink?.mixedPage.value === true);
 // A note on the waiting page owns its drop surfaces even while it keeps its singleton layout.
 const memberAttrs = computed(() => props.grouped ? {
   "data-note-member": id.value,
-  "data-sent": noteGroup!.sent.value.has(id.value) ? "" : undefined,
-} : mixedPage.value && noteGroup!.onNotePage.value ? { "data-note-drop-member": id.value } : undefined);
+  "data-sent": pageLink!.sent.value.has(id.value) ? "" : undefined,
+} : mixedPage.value && pageLink!.onNotePage.value ? { "data-note-drop-member": id.value } : undefined);
 const endRow = computed(() => props.grouped && props.last ? "" : undefined);
 const toolsEndRow = computed(() => state.value === "quiet" && messageText.value.trim() ? endRow.value : undefined);
 const words = computed(() => inputByQ.value[0] ?? "");
 const hasWords = computed(() => words.value.trim().length > 0);
 
 watch(() => props.grouped, grouped => {
-  if (grouped && mixedPage.value) noteGroup!.keepFocusedReply();
+  if (grouped && mixedPage.value) pageLink!.keepFocusedReply();
 });
 
-const open = () => { if (!noteReplyDisabled.value) noteGroup!.open(id.value); };
-const clear = () => noteGroup!.clear(id.value);
+const open = () => { if (!noteReplyDisabled.value) pageLink!.open(id.value); };
+const clear = () => pageLink!.clear(id.value);
 /** The press of a button acts at once; a click that is not a press (the keyboard's Enter or Space, which has no click count) does too. */
 const press = (action: () => void) => (event: MouseEvent) => {
   if (event.type === "mousedown") {
@@ -72,12 +72,12 @@ function onFocusOut(event: FocusEvent) {
   const next = event.relatedTarget;
   if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return;
   if (!document.hasFocus()) return;
-  noteGroup!.leave(id.value);
+  pageLink!.leave(id.value);
 }
 </script>
 
 <template>
-  <NoteGroupCardHead v-if="grouped" v-bind="memberAttrs" />
+  <PageCardHead v-if="grouped" v-bind="memberAttrs" />
   <MessageSection :member-attrs="memberAttrs" :tools-end-row="toolsEndRow" />
   <div
     ref="replyRoot"
@@ -135,9 +135,9 @@ function onFocusOut(event: FocusEvent) {
     <!-- Keeping the composer in one branch preserves its textarea as the page forms or dissolves mid-reply. -->
     <AnswerComposer v-if="state !== 'quiet'" :collapsible="grouped" :q-index="0" :dock-target-id="dockTargetId">
       <template #actions>
-        <button v-if="state === 'typing' && (mixedPage ? noteReplyFilled : hasWords)" class="ng-finish" type="button" @mousedown.prevent @click="noteGroup!.finish(id)">
+        <button v-if="state === 'typing' && (mixedPage ? noteReplyFilled : hasWords)" class="ng-finish" type="button" @mousedown.prevent @click="pageLink!.finish(id)">
           {{ t("popup.note.done") }}
-          <kbd v-if="!mixedPage || noteGroup!.mixedFinishId.value === id" class="sc">{{ submitKeyLabel }}</kbd>
+          <kbd v-if="!mixedPage || pageLink!.mixedFinishId.value === id" class="sc">{{ submitKeyLabel }}</kbd>
         </button>
       </template>
     </AnswerComposer>

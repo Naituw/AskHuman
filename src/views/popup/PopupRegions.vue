@@ -2,7 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { type PopupContext, type PopupMemberEntry } from "./context";
-import { noteMemberOf, type NoteMemberAttrs } from "./noteGroupLink";
+import { noteMemberOf, type NoteMemberAttrs } from "./pageMemberLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
 import { newComposerDockTargetId } from "./composerDock";
@@ -27,7 +27,7 @@ import PopupOverlays from "./PopupOverlays.vue";
 import PopupMemberPreview from "./PopupMemberPreview.vue";
 import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteBody from "./NoteBody.vue";
-import NoteGroupCardHead from "./NoteGroupCardHead.vue";
+import PageCardHead from "./PageCardHead.vue";
 import "./popup.css";
 
 const props = defineProps<{
@@ -245,7 +245,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
         <ConfirmPane v-if="member.ctx.isConfirm.value" />
         <NoteBody v-else-if="member.ctx.isNote.value" :grouped="flatNotes" :last="index === regions.length - 1" :dock-target-id="noteDockTargetId" :reply-is-entering="replyIsEntering" />
         <template v-else>
-          <NoteGroupCardHead v-if="member.memberAttrs && flatNotes" kind="ask" v-bind="member.memberAttrs" />
+          <PageCardHead v-if="member.memberAttrs && flatNotes" kind="ask" v-bind="member.memberAttrs" />
           <MessageSection :member-attrs="member.memberAttrs" />
           <QuestionCards v-if="member.ctx.verticalMode.value" :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />
           <SequentialPane v-else :member-attrs="member.memberAttrs" :dock-target-id="noteDockTargetId" />

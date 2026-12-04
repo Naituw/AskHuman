@@ -130,8 +130,8 @@ Current prototypes:
 - `popup-note-group.html` · `ios-note-group.html` — the design-round prototypes of folding one session's notes into one
   list row and one page (spec `docs/specs/agent-note-groups.md`; the images `docs/assets/agent-notes/group-*.jpg` were
   rendered from them). The popup page runs the **real** `PopupView` and `InboxSidebar` against `mockIPC`
-  (`noteGroupMock.ts`) and **injects** what the product does not have yet (the group row, the card heads, the reply
-  slots, the footer hint) into their DOM (`NoteGroupFrame.vue`, `noteGroup.css`).
+  (`notesPageMock.ts`) and **injects** what the product does not have yet (the group row, the card heads, the reply
+  slots, the footer hint) into their DOM (`NotesPageFrame.vue`, `requestPageCards.css`).
   `popup-note-group.html?scene=before|page|editing|done|two|mini&theme=light|dark&w=&h=` is one window (`before` is
   today's three rows); `variant=ghost|dock|inline` picks where the reply field sits: `ghost` (a quiet "reply to this"
   row per card) was chosen, `dock` and `inline` (with their `reply` and `pick` scenes) were rejected. `ios-note-group.html?board=flow`
@@ -139,7 +139,7 @@ Current prototypes:
   for the popup trust the real window and its vitest suites (the injected copies in `popup-note-group.html` are only the
   baseline of the images); the iPhone page is still only this mock.
 - `popup-note-group-live.html` — the same window with **nothing injected**: the real `PopupInboxView` and real cores
-  showing one session's notes as the group page (plan `docs/plans/agent-note-groups.md`; backend `noteGroupLiveMock.ts`,
+  showing one session's notes as the group page (plan `docs/plans/agent-note-groups.md`; backend `requestPageLiveMock.ts`,
   which answers the IPC calls the way the host does, so sending, failing and ending work). Use it to look at the real
   layout in a browser (jsdom has none): `?n=3&long=1&files=1&company=1&theme=dark` (`n` notes of one session, long texts
   so that the page scrolls, two attached files on note 2, another session and a question for company; `wake=2,3` makes
@@ -237,7 +237,7 @@ and input methods require separate verification.
 ### Note cards in a real browser
 
 `popup-note-group-live.html?verify` is the live prototype with a recorder for what the cards do
-(`noteGroupLiveVerification.ts`; without `verify` nothing of it is loaded). Parameters: `start=3,90` (the notes
+(`requestPageLiveVerification.ts`; without `verify` nothing of it is loaded). Parameters: `start=3,90` (the notes
 on screen at the start; numbers from 90 up belong to another session, which keeps the sidebar on screen),
 `hold=n2` (that note's `popup_init` stays pending until `__ng.releaseReady()`, a member that arrives late),
 `holdSubmit=n1` (that note's send never finishes), `controls` (a link in every note, two files on note 2 and a

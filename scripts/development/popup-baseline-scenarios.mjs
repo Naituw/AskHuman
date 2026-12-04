@@ -253,20 +253,20 @@ export function splitScenarios(lang) {
     && ${tag(questionId, zh ? "+2 留言" : "+2 notes")}`;
   const twoRows = `${count(2)} && ${visible(row(questionId))} && ${visible(row("n3"))}`;
   const groupTag = tag("n3", zh ? "留言 ×2" : "Notes ×2");
-  const noteGroup = `${visible(late)} && ${cards("n3", "n4")}`;
+  const notesPageVisible = `${visible(late)} && ${cards("n3", "n4")}`;
   return [
     { name: "question-selected", ready: `${question} && ${twoRows} && ${groupTag}`, steps: [] },
     { name: "late-single", ready: `${question} && ${twoRows}`,
       steps: [click(row("n3")), wait(`${visible(late)} && ${tag("n3", zh ? "留言" : "Note")}`)] },
     { name: "late-group", ready: `${question} && ${twoRows} && ${groupTag}`,
-      steps: [click(row("n3")), wait(noteGroup)] },
+      steps: [click(row("n3")), wait(notesPageVisible)] },
     { name: "mini-list", ready: `${question} && ${twoRows} && ${groupTag}`, cropTo: ".mini-ring",
-      steps: [click(`${mixedPane} .btn-later`), wait(`${noteGroup} && ${visible(`${late} .btn-later`)}`),
+      steps: [click(`${mixedPane} .btn-later`), wait(`${notesPageVisible} && ${visible(`${late} .btn-later`)}`),
         click(`${late} .btn-later`), wait(`${twoRows} && ${visible('.inbox-root[data-view="collapsed"][data-settled="yes"] .mini-expand')}`)] },
     { name: "newer-arrives", ready: `${question} && ${count(1)}`,
       steps: [evaluate("baselineArrive()"), wait(`${question} && ${twoRows}`)] },
-    { name: "q2-before", ready: `${noteGroup} && ${count(1)}`, steps: [] },
-    { name: "q2-after", ready: `${noteGroup} && ${count(1)}`,
+    { name: "q2-before", ready: `${notesPageVisible} && ${count(1)}`, steps: [] },
+    { name: "q2-after", ready: `${notesPageVisible} && ${count(1)}`,
       steps: [evaluate("baselineArrive()"), wait(`${count(1)} && ${visible(row("q2"))} && ${cards("n3", "n4", "q2")}`)] },
   ];
 }

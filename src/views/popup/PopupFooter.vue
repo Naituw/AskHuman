@@ -5,7 +5,7 @@ import { primaryShortcutLabel } from "../../lib/platform";
 import type { PopupMemberEntry } from "./context";
 import AnnotationChip from "./AnnotationChip.vue";
 import MemberProvider from "./MemberProvider.vue";
-import NoteGroupAnnotationChip from "./NoteGroupAnnotationChip.vue";
+import PageAnnotationChip from "./PageAnnotationChip.vue";
 import NoteWakeConfirm from "./NoteWakeConfirm.vue";
 import PopupLaterButton from "./PopupLaterButton.vue";
 import QuickReplyMenu from "./QuickReplyMenu.vue";
@@ -18,7 +18,7 @@ const action = computed(() => props.member?.contexts.ctx);
 const note = computed(() => {
   const ctx = action.value;
   if (!ctx?.isNote.value) return null;
-  const group = ctx.noteGroup?.onNotePage.value ? ctx.noteGroup : null;
+  const group = ctx.pageLink?.onNotePage.value ? ctx.pageLink : null;
   const kind = group ? group.action.value : ctx.noteAction.value;
   const busy = group ? group.sending.value : ctx.submitting.value;
   return {
@@ -129,7 +129,7 @@ function pressPrimary(event: MouseEvent) {
       <PopupLaterButton :busy="question?.mixedPageSending.value" />
       <span class="spacer"></span>
       <QuickReplyMenu v-if="question" />
-      <NoteGroupAnnotationChip v-if="note?.group || question?.mixedSend.value" />
+      <PageAnnotationChip v-if="note?.group || question?.mixedSend.value" />
       <AnnotationChip v-else-if="note || question" />
       <button v-if="question && navigation" class="btn" type="button"
         :disabled="question.submitting.value || !question.canGoPrev.value" @mousedown.prevent @click="question.goPrev">

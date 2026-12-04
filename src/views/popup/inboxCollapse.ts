@@ -3,7 +3,7 @@
 // Kept free of Vue and Tauri so it can be tested without a window. Ordering reuses inboxQueue (D6).
 import type { PopupInboxRequest } from "../../lib/types";
 import { compareInboxPosition, inboxGroups, nextInboxRequest } from "./inboxQueue";
-import type { PageProjection } from "./noteGroups";
+import type { PageProjection } from "./requestPageProjection";
 
 export type View = "expanded" | "collapsed";
 

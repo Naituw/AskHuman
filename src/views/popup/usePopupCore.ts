@@ -91,8 +91,8 @@ import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
 import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
-import { memberFindPrefix, noteMemberOf, type NoteGroupLink, type SendIntent, type SubmitResult } from "./noteGroupLink";
-import { noteCardTime, noteExcerpt } from "./noteGroupText";
+import { memberFindPrefix, noteMemberOf, type PageMemberLink, type SendIntent, type SubmitResult } from "./pageMemberLink";
+import { noteCardTime, noteExcerpt } from "./noteCardText";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -185,7 +185,7 @@ export interface PopupScope {
    * Present while the note groups are enabled: how this request relates to the note group page (docs/specs/agent-note-groups.md).
    * On that page every member's card is live, so `active` is true for them all, and the representative handles the window's input.
    */
-  group?: NoteGroupLink;
+  group?: PageMemberLink;
   groupKind?: "note" | "ask";
   batchError?: Readonly<Ref<string | undefined>>;
   mixedPageSending?: Readonly<Ref<boolean>>;
@@ -3414,7 +3414,7 @@ export function usePopupCore(scope?: PopupScope) {
     fileRef,
     contentRef,
     // Note group page: this card's place in it (see `scope.group`), and what its head, reply slot and footer read
-    noteGroup: scope?.group,
+    pageLink: scope?.group,
     createdAtMs,
     hasAnyContent,
     noteReplyFilled,

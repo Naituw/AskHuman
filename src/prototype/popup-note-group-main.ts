@@ -4,7 +4,7 @@ import "../styles/base.css";
 import "../styles/controls.css";
 import { i18n, applyLanguage } from "../i18n";
 import { applyTheme } from "../lib/theme";
-import { installMock, readParams } from "./noteGroupMock";
+import { installMock, readParams } from "./notesPageMock";
 
 // The mock backend must be in place before the popup core asks for its init payload.
 const params = readParams();
@@ -14,6 +14,6 @@ root.classList.add("rp-frame", "macos");
 applyTheme(params.theme);
 applyLanguage("zh");
 
-void import("./NoteGroupFrame.vue").then(({ default: Frame }) => {
+void import("./NotesPageFrame.vue").then(({ default: Frame }) => {
   createApp(Frame).use(i18n).mount("#app");
 });

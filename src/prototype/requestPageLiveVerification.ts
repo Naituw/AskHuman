@@ -1,7 +1,7 @@
 import { effectScope, watch, type App, type ComponentPublicInstance } from "vue";
 import type { PopupContext, PopupContexts } from "../views/popup/context";
 import MemberProvider from "../views/popup/MemberProvider.vue";
-import { installLiveMock, makeNote, type LiveParams } from "./noteGroupLiveMock";
+import { installLiveMock, makeNote, type LiveParams } from "./requestPageLiveMock";
 
 export function installVerificationMock(params: LiveParams, query: URLSearchParams) {
   const held = query.get("hold");
@@ -102,7 +102,7 @@ export function observeMembers(app: App) {
     readState: (id: string) => {
       const { ctx } = members.get(id)!;
       return {
-        model: readCommitted(id), openId: ctx.noteGroup?.openId.value ?? null,
+        model: readCommitted(id), openId: ctx.pageLink?.openId.value ?? null,
         current: ctx.current.value, allViewed: ctx.allViewed.value, scrolled: ctx.scrolled.value,
         owner: ctx.composerOwnerQ.value, docked: ctx.dockedComposerQ.value,
       };

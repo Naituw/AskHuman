@@ -3,7 +3,7 @@ import { popupInboxActivate, popupShowWindow } from "../../lib/ipc";
 import type { PopupInboxRequest } from "../../lib/types";
 import type { View } from "./inboxCollapse";
 import { emptyVisitRegistry, reconcileVisitKeys, type VisitRegistry } from "./inboxVisits";
-import type { HeldPage, PageProjection, PageRow } from "./noteGroups";
+import type { HeldPage, PageProjection, PageRow } from "./requestPageProjection";
 
 export interface HostDeclaration {
   visitKey: string;

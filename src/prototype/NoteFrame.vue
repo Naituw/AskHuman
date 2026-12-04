@@ -7,7 +7,7 @@
 import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import PopupView from "../views/PopupView.vue";
 import InboxSidebar from "../views/popup/InboxSidebar.vue";
-import { groupPages } from "../views/popup/noteGroups";
+import { groupPages } from "../views/popup/requestPageProjection";
 import type { PopupInboxRequest } from "../lib/types";
 import { i18n } from "../i18n";
 import { addAnnotation } from "./annotationDrive";
