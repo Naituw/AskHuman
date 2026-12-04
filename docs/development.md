@@ -277,6 +277,7 @@ node scripts/development/popup-request-page-verify-appearance.mjs      # questio
 node scripts/development/popup-request-page-verify-footer.mjs          # slow question, key caps, sending lock, per-card annotations, footer geometry (filters: slow, editing, sending, multi, annotations, geometry)
 node scripts/development/popup-request-page-verify-input.mjs           # paste destination, Esc order, find hits, refusal prompt
 node scripts/development/popup-request-page-verify-drop.mjs            # drop destinations, aim highlight, refusals (optional scenario filter)
+node scripts/development/popup-request-page-verify-preview-close.mjs   # closing the attachment preview: the focus goes back to the opener, the page stays where the reader scrolled to (optional filter: question, group)
 node scripts/development/popup-note-group-verify-motion.mjs            # entry animation frame by frame
 node scripts/development/popup-note-group-verify-a11y.mjs              # Tab order, AX tree, skip link (POPUP_A11Y_SHOTS=DIR keeps screenshots)
 POPUP_E4_OUT=DIR node scripts/development/popup-request-page-verify-batches.mjs   # outcome matrix of a whole-page send / cancel against a host fixture that releases responses and terminal events separately

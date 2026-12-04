@@ -49,6 +49,10 @@ function key(el: HTMLElement, value: string, extra: KeyboardEventInit = {}) {
   el.dispatchEvent(event); return event;
 }
 async function settle() { for (let i=0; i<30; i++) await Promise.resolve(); }
+function focusInsidePreview() {
+  const panel = document.createElement("div"); panel.className = "attachment-preview";
+  const close = document.createElement("button"); panel.appendChild(close); document.body.appendChild(panel); close.focus();
+}
 describe("same-window attachment activation", () => {
   beforeEach(() => {
     vi.clearAllMocks(); mocks.listeners.clear(); document.body.replaceChildren(); mocks.platform.value = "mac";
@@ -146,6 +150,29 @@ describe("same-window attachment activation", () => {
     expect(state.selectedFile.value).toBe(0);
     expect(state.handleAttachmentKey(key(editor, "Escape"))).toBe(true);
     expect(state.selectedFile.value).toBeNull(); expect(document.activeElement).toBe(editor);
+  });
+  it("returns the focus to the attachment that opened the preview without scrolling the page to it", async () => {
+    const { state, elements } = setup(); state.selectFile(1); await settle();
+    focusInsidePreview();
+    const focus = vi.spyOn(elements[1], "focus");
+    state.stopPreview(); await settle();
+    expect(focus).toHaveBeenCalledTimes(1); expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(elements[1]);
+    state.disposeAttachments();
+  });
+  it("returns the focus to the reply image that opened the preview without scrolling the page to it", async () => {
+    const thumb = document.createElement("button"); document.body.appendChild(thumb);
+    const replies = ref([[{ data: "0", mediaType: "image/png" }]]);
+    const state = useAttachments({
+      attachments: computed(() => []), requestId: computed(() => "request-1"), replyImages: replies, replyImageElement: () => thumb,
+    });
+    state.selectReplyImage(0, 0); await settle();
+    focusInsidePreview();
+    const focus = vi.spyOn(thumb, "focus");
+    state.stopPreview(); await settle();
+    expect(focus).toHaveBeenCalledTimes(1); expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(thumb);
+    state.disposeAttachments();
   });
   it("leaves IME and modified keys alone", () => {
     const { state, elements } = setup(); state.selectFile(0);

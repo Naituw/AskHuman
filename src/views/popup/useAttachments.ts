@@ -159,7 +159,11 @@ export function useAttachments(deps: {
       ? deps.replyImageElement?.(reply.questionIndex.value, reply.index.value)
       : null;
     preview.stopPreview(finalizing);
-    if (returnFocus) { if (replyTarget) replyTarget.focus(); else if (i !== null) attRefs.value[i]?.focus(); }
+    // The focus goes back to the opener, but the page stays where the reader scrolled to while the preview was open.
+    if (returnFocus) {
+      if (replyTarget) replyTarget.focus({ preventScroll: true });
+      else if (i !== null) attRefs.value[i]?.focus({ preventScroll: true });
+    }
   }
   function onBackgroundClick(_: MouseEvent) { /* Reading remains active while answering. */ }
   function handleAttachmentKey(e: KeyboardEvent): boolean {
