@@ -452,7 +452,7 @@ struct SessionRequestPage: View {
         guard let current = store.noteVisit(for: visit.id), let owner = current.newest, !store.isSubmittingPage(current.id) else { return }
         switch store.primaryMode(for: current, picker: store.projectPicker(for: current.id), busy: busy, ended: ended) {
         case .finishReply:
-            PageEditing.commit()
+            PageEditing.resign()
             store.collapseNoteSlot()
             focused = nil
             return

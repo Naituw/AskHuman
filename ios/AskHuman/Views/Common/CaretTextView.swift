@@ -30,7 +30,7 @@ struct CaretTextView: UIViewRepresentable {
         context.coordinator.parent = self
         configure(view)
         // Reassigning text during composition cancels the input method's marked range.
-        if view.text != text, view.markedTextRange == nil {
+        if !context.coordinator.isPublishingText, view.text != text, view.markedTextRange == nil {
             view.text = text
             view.invalidateIntrinsicContentSize()
         }
@@ -69,9 +69,18 @@ struct CaretTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: CaretTextView
+        /// True while the native text is being written to the binding. Observation can render synchronously from `willSet`,
+        /// while the model still holds the previous edit; that render must not write the stale text back into the editor.
+        private(set) var isPublishingText = false
         private var focusUpdateQueued = false
         private var focusEnabled = true
         init(_ parent: CaretTextView) { self.parent = parent }
+
+        private func publishText(of textView: UITextView) {
+            isPublishingText = true
+            parent.text = textView.text
+            isPublishingText = false
+        }
 
         func synchronizeFocus(in view: InlineTextView, enabled: Bool) {
             focusEnabled = enabled
@@ -104,7 +113,7 @@ struct CaretTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             if let mark = parent.markedReply {
-                parent.text = textView.text
+                publishText(of: textView)
                 mark.wrappedValue = false
             }
             if parent.focused.wrappedValue { parent.focused.wrappedValue = false }
@@ -112,7 +121,7 @@ struct CaretTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            parent.text = textView.text
+            publishText(of: textView)
             textView.invalidateIntrinsicContentSize()
             (textView as? InlineTextView)?.updatePlaceholder()
             parent.markedReply?.wrappedValue = textView.markedTextRange != nil
