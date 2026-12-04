@@ -4,7 +4,7 @@ import { disableAnchoring, observeScrollWrites } from "./popup-note-group-verify
 
 function prepareReading(position) {
   const content = verify.content();
-  const note = content.querySelector(".note-message");
+  const note = [...content.querySelectorAll(".note-message")].at(-1);
   // Keep focus on a persistent control without making the inactive reply dock.
   const focused = content.querySelector(".msg-tools button");
   focused.focus({ preventScroll: true });
@@ -45,6 +45,19 @@ function prepareReading(position) {
   };
 }
 
+function watchPromotionFooter() {
+  const footer = verify.visit().querySelector(".popup-main > .footer");
+  const action = footer.querySelector(".note-send");
+  const label = [...action.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim());
+  verify.readPromotionFooter = () => ({
+    sameFooter: verify.visit().querySelector(".popup-main > .footer") === footer,
+    sameAction: action.parentElement === footer,
+    sameLabel: label.parentElement === action,
+    label: label.nodeValue.trim(),
+    disabled: action.disabled,
+  });
+}
+
 function checkReading(before, held, ready, label, lateNote) {
   for (const snapshot of [before, held, ready]) {
     assert.ok(snapshot.sameContent && snapshot.sameText, `${label}: reading nodes replaced`);
@@ -72,44 +85,70 @@ await runVerification(async client => {
   for (const motion of ["reduce", "no-preference"]) {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
     for (const anchoring of ["auto", "none"]) {
-      for (const [kind, hold, action, readyCard] of [
+      for (const [kind, hold, action, readyCard, start = "2,90"] of [
         ["tall", "q1", "__ng.addQuestion(1)", '.q-card[data-note-member="q1"][data-q-index="7"]'],
         ["short", "q1", "__ng.addQuestion(1)", '.question-pane[data-note-member="q1"]'],
         ["late-note", "n4", "__ng.add(4)", '.ng-head[data-note-member="n4"]'],
+        ["multi-tall", "q1", "__ng.addQuestion(1)", '.q-card[data-note-member="q1"][data-q-index="7"]', "1,2,3,90"],
+        ["multi-short", "q1", "__ng.addQuestion(1)", '.question-pane[data-note-member="q1"]', "1,2,3,90"],
+        ["multi-tall-ready", null, "__ng.addQuestion(1)", '.q-card[data-note-member="q1"][data-q-index="7"]', "1,2,3,90"],
+        ["multi-short-ready", null, "__ng.addQuestion(1)", '.question-pane[data-note-member="q1"]', "1,2,3,90"],
       ]) {
         if (fixture && kind !== fixture) continue;
-        for (const position of kind === "late-note" ? ["bottom"] : ["bottom", "middle", "top"]) {
+        const multi = kind.startsWith("multi-");
+        const short = kind.includes("short");
+        for (const position of multi || kind === "late-note" ? ["bottom"] : ["bottom", "middle", "top"]) {
           const label = `${kind}/${position}/${anchoring}/${motion}`;
           // The bystander keeps the sidebar present and the main column the same width.
           const url = new URL("prototype/popup-note-group-live.html", base);
-          url.search = new URLSearchParams({ verify: "", mixed: "", start: "2,90", paragraphs: "60", hold,
-            ...(kind === "short" ? { questionCount: "1" } : {}) });
+          url.search = new URLSearchParams({ verify: "", mixed: "", start, paragraphs: "60",
+            ...(hold ? { hold } : {}), ...(short ? { questionCount: "1" } : {}) });
           await navigate(url.href);
-          await wait("settled initial note", `verify.visit()?.dataset.inboxRequest === "n2" && ${layoutFinished}
+          await wait("settled initial notes", `verify.visit()?.dataset.inboxRequest === "n${start.split(",")[0]}" && ${layoutFinished}
+            && verify.content().querySelectorAll(".note-message").length === ${start.split(",").length - 1}
             && verify.content().querySelectorAll(".note-message p").length >= 60 && verify.content().querySelector(".todo-section")`);
           if (anchoring === "none") await disableAnchoring(client);
           await evaluate(`(${prepareReading})(${JSON.stringify(position)})`);
           await paint();
           await evaluate("verify.armReading()");
           const before = await evaluate("verify.readReading()");
+          if (multi) await evaluate(`(${watchPromotionFooter})()`);
           assert.equal(await evaluate("getComputedStyle(verify.content()).overflowAnchor"), anchoring, label);
           if (position === "bottom") assert.equal(before.scrollTop, before.max, label);
           await evaluate(action);
-          await wait("held init and host layout", `__ng.calls.some(c => c.command === "popup_init" && c.args.requestId === "${hold}")
-            && ${layoutFinished} && ${kind === "late-note" ? "true" : 'verify.content().querySelector(".question-status[role=status]")'}`);
-          await paint();
-          const held = await evaluate("verify.readReading()");
-          await evaluate("__ng.releaseReady()");
+          let held = before;
+          const footers = [];
+          if (hold) {
+            await wait("held init and host layout", `__ng.calls.some(c => c.command === "popup_init" && c.args.requestId === "${hold}")
+              && ${layoutFinished} && ${kind === "late-note" ? "true" : 'verify.content().querySelector(".question-status[role=status]")'}`);
+            await paint();
+            held = await evaluate("verify.readReading()");
+            if (multi) footers.push(await evaluate("verify.readPromotionFooter()"));
+            await evaluate("__ng.releaseReady()");
+          }
           await wait("member ready and entry motion finished", `verify.content().querySelector(${JSON.stringify(readyCard)})
             && ${layoutFinished} && !verify.content().getAnimations({ subtree: true }).some(a => a.playState === "running" && Number.isFinite(a.effect.getComputedTiming().endTime))`);
           await paint();
           const ready = await evaluate("verify.readReading()");
+          if (multi) footers.push(await evaluate("verify.readPromotionFooter()"));
           const shifts = [held.y - before.y, ready.y - before.y];
           const impossible = [held, ready].map(({ y, scrollTop, max }) => y - before.y + scrollTop).map((ideal, i) =>
             ideal < -0.5 || ideal > [held.max, ready.max][i] + 0.5);
-          console.log(JSON.stringify({ label, shifts, impossible, before, held, ready }));
+          console.log(JSON.stringify({ label, shifts, impossible, before, held, ready, ...(multi ? { footers } : {}) }));
           try {
             checkReading(before, held, ready, label, kind === "late-note");
+            if (multi) {
+              for (const snapshot of footers) {
+                assert.ok(snapshot.sameFooter && snapshot.sameAction && snapshot.sameLabel,
+                  `${label}: the footer, its action, and the action's text must survive promotion`);
+              }
+              assert.ok(shifts.every(shift => Math.abs(shift) <= 0.5), label);
+              if (hold) {
+                assert.equal(footers[0].disabled, true, label);
+                assert.equal(footers[0].label, short ? "发送" : "提交", label);
+              }
+              assert.equal(footers.at(-1).label, short ? "发送" : "下一个", label);
+            }
             if (kind === "late-note") {
               const heads = snapshot => snapshot.roots.filter(([classes]) => classes === "ng-head").map(([, id]) => id);
               assert.deepEqual(heads(held), ["n2"], label);

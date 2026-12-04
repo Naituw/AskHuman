@@ -289,13 +289,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
       </MemberProvider>
     </template>
     <template #footer>
-      <MemberProvider v-if="actionRepresentative" :key="actionRepresentative.id" :contexts="actionRepresentative.contexts">
-        <PopupFooter />
-      </MemberProvider>
-      <div v-else-if="waitingForQuestion" class="footer" data-tauri-drag-region>
-        <span class="spacer"></span>
-        <button class="btn btn-primary" type="button" disabled>{{ t(questionIsMulti ? "common.submit" : "popup.send") }}</button>
-      </div>
+      <PopupFooter v-if="actionRepresentative || waitingForQuestion" :member="actionRepresentative" :question-is-multi="questionIsMulti" />
     </template>
     <template #preview>
       <MemberProvider v-if="previewOwnerId != null || face" :key="previewOwner.id" :contexts="previewOwner.contexts">

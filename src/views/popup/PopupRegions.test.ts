@@ -27,6 +27,7 @@ function init(id: string): PopupInit {
 function createMember(id: string): PopupMemberEntry {
   const scope: PopupScope = {
     requestId: id, active: ref(id === "A"), blocked: ref(false), ready: vi.fn(), close: vi.fn(), draft: vi.fn(),
+    markLater: vi.fn(),
     preview: async () => ({ revision: 1, side: "closed", mainWidth: 560, mainHeight: 620 }),
   };
   return { id, contexts: createPopupContexts(scope), scope };
@@ -107,14 +108,28 @@ it("keeps surviving cards and their focused editor in place as members and the r
   expectCards("A", "B", "D");
 
   const memberNodes = () => wrapper.findAll(".question-pane, input[type=file], .an-layer").map(node => node.element);
-  const representativeNodes = () => [".navbar", ".composer-dock", ".footer"].map(selector => wrapper.get(selector).element);
+  const footer = () => wrapper.get(".footer");
+  const primaryButton = () => wrapper.get(".footer > .btn-primary").element;
+  const representativeNodes = () => {
+    const footerControls = Array.from(footer().element.children).filter(node => node !== primaryButton());
+    expect(footerControls).toContain(footer().get("button:first-child").element);
+    expect(footerControls).toContain(footer().get(".btn-later").element);
+    return [wrapper.get(".navbar").element, wrapper.get(".composer-dock").element, ...footerControls];
+  };
   const beforeMembers = memberNodes();
   const beforeRepresentative = representativeNodes();
+  const beforeFooter = footer().element;
+  const beforePrimary = primaryButton();
   representativeId.value = "B";
   await flushPromises();
   expectCards("A", "B", "D");
   memberNodes().forEach((node, index) => expect(node).toBe(beforeMembers[index]));
-  representativeNodes().forEach((node, index) => expect(node).not.toBe(beforeRepresentative[index]));
+  // The visit keeps its footer and primary button. The navbar, composer dock and all member-owned footer controls are replaced.
+  expect(footer().element).toBe(beforeFooter);
+  expect(primaryButton()).toBe(beforePrimary);
+  const afterRepresentative = representativeNodes();
+  expect(afterRepresentative).toHaveLength(beforeRepresentative.length);
+  afterRepresentative.forEach((node, index) => expect(node).not.toBe(beforeRepresentative[index]));
   beforeRepresentative.forEach(node => expect(node.isConnected).toBe(false));
   expect(wrapper.get(".navbar").text()).toContain("Workspace B");
 });
