@@ -850,12 +850,15 @@ public final class AppStore {
         inboxPath = [next]
     }
 
-    public func requestReadPosition(for id: String) -> RequestReadPosition? { requestReadPositions[id] }
+    public func requestReadPosition(for id: String) -> RequestReadPosition? { requestReadPositions[readingSlot(of: id)] }
 
     public func saveRequestReadPosition(_ position: RequestReadPosition, for id: String) {
         guard inboxPath.last == id else { return }
-        requestReadPositions[id] = position
+        requestReadPositions[readingSlot(of: id)] = position
     }
+
+    /// A page is one place to read. The arrows bring it back at its queue entry, not at the member that opened it.
+    private func readingSlot(of id: String) -> String { requestNavigation?.slot(of: id) ?? id }
 
     public func reportRequestError(_ error: String, for id: String) {
         requestErrors[id] = error

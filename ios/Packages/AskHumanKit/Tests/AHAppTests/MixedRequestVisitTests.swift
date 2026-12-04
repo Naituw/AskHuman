@@ -520,6 +520,25 @@ final class MixedRequestVisitTests: XCTestCase {
         let submissions = await backend.submissions
         XCTAssertTrue(submissions.isEmpty)
     }
+
+    func testAReadingPositionSurvivesAnArrowRoundTripFromAPageOpenedAtAMemberThatIsNotItsAnchor() async {
+        let left = note("left", at: 70, session: nil), right = note("right", at: 5, session: nil)
+        let a = note("n1", at: 10), b = note("n2", at: 20), original = question("q1", at: 30)
+        await make([left, original, b, a, right])
+        // A push for the question opens the page at the question, while the row sits at its oldest note.
+        store.openFromList(original.id)
+        XCTAssertEqual(store.noteVisit?.id, original.id)
+        XCTAssertEqual(store.noteVisit?.anchor, a)
+        let position = RequestReadPosition(owner: original.id, anchor: original.id, distance: 9, fallback: 640)
+        store.saveRequestReadPosition(position, for: original.id)
+
+        store.switchRequest(from: original.id, direction: 1)
+        XCTAssertEqual(store.inboxPath, [right.id])
+        XCTAssertNil(store.requestReadPosition(for: right.id))
+        store.switchRequest(from: right.id, direction: -1)
+        XCTAssertEqual(store.inboxPath, [a.id], "the arrows return to the row, whichever member opened it")
+        XCTAssertEqual(store.requestReadPosition(for: a.id), position)
+    }
 }
 
 private extension MockBackend {

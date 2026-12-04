@@ -7,6 +7,9 @@ public struct RequestNavigation: Equatable, Sendable {
     private var aliases: [String: String] = [:]
     public var ids: [String] { slots.filter { aliases[$0] == nil } }
 
+    /// The entry a request's page occupies in the queue, whichever of its members opened it.
+    public func slot(of id: String) -> String { aliases[id] ?? id }
+
     public init(filter: InboxFilter, ids: [String], current: String) {
         self.filter = filter
         var seen = Set<String>()
