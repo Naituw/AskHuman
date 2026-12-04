@@ -15,7 +15,7 @@ private extension RequestPageDiscardSummary {
             case .choices: return String(localized: "\(n) selected options")
             case .answerText: return String(localized: "\(n) text answers")
             case .images: return String(localized: "\(n) images")
-            case .files: return String(localized: "\(n) files")
+            case .files: return String(localized: "\(n) discarded files")
             case .savedAnnotations: return String(localized: "\(n) saved annotations")
             case .selectedTodos: return String(localized: "\(n) selected todos")
             case .armedInstruction: return String(localized: "\(n) armed instructions")

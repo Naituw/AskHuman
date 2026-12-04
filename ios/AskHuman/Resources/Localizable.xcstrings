@@ -257,6 +257,34 @@
         }
       }
     },
+    "%lld discarded files" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld file"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件 %lld 个"
+          }
+        }
+      }
+    },
     "%lld earlier steps not shown" : {
       "localizations" : {
         "en" : {
@@ -6309,6 +6337,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "消息可能已经发送。再次发送前，请先检查原聊天。"
+          }
+        }
+      }
+    },
+    "The message was not sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消息没有发出。"
           }
         }
       }

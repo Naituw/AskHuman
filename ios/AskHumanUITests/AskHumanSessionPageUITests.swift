@@ -1149,7 +1149,7 @@ extension AskHumanSessionPageUITests {
         let message = summaryText()
         print("Frozen discard summary at \(app.windows.firstMatch.frame.width) pt: \(message)")
         let expected = chinese
-            ? "将取消 1 个提问。 将把 2 条留言标为已收到。 同时丢弃留言回复 1 条、已选选项 1 个、文字答案 1 段、图片 1 张、1 个文件、已保存的附注 2 条、已选待办 1 项、已选指令 1 条、指令附言 1 条和待办草稿 1 份。"
+            ? "将取消 1 个提问。 将把 2 条留言标为已收到。 同时丢弃留言回复 1 条、已选选项 1 个、文字答案 1 段、图片 1 张、文件 1 个、已保存的附注 2 条、已选待办 1 项、已选指令 1 条、指令附言 1 条和待办草稿 1 份。"
             : "1 question will be cancelled. 2 notes will be marked as received. Also discard 1 note reply, 1 selected option, 1 text answer, 1 image, 1 file, 2 saved annotations, 1 selected todo, 1 armed instruction, 1 instruction note, and 1 todo draft."
         XCTAssertEqual(message, expected)
         XCTAssertTrue(cancelDialog.buttons[keepTitle].isHittable)
@@ -1325,6 +1325,22 @@ extension AskHumanSessionPageUITests {
         )
         element("request-menu").tap()
         XCTAssertTrue(element("retry-cancellation").waitForExistence(timeout: 5))
+    }
+
+    func testCancelStoppedByAnOfflineMacSaysSoInTheAppsLanguage() {
+        launch("sessionPageMixed", opener: note, extra: ["-AHAdvanceHold", "30"])
+        command("project")
+        openCancelDialog()
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note])
+        command("link|off")
+        wait("The Mac went offline") { self.command("trace")["ready"] as? Bool == false }
+        command("ack|" + note)
+        members([question])
+        wait("Cancel returned the question") { self.command("trace")["busy"] as? Bool == false }
+        let why = chinese ? "Mac 已离线，草稿已保留，请在它恢复后重试。" : "The Mac is offline. Your draft is kept; try again when it is back."
+        XCTAssertTrue(app.staticTexts[why].waitForExistence(timeout: 5))
+        command("link|on")
     }
 }
 
