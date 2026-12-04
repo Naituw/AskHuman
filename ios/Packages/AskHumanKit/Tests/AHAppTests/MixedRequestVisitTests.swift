@@ -557,6 +557,21 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(pages.rowByMemberID[next.id]?.members, [b, c, next], "no card of the ended page is left to protect")
         XCTAssertEqual(pages.rows.count, 1)
     }
+
+    func testAQuestionThatNeverSharedThePageDoesNotKeepItAliveAfterItsLastCardLeaves() async {
+        let a = note("n", at: 1)
+        let first = question("q1", at: 2), second = question("q2", at: 3)
+        await make([second, first, a])
+        store.openFromList(a.id)
+        XCTAssertEqual(store.noteVisit?.members, [a])
+        XCTAssertNil(store.noteVisit?.reservedQuestionID)
+
+        // The snapshot takes the note and one of the two questions; the other could now fold with a note.
+        await snapshot([second])
+        XCTAssertEqual(store.noteVisit?.members, [], "the visit never admitted the remaining question")
+        await finishEvent(a)
+        XCTAssertNotNil(store.endedNotice(for: a.id), "the same ending as when the finish event comes first")
+    }
 }
 
 private extension MockBackend {
