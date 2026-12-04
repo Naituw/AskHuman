@@ -248,6 +248,26 @@ final class AskHumanSessionPageUITests: XCTestCase {
         XCTAssertTrue(field.isHittable, "An ended page keeps the annotation being edited, as the singleton page always did")
     }
 
+    func testDirtyAnnotationEditorMakesPageMoreUnhittable() {
+        launch("sessionPageMixed", opener: question, extra: ["-AHNotes", "1", "-AHReadingPassage", "YES"])
+        let more = element("request-menu")
+        wait("The page offers More before the editor opens") { more.exists && more.isHittable }
+        element("annotations-button").tap()
+        let row = element("annotation-row-" + question + "-0")
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        row.swipeLeft()
+        app.buttons[chinese ? "编辑" : "Edit"].tap()
+        let field = element("annotation-field")
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.tap()
+        field.typeText(" unsaved")
+        XCTAssertTrue((field.value as? String)?.contains("unsaved") == true)
+        XCTAssertFalse(more.exists && more.isHittable, "A dirty annotation editor covers the page's More button")
+        element("annotation-cancel").tap()
+        XCTAssertTrue(app.buttons[chinese ? "继续编辑" : "Keep editing"].waitForExistence(timeout: 4),
+                      "The editor owns the uncommitted text")
+    }
+
     func testTheEditorOfADepartingCardClosesWhileOtherCardsStay() {
         launch("sessionPageMixed", opener: question, web: true, extra: ["-AHNotes", "1"])
         _ = bodies(["Juniper", "Cedar"])
@@ -428,6 +448,7 @@ extension AskHumanSessionPageUITests {
         launch("sessionPageNotesFirst", opener: note, web: true, extra: ["-AHReadingPassage", "YES"])
         let exchanges = app.descendants(matching: .any).matching(identifier: "session-exchange")
         let newest = exchanges.element(boundBy: 7)
+        let expanded = chinese ? "已展开" : "Expanded"
         func history() {
             element("request-menu").tap()
             let entry = element("request-menu-session-history")
@@ -441,7 +462,7 @@ extension AskHumanSessionPageUITests {
         command("passage")
         members([note, question])
         XCTAssertEqual(exchanges.allElementsBoundByIndex.map(\.label), labels, "The loaded thread belongs to the visit opener")
-        XCTAssertEqual(newest.value as? String, "Expanded")
+        XCTAssertEqual(newest.value as? String, expanded)
         let back = element("session-return")
         let page = app.scrollViews.firstMatch
         for _ in 0..<6 where !back.exists { page.swipeDown() }
@@ -486,11 +507,11 @@ extension AskHumanSessionPageUITests {
         let historyTop = newest.frame.minY
         command("release")
         wait("The settled request must record that history owns the viewport") { self.geometry(0)["savedTop"] == 0 }
-        XCTAssertEqual(newest.value as? String, "Expanded")
+        XCTAssertEqual(newest.value as? String, expanded)
         command("finish|" + note)
         members(["req-note-group-2", "req-note-group-3", question])
         XCTAssertEqual(exchanges.allElementsBoundByIndex.map(\.label), labels)
-        XCTAssertEqual(newest.value as? String, "Expanded")
+        XCTAssertEqual(newest.value as? String, expanded)
         print("History exchange: \(historyTop) → \(newest.frame.minY) pt")
         XCTAssertEqual(newest.frame.minY, historyTop, accuracy: 2, "History keeps its destination after release and opener departure")
         let first = exchanges.element(boundBy: 0)
@@ -895,5 +916,217 @@ extension AskHumanSessionPageUITests {
         XCTAssertTrue(why.waitForExistence(timeout: 5))
         tapInPage(app.buttons[chinese ? "放弃" : "Discard"].firstMatch)
         wait("Discarding the failed envelope clears its reason from the question card") { !why.exists }
+    }
+}
+
+extension AskHumanSessionPageUITests {
+    private var cancelTitle: String { chinese ? "取消请求" : "Cancel request" }
+    private var keepTitle: String { chinese ? "保留" : "Keep it" }
+    private var cancelDialog: XCUIElement { app.sheets.firstMatch }
+
+    private func openCancelDialog() {
+        element("request-menu").tap()
+        let cancel = app.buttons[cancelTitle].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 4))
+        cancel.tap()
+        XCTAssertTrue(cancelDialog.buttons[keepTitle].waitForExistence(timeout: 5))
+    }
+
+    private func summaryText() -> String {
+        let prefix = chinese ? "将取消" : "question"
+        let message = cancelDialog.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", prefix)).firstMatch
+        return message.label
+    }
+
+    private func recordCancel(_ name: String) throws {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let path = ProcessInfo.processInfo.environment["AH_UI_SHOTS"] {
+            let dir = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try shot.pngRepresentation.write(to: dir.appendingPathComponent(name + ".png"))
+            let submissions = try JSONSerialization.data(withJSONObject: command("trace"), options: [.prettyPrinted, .sortedKeys])
+            try submissions.write(to: dir.appendingPathComponent(name + ".json"))
+        }
+    }
+
+    func testCancelSummaryFreezesMembersAndKeepPreservesDrafts() throws {
+        let second = "req-note-group-2", late = "req-note-group-5"
+        launch("sessionPageWebLimit", opener: second)
+        command("project")
+        command("finish|req-note-group-4")
+        command("finish|req-note-group-3")
+        command("projectQ|ordinary")
+        members([note, second, question])
+        tapInPage(element("note-slot-" + second))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        armNote([note, second, question])
+        command("cancelDetails")
+        let before = command("cancelDrafts") as NSDictionary
+        openCancelDialog()
+        XCTAssertEqual(command("sample")["mark"] as? String, mark, "Presenting the dialog preserves the responder and composition")
+        let message = summaryText()
+        print("Frozen discard summary at \(app.windows.firstMatch.frame.width) pt: \(message)")
+        let expected = chinese
+            ? "将取消 1 个提问。 将把 2 条留言标为已收到。 同时丢弃留言回复 1 条、已选选项 1 个、文字答案 1 段、图片 1 张、1 个文件、已保存的附注 2 条、已选待办 1 项、已选指令 1 条、指令附言 1 条和待办草稿 1 份。"
+            : "1 question will be cancelled. 2 notes will be marked as received. Also discard 1 note reply, 1 selected option, 1 text answer, 1 image, 1 file, 2 saved annotations, 1 selected todo, 1 armed instruction, 1 instruction note, and 1 todo draft."
+        XCTAssertEqual(message, expected)
+        XCTAssertTrue(cancelDialog.buttons[keepTitle].isHittable)
+        XCTAssertTrue(cancelDialog.buttons[cancelTitle].isHittable)
+        try recordCancel("filled-discard-summary")
+        cancelDialog.buttons[keepTitle].tap()
+        XCTAssertEqual(command("sample")["mark"] as? String, mark, "Keep preserves the original responder, marked range and both selection endpoints")
+        XCTAssertEqual(command("cancelDrafts") as NSDictionary, before, "Keep preserves replies, selections, saved annotations and draft save times")
+        _ = trace([])
+        openCancelDialog()
+        command("note|5")
+        members([note, second, late, question])
+        command("draft|" + late + "|0|outside the confirmation")
+        command("draft|" + question + "|0|")
+        XCTAssertEqual(summaryText(), message, "An arrival and an edit under the dialog cannot change its summary")
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note])
+        command("ack|" + note)
+        _ = trace([note, second])
+        command("ack|" + second)
+        let sent = trace([note, second, question])
+        XCTAssertEqual(sent["actions"] as? [String], ["send", "send", "cancel"])
+        XCTAssertEqual(sent["choices"] as? [[[Int]]], [[[0]], [[0]], []])
+        XCTAssertEqual(sent["texts"] as? [[String]], [[""], [""], []])
+        command("ack|" + question)
+        members([late])
+        XCTAssertEqual((command("sample")["drafts"] as? [String: String])?[late], "outside the confirmation")
+        XCTAssertNil(command("trace")["receipt"])
+        XCTAssertEqual(command("writer")["draft"] as? String, "", "A received or cancelled card leaves no project draft in the live field")
+        try recordCancel("late-note-after-confirmation")
+    }
+
+    func testCancelRechecksTheConnectionWhileConfirming() {
+        launch("sessionPageMixed", opener: note)
+        command("project")
+        openCancelDialog()
+        command("link|off")
+        wait("The confirmed members went offline") { self.command("trace")["ready"] as? Bool == false }
+        let destructive = cancelDialog.buttons[cancelTitle]
+        if destructive.exists && destructive.isEnabled { destructive.tap() } else { cancelDialog.buttons[keepTitle].tap() }
+        _ = trace([])
+        element("request-menu").tap()
+        XCTAssertTrue(element("request-menu-remove").waitForExistence(timeout: 5), "An offline Mac offers to remove the page for now")
+        XCTAssertFalse(app.buttons[cancelTitle].exists, "There is no cancelling an offline Mac, as on the singleton page")
+        XCTAssertFalse(element("retry-cancellation").exists, "A blocked confirmation cannot create a new retry")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
+        command("link|on")
+        wait("The connection is ready again") { self.command("trace")["ready"] as? Bool == true }
+        _ = trace([])
+    }
+
+    func testCancelCannotBeConfirmedWhileThePageIsBeingSent() {
+        launch("sessionPageMixed", opener: note)
+        command("project")
+        openCancelDialog()
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note])
+        openCancelDialog()
+        let destructive = cancelDialog.buttons[cancelTitle]
+        XCTAssertFalse(destructive.exists && destructive.isEnabled, "A page that is still sending cannot start a second cancellation")
+        cancelDialog.buttons[keepTitle].tap()
+        _ = trace([note])
+        command("ack|" + note)
+        _ = trace([note, question])
+        command("ack|" + question)
+        wait("The first cancellation ran to its end") { self.command("trace")["outcome"] as? String == "cancelled" }
+    }
+
+    func testCancelFromSingletonDialogDoesNotAdoptArrivingNotes() {
+        for opener in [question, note] {
+            launch(opener == question ? "sessionPageQuestionFirst" : "sessionPageMixed", opener: opener)
+            command("project")
+            if opener == note { command("finish|" + note) }
+            members([question])
+            openCancelDialog()
+            XCTAssertTrue(cancelDialog.staticTexts[chinese ? "会告知 Agent 你已取消。" : "The Agent is told that you cancelled."].exists)
+            let late = "req-note-group-2"
+            command("note|2")
+            members([late, question])
+            cancelDialog.buttons[cancelTitle].tap()
+            XCTAssertEqual(trace([question])["actions"] as? [String], ["cancel"], "The singleton dialog authorized only its question")
+            command("ack|" + question)
+            members([late])
+            XCTAssertNil(command("trace")["receipt"])
+            app.terminate()
+        }
+    }
+
+    func testPlainCancelSupersedesAnOutstandingRetry() throws {
+        launch("sessionPageMixed", opener: note, extra: ["-AHAdvanceHold", "30"])
+        command("project")
+        command("refuse|" + note + "|unavailable")
+        openCancelDialog()
+        XCTAssertEqual(summaryText(), chinese ? "将取消 1 个提问。 将把 1 条留言标为已收到。" : "1 question will be cancelled. 1 note will be marked as received.",
+                       "An empty page still asks for confirmation and lists no discarded content")
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note, question])
+        command("ack|" + question)
+        members([note])
+        wait("Cancel returned the failed note") { self.command("trace")["busy"] as? Bool == false }
+        let unavailable = chinese ? "这条留言目前无法接收回复。" : "This note cannot receive a reply right now."
+        XCTAssertEqual(app.staticTexts.matching(identifier: unavailable).count, 1, "The note's refusal appears once on its card")
+        element("request-menu").tap()
+        XCTAssertTrue(element("retry-cancellation").waitForExistence(timeout: 5))
+        try recordCancel("cancel-survivor")
+        command("note|2")
+        let late = "req-note-group-2"
+        members([note, late])
+        app.buttons[cancelTitle].tap()
+        XCTAssertEqual(summaryText(), chinese ? "将取消 0 个提问。 将把 2 条留言标为已收到。" : "0 questions will be cancelled. 2 notes will be marked as received.",
+                       "Plain Cancel counts the live survivor and late arrival")
+        cancelDialog.buttons[cancelTitle].tap()
+        _ = trace([note, question, note])
+        command("ack|" + note)
+        _ = trace([note, question, note, late])
+        command("ack|" + late)
+        wait("A fresh notes-only confirmation ends with the ordinary note receipt") { self.command("trace")["outcome"] as? String == "answered" }
+        XCTAssertFalse(element("retry-cancellation").exists)
+    }
+
+    func testRetryCancellationInMoreHandlesANoteOrQuestionSurvivorWithoutConfirmingAgain() throws {
+        for failed in [note, question] {
+            launch("sessionPageMixed", opener: note, extra: ["-AHAdvanceHold", "30"])
+            command("project")
+            command("refuse|" + failed + (failed == note ? "|needsWake" : "|timeout"))
+            openCancelDialog()
+            cancelDialog.buttons[cancelTitle].tap()
+            if failed == question {
+                _ = trace([note])
+                command("ack|" + note)
+            }
+            _ = trace([note, question])
+            if failed == note { command("ack|" + question) }
+            members([failed])
+            wait("Cancel returned the failed card") { self.command("trace")["busy"] as? Bool == false }
+            let reason = failed == note
+                ? (chinese ? "Mac 要求唤醒 Agent。" : "The Mac asked to wake the agent.")
+                : (chinese ? "Mac 未及时响应。" : "The Mac did not answer in time.")
+            XCTAssertTrue(app.staticTexts[reason].exists, "Show the cancellation refusal on its owner")
+            element("request-menu").tap()
+            let retry = element("retry-cancellation")
+            XCTAssertTrue(retry.waitForExistence(timeout: 5))
+            XCTAssertEqual(retry.label, chinese ? "重试取消" : "Retry cancellation")
+            retry.tap()
+            let tried = trace([note, question, failed])
+            XCTAssertFalse(cancelDialog.exists, "The original confirmation covers the retry")
+            XCTAssertEqual(tried["actions"] as? [String], ["send", "cancel", failed == note ? "send" : "cancel"])
+            command("ack|" + failed)
+            wait("The original question earns exactly one Cancelled receipt") { self.command("trace")["outcome"] as? String == "cancelled" }
+            XCTAssertEqual(command("trace")["tick"] as? Int, 2)
+            let receipt = element("sent-receipt")
+            XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+            XCTAssertTrue(receipt.label.contains(chinese ? "已取消" : "Cancelled"), receipt.label)
+            try recordCancel("cancelled-" + failed)
+            app.terminate()
+        }
     }
 }

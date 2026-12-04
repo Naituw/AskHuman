@@ -14,6 +14,7 @@ struct SessionRequestPage: View {
     let visit: NoteVisit
     /// The earlier exchanges of this session above the form, when the page offers them.
     var history: RequestHistory?
+    let cancelFailures: [RequestPageCancelResult.Failure]
     @Environment(AppStore.self) private var store
     @State private var scrollCommands = RequestScrollCommands()
     @State private var tracker = ReadingTracker()
@@ -251,6 +252,16 @@ struct SessionRequestPage: View {
     }
 
     private func failure(for item: InboxItem) -> String? {
+        if let failure = cancelFailures.first(where: { $0.id == item.id }) {
+            switch failure.reason {
+            case "timeout": return String(localized: "The Mac did not answer in time.")
+            case NoteReplyRejection.needsWake.rawValue: return String(localized: "The Mac asked to wake the agent.")
+            case NoteReplyRejection.unavailable.rawValue:
+                // The note card already shows the current refusal beside its editor.
+                return item.noteReplyRejection == .unavailable ? nil : String(localized: "This note cannot receive a reply right now.")
+            default: return failure.reason
+            }
+        }
         if question != nil, item.view!.ask!.isNote,
            store.composer(for: item)!.noteAction(mode: item.noteMode, allowsAnnotations: store.noteAllowsAnnotations(item)) == .wake {
             return String(localized: "Sending this reply would wake the agent.")
@@ -305,8 +316,7 @@ struct SessionRequestPage: View {
                 }, pageAnnotationCount: count,
                 onPrimary: primaryAction, onDiscardTodo: {
                     addInput.textView?.unmarkText()
-                    store.projectPicker(for: visit.id)?.discardDraft()
-                    store.projectDraftDidEnd(in: visit.id)
+                    if let writer = store.projectPicker(for: visit.id) { store.discardProjectDraft(writer) }
                 },
                 onQuickReply: { reply in
                     guard let current = store.noteVisit(for: visit.id)?.question else { return }

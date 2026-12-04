@@ -582,11 +582,12 @@ public final class AppStore {
 
     func settleQuestion(_ operation: PageSubmission) {
         let batch = operation.batch
-        guard let visit = noteVisit, visit.id == batch.visitID, visit.isEmpty,
-              let end = operation.questionFinish ?? (batch.intent == .cancel ? visit.finishedQuestion : nil) else { return }
+        let accepted = operation.acceptedQuestion ?? batch.cancelledQuestion
+        guard batch.ownsSettlement, let visit = noteVisit, visit.id == batch.visitID, visit.isEmpty,
+              let end = accepted ?? operation.questionFinish ?? (batch.intent == .cancel ? visit.finishedQuestion : nil) else { return }
         finished[visit.id] = end
         guard batch.epoch == requestNavigationEpoch else { return }
-        if operation.submittedQuestion, end.outcome == batch.questionOutcome, end.by == nil {
+        if accepted != nil {
             advance(SentReceipt(from: visit.id, outcome: end.outcome, summary: batch.questionSummary))
         } else {
             prepareEndedCountdown(for: visit.id)
@@ -1034,22 +1035,30 @@ public final class AppStore {
         return todoPickers[id]?.hasDraft == true
     }
 
-    func discardContents(for visit: NoteVisit) -> [String: [RequestPageDiscardCategory: Int]] {
+    func discardContents(for visit: NoteVisit) -> [String: RequestCardDiscard] {
         let members = Set(visit.members.map(\.id))
-        var draftCounts: [String: Int] = [:]
+        var draftOwners: [String: [String]] = [:]
         for draft in projectDrafts(for: visit) {
             if let card = members.contains(draft.owner) ? draft.owner : visit.newest?.id {
-                draftCounts[card, default: 0] += 1
+                draftOwners[card, default: []].append(draft.owner)
             }
         }
-        return composers.filter { members.contains($0.key) }.mapValues {
-            $0.discardCounts(todoDrafts: draftCounts[$0.key, default: 0])
+        return composers.filter { members.contains($0.key) }.mapValues { form in
+            let owners = draftOwners[form.key, default: []]
+            return RequestCardDiscard(counts: form.discardCounts(todoDrafts: owners.count),
+                                      departedWriter: owners.first { $0 != form.key })
         }
     }
 
-    func discardCancelledDraft(for id: String) {
+    public func discardProjectDraft(_ picker: RequestTodoPicker) {
+        picker.discardDraft()
+        if let writer = projectPicker, writer.picker === picker { projectDraftDidEnd(in: writer.visit) }
+    }
+
+    func discardCancelledDraft(for id: String, departedWriter: String?) {
         composers.removeValue(forKey: id)?.discard()
-        todoPickers[id] = nil
+        if let picker = todoPickers.removeValue(forKey: id) { discardProjectDraft(picker) }
+        if let departedWriter, let picker = todoPickers[departedWriter] { discardProjectDraft(picker) }
     }
 
     /// The form left the screen: save, and forget the in-memory state of finished requests.
@@ -1182,11 +1191,19 @@ public final class AppStore {
     }
 
     public func cancel(_ item: InboxItem) async throws {
-        guard !isReservedForPage(item) else { return }
         if let visit = mixedVisit(forQuestion: item.id) {
             _ = await cancelPage(captureRequestPage(visit, intent: .cancel))
         } else {
-            try await cancel(item, epoch: requestNavigationEpoch)
+            try await captureSingleCancel(item)()
+        }
+    }
+
+    /// Opening the singleton dialog authorizes this envelope even if notes join before confirmation.
+    public func captureSingleCancel(_ item: InboxItem) -> @MainActor () async throws -> Void {
+        let epoch = requestNavigationEpoch
+        return {
+            guard !self.isReservedForPage(item) else { return }
+            try await self.cancel(item, epoch: epoch)
         }
     }
 

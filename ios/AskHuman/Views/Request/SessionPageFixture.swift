@@ -71,7 +71,9 @@ final class SessionPageFixture {
         case "listReady": await backend.releaseProjectList()
         case "route": await backend.setSessionNoteRoute(parts[2])
         case "link": await backend.setLink(parts[2] == "on" ? .online : .macOffline, for: MockData.homeMacId)
-        case "ack": await backend.simulateFinished(requestId: parts[2], outcome: .answered)
+        case "ack":
+            let envelope = await backend.submissions.last { $0.requestId == parts[2] }!
+            await backend.simulateFinished(requestId: parts[2], outcome: envelope.action == "cancel" ? .cancelled : .answered)
         case "refuse": await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, parts[2]), reason: parts[3])
         case "draft":
             let item = store.state.inbox.first { $0.requestId == parts[2] }!
@@ -92,10 +94,12 @@ final class SessionPageFixture {
             result["writeable"] = writer?.canWrite
             result["draft"] = writer?.addText
             let frozen = store.captureRequestPage(visit, intent: .cancel)
-            result["addCount"] = store.discardSummary(for: frozen, unsavedAnnotationEdits: 0).counts[.addTodoDraft] ?? 0
+            result["addCount"] = store.discardSummary(for: frozen).counts[.addTodoDraft] ?? 0
         case "trace":
             let submissions = await backend.submissions
             result["ids"] = submissions.map(\.requestId)
+            result["actions"] = submissions.map(\.action)
+            result["ready"] = store.state.requestConnection(macId: MockData.homeMacId) == .ready
             result["texts"] = submissions.map { $0.answers.map { $0.text ?? "" } }
             result["choices"] = submissions.map { $0.answers.map(\.sel) }
             result["wake"] = submissions.map(\.wake)
@@ -104,12 +108,37 @@ final class SessionPageFixture {
             result["uploadHeld"] = upload != nil
             result["tick"] = store.sentTick
             result["receipt"] = store.receipt?.from
+            result["outcome"] = store.receipt?.outcome.rawValue
             result["messages"] = Dictionary(uniqueKeysWithValues: store.state.inbox.compactMap { item -> (String, String)? in
                 switch item.state {
                 case .failed(let id, _), .sending(let id, _): return (item.requestId, id)
                 default: return nil
                 }
             })
+        case "cancelDetails":
+            let visit = store.noteVisit!, q = visit.question!
+            let form = store.composer(for: q)!, reply = store.composer(for: visit.notes.last!)!
+            form.toggle(question: 0, option: 0)
+            form.setText("Question draft", question: 0)
+            form.setTodoIds(["review-todo"])
+            form.directive = .init(kind: .away, note: "After the review")
+            _ = try! form.addAttachment(name: "log.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
+            _ = try! reply.addAttachment(name: "image.png", mime: "image/png", data: Data([1]), isImage: true, question: 0)
+            _ = reply.addAnnotation(start: 0, end: 4, quote: "Will", note: "Saved note annotation")
+            store.todoPicker(for: q)!.addText = "Review the log"
+            for item in visit.members { store.composer(for: item)!.flush() }
+        case "cancelDrafts":
+            let visit = store.noteVisit!
+            result["projectDrafts"] = store.projectDrafts(for: visit).map { [$0.owner, $0.picker.addText] }
+            for item in visit.members {
+                let form = store.composer(for: item)!
+                var draft: [String: Any] = ["texts": form.answers.map(\.text), "choices": form.answers.map(\.selected),
+                                            "annotations": form.annotations.map(\.note), "todos": form.todoIds,
+                                            "attachments": form.answers.flatMap(\.attachments).map(\.name)]
+                draft["savedAt"] = store.drafts.draft(key: item.id)?.updatedAt.timeIntervalSince1970
+                draft["directive"] = form.directive.map { [$0.kind.rawValue, $0.note] }
+                result[item.requestId] = draft
+            }
         case "armAdd":
             let view = ArrivalLayout.descendants(of: window).compactMap { $0 as? InlineTextView }.first {
                 $0.accessibilityIdentifier == "todo-add-field" && $0.isFirstResponder

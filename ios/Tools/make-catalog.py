@@ -15,6 +15,16 @@ NO_TRANSLATE = {"%lld", "%llu", "%lld/%lld", "%lld / %lld", "%lld.", "•", "·"
 
 # Plural keys: English needs one/other. Chinese has a single form.
 PLURAL_EN = {
+    "%lld questions will be cancelled.": ("%lld question will be cancelled.", "%lld questions will be cancelled."),
+    "%lld notes will be marked as received.": ("%lld note will be marked as received.", "%lld notes will be marked as received."),
+    "%lld note replies": ("%lld note reply", "%lld note replies"),
+    "%lld selected options": ("%lld selected option", "%lld selected options"),
+    "%lld text answers": ("%lld text answer", "%lld text answers"),
+    "%lld saved annotations": ("%lld saved annotation", "%lld saved annotations"),
+    "%lld selected todos": ("%lld selected todo", "%lld selected todos"),
+    "%lld armed instructions": ("%lld armed instruction", "%lld armed instructions"),
+    "%lld instruction notes": ("%lld instruction note", "%lld instruction notes"),
+    "%lld todo drafts": ("%lld todo draft", "%lld todo drafts"),
     "%lld notes": ("%lld note", "%lld notes"),
     "%lld questions": ("%lld question", "%lld questions"),
     "%lld files": ("%lld file", "%lld files"),
@@ -40,6 +50,19 @@ PLURAL_EN = {
 EN = {"note.received": "Received"}
 
 ZH = {
+    "%lld questions will be cancelled.": "将取消 %lld 个提问。",
+    "%lld notes will be marked as received.": "将把 %lld 条留言标为已收到。",
+    "Also discard %@.": "同时丢弃%@。",
+    "Retry cancellation": "重试取消",
+    "The Mac asked to wake the agent.": "Mac 要求唤醒 Agent。",
+    "%lld note replies": "留言回复 %lld 条",
+    "%lld selected options": "已选选项 %lld 个",
+    "%lld text answers": "文字答案 %lld 段",
+    "%lld saved annotations": "已保存的附注 %lld 条",
+    "%lld selected todos": "已选待办 %lld 项",
+    "%lld armed instructions": "已选指令 %lld 条",
+    "%lld instruction notes": "指令附言 %lld 条",
+    "%lld todo drafts": "待办草稿 %lld 份",
     "Note": "留言",
     "Notes ×%lld": "留言 ×%lld",
     "%lld notes": "共 %lld 条留言",

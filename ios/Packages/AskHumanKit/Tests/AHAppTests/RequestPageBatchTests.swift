@@ -1122,7 +1122,7 @@ extension RequestPageBatchTests {
                 XCTAssertTrue(store.projectPicker(for: store.noteVisit!.id) === writing)
             }
             let current = store.noteVisit!
-            XCTAssertEqual(store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0).counts[.addTodoDraft], 2)
+            XCTAssertEqual(store.discardSummary(for: capture(.cancel)).counts[.addTodoDraft], 2)
             if add { writing.submitAdd(to: saved) } else { writing.discardDraft() }
             store.projectDraftDidEnd(in: current.id)
             drafts = store.projectDrafts(for: current)
@@ -1161,7 +1161,7 @@ extension RequestPageBatchTests {
             }
             XCTAssertTrue(store.projectPicker(for: visitID) === writer)
             XCTAssertEqual(store.pageSendBlock(capture()), .paused)
-            let summary = store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0)
+            let summary = store.discardSummary(for: capture(.cancel))
             XCTAssertEqual(summary.counts[.addTodoDraft], 1)
         }
         await backend.setLink(.macOffline, for: mac)

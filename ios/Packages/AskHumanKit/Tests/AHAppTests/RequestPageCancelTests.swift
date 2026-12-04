@@ -129,17 +129,17 @@ final class RequestPageCancelTests: RequestPageTestCase {
         form(other).setText("another page's draft", question: 0)
         store.openFromList(q.id)
         let af = form(a), bf = form(b), qf = form(q)
-        let empty = store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0)
+        let empty = store.discardSummary(for: capture(.cancel))
         XCTAssertEqual(empty.questionCount, 1)
         XCTAssertEqual(empty.noteCount, 2)
         XCTAssertEqual(empty.counts, [:])
-        qf.directive = .mute
+        qf.directive = .init(kind: .away, note: " \n ")
         XCTAssertFalse(qf.hasContent)
-        XCTAssertEqual(store.discardSummary(for: capture(.cancel), unsavedAnnotationEdits: 0).counts, [.armedInstruction: 1])
+        XCTAssertEqual(store.discardSummary(for: capture(.cancel)).counts, [.armedInstruction: 1])
         af.setText("first", question: 0)
         bf.setText(" ", question: 0)
         qf.setText("a", question: 0)
-        qf.setText("b", question: 1)
+        qf.setText(" \n ", question: 1)
         qf.toggle(question: 0, option: 1)
         qf.toggle(question: 1, option: 0)
         qf.setTodoIds(["t1", "t2"])
@@ -158,9 +158,9 @@ final class RequestPageCancelTests: RequestPageTestCase {
         let answers = [af, bf, qf].map(\.answers), annotations = [af, bf, qf].map(\.annotations)
         let errors = store.requestErrors, inbox = store.state.inbox
         let batch = capture(.cancel)
-        let summary = store.discardSummary(for: batch, unsavedAnnotationEdits: 2)
-        XCTAssertEqual(summary.counts, [.noteReplies: 2, .choices: 2, .answerText: 2, .images: 1, .files: 2,
-                                       .savedAnnotations: 3, .unsavedAnnotationEdits: 2, .selectedTodos: 2,
+        let summary = store.discardSummary(for: batch)
+        XCTAssertEqual(summary.counts, [.noteReplies: 1, .choices: 2, .answerText: 1, .images: 1, .files: 2,
+                                       .savedAnnotations: 3, .selectedTodos: 2,
                                        .armedInstruction: 1, .instructionNote: 1, .addTodoDraft: 1])
         XCTAssertEqual(summary.questionCount, 1)
         XCTAssertEqual(summary.noteCount, 2)
@@ -176,20 +176,76 @@ final class RequestPageCancelTests: RequestPageTestCase {
         bf.clearReply()
         qf.directive = nil
         await snapshot(inbox + [note(3)])
-        XCTAssertEqual(store.discardSummary(for: batch, unsavedAnnotationEdits: 2), summary)
+        XCTAssertEqual(store.discardSummary(for: batch), summary)
         let barrier = await backend.finishEvent(a, .expired)
         await eventually { self.store.consumed[barrier] != nil }
-        let live = store.discardSummary(for: batch, unsavedAnnotationEdits: 0)
+        let live = store.discardSummary(for: batch)
         XCTAssertEqual(live.noteCount, 1)
         XCTAssertEqual(live.questionCount, 1)
         XCTAssertNil(live.counts[.images])
-        XCTAssertEqual(live.counts[.noteReplies], 1)
+        XCTAssertNil(live.counts[.noteReplies])
         XCTAssertEqual(summary.noteCount, 2)
         let endedQuestion = await backend.finishEvent(q, .expired)
         await eventually { self.store.consumed[endedQuestion] != nil }
-        let onlyNote = store.discardSummary(for: batch, unsavedAnnotationEdits: 0)
+        let onlyNote = store.discardSummary(for: batch)
         XCTAssertEqual(onlyNote.questionCount, 0)
-        XCTAssertEqual(onlyNote.counts, [.noteReplies: 1, .files: 1, .savedAnnotations: 1])
+        XCTAssertEqual(onlyNote.counts, [.files: 1, .savedAnnotations: 1])
+    }
+
+    func testConfirmedProjectDraftsEndWithTheirCardAndALateDraftSurvives() async throws {
+        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let other = pageQuestion("other", at: 20, macId: mac)
+        await open([q, other, a, b], hold: false)
+        store.bindProjectPicker(for: q.id)
+        let saved = try XCTUnwrap(store.projectPicker(for: q.id))
+        await saved.load()
+        saved.beginAdd()
+        saved.addText = "Saved separately"
+        saved.addFocusChanged(false)
+        store.leaveProjectPicker(for: q.id)
+        store.openFromList(a.id)
+        store.bindProjectPicker(for: a.id)
+        let writer = try XCTUnwrap(store.projectPicker(for: a.id))
+        await writer.load()
+        writer.beginAdd()
+        writer.addText = "Started on the second note"
+        await backend.simulateFinishedElsewhere(requestId: other.requestId)
+        await eventually { self.store.noteVisit?.members.map(\.id) == [a.id, b.id, q.id] }
+        await backend.simulateFinishedElsewhere(requestId: b.requestId)
+        await eventually { self.store.noteVisit?.members.map(\.id) == [a.id, q.id] }
+        store.bindProjectPicker(for: a.id)
+        let batch = capture(.cancel)
+        XCTAssertEqual(store.discardSummary(for: batch).counts[.addTodoDraft], 2)
+        await snapshot(store.state.inbox + [late])
+        form(late).setText("Outside confirmation", question: 0)
+        await backend.failSubmission(id: q.id, reason: "timeout")
+        let first = await store.cancelPage(batch)
+        XCTAssertEqual(writer.addText, "Started on the second note")
+        XCTAssertEqual(saved.addText, "Saved separately")
+        let retry = try XCTUnwrap(first.survivors)
+        XCTAssertEqual(retry.ids, [q.id])
+        _ = await store.cancelPage(retry)
+        store.bindProjectPicker(for: store.noteVisit!.id)
+        XCTAssertTrue(store.projectDrafts(for: store.noteVisit!).isEmpty,
+                      "The accepted card discards the two project drafts attributed to it at confirmation")
+        XCTAssertEqual(store.projectPicker(for: a.id)?.addText, "", "The late note does not inherit the discarded draft")
+        XCTAssertEqual(form(late).answers[0].text, "Outside confirmation")
+        XCTAssertNil(store.receipt)
+    }
+
+    func testConfirmedRetryBecomesUnavailableWhenItsLastSurvivorEnds() async throws {
+        let a = note(1), q = questionCard(), late = note(2)
+        await open([a, q], hold: false)
+        await backend.failSubmission(id: a.id, reason: "unavailable")
+        let result = await store.cancelPage(capture(.cancel))
+        let retry = try XCTUnwrap(result.survivors)
+        await snapshot(store.state.inbox + [late])
+        XCTAssertTrue(store.hasUnfinishedCancellation(retry))
+        await backend.simulateFinishedElsewhere(requestId: a.requestId)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
+        XCTAssertFalse(store.hasUnfinishedCancellation(retry), "A late note cannot keep a finished cancellation retry available")
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [late.id])
+        XCTAssertNil(store.receipt)
     }
 
     func testRetryIsScopedToConfirmedSurvivors() async throws {
@@ -511,7 +567,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         }
     }
 
-    func testNotesOnlyRetryReportsWakeRefusalThenClosesWithoutAQuestionReceipt() async throws {
+    func testNotesOnlyRetryReportsWakeRefusalThenShowsTheCancelledQuestionReceipt() async throws {
         let a = note(1), q = questionCard()
         await open([a, q], hold: false)
         await backend.failSubmission(id: a.id, reason: "unavailable")
@@ -522,9 +578,75 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertEqual(second.failures, [.init(id: a.id, reason: "needsWake")])
         let final = await store.cancelPage(try XCTUnwrap(second.survivors))
         XCTAssertNil(final.survivors)
-        XCTAssertNil(store.receipt)
-        XCTAssertEqual(store.endedNotice(for: a.id)?.outcome, .cancelled)
-        XCTAssertEqual(store.sentTick, 1)
+        XCTAssertEqual(store.receipt?.from, a.id)
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
+        XCTAssertEqual(store.receipt?.summary, q.summary)
+        XCTAssertNil(store.endedNotice(for: a.id))
+        XCTAssertEqual(store.sentTick, 2)
+    }
+
+    func testCancelRetrySettlesOnlyTheOriginalLocallyCancelledQuestion() async throws {
+        let a = note(1), b = note(2), q = questionCard(), late = note(3)
+        let other = groupNote("other", macId: mac, agentKey: "codex:other")
+        for scenario in ["accepted", "older answer", "named cancel", "expired", "unsubmitted", "return", "late"] {
+            await open([q, other])
+            if scenario == "unsubmitted" || scenario == "older answer" {
+                await backend.setFailNextSubmission(true)
+                if scenario == "unsubmitted" {
+                    try await store.cancel(q)
+                } else {
+                    form(q).setText("An earlier answer", question: 0)
+                    try await store.send(form(q), item: q)
+                }
+                await eventually { if case .failed = self.store.item(id: q.id)?.state { true } else { false } }
+            }
+            store.openFromList(other.id)
+            await snapshot([a, b] + store.state.inbox)
+            store.openFromList(a.id)
+            let batch = capture(.cancel)
+            XCTAssertEqual(batch.visitID, a.id)
+            var edited = try XCTUnwrap(store.item(id: q.id))
+            edited.summary.preview = "A later revision"
+            await snapshot([a, b, edited, other])
+            await backend.failSubmission(id: a.id, reason: "timeout")
+            let first = cancel(batch)
+            await sending(b)
+            if scenario == "unsubmitted" { await cancelAck(q) }
+            await accepted(b)
+            if scenario != "unsubmitted" {
+                await sending(q)
+                switch scenario {
+                case "older answer": await accepted(q)
+                case "named cancel": await backend.simulateFinished(requestId: q.requestId, macId: mac, outcome: .cancelled, by: "Mac")
+                case "expired": await backend.simulateFinished(requestId: q.requestId, macId: mac, outcome: .expired)
+                default: await cancelAck(q)
+                }
+            }
+            let partial = try await result(first)
+            let retry = try XCTUnwrap(partial.survivors)
+            XCTAssertEqual(retry.ids, [a.id], scenario)
+            XCTAssertNil(store.receipt, scenario)
+            if scenario == "return" {
+                store.openFromList(other.id)
+                store.openFromList(a.id)
+                XCTAssertEqual(store.noteVisit?.id, retry.visitID)
+                XCTAssertFalse(store.isCurrentPage(retry), "Returning to the same ID starts a different visit")
+            }
+            if scenario == "late" { await snapshot(store.state.inbox + [late]) }
+            let last = cancel(retry)
+            await sending(a)
+            await accepted(a)
+            let final = try await result(last)
+            XCTAssertNil(final.survivors, scenario)
+            if scenario == "accepted" {
+                XCTAssertEqual(store.receipt?.summary, q.summary, "The accepted question keeps its confirmation-time summary")
+                XCTAssertEqual(store.receipt?.outcome, .cancelled)
+                XCTAssertEqual(store.receipt?.from, a.id)
+                XCTAssertEqual(store.sentTick, 3, "Each note and the one question receipt tick once")
+            } else {
+                XCTAssertNil(store.receipt, "No Cancelled receipt for " + scenario)
+            }
+        }
     }
 
     func testQuestionOnlySurvivorKeepsItsDraftUntilTheFreshCancelIsAccepted() async throws {
