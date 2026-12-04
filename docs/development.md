@@ -283,6 +283,14 @@ POPUP_E4_OUT=DIR node scripts/development/popup-request-page-verify-batches.mjs 
 node scripts/development/popup-request-page-measure-input.mjs          # typing latency and first paint of a note, a question and both on one page, against written budgets
 ```
 
+On a logged-in Mac with the Xcode command-line tools, run the WKWebView reading-line check by hand:
+
+```bash
+node scripts/development/popup-request-page-wkwebview-reading.mjs
+```
+
+It starts Vite and opens a 900 × 720 WKWebView with the live mock, without giving the window keyboard focus. It prints one JSON line with reading-line shifts for question arrival and withdrawal, the oldest note leaving, and a note being appended. A shift larger than 1 CSS px or a timeout makes the command fail. Run it manually outside CI.
+
 The footer geometry run opens each form (standalone, one-request inbox with and without a sidebar, session page)
 at main widths of 420, 480, 600 and 655 px in both languages, checks that no footer control leaves the footer's
 content box or the window, hits the centre of every control, tabs forward and back, opens the quick-reply menu and the
