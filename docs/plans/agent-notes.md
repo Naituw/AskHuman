@@ -16,7 +16,7 @@ Agent 用 `AskHuman --async "<message>"`（MCP：`ask` 带 `async: true`）发�
 |---|---|---|
 | 发出 | CLI / MCP 发一个带 `async` 的请求。线上形态是回退形态：一个题干为空的问题 + 唯一选项「已收到」+ `select_only` + `single`，所以旧 Daemon 把它当普通的单选项提问（E2、E3） | `cli/args.rs`、`cli/mod.rs`、`mcp/ask.rs`、`ipc/mod.rs`、`models.rs` |
 | 接收 | Daemon 在离开 / 静音的判断（`away::judge_task`）之后接收：离开模式放行（N2），静音仍然拦下（§1.5）；存成 owned 请求 `note/<id>`，立刻回执 `[async_message_delivered]`；不进 `ask_dedup`（N12） | 新 `daemon/runtime/notes.rs`（由 `cursor_reports.rs` 泛化）；接收点在 `daemon/runtime/mod.rs` 的 `handle_submit_recoverable`，紧挨着现在 `cursor_reports::intercept` 的位置 |
-| 呈现 | 维护循环（每 2 秒）把还没处理的留言作为一个普通请求交给弹窗、手机、IM；弹窗与手机认识 `async`，画成留言卡 | `notes::maintain`、`daemon/request.rs`、各渠道 |
+| 呈现 | 受理保存时预留登记序号（记在留言的持久记录里，重试与重启后不变，回执随后才返回），并马上把留言作为一个普通请求交给弹窗、手机、IM；维护循环（每 2 秒）补做失败的与重启后的；弹窗与手机认识 `async`，画成留言卡 | `notes::intercept`、`RequestRegistry::reserve_sequence`、`live_update::present_owned`、`notes::maintain`、`daemon/request.rs`、各渠道 |
 | 处理 | 没有内容 = 「已收到」（点按钮，或关窗，§5.4）：决定记为已确认，Agent 什么都收不到。有内容 = 回复：先投递（§1.3），投递成功才记决定；投递被拒绝，卡片留着，用户可以重试 | 新 `notes::route_reply`，弹窗与 iOS 网关的提交入口调用 |
 | 收尾 | 决定落库 → 历史条目（带「留言」标签与送达方式，N3）→ owned 记录完成 | `Coordinator::try_submit_inner`、`record_history`、`maintain()` |
 
