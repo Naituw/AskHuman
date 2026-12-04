@@ -96,6 +96,19 @@ extension AppStore {
         batch.epoch == requestNavigationEpoch && batch.visitID == noteVisit?.id
     }
 
+    public func primaryMode(for visit: NoteVisit, picker: RequestTodoPicker?, busy: Bool, ended: Bool) -> RequestPagePrimaryMode {
+        guard !busy, !ended else { return .ordinary }
+        if finishesOpenReply(in: visit) { return .finishReply }
+        return picker?.hasDraft == true ? .addTodo : .ordinary
+    }
+
+    func finishesOpenReply(in visit: NoteVisit) -> Bool {
+        guard visit.isGroup, let note = visit.notes.first(where: { $0.id == visit.expandedID }) else { return false }
+        let form = composer(for: note)!
+        let reply = form.answers[0]
+        return !reply.text.isEmpty || form.replyHasMarkedText || !reply.attachments.isEmpty
+    }
+
     public var notePagePlan: NotePagePlan {
         NotePagePlan(members: noteVisit?.notes ?? [], composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
     }

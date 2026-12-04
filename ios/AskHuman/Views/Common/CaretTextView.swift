@@ -12,8 +12,8 @@ struct CaretTextView: UIViewRepresentable {
     let lines: ClosedRange<Int>
     let identifier: String
     var revealTarget: InputRevealTarget?
-    var onFinish: (() -> Void)?
-    var hasFinishAttachments = false
+    var groupedReply = false
+    var markedReply: Binding<Bool>?
 
     @Environment(\.isEnabled) private var enabled
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -35,17 +35,9 @@ struct CaretTextView: UIViewRepresentable {
             view.invalidateIntrinsicContentSize()
         }
         view.updatePlaceholder()
-        view.hasFinishAttachments = hasFinishAttachments
-        view.finishReply = onFinish.map { finish in
-            { finalText in
-                text = finalText
-                finish()
-            }
-        }
-        view.updateFinishAccessory()
-        view.focusOnAttach = onFinish == nil ? nil : { [weak coordinator = context.coordinator] editor in
+        view.focusOnAttach = groupedReply ? { [weak coordinator = context.coordinator] editor in
             coordinator?.synchronizeFocus(in: editor, enabled: editor.isEditable)
-        }
+        } : nil
         context.coordinator.synchronizeFocus(in: view, enabled: enabled)
     }
 
@@ -83,7 +75,7 @@ struct CaretTextView: UIViewRepresentable {
 
         func synchronizeFocus(in view: InlineTextView, enabled: Bool) {
             focusEnabled = enabled
-            if parent.onFinish != nil && view.window == nil { return }
+            if parent.groupedReply && view.window == nil { return }
             guard parent.focused.wrappedValue != view.isFirstResponder, !focusUpdateQueued else { return }
             focusUpdateQueued = true
             // Either responder transition can ask SwiftUI for focus values and reenter its view graph.
@@ -94,7 +86,7 @@ struct CaretTextView: UIViewRepresentable {
                 guard let view else { return }
                 if parent.focused.wrappedValue {
                     if focusEnabled, view.isEditable, view.window != nil, !view.isFirstResponder {
-                        if parent.onFinish != nil {
+                        if parent.groupedReply {
                             view.selectedTextRange = view.textRange(from: view.endOfDocument, to: view.endOfDocument)
                         }
                         view.becomeFirstResponder()
@@ -111,6 +103,10 @@ struct CaretTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            if let mark = parent.markedReply {
+                parent.text = textView.text
+                mark.wrappedValue = false
+            }
             if parent.focused.wrappedValue { parent.focused.wrappedValue = false }
             (textView as? InlineTextView)?.removeDiagnostics()
         }
@@ -119,11 +115,12 @@ struct CaretTextView: UIViewRepresentable {
             parent.text = textView.text
             textView.invalidateIntrinsicContentSize()
             (textView as? InlineTextView)?.updatePlaceholder()
-            (textView as? InlineTextView)?.updateFinishAccessory()
+            parent.markedReply?.wrappedValue = textView.markedTextRange != nil
             (textView as? InlineTextView)?.requestReveal(resuming: true)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.markedReply?.wrappedValue = textView.markedTextRange != nil
             (textView as? InlineTextView)?.requestReveal(resuming: true)
         }
     }
@@ -203,39 +200,6 @@ struct InputRevealAnchor: UIViewRepresentable {
 @MainActor
 final class InlineTextView: UITextView {
     var focusOnAttach: ((InlineTextView) -> Void)?
-    var finishReply: ((String) -> Void)?
-    private var finishToolbar: UIToolbar?
-    var hasFinishAttachments = false
-
-    func updateFinishAccessory() {
-        let needed = finishReply != nil && (hasText || markedTextRange != nil || hasFinishAttachments)
-        guard needed != (finishToolbar != nil) else { return }
-        if needed {
-            let toolbar = UIToolbar()
-            let done = UIBarButtonItem(title: String(localized: "Done"), style: .done, target: self, action: #selector(finishTapped))
-            done.accessibilityIdentifier = "note-reply-done"
-            let space = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-            toolbar.items = [space, done]
-            toolbar.sizeToFit()
-            finishToolbar = toolbar
-        } else {
-            finishToolbar = nil
-        }
-        inputAccessoryView = finishToolbar
-        if isFirstResponder { reloadInputViews() }
-    }
-
-    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-        super.setMarkedText(markedText, selectedRange: selectedRange)
-        updateFinishAccessory()
-    }
-
-    @objc private func finishTapped() {
-        unmarkText()
-        finishReply?(text)
-        resignFirstResponder()
-    }
-
     weak var scrollCommands: RequestScrollCommands?
     var lineRange = 1...10
     var revealTarget: InputRevealTarget? {

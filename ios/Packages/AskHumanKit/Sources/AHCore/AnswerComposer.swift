@@ -29,6 +29,8 @@ public final class AnswerComposer {
     public var directive: AnswerDirectiveChoice?
     /// Upload progress while sending (0…1), `nil` otherwise.
     public var uploadProgress: Double?
+    /// UIKit's live marked range is part of the open reply, even before its text reaches the draft.
+    public var replyHasMarkedText = false
     public var isSending = false
     private var attachmentPreparations: Set<UUID> = []
     private var preparationStates: [Int: AttachmentPreparationState] = [:]

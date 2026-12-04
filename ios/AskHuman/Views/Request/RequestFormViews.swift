@@ -206,7 +206,7 @@ struct ReplyEditor: View {
     let placeholder: String
     var focus: Binding<Int?>
     let inputReveal: InputRevealTarget
-    var onFinish: (() -> Void)?
+    var groupedReply = false
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -218,7 +218,8 @@ struct ReplyEditor: View {
                 else if focus.wrappedValue == index { focus.wrappedValue = nil }
             }),
             lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal,
-            onFinish: onFinish, hasFinishAttachments: !composer.answers[index].attachments.isEmpty
+            groupedReply: groupedReply,
+            markedReply: composer.ask.isNote ? Binding(get: { composer.replyHasMarkedText }, set: { composer.replyHasMarkedText = $0 }) : nil
         )
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { if enabled { focus.wrappedValue = index } })
@@ -396,7 +397,8 @@ struct SendBar: View {
     let ended: Bool
     let connection: RequestConnection
     let picker: RequestTodoPicker?
-    let addsTodo: Bool
+    let mode: RequestPagePrimaryMode
+    private var addsTodo: Bool { mode == .addTodo }
     let allowsAnnotations: Bool
     let pageBusy: Bool
     let uploadProgress: Double?
@@ -447,7 +449,7 @@ struct SendBar: View {
         .animation(.snappy(duration: 0.25), value: moreBelow)
         .animation(.snappy(duration: 0.25), value: annotationCount == 0)
         .animation(.snappy(duration: 0.25), value: composer.directive?.kind)
-        .animation(.snappy(duration: 0.25), value: addsTodo)
+        .animation(.snappy(duration: 0.25), value: mode)
         // Inline confirmation dialogs hide the cancel button; an alert keeps both choices visible.
         .alert("Discard this todo?", isPresented: $confirmDiscard) {
             Button("Discard todo", role: .destructive, action: onDiscardTodo)
@@ -533,7 +535,7 @@ struct SendBar: View {
         // there. After that "Send" takes the main place, and "Next" stays beside it while there
         // are questions below the screen, as the popup's "Next" does until it reaches the last.
         if !composer.ask.isNote, store.offersDirectives(for: item) {
-            DirectiveMenu(composer: composer, disabled: ended || busy || addsTodo, canSend: { allowsSend(.preset($0)) }, onQuickReply: onQuickReply,
+            DirectiveMenu(composer: composer, disabled: ended || busy || mode != .ordinary, canSend: { allowsSend(.preset($0)) }, onQuickReply: onQuickReply,
                           fillsRow: BottomBar.floats)
         }
         // Only once there is a note, and for as long as there is: notes the message page cannot take any more (it was
@@ -646,16 +648,28 @@ struct SendBar: View {
             .barStatusChip(fillsHeight: !stacked)
     }
 
-    /// "Add todo" for a todo draft, otherwise "Next" until the last question was reached and then "Send". It is one button, so
+    /// "Done" for a reply or "Add todo" for a todo draft, otherwise "Next" until the last question was reached and then "Send". It is one button, so
     /// that on the glass bar the capsule stays and only the words change, rather than one capsule
     /// going and another coming.
     private func primaryButton(fillsRow: Bool) -> some View {
         let reached = composer.hasReachedEnd
-        let label: LocalizedStringKey = addsTodo ? "Add todo" : (reached ? (busy ? "Sending…" : sendTitle) : "Next question")
+        let label: LocalizedStringKey
+        let identifier: String
+        let disabled: Bool
+        switch mode {
+        case .finishReply:
+            (label, identifier, disabled) = ("Done", "note-reply-done", false)
+        case .addTodo:
+            (label, identifier, disabled) = ("Add todo", "add-todo-button", picker?.canWrite != true)
+        case .ordinary:
+            label = reached ? (busy ? "Sending…" : sendTitle) : "Next question"
+            identifier = reached ? "send-button" : "next-button"
+            disabled = reached ? !enabled : ended || sendingState
+        }
         return Button(action: onPrimary) {
             ZStack {
-                if addsTodo {
-                    Text("Add todo").font(.headline).lineLimit(1)
+                if mode != .ordinary {
+                    Text(label).font(.headline).lineLimit(1)
                 } else if reached {
                     HStack(spacing: 6) {
                         if busy { ProgressView().controlSize(.small).tint(.white) }
@@ -676,9 +690,9 @@ struct SendBar: View {
             .frame(minWidth: 84, maxWidth: stacked || fillsRow || BottomBar.floats ? .infinity : nil, maxHeight: BottomBar.floats ? .infinity : nil)
         }
         .barPrimaryButton()
-        .disabled(addsTodo ? !(picker?.canWrite ?? false) : (reached ? !enabled : (ended || sendingState)))
+        .disabled(disabled)
         .accessibilityLabel(label)
-        .accessibilityIdentifier(addsTodo ? "add-todo-button" : (reached ? "send-button" : "next-button"))
+        .accessibilityIdentifier(identifier)
     }
 
     /// What "Send" says: an armed instruction is part of what is sent.

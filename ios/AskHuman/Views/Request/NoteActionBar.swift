@@ -14,6 +14,7 @@ struct NoteActionBar: View {
     let annotationCount: Int
     let uploadProgress: Double?
     let isPreparingAttachments: Bool
+    let finishesReply: Bool
     let isAll: Bool
     let action: AnswerComposer.NoteAction
     let allowsAnnotations: Bool
@@ -57,14 +58,14 @@ struct NoteActionBar: View {
                 .opacity(allowsAnnotations ? 1 : 0.5)
         }
         primaryButton
-            .disabled(ended || busy || connection != .ready || isPreparingAttachments)
-            .accessibilityIdentifier("note-action")
+            .disabled(ended || busy || (!finishesReply && (connection != .ready || isPreparingAttachments)))
+            .accessibilityIdentifier(finishesReply ? "note-reply-done" : "note-action")
     }
 
     @ViewBuilder
     private var primaryButton: some View {
         // "Received" and "All received" are the quiet button (nothing to say); only a reply makes it solid.
-        if action == .received {
+        if action == .received && !finishesReply {
             Button(action: onPress) { buttonLabel }
                 .buttonStyle(NoteReceivedStyle())
         } else {
@@ -85,6 +86,7 @@ struct NoteActionBar: View {
     }
 
     private var title: String {
+        if finishesReply { return String(localized: "Done") }
         switch action {
         case .received where isAll: return String(localized: "All received")
         case .received: return String(localized: "note.received", defaultValue: "Received")

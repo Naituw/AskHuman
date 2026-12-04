@@ -227,11 +227,14 @@ final class SessionPageFixture {
         case "question": await backend.admitSessionQuestion(withPlainBodies: scenario == .sessionPageWebLimit)
         case "note": await backend.admitSessionNote(Int(parts[2])!)
         case "finish": await backend.simulateFinishedElsewhere(requestId: parts[2])
+        case "replyInput":
+            let editor = ArrivalLayout.descendants(of: window).compactMap { $0 as? InlineTextView }.first(where: \.isFirstResponder)
+            result["text"] = editor?.text
+            result["hasAccessory"] = editor.map { $0.inputAccessoryView != nil }
         case "arm":
             if !armed, store.noteVisit!.members.map(\.requestId).joined(separator: ",") == parts[2] {
                 armed = true
                 result["mark"] = composition.arm(in: window, identifier: "answer-text-0", selection: NSRange(location: 1, length: 3))
-                result["inputLanguage"] = composition.inputLanguage
             }
         case "probe":
             // `probe|start|<request>[|<marker>]` follows a card until `probe|stop|<request>` returns where each commit put it.

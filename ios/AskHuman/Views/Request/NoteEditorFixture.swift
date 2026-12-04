@@ -30,8 +30,7 @@ struct NoteEditorFixture: View {
             armed = "missed initial membership"
             return
         }
-        let mark = probe.arm(in: window, identifier: fieldID, selection: NSRange(location: 1, length: 3)) ?? "missing original responder or composition"
-        armed = [mark, probe.inputLanguage].compactMap { $0 }.joined(separator: ";")
+        armed = probe.arm(in: window, identifier: fieldID, selection: NSRange(location: 1, length: 3)) ?? "missing original responder or composition"
     }
 
     private func sample() async {

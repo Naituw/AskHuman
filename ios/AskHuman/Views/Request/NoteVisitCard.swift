@@ -55,7 +55,7 @@ struct NoteVisitCard: View {
                     ReplyEditor(
                         composer: composer, index: 0, placeholder: String(localized: "Reply to this note"),
                         focus: focus, inputReveal: inputReveal,
-                        onFinish: finishAction
+                        groupedReply: grouped
                     )
                     .disabled(item.noteMode == .off || busy || ended)
                     if showUnavailable { unavailable }
@@ -112,17 +112,6 @@ struct NoteVisitCard: View {
                 .accessibilityIdentifier("note-card-received-\(item.requestId)")
             }
         }
-    }
-
-    /// Only a card of a group has a "Done" for its reply (a single note's reply is sent with the page's button).
-    private var finishAction: (() -> Void)? {
-        guard grouped else { return nil }
-        return { finishReply() }
-    }
-
-    private func finishReply() {
-        store.collapseNoteSlot()
-        focus.wrappedValue = nil
     }
 
     private var quiet: some View {
