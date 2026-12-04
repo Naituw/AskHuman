@@ -4,6 +4,30 @@ import AHCore
 import AHMarkdown
 import AHProtocol
 
+private extension RequestPageDiscardSummary {
+    var message: String {
+        let actions = [String(localized: "\(questionCount) questions will be cancelled."),
+                       String(localized: "\(noteCount) notes will be marked as received.")]
+        let losses = RequestPageDiscardCategory.allCases.compactMap { category -> String? in
+            guard let n = counts[category] else { return nil }
+            switch category {
+            case .noteReplies: return String(localized: "\(n) note replies")
+            case .choices: return String(localized: "\(n) selected options")
+            case .answerText: return String(localized: "\(n) text answers")
+            case .images: return String(localized: "\(n) images")
+            case .files: return String(localized: "\(n) files")
+            case .savedAnnotations: return String(localized: "\(n) saved annotations")
+            case .selectedTodos: return String(localized: "\(n) selected todos")
+            case .armedInstruction: return String(localized: "\(n) armed instructions")
+            case .instructionNote: return String(localized: "\(n) instruction notes")
+            case .addTodoDraft: return String(localized: "\(n) todo drafts")
+            }
+        }
+        if losses.isEmpty { return actions.joined(separator: "\n") }
+        return (actions + [String(localized: "Also discard \(losses.formatted(.list(type: .and))).")]).joined(separator: "\n")
+    }
+}
+
 /// One request page of the inbox stack.
 ///
 /// After a send the next request takes this page's place (`AppStore.advance`): the stack keeps its one
@@ -16,7 +40,13 @@ struct RequestScreen: View {
     let id: String
     @Environment(AppStore.self) private var store
     @State private var switching = false
-    @State private var confirmCancel = false
+    private enum Cancellation {
+        case single(@MainActor () async throws -> Void)
+        case page(RequestPageBatch, RequestPageDiscardSummary)
+    }
+
+    @State private var cancellation: Cancellation?
+    @State private var cancellationResult: RequestPageCancelResult?
     @State private var confirmDismiss = false
     /// Keeps the history of the earlier exchanges of this request's session, when it has one (docs/specs/ios-session-history.md).
     @State private var historyHolder = RequestHistoryHolder()
@@ -31,7 +61,18 @@ struct RequestScreen: View {
 
     private var menuItem: InboxItem? { store.noteVisit(for: id)?.anchor ?? store.displayItem(id: id) }
 
+    private var retry: RequestPageBatch? {
+        cancellationResult?.survivors.flatMap { store.hasUnfinishedCancellation($0) ? $0 : nil }
+    }
+
+    private var pageToCancel: NoteVisit? {
+        guard let visit = store.noteVisit(for: id), !visit.isEmpty,
+              (visit.isGroup && visit.question != nil) || retry != nil else { return nil }
+        return visit
+    }
+
     private var hasMore: Bool {
+        if pageToCancel != nil { return true }
         guard let item = menuItem else { return false }
         let hasNoteRemoval = item.view?.ask?.isNote == true && store.canRemoveForNow(item)
         return canCancel(item) || item.view?.confirm?.dismissIndex != nil || history != nil || hasNoteRemoval
@@ -56,7 +97,7 @@ struct RequestScreen: View {
         // moves on. (A page opened any other way has no business with a receipt.)
         let handedOver = store.receipt.flatMap { $0.next == id ? $0 : nil }
         Arrival(from: handedOver, page: RequestPageTransition.shared.snapshot(for: id)) {
-            RequestPage(id: id, history: history)
+            RequestPage(id: id, history: history, cancelFailures: cancellationResult?.failures ?? [])
                 .background { RequestPageCapture(id: id) }
         }
         // A page of its own for every request: nothing of the last one (its scroll position, what was
@@ -72,14 +113,24 @@ struct RequestScreen: View {
                 moreMenu
             }
         }
-        .confirmationDialog("Cancel this request?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Cancel request", role: .destructive) {
-                guard let item = store.displayItem(id: id) else { return }
-                Task { do { try await store.cancel(item) } catch { store.reportRequestError(error.userMessage, for: item.id) } }
+        .confirmationDialog("Cancel this request?", isPresented: Binding(
+            get: { cancellation != nil }, set: { if !$0 { cancellation = nil } }
+        ), titleVisibility: .visible, presenting: cancellation) { target in
+            switch target {
+            case .single(let confirm):
+                Button("Cancel request", role: .destructive) {
+                    Task { do { try await confirm() } catch { store.reportRequestError(error.userMessage, for: id) } }
+                }
+            case .page(let batch, _):
+                Button("Cancel request", role: .destructive) { runCancellation(batch) }
+                    .disabled(store.pageCancelBlock(batch) != nil)
             }
             Button("Keep it", role: .cancel) {}
-        } message: {
-            Text("The Agent is told that you cancelled.")
+        } message: { target in
+            switch target {
+            case .single: Text("The Agent is told that you cancelled.")
+            case .page(_, let summary): Text(verbatim: summary.message)
+            }
         }
         .confirmationDialog("Dismiss this confirmation?", isPresented: $confirmDismiss, titleVisibility: .visible) {
             Button("Dismiss", role: .destructive) {
@@ -121,7 +172,8 @@ struct RequestScreen: View {
         .overlay(alignment: .bottomLeading) { if let history { SessionPullStateProbe(history: history) } }
         .onChange(of: id) { old, _ in
             switching = false
-            confirmCancel = false
+            cancellation = nil
+            cancellationResult = nil
             confirmDismiss = false
             if store.removalPrompt == old { store.removalPrompt = nil }
         }
@@ -156,14 +208,21 @@ struct RequestScreen: View {
                     Button("Session history", systemImage: "clock.arrow.circlepath") { Task { await history.reveal() } }
                         .accessibilityIdentifier("request-menu-session-history")
                 }
+                if let retry {
+                    Button("Retry cancellation", systemImage: "arrow.clockwise") {
+                        if let current = self.retry { runCancellation(current) }
+                    }
+                    .disabled(store.pageCancelBlock(retry) != nil)
+                    .accessibilityIdentifier("retry-cancellation")
+                }
                 if let item = menuItem {
                     if store.canRemoveForNow(item) {
                         // Nothing can be sent to an offline Mac, so there is nothing to cancel or dismiss with: all that
                         // is left is to take the request off the list for now.
                         Button("Remove for now", systemImage: "minus.circle") { store.removalPrompt = id }
                             .accessibilityIdentifier("request-menu-remove")
-                    } else if canCancel(item) {
-                        Button("Cancel request", systemImage: "xmark.circle", role: .destructive) { confirmCancel = true }
+                    } else if pageToCancel != nil || canCancel(item) {
+                        Button("Cancel request", systemImage: "xmark.circle", role: .destructive) { presentCancellation() }
                             .disabled(store.finished[id] != nil || !store.isOnline(macId: item.macId))
                     } else if item.view?.confirm?.dismissIndex != nil {
                         Button("Dismiss", systemImage: "xmark.circle", role: .destructive) { confirmDismiss = true }
@@ -172,6 +231,24 @@ struct RequestScreen: View {
                 }
             } label: { Label("More", systemImage: "ellipsis") }
             .accessibilityIdentifier("request-menu")
+        }
+    }
+
+    private func presentCancellation() {
+        if let visit = pageToCancel {
+            let batch = store.captureRequestPage(visit, intent: .cancel)
+            cancellation = .page(batch, store.discardSummary(for: batch))
+        } else if let item = store.noteVisit(for: id)?.question {
+            cancellation = .single(store.captureSingleCancel(item))
+        }
+    }
+
+    private func runCancellation(_ batch: RequestPageBatch) {
+        guard store.pageCancelBlock(batch) == nil else { return }
+        cancellationResult = nil
+        Task {
+            let result = await store.cancelPage(batch)
+            if store.isCurrentPage(batch) { cancellationResult = result }
         }
     }
 
@@ -260,6 +337,7 @@ private struct Arrival<Content: View>: View {
 private struct RequestPage: View {
     let id: String
     let history: RequestHistory?
+    let cancelFailures: [RequestPageCancelResult.Failure]
     @Environment(AppStore.self) private var store
     @State private var presentedVisit = PresentedVisit()
 
@@ -281,7 +359,7 @@ private struct RequestPage: View {
     var body: some View {
         Group {
             if let visit = presentedVisit.visit(store.noteVisit(for: id)) {
-                SessionRequestPage(visit: visit, history: history)
+                SessionRequestPage(visit: visit, history: history, cancelFailures: cancelFailures)
             } else if let item = store.displayItem(id: id) {
                 if item.view?.confirm != nil {
                     ConfirmScreen(item: item, history: history)

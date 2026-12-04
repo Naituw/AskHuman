@@ -19,11 +19,14 @@ public struct RequestPageBatch: Sendable {
     var questionID: String?
     let intent: RequestPageIntent
     var questionSummary: RequestSummary?
-    var discardContents: [String: [RequestPageDiscardCategory: Int]] = [:]
+    /// Only a confirmed retry inherits the question's accepted cancellation. A fresh Cancel on the
+    /// remaining notes starts with their ordinary completion, even when the earlier question was ours.
+    var cancelledQuestion: FinishedRequest?
+    var discardContents: [String: RequestCardDiscard] = [:]
 
     var ids: [String] { noteIDs + (questionID.map { [$0] } ?? []) }
     var allowsWakeConsent: Bool { questionID == nil && intent != .cancel }
-    var ownsSettlement: Bool { questionID != nil || intent == .cancel }
+    var ownsSettlement: Bool { questionSummary != nil }
     var questionOutcome: HistoryOutcome { intent == .cancel ? .cancelled : .answered }
 }
 
@@ -67,6 +70,11 @@ final class PageSubmission {
 
     init(_ batch: RequestPageBatch) { self.batch = batch }
 
+    var acceptedQuestion: FinishedRequest? {
+        guard submittedQuestion, let end = questionFinish, end.outcome == batch.questionOutcome, end.by == nil else { return nil }
+        return end
+    }
+
     func finish(_ id: String, _ end: FinishedRequest) {
         terminalIDs.insert(id)
         if batch.questionID == id { questionFinish = end }
@@ -79,6 +87,10 @@ final class PageSubmission {
 
 extension AppStore {
     public func isSubmittingPage(_ visitID: String) -> Bool { pageSubmission?.batch.visitID == visitID }
+
+    public func isCurrentPage(_ batch: RequestPageBatch) -> Bool {
+        batch.epoch == requestNavigationEpoch && batch.visitID == noteVisit?.id
+    }
 
     public var notePagePlan: NotePagePlan {
         NotePagePlan(members: noteVisit?.notes ?? [], composer: composer(for:), allowsAnnotations: noteAllowsAnnotations)
@@ -93,13 +105,12 @@ extension AppStore {
         return batch
     }
 
-    public func discardSummary(for batch: RequestPageBatch, unsavedAnnotationEdits: Int) -> RequestPageDiscardSummary {
+    public func discardSummary(for batch: RequestPageBatch) -> RequestPageDiscardSummary {
         var summary = RequestPageDiscardSummary()
-        for (id, counts) in batch.discardContents where !hasEnded(id, operation: pageSubmission) {
+        for (id, content) in batch.discardContents where !hasEnded(id, operation: pageSubmission) {
             if id == batch.questionID { summary.questionCount += 1 } else { summary.noteCount += 1 }
-            summary.counts.merge(counts, uniquingKeysWith: +)
+            summary.counts.merge(content.counts, uniquingKeysWith: +)
         }
-        if unsavedAnnotationEdits > 0 { summary.counts[.unsavedAnnotationEdits] = unsavedAnnotationEdits }
         return summary
     }
 
@@ -196,6 +207,10 @@ extension AppStore {
         await runPage(batch, wakeConsented: wakeConsented, receivedOnly: false).result
     }
 
+    public func hasUnfinishedCancellation(_ batch: RequestPageBatch) -> Bool {
+        batch.ids.contains { !hasEnded($0, operation: pageSubmission) }
+    }
+
     public func pageCancelBlock(_ batch: RequestPageBatch) -> NotePageSendResult? {
         pageSendBlock(batch)
     }
@@ -204,12 +219,14 @@ extension AppStore {
         await runPage(batch, wakeConsented: false, receivedOnly: false).cancellation
     }
 
-    private func survivors(of batch: RequestPageBatch, observing operation: PageSubmission?) -> RequestPageBatch? {
+    private func survivors(of operation: PageSubmission) -> RequestPageBatch? {
+        let batch = operation.batch
         var remaining = batch
-        remaining.noteIDs.removeAll { hasEnded($0, operation: operation) }
-        if let id = batch.questionID, hasEnded(id, operation: operation) {
+        let observing = pageSubmission ?? operation
+        remaining.noteIDs.removeAll { hasEnded($0, operation: observing) }
+        if let id = batch.questionID, hasEnded(id, operation: observing) {
             remaining.questionID = nil
-            remaining.questionSummary = nil
+            remaining.cancelledQuestion = operation.acceptedQuestion
         }
         let ids = Set(remaining.ids)
         remaining.discardContents = remaining.discardContents.filter { ids.contains($0.key) }
@@ -231,7 +248,7 @@ extension AppStore {
                 result = await sendMembers(operation, wakeConsented: wakeConsented, receivedOnly: receivedOnly)
                 pageSubmission = nil
             }
-            let remaining = batch.intent == .cancel ? survivors(of: batch, observing: pageSubmission ?? operation) : nil
+            let remaining = batch.intent == .cancel ? survivors(of: operation) : nil
             if block == nil, remaining == nil { settleQuestion(operation) }
             return (result, RequestPageCancelResult(blockedBeforeStart: block != nil, failures: operation.failures, survivors: remaining))
         }.value
@@ -271,7 +288,7 @@ extension AppStore {
             case .accepted:
                 // An older local envelope can win during this question's upload, before this batch enqueues.
                 if id == batch.questionID, !operation.submittedQuestion { return .paused }
-                if batch.intent == .cancel { discardCancelledDraft(for: id) }
+                if batch.intent == .cancel { discardCancelledDraft(for: id, departedWriter: batch.discardContents[id]?.departedWriter) }
             }
         }
         return .finished
