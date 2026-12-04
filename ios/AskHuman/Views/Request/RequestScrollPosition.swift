@@ -60,6 +60,9 @@ struct RequestScrollPosition: UIViewRepresentable {
     func makeUIView(context: Context) -> RequestScrollAttachment {
         let view = RequestScrollAttachment(frame: .zero)
         view.changed = { [weak coordinator = context.coordinator] view in coordinator?.attach(view) }
+        // A change in the cards' layout is answered in the layout pass that made it. A later pass would put one
+        // frame of it on screen before the reader's position is back.
+        view.laidOut = { [weak coordinator = context.coordinator] in coordinator?.update() }
         return view
     }
     func updateUIView(_ view: RequestScrollAttachment, context: Context) {
@@ -192,7 +195,7 @@ struct RequestScrollPosition: UIViewRepresentable {
             return nil
         }
 
-        private func update() {
+        fileprivate func update() {
             guard let scroll, store.inboxPath.last == id else { return }
             let dragging = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
             if dragging { relinquish() }
@@ -209,7 +212,7 @@ struct RequestScrollPosition: UIViewRepresentable {
             guard ready, CACurrentMediaTime() >= readyAt else { return }
             let marks = anchors(in: scroll)
             let laidOut = marks.filter { $0.isCard && $0.bottom > $0.top }.map(\.name)
-            // SwiftUI may publish membership before placing the new marker or while the outgoing card is fading.
+            // SwiftUI may publish membership before it has placed the new marker or taken the old one away.
             guard Set(laidOut) == Set(members), let requestTop = marks.first(where: { $0.name == "request-top" }) else { return }
             let inset = scroll.adjustedContentInset
             func layout() -> RequestReadLayout {
@@ -257,8 +260,10 @@ struct TodoScrollTarget: UIViewRepresentable {
 final class RequestScrollAttachment: UIView {
     var todo: String?
     var changed: ((UIView) -> Void)?
+    /// Runs inside the layout pass that resized this view, before that pass is committed.
+    var laidOut: (() -> Void)?
     override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func didMoveToWindow() { super.didMoveToWindow(); changed?(self) }
-    override func layoutSubviews() { super.layoutSubviews(); changed?(self) }
+    override func layoutSubviews() { super.layoutSubviews(); changed?(self); laidOut?() }
 }
