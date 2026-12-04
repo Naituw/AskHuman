@@ -48,7 +48,7 @@
 弹窗端（计划 P0–P4）与 iOS（计划 P5，分五片提交）都已做完，每一期的偏差、已知局限与验收记录在计划 §11，实现地图在 `docs/overview-popup-ui.md`「会话页」（留言成组与会话页共用这一节）与 `docs/overview-ios.md`「留言分组」。iOS 是用户睡前授权「你们全部搞定」后与 Codex 做完的，没有给 `RequestSummary` 加线上字段，`PROTO` 不变。还没做：
 - [ ] iOS 留言分组还没发 TestFlight（发布前要用户点头）。
 - [ ] iOS 留言分组没在真机上验过：真实输入法组词与键盘「完成」、VoiceOver 读组页、一页 4 个网页正文时的内存（模拟器上量过约 130 MB）；iOS 27 只在 Duo 外屏的模拟器上跑过组页测试（别的模拟器都是 26.2）；模拟器上的结果见计划 §11。
-- [ ] 两处偏离待用户确认：① 一次访问至多 4 个网页正文，更早的卡用原生渲染（`docs/specs/ios-web-markdown.md` U3 要「一页一个 WebView」，但组页一页有几张卡，每张卡自己要选字与附注）；② 原生渲染的卡没有「改用网页来加附注」的入口（规格里没有这个控件，加上是新的界面决定）。
+- [ ] 两处偏离待用户确认：① 一次访问至多 4 个网页正文，且只分给画得出来的正文（有文字的 Markdown）：已占的名额不被挤掉，空位先给提问、再给最新的留言，其余的卡用原生渲染（`docs/specs/ios-web-markdown.md` U3 原写「一页一个 WebView」，现已按这条规则改写；原因是一页有几张卡，每张卡自己要选字与附注；这条规则让 P5 已提交的纯留言组也变了：同一个六条留言页，父提交上只挂 2 个网页体，现在挂 4 个）；② 原生渲染的卡没有「改用网页来加附注」的入口（规格里没有这个控件，加上是新的界面决定）。
 - [ ] `AppStore.nextPending(after:)` 的注释说「最老的未读」，代码按最新在前取第一个未读，与 `docs/specs/ios-request-switching.md` E9 不符（这次没动，是单独的发现）。
 - [ ] iOS 其余的浮动底栏（提问页的 `SendBar`、确认页、Agent 页的插话栏、待办页的添加栏）仍会把按钮上方 10 pt 内边距里的点击当成点了按钮；留言页的栏已经改掉（上方不留内边距，页面内容的底边距补上那段空隙，`testATapInTheGapAboveTheBarLeavesItsButtonAlone` 钉着，把改动退回去它会失败）。**根因在系统一侧**，用一个 70 行的示例 App（iOS 26.2 模拟器）和本 App（iOS 27.2 的 Duo 模拟器）都复现了：`safeAreaBar` 里，外观由样式画出来的按钮——系统样式 `.glass` / `.glassProminent` / `.borderedProminent`，或在自定义 `ButtonStyle` 里画形状背景的样式——会接走栏自己 frame 里没有别的视图的点击：按钮所在的那一列、栏的整个高度，包括上下内边距与控件之间的空隙；点在别的视图（比如一行 `Text`）上的不会被接走。没有这个现象的结构：`safeAreaInset`（按钮样式相同也没有）、`.plain` 样式并把形状画在标签里、单独的 `GlassEffectContainer` 或 `.glassEffect` 修饰符；`scrollEdgeEffectStyle` 开不开都一样；栏里垫一块 `Color.clear` 没用（它自己也被接走）。能避开的结构是控件上方不留栏自己的内边距（`safeAreaBar(spacing:)` 能把这段空隙留在栏外，示例里量过；下方的内边距仍会被接走，贴着标签栏，无害）。其余的栏没改：要改就得一起动 `ActionBarPin` 与五处栏，整套 UI 门禁（约 2 小时）要重跑，等用户定。
 
@@ -61,8 +61,10 @@
 第 3 轮（方案与风险评审）：用户答「全部做完，你作为 codex lead，主要让 codex 实现，你负责协调和审核它的改动，避免防御性编码，如果它有疑问，你先与它讨论，无法达成一致的找我」「在主 Worktree 执行」「全部做完了再汇报」。做法记在计划 §10；每期的结论与偏差记在计划 §11。
 
 - [ ] 桌面分期（全部在主工作树、未推送；每期的证据与偏差记在计划 §11）：P0–P4 的代码、基线（348 格）与门禁**已完成**，文档已同步（`docs/overview-popup-ui.md`「会话页」）；**还剩装机后的真窗验证**：E3 原生 PDF／Quick Look 预览与窗口按键、真实输入法组词（含停靠与到达）、语音（真实 SpeechAnalyzer 的开始／停止时序，以及纯留言页与单卡快速停后再开时晚到的原生事件）、真实主机的正常投递与手机先答仲裁、真实 WKWebView 的输入延迟与首帧、读屏、英文多问题页脚在真实窗口里的折行；测试留言会触发真实 iOS 推送，验完要清掉。门禁不过就停在那一关，先与 Codex 讨论、谈不拢才找用户。
-- [ ] iOS（P5 与 Codex 评审定方案、P6 分片实现）：我把「全部做完」理解为包含 iOS，不发 TestFlight、不推送；用户若不是这个意思会回复。
-- [ ] 做完后向用户汇报：含 E1 真机输入法的复核方法（computer-use 发不出组词，只在 Chromium 里用 CDP 模拟过）、命名债（`NoteGroup*` 要不要改名）、TestFlight 与推送要不要做。
+- [ ] iOS（P5 与 P6 的 6a–6e 都已做完并提交在主工作树，每片的证据与偏差在计划 §11；最后一片 6e 把收件箱与侧栏接上真正的投影，内部开关与旧的内部投影已删，同会话的留言与提问在手机上真的折成一行一页）：不发 TestFlight、不推送。还没做：① 真机（真实输入法组词与键盘「完成」——模拟器上真实拼音组词在问题到达时 9/9 保持，撤回方向、日文与手写输入法没验——、VoiceOver 读页、一页 4 个网页正文时的内存）；② iOS 27：本机的 27.1 / 27.2 运行时只认 iPhone Duo 机型，新建的 Duo 模拟器启动报「Data Migration Failed」，所以结果只有 18.5 与 26.2 的，要验就得借用现有的 Duo 模拟器；③ 命名债：`NoteGroup*` 等类型名仍带「留言组」（文件名已按内容改）；④ TestFlight 与推送要不要做。
+- [ ] 门禁里偶发的键入错乱（不是 6e 引入）：`typeText` 之后文本多出或少了字母——`AskHumanNoteGroupUITests` 的 `testDoneStoresOnlyThisReplyAndTheBubbleCanReopenOrClearIt` 得到「Keep retriesretriespp for reads」，`testFocusedEditorSurvivesTheTransitionBackToOneCard` 得到「Kep writing」。SE 与 Pro Max 都见过，只在机器同时编译 / 跑多路测试时出现：同一个 SE 上父提交 8 次里 3 次、6e 8 次里 2 次，机器轻载时同一棵树 3/3、5/5、10/10 全过。给输入框加日志（没提交）看到：多出来的字母不是绑定回写把旧值写回，而是系统键盘绕过 `insertText` / `replace` / `setMarkedText` 直接改了文本（`didChange` 之前没有这三个入口的调用）；没拿到触发它的调用栈，也没证实它与「输入第一个字时 `updateFinishAccessory()` 调 `reloadInputViews()`」有关（把键盘配件改成一直在、只增减按钮的对照在 10 次里没复现，基线也没复现，没有比较的依据）。输入法组词时同一处（`setMarkedText` 里也会调 `reloadInputViews()`）会不会出问题，归在上一条的「真机」里看。
+- [ ] zh-Hans 下 `AskHumanSessionPageUITests` 的 `testQuestionArrivesDuringMarkedNoteEditing` 与 `testQuestionWithdrawalPreservesSurvivingNoteEditor`（以及同类的假标记用例）：在键盘学过几天输入的模拟器上（Astra 的 Pro Max，我克隆后复现 4/4），拼音键盘会清掉用例用 `setMarkedText` 造的标记，父提交上也一样；en 与我的新模拟器上不红。用真实触摸按出的拼音组词在同一台克隆上到达问题时 6/6 保持，所以判断不是产品缺陷，用例已改成在非英文输入模式下跳过（见计划 §11）；NoteGroup 里同类的 `testNativeNoteEditorSurvivesMemberCountChanges` 加了同样的前提，但那一类固定用英文，照常执行。撤回方向、其他输入法与真机上的组词未验。
+- [ ] SE 上 `AskHumanTodoPickUITests/testAddingATodoLeavesWhatIsWrittenInAnAnswerBoxAlone` 不稳（不是 6e 引入）：约 140 s 后断言「点击字段中间能点到」失败（`liftAboveTheBar` 抬不动）；父提交上单独跑 3 次 3 败，6e 上单独跑 3 次 3 过、整类跑里败过 1 次；Pro Max 上整类 26 条全过。根因没查。
 
 ## 待根因：iOS Agents 列表不准（手机上经常只显示一个 Cursor 会话；已修一个相关缺陷，真正的原因还没抓到）
 

@@ -1,6 +1,6 @@
 # 需求：会话页——一个会话里先留言、后提问，合成一行、一页
 
-> 状态：**已通过，桌面端已按它实现并过了门禁（计划 P0–P4，证据与偏差记在计划 §11；装机后的真窗验证见 `docs/PROGRESS.md`），iOS 待做（2026-12-01 第 3 轮：「全部做完，你作为 codex lead……」，原话见 §10）**。§3.1 的 R1–R7 是你定的；§3.2 的 S1–S23 是我补的默认（你没有逐条确认，§9 第 3 项起是其中会被你看见的几条，有不同意见随时说，会改）；其中 S18–S23 是实现时才碰到、规格原先没写的，按已实现的行为补记。
+> 状态：**已通过，桌面端已按它实现并过了门禁（计划 P0–P4，证据与偏差记在计划 §11；装机后的真窗验证见 `docs/PROGRESS.md`），iOS 也已按它实现并过了门禁（计划 P5–P6，证据与偏差记在计划 §11；iOS 的真机验证见 `docs/PROGRESS.md`；2026-12-01 第 3 轮：「全部做完，你作为 codex lead……」，原话见 §10）**。§3.1 的 R1–R7 是你定的；§3.2 的 S1–S23 是我补的默认（你没有逐条确认，§9 第 3 项起是其中会被你看见的几条，有不同意见随时说，会改）；其中 S18–S23 是实现时才碰到、规格原先没写的，按已实现的行为补记。
 > 关联计划：`docs/plans/request-page.md`。
 > 前置资料：`docs/specs/agent-note-groups.md`（留言成组，已实现；本需求在它之上让「提问」也成为页里的一张卡，被改到的条款见 §3.3）、`docs/specs/agent-notes.md`（留言本身；回复并进答案 D19、N9）、`docs/specs/popup-request-inbox.md`（共享作答窗口与列表）、`docs/specs/popup-inbox-collapse.md`（小窗与「稍后回答」）、`docs/specs/message-annotations.md`（附注）、`docs/specs/ios-answer-flow.md`（手机回答页）。
 > 界面稿：`docs/assets/request-page/*.jpg`；浏览器原型 `src/prototype/popup-request-page.html`、`ios-note-group.html?board=request`（见 `docs/development.md`）。**弹窗图里，左边的列表与右边的标题栏、消息、问题、选项、回复框、页脚是真实的 `PopupView` 与 `InboxSidebar` 在原型里跑出来的；留言卡、卡头、虚线气泡、列表行上的「+2 留言」、页脚的「稍后回答」是我在原型里叠画的（产品里由真实组件负责；原型里的弹窗没有接收件箱，所以「稍后回答」也是画上去的，位置照产品里的）。iOS 图是用 HTML 画的示意，不是真机截图。**

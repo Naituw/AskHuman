@@ -26,7 +26,7 @@ markdown-it 在语法与渲染规则上有结构性差距——软换行被合�
 |---|---|---|
 | U1 | 采用与否 | 正式实现 |
 | U2 | 范围 | 请求**消息正文**用 WebView；**题干、列表卡片、实时（Watch）卡片保持原生**。**一种形态例外**（`docs/specs/message-annotations.md` D19，2026-11-07）：没有 Message 文字、恰好一个问题、不是 What's next 的「直接提问」，题干一律画在上方的 Message 网页里（Markdown 时；非 Markdown 或网页没起来用原生文字，仍在上方；Message 带文件时文件列在题干下面），选项卡里只剩选项与输入框——这样手机上可附注的文字永远在同一块网页里。只看这三条，不看附件（2026-11-16 起；原先附件也算一条）、Mac 能力、是否 Markdown、是否严格选择；有 Message 的提问、多题与 What's next 的题干仍保持原生 |
-| U3 | 粒度 | 一页一个 WebView，不为每个题干 / 每张卡片各开一个。**一种形态例外**：留言分组页（`docs/specs/agent-note-groups.md`）一页有几张留言卡，每张卡要自己的选字与附注，所以一次访问至多 4 个网页正文、最新的优先，更早的卡用原生渲染（实现与取舍见 `docs/plans/agent-note-groups.md` §11 的 P5 方案第 4 条） |
+| U3 | 粒度 | 一页一个 WebView，不为每个题干 / 每张卡片各开一个。**一种形态例外**：留言页与会话页（`docs/specs/agent-note-groups.md`、`docs/specs/request-page.md`）一页有几张卡，每张卡要自己的选字与附注，所以一次访问至多 4 个网页正文，且只分给画得出来的正文（有文字的 Markdown；纯文字或空正文的留言用原生渲染、不占名额）：已占的名额不因后来的到达被驱逐，空位先给提问、再给最新的留言，其余的卡用原生渲染（实现与取舍见 `docs/plans/agent-note-groups.md` §11 的 P5 方案第 4 条与 `docs/plans/request-page.md` §11 的 6a、6e） |
 
 ## 3. 我自行决定的细节（用户睡前授权全权处理，可调）
 
