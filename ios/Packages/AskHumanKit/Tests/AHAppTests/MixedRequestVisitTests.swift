@@ -539,6 +539,24 @@ final class MixedRequestVisitTests: XCTestCase {
         XCTAssertEqual(store.inboxPath, [a.id], "the arrows return to the row, whichever member opened it")
         XCTAssertEqual(store.requestReadPosition(for: a.id), position)
     }
+
+    func testAnEndedPageReservesNothingForRequestsThatArriveAfterIt() async {
+        let a = note("n1", at: 1), original = question("q1", at: 2)
+        await make([original, a])
+        store.openFromList(a.id)
+        XCTAssertEqual(store.noteVisit?.reservedQuestionID, original.id)
+        await snapshot([])
+        await finishEvent(a)
+        await finishEvent(original)
+        XCTAssertNotNil(store.endedNotice(for: a.id))
+        XCTAssertEqual(store.noteVisit?.members, [])
+
+        let b = note("n2", at: 3), c = note("n3", at: 4), next = question("q2", at: 5)
+        await snapshot([next, c, b])
+        let pages = store.requestPages(store.state.inbox)
+        XCTAssertEqual(pages.rowByMemberID[next.id]?.members, [b, c, next], "no card of the ended page is left to protect")
+        XCTAssertEqual(pages.rows.count, 1)
+    }
 }
 
 private extension MockBackend {

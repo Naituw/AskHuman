@@ -117,7 +117,8 @@ func projectRequestPages(
         case .session(let key):
             let questions = ordered.filter { $0.pageRole == .question }
             let questionID: String?
-            if let openVisit, openVisit.key == key, let held = openVisit.reservedQuestionID {
+            // The reservation keeps whole the cards a page still holds; a page with none left has nothing to protect.
+            if let openVisit, openVisit.key == key, !openVisit.isEmpty, let held = openVisit.reservedQuestionID {
                 questionID = held
             } else {
                 questionID = questions.count == 1 ? questions[0].id : nil
