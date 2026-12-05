@@ -39,6 +39,7 @@ fn codex_status(target: Option<LaunchTarget>) -> LaunchStatus {
         integrated: true,
         desktop_reason: None,
         terminal_reason: None,
+        create_transport: None,
     }
 }
 

@@ -1,13 +1,16 @@
 //! Local app discovery, read-only metadata, and short-lived thread creation.
 use super::{Config, SessionMeta, UnavailableReason};
 use crate::agents::model_catalog::ModelChoice;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
+    fs::File,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::mpsc,
-    time::Duration,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{mpsc, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -19,29 +22,102 @@ pub struct Installation {
     pub socket: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CreateTransport {
+    LegacyIpc,
+    Queue,
+}
+
+impl CreateTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyIpc => "legacy-ipc",
+            Self::Queue => "queue",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ControlInstallation {
+    pub installation: Installation,
+    pub transport: CreateTransport,
+}
+
 pub fn detect(config: &Config) -> Result<Installation, String> {
     inspect(config).map_err(|reason| reason.text(crate::i18n::Lang::En).to_string())
 }
 
 // The legacy IPC router was removed in this release (openai/codex#64378 and #63037).
 const IPC_REMOVED_MIN_VERSION: (u64, u64, u64) = (26, 1117, 31558);
+const QUEUE_MIN_CLI_VERSION: (u64, u64, u64) = (0, 148, 0);
 
 pub fn detect_for_control(config: &Config) -> Result<Installation, String> {
     inspect_for_control(config).map_err(|reason| reason.text(crate::i18n::Lang::En).to_string())
 }
 
 pub fn inspect_for_control(config: &Config) -> Result<Installation, UnavailableReason> {
+    inspect_control(config).map(|control| control.installation)
+}
+
+pub fn inspect_control(config: &Config) -> Result<ControlInstallation, UnavailableReason> {
     let installation = inspect(config)?;
     #[cfg(unix)]
     if std::os::unix::net::UnixStream::connect(&installation.socket).is_ok() {
-        return Ok(installation);
+        return Ok(ControlInstallation {
+            installation,
+            transport: CreateTransport::LegacyIpc,
+        });
     }
-    if bundle_version(&installation.app.join("Contents/Info.plist"))
+    let transport = if bundle_version(&installation.app.join("Contents/Info.plist"))
         .is_some_and(|version| version >= IPC_REMOVED_MIN_VERSION)
     {
-        return Err(UnavailableReason::AppIpcUnavailable);
-    }
-    Ok(installation)
+        if !bundled_cli_version(&installation.executable)
+            .is_some_and(|version| version >= QUEUE_MIN_CLI_VERSION)
+        {
+            return Err(UnavailableReason::AppIpcUnavailable);
+        }
+        CreateTransport::Queue
+    } else {
+        CreateTransport::LegacyIpc
+    };
+    Ok(ControlInstallation {
+        installation,
+        transport,
+    })
+}
+
+fn bundled_cli_version(executable: &Path) -> Option<(u64, u64, u64)> {
+    type Cache = HashMap<(PathBuf, Option<SystemTime>, u64), Option<(u64, u64, u64)>>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let metadata = executable.metadata().ok()?;
+    let key = (
+        executable.to_path_buf(),
+        metadata.modified().ok(),
+        metadata.len(),
+    );
+    let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
+    *cache.entry(key).or_insert_with(|| {
+        let output = Command::new(executable)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .find_map(|token| {
+                let mut parts = token.trim_matches('.').split('.');
+                Some((
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                ))
+            })
+    })
 }
 
 fn bundle_version(plist: &Path) -> Option<(u64, u64, u64)> {
@@ -168,8 +244,12 @@ fn thread_database(home: &Path) -> Result<rusqlite::Connection, String> {
     let database = databases
         .last()
         .ok_or("No Codex thread database was found")?;
+    open_read_only(database)
+}
+
+fn open_read_only(path: &Path) -> Result<rusqlite::Connection, String> {
     let conn = rusqlite::Connection::open_with_flags(
-        database,
+        path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| e.to_string())?;
@@ -224,7 +304,7 @@ pub(super) fn session_workspace(config: &Config, session_id: &str) -> Option<Str
 pub fn list(home: &Path) -> Result<Vec<SessionMeta>, String> {
     let conn = thread_database(home)?;
     let title = title_expression(&conn)?;
-    let sql = format!("SELECT id, {title}, cwd FROM threads WHERE archived=0 AND (originator IN ('Codex Desktop','codex_work_desktop','codex_mobile_bridge','askhuman') OR (originator IS NULL AND source='vscode')) AND COALESCE(source,'') NOT LIKE '%subagent%' ORDER BY updated_at DESC LIMIT 24");
+    let sql = format!("SELECT id, {title}, cwd FROM threads WHERE {DESKTOP_THREAD} ORDER BY updated_at DESC LIMIT 24");
     let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([], |r| {
@@ -237,6 +317,105 @@ pub fn list(home: &Path) -> Result<Vec<SessionMeta>, String> {
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+const DESKTOP_THREAD: &str = "archived=0 AND (originator IN ('Codex Desktop','codex_work_desktop','codex_mobile_bridge','askhuman') OR (originator IS NULL AND source='vscode')) AND COALESCE(source,'') NOT LIKE '%subagent%'";
+
+pub fn is_desktop_thread(home: &Path, session_id: &str) -> bool {
+    thread_database(home).is_ok_and(|conn| {
+        conn.query_row(
+            &format!("SELECT 1 FROM threads WHERE id=?1 AND {DESKTOP_THREAD} LIMIT 1"),
+            [session_id],
+            |_| Ok(()),
+        )
+        .is_ok()
+    })
+}
+
+pub fn thread_writer_locked(home: &Path, session_id: &str) -> bool {
+    let path = home
+        .join("thread-writer-locks")
+        .join(format!("{session_id}.lock"));
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    // Dropping the file releases the shared lock on success.
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+pub fn thread_rollout_path(home: &Path, session_id: &str) -> Option<PathBuf> {
+    thread_database(home)
+        .ok()?
+        .query_row(
+            "SELECT rollout_path FROM threads WHERE id=?1",
+            [session_id],
+            |row| row.get::<_, String>(0).map(PathBuf::from),
+        )
+        .ok()
+}
+
+pub fn find_queued_submission(
+    home: &Path,
+    thread_id: &str,
+    client_id: &str,
+) -> Result<Option<String>, String> {
+    let path = home.join("queue_1.sqlite");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let conn = open_read_only(&path)?;
+    let mut stmt = conn
+        .prepare("SELECT id, payload_json FROM queued_items WHERE thread_id=?1")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([thread_id]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let payload: String = row.get(1).map_err(|e| e.to_string())?;
+        let payload: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+        if payload["UserInput"]["client_id"] == client_id {
+            return row.get(0).map(Some).map_err(|e| e.to_string());
+        }
+    }
+    Ok(None)
+}
+
+pub fn rollout_has_client_message(path: &Path, client_id: &str) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| {
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+                return false;
+            };
+            let payload = &entry["payload"];
+            entry["type"] == "event_msg"
+                && match payload["type"].as_str() {
+                    Some("item_completed") => {
+                        payload["item"]["type"] == "UserMessage"
+                            && payload["item"]["client_id"] == client_id
+                    }
+                    Some("user_message") => payload["client_id"] == client_id,
+                    _ => false,
+                }
+        })
+}
+
+pub fn initial_title(text: &str, files: &[String]) -> String {
+    if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        return line.chars().take(80).collect();
+    }
+    files
+        .first()
+        .and_then(|file| Path::new(file).file_name())
+        .map_or_else(
+            || "New task".into(),
+            |name| name.to_string_lossy().into_owned(),
+        )
 }
 
 pub fn open(installation: &Installation, id: Option<&str>) -> Result<(), String> {
@@ -473,7 +652,7 @@ pub fn create(
         None,
         None,
         on_created,
-        Duration::from_secs(30),
+        RESPONSE_TIMEOUT,
     )
 }
 
@@ -493,7 +672,7 @@ pub fn finish_creation(
         Some(id),
         model_settings,
         on_created,
-        Duration::from_secs(30),
+        RESPONSE_TIMEOUT,
     )
 }
 
@@ -508,41 +687,340 @@ fn create_or_finish(
     on_created: impl FnOnce(&str, &ModelSettings) -> Result<(), String>,
     response_timeout: Duration,
 ) -> Result<String, CreationError> {
+    prepare_thread(
+        installation,
+        cwd,
+        yolo,
+        choice,
+        existing,
+        model_settings,
+        |id, settings, _| on_created(id, settings),
+        ThreadPreparation::Legacy,
+        response_timeout,
+    )
+    .map(|(id, _)| id)
+}
+
+pub(super) type OnThreadCreated<'a> =
+    dyn FnMut(&str, &ModelSettings, Option<&str>) -> Result<(), String> + 'a;
+
+pub fn create_and_materialize(
+    installation: &Installation,
+    cwd: &str,
+    yolo: bool,
+    choice: &ModelChoice,
+    initial_name: &str,
+    on_created: &mut OnThreadCreated<'_>,
+) -> Result<(String, Option<String>), CreationError> {
+    prepare_thread(
+        installation,
+        cwd,
+        yolo,
+        choice,
+        None,
+        None,
+        on_created,
+        ThreadPreparation::Queue { initial_name },
+        RESPONSE_TIMEOUT,
+    )
+}
+
+pub fn finish_materialize(
+    installation: &Installation,
+    cwd: &str,
+    id: &str,
+    yolo: bool,
+    choice: &ModelChoice,
+    model_settings: Option<&ModelSettings>,
+    on_created: &mut OnThreadCreated<'_>,
+) -> Result<(String, Option<String>), CreationError> {
+    prepare_thread(
+        installation,
+        cwd,
+        yolo,
+        choice,
+        Some(id),
+        model_settings,
+        on_created,
+        ThreadPreparation::Queue { initial_name: "" },
+        RESPONSE_TIMEOUT,
+    )
+}
+
+enum ThreadPreparation<'a> {
+    Legacy,
+    Queue { initial_name: &'a str },
+}
+
+pub(super) fn apply_thread_settings(params: &mut Value, settings: &ModelSettings, yolo: bool) {
+    params["model"] = json!(settings.model);
+    params["effort"] = json!(settings.reasoning_effort);
+    if let Some(speed) = settings.speed {
+        params["serviceTier"] = json!(speed.service_tier());
+    }
+    // The collaboration mode takes precedence over top-level effort when the App starts a turn.
+    params["collaborationMode"] = json!({
+        "mode":"default",
+        "settings":{
+            "model":settings.model,
+            "reasoning_effort":settings.reasoning_effort,
+            "developer_instructions":null
+        }
+    });
+    if yolo {
+        params["approvalPolicy"] = json!("never");
+        params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+    }
+}
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_thread(
+    installation: &Installation,
+    cwd: &str,
+    yolo: bool,
+    choice: &ModelChoice,
+    existing: Option<&str>,
+    model_settings: Option<&ModelSettings>,
+    on_created: impl FnOnce(&str, &ModelSettings, Option<&str>) -> Result<(), String>,
+    preparation: ThreadPreparation<'_>,
+    response_timeout: Duration,
+) -> Result<(String, Option<String>), CreationError> {
     let mut session_id = existing.map(str::to_owned);
     let mut start_attempted = false;
-    let failure = |message: String,
-                   stage: &str,
-                   method: Option<&str>,
-                   code: Option<i64>,
-                   id: &Option<String>,
-                   attempted: bool| CreationError {
-        message,
-        stage: stage.into(),
-        method: method.map(str::to_owned),
-        code,
-        session_id: id.clone(),
-        outcome: if id.is_some() {
+    run_app_server(installation, Some(cwd), response_timeout, |server| {
+        let settings = match model_settings {
+            Some(settings) => settings.clone(),
+            None => {
+                let config =
+                    server.request("config/read", json!({"cwd":cwd,"includeLayers":false}))?;
+                resolve_model_settings(
+                    &config,
+                    choice,
+                    |cursor| {
+                        server.request(
+                            "model/list",
+                            json!({"includeHidden":true,"limit":100,"cursor":cursor}),
+                        )
+                    },
+                    |message| RpcError::new("model-settings", None, message),
+                )?
+            }
+        };
+        let mut path = None;
+        if existing.is_none() {
+            start_attempted = true;
+            let result =
+                server.request("thread/start", thread_start_params(cwd, yolo, &settings))?;
+            let id = result["thread"]["id"]
+                .as_str()
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                .ok_or_else(|| {
+                    RpcError::new(
+                        "thread-id",
+                        Some("thread/start"),
+                        "No valid thread ID returned",
+                    )
+                })?;
+            session_id = Some(id.to_owned());
+            path = result["thread"]["path"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned);
+        }
+        let id = session_id
+            .as_deref()
+            .expect("created or existing thread ID");
+        if existing.is_none() || model_settings.is_none() {
+            on_created(id, &settings, path.as_deref())
+                .map_err(|e| RpcError::new("persist-thread", None, e))?;
+        }
+        match preparation {
+            ThreadPreparation::Legacy => {
+                // Leave the thread unnamed so the App can generate its first-turn title.
+                server.request("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+            }
+            ThreadPreparation::Queue { initial_name } => {
+                if existing.is_none() {
+                    // Naming makes the empty thread available to an independent server.
+                    server.request(
+                        "thread/name/set",
+                        json!({"threadId":id,"name":initial_name}),
+                    )?;
+                } else {
+                    // A fresh creator must load the saved thread before updating its settings.
+                    let resumed = server.request("thread/resume", json!({"threadId":id}))?;
+                    path = resumed["thread"]["path"]
+                        .as_str()
+                        .filter(|path| !path.is_empty())
+                        .map(str::to_owned);
+                }
+                let mut params = json!({"threadId":id});
+                apply_thread_settings(&mut params, &settings, yolo);
+                server.request("thread/settings/update", params)?;
+            }
+        }
+        Ok((id.to_owned(), path))
+    })
+    .map_err(|error| {
+        let outcome = if error.stage == "persist-thread" {
+            CreationOutcome::Unknown
+        } else if session_id.is_some() {
             CreationOutcome::Created
-        } else if !attempted
-            || (method == Some("thread/start") && matches!(code, Some(-32600 | -32602)))
+        } else if !start_attempted
+            || (error.method == Some("thread/start") && error.invalid_request())
         {
             CreationOutcome::Rejected
         } else {
             CreationOutcome::Unknown
-        },
-    };
-    let mut child = Command::new(&installation.executable)
+        };
+        CreationError {
+            message: error.message,
+            stage: error.stage.into(),
+            method: error.method.map(str::to_owned),
+            code: error.code,
+            session_id,
+            outcome,
+        }
+    })
+}
+
+const ENQUEUE_REJECTED: &str = "Codex queue rejected before submission: ";
+
+pub(super) fn enqueue_rejected(error: &str) -> bool {
+    error.starts_with(ENQUEUE_REJECTED)
+}
+
+pub fn enqueue_message(
+    installation: &Installation,
+    thread_id: &str,
+    client_id: &str,
+    input: &[Value],
+) -> Result<String, String> {
+    const ADD: &str = "thread/queue/add";
+    let mut attempted = false;
+    run_app_server(installation, None, RESPONSE_TIMEOUT, |server| {
+        attempted = true;
+        let result = server.request(
+            ADD,
+            json!({"threadId":thread_id,"clientUserMessageId":client_id,"input":input}),
+        )?;
+        result["queuedSubmission"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| RpcError::new("response", Some(ADD), "Missing queued submission ID"))
+    })
+    .map_err(|error| {
+        if !attempted || error.method == Some(ADD) && error.invalid_request() {
+            format!("{ENQUEUE_REJECTED}{}", error.message)
+        } else {
+            format!(
+                "Codex queue submission outcome is unknown: {}",
+                error.message
+            )
+        }
+    })
+}
+
+struct RpcError {
+    message: String,
+    stage: &'static str,
+    method: Option<&'static str>,
+    code: Option<i64>,
+}
+
+impl RpcError {
+    fn new(stage: &'static str, method: Option<&'static str>, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            stage,
+            method,
+            code: None,
+        }
+    }
+
+    fn invalid_request(&self) -> bool {
+        matches!(self.code, Some(-32600 | -32602))
+    }
+}
+
+struct AppServer {
+    stdin: ChildStdin,
+    responses: mpsc::Receiver<Value>,
+    counter: u64,
+    response_timeout: Duration,
+}
+
+impl AppServer {
+    fn request(&mut self, method: &'static str, params: Value) -> Result<Value, RpcError> {
+        self.counter += 1;
+        self.write(
+            json!({"id":self.counter,"method":method,"params":params}),
+            method,
+        )?;
+        let deadline = Instant::now() + self.response_timeout;
+        loop {
+            let response = self
+                .responses
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| {
+                    RpcError::new(
+                        "response",
+                        Some(method),
+                        "Thread creation response unavailable",
+                    )
+                })?;
+            if response["id"].as_u64() != Some(self.counter) {
+                continue;
+            }
+            if let Some(error) = response.get("error") {
+                let mut failure = RpcError::new(
+                    "response",
+                    Some(method),
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("Thread creation rejected"),
+                );
+                failure.code = error["code"].as_i64();
+                return Err(failure);
+            }
+            return response.get("result").cloned().ok_or_else(|| {
+                RpcError::new("response", Some(method), "Invalid creation response")
+            });
+        }
+    }
+
+    fn write(&mut self, value: Value, method: &'static str) -> Result<(), RpcError> {
+        writeln!(self.stdin, "{value}")
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| RpcError::new("write", Some(method), e.to_string()))
+    }
+}
+
+fn run_app_server<T>(
+    installation: &Installation,
+    cwd: Option<&str>,
+    response_timeout: Duration,
+    run: impl FnOnce(&mut AppServer) -> Result<T, RpcError>,
+) -> Result<T, RpcError> {
+    let mut command = Command::new(&installation.executable);
+    command
         .args(["app-server", "--listen", "stdio://"])
         .env("CODEX_HOME", &installation.home)
-        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command
         .spawn()
-        .map_err(|e| failure(e.to_string(), "spawn", None, None, &session_id, false))?;
-    let mut stdin = child.stdin.take().unwrap();
+        .map_err(|e| RpcError::new("spawn", None, e.to_string()))?;
+    let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
+    let (tx, responses) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(value) = serde_json::from_str::<Value>(&line) {
@@ -552,185 +1030,52 @@ fn create_or_finish(
             }
         }
     });
-    let mut counter = 0;
+    let mut server = AppServer {
+        stdin,
+        responses,
+        counter: 0,
+        response_timeout,
+    };
     let result = (|| {
-        let mut request =
-            |method: &str, params: Value, id: &Option<String>| -> Result<Value, CreationError> {
-                counter += 1;
-                if method == "thread/start" {
-                    start_attempted = true;
-                }
-                writeln!(
-                    stdin,
-                    "{}",
-                    json!({"id":counter,"method":method,"params":params})
-                )
-                .and_then(|_| stdin.flush())
-                .map_err(|e| {
-                    failure(
-                        e.to_string(),
-                        "write",
-                        Some(method),
-                        None,
-                        id,
-                        start_attempted,
-                    )
-                })?;
-                let deadline = std::time::Instant::now() + response_timeout;
-                loop {
-                    let response = rx
-                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                        .map_err(|_| {
-                            failure(
-                                "Thread creation response unavailable".into(),
-                                "response",
-                                Some(method),
-                                None,
-                                id,
-                                start_attempted,
-                            )
-                        })?;
-                    if response["id"].as_u64() != Some(counter) {
-                        continue;
-                    }
-                    if let Some(error) = response.get("error") {
-                        return Err(failure(
-                            error["message"]
-                                .as_str()
-                                .unwrap_or("Thread creation rejected")
-                                .into(),
-                            "response",
-                            Some(method),
-                            error["code"].as_i64(),
-                            id,
-                            start_attempted,
-                        ));
-                    }
-                    if response.get("result").is_none() {
-                        return Err(failure(
-                            "Invalid creation response".into(),
-                            "response",
-                            Some(method),
-                            None,
-                            id,
-                            start_attempted,
-                        ));
-                    }
-                    if method == "initialize" {
-                        writeln!(stdin, "{{\"method\":\"initialized\"}}")
-                            .and_then(|_| stdin.flush())
-                            .map_err(|e| {
-                                failure(
-                                    e.to_string(),
-                                    "write",
-                                    Some("initialized"),
-                                    None,
-                                    id,
-                                    start_attempted,
-                                )
-                            })?;
-                    }
-                    return Ok(response["result"].clone());
-                }
-            };
-        request(
+        server.request(
             "initialize",
             json!({"clientInfo":{"name":"askhuman","title":"AskHuman","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),
-            &session_id,
         )?;
-        let settings = match model_settings {
-            Some(settings) => settings.clone(),
-            None => {
-                let config = request(
-                    "config/read",
-                    json!({"cwd":cwd,"includeLayers":false}),
-                    &session_id,
-                )?;
-                resolve_model_settings(
-                    &config,
-                    choice,
-                    |cursor| {
-                        request(
-                            "model/list",
-                            json!({"includeHidden":true,"limit":100,"cursor":cursor}),
-                            &session_id,
-                        )
-                    },
-                    |message| failure(message, "model-settings", None, None, &session_id, false),
-                )?
-            }
-        };
-        if existing.is_none() {
-            let result = request(
-                "thread/start",
-                thread_start_params(cwd, yolo, &settings),
-                &session_id,
-            )?;
-            let id = result["thread"]["id"]
-                .as_str()
-                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-                .ok_or_else(|| {
-                    failure(
-                        "No valid thread ID returned".into(),
-                        "thread-id",
-                        Some("thread/start"),
-                        None,
-                        &session_id,
-                        true,
-                    )
-                })?
-                .to_string();
-            session_id = Some(id.clone());
-        }
-        let id = session_id.clone().expect("created or existing thread ID");
-        if existing.is_none() || model_settings.is_none() {
-            // Persist the model snapshot together with the ID before App handoff.
-            on_created(&id, &settings).map_err(|e| {
-                let mut error = failure(e, "persist-thread", None, None, &session_id, true);
-                error.outcome = CreationOutcome::Unknown;
-                error
-            })?;
-        }
-        // A persisted name is treated as a deliberate title by the App and suppresses its
-        // native first-turn title generation. The task text is only a local display fallback.
-        request(
-            "thread/read",
-            json!({"threadId":id,"includeTurns":false}),
-            &session_id,
-        )?;
-        Ok(id)
+        server.write(json!({"method":"initialized"}), "initialized")?;
+        run(&mut server)
     })();
-    drop(stdin);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let exited = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
+    drop(server);
+    let exited = wait_for_app_server(&mut child);
     let _ = reader.join();
     if result.is_ok() && !exited {
-        return Err(failure(
-            "Creation runtime did not exit cleanly".into(),
+        return Err(RpcError::new(
             "runtime-exit",
             None,
-            None,
-            &session_id,
-            start_attempted,
+            "Creation runtime did not exit cleanly",
         ));
     }
     result
 }
 
+fn wait_for_app_server(child: &mut Child) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const VERSION_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -847,8 +1192,157 @@ mod tests {
         );
         std::fs::remove_file(&socket).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
-        assert_eq!(inspect_for_control(&config).unwrap().socket, socket);
+        let control = inspect_control(&config).unwrap();
+        assert_eq!(control.installation.socket, socket);
+        assert_eq!(control.transport, CreateTransport::LegacyIpc);
         drop(listener);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn control_uses_queue_at_the_bundle_cutoff_and_caches_the_bundled_cli_probe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("ChatGPT.app");
+        let executable = app.join("Contents/Resources/codex");
+        let probes = dir.path().join("probes");
+        let config = Config {
+            app_path: app.to_string_lossy().into_owned(),
+            codex_home: dir.path().to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let write_version = |version| {
+            std::fs::write(&executable, format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho probe >> '{}'\necho 'codex-cli {version}'\n",
+                probes.display()
+            )).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write_version("0.171.0-alpha.13.2");
+        let transport = || inspect_control(&config).map(|control| control.transport);
+        let plist = app.join("Contents/Info.plist");
+        assert_eq!(transport(), Ok(CreateTransport::LegacyIpc));
+        std::fs::write(
+            &plist,
+            VERSION_PLIST.replace("26.1120.50957", "26.1117.31557"),
+        )
+        .unwrap();
+        assert_eq!(transport(), Ok(CreateTransport::LegacyIpc));
+        assert!(!probes.exists());
+        std::fs::write(
+            &plist,
+            VERSION_PLIST.replace("26.1120.50957", "26.1117.31558"),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            assert_eq!(transport(), Ok(CreateTransport::Queue));
+        }
+        assert_eq!(std::fs::read_to_string(&probes).unwrap(), "probe\n");
+        write_version("0.147.9");
+        assert_eq!(transport(), Err(UnavailableReason::AppIpcUnavailable));
+        write_version("0.148.0-rc.1");
+        assert_eq!(transport(), Ok(CreateTransport::Queue));
+        assert_eq!(
+            std::fs::read_to_string(&probes).unwrap(),
+            "probe\nprobe\nprobe\n"
+        );
+    }
+
+    #[test]
+    fn initial_title_prefers_the_first_nonempty_line_and_caps_unicode_characters() {
+        let files = ["/tmp/截图.png".into(), "/tmp/other.txt".into()];
+        assert_eq!(
+            initial_title(" \n  First line  \r\n second line", &files),
+            "First line"
+        );
+        assert_eq!(initial_title(&"界".repeat(81), &files), "界".repeat(80));
+        assert_eq!(initial_title(" \r\n\t", &files), "截图.png");
+        assert_eq!(initial_title("", &[]), "New task");
+    }
+
+    #[test]
+    fn desktop_thread_lookup_matches_list_eligibility_and_reads_the_rollout_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+        conn.execute_batch("CREATE TABLE threads (id TEXT, archived INTEGER, originator TEXT, source TEXT, rollout_path TEXT);").unwrap();
+        for (id, archived, originator, source, desktop) in [
+            ("desktop", 0, Some("Codex Desktop"), "vscode", true),
+            ("work", 0, Some("codex_work_desktop"), "vscode", true),
+            ("mobile", 0, Some("codex_mobile_bridge"), "vscode", true),
+            ("created", 0, Some("askhuman"), "appServer", true),
+            ("older", 0, None, "vscode", true),
+            ("cli", 0, Some("codex_cli_rs"), "vscode", false),
+            ("archived", 1, Some("Codex Desktop"), "vscode", false),
+            ("subagent", 0, Some("askhuman"), "{\"subagent\":{}}", false),
+        ] {
+            conn.execute(
+                "INSERT INTO threads VALUES (?1,?2,?3,?4,'/tmp/rollout.jsonl')",
+                rusqlite::params![id, archived, originator, source],
+            )
+            .unwrap();
+            assert_eq!(is_desktop_thread(dir.path(), id), desktop, "{id}");
+        }
+        assert!(!is_desktop_thread(dir.path(), "missing"));
+        assert_eq!(
+            thread_rollout_path(dir.path(), "created").as_deref(),
+            Some(Path::new("/tmp/rollout.jsonl"))
+        );
+        assert_eq!(thread_rollout_path(dir.path(), "missing"), None);
+    }
+
+    #[test]
+    fn queue_and_rollout_correlate_the_exact_client_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            find_queued_submission(home, "thread", "client").unwrap(),
+            None
+        );
+        let conn = rusqlite::Connection::open(home.join("queue_1.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE queued_items (id TEXT, thread_id TEXT, payload_json TEXT);",
+        )
+        .unwrap();
+        for (id, thread, client) in [
+            ("other-thread", "other", "client"),
+            ("other-client", "thread", "other"),
+            ("submission", "thread", "client"),
+        ] {
+            let payload = json!({"UserInput":{"content":[],"client_id":client}});
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?1,?2,?3)",
+                [id, thread, &payload.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            find_queued_submission(home, "thread", "client")
+                .unwrap()
+                .as_deref(),
+            Some("submission")
+        );
+        assert_eq!(
+            find_queued_submission(home, "thread", "missing").unwrap(),
+            None
+        );
+        conn.execute_batch("DROP TABLE queued_items;").unwrap();
+        assert!(find_queued_submission(home, "thread", "client").is_err());
+
+        let rollout = home.join("rollout.jsonl");
+        std::fs::write(&rollout, concat!(
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"user_message\",\"client_id\":\"response-only\"}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\",\"client_id\":\"agent-only\"}}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"UserMessage\",\"client_id\":\"client\"}}}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"client_id\":\"compat-client\"}}\n",
+            "{\"partial\":"
+        )).unwrap();
+        assert!(rollout_has_client_message(&rollout, "client"));
+        assert!(rollout_has_client_message(&rollout, "compat-client"));
+        for not_user in ["missing", "response-only", "agent-only"] {
+            assert!(!rollout_has_client_message(&rollout, not_user));
+        }
     }
 
     fn settings() -> ModelSettings {
@@ -1096,7 +1590,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_runtime(fault: &str) -> (tempfile::TempDir, Installation) {
+    pub(in crate::codex_desktop) fn fake_runtime(fault: &str) -> (tempfile::TempDir, Installation) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("app-server");
@@ -1106,27 +1600,38 @@ mod tests {
             trace.to_string_lossy()
         );
         std::fs::write(&executable, script + r#"
-import json, sys
+import json, os, sqlite3, sys
+assert sys.argv[1:] == ['app-server', '--listen', 'stdio://']
 for line in sys.stdin:
     req = json.loads(line)
     with open(TRACE, 'a') as f:
-        f.write(json.dumps(req) + '\n')
+        f.write(json.dumps(dict(req, pid=os.getpid(), cwd=os.getcwd(), home=os.environ['CODEX_HOME'])) + '\n')
     method = req['method']
     if method == 'initialized':
         continue
-    if method == 'thread/start' and FAULT == 'start-drop':
+    if (method == 'thread/start' and FAULT == 'start-drop') or (method == 'thread/queue/add' and FAULT == 'queue-drop'):
+        sys.exit(0)
+    if method == 'thread/queue/add' and FAULT == 'queue-write-drop':
+        db = sqlite3.connect(os.path.join(os.environ['CODEX_HOME'], 'queue_1.sqlite'))
+        db.execute('CREATE TABLE IF NOT EXISTS queued_items (id TEXT, thread_id TEXT, payload_json TEXT)')
+        args = req['params']
+        payload = {'UserInput': {'content': args['input'], 'client_id': args['clientUserMessageId']}}
+        db.execute('INSERT INTO queued_items VALUES (?, ?, ?)', ('queued-item', args['threadId'], json.dumps(payload)))
+        db.commit()
         sys.exit(0)
     if method == 'thread/start' and FAULT == 'start-timeout':
         continue
-    rejected = (method == 'initialize' and FAULT == 'initialize-reject') or (method == 'config/read' and FAULT == 'config-reject') or (method == 'thread/start' and FAULT in ['start-reject', 'start-other']) or (method == 'thread/read' and (FAULT == 'read-reject' or (FAULT == 'history-unsupported' and req['params'].get('includeTurns'))))
+    rejected = (method == 'initialize' and FAULT == 'initialize-reject') or (method == 'config/read' and FAULT == 'config-reject') or (method == 'thread/start' and FAULT in ['start-reject', 'start-other']) or (method == 'thread/read' and (FAULT == 'read-reject' or (FAULT == 'history-unsupported' and req['params'].get('includeTurns')))) or (method == 'thread/queue/add' and FAULT == 'queue-reject')
     if rejected:
         resp = {'id':req['id'], 'error':{'code':-32000 if FAULT == 'start-other' else -32602, 'message':'injected rejection'}}
     elif method == 'config/read':
         resp = {'id': req['id'], 'result': {'config': {'model': 'configured-model', 'model_reasoning_effort': 'max'}}}
     elif method == 'model/list':
-        resp = {'id': req['id'], 'result': {'data': [{'id': 'model-x', 'model': 'model-x', 'isDefault': False, 'defaultReasoningEffort': 'medium', 'supportedReasoningEfforts': [{'reasoningEffort': 'low', 'description': ''}, {'reasoningEffort': 'medium', 'description': ''}]}], 'nextCursor': None}}
+        resp = {'id': req['id'], 'result': {'data': [{'id': 'model-x', 'model': 'model-x', 'isDefault': False, 'defaultReasoningEffort': 'medium', 'additionalSpeedTiers': ['fast'], 'supportedReasoningEfforts': [{'reasoningEffort': 'low', 'description': ''}, {'reasoningEffort': 'medium', 'description': ''}]}], 'nextCursor': None}}
+    elif method == 'thread/queue/add':
+        resp = {'id': req['id'], 'result': {'queuedSubmission': {'id': 'queued-item'}}}
     else:
-        resp = {'id':req['id'], 'result':{'thread':{'id':'10000000-0000-4000-8000-000000000001'}}}
+        resp = {'id':req['id'], 'result':{'thread':{'id':'10000000-0000-4000-8000-000000000001', 'path':os.path.join(os.environ['CODEX_HOME'], 'rollout.jsonl')}}}
     print(json.dumps(resp), flush=True)
 sys.exit(1 if FAULT == 'exit' else 0)
 "#).unwrap();
@@ -1141,12 +1646,151 @@ sys.exit(1 if FAULT == 'exit' else 0)
     }
 
     #[cfg(unix)]
-    fn trace(dir: &tempfile::TempDir) -> Vec<Value> {
+    pub(in crate::codex_desktop) fn trace(dir: &tempfile::TempDir) -> Vec<Value> {
         std::fs::read_to_string(dir.path().join("trace.jsonl"))
             .unwrap()
             .lines()
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn queue_creator_materializes_once_and_enqueuer_starts_unloaded() {
+        use crate::agents::model_catalog::TaskSpeed;
+        for yolo in [false, true] {
+            let (dir, installation) = fake_runtime("success");
+            let cwd = dir.path().to_str().unwrap();
+            let choice = if yolo {
+                ModelChoice {
+                    speed: Some(TaskSpeed::Fast),
+                    ..pick(Some("model-x"), Some("low"))
+                }
+            } else {
+                ModelChoice::default()
+            };
+            let mut saved = None;
+            let (id, path) = create_and_materialize(
+                &installation,
+                cwd,
+                yolo,
+                &choice,
+                "Initial title",
+                &mut |id, settings, path| {
+                    saved = Some((id.to_owned(), settings.clone(), path.map(str::to_owned)));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let (saved_id, settings, saved_path) = saved.unwrap();
+            assert_eq!(saved_id, id);
+            assert_eq!(path, saved_path);
+            assert_eq!(
+                path.as_deref(),
+                Some(dir.path().join("rollout.jsonl").to_str().unwrap())
+            );
+
+            let calls = trace(&dir);
+            let mut expected = vec!["initialize", "initialized", "config/read"];
+            if yolo {
+                expected.push("model/list");
+            }
+            expected.extend(["thread/start", "thread/name/set", "thread/settings/update"]);
+            assert_eq!(
+                calls
+                    .iter()
+                    .map(|v| v["method"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(calls[0]["params"]["capabilities"]["experimentalApi"], true);
+            assert_eq!(calls[0]["params"]["clientInfo"]["name"], "askhuman");
+            assert_eq!(
+                std::fs::canonicalize(calls[0]["cwd"].as_str().unwrap()).unwrap(),
+                dir.path().canonicalize().unwrap()
+            );
+            assert_eq!(calls[0]["home"], cwd);
+            assert_eq!(
+                calls[calls.len() - 2]["params"],
+                json!({"threadId":id,"name":"Initial title"})
+            );
+
+            let mut expected_settings = json!({
+                "threadId":id, "model":settings.model, "effort":settings.reasoning_effort,
+                "collaborationMode":{"mode":"default","settings":{
+                    "model":settings.model,"reasoning_effort":settings.reasoning_effort,"developer_instructions":null
+                }}
+            });
+            if yolo {
+                expected_settings["serviceTier"] = json!(TaskSpeed::Fast.service_tier());
+                expected_settings["approvalPolicy"] = json!("never");
+                expected_settings["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+            }
+            assert_eq!(calls.last().unwrap()["params"], expected_settings);
+
+            assert_eq!(
+                finish_materialize(
+                    &installation,
+                    cwd,
+                    &id,
+                    yolo,
+                    &choice,
+                    Some(&settings),
+                    &mut |_, _, _| panic!("retry must reuse the saved thread and settings"),
+                )
+                .unwrap(),
+                (id.clone(), path)
+            );
+            let retried = trace(&dir);
+            assert_eq!(
+                retried[calls.len()..]
+                    .iter()
+                    .map(|v| v["method"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                [
+                    "initialize",
+                    "initialized",
+                    "thread/resume",
+                    "thread/settings/update"
+                ]
+            );
+
+            let input = [json!({"type":"text","text":"task","text_elements":[]})];
+            assert_eq!(
+                enqueue_message(&installation, &id, "client", &input).unwrap(),
+                "queued-item"
+            );
+            let enqueued = trace(&dir);
+            let tail = &enqueued[retried.len()..];
+            assert_eq!(
+                tail.iter()
+                    .map(|v| v["method"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["initialize", "initialized", "thread/queue/add"]
+            );
+            assert_ne!(tail[0]["pid"], calls[0]["pid"]);
+            assert_eq!(tail[0]["home"], cwd);
+            assert_eq!(tail[0]["params"]["capabilities"]["experimentalApi"], true);
+            assert_eq!(
+                tail[2]["params"],
+                json!({"threadId":id,"clientUserMessageId":"client","input":input})
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn queue_errors_distinguish_a_rejected_request_from_a_lost_reply_or_exit_failure() {
+        for (fault, rejected) in [
+            ("initialize-reject", true),
+            ("queue-reject", true),
+            ("queue-drop", false),
+            ("exit", false),
+        ] {
+            let (_dir, installation) = fake_runtime(fault);
+            let error = enqueue_message(&installation, "thread", "client", &[]).unwrap_err();
+            assert_eq!(enqueue_rejected(&error), rejected, "{fault}: {error}");
+        }
     }
 
     #[test]

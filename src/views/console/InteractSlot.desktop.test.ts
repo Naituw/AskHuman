@@ -28,3 +28,30 @@ it("does not send when the native session is disconnected",async()=>{
  const wrapper=mount(InteractSlot,{props:{record:{sessionId:"test",desktop:{connected:false},state:"idle"} as AgentRecord,submitBareEnter:false,pendingText:"",pendingCount:0,pendingAttachmentCount:0,newTaskSupported:false},global:{plugins:[i18n],stubs:{ComposerAttachments:true}}});
  await wrapper.get("textarea").setValue("task");await wrapper.get(".send").trigger("click");await flushPromises();expect(api.send).not.toHaveBeenCalled();expect(wrapper.get('[role="alert"]').text()).toContain("Open the original chat");
 });
+it("gates Stop on canInterrupt and routes disconnected working sends to hook interject",async()=>{
+ const wrapper=mount(InteractSlot,{props:{record:{sessionId:"test",kind:"codex",desktop:{connected:false,canInterrupt:false},state:"working"} as AgentRecord,submitBareEnter:false,pendingText:"queued note",pendingCount:1,pendingAttachmentCount:0,newTaskSupported:false},global:{plugins:[i18n],stubs:{ComposerAttachments:true}}});
+ expect(wrapper.findAll("button").some(b=>b.text()===i18n.global.t("desktop.stop"))).toBe(false);
+ expect(wrapper.find(".ij-pending").exists()).toBe(true);
+ await wrapper.get("textarea").setValue("interject now");
+ await wrapper.get(".send").trigger("click");
+ await flushPromises();
+ expect(api.send).not.toHaveBeenCalled();
+ expect(wrapper.emitted("send")?.[0]?.[0]).toBe("interject now");
+
+ await wrapper.setProps({record:{sessionId:"test",kind:"codex",desktop:{connected:true,canInterrupt:true},state:"working"} as AgentRecord});
+ expect(wrapper.findAll("button").some(b=>b.text()===i18n.global.t("desktop.stop"))).toBe(true);
+});
+it("does not fall back to hook interject when retrying an unresolved legacy native send",async()=>{
+ const wrapper=mount(InteractSlot,{props:{record:{sessionId:"test",kind:"codex",desktop:{connected:true,canInterrupt:true},state:"working"} as AgentRecord,submitBareEnter:false,pendingText:"",pendingCount:0,pendingAttachmentCount:0,newTaskSupported:false},global:{plugins:[i18n],stubs:{ComposerAttachments:true}}});
+ await wrapper.get("textarea").setValue("continue task");
+ api.send.mockRejectedValueOnce(new Error("response lost"));
+ await wrapper.get(".send").trigger("click");
+ await flushPromises();
+ expect(api.send).toHaveBeenCalledTimes(1);
+
+ await wrapper.setProps({record:{sessionId:"test",kind:"codex",desktop:{connected:false,canInterrupt:false},state:"working"} as AgentRecord});
+ await wrapper.get(".send").trigger("click");
+ await flushPromises();
+ expect(wrapper.emitted("send")).toBeUndefined();
+ expect(wrapper.get('[role="alert"]').text()).toContain("Open the original chat");
+});

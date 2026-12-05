@@ -1,4 +1,4 @@
-use super::{runtime, Config, LaunchTarget};
+use super::{runtime, Config, CreateTransport, LaunchTarget};
 use crate::i18n::Lang;
 use std::path::PathBuf;
 
@@ -11,7 +11,21 @@ pub fn integration_enabled() -> bool {
 }
 
 pub fn available(config: &Config) -> bool {
-    integration_enabled() && runtime::inspect_for_control(config).is_ok()
+    integration_enabled() && runtime::detect_for_control(config).is_ok()
+}
+
+pub fn queue_send_available(session_id: &str) -> bool {
+    if uuid::Uuid::parse_str(session_id).is_err() || !integration_enabled() {
+        return false;
+    }
+    let config = crate::config::AppConfig::load_without_secrets().codex_desktop;
+    match runtime::inspect_control(&config) {
+        Ok(runtime::ControlInstallation {
+            installation,
+            transport: CreateTransport::Queue,
+        }) => runtime::is_desktop_thread(&installation.home, session_id),
+        _ => false,
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -20,6 +34,8 @@ pub struct LaunchStatus {
     pub preference: LaunchTarget,
     pub target: Option<LaunchTarget>,
     pub desktop_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub create_transport: Option<CreateTransport>,
     pub terminal_available: bool,
     pub integrated: bool,
     pub desktop_reason: Option<UnavailableReason>,
@@ -50,11 +66,13 @@ pub fn launch_status(force: bool) -> LaunchStatus {
         agent_launch::readiness(AgentKind::Codex)
     };
     let integrated = cli.integration_mode != "none";
-    let desktop_reason = if !integrated {
-        Some(UnavailableReason::IntegrationDisabled)
+    let control = if !integrated {
+        Err(UnavailableReason::IntegrationDisabled)
     } else {
-        runtime::inspect_for_control(&config).err()
+        runtime::inspect_control(&config)
     };
+    let create_transport = control.as_ref().ok().map(|control| control.transport);
+    let desktop_reason = control.err();
     let lifecycle = agent_lifecycle::status(AgentKind::Codex);
     let terminal_reason = cli_unavailable_reason(
         cli.binary_ready,
@@ -72,6 +90,7 @@ pub fn launch_status(force: bool) -> LaunchStatus {
             terminal_available,
         ),
         desktop_available,
+        create_transport,
         terminal_available,
         desktop_reason,
         terminal_reason,
@@ -322,6 +341,7 @@ mod tests {
             preference: LaunchTarget::Desktop,
             target: Some(LaunchTarget::Terminal),
             desktop_available: false,
+            create_transport: None,
             terminal_available: true,
             integrated: true,
             desktop_reason: Some(UnavailableReason::AppNotDetected),
@@ -348,6 +368,7 @@ mod tests {
             preference: LaunchTarget::Desktop,
             target: select_target(LaunchTarget::Desktop, false, true),
             desktop_available: false,
+            create_transport: None,
             terminal_available: true,
             integrated: true,
             desktop_reason: Some(UnavailableReason::AppIpcUnavailable),
@@ -357,6 +378,21 @@ mod tests {
             serde_json::to_value(&status).unwrap()["desktopReason"],
             "appIpcUnavailable"
         );
+        assert!(serde_json::to_value(&status)
+            .unwrap()
+            .get("createTransport")
+            .is_none());
+        status.create_transport = Some(CreateTransport::Queue);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["createTransport"],
+            "queue"
+        );
+        status.create_transport = Some(CreateTransport::LegacyIpc);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["createTransport"],
+            "legacyIpc"
+        );
+        status.create_transport = None;
         assert_eq!(
             status.description(Lang::Zh),
             "新任务将使用 CLI（当前 Desktop App 版本未开放本地 IPC 控制）"

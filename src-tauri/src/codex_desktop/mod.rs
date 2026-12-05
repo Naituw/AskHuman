@@ -3,8 +3,8 @@
 pub(crate) mod actions;
 mod launch;
 pub use launch::{
-    available, catalog_home, catalog_runtime, integration_enabled, launch_status, resolve_launch,
-    select_target, LaunchStatus, UnavailableReason,
+    available, catalog_home, catalog_runtime, integration_enabled, launch_status,
+    queue_send_available, resolve_launch, select_target, LaunchStatus, UnavailableReason,
 };
 pub(crate) mod models;
 pub use models::list_models;
@@ -12,6 +12,7 @@ pub use models::validate_task_speed;
 pub mod protocol;
 pub mod requests;
 mod runtime;
+pub use runtime::CreateTransport;
 
 use crate::agents::model_catalog::ModelChoice;
 use serde::{Deserialize, Serialize};
@@ -205,6 +206,8 @@ pub struct Bridge {
     pub config: Mutex<Config>,
     error: Mutex<Option<String>>,
     actions: tokio::sync::Mutex<()>,
+    nav_gate: tokio::sync::Mutex<()>,
+    last_nav_thread: Mutex<Option<actions::Navigation>>,
     last_scan: Mutex<Option<std::time::Instant>>,
     refresh_gate: tokio::sync::Mutex<()>,
     generation: std::sync::atomic::AtomicU64,
@@ -220,6 +223,8 @@ pub fn shared() -> Arc<Bridge> {
                 config: Mutex::new(Config::default()),
                 error: Mutex::new(None),
                 actions: tokio::sync::Mutex::new(()),
+                nav_gate: tokio::sync::Mutex::new(()),
+                last_nav_thread: Mutex::new(None),
                 last_scan: Mutex::new(None),
                 refresh_gate: tokio::sync::Mutex::new(()),
                 generation: std::sync::atomic::AtomicU64::new(0),
@@ -592,9 +597,14 @@ impl Bridge {
             return Ok(receipt);
         }
         let config = crate::config::AppConfig::load_without_secrets().codex_desktop;
+        let queue_started =
+            action.transport() == Some(CreateTransport::Queue) && action.enqueuing_or_later();
         let validation = (|| {
             if !integration_enabled() {
                 return Err("Enable Codex integration in Settings first".to_string());
+            }
+            if queue_started {
+                return Ok(());
             }
             if text.contains('\0') || text.chars().count() > 100000 || files.len() > 20 {
                 return Err("Invalid task content".into());
@@ -630,12 +640,41 @@ impl Bridge {
                 }
                 .check_for(crate::agents::AgentKind::Codex)?;
             }
-            runtime::detect_for_control(&config)
+            Ok(())
         })();
-        let installation = match validation {
-            Ok(installation) => installation,
+        let control = validation.and_then(|()| {
+            let result = match action.transport() {
+                Some(transport) => {
+                    runtime::inspect(&config).map(|installation| runtime::ControlInstallation {
+                        installation,
+                        transport,
+                    })
+                }
+                None => runtime::inspect_control(&config),
+            };
+            result.map_err(|reason| reason.text(crate::i18n::Lang::En).to_string())
+        });
+        let runtime::ControlInstallation {
+            installation,
+            transport,
+        } = match control {
+            Ok(control) => control,
+            Err(error) if queue_started => return Err(action.describe(&error)),
             Err(error) => return Err(action.fail_before_submit("validation", &error)),
         };
+        action.value["transport"] = json!(transport.as_str());
+        if transport == CreateTransport::Queue {
+            return match &op {
+                Operation::Create { .. } => {
+                    self.execute_queue_create(action, installation, op).await
+                }
+                Operation::Send { .. } => self.execute_queue_send(action, installation, op).await,
+                Operation::Stop { .. } => {
+                    Err("Stopping a running Codex Desktop turn is unavailable in queue mode".into())
+                }
+                _ => unreachable!(),
+            };
+        }
         if !matches!(op, Operation::Create { .. }) || action.session_id().is_some() {
             self.refresh(config.clone()).await;
         }
@@ -760,6 +799,39 @@ enum ControlIntent<'a> {
     Stop,
 }
 
+pub(super) fn build_input_items(
+    text: &str,
+    files: &[String],
+    skills: &[CodexSkillInput],
+) -> Result<Vec<Value>, String> {
+    let mut input_text = text.to_string();
+    if !files.is_empty() {
+        input_text.push_str("\n\nAttached files:\n");
+        input_text.push_str(&serde_json::to_string(files).map_err(|e| e.to_string())?);
+    }
+    let mut input = vec![json!({"type":"text","text":input_text,"text_elements":[]})];
+    input.extend(
+        skills
+            .iter()
+            .map(|skill| json!({"type":"skill","name":skill.name,"path":skill.path})),
+    );
+    for file in files {
+        if std::path::Path::new(file)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp"
+                )
+            })
+        {
+            input.push(json!({"type":"localImage","path":file}));
+        }
+    }
+    Ok(input)
+}
+
 fn control_request(
     session: &Session,
     session_id: &str,
@@ -785,33 +857,11 @@ fn control_request(
                     .into(),
             );
         }
-        let mut input_text = text.to_string();
-        if !files.is_empty() {
-            input_text.push_str("\n\nAttached files:\n");
-            input_text.push_str(&serde_json::to_string(files).map_err(|e| e.to_string())?);
-        }
-        let mut input = vec![json!({"type":"text","text":input_text,"text_elements":[]})];
-        if let ControlIntent::Create { skills, .. } = intent {
-            input.extend(
-                skills
-                    .iter()
-                    .map(|skill| json!({"type":"skill","name":skill.name,"path":skill.path})),
-            );
-        }
-        for file in files {
-            if std::path::Path::new(file)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| {
-                    matches!(
-                        e.to_ascii_lowercase().as_str(),
-                        "png" | "jpg" | "jpeg" | "gif" | "webp"
-                    )
-                })
-            {
-                input.push(json!({"type":"localImage","path":file}));
-            }
-        }
+        let skills = match intent {
+            ControlIntent::Create { skills, .. } => skills,
+            _ => &[],
+        };
+        let input = build_input_items(text, files, skills)?;
         let mut request = json!({"threadId":session_id,"input":input,"clientUserMessageId":id});
         if let ControlIntent::Create {
             yolo,
@@ -819,26 +869,7 @@ fn control_request(
             ..
         } = intent
         {
-            request["model"] = json!(model_settings.model);
-            request["effort"] = json!(model_settings.reasoning_effort);
-            if let Some(speed) = model_settings.speed {
-                request["serviceTier"] = json!(speed.service_tier());
-            }
-            // A resumed empty thread can carry null effort in its collaboration mode,
-            // which takes precedence over top-level effort when the App starts a turn.
-            request["collaborationMode"] = json!({
-                "mode":"default",
-                "settings":{
-                    "model":model_settings.model,
-                    "reasoning_effort":model_settings.reasoning_effort,
-                    "developer_instructions":null
-                }
-            });
-            if yolo {
-                // App handoff can also replace the empty thread's launch permissions.
-                request["approvalPolicy"] = json!("never");
-                request["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
-            }
+            runtime::apply_thread_settings(&mut request, model_settings, yolo);
         }
         let mut context = json!({"inheritThreadSettings":true,"attachments":[],"commentAttachments":[],"fileAttachments":files.iter().map(|p|json!({"path":p,"label":std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()})).collect::<Vec<_>>()});
         if matches!(intent, ControlIntent::Create { .. }) {
@@ -921,13 +952,15 @@ mod tests {
         assert_eq!(candidate.kind, "thinking");
         assert_eq!(candidate.text, "Completed thought");
     }
-    fn bridge() -> Bridge {
+    pub(super) fn bridge() -> Bridge {
         Bridge {
             connection: tokio::sync::Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             config: Mutex::new(Config::default()),
             error: Mutex::new(None),
             actions: tokio::sync::Mutex::new(()),
+            nav_gate: tokio::sync::Mutex::new(()),
+            last_nav_thread: Mutex::new(None),
             last_scan: Mutex::new(None),
             refresh_gate: tokio::sync::Mutex::new(()),
             generation: std::sync::atomic::AtomicU64::new(0),

@@ -12,22 +12,14 @@
 - [ ] 在后续本来就需要升 `PROTOCOL_VERSION` 的改动中顺带清理历史 IPC 变体（`ClientMsg::GuiHello`、`ClientMsg::GuiWarmReady`、`ClientOperation::Popup` / `WarmPopup` 等），不为此单独升协议号。
 - [ ] 移除 `GeneralTab.vue` 中的一次性迁移提示与 `PopupChannelConfig.window_mode`（改为静默忽略未知字段或保留 serde 默认忽略）。
 
-## 待调研后实施：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）免 `ipc.sock` 创建任务（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
+## 待补验：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）队列交接（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
 
-2026-12-05 查明 `ChatGPT.app` 从 `26.1117.31558` 起移除了 `IpcRouterManager`（`~/.codex/ipc/ipc.sock`，上游见 `openai/codex#64378`、`#63037`）；已先合入轻止血修复 `bd440335`（探测无旧 IPC 时报 `appIpcUnavailable` 自动回退 CLI，新建前做 IPC 预检杜绝空线程；另在 `b7a22181` 修好 `agents/codex_cli.rs` 的 Unix WebSocket 帧格式）。
-
-针对「不改 `CODEX_CLI_PATH`、不改 `app.asar` 仍给 Codex Desktop 创建任务」，已通过源码排查并在本机 `ChatGPT.app 26.1120.50957` 上用 `gpt-6-luna` 完成 1 条真实会话的最小实证（`01a2455f-685a-7812-9f42-4b1edde2ed9a`），确认**方案 A 通路成立**：
-- 流程：临时 stdio `app-server` 调 `thread/start(ephemeral:false)` → `thread/name/set`（强制落盘空线程）→ `thread/settings/update`（写入 model / effort / serviceTier / YOLO / collaborationMode）→ **关闭创建进程释放线程** → 独立未加载该线程的进程调 `thread/queue/add(threadId, clientUserMessageId, input)` → `open -a ChatGPT.app codex://threads/<id>`（走普通可见 UI 路由，不走无头 `threads/wake`）。
-- 实证结果：入队后、打开前 0 回合；打开深链后 +1.09s 由 Desktop 自身 `app-server` 立刻触发 `turn_trigger: "queue"`，+9.66s 完成；rollout 具备完整 `<app-context>`（Desktop 一等会话），`model=gpt-6-luna`、`effort=low`、`service_tier=priority`(Fast)、`approval_policy=never`、`sandbox_policy=danger-full-access` 与 `client_id` 全部原样保留，且 AskHuman 自己的 `~/.codex/hooks.json` 生命周期 Hook 自动捕获会话状态与回合完成。
-
-用户 2026-12-05 定案：先记在 `PROGRESS.md`，后续按方案 A 实施，并在动手前先完成了全部 6 项源码与真机调研（记录如下，待确认范围后进入实施）：
-- [x] **微实验 #2（非 YOLO 默认权限 + `localImage` 图片快照，2026-12-05）**：`01a24572-21fb-7bd2-aa80-f56516230d48`（`gpt-6-luna`）实测通过——默认权限在 Desktop `turn_context` 完整保留为 `approval_policy=on-request`、`sandbox_policy=read-only`、`permission_profile=managed`、`effort=low`、`collaboration_mode_effort=low`；`localImage` 在 `thread/queue/add` 入队时自动快照成 base64 data URL 写入 `queue_1.sqlite`（打开 App 前删除原 PNG，模型仍准确回复 `IMG_OK red`），且 AskHuman Hook 正常捕获完成态。源码确认 `0.171.0-alpha.13.2` 先执行 `~/.codex/hooks.json` 的 `PermissionRequest` Hook 再走桌面审批（不会双弹窗）；仅剩 1 次真实触发非 YOLO 命令审批弹窗的视觉验收。
-- [x] **停止按钮 / 队列 `steer` / Hook 插话**：① 现有代码仅 Mac Agent 控制台（`InteractSlot.vue`）有 Codex Desktop 的「停止」按钮（IM / iOS 无），按每会话 `canInterrupt` 能力门控即可；② `thread/queue/add` 在 `0.171` / `0.174` 均不支持运行中 `steer`（只走 `start_turn_if_idle` 排下一轮）；③ 运行中插话可走现有 `PreToolUse` Hook 队列（注意只在旧 `ipc.sock` 实际连通时走旧原生路由，避免误判 `desktopDisconnected`；`Stop` Hook 不消费插话队列）。
-- [x] **标题策略**：`thread/name/set` 拒收空串；虽对分页历史调 `thread/read(includeTurns:true)` 也可无名落盘，但队列启动不走渲染层 `direct` 回调、不保证桌面自动标题。推荐首次创建时用 `thread/name/set` 写入首行裁剪 80 字（纯附件取文件名），重试携带已有 `sessionId` 时绝不覆写用户手动改名。
-- [x] **回执状态机、防重发与冷启动批量**：上游 `thread/queue/add` 不按 `clientUserMessageId` 去重，台账须落 `creating → materialized → enqueueing（先落盘再 add，跨过后同一 UUID 绝不重发）→ queued/opened → accepted/started`（按 `queue_1.sqlite` / `thread/queue/list` + rollout `UserMessage.client_id` 关联）。同步 `Create` 打开深链后最多等 3s 关联，超时返回 `queued(opened:true)` 不伪造 `accepted`、不提前标 `working`。冷启动 `early-bootstrap-7` 普通导航只有 1 个待处理槽，Daemon 须按「上一条已确认被加载/消费」串行化导航打开（冷启动实测耗时与双任务连发留待实施验收时测）。
-- [x] **空闲续聊**：空闲且已被桌面持锁加载（`thread-writer-locks/<id>.lock`）→ 仅 `thread/queue/add`（不抢焦点，10s watcher 自动拾取，或按需打开切窗）；空闲且未加载 → `thread/queue/add` + 普通 `open codex://threads/<id>`。
-- [x] **旧版兼容与 `desktopAvailable`**：优先已握手的旧 `ipc.sock`（旧版 `< 26.1117.31558` 保持冷预检）；新版无 `ipc.sock` 且内置 CLI 支持队列契约（`>= 0.148.0-alpha.14`）时恢复 `desktopAvailable: true`，并在 `doctor` / 状态里区分 `createTransport`（`legacyIpc` / `queue`）与每会话 `canInterrupt` / `canSteer`。
-- [ ] **待用户拍板后开工**：① 范围只做「新建任务」还是同步接入「空闲续聊 + 运行中 Hook 插话放通」；② 标题采用首次 `thread/name/set`（80 字摘要）是否确认；③ 实施验收时补测：冷启动（退出再拉起 `ChatGPT.app`）、连续建 2 条任务、非 YOLO 真实命令审批弹窗。
+2026-12-05 按 [`docs/specs/codex-desktop-session-integration.md`](specs/codex-desktop-session-integration.md) 与 [`docs/plans/codex-desktop-queue-handoff.md`](plans/codex-desktop-queue-handoff.md) 完成全部实现、独立高强度只读评审修复及本机安装验收（详见主分支提交与规格文档）：
+- 已验证：`AskHuman doctor` 恢复 `route=desktop preference=desktop transport=queue`；真实 `ChatGPT.app 26.1120.50957`（`gpt-6-luna`）实测 `Operation::Create` 在 3.43s 内完成建线 → 独立入队 → 深链打开 → rollout `client_id` 关联（`status: "accepted"`, `opened: true`），完整保留 `model` / `effort` / 非 YOLO 权限策略，AskHuman Hook 自动捕获状态与完成态；已加载会话的空闲 `Operation::Send` 0.13s 入队并因 `thread-writer-locks/<id>.lock` 跳过深链打开（`opened: false`，不抢焦点）；运行中会话无旧 `ipc.sock` 时走 `PreToolUse` Hook 插话且控制台停止按钮按 `desktop.canInterrupt` 门控。
+- 剩余手动验收项（完成后可删除本节）：
+  - [ ] 冷启动验收：完全退出 `ChatGPT.app` 后触发单条任务创建，以及连续快速发起 2 条任务确认导航串行化不丢首条深链。
+  - [ ] 非 YOLO 真实命令审批弹窗视觉验收（确认仅触发一次审批，无双弹窗）。
+  - [ ] Windows 平台 CI 编译与单测确认（`#[cfg]` 路径与本地队列 SQLite / 锁行为）。
 
 ## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——已随 v0.18.3 作为实验开关（默认关闭）发布，一部分真实环境没验
 

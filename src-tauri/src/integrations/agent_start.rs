@@ -154,6 +154,7 @@ mod tests {
             integrated: true,
             desktop_reason: None,
             terminal_reason: None,
+            create_transport: None,
         }
     }
 

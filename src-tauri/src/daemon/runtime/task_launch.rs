@@ -366,13 +366,18 @@ pub(super) async fn start_task(
             })
             .await
             .map_err(StartError::Message)?;
-        if let Some(sid) = answer["sessionId"].as_str() {
-            if let Some(session) = crate::codex_desktop::shared().session(sid) {
-                if let Some(meta) = session.meta {
-                    state
-                        .agents
-                        .update_desktop(sid, &meta.title, &meta.cwd, true);
-                }
+        if let Some(sid) = answer["sessionId"]
+            .as_str()
+            .filter(|_| answer["transport"] != "queue")
+        {
+            if let Some(meta) = crate::codex_desktop::shared()
+                .session(sid)
+                .filter(|session| session.connected)
+                .and_then(|session| session.meta)
+            {
+                state
+                    .agents
+                    .update_desktop(sid, &meta.title, &meta.cwd, true);
             }
         }
         take_todo();

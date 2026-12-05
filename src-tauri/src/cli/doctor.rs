@@ -440,10 +440,14 @@ fn render_text(
 
     let codex = crate::codex_desktop::launch_status(false);
     out.push_str(&format!(
-        "\nCodex Tasks\n  route={} preference={}\n",
+        "\nCodex Tasks\n  route={} preference={}",
         launch_route_name(codex.target),
         launch_route_name(Some(codex.preference)),
     ));
+    if let Some(transport) = codex.create_transport {
+        out.push_str(&format!(" transport={}", transport.as_str()));
+    }
+    out.push('\n');
     if let Some(reason) = codex.desktop_reason {
         out.push_str(&format!("  app: {}\n", reason.text(lang)));
     }

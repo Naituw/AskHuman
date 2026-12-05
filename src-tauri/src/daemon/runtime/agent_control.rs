@@ -337,15 +337,23 @@ pub(super) fn can_send_with(
     if state.agent_controls.pending(kind, sid) {
         return refuse("controlStarting");
     }
-    if crate::codex_desktop::is_desktop_session(rec) {
-        return ios_agents::can_interject(rec);
-    }
     if rec["state"] == "working" {
         return ios_agents::can_interject(rec);
     }
     let available = match kind {
         AgentKind::Cursor | AgentKind::Antigravity => native_chat(),
         AgentKind::Pi => state.agent_controls.pi_generation(sid).is_some(),
+        AgentKind::Codex if matches!(rec["state"].as_str(), Some("idle" | "ended")) => {
+            if rec["desktop"]["connected"] == true
+                || crate::codex_desktop::queue_send_available(sid)
+            {
+                true
+            } else if crate::codex_desktop::is_desktop_session(rec) {
+                return refuse("desktopDisconnected");
+            } else {
+                false
+            }
+        }
         _ => false,
     };
     if available {
@@ -366,6 +374,20 @@ pub(super) fn receipt(operation: &Operation) -> InterjectResult {
             reason: None,
             pending: 0,
             started_control: Some(started_control),
+        }
+    } else if matches!(
+        operation.status.as_str(),
+        "desktopQueued" | "desktopDelivered"
+    ) {
+        InterjectResult {
+            status: if operation.status == "desktopQueued" {
+                "queued"
+            } else {
+                "delivered"
+            },
+            reason: None,
+            pending: 0,
+            started_control: None,
         }
     } else {
         InterjectResult::rejected(if operation.status == "rejected" {
@@ -430,7 +452,7 @@ pub(super) async fn send_with(
     if !can.ok {
         return InterjectResult::rejected(can.reason.as_deref().unwrap_or("nativeUnavailable"));
     }
-    let desktop = crate::codex_desktop::is_desktop_session(rec);
+    let legacy_desktop = rec["desktop"]["connected"] == true;
     let attachments_in_message = super::notes::has_formatted_attachments(&message);
     let operation = Operation {
         id: id.clone(),
@@ -476,7 +498,8 @@ pub(super) async fn send_with(
         {
             return InterjectResult::rejected("controlUnknown");
         }
-        if desktop {
+        // can_send_with already verified the native channel for idle Codex sessions.
+        if message.kind == AgentKind::Codex {
             let native = crate::codex_desktop::Operation::Send {
                 id: id.clone(),
                 session_id: message.sid.into(),
@@ -488,6 +511,8 @@ pub(super) async fn send_with(
                     .collect(),
             };
             let status = match crate::codex_desktop::shared().execute_idle(native).await {
+                Ok(result) if result["status"] == "queued" => "desktopQueued",
+                Ok(result) if result["transport"] == "queue" => "desktopDelivered",
                 Ok(_) => "accepted",
                 Err(_) if crate::codex_desktop::actions::outcome_unknown(&id) => "unknown",
                 Err(error) => {
@@ -564,7 +589,7 @@ pub(super) async fn send_with(
     }
     broadcast_agents_state(state);
     // Desktop state can prove a fast turn before the periodic registry refresh runs.
-    if desktop {
+    if legacy_desktop {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(session) = crate::codex_desktop::shared().session(message.sid) {
@@ -680,7 +705,7 @@ pub(super) fn message_unknown(lang: crate::i18n::Lang) -> String {
 }
 
 /// A message typed in the Mac's console for a chat that is not working. The answer's `status` is
-/// `accepted` (the chat took it and a new turn began), `rejected` (nothing was sent, and the id
+/// `accepted` (the chat accepted or durably queued it), `rejected` (nothing was sent, and the id
 /// is spent) or `unknown` (it may have been sent); `message` is what to tell the user. `Err` is
 /// reserved for what the caller cannot act on.
 pub(super) async fn send_from_console(
@@ -726,7 +751,7 @@ pub(super) async fn send_from_console_with(
     )
     .await;
     match (sent.status, sent.reason.as_deref()) {
-        ("delivered", _) => Ok(json!({"status": "accepted"})),
+        ("delivered" | "queued", _) => Ok(json!({"status": "accepted"})),
         (_, Some("controlUnknown" | "conflict" | "interrupted" | "desktopUnknown")) => {
             Ok(json!({"status": "unknown", "message": message_unknown(lang)}))
         }
@@ -1083,11 +1108,11 @@ mod tests {
                 "desktop":{"connected":true}});
             assert!(can_send_with(&state, &rec, &|_, _| panic!("Cursor lookup")).ok);
             rec["desktop"]["connected"] = false.into();
+            let can = can_send_with(&state, &rec, &|_, _| panic!("Cursor lookup"));
+            assert_eq!(can.ok, lifecycle == "working");
             assert_eq!(
-                can_send_with(&state, &rec, &|_, _| panic!("Cursor lookup"))
-                    .reason
-                    .as_deref(),
-                Some("desktopDisconnected")
+                can.reason.as_deref(),
+                (lifecycle != "working").then_some("desktopDisconnected")
             );
         }
     }
