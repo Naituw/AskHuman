@@ -586,6 +586,10 @@ struct RequestHeader: View {
     }
     private var isMaxMode: Bool { sessionInfo?.maxMode == true }
 
+    private var showsMetaLine: Bool {
+        showsDate || compactModel != nil || isMaxMode
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             AgentBadge(agent: item.summary.agent, size: 44)
@@ -596,28 +600,42 @@ struct RequestHeader: View {
                         .font(.headline)
                         .lineLimit(2)
                         .accessibilityIdentifier("request-title")
-                    Text(verbatim: [item.summary.agent.label, item.summary.project.name, item.macName].filter { !$0.isEmpty }.joined(separator: " · "))
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(verbatim: [item.summary.agent.label, item.summary.project.name, item.macName].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("request-origin")
+                        if !showsMetaLine {
+                            SessionInfoDisclosureButton(font: .footnote, accessibilityIdentifier: "request-session-info-button") {
+                                showSessionInfo = true
+                            }
+                        }
+                    }
+                } else {
+                    Text(item.summary.agent.label).font(.headline)
+                    HStack(alignment: .center, spacing: 4) {
+                        HStack(spacing: 5) {
+                            if !item.summary.project.name.isEmpty {
+                                Image(systemName: "folder.fill").imageScale(.small)
+                                Text(item.summary.project.name)
+                                Text("·")
+                            }
+                            Image(systemName: "desktopcomputer").imageScale(.small)
+                            Text(item.macName)
+                        }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .accessibilityIdentifier("request-origin")
-                } else {
-                    Text(item.summary.agent.label).font(.headline)
-                    HStack(spacing: 5) {
-                        if !item.summary.project.name.isEmpty {
-                            Image(systemName: "folder.fill").imageScale(.small)
-                            Text(item.summary.project.name)
-                            Text("·")
+                        if !showsMetaLine {
+                            SessionInfoDisclosureButton(font: .footnote, accessibilityIdentifier: "request-session-info-button") {
+                                showSessionInfo = true
+                            }
                         }
-                        Image(systemName: "desktopcomputer").imageScale(.small)
-                        Text(item.macName)
                     }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 }
-                if showsDate || compactModel != nil || isMaxMode {
-                    HStack(spacing: 6) {
+                if showsMetaLine {
+                    HStack(alignment: .center, spacing: 4) {
                         metaLine
                             .font(.caption)
                             .foregroundStyle(.tertiary)
@@ -626,21 +644,13 @@ struct RequestHeader: View {
                         if isMaxMode {
                             MaxModeBadge()
                         }
+                        SessionInfoDisclosureButton(font: .caption, accessibilityIdentifier: "request-session-info-button") {
+                            showSessionInfo = true
+                        }
                     }
                 }
             }
-            Spacer(minLength: 4)
-            Button {
-                showSessionInfo = true
-            } label: {
-                Image(systemName: "info.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
-                    .padding(4)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Session Info")
-            .accessibilityIdentifier("request-session-info-button")
+            Spacer(minLength: 0)
         }
         .contentShape(.rect)
         .onTapGesture { showSessionInfo = true }

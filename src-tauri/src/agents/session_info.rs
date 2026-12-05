@@ -207,12 +207,20 @@ pub fn resolve(kind: AgentKind, sid: &str) -> SessionInfo {
     let source = saved(kind, sid);
     let runtime_report = source.as_ref().is_some_and(|s| s.runtime_report);
     let saved = source.map(|s| s.info).unwrap_or_default();
-    let mut info = native(kind, sid);
+    merge_runtime_report(kind, native(kind, sid), saved, runtime_report)
+}
+
+fn merge_runtime_report(
+    kind: AgentKind,
+    mut info: SessionInfo,
+    saved: SessionInfo,
+    runtime_report: bool,
+) -> SessionInfo {
     info.workspace = info.workspace.or(saved.workspace);
     if matches!(kind, AgentKind::Pi | AgentKind::Antigravity)
         && runtime_report
         && saved.model.is_some()
-        && saved.reported_at >= info.reported_at
+        && (info.model.is_none() || saved.reported_at >= info.reported_at)
     {
         info.model = saved.model;
         info.reasoning = saved.reasoning;
@@ -316,6 +324,10 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
                 info.reported_at = modified(&path);
             }
         }
+        return info;
+    }
+    if kind == AgentKind::Antigravity {
+        // Antigravity's transcript does not expose model metadata; hooks carry the runtime record.
         return info;
     }
     let transcript = if kind == AgentKind::Codex {
@@ -660,6 +672,24 @@ mod tests {
         assert_eq!(a.model.as_deref(), Some("pi-s1"));
         assert_eq!(b.model.as_deref(), Some("pi-s2"));
         assert_eq!(c.model.as_deref(), Some("grok-s1"));
+    }
+
+    #[test]
+    fn runtime_report_model_is_kept_when_native_has_no_model_even_if_file_is_newer() {
+        let native_info = SessionInfo {
+            reported_at: Some(200),
+            ..Default::default()
+        };
+        let saved = SessionInfo {
+            workspace: Some("/Users/a/repo".into()),
+            model: Some("gemini-4-neon-high".into()),
+            reported_at: Some(150),
+            ..Default::default()
+        };
+        let merged = merge_runtime_report(AgentKind::Antigravity, native_info, saved, true);
+        assert_eq!(merged.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(merged.workspace.as_deref(), Some("/Users/a/repo"));
+        assert_eq!(merged.reported_at, Some(150));
     }
 
     #[test]
