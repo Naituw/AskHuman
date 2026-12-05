@@ -107,7 +107,9 @@ struct SessionRequestPage: View {
         }
         .onChange(of: focused) { _, active in
             if let active {
-                tracker.setAnchor(owner: active.requestID, question: active.subquestion)
+                tracker.setFocused(owner: active.requestID, question: active.subquestion)
+            } else {
+                tracker.setFocused(owner: owner.id, question: nil)
             }
         }
         .environment(\.requestScrollCommands, scrollCommands)
@@ -330,7 +332,7 @@ struct SessionRequestPage: View {
             )
         } else {
             SendBar(
-                item: owner, composer: composer, moreBelow: !composer.ask.isNote && tracker.moreBelow, ended: ended, connection: connection,
+                item: owner, composer: composer, showsSend: showsSend(for: composer), ended: ended, connection: connection,
                 picker: picker, mode: mode, allowsAnnotations: canList, pageBusy: busy,
                 uploadProgress: plan.uploadProgress ?? composer.uploadProgress,
                 allowsSend: { intent in
@@ -347,7 +349,7 @@ struct SessionRequestPage: View {
                 onQuickReply: { reply in
                     guard let current = store.noteVisit(for: visit.id)?.question else { return }
                     send(store.composer(for: current)!, item: current, quickReply: reply)
-                }, onNext: { next(composer, owner: owner.id) },
+                },
                 onAnnotations: showAnnotations, onJump: { jumpToMissing(composer, owner: owner.id) }
             )
         }
@@ -459,6 +461,12 @@ struct SessionRequestPage: View {
         }
     }
 
+    /// Single source of truth for whether the bottom-right primary button acts as "Send" vs "Next"
+    /// (shared by `SendBar` rendering and `primaryAction()` so label and action never diverge).
+    private func showsSend(for composer: AnswerComposer) -> Bool {
+        composer.ask.isNote || composer.questionCount <= 1 || composer.directive != nil || tracker.showsSend
+    }
+
     private func primaryAction() {
         guard let current = store.noteVisit(for: visit.id), let owner = current.newest, !store.isSubmittingPage(current.id) else { return }
         switch store.primaryMode(for: current, picker: store.projectPicker(for: current.id), busy: busy, ended: ended) {
@@ -475,7 +483,7 @@ struct SessionRequestPage: View {
         let form = store.composer(for: owner)!
         if form.ask.isNote {
             pressNote(owner, composer: form, allowsAnnotations: owner.noteMode != .off && store.noteAllowsAnnotations(owner))
-        } else if form.hasReachedEnd {
+        } else if showsSend(for: form) {
             send(form, item: owner)
         } else {
             next(form, owner: owner.id)
@@ -527,13 +535,13 @@ struct SessionRequestPage: View {
                     after: startAnchor,
                     in: viewport,
                     count: composer.questionCount,
-                    hasReachedEnd: composer.hasReachedEnd
+                    hasReachedEnd: false
                 )
             } else {
                 target = QuestionNavigator.next(
                     in: viewport,
                     count: composer.questionCount,
-                    hasReachedEnd: composer.hasReachedEnd
+                    hasReachedEnd: false
                 )
             }
             guard let target else { return }

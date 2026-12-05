@@ -112,20 +112,34 @@ public enum QuestionNavigator {
         return nil
     }
 
-    /// Whether the secondary "Next" (⌄) button beside "Send" should be shown.
+    /// Whether the single bottom-right primary button should show "Send" instead of "Next"
+    /// (spec `ios-answer-flow.md` F5/F6, revised 2026-12-05).
     ///
-    /// True only when the anchor is not already on the last question AND at least one subsequent
-    /// question extends below the visible area.
-    public static func hasMoreBelow(in viewport: Viewport, count: Int, anchor: Int?) -> Bool {
-        guard count > 1 else { return false }
+    /// Unlike the old one-way latch, this dynamically follows where the user actually is so tapping
+    /// the bottom-right button while reading or editing an earlier question can never accidentally
+    /// submit an incomplete form:
+    /// - Single question (`count <= 1`): always `true`.
+    /// - Active anchor before the last question (`anchor < count - 1`): `false` ("Next"), even if
+    ///   the last question happens to be visible further down on a tall screen.
+    /// - Active anchor on the last question (`anchor == count - 1`): `true` ("Send") when the last
+    ///   question is ready (`lastReady`: answered or focused) or its bottom is within
+    ///   `bottomTolerance` of `viewport.bottom`.
+    /// - No anchor (`anchor == nil`, fresh open or after scrolling back): `true` iff no unreached
+    ///   question remains below (`next(in:count:hasReachedEnd: false) == nil`).
+    public static func showsSend(
+        in viewport: Viewport,
+        count: Int,
+        anchor: Int?,
+        lastReady: Bool
+    ) -> Bool {
+        guard count > 1 else { return true }
         if let anchor {
-            guard (0..<count).contains(anchor), anchor < count - 1 else { return false }
-            return ((anchor + 1)..<count).contains { index in
-                guard let frame = viewport.cards[index] else { return false }
-                return frame.maxY > viewport.bottom + bottomTolerance
-            }
+            guard anchor >= count - 1 else { return false }
+            if lastReady { return true }
+            guard let last = viewport.cards[count - 1] else { return false }
+            return last.maxY <= viewport.bottom + bottomTolerance
         }
-        return next(in: viewport, count: count, hasReachedEnd: true) != nil
+        return next(in: viewport, count: count, hasReachedEnd: false) == nil
     }
 
     /// How to bring a given question into view (e.g. the select-only "Every question needs a

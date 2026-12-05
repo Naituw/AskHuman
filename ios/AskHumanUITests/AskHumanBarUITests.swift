@@ -222,10 +222,8 @@ final class AskHumanBarUITests: XCTestCase {
         let resting = checkTheBar("1-top", primaryID: "next-button", circles: circles)
 
         reachTheEnd()
-        scrollToTop()
-        requireElement("next-button")
-        XCTAssertTrue(element("send-button").exists, "Send does not go away once the end was reached")
-        checkTheBar("2-send-and-next", primaryID: "send-button", restingHeight: resting, circles: circles)
+        XCTAssertTrue(element("send-button").exists, "at the end, primary button is Send")
+        checkTheBar("2-send", primaryID: "send-button", restingHeight: resting, circles: circles)
 
         requireElement("quick-reply-menu").tap()
         // The system gives a menu's entries no identifiers: this one is found by its text. At the larger text sizes the menu is
