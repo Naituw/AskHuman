@@ -91,7 +91,7 @@ ios/Fixtures/multiplex-v1/      Rust 专用密钥向量、邀请码与 Mac 增�
 
 - **产出**：`docs/investigations/mac-multiplex-p0.md`
 - **核对清单**：
-  1. **分子话题保留消息实测（EMQX / 本地 Broker）**：扩展 `LoopbackBroker` 完整支持 `p/{ticketId}/{req|res|done}/{claimantId}` 保留消息的发布、通配订阅补收、覆盖与空载荷清除；并经用户授权用 `#[ignore]` 测试在真实 Broker（TLS 8883 + WSS 8084）验证子话题保留消息与容量限制。
+  1. **分子话题保留消息实测（EMQX / 本地 Broker）**：扩展 `LoopbackBroker` 完整支持 `p/{ticketId}/{req|res|done}/{claimId}`（`claim_id` 绑定 `(claimant_mac_id, claimant_ek)`）保留消息的发布、单过滤器 `p/{ticketId}/+/+` 订阅补收、覆盖与空载荷清除；并经用户授权用 `#[ignore]` 测试在真实 Broker（TLS 8883 + WSS 8084）验证子话题保留消息与容量限制。
   2. **Desktop IPC v7 完整消息表**：逐条列出新增/带 `target_host` 的消息与恢复连接版本门禁，确保旧 Daemon 绝不会误把远端操作当本机执行。
   3. **Live-Update Checkpoint 与兼容排空门禁设计**：确认复用 SQLite 既有元数据表存独立版本化 `multiplex_checkpoint`（不升 `SCHEMA_VERSION` 除非确需新表），并明确继任者能力检测与「在途远端表单阻止提前兼容排空、不阻止显式 `daemon stop`」的分离契约。
   4. **手机零破坏核验**：确认 `ios/Fixtures/wire-v1/` 与 Swift `AHProtocol` 解码器对新增可选字段与 Mac 专用消息类型的容忍度（`swift test --package-path ios/Packages/AskHumanKit`）。
@@ -101,7 +101,7 @@ ios/Fixtures/multiplex-v1/      Rust 专用密钥向量、邀请码与 Mac 增�
 ### P1：双角色 Gateway 内核与持久化两两配对（Rust，无 UI）
 
 - **交付**：
-  - `ios/multiplex/invite.rs`（`ahmac1.` 编解码、`bf` 指纹、分子话题 `p/{ticket}/{req|res|done}/{claimant}` 保留消息时间窗）、`crypto.rs` 互惠 5×32B 密钥派生与 `ios/Fixtures/multiplex-v1/crypto.json`。
+  - `ios/multiplex/invite.rs`（`ahmac1.` 编解码、`bf` 指纹、`claim_id` 派生、分子话题 `p/{ticket}/{req|res|done}/{claim_id}` 保留消息时间窗与 `MAX_ACTIVE_INVITES = 4`）、`crypto.rs` 互惠 5×32B 密钥派生与 `ios/Fixtures/multiplex-v1/crypto.json`。
   - 独立 `multiplex_state.json`（Mac 信任记录、hosts、持久化 `invites`/`joins`、终结 `ticket_id` 防重放表与钥匙串/回退存储），完全隔离既有 `state.json` 的 `phones`。
   - `gateway/mod.rs` 单连接双订阅（`u/{self}` + `d/{self}` + `s/+` + 活跃邀请子话题）及断线恢复；`envelope.rs` 下行通用帧与二进制 blob 解码。
   - `gateway/mac_pairing.rs` 完整异步配对状态机（支持两台零手机干净 Mac 自举启动与保活、严格交替上下线完成 `peer.done`、离线竞争 `contested`、保留消息清理、撤销与 `unpair`）。
