@@ -107,8 +107,8 @@ pub(super) fn spawn_listener(
                 ev = rx.recv() => match ev {
                     Some(ev) => {
                         if let Some(inb) = extract(&ev) {
-                            // 单聊机器人：仅处理期望发送者发来的消息（期望为空则不过滤）；过滤掉机器人自身回声。
-                            if !expected_sender.is_empty() && inb.sender != expected_sender {
+                            // 单聊机器人：仅处理已配置的期望发送者发来的消息（未配置则 fail-closed 拒收）。
+                            if expected_sender.is_empty() || inb.sender != expected_sender {
                                 continue;
                             }
                             // ForceReply 的 `/msg` 作答同时会进入 Telegram 原始观察者；由 compose
@@ -150,7 +150,51 @@ fn is_telegram_msg_compose_reply(state: &Arc<ServerState>, ev: &serde_json::Valu
     tombstones.contains_key(&format!("telegram\n{}", reply_mid))
 }
 
-/// 飞书原始消息 → `Inbound`（发送者 open_id + 文本？）；非文本时 `text=None`、非消息事件返回 None。
+/// Fail-closed actor verification for interactive card callbacks across IM channels.
+pub(super) fn feishu_callback_authorized(data: &serde_json::Value, config: &AppConfig) -> bool {
+    let expected = config.channels.feishu.open_id.trim();
+    !expected.is_empty()
+        && data
+            .get("operator")
+            .and_then(|o| o.get("open_id"))
+            .and_then(|v| v.as_str())
+            == Some(expected)
+}
+
+pub(super) fn dingtalk_callback_authorized(data: &serde_json::Value, config: &AppConfig) -> bool {
+    let expected = config.channels.dingding.user_id.trim();
+    !expected.is_empty() && data.get("userId").and_then(|v| v.as_str()) == Some(expected)
+}
+
+pub(super) fn slack_callback_authorized(payload: &serde_json::Value, config: &AppConfig) -> bool {
+    let expected = config.channels.slack.user_id.trim();
+    !expected.is_empty()
+        && payload
+            .get("user")
+            .and_then(|u| u.get("id"))
+            .and_then(|v| v.as_str())
+            == Some(expected)
+}
+
+pub(super) fn telegram_callback_authorized(cb: &serde_json::Value, config: &AppConfig) -> bool {
+    let Ok(expected) = config.channels.telegram.chat_id.trim().parse::<i64>() else {
+        return false;
+    };
+    expected > 0
+        && cb
+            .get("from")
+            .and_then(|f| f.get("id"))
+            .and_then(|v| v.as_i64())
+            == Some(expected)
+        && cb
+            .get("message")
+            .and_then(|m| m.get("chat"))
+            .and_then(|c| c.get("id"))
+            .and_then(|v| v.as_i64())
+            == Some(expected)
+}
+
+/// 飞书原始消息 → `Inbound`（仅 1:1 单聊 `chat_type == "p2p"`；发送者 open_id + 文本？）。
 pub(super) fn extract_feishu(ev: &serde_json::Value) -> Option<Inbound> {
     let open_id = ev
         .get("sender")
@@ -158,7 +202,10 @@ pub(super) fn extract_feishu(ev: &serde_json::Value) -> Option<Inbound> {
         .and_then(|i| i.get("open_id"))
         .and_then(|v| v.as_str())?
         .to_string();
-    ev.get("message")?; // 确保是一条消息事件
+    let message = ev.get("message")?; // 确保是一条消息事件
+    if message.get("chat_type").and_then(|v| v.as_str()) != Some("p2p") {
+        return None;
+    }
     let text = fs_text_and_sender(ev).map(|(_, t)| t);
     Some(Inbound {
         sender: open_id,
@@ -166,8 +213,11 @@ pub(super) fn extract_feishu(ev: &serde_json::Value) -> Option<Inbound> {
     })
 }
 
-/// 钉钉原始 bot 消息 → `Inbound`（senderStaffId + 文本？）；非文本时 `text=None`。
+/// 钉钉原始 bot 消息 → `Inbound`（仅 1:1 单聊 `conversationType == "1"`；senderStaffId + 文本？）。
 pub(super) fn extract_dingtalk(ev: &serde_json::Value) -> Option<Inbound> {
+    if ev.get("conversationType").and_then(|v| v.as_str()) != Some("1") {
+        return None;
+    }
     let sender = ev
         .get("senderStaffId")
         .and_then(|v| v.as_str())?
@@ -182,8 +232,11 @@ pub(super) fn extract_dingtalk(ev: &serde_json::Value) -> Option<Inbound> {
     Some(Inbound { sender, text })
 }
 
-/// Slack 原始消息事件 → `Inbound`（user + 文本？）；非文本时 `text=None`、无发送者返回 None。
+/// Slack 原始消息事件 → `Inbound`（仅 1:1 DM `channel_type == "im"`；user + 文本？）。
 pub(super) fn extract_slack(ev: &serde_json::Value) -> Option<Inbound> {
+    if ev.get("channel_type").and_then(|v| v.as_str()) != Some("im") {
+        return None;
+    }
     let user = ev.get("user").and_then(|v| v.as_str())?.to_string();
     let text = ev
         .get("text")
@@ -194,21 +247,29 @@ pub(super) fn extract_slack(ev: &serde_json::Value) -> Option<Inbound> {
     Some(Inbound { sender: user, text })
 }
 
-/// Telegram 原始 `message` 对象 → `Inbound`（chat id + 文本？）。Router 仅转发文本消息，
-/// 故 `text` 实际恒为 `Some`；为统一签名仍按 `Option` 处理。
+/// Telegram 原始 `message` 对象 → `Inbound`（仅 1:1 DM：`chat.id > 0` 且 `from.id == chat.id`）。
 pub(super) fn extract_telegram(ev: &serde_json::Value) -> Option<Inbound> {
-    let chat = ev
+    let chat_id = ev
         .get("chat")
         .and_then(|c| c.get("id"))
-        .and_then(|v| v.as_i64())?
-        .to_string();
+        .and_then(|v| v.as_i64())?;
+    let from_id = ev
+        .get("from")
+        .and_then(|f| f.get("id"))
+        .and_then(|v| v.as_i64())?;
+    if chat_id <= 0 || from_id != chat_id {
+        return None;
+    }
     let text = ev
         .get("text")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    Some(Inbound { sender: chat, text })
+    Some(Inbound {
+        sender: from_id.to_string(),
+        text,
+    })
 }
 
 /// 该渠道当前是否有「活动在途提问」（即有在途请求把本渠道挂进了协调器）。
@@ -2611,6 +2672,9 @@ pub(super) async fn handle_stage_dd_submit(
     state: &Arc<ServerState>,
     data: &serde_json::Value,
 ) -> bool {
+    if !dingtalk_callback_authorized(data, &state.config_snapshot()) {
+        return false;
+    }
     let Some((otid, slot)) = crate::dingtalk::confirm::parse_confirm_action(data) else {
         return false;
     };
@@ -3025,5 +3089,108 @@ mod help_transport_tests {
         assert!(plain.get("parse_mode").is_none());
         assert!(plain["text"].as_str().unwrap().contains("• /status [编号]"));
         assert!(!plain["text"].as_str().unwrap().contains("<code>"));
+    }
+
+    #[test]
+    fn callback_auth_is_fail_closed_for_all_im_channels() {
+        let mut config = AppConfig::default();
+        // Empty configured owner ids must reject every callback.
+        assert!(!feishu_callback_authorized(
+            &serde_json::json!({"operator": {"open_id": "ou_1"}}),
+            &config
+        ));
+        assert!(!dingtalk_callback_authorized(
+            &serde_json::json!({"userId": "u1"}),
+            &config
+        ));
+        assert!(!slack_callback_authorized(
+            &serde_json::json!({"user": {"id": "U1"}}),
+            &config
+        ));
+        assert!(!telegram_callback_authorized(
+            &serde_json::json!({"from": {"id": 123}, "message": {"chat": {"id": 123}}}),
+            &config
+        ));
+
+        config.channels.feishu.open_id = "ou_owner".into();
+        config.channels.dingding.user_id = "dd_owner".into();
+        config.channels.slack.user_id = "U_OWNER".into();
+        config.channels.telegram.chat_id = "12345".into();
+
+        assert!(feishu_callback_authorized(
+            &serde_json::json!({"operator": {"open_id": "ou_owner"}}),
+            &config
+        ));
+        assert!(!feishu_callback_authorized(
+            &serde_json::json!({"operator": {"open_id": "ou_other"}}),
+            &config
+        ));
+        assert!(dingtalk_callback_authorized(
+            &serde_json::json!({"userId": "dd_owner"}),
+            &config
+        ));
+        assert!(!dingtalk_callback_authorized(
+            &serde_json::json!({"userId": "dd_other"}),
+            &config
+        ));
+        assert!(slack_callback_authorized(
+            &serde_json::json!({"user": {"id": "U_OWNER"}}),
+            &config
+        ));
+        assert!(!slack_callback_authorized(
+            &serde_json::json!({"user": {"id": "U_OTHER"}}),
+            &config
+        ));
+        assert!(telegram_callback_authorized(
+            &serde_json::json!({"from": {"id": 12345}, "message": {"chat": {"id": 12345}}}),
+            &config
+        ));
+        assert!(!telegram_callback_authorized(
+            &serde_json::json!({"from": {"id": 99999}, "message": {"chat": {"id": 12345}}}),
+            &config
+        ));
+        // Negative group chat id is rejected even if configured.
+        config.channels.telegram.chat_id = "-10012345".into();
+        assert!(!telegram_callback_authorized(
+            &serde_json::json!({"from": {"id": -10012345}, "message": {"chat": {"id": -10012345}}}),
+            &config
+        ));
+    }
+
+    #[test]
+    fn inbound_extractors_enforce_dm_scope() {
+        // Feishu: only chat_type == "p2p"
+        let fs_dm = serde_json::json!({
+            "sender": {"sender_id": {"open_id": "ou_1"}},
+            "message": {"chat_type": "p2p", "message_type": "text", "content": r#"{"text":"/status"}"#}
+        });
+        let fs_group = serde_json::json!({
+            "sender": {"sender_id": {"open_id": "ou_1"}},
+            "message": {"chat_type": "group", "message_type": "text", "content": r#"{"text":"/status"}"#}
+        });
+        assert!(extract_feishu(&fs_dm).is_some());
+        assert!(extract_feishu(&fs_group).is_none());
+
+        // DingTalk: only conversationType == "1"
+        let dd_dm = serde_json::json!({"conversationType": "1", "senderStaffId": "u1", "text": {"content": "/status"}});
+        let dd_group = serde_json::json!({"conversationType": "2", "senderStaffId": "u1", "text": {"content": "/status"}});
+        assert!(extract_dingtalk(&dd_dm).is_some());
+        assert!(extract_dingtalk(&dd_group).is_none());
+
+        // Slack: only channel_type == "im"
+        let sl_dm = serde_json::json!({"channel_type": "im", "user": "U1", "text": "/status"});
+        let sl_ch = serde_json::json!({"channel_type": "channel", "user": "U1", "text": "/status"});
+        assert!(extract_slack(&sl_dm).is_some());
+        assert!(extract_slack(&sl_ch).is_none());
+
+        // Telegram: chat.id > 0 and from.id == chat.id
+        let tg_dm = serde_json::json!({"chat": {"id": 42}, "from": {"id": 42}, "text": "/status"});
+        let tg_spoof =
+            serde_json::json!({"chat": {"id": 42}, "from": {"id": 99}, "text": "/status"});
+        let tg_group =
+            serde_json::json!({"chat": {"id": -100}, "from": {"id": 42}, "text": "/status"});
+        assert_eq!(extract_telegram(&tg_dm).unwrap().sender, "42");
+        assert!(extract_telegram(&tg_spoof).is_none());
+        assert!(extract_telegram(&tg_group).is_none());
     }
 }

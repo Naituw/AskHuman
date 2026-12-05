@@ -244,12 +244,19 @@ async fn telegram_note_preserves_question_routing() {
         2,
         123,
     );
-    let text = json!({"message":{"chat":{"id":123},"message_id":3,"text":"hello"}});
-    let button =
-        json!({"callback_query":{"message":{"chat":{"id":123},"message_id":2},"data":"submit"}});
+    let text =
+        json!({"message":{"chat":{"id":123},"from":{"id":123},"message_id":3,"text":"hello"}});
+    let spoofed_text =
+        json!({"message":{"chat":{"id":123},"from":{"id":999},"message_id":5,"text":"spoof"}});
+    let button = json!({"callback_query":{"from":{"id":123},"message":{"chat":{"id":123},"message_id":2},"data":"submit"}});
+    let spoofed_button = json!({"callback_query":{"from":{"id":999},"message":{"chat":{"id":123},"message_id":2},"data":"submit"}});
     // Telegram supports inbound text only. A document must not become a text event.
-    let file = json!({"message":{"chat":{"id":123},"message_id":4,"document":{"file_id":"file"}}});
-    respond(&listener, json!({"ok":true,"result":[text,file,button]})).await;
+    let file = json!({"message":{"chat":{"id":123},"from":{"id":123},"message_id":4,"document":{"file_id":"file"}}});
+    respond(
+        &listener,
+        json!({"ok":true,"result":[spoofed_text,spoofed_button,text,file,button]}),
+    )
+    .await;
     assert!(
         matches!(receive(question.recv()).await, TgInbound::Text { text, .. } if text == "hello")
     );

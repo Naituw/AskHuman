@@ -447,13 +447,17 @@ fn build_gateway(state: &Arc<ServerState>, cfg: &IosChannelConfig) -> Arc<IosGat
         .expect("presence serializes"),
         retain: true,
     };
+    let client_suffix: String = crate::ios::crypto::random_bytes::<4>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let (transport, events) = RumqttcTransport::spawn(ConnectParams {
         host: cfg.host.trim().to_string(),
         tls_port: cfg.port,
         wss_port: cfg.ws_port,
         username: user,
         password: cfg.password.clone(),
-        client_id: format!("mac-{mac_id}"),
+        client_id: format!("mac-{mac_id}-{client_suffix}"),
         will,
         prefer: store.state.last_transport.clone(),
         insecure_local: cfg.insecure_local,

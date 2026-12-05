@@ -629,6 +629,10 @@ pub(super) fn handle_watch_card_action(
     ack: crate::feishu::router::CardAck,
 ) {
     use crate::feishu::card::{build_watch_card, callback_update_card, WatchAction};
+    if !feishu_callback_authorized(data, &state.config_snapshot()) {
+        let _ = ack.send(None);
+        return;
+    }
     let Some((mid, action)) = crate::feishu::card::parse_watch_action(data) else {
         let _ = ack.send(None);
         return;
@@ -695,7 +699,7 @@ pub(super) fn handle_watch_card_action(
             }
             state.watch.notify.notify_one();
         }
-        WatchAction::Rewatch(session_id) => {
+        WatchAction::Rewatch(_) => {
             // 旧卡立即 ACK 为「已重新关注」禁用态。
             let card = build_watch_card(&crate::watch::card_view(
                 &frame,
@@ -713,9 +717,9 @@ pub(super) fn handle_watch_card_action(
                 .unwrap()
                 .retain(|s| s.message_id != mid);
             persist_watch_subs(state);
-            // 异步发新 watch 卡 + 激活渠道（复用 handle_watch_cmd 路径）。
+            // 异步发新 watch 卡 + 激活渠道（始终使用服务端台账记录的 session_id，不信任回调入参）。
             let state = Arc::clone(state);
-            let sid = session_id;
+            let sid = entry.session_id;
             tokio::spawn(async move {
                 let config = state.config_snapshot();
                 let lang = Lang::current();
@@ -882,17 +886,10 @@ pub(super) async fn apply_watch_action(
 
 /// 处理 Telegram watch 卡按钮回调：先应答（消除客户端转圈），再就地编辑。
 pub(super) async fn handle_watch_tg_action(state: &Arc<ServerState>, cb: &serde_json::Value) {
-    let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
-    let Some(mid) = cb
-        .get("message")
-        .and_then(|m| m.get("message_id"))
-        .and_then(|v| v.as_i64())
-    else {
-        return;
-    };
+    let config = state.config_snapshot();
     // 应答 callback（best-effort）。
     if let Some(id) = cb.get("id").and_then(|i| i.as_str()) {
-        let tg = &state.config_snapshot().channels.telegram;
+        let tg = &config.channels.telegram;
         if let Ok(c) = crate::telegram::TelegramClient::new(
             tg.bot_token.clone(),
             tg.chat_id.clone(),
@@ -901,6 +898,17 @@ pub(super) async fn handle_watch_tg_action(state: &Arc<ServerState>, cb: &serde_
             c.answer_callback_query(id).await;
         }
     }
+    if !telegram_callback_authorized(cb, &config) {
+        return;
+    }
+    let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(mid) = cb
+        .get("message")
+        .and_then(|m| m.get("message_id"))
+        .and_then(|v| v.as_i64())
+    else {
+        return;
+    };
     if data == crate::telegram::watch::CB_REWATCH {
         handle_rewatch(state, "telegram", &mid.to_string()).await;
         return;
@@ -918,6 +926,9 @@ pub(super) async fn handle_watch_slack_action(
     state: &Arc<ServerState>,
     payload: &serde_json::Value,
 ) {
+    if !slack_callback_authorized(payload, &state.config_snapshot()) {
+        return;
+    }
     let Some((ts, action_id)) = crate::slack::watch::parse_watch_action(payload) else {
         return;
     };
@@ -934,6 +945,9 @@ pub(super) async fn handle_watch_slack_action(
 
 /// 处理钉钉 watch 卡按钮回调（空 ACK 已在路由任务发出，这里只做编辑）。
 pub(super) async fn handle_watch_dd_action(state: &Arc<ServerState>, data: &serde_json::Value) {
+    if !dingtalk_callback_authorized(data, &state.config_snapshot()) {
+        return;
+    }
     let Some((otid, action_id)) = crate::dingtalk::watch::parse_watch_action(data) else {
         return;
     };

@@ -35,12 +35,23 @@ public enum RelayError: Error, Equatable, LocalizedError {
 
 public struct HTTPRelayClient: RelayRegistering {
     private let session: URLSession
+    private let allowPlainLoopback: Bool
 
-    public init(session: URLSession = .shared) { self.session = session }
+    public init(session: URLSession = .shared, allowPlainLoopback: Bool = false) {
+        self.session = session
+        self.allowPlainLoopback = allowPlainLoopback
+    }
 
     public func register(relayUrl: String, deviceToken: Data, env: String, bundleId: String) async throws -> RelayHandle {
         let base = relayUrl.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: base + "/v1/register"), url.scheme == "https" || url.host == "localhost" || url.host == "127.0.0.1" else {
+        guard let url = URL(string: base + "/v1/register"),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            throw RelayError.badURL
+        }
+        let isLoopbackHttp = allowPlainLoopback && scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
+        guard scheme == "https" || isLoopbackHttp else {
             throw RelayError.badURL
         }
         var request = URLRequest(url: url, timeoutInterval: 15)

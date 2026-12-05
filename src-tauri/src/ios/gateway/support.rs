@@ -54,20 +54,28 @@ pub struct Dedup {
 }
 
 impl Dedup {
-    /// Returns `true` when `id` is new (and records it), `false` for a duplicate.
+    /// Returns `true` when `id` is new (and records it), `false` for a duplicate, invalid id, or
+    /// when the unexpired dedup table is full (fail closed so flooding cannot evict active ids).
     pub fn insert(&mut self, id: &str, now_ms: i64) -> bool {
+        if id.is_empty() || id.len() > 64 {
+            return false;
+        }
         let cutoff = now_ms - DEDUP_WINDOW_SECS * 1000;
         while let Some((old, ts)) = self.order.front() {
-            if *ts < cutoff || self.order.len() > DEDUP_WINDOW_COUNT {
+            if *ts < cutoff {
                 self.seen.remove(old);
                 self.order.pop_front();
             } else {
                 break;
             }
         }
-        if !self.seen.insert(id.to_string()) {
+        if self.seen.contains(id) {
             return false;
         }
+        if self.seen.len() >= DEDUP_WINDOW_COUNT {
+            return false;
+        }
+        self.seen.insert(id.to_string());
         self.order.push_back((id.to_string(), now_ms));
         true
     }
@@ -174,14 +182,20 @@ mod tests {
     }
 
     #[test]
-    fn dedup_caps_its_memory() {
+    fn dedup_caps_its_memory_without_evicting_unexpired_ids() {
         let mut dedup = Dedup::default();
-        for i in 0..(DEDUP_WINDOW_COUNT + 100) {
+        for i in 0..DEDUP_WINDOW_COUNT {
             assert!(dedup.insert(&format!("m{i}"), i as i64));
         }
-        assert!(dedup.seen.len() <= DEDUP_WINDOW_COUNT + 1);
-        // The very first ids were evicted, the latest are still remembered.
-        assert!(dedup.insert("m0", 10_000));
-        assert!(!dedup.insert(&format!("m{}", DEDUP_WINDOW_COUNT + 99), 10_001));
+        assert_eq!(dedup.seen.len(), DEDUP_WINDOW_COUNT);
+        // Once full with unexpired ids, new ids fail closed instead of evicting earlier ones.
+        assert!(!dedup.insert("overflow", DEDUP_WINDOW_COUNT as i64));
+        assert!(!dedup.insert("m0", DEDUP_WINDOW_COUNT as i64 + 1));
+        assert!(!dedup.insert("", DEDUP_WINDOW_COUNT as i64 + 2));
+        assert!(!dedup.insert(&"x".repeat(65), DEDUP_WINDOW_COUNT as i64 + 3));
+        // After the dedup window elapses, expired ids are purged and new ids are accepted again.
+        let after_window = DEDUP_WINDOW_SECS * 1000 + DEDUP_WINDOW_COUNT as i64 + 10;
+        assert!(dedup.insert("after", after_window));
+        assert_eq!(dedup.seen.len(), 1);
     }
 }

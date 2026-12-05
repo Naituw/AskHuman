@@ -365,12 +365,16 @@ async fn dispatch(client: &TelegramClient, routes: &Arc<Mutex<Routes>>, update: 
             .and_then(|m| m.get("chat"))
             .and_then(|c| c.get("id"))
             .and_then(|v| v.as_i64());
+        let from_id = cb
+            .get("from")
+            .and_then(|f| f.get("id"))
+            .and_then(|v| v.as_i64());
         let mid = cb
             .get("message")
             .and_then(|m| m.get("message_id"))
             .and_then(|v| v.as_i64());
-        // 非本 chat：应答消除转圈后丢弃。
-        if chat != Some(our_chat) {
+        // Require 1:1 DM (our_chat > 0), matching chat id, and matching sender user id.
+        if our_chat <= 0 || chat != Some(our_chat) || from_id != Some(our_chat) {
             if let Some(id) = cb.get("id").and_then(|i| i.as_str()) {
                 client.answer_callback_query(id).await;
             }
@@ -400,7 +404,11 @@ async fn dispatch(client: &TelegramClient, routes: &Arc<Mutex<Routes>>, update: 
             .get("chat")
             .and_then(|c| c.get("id"))
             .and_then(|v| v.as_i64());
-        if chat != Some(our_chat) {
+        let from_id = message
+            .get("from")
+            .and_then(|f| f.get("id"))
+            .and_then(|v| v.as_i64());
+        if our_chat <= 0 || chat != Some(our_chat) || from_id != Some(our_chat) {
             return;
         }
         let mid = message

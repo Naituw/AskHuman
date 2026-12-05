@@ -279,9 +279,25 @@ impl SlackClient {
     /// 下载用户在 DM 里发的图片/文件（`url_private_download`），返回本地临时文件路径。
     /// `ext` 为期望扩展名（取自 filetype/mimetype）。
     pub async fn download_file_to(&self, url: &str, ext: &str) -> Result<String, SlackError> {
-        let resp = self
-            .http
-            .get(url)
+        let parsed = validate_slack_download_url(url)?;
+        // Enforce the same host allowlist on every HTTP redirect so the Slack bot bearer token
+        // cannot be redirected to an untrusted or internal origin.
+        let download_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("too many redirects");
+                }
+                if is_allowed_slack_download_url(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("blocked redirect to non-Slack host")
+                }
+            }))
+            .build()
+            .map_err(SlackError::from_http)?;
+        let resp = download_http
+            .get(parsed)
             .bearer_auth(&self.bot_token)
             .send()
             .await
@@ -297,7 +313,12 @@ impl SlackClient {
         let dir = std::env::temp_dir().join("askhuman-slack");
         std::fs::create_dir_all(&dir)
             .map_err(|e| SlackError::Network(format!("failed to create temp dir: {}", e)))?;
-        let ext = ext.trim_start_matches('.');
+        let ext: String = ext
+            .trim_start_matches('.')
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
         let name = if ext.is_empty() {
             uuid::Uuid::new_v4().to_string()
         } else {
@@ -308,6 +329,31 @@ impl SlackClient {
             .map_err(|e| SlackError::Network(format!("failed to write temp file: {}", e)))?;
         Ok(dest.to_string_lossy().to_string())
     }
+}
+
+fn is_allowed_slack_download_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if cfg!(test) && url.scheme() == "http" && crate::ios::transport::is_loopback_host(&host) {
+        return true;
+    }
+    url.scheme() == "https"
+        && (host == "slack.com"
+            || host.ends_with(".slack.com")
+            || host == "slack-edge.com"
+            || host.ends_with(".slack-edge.com"))
+}
+
+fn validate_slack_download_url(url: &str) -> Result<reqwest::Url, SlackError> {
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|_| SlackError::Api("invalid Slack file download URL".into()))?;
+    if !is_allowed_slack_download_url(&parsed) {
+        return Err(SlackError::Api(
+            "refused non-Slack file download URL".into(),
+        ));
+    }
+    Ok(parsed)
 }
 
 /// 判断 `files.info` 响应里该文件是否已分享进指定频道（`shares.public`/`shares.private` 任一含 `channel`）。
@@ -341,5 +387,15 @@ mod tests {
         assert!(!file_shared_in(&other, "D1"));
         let missing = json!({ "file": {} });
         assert!(!file_shared_in(&missing, "D1"));
+    }
+
+    #[test]
+    fn slack_download_url_allowlist_blocks_ssrf_and_plaintext() {
+        assert!(validate_slack_download_url("https://files.slack.com/files-pri/T1/a.png").is_ok());
+        assert!(validate_slack_download_url("https://a.slack-edge.com/x.png").is_ok());
+        assert!(validate_slack_download_url("http://files.slack.com/files-pri/T1/a.png").is_err());
+        assert!(validate_slack_download_url("https://evil-slack.com/steal").is_err());
+        assert!(validate_slack_download_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_slack_download_url("https://attacker.example/file").is_err());
     }
 }

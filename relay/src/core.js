@@ -30,6 +30,7 @@ const LOC_KEYS = new Set([
   'PUSH_FOLLOW_DONE',
   'PUSH_FOLLOW_WAITING',
   'PUSH_FOLLOW_FAILED',
+  'PUSH_FOLLOW_INCOMPLETE',
   'PUSH_RESOLVED',
 ]);
 
@@ -220,7 +221,8 @@ function buildPush(body, cfg, nowSecs) {
     'apns-expiration': String(nowSecs + (body.kind === 'alert' ? 3600 : 600)),
     'content-type': 'application/json',
   };
-  return { rid: h.r, env: h.e, path: `/3/device/${h.dt}`, headers, body: payload };
+  const tokenHash = crypto.createHash('sha256').update(h.dt).digest('base64url');
+  return { rid: h.r, tokenHash, env: h.e, path: `/3/device/${h.dt}`, headers, body: payload };
 }
 
 // Maps an APNs response to the relay's HTTP answer.

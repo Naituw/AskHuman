@@ -74,13 +74,18 @@ impl Connection {
         if wire.h.trim().is_empty() || !super::wire::is_valid_broker_user(wire.u.trim()) {
             return Err("the connection string is incomplete".to_string());
         }
+        let relay_url = wire.r.trim().to_string();
+        if !relay_url.is_empty() {
+            super::push::validate_relay_url(&relay_url)
+                .map_err(|_| "the connection string has an invalid relay address".to_string())?;
+        }
         Ok(Self {
             host: wire.h.trim().to_string(),
             port: wire.p,
             ws_port: wire.w,
             username: wire.u.trim().to_string(),
             password: wire.pw,
-            relay_url: wire.r.trim().to_string(),
+            relay_url,
         })
     }
 }
@@ -118,6 +123,9 @@ mod tests {
         for bad in ["", "hello", "ahconn1.", "ahconn1.%%%", "ahconn1.e30"] {
             assert!(Connection::decode(bad).is_err(), "{bad}");
         }
+        let mut plaintext = sample();
+        plaintext.relay_url = "http://relay.example.com".into();
+        assert!(Connection::decode(&plaintext.encode()).is_err());
         let mut incomplete = sample();
         incomplete.username = "has/slash".into();
         assert!(Connection::decode(&incomplete.encode())

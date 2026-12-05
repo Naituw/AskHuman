@@ -496,13 +496,13 @@ fn assemble_card(title: &str, elements: Vec<Value>, styled_header: bool) -> Valu
         body.extend(elements);
         return json!({
             "schema": "2.0",
-            "config": { "update_multi": true },
+            "config": { "update_multi": true, "enable_forward": false },
             "body": { "elements": body },
         });
     }
     let mut card = json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": elements },
     });
     if !title.trim().is_empty() {
@@ -661,7 +661,7 @@ pub fn build_watch_card(v: &WatchCardView) -> Value {
     body.extend(elements);
     json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": body },
     })
 }
@@ -865,7 +865,7 @@ pub fn build_select_card(v: &crate::select::SelectView) -> Value {
     body.extend(elements);
     json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": body },
     })
 }
@@ -939,7 +939,7 @@ pub fn build_todo_manage_card(
 pub fn build_select_final_card(title: &str, text: &str) -> Value {
     json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": [
             { "tag": "div", "text": { "tag": "plain_text", "content": title, "text_size": "notation", "text_align": "left", "text_color": "grey" } },
             { "tag": "markdown", "content": text },
@@ -967,7 +967,7 @@ pub fn build_confirm_card(view: &crate::confirm::ConfirmView) -> Value {
     let secondary_type = feishu_button_type(view.cancel.role);
     json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": [
             {
                 "tag": "div",
@@ -1015,7 +1015,7 @@ pub fn build_confirm_card(view: &crate::confirm::ConfirmView) -> Value {
 pub fn build_confirm_final_card(title: &str, body_md: &str, button_label: &str) -> Value {
     json!({
         "schema": "2.0",
-        "config": { "update_multi": true },
+        "config": { "update_multi": true, "enable_forward": false },
         "body": { "elements": [
             { "tag": "div", "text": { "tag": "plain_text", "content": title, "text_size": "notation", "text_align": "left", "text_color": "grey" } },
             { "tag": "markdown", "content": body_md },

@@ -926,12 +926,21 @@ fn parse_reply(text: &str, options: &[String]) -> (Vec<String>, Option<String>) 
     (Vec::new(), Some(trimmed.to_string()))
 }
 
-/// 判定 bot 消息是否来自目标用户。
+/// 判定 bot 消息是否来自目标用户且属于 1:1 单聊。
 fn bot_message_belongs(data: &Value, user_id: &str) -> bool {
-    data.get("senderStaffId")
+    if user_id.is_empty() {
+        return false;
+    }
+    let sender_ok = data
+        .get("senderStaffId")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        == user_id
+        == user_id;
+    let dm_ok = data
+        .get("conversationType")
+        .and_then(|v| v.as_str())
+        .is_none_or(|t| t == "1");
+    sender_ok && dm_ok
 }
 
 /// 下载图片消息并转为 `ImageAttachment`（raw base64 + media_type）。

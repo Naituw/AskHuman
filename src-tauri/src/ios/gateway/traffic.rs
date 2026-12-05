@@ -165,7 +165,7 @@ impl Actor {
         );
     }
 
-    fn persist_traffic(&mut self) {
+    pub(super) fn persist_traffic(&mut self) {
         self.traffic_storage_issue = self.store.save_state_checked().is_err();
         if self.traffic_storage_issue {
             eprintln!("askhuman: could not persist mobile traffic counters");
@@ -179,7 +179,9 @@ impl Actor {
         if announce {
             self.announce_traffic();
         }
-        self.persist_traffic();
+        // Flush traffic counters on the periodic tick and on shutdown instead of fsyncing on every
+        // MQTT packet (prevents unauthenticated broker floods from causing per-packet disk DoS).
+        self.dirty = true;
     }
 
     pub(super) fn announce_traffic(&mut self) {
@@ -214,31 +216,34 @@ impl Actor {
         }
         let broker = broker_id(&self.cfg.host);
         let month = month_of(self.now());
-        for record in &sync.records {
+        let incoming = &sync.records[..sync.records.len().min(128)];
+        for record in incoming {
             if record.broker == broker
                 && record.counters.month == month
                 && crypto::is_valid_id(&record.mac_id)
             {
-                self.store.state.traffic_synced_at.insert(
-                    format!(
-                        "{}|{}|{}|{}",
-                        broker,
-                        month,
-                        if record.device_kind == DeviceKind::Mac {
-                            "mac"
-                        } else {
-                            "phone"
-                        },
-                        record.mac_id
-                    ),
-                    self.now(),
+                let key = format!(
+                    "{}|{}|{}|{}",
+                    broker,
+                    month,
+                    if record.device_kind == DeviceKind::Mac {
+                        "mac"
+                    } else {
+                        "phone"
+                    },
+                    record.mac_id
                 );
+                if self.store.state.traffic_synced_at.contains_key(&key)
+                    || self.store.state.traffic_synced_at.len() < 256
+                {
+                    self.store.state.traffic_synced_at.insert(key, self.now());
+                }
             }
         }
         // The owner is the only writer. A restored peer may contribute a higher saved watermark.
         if merge(
             &mut self.store.state.traffic_records,
-            &sync.records,
+            incoming,
             &broker,
             &month,
         ) {
@@ -260,7 +265,7 @@ impl Actor {
                 }
             }
         }
-        self.persist_traffic();
+        self.dirty = true;
         // The phone asked (its usage page is open, or it just started and may have lost its counters): answer now,
         // whether or not the merge changed anything. The answer does not ask in turn.
         if sync.want {

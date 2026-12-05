@@ -1608,6 +1608,10 @@ pub(super) async fn fs_todo_manage_submit(
     data: &serde_json::Value,
     ack: crate::feishu::router::CardAck,
 ) {
+    if !feishu_callback_authorized(data, &state.config_snapshot()) {
+        let _ = ack.send(None);
+        return;
+    }
     let Some(submit) = crate::feishu::card::parse_card_submit(data, &[]) else {
         let _ = ack.send(None);
         return;
@@ -1671,6 +1675,9 @@ pub(super) async fn handle_todo_dd_submit(
     state: &Arc<ServerState>,
     data: &serde_json::Value,
 ) -> bool {
+    if !dingtalk_callback_authorized(data, &state.config_snapshot()) {
+        return false;
+    }
     let Some(submit) = crate::dingtalk::card::parse_card_submit(data) else {
         return false;
     };

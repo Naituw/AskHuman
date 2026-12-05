@@ -163,6 +163,41 @@ test('per-handle rate limit returns 429 after the burst', async () => {
   await r.close();
 });
 
+test('re-registering handles for the same device token cannot bypass push rate limit', async () => {
+  const r = await startRelay({ server: { now: () => 1_800_000_000_000 } });
+  const statuses = [];
+  for (let i = 0; i < 12; i++) {
+    const handle = await registerHandle(r.base);
+    statuses.push((await call(r.base, 'POST', '/v1/push', pushBody(handle))).status);
+  }
+  assert.deepEqual(statuses.slice(0, 10), Array(10).fill(200));
+  assert.equal(statuses[10], 429);
+  assert.equal(statuses[11], 429);
+  await r.close();
+});
+
+test('push accepts PUSH_FOLLOW_INCOMPLETE and enforces per-client rate limit', async () => {
+  const r = await startRelay({ server: { now: () => 1_800_000_000_000 } });
+  const handle = await registerHandle(r.base);
+  const ok = await call(r.base, 'POST', '/v1/push', pushBody(handle, { locKey: 'PUSH_FOLLOW_INCOMPLETE' }));
+  assert.equal(ok.status, 200);
+  // Flood with invalid handles from one client IP: should hit 429 after the 40-request client burst.
+  let rateLimited = false;
+  for (let i = 0; i < 45; i++) {
+    const res = await fetch(`${r.base}/v1/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': viaGateway('198.51.100.9') },
+      body: JSON.stringify(pushBody('v1.bad')),
+    });
+    if (res.status === 429) {
+      rateLimited = true;
+      break;
+    }
+  }
+  assert.equal(rateLimited, true);
+  await r.close();
+});
+
 // What the SCF gateway sends: the real client first, then the gateway and the function host.
 const viaGateway = (client) => `${client}, 11.163.3.223, 10.130.162.47`;
 

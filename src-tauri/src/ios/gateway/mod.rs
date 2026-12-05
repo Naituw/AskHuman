@@ -1876,7 +1876,7 @@ impl Actor {
         if self.dirty && now - self.last_flush_ms >= 30_000 {
             self.dirty = false;
             self.last_flush_ms = now;
-            self.store.save_state();
+            self.persist_traffic();
         }
         if now - self.last_prune_ms >= 3_600_000 {
             self.last_prune_ms = now;
@@ -1985,7 +1985,8 @@ impl Actor {
             }
         }
         self.announce_traffic();
-        self.store.save_state();
+        self.persist_traffic();
+        self.dirty = false;
         self.connected = false;
         self.refresh_status();
     }

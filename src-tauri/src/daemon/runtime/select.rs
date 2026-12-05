@@ -935,6 +935,10 @@ pub(super) async fn handle_select_card_action(
     data: &serde_json::Value,
     ack: crate::feishu::router::CardAck,
 ) {
+    if channel_id == "feishu" && !feishu_callback_authorized(data, &state.config_snapshot()) {
+        let _ = ack.send(None);
+        return;
+    }
     // Stage 双按钮确认卡。
     if let Some((mid, slot)) = crate::feishu::card::parse_confirm_action(data) {
         handle_confirm_action(state, channel_id, &mid, slot, Some(ack)).await;
@@ -1591,6 +1595,9 @@ pub(super) async fn select_pick_yolo(
 /// 处理钉钉单选卡点击：解析 `(outTrackId, sid)` → 找 picker → 按 kind 分派。
 /// 过期 / sid 空 / 不属于本卡 → 静默（D7；空 ACK 已由路由任务发出）。
 pub(super) async fn handle_select_dd_action(state: &Arc<ServerState>, data: &serde_json::Value) {
+    if !dingtalk_callback_authorized(data, &state.config_snapshot()) {
+        return;
+    }
     // Stage 确认卡（提问模板）：提交后按选项 0=暂存 / 1=取消。
     if handle_stage_dd_submit(state, data).await {
         return;
@@ -2074,14 +2081,6 @@ async fn try_dd_finalize_select_card(config: &AppConfig, otid: &str, final_label
 
 /// 处理 Telegram 单选卡 / 确认卡点击：应答消除转圈 → 解析 → 分派。
 pub(super) async fn handle_select_tg_action(state: &Arc<ServerState>, cb: &serde_json::Value) {
-    let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
-    let Some(mid) = cb
-        .get("message")
-        .and_then(|m| m.get("message_id"))
-        .and_then(|v| v.as_i64())
-    else {
-        return;
-    };
     let config = state.config_snapshot();
     // 应答 callback（消除客户端转圈，best-effort）。
     if let Some(id) = cb.get("id").and_then(|i| i.as_str()) {
@@ -2094,6 +2093,17 @@ pub(super) async fn handle_select_tg_action(state: &Arc<ServerState>, cb: &serde
             c.answer_callback_query(id).await;
         }
     }
+    if !telegram_callback_authorized(cb, &config) {
+        return;
+    }
+    let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(mid) = cb
+        .get("message")
+        .and_then(|m| m.get("message_id"))
+        .and_then(|v| v.as_i64())
+    else {
+        return;
+    };
     if let Some(slot) = crate::telegram::confirm::parse_confirm_action(data) {
         handle_confirm_action(state, "telegram", &mid.to_string(), slot, None).await;
         return;
@@ -2206,6 +2216,9 @@ pub(super) async fn handle_select_slack_action(
     payload: &serde_json::Value,
 ) {
     let config = state.config_snapshot();
+    if !slack_callback_authorized(payload, &config) {
+        return;
+    }
     if let Some((ts, slot)) = crate::slack::confirm::parse_confirm_action(payload) {
         handle_confirm_action(state, "slack", &ts, slot, None).await;
         return;
