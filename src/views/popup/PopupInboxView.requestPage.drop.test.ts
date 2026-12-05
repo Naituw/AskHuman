@@ -9,6 +9,7 @@ const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd
 const position = { x: 400, y: 300 };
 const path = "/tmp/report.pdf";
 const label = "Release to add to this request";
+const noteLabel = "Release to add to this note";
 
 function form(item: PopupInboxRequest) {
   if (item.interaction.type !== "ask") throw new Error("Expected an ask fixture");
@@ -20,6 +21,8 @@ describe("drop and chooser on a real mixed request page", () => {
   const { invoke } = rig;
   const pane = () => rig.pane("q");
   const note = () => pane().get('[data-note-reply="n1"]');
+  /** The note cards wearing the frame of a file drag: a card is a run of elements, so the frame is its own element. */
+  const framed = () => rig.inbox.findAll("[data-drop-frame]").map(frame => frame.attributes("data-drop-frame"));
   const question = (index: number) => pane().get(`.q-card[data-q-index="${index}"]`);
   const ledger = (...commands: string[]) => invoke.mock.calls.filter(([name]) => commands.includes(name));
   const drops = () => ledger("popup_drop_log").map(([, args]) => args.entry).filter(entry => entry.action === "drop");
@@ -111,7 +114,7 @@ describe("drop and chooser on a real mixed request page", () => {
     await drag("enter", question(2).element);
     expect(question(2).attributes("data-drop-label")).toBe("Release to add to question 3");
     expect(question(2).classes()).toContain("drop-target");
-    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(framed()).toEqual([]);
     expect(pane().find(".drop-hint").exists()).toBe(false);
     await drag("drop", question(2).element);
     expect(files()).toEqual([["q", "2", "report.pdf"]]);
@@ -129,7 +132,7 @@ describe("drop and chooser on a real mixed request page", () => {
     expect(question(0).classes()).toContain("drop-target");
     await editNote();
     await drag("over", card);
-    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(framed()).toEqual([]);
     expect(question(0).classes()).toContain("drop-target");
   });
 
@@ -145,8 +148,8 @@ describe("drop and chooser on a real mixed request page", () => {
     const other = () => pane().get('[data-note-reply="n2"]');
     expect(other().attributes("data-reply-state")).toBe("quiet");
     await drag("enter", target());
-    expect(other().attributes("data-drop-label")).toBe(label);
-    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(framed()).toEqual(["n2"]);
+    expect(rig.inbox.get("[data-drop-frame]").attributes("data-drop-label")).toBe(noteLabel);
     expect(pane().find(".q-card.drop-target, .drop-hint").exists()).toBe(false);
     await drag("drop", target());
     expect(files()).toEqual([["n2", undefined, "report.pdf"]]);
@@ -201,7 +204,7 @@ describe("drop and chooser on a real mixed request page", () => {
     await editNote();
     await drag("over", navbar);
     expect(pane().get(".drop-hint").text()).toBe("Release to add to question 2");
-    expect(note().attributes("data-drop-label")).toBeUndefined();
+    expect(framed()).toEqual([]);
     await drag("drop", navbar);
     expect(files()).toEqual([["q", "1", "report.pdf"]]);
     expect(drops()).toEqual([expect.objectContaining({ requestId: "q", target: "body", outcome: "added" })]);
@@ -333,7 +336,8 @@ describe("drop and chooser on a real mixed request page", () => {
     const target = pane().get(".note-message").element;
     try {
       await drag("enter", target);
-      expect(pane().get(".question-pane").attributes("data-drop-label")).toBe(label);
+      expect(framed()).toEqual(["n1"]);
+      expect(pane().get("[data-drop-frame]").attributes("data-drop-label")).toBe(noteLabel);
       await drag("drop", target);
       expect(pane().get(".rf-name").text()).toBe("report.pdf");
       expect(drops()).toEqual([expect.objectContaining({ requestId: "n1", target: "card", outcome: "added" })]);
@@ -371,8 +375,8 @@ describe("drop and chooser on a real mixed request page", () => {
     const reply = () => view.get(`[data-note-reply="${hitId}"]`);
     expect(reply().attributes("data-reply-state")).toBe("quiet");
     await drag("enter", target);
-    expect(view.findAll("[data-drop-label]").map(mark => mark.attributes("data-note-reply"))).toEqual([hitId]);
-    expect(reply().attributes("data-drop-label")).toBe(label);
+    expect(framed()).toEqual([hitId]);
+    expect(view.get("[data-drop-frame]").attributes("data-drop-label")).toBe(noteLabel);
     expect(view.find(".drop-hint").exists()).toBe(false);
     await drag("drop", target);
     expect(files()).toEqual([[hitId, undefined, "report.pdf"]]);

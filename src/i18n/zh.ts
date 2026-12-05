@@ -82,7 +82,7 @@ export default {
       noteGroup: "留言 ×{n}", noteGroupLabel: "共 {n} 条留言：", ackAll: "全部已收到", laterHintGroup: "先不回答这几条；全部都稍后回答后，窗口缩成小窗",
       noteGroupWithAsk: "+{n} 留言", noteGroupWithAskLabel: "共 {n} 条留言和 1 个提问：",
       expand: "展开", shrink: "缩回小窗",
-      dropToQuestion: "松手添加到第 {n} 题", dropToRequest: "松手添加到当前请求",
+      dropToQuestion: "松手添加到第 {n} 题", dropToRequest: "松手添加到当前请求", dropToNote: "松手添加到这条留言",
       dropAdded: "已添加 {n} 个文件到「{title}」", dropAddedQuestion: "已添加 {n} 个文件到「{title}」的第 {q} 题",
       dropFailed: "无法把文件添加到「{title}」",
       kind: { ask: "提问", permission: "权限", stop: "结束确认", note: "留言" },
