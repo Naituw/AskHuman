@@ -1,5 +1,6 @@
+import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { runAsk, runWorker, worktreeRoot } from "./development/runtime.mjs";
 import { configureFixture, fixtureFlag, targetEnvironment } from "./development/context.mjs";
 
@@ -65,6 +66,7 @@ export async function main(args) {
   throw new Error("Use dev.mjs mcp|ask|ui|session|status [--worktree ABSOLUTE_PATH]");
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves symlinks for the entry module, so compare real paths (a worktree under /tmp is behind a symlink).
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch((error) => { console.error(error.message); process.exitCode = 1; });
 }

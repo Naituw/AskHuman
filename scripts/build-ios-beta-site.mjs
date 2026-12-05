@@ -1,7 +1,8 @@
 // Build only the explicitly public beta documents. Repository docs and private release inputs stay out.
+import { realpathSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
@@ -98,7 +99,8 @@ export async function buildSite({ root, output }) {
   return { pages: pages.length + 1, link };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves symlinks for the entry module, so compare real paths.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const output = resolve(root, 'site-dist');
   const { pages: count, link } = await buildSite({ root, output });
