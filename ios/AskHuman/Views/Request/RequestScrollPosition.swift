@@ -37,6 +37,7 @@ final class RequestScrollCommands {
 
     func userMoved() {
         coordinator?.relinquish()
+        coordinator?.cancelUserDragTracking()
         // A focused caret may already be visible. It will produce no offset notification to record its new passage.
         coordinator?.enqueue()
     }
@@ -97,6 +98,8 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var intent: Int
         private var todoToCenter: String?
         private var dragOriginY: CGFloat?
+        private var previousOffsetY: CGFloat?
+        private var programmaticScrollDepth = 0
         var members: [String] = []
         var onUserScrollAway: (() -> Void)?
 
@@ -118,6 +121,9 @@ struct RequestScrollPosition: UIViewRepresentable {
             restoring = nil
             lastLayout = nil
             expectedOffset = nil
+        }
+
+        func cancelUserDragTracking() {
             dragOriginY = nil
         }
 
@@ -193,9 +199,21 @@ struct RequestScrollPosition: UIViewRepresentable {
                 ? mark.bottom - scroll.bounds.height + inset.bottom
                 : mark.top - inset.top - QuestionNavigator.topPadding
             let y = max(minY, min(maxY, edge))
-            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
-                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
-            }
+            programmaticScrollDepth += 1
+            UIView.animate(
+                withDuration: 0.35,
+                delay: 0,
+                options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
+                },
+                completion: { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.programmaticScrollDepth = max(0, self.programmaticScrollDepth - 1)
+                    }
+                }
+            )
         }
 
         private func todoFrame(_ key: String, in view: UIView, scroll: UIScrollView) -> CGRect? {
@@ -209,22 +227,33 @@ struct RequestScrollPosition: UIViewRepresentable {
         }
 
         fileprivate func update() {
-            guard let scroll, store.inboxPath.last == id else { return }
+            guard let scroll else { return }
+            let offsetY = scroll.contentOffset.y
+            let topY = -scroll.adjustedContentInset.top
             let dragging = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
             if dragging { relinquish() }
             // Only genuine user pan (never taps where `isTracking` alone is true, nor programmatic
             // `UIView.animate` scrolls) starts tracking drag distance; keep it across deceleration
-            // so a quick flick still resets the navigation anchor once it moves >= 60 pt.
+            // so a quick flick still resets the navigation anchor once it moves >= 36 pt.
             if scroll.isDragging {
-                if dragOriginY == nil { dragOriginY = scroll.contentOffset.y }
+                if dragOriginY == nil { dragOriginY = offsetY }
             }
-            if let origin = dragOriginY, abs(scroll.contentOffset.y - origin) >= 60 {
+            if let origin = dragOriginY, abs(offsetY - origin) >= 36 {
                 onUserScrollAway?()
-                dragOriginY = scroll.contentOffset.y
+                dragOriginY = offsetY
             }
             if !scroll.isDragging && !scroll.isDecelerating {
                 dragOriginY = nil
+                // Status-bar tap scroll-to-top moves to the very top without setting `isDragging`.
+                if programmaticScrollDepth == 0,
+                   let prev = previousOffsetY,
+                   prev > topY + 60,
+                   offsetY <= topY + 4 {
+                    onUserScrollAway?()
+                }
             }
+            previousOffsetY = offsetY
+            guard store.inboxPath.last == id else { return }
             if let key = todoToCenter, let frame = todoFrame(key, in: scroll, scroll: scroll) {
                 todoToCenter = nil
                 let inset = scroll.adjustedContentInset

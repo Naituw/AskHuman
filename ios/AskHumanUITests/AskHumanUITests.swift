@@ -336,6 +336,27 @@ final class AskHumanUITests: XCTestCase {
         XCTAssertTrue(element("send-button").exists)
     }
 
+    /// Regression: after walking all the way to the last question by tapping "Next" (which anchors
+    /// at the last question and hides `next-button`), scrolling back up must clear the anchor so
+    /// `next-button` reappears and walks through the earlier questions again.
+    func testScrollingBackAfterWalkingWithNextRestoresNextAndRevisitsQuestions() {
+        launch()
+        openRequest("req-migration")
+        _ = requireElement("next-button")
+        // Walk all the way to the end using "Next" itself (setting the navigation anchor on each step).
+        XCTAssertEqual(questionsReachedByNext(), [0, 1, 2])
+        XCTAssertTrue(gone("next-button"), "reached the end via Next")
+        XCTAssertTrue(element("send-button").exists)
+
+        // Scroll back to the top: the drag must reset the anchor so Next reappears beside Send.
+        scrollToTop()
+        XCTAssertTrue(element("send-button").exists, "Send stays visible once the end was reached")
+        _ = requireElement("next-button")
+        XCTAssertEqual(questionsReachedByNext(), [0, 1, 2], "Next walks back through every question again")
+        XCTAssertTrue(gone("next-button"))
+        XCTAssertTrue(element("send-button").exists)
+    }
+
     // MARK: "Next" while typing (spec ios-answer-flow.md F12–F14)
 
     /// Polls until the condition holds, for up to `timeout` seconds.
