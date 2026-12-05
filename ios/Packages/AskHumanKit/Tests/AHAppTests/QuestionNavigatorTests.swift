@@ -139,24 +139,34 @@ final class QuestionNavigatorTests: XCTestCase {
         XCTAssertNil(QuestionNavigator.next(after: 7, in: three(first: 110), count: 3))
     }
 
-    // MARK: secondary "Next" (⌄) visibility beside Send
+    // MARK: dynamic "Send" vs "Next" primary button (Option 2)
 
-    func testHasMoreBelowHidesSecondaryButtonOnLastQuestionAndWhenSubsequentCardsFit() {
-        // Q1 and Q2 both fit on screen: no secondary Next button needed even after answering Q1.
-        let bothFit = viewport([card(-234, 330), card(112, 240), card(368, 200)])
-        XCTAssertFalse(QuestionNavigator.hasMoreBelow(in: bothFit, count: 3, anchor: 1))
+    func testShowsSendStaysFalseBeforeLastQuestionEvenWhenLastQuestionPeeksIntoView() {
+        // 4 questions: user landed on Q2 (index 2, top-aligned at 112), and short Q3 (index 3, 348...508)
+        // also fits on screen right below Q2. Because anchor is 2 < 3, the primary button must stay
+        // "Next" so the user does not accidentally send before reaching Q3.
+        let screen = viewport([card(-600, 330), card(-254, 330), card(112, 220), card(348, 160)])
+        XCTAssertFalse(QuestionNavigator.showsSend(in: screen, count: 4, anchor: 2, lastReady: false))
+        // Once the user advances to Q3 (anchor == 3), the primary button becomes "Send".
+        XCTAssertTrue(QuestionNavigator.showsSend(in: screen, count: 4, anchor: 3, lastReady: false))
+    }
 
-        // Keyboard shrinks viewport.bottom to 420 so Q2 is now behind the keyboard: show ⌄!
-        let keyboardUp = Viewport(cards: bothFit.cards, top: 100, bottom: 420)
-        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: keyboardUp, count: 3, anchor: 1))
+    func testShowsSendRevertsToNextAfterScrollingBackUp() {
+        // After reaching Q3, scrolling back up clears the anchor (`anchor == nil`) with Q1/Q2/Q3 below:
+        // primary button reverts immediately to "Next" so tapping it never accidentally sends.
+        XCTAssertFalse(QuestionNavigator.showsSend(in: three(first: 110), count: 3, anchor: nil, lastReady: true))
+        // Manually scrolling all the way to the bottom shows "Send" again.
+        XCTAssertTrue(QuestionNavigator.showsSend(in: three(first: -500), count: 3, anchor: nil, lastReady: false))
+        // Single question always shows "Send".
+        XCTAssertTrue(QuestionNavigator.showsSend(in: viewport([card(110, 250)]), count: 1, anchor: nil, lastReady: false))
+    }
 
-        // On the last question (anchor == 2), even if its bottom extends past the bar: never show ⌄.
-        let lastExtends = viewport([card(-600, 330), card(-254, 330), card(380, 360)])
-        XCTAssertFalse(QuestionNavigator.hasMoreBelow(in: lastExtends, count: 3, anchor: 2))
-
-        // Scrolled back to top with Q1 and Q2 below: show ⌄.
-        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: three(first: 110), count: 3, anchor: nil))
-        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: three(first: 110), count: 3, anchor: 0))
+    func testShowsSendHandlesTallLastQuestionByReadinessAndBottomVisibility() {
+        // Q1 is the last question, 900 high, top-aligned at 112 so its bottom (1012) is below 700.
+        let screen = viewport([card(-234, 330), card(112, 900)])
+        XCTAssertFalse(QuestionNavigator.showsSend(in: screen, count: 2, anchor: 1, lastReady: false))
+        // Answering or focusing the tall last question unlocks "Send" immediately.
+        XCTAssertTrue(QuestionNavigator.showsSend(in: screen, count: 2, anchor: 1, lastReady: true))
     }
 
     // MARK: revealing a given question (select-only hint)

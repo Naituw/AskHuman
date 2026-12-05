@@ -79,8 +79,10 @@ struct FrameReader: View {
 @MainActor
 @Observable
 final class ReadingTracker {
-    /// Whether a question is left below the screen, which is when the bar offers "Next" beside "Send".
-    private(set) var moreBelow = false
+    /// Whether the single bottom-right primary button should offer "Send" instead of "Next"
+    /// (spec `ios-answer-flow.md` F5/F6). Dynamically reverts to `false` when the user scrolls
+    /// back up to earlier questions so tapping the primary button never accidentally sends.
+    private(set) var showsSend = false
 
     @ObservationIgnored private var latest = Reading()
     @ObservationIgnored private var live = false
@@ -90,6 +92,8 @@ final class ReadingTracker {
     @ObservationIgnored private var questionCount = 0
     /// Current question anchor for "Next", scoped by request ID (spec `ios-answer-flow.md` F1).
     @ObservationIgnored private var currentAnchor: (owner: String, question: Int)?
+    /// Currently focused text input, scoped by request ID.
+    @ObservationIgnored private var focusedQuestion: (owner: String, question: Int)?
 
     /// A "Next" is under way and has not led anywhere yet, so that a second press does not start another.
     @ObservationIgnored var advancing = false
@@ -107,14 +111,25 @@ final class ReadingTracker {
     /// Records the question the user just interacted with or landed on via "Next".
     func setAnchor(owner: String, question: Int) {
         currentAnchor = (owner, question)
-        refreshMoreBelow()
+        refreshNavigation()
+    }
+
+    /// Updates which question currently has keyboard focus (if any).
+    func setFocused(owner: String, question: Int?) {
+        if let question {
+            focusedQuestion = (owner, question)
+            currentAnchor = (owner, question)
+        } else if focusedQuestion?.owner == owner {
+            focusedQuestion = nil
+        }
+        refreshNavigation()
     }
 
     /// Clears the navigation anchor when the user deliberately scrolls away.
     func clearAnchor() {
         guard currentAnchor != nil else { return }
         currentAnchor = nil
-        refreshMoreBelow()
+        refreshNavigation()
     }
 
     func anchor(for owner: String) -> Int? {
@@ -132,15 +147,22 @@ final class ReadingTracker {
         self.ready = ready
         questionCount = composer.questionCount
         markSeen()
-        refreshMoreBelow()
+        refreshNavigation()
     }
 
-    private func refreshMoreBelow() {
+    private func refreshNavigation() {
+        guard questionCount > 1 else {
+            if !showsSend { showsSend = true }
+            return
+        }
         let activeAnchor = ownerID.flatMap { anchor(for: $0) }
-        let more = viewport().map {
-            QuestionNavigator.hasMoreBelow(in: $0, count: questionCount, anchor: activeAnchor)
-        } ?? false
-        if more != moreBelow { moreBelow = more }
+        let lastIndex = questionCount - 1
+        let lastFocused = ownerID != nil && focusedQuestion?.owner == ownerID && focusedQuestion?.question == lastIndex
+        let lastReady = (composer?.isAnswered(lastIndex) ?? false) || lastFocused
+        let send = viewport().map {
+            QuestionNavigator.showsSend(in: $0, count: questionCount, anchor: activeAnchor, lastReady: lastReady)
+        } ?? lastReady
+        if send != showsSend { showsSend = send }
     }
 
     /// What the screen shows of the questions right now; `nil` before anything was measured.
@@ -422,8 +444,8 @@ private struct Pop: ViewModifier {
 struct SendBar: View {
     let item: InboxItem
     let composer: AnswerComposer
-    /// A question is left below the screen.
-    let moreBelow: Bool
+    /// Whether the single primary button currently acts as "Send" rather than "Next".
+    let showsSend: Bool
     let ended: Bool
     let connection: RequestConnection
     let picker: RequestTodoPicker?
@@ -439,7 +461,6 @@ struct SendBar: View {
     let onDiscardTodo: () -> Void
     /// A quick reply of the bar menu: sends the form with it.
     let onQuickReply: (String) -> Void
-    let onNext: () -> Void
     /// The round "Annotations" button: opens the list of the notes written on the message.
     let onAnnotations: () -> Void
     let onJump: () -> Void
@@ -475,8 +496,7 @@ struct SendBar: View {
         .pageMargins()
         .padding(.vertical, 10)
         .classicBarBacking()
-        .animation(.snappy(duration: 0.25), value: composer.hasReachedEnd)
-        .animation(.snappy(duration: 0.25), value: moreBelow)
+        .animation(.snappy(duration: 0.25), value: showsSend)
         .animation(.snappy(duration: 0.25), value: annotationCount == 0)
         .animation(.snappy(duration: 0.25), value: composer.directive?.kind)
         .animation(.snappy(duration: 0.25), value: mode)
@@ -574,9 +594,6 @@ struct SendBar: View {
             AnnotationBarButton(count: annotationCount, action: onAnnotations)
                 .disabled(ended || sendingState || !allowsAnnotations)
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
-        }
-        if composer.hasReachedEnd, moreBelow {
-            nextIconButton.transition(.opacity.combined(with: .scale(scale: 0.92)))
         }
         primaryButton(fillsRow: fillsRow)
     }
@@ -678,11 +695,11 @@ struct SendBar: View {
             .barStatusChip(fillsHeight: !stacked)
     }
 
-    /// "Done" for a reply or "Add todo" for a todo draft, otherwise "Next" until the last question was reached and then "Send". It is one button, so
-    /// that on the glass bar the capsule stays and only the words change, rather than one capsule
-    /// going and another coming.
+    /// "Done" for a reply or "Add todo" for a todo draft, otherwise "Next" while earlier questions
+    /// remain ahead and "Send" once on the last question or at the bottom of the page. It is one
+    /// button, so that on the glass bar the capsule stays and only the words change.
     private func primaryButton(fillsRow: Bool) -> some View {
-        let reached = composer.hasReachedEnd
+        let reached = showsSend
         let label: LocalizedStringKey
         let identifier: String
         let disabled: Bool
@@ -734,30 +751,6 @@ struct SendBar: View {
         }
     }
 
-    /// Beside "Send", while there is more below. On the floating bar a glass circle like the menu's, as tall as the row.
-    @ViewBuilder
-    private var nextIconButton: some View {
-        if BottomBar.floats {
-            Button(action: onNext) {
-                Image(systemName: "chevron.down").barRowRoundGlyph()
-            }
-            .barRoundButton()
-            .disabled(ended || sendingState)
-            .accessibilityLabel("Next question")
-            .accessibilityIdentifier("next-button")
-        } else {
-            Button(action: onNext) {
-                Image(systemName: "chevron.down")
-                    .font(.body.weight(.semibold))
-                    .frame(minWidth: 22)
-            }
-            .barSecondaryButton()
-            .disabled(ended || sendingState)
-            .accessibilityLabel("Next question")
-            .accessibilityIdentifier("next-button")
-        }
-    }
-
     private var sendingState: Bool {
         if case .sending = item.state { return true }
         return false
@@ -783,7 +776,7 @@ struct SendBar: View {
         if ended { return ("This request has ended.", .secondary, nil) }
         if let notice = connectionNotice { return (notice.text, notice.color, notice.action == nil ? nil : .removeForNow) }
         if sendingState { return ("Waiting for your Mac to confirm…", .secondary, nil) }
-        if !composer.ask.isNote, composer.hasReachedEnd, composer.blockedReason == .needsSelection {
+        if !composer.ask.isNote, (showsSend || composer.hasReachedEnd), composer.blockedReason == .needsSelection {
             return ("Choose an option for every question.", .secondary, composer.firstWithoutSelection != nil ? .jump : nil)
         }
         return nil

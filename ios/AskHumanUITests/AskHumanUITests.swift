@@ -325,20 +325,22 @@ final class AskHumanUITests: XCTestCase {
         _ = requireElement("next-button")
         reveal("answer-text-2")
         XCTAssertTrue(element("send-button").waitForExistence(timeout: 5))
-        XCTAssertFalse(element("next-button").exists, "nothing is left below")
+        XCTAssertFalse(element("next-button").exists, "at the end, only Send is shown")
 
+        // Option 2 (spec ios-answer-flow.md F5/F6): scrolling back up reverts the single primary
+        // button from Send back to Next so tapping it can never accidentally submit.
         scrollToTop()
-        XCTAssertTrue(element("send-button").exists, "Send does not go away once the end was reached")
         _ = requireElement("next-button")
-        shot("24-send-and-next")
+        XCTAssertFalse(element("send-button").exists, "scrolling back up reverts Send back to Next")
+        shot("24-send-reverted-to-next")
         XCTAssertEqual(questionsReachedByNext(), [0, 1, 2])
-        XCTAssertTrue(gone("next-button"), "the last question is on screen: only Send is left")
+        XCTAssertTrue(gone("next-button"), "the last question is reached: primary button is Send again")
         XCTAssertTrue(element("send-button").exists)
     }
 
-    /// Regression: after walking all the way to the last question by tapping "Next" (which anchors
-    /// at the last question and hides `next-button`), scrolling back up must clear the anchor so
-    /// `next-button` reappears and walks through the earlier questions again.
+    /// Regression: after walking all the way to the last question by tapping "Next" (which switches
+    /// the primary button to Send), scrolling back up must clear the anchor so the primary button
+    /// reverts to Next and walks through the earlier questions again without accidentally sending.
     func testScrollingBackAfterWalkingWithNextRestoresNextAndRevisitsQuestions() {
         launch()
         openRequest("req-migration")
@@ -348,10 +350,10 @@ final class AskHumanUITests: XCTestCase {
         XCTAssertTrue(gone("next-button"), "reached the end via Next")
         XCTAssertTrue(element("send-button").exists)
 
-        // Scroll back to the top: the drag must reset the anchor so Next reappears beside Send.
+        // Scroll back to the top: the drag must reset the anchor so the primary button reverts to Next.
         scrollToTop()
-        XCTAssertTrue(element("send-button").exists, "Send stays visible once the end was reached")
         _ = requireElement("next-button")
+        XCTAssertFalse(element("send-button").exists, "primary button reverted to Next after scrolling up")
         XCTAssertEqual(questionsReachedByNext(), [0, 1, 2], "Next walks back through every question again")
         XCTAssertTrue(gone("next-button"))
         XCTAssertTrue(element("send-button").exists)
@@ -494,7 +496,10 @@ final class AskHumanUITests: XCTestCase {
         XCTAssertTrue(isBetweenTheBars("option-1-0"), "then to the next one that is open")
         requireElement("option-1-0").tap()
         XCTAssertTrue(gone("hint-jump"), "nothing is open any more")
-        XCTAssertTrue(send.isEnabled)
+        if element("next-button").exists {
+            tapNext()
+        }
+        XCTAssertTrue(requireElement("send-button").isEnabled)
     }
 
     func testAnOptionTurnsOnAtOnceAndAChoiceOfOneMovesWithTheTap() {
