@@ -28,7 +28,7 @@ fn open_mirror(
         "id":id,"kind":"ask","project":view.project,"agent":view.agent,"createdAt":1,"preview":"ask","contentHash":"hash","size":123
     })).unwrap();
     assert!(
-        !h.on_remote_upsert(peer, &summary),
+        !h.on_remote_upsert(peer, &summary, false),
         "a disabled popup must not acknowledge admission"
     );
     h.on_remote_draft_binding(

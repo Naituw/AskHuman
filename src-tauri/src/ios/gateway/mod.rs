@@ -116,7 +116,12 @@ pub trait Host: Send + Sync + 'static {
         Vec::new()
     }
     fn on_remote_snapshot(&self, _origin: &str, _snapshot: &wire::InboxSnapshot) {}
-    fn on_remote_upsert(&self, _origin: &str, _summary: &wire::RequestSummary) -> bool {
+    fn on_remote_upsert(
+        &self,
+        _origin: &str,
+        _summary: &wire::RequestSummary,
+        _from_snapshot: bool,
+    ) -> bool {
         true
     }
     fn on_remote_hello(&self, _peer: &mesh::MacPeer, _ack: &wire::HelloAck) {}

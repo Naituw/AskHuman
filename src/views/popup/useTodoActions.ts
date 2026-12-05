@@ -6,7 +6,7 @@
 // keyboard rules that keep Enter / Esc typed into the add row from sending the answer or closing the window.
 import { nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { todosAdd, todosComplete, todosRemove } from "../../lib/ipc";
+import { popupRemoteTodoOp, todosAdd, todosComplete, todosRemove } from "../../lib/ipc";
 import { primaryModifierPressed } from "../../lib/platform";
 import type { TodoEntry } from "../../lib/types";
 
@@ -47,6 +47,8 @@ export interface TodoActionsDeps {
   insertNewline: () => void;
   /** The answer is being sent: the actions rest. */
   submitting: Ref<boolean>;
+  /** When set, todo mutations route to the remote Mac owning this popup request. */
+  remoteRequestId?: Ref<string | null>;
 }
 
 interface PendingComplete {
@@ -104,7 +106,12 @@ export function useTodoActions(deps: TodoActionsDeps) {
     if (!entry) return;
     pending.delete(id);
     try {
-      await todosComplete(entry.project, id);
+      const remoteId = deps.remoteRequestId?.value;
+      if (remoteId) {
+        await popupRemoteTodoOp(remoteId, { op: "complete", todoId: id });
+      } else {
+        await todosComplete(entry.project, id);
+      }
     } catch {
       // Nothing was changed: the row simply stays.
       setCompleting(id, false);
@@ -137,7 +144,12 @@ export function useTodoActions(deps: TodoActionsDeps) {
     deps.unpick(id);
     deps.applyTodos(deps.todos.value.filter((todo) => todo.id !== id));
     try {
-      await todosRemove(deps.projectPath.value, id);
+      const remoteId = deps.remoteRequestId?.value;
+      if (remoteId) {
+        await popupRemoteTodoOp(remoteId, { op: "remove", todoId: id });
+      } else {
+        await todosRemove(deps.projectPath.value, id);
+      }
     } catch {
       // Best effort: the todo may already be gone from the file.
     }
@@ -182,6 +194,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
   /** The add row is an input (not the dashed "Add a todo" row). */
   const addOpen = ref(false);
   const addDraft = ref("");
+  let pendingAddKey: { text: string; msgId: string } | null = null;
   const addBusy = ref(false);
   const addError = ref("");
   /** "Added, but not among the rows shown": a live queue lists only so many. */
@@ -227,7 +240,29 @@ export function useTodoActions(deps: TodoActionsDeps) {
     addError.value = "";
     setNote("");
     try {
-      const entry = await todosAdd(project, text);
+      const remoteId = deps.remoteRequestId?.value;
+      let entry: TodoEntry;
+      if (remoteId) {
+        if (!pendingAddKey || pendingAddKey.text !== text) {
+          pendingAddKey = { text, msgId: crypto.randomUUID() };
+        }
+        const ack = await popupRemoteTodoOp(remoteId, {
+          op: "add",
+          text,
+          clientMsgId: pendingAddKey.msgId,
+        });
+        pendingAddKey = null;
+        const createdId = ack.todoId || ack.list?.pending[ack.list.pending.length - 1]?.id || `${Date.now()}`;
+        const fromList = ack.list?.pending.find((item) => item.id === createdId);
+        entry = {
+          id: createdId,
+          text: fromList?.text ?? text,
+          createdAtMs: fromList?.createdAtMs ?? Date.now(),
+          auto: fromList?.auto ?? false,
+        };
+      } else {
+        entry = await todosAdd(project, text);
+      }
       addDraft.value = "";
       markAdded(entry.id);
       // On the page at once (the end of the queue); the store's own order follows from the re-read.

@@ -11,6 +11,8 @@ pub struct Mirror {
     pub host_name: String,
     pub summary: wire::RequestSummary,
     pub view: Option<wire::RequestView>,
+    #[serde(default)]
+    pub from_snapshot: bool,
     pub draft_binding: Option<crate::history::DraftKey>,
 }
 
@@ -41,6 +43,33 @@ impl RemoteEntry {
             .or(s.popup_kind.as_deref())
             .unwrap_or(&s.kind);
         let key = v.and_then(|v| v.agent_key.clone());
+        let parsed_key = key.as_deref().and_then(|k| k.split_once(':'));
+        let agent_kind = parsed_key
+            .map(|(k, _)| k.to_string())
+            .filter(|k| !k.is_empty())
+            .or_else(|| (!s.agent.kind.is_empty()).then(|| s.agent.kind.clone()));
+        let agent_session_id = parsed_key
+            .map(|(_, sid)| sid.to_string())
+            .filter(|sid| !sid.is_empty());
+        let project = if s.project.key.is_empty() {
+            String::new()
+        } else {
+            format!("mac:{}:{}", self.request.target_host, s.project.key)
+        };
+        let files = ask
+            .map(|a| {
+                a.message
+                    .files
+                    .iter()
+                    .map(|f| FileAttachment {
+                        path: format!("remote:{}:{}", self.request.target_host, f.asset_id),
+                        name: f.name.clone(),
+                        size: f.size,
+                        is_image: f.is_image,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let interaction = if let Some(c) = confirm {
             let action = |idx: usize| idx.to_string();
             InteractionRequest::Confirm(ConfirmRequest {
@@ -98,11 +127,12 @@ impl RemoteEntry {
             })
         } else {
             let mut q = AskRequest::new(
-                MessagePrompt::new(ask.map_or(&s.preview, |a| &a.message.text).clone(), vec![]),
+                MessagePrompt::new(ask.map_or(&s.preview, |a| &a.message.text).clone(), files),
                 vec![],
                 ask.is_some_and(|a| a.is_markdown),
             );
             q.id = id.clone();
+            q.r#async = kind == "note";
             if let Some(a) = ask {
                 q.questions = a
                     .questions
@@ -112,7 +142,14 @@ impl RemoteEntry {
                             q.text.clone(),
                             q.options
                                 .iter()
-                                .map(|o| OptionItem::new(o.text.clone(), o.recommended))
+                                .enumerate()
+                                .map(|(idx, o)| {
+                                    let mut item = OptionItem::new(o.text.clone(), o.recommended);
+                                    if o.todo {
+                                        item.todo_id = Some(format!("wire:{idx}"));
+                                    }
+                                    item
+                                })
                                 .collect(),
                         )
                     })
@@ -141,6 +178,7 @@ impl RemoteEntry {
             agent_key: key.clone(),
             popup_kind: kind.to_string(),
             body_state: if v.is_some() { "ready" } else { "loading" }.into(),
+            from_snapshot: m.from_snapshot,
             draft_fingerprint: m
                 .draft_binding
                 .as_ref()
@@ -163,9 +201,9 @@ impl RemoteEntry {
             popup_edit: None,
             source: s.agent.label.clone(),
             lang: String::new(),
-            project: String::new(),
-            agent_kind: Some(s.agent.kind.clone()),
-            agent_session_id: None,
+            project,
+            agent_kind,
+            agent_session_id,
             agent_session_title: s.session_title.clone(),
             mcp_instance_id: None,
             agent_pid: None,
@@ -175,5 +213,79 @@ impl RemoteEntry {
             created_at_ms: s.created_at.max(0) as u64,
             draft_key: m.draft_binding.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_namespaces_project_splits_colon_session_and_maps_remote_files() {
+        let summary: wire::RequestSummary = serde_json::from_value(serde_json::json!({
+            "id": "r1",
+            "kind": "ask",
+            "popupKind": "stop",
+            "project": { "key": "/Users/me/app", "name": "app" },
+            "agent": { "kind": "claude", "label": "Claude Code" },
+            "source": "Claude Code",
+            "createdAt": 1700000000000i64,
+            "contentHash": "abc",
+            "preview": "hello",
+            "contentHash": "abc",
+            "size": 10
+        }))
+        .unwrap();
+        let view: wire::RequestView = serde_json::from_value(serde_json::json!({
+            "id": "r1",
+            "kind": "ask",
+            "popupKind": "stop",
+            "sequence": 0,
+            "agentKey": "claude:ns:sess:42",
+            "project": { "key": "/Users/me/app", "name": "app" },
+            "agent": { "kind": "claude", "label": "Claude Code" },
+            "source": "Claude Code",
+            "createdAt": 1700000000000i64,
+            "contentHash": "abc",
+            "ask": {
+                "message": {
+                    "text": "body",
+                    "files": [{
+                        "assetId": "a1",
+                        "name": "spec.pdf",
+                        "size": 2048,
+                        "mime": "application/pdf",
+                        "isImage": false
+                    }]
+                },
+                "questions": [],
+                "isMarkdown": true,
+                "selectOnly": false,
+                "single": false
+            }
+        }))
+        .unwrap();
+        let entry = RemoteEntry::new(Mirror {
+            request: ipc::PopupRef {
+                ui_key: "remote/u1".into(),
+                target_host: "mac-a".into(),
+                origin_request_id: "r1".into(),
+            },
+            sequence: 7,
+            host_name: "Studio Mac".into(),
+            summary,
+            view: Some(view),
+            from_snapshot: false,
+            draft_binding: None,
+        });
+        let show = entry.show();
+        assert_eq!(show.project, "mac:mac-a:/Users/me/app");
+        assert_eq!(show.agent_kind.as_deref(), Some("claude"));
+        assert_eq!(show.agent_session_id.as_deref(), Some("ns:sess:42"));
+        assert_eq!(show.kind, ipc::PopupRequestKind::Stop);
+        let ask = show.interaction.ask().expect("ask");
+        assert_eq!(ask.message.files.len(), 1);
+        assert_eq!(ask.message.files[0].path, "remote:mac-a:a1");
+        assert_eq!(ask.message.files[0].name, "spec.pdf");
     }
 }

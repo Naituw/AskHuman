@@ -227,6 +227,7 @@ impl RemoteBridge {
         state: &Arc<ServerState>,
         host: &str,
         summary: &wire::RequestSummary,
+        from_snapshot: bool,
     ) -> bool {
         let intent = state.exit_intent.lock().unwrap();
         let existing = state.registry.remote_by_origin(host, &summary.id);
@@ -264,6 +265,7 @@ impl RemoteBridge {
                 .unwrap_or_else(|| host.into()),
             summary: summary.clone(),
             view: None,
+            from_snapshot,
             draft_binding: None,
         };
         let entry = state.registry.insert_mirror(mirror);
@@ -642,7 +644,7 @@ impl RemoteBridge {
 }
 
 pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
-    let (submission, assets) = {
+    let (submission, assets, todos) = {
         let mut inner = state.remote.inner.lock().unwrap();
         let submission = inner
             .pending
@@ -657,7 +659,11 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
             failed.extend(targets.drain(..).map(|target| (target, variant.clone())));
             false
         });
-        (submission, failed)
+        let todos = inner
+            .todos
+            .remove(&(host.into(), op.into()))
+            .unwrap_or_default();
+        (submission, failed, todos)
     };
     if let Some(request) = submission {
         emit(
@@ -671,6 +677,19 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
                 error: Some(reason.into()),
             },
         );
+        return;
+    }
+    if !todos.is_empty() {
+        for (request, op_id) in todos {
+            emit(
+                state,
+                DesktopEvent::PopupTodoResult {
+                    request,
+                    op_id,
+                    body: json!({ "error": reason }),
+                },
+            );
+        }
         return;
     }
     if !assets.is_empty() {
@@ -697,12 +716,12 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
             .unwrap()
             .bodies
             .remove(&entry.request);
-        if let Some(generation) = generation {
+        if generation.is_some() || entry.mirror.lock().unwrap().view.is_none() {
             emit(
                 state,
                 DesktopEvent::PopupBodyState {
                     request: entry.request.clone(),
-                    generation,
+                    generation: generation.unwrap_or(0),
                     status: ipc::BodyStatus::Failed,
                     view: None,
                     error: Some(reason.into()),
@@ -1012,7 +1031,9 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
             g.remote_send(host, operation).await
         }
         DesktopOp::PopupAnswer { submission, .. }
-            if submission.request_id == id && view.as_ref().is_some_and(|v| v.ask.is_some()) =>
+            if submission.request_id == id
+                && (submission.action == "cancel"
+                    || view.as_ref().is_some_and(|v| v.ask.is_some())) =>
         {
             persist_submission(
                 state,
@@ -1025,7 +1046,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         }
         DesktopOp::PopupConfirm { submission, .. }
             if submission.request_id == id
-                && view.as_ref().is_some_and(|v| v.confirm.is_some()) =>
+                && (submission.dismiss || view.as_ref().is_some_and(|v| v.confirm.is_some())) =>
         {
             persist_submission(
                 state,

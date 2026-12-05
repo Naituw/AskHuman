@@ -124,7 +124,43 @@ export const submitPopup = (submission: PopupSubmission, requestId?: string, wak
   invoke<void>("submit_popup", { submission, requestId, ...(wake ? { wake } : {}) });
 
 /** Turn global away mode off (the escalation banner and the quick-reply menu; docs/specs/special-replies.md D21). */
-export const awayEnd = () => invoke<void>("away_end");
+export const awayEnd = (hostId?: string) =>
+  hostId ? invoke<void>("away_end", { hostId }) : invoke<void>("away_end");
+
+export interface RemoteTodoItem {
+  id: string;
+  text: string;
+  createdAtMs: number;
+  agent?: string | null;
+  auto?: boolean;
+  att?: number;
+}
+export interface RemoteTodoList {
+  id: string;
+  found: boolean;
+  rev: number;
+  name: string;
+  canAuto: boolean;
+  pending: RemoteTodoItem[];
+  pendingTotal?: number;
+}
+export interface RemoteTodoAck {
+  clientMsgId: string;
+  status: string;
+  reason?: string | null;
+  todoId?: string | null;
+  list?: RemoteTodoList | null;
+}
+export const popupRemoteSeen = (requestId: string) =>
+  invoke<void>("popup_remote_seen", { requestId });
+export const popupRemoteRetryBody = (requestId: string, generation: number) =>
+  invoke<void>("popup_remote_retry_body", { requestId, generation });
+export const popupRemoteTodosGet = (requestId: string) =>
+  invoke<RemoteTodoList>("popup_remote_todos_get", { requestId });
+export const popupRemoteTodoOp = (
+  requestId: string,
+  payload: { op: string; todoId?: string; text?: string; auto?: boolean; order?: string[]; clientMsgId?: string },
+) => invoke<RemoteTodoAck>("popup_remote_todo_op", { requestId, ...payload });
 
 /** Any away-mode operation (console banner and per-session menu, desktop capsule); answers with the state afterwards. */
 export const awayApply = (op: AwayOp) => invoke<AwaySnapshot>("away_apply", { op });

@@ -13,6 +13,12 @@ import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import type { PageRow, ProjectRows } from "./requestPageProjection";
 import type { InboxMotion } from "./inboxTransition";
 
+export interface MacFilterOption {
+  id: string;
+  label: string;
+  count: number;
+}
+
 const props = defineProps<{
   projects: readonly ProjectRows[];
   total: number;
@@ -28,6 +34,9 @@ const props = defineProps<{
   droppable?: ReadonlySet<string>;
   dropTarget?: string | null;
   dwell?: { id: string; ms: number } | null;
+  /** Visual-only Mac filter pills shown when remote Mac requests are present. */
+  macFilters?: readonly MacFilterOption[];
+  macFilter?: string;
 }>();
 const emit = defineEmits<{
   choose: [id: string];
@@ -40,6 +49,8 @@ const emit = defineEmits<{
   expand: [];
   /** A peek's way back to the small window. */
   shrink: [];
+  /** Switch visual-only Mac filter pill. */
+  filterMac: [id: string];
 }>();
 const { t } = useI18n();
 const heading = computed(() => t(props.total === 0 && props.noteCount ? "popup.inbox.notes" : "popup.inbox.pending"));
@@ -107,15 +118,35 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>
         </button>
       </header>
+      <div v-if="macFilters && macFilters.length > 1" class="inbox-mac-filters" role="tablist" :aria-label="t('popup.inbox.filterByMac')">
+        <button
+          v-for="pill in macFilters"
+          :key="pill.id"
+          type="button"
+          role="tab"
+          class="inbox-mac-pill"
+          :data-mac-filter="pill.id"
+          :class="{ active: (macFilter ?? 'all') === pill.id }"
+          :aria-selected="(macFilter ?? 'all') === pill.id"
+          @click="emit('filterMac', pill.id)"
+        >
+          <span class="inbox-mac-pill-label">{{ pill.label }}</span>
+          <span class="inbox-mac-pill-count">{{ pill.count }}</span>
+        </button>
+      </div>
       <nav class="inbox-navigation" data-tauri-drag-region @pointerdown.capture="emit('remember')">
         <section v-for="group in projects" :key="group.path" class="inbox-group" :class="{ 'inbox-group-collapse': collapsingGroup === group.path }" :style="motion?.group === group.path ? { '--completion-group-height': `${motion.groupHeight}px` } : undefined">
-          <h2 :title="group.path">{{ projectName(group.path) }} <span>{{ group.requestCount }}</span></h2>
+          <h2 :title="group.hostName ? `${group.hostName} · ${group.displayProject || projectName(group.path)}` : group.path">
+            {{ group.displayProject || projectName(group.path) }}
+            <em v-if="group.hostName" class="inbox-host-badge">{{ group.hostName }}</em>
+            <span>{{ group.requestCount }}</span>
+          </h2>
           <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
               <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><template v-if="isFolded(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <span class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
                   <template v-if="row.sessionTitle">
@@ -194,7 +225,31 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 .inbox-navigation { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 0 8px 16px; }
 /* Settled in the small window: the list is as tall as its rows and scrolls inside the window. */
 .inbox-root[data-settled="yes"] .inbox-navigation { flex: none; height: var(--mini-nav-h); }
-.inbox-group h2 { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; opacity: .6; padding: 16px 12px 7px; margin: 0; overflow: hidden; }
+.inbox-group h2 { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; opacity: .6; padding: 16px 12px 7px; margin: 0; overflow: hidden; }
+.inbox-host-badge {
+  flex: none; font-style: normal; font-size: 9px; font-weight: 500; line-height: 1.3; padding: 0 5px; border-radius: 4px;
+  margin-right: auto; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); opacity: 1;
+}
+.inbox-row-host {
+  display: inline-block; vertical-align: 1px; font-size: 9px; line-height: 1.4; font-weight: 500;
+  padding: 1px 4px; border-radius: 3px; margin-right: 5px;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.inbox-mac-filters {
+  display: flex; align-items: center; gap: 4px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none;
+}
+.inbox-mac-filters::-webkit-scrollbar { display: none; }
+.inbox-mac-pill {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px;
+  border: 1px solid var(--border); background: transparent; color: var(--text-secondary); font-size: 11px; cursor: pointer;
+}
+.inbox-mac-pill.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent); font-weight: 500;
+}
+.inbox-mac-pill-count { font-size: 10px; opacity: .75; font-variant-numeric: tabular-nums; }
+.inbox-root:is([data-view="collapsed"], [data-measure]) .inbox-mac-filters { display: none; }
 .inbox-entry { position: relative; }
 .inbox-entry-collapse { overflow: hidden; animation: inbox-entry-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }
 .inbox-group-collapse { overflow: hidden; animation: inbox-group-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }

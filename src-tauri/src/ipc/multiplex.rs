@@ -36,6 +36,8 @@ pub struct RemoteOrigin {
     pub agent_key: Option<String>,
     pub popup_kind: String,
     pub body_state: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_snapshot: bool,
     pub draft_fingerprint: String,
     pub attachments: Vec<wire::AssetRef>,
     pub view: Option<wire::RequestView>,

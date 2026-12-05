@@ -8,14 +8,14 @@ import { useI18n } from "vue-i18n";
 import PopupMember from "./popup/PopupMember.vue";
 import PopupRegions from "./popup/PopupRegions.vue";
 import type { PopupMemberEntry } from "./popup/context";
-import InboxSidebar from "./popup/InboxSidebar.vue";
+import InboxSidebar, { type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
-import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupShowWindow, submitPopup } from "../lib/ipc";
+import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
-import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./popup/inboxQueue";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
 import { createNoteVisitFind, type NoteVisitFind } from "./popup/noteVisitFind";
 import type { FindParticipant } from "./popup/useFindSession";
@@ -177,7 +177,14 @@ const { active, selected: selectedId, lastBrowsed, visitKeys, held, reconcilePre
   editingMember: () => pageController.editingMember(document.activeElement),
   bindVisits, terminal: id => terminals.has(id), ready: id => readyIds.has(id),
   removeEnded: id => { terminals.add(id); removeLocal(id); },
-  markSeen: id => visited.value.add(id),
+  markSeen: id => {
+    const fresh = !visited.value.has(id);
+    visited.value.add(id);
+    if (fresh) {
+      const req = requests.value.find(r => r.requestId === id);
+      if (req?.origin?.kind === "remote") void popupRemoteSeen(id).catch(() => {});
+    }
+  },
   enqueue, nativeActivation, syncPreview: syncPresentedPreview, foreground: () => appActive.value,
 });
 const projectRows = (pending: readonly PopupInboxRequest[], order: readonly string[] = groupOrder.value,
@@ -186,6 +193,47 @@ const projectRows = (pending: readonly PopupInboxRequest[], order: readonly stri
 });
 // The painted queue retains departing and submitted cards until their existing lifecycle removes them.
 const projection = computed(() => projectRows(requests.value));
+const hasRemoteRequests = computed(() => requests.value.some(r => r.origin?.kind === "remote"));
+const macFilter = ref<string>("all");
+const macFilters = computed<MacFilterOption[]>(() => {
+  if (!hasRemoteRequests.value) return [];
+  const counts = new Map<string, MacFilterOption>();
+  let localCount = 0;
+  for (const r of requests.value) {
+    if (r.origin?.kind === "remote") {
+      const id = r.origin.hostId;
+      const cur = counts.get(id);
+      if (cur) cur.count++;
+      else counts.set(id, { id, label: r.origin.hostName || id, count: 1 });
+    } else {
+      localCount++;
+    }
+  }
+  const pills: MacFilterOption[] = [{ id: "all", label: t("popup.inbox.allMacs"), count: requests.value.length }];
+  if (localCount > 0) pills.push({ id: "local", label: t("popup.inbox.thisMac"), count: localCount });
+  for (const entry of counts.values()) pills.push(entry);
+  return pills;
+});
+watch(macFilters, (pills) => {
+  if (macFilter.value !== "all" && !pills.some(p => p.id === macFilter.value)) {
+    macFilter.value = "all";
+  }
+});
+const visibleProjects = computed(() => {
+  if (macFilter.value === "all" || !hasRemoteRequests.value || view.value === "collapsed" || look.value === "collapsed") {
+    return projection.value.projects;
+  }
+  return projection.value.projects
+    .map((group) => {
+      const rows = group.rows.filter((row) =>
+        macFilter.value === "local" ? !row.hostId : row.hostId === macFilter.value,
+      );
+      if (!rows.length) return null;
+      const requestCount = rows.reduce((sum, row) => sum + row.memberIds.length, 0);
+      return { ...group, requestCount, rows };
+    })
+    .filter((group): group is NonNullable<typeof group> => group !== null);
+});
 const pageController = useRequestPage({
   projection, active, expanded: computed(() => look.value === "expanded"),
   ready: id => readyIds.has(id),
@@ -1021,19 +1069,25 @@ function append(show: PopupInboxRequest) {
 }
 async function add(show: PopupInboxRequest, arrival = true) {
   if (terminals.has(show.requestId)) return;
+  if (show.origin?.kind === "remote" && show.origin.fromSnapshot) arrival = false;
   const previousRow = active.value === null ? undefined : pageController.rowFor(active.value);
   const existing = requests.value.findIndex(r => r.requestId === show.requestId);
   const fresh = existing < 0 || earlyArrivals.delete(show.requestId);
   if (existing >= 0) {
+    const prev = requests.value[existing];
+    if (prev.origin?.kind === "remote" && prev.origin.bodyState !== "ready"
+        && show.origin?.kind === "remote" && show.origin.bodyState === "ready") {
+      scopes.delete(show.requestId);
+    }
     requests.value[existing] = { ...show, agentSessionTitle: sessionTitles.get(show.requestId)
-      ?? show.agentSessionTitle ?? requests.value[existing].agentSessionTitle };
+      ?? show.agentSessionTitle ?? prev.agentSessionTitle };
   } else append(show);
   const declaration = reconcilePresentation({ kind: "add", id: show.requestId, previousRow, fresh });
   if (declaration && await declaration === supersededActivation) return;
   if (!fresh) return;
   if (active.value === null) await select(show.requestId);
-  // C4: the small window opens onto the newcomer (a primary request); an expanded one keeps its body (D7).
-  const opened = view.value === "collapsed";
+  // C4: the small window opens onto a live newcomer (a primary request); wake snapshots stay collapsed.
+  const opened = arrival && view.value === "collapsed";
   if (opened) await openArrival(show.requestId, arrival);
   // C4: with the window opened onto the newcomer there is no unread row to point at; the bubble lands on the open one.
   if (opened && arrival) reconcilePresentation({ kind: "arrivalShown", id: show.requestId, mark: () => shownArrivals.add(show.requestId) });
@@ -1564,43 +1618,62 @@ function acknowledgeRow(id: string) {
 }
 function dismissSnapshot(items: PopupInboxRequest[]) {
   if (cancelBusy.value) return;
+  const crossHost = items.some(item => item.origin?.kind === "remote");
+  const localItems = crossHost ? items.filter(item => item.origin?.kind !== "remote") : items;
+  const remoteItems = crossHost ? items.filter(item => item.origin?.kind === "remote") : [];
   cancelBusy.value = true; error.value = "";
+  const finishRead = async (read: string[]) => {
+    const left: string[] = [];
+    for (const id of read) if (!await leavePage(id, "popup")) left.push(id);
+    if (left.length) {
+      const current = active.value;
+      const outcome = current && left.includes(current)
+        ? model.finish(collapseState({ keep: current }), current, { engaged: true })
+        : null;
+      for (const id of left) removeLocal(id);
+      if (!requests.value.length) await finishRound();
+      else if (view.value === "collapsed") await shrink(outcome?.state.active ?? null);
+      else if (outcome) await advance(outcome.state.active);
+      return outcome !== null;
+    }
+    return false;
+  };
+  const runHost = async (
+    hostItems: PopupInboxRequest[],
+    read: string[],
+    failures: Array<{ host: string; message: string }>,
+    stopOnError: boolean,
+  ) => {
+    for (const item of hostItems) {
+      const { requestId, interaction } = item;
+      if (terminals.has(requestId) || !requests.value.some(r => r.requestId === requestId)) continue;
+      const note = interaction.type === "ask" && interaction.request.async ? interaction.request : null;
+      try {
+        if (note) {
+          await submitPopup(noteAcknowledgement(note), requestId);
+          terminals.add(requestId);
+          read.push(requestId);
+        } else await cancelPopup(requestId);
+      } catch (e) {
+        const host = item.origin?.kind === "remote" ? (item.origin.hostName || item.origin.hostId) : t("popup.inbox.thisMac");
+        failures.push({ host, message: String(e) });
+        if (!note && stopOnError) break;
+      }
+    }
+  };
   void enqueue(async () => {
     let activeRead = false;
+    const localFailures: Array<{ host: string; message: string }> = [];
     try {
       const read: string[] = [];
-      let failure = "";
-      // Fixed items exclude arrivals during the close. Acknowledgement success means the host has ended that note.
-      for (const { requestId, interaction } of items) {
-        if (terminals.has(requestId) || !requests.value.some(r => r.requestId === requestId)) continue;
-        const note = interaction.type === "ask" && interaction.request.async ? interaction.request : null;
-        try {
-          if (note) {
-            await submitPopup(noteAcknowledgement(note), requestId);
-            terminals.add(requestId);
-            read.push(requestId);
-          } else await cancelPopup(requestId);
-        } catch (e) {
-          failure = String(e);
-          if (!note) break;
-        }
+      await runHost(localItems, read, localFailures, !crossHost);
+      if (!localFailures.length) modal.value = null;
+      activeRead = await finishRead(read);
+      if (localFailures.length) {
+        error.value = !crossHost && localFailures.length === 1
+          ? localFailures[0].message
+          : t("popup.inbox.cancelPartialHost", { details: localFailures.map(f => `${f.host}: ${f.message}`).join("; ") });
       }
-      if (!failure) modal.value = null;
-      // A note taken off a page that stays leaves just its card (H14); the rest are removed like any request.
-      const left: string[] = [];
-      for (const id of read) if (!await leavePage(id, "popup")) left.push(id);
-      if (left.length) {
-        const current = active.value;
-        const outcome = current && left.includes(current)
-          ? model.finish(collapseState({ keep: current }), current, { engaged: true })
-          : null;
-        activeRead = outcome !== null;
-        for (const id of left) removeLocal(id);
-        if (!requests.value.length) await finishRound();
-        else if (view.value === "collapsed") await shrink(outcome?.state.active ?? null);
-        else if (outcome) await advance(outcome.state.active);
-      }
-      if (failure) error.value = failure;
     } finally {
       cancelBusy.value = false;
       if (activeRead && !modal.value && active.value && view.value === "expanded") {
@@ -1609,6 +1682,27 @@ function dismissSnapshot(items: PopupInboxRequest[]) {
       }
     }
   });
+  // Dispatch remote host cancellations outside the shared UI queue so a slow or offline Mac
+  // never blocks local completion updates or newly arrived requests.
+  if (remoteItems.length) {
+    const byHost = new Map<string, PopupInboxRequest[]>();
+    for (const item of remoteItems) {
+      const key = originHostKey(item);
+      const list = byHost.get(key);
+      if (list) list.push(item);
+      else byHost.set(key, [item]);
+    }
+    const remoteRead: string[] = [];
+    const remoteFailures: Array<{ host: string; message: string }> = [];
+    void Promise.all([...byHost.values()].map(list => runHost(list, remoteRead, remoteFailures, false))).then(() => {
+      if (disposed) return;
+      if (remoteRead.length) void enqueue(() => finishRead(remoteRead));
+      if (remoteFailures.length) {
+        const details = remoteFailures.map(f => `${f.host}: ${f.message}`).join("; ");
+        error.value = t("popup.inbox.cancelPartialHost", { details });
+      }
+    });
+  }
 }
 function keydown(event: KeyboardEvent) {
   if (pageCancel.value) {
@@ -1679,6 +1773,26 @@ onMounted(async () => {
     sessionTitles.set(requestId, title);
     const request = requests.value.find(request => request.requestId === requestId);
     if (request) request.agentSessionTitle = title;
+  }));
+  listeners.push(await listen<{ requestId: string; status: string; show?: PopupInboxRequest | null }>("popup-body-state", event => {
+    const { requestId, status, show } = event.payload;
+    if (terminals.has(requestId)) return;
+    const index = requests.value.findIndex(r => r.requestId === requestId);
+    if (index < 0) return;
+    if (show && status === "ready") {
+      if (requests.value[index].origin?.kind === "remote" && requests.value[index].origin.bodyState !== "ready") {
+        scopes.delete(requestId);
+      }
+      requests.value[index] = {
+        ...show,
+        agentSessionTitle: sessionTitles.get(requestId) ?? show.agentSessionTitle ?? requests.value[index].agentSessionTitle,
+      };
+    } else if (requests.value[index].origin?.kind === "remote") {
+      requests.value[index] = {
+        ...requests.value[index],
+        origin: { ...requests.value[index].origin, bodyState: status },
+      };
+    }
   }));
   listeners.push(await listen<PopupInboxRequest>("popup-inbox-show", event => {
     const show = event.payload;
@@ -1781,9 +1895,10 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :projects="projection.projects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
+    <InboxSidebar v-if="renderedSidebar" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
       :droppable="droppableRows()" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
-      @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
+      :mac-filters="macFilters" :mac-filter="macFilter"
+      @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />

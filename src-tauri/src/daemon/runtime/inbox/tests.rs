@@ -1748,6 +1748,7 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
             host_name: "Office".into(),
             summary,
             view: None,
+            from_snapshot: false,
             draft_binding: None,
         });
     entry.held.store(true, Ordering::SeqCst);

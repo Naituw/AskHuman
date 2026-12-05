@@ -107,6 +107,17 @@ export default {
       closeTitle: "How should pending requests be handled?", continue: "Continue answering", cancelCurrent: "Cancel current request", cancelAll: "Cancel all pending requests", cancelOne: "Cancel this request",
       newExcluded: "{n} newly arrived request is excluded from this cancellation. | {n} newly arrived requests are excluded from this cancellation.", draftsLost: "{n} unsubmitted draft will be discarded | {n} unsubmitted drafts will be discarded", separator: "; ",
       consequence: { ask: "{n} question will be canceled | {n} questions will be canceled", permission: "{n} permission request will be denied | {n} permission requests will be denied", stop: "{n} task will be allowed to finish | {n} tasks will be allowed to finish", note: "{n} note will be marked as read | {n} notes will be marked as read" },
+      allMacs: "All",
+      thisMac: "This Mac",
+      filterByMac: "Filter by Mac",
+      cancelPartialHost: "Some requests could not be canceled ({details})",
+    },
+    remote: {
+      executeOnMac: "This action will execute on {mac}",
+      bodyLoading: "Loading full request from {mac}…",
+      bodyFailed: "Could not load full request from {mac}: {error}",
+      retryLoad: "Retry",
+      readOnlyAttachment: "Read-only preview from {mac}",
     },
     note: {
       tag: "Note · no reply needed",

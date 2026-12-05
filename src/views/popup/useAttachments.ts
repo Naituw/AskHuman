@@ -137,6 +137,7 @@ export function useAttachments(deps: {
     focusedFile.value = index;
     // ⌘ (macOS) / Ctrl: the original file in the system's default program, like Enter on the chip; the panel stays as it is.
     if (event && primaryModifierPressed(event)) {
+      if (deps.remote?.value) return;
       const file = fileAt(index);
       if (file) openFile(file);
       return;
@@ -165,6 +166,7 @@ export function useAttachments(deps: {
   }
   const primaryBrowser = computed(() => content.previewContent.value?.kind === "markdown" && !content.currentReadingState.value?.raw);
   async function openBrowser(index = selectedFile.value) {
+    if (deps.remote?.value) return;
     if (index === null || !fileAt(index) || disposed || browserOpening.value) return;
     const id = deps.requestId.value, token = ++browserToken;
     browserActionError.value = null; browserOpening.value = true;
@@ -228,7 +230,10 @@ export function useAttachments(deps: {
     const count = item || !isReplyPreview.value ? attachments.value.length : reply.items.value.length;
     if (i === null || !Number.isInteger(i) || i < 0 || i >= count) return false;
     focusedFile.value = i;
-    if (item && e.key === "Enter") openFile(attachments.value[i]);
+    if (item && e.key === "Enter") {
+      if (deps.remote?.value) selectFile(i);
+      else openFile(attachments.value[i]);
+    }
     else if (item && e.key === " ") selectFile(i);
     else if (e.key === "ArrowRight" || (item && e.key === "ArrowDown")) {
       const next = Math.min(i + 1, count - 1);
@@ -266,13 +271,17 @@ export function useAttachments(deps: {
     }
   }
   function onAttachmentContextMenu(_file: FileAttachment, i: number, e: MouseEvent) {
-    e.preventDefault(); focusedFile.value = i;
+    e.preventDefault();
+    if (deps.remote?.value) return;
+    focusedFile.value = i;
     showPreviewMenu(i);
   }
   function showPreviewMenu(index = selectedFile.value) {
+    if (deps.remote?.value) return;
     if (index !== null) invoke("popup_preview_menu", { requestId: deps.requestId.value, index }).catch(error => console.error("Attachment menu failed", error));
   }
   function revealFile(index = selectedFile.value) {
+    if (deps.remote?.value) return;
     if (index !== null) return invoke<void>("popup_preview_reveal", { requestId: deps.requestId.value, index });
   }
   async function initAttachmentPreviewListeners() {
@@ -308,6 +317,7 @@ export function useAttachments(deps: {
   }
   async function onAttachmentDragStart(file: FileAttachment, e: DragEvent) {
     e.preventDefault();
+    if (deps.remote?.value) return;
     suppressClickUntil = Date.now() + 500;
     // A file marked gone is refused at once; any other is looked at again, since it may have gone after the list was checked.
     if (!missing.value.has(file.path)) {
