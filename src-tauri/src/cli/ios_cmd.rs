@@ -62,21 +62,45 @@ fn running_state(lang: Lang) -> Result<GatewayState, String> {
 
 // ——— status / devices ———
 
-fn status(args: &[String], lang: Lang) -> Result<(), String> {
-    let json = args.iter().any(|a| a == "--json");
-    let state = fetch_state()?;
-    if json {
-        let value = match &state {
-            Some(s) => {
-                let mut value = serde_json::to_value(s).unwrap_or_default();
-                // The pairing code carries the broker password: never part of a status dump.
-                if let Some(code) = value.pointer_mut("/pairing/code") {
-                    *code = serde_json::Value::String("<redacted>".into());
-                }
-                value
+fn status_json_value(
+    state: Option<&GatewayState>,
+    host: &str,
+    username: &str,
+) -> serde_json::Value {
+    match state {
+        Some(s) => {
+            let mut value = serde_json::to_value(s).unwrap_or_default();
+            // The pairing code carries the broker password: never part of a status dump.
+            if let Some(code) = value.pointer_mut("/pairing/code") {
+                *code = serde_json::Value::String("<redacted>".into());
             }
-            None => serde_json::Value::Null,
-        };
+            if let Some(obj) = value.as_object_mut() {
+                let host = host.trim();
+                let username = username.trim();
+                if !host.is_empty() {
+                    obj.insert("brokerHost".into(), serde_json::Value::String(host.into()));
+                }
+                if !username.is_empty() {
+                    obj.insert(
+                        "brokerUsername".into(),
+                        serde_json::Value::String(username.into()),
+                    );
+                }
+            }
+            value
+        }
+        None => serde_json::Value::Null,
+    }
+}
+
+fn status(args: &[String], lang: Lang) -> Result<(), String> {
+    let json = parse_json_only_flag(args, "channel ios status [--json]", lang)?;
+    let state = fetch_state()?;
+    let cfg = AppConfig::load_without_secrets();
+    let broker_host = cfg.channels.ios.host.trim();
+    let broker_user = cfg.channels.ios.username.trim();
+    if json {
+        let value = status_json_value(state.as_ref(), broker_host, broker_user);
         print_line(&serde_json::to_string_pretty(&value).unwrap_or_default());
         return Ok(());
     }
@@ -97,20 +121,31 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
         state.mac_name,
         state.mac_id
     ));
+    let broker_detail = match (broker_host.is_empty(), broker_user.is_empty()) {
+        (false, false) => format!(" · {broker_host} / {broker_user}"),
+        (false, true) => format!(" · {broker_host}"),
+        _ => String::new(),
+    };
     print_line(&format!(
         "{}: {}",
         cfgio::t(lang, "Broker", "Broker"),
         if state.connected {
             cfgio::t(
                 lang,
-                &format!("connected via {}", state.via.as_deref().unwrap_or("?")),
-                &format!("已连接（{}）", state.via.as_deref().unwrap_or("?")),
+                &format!(
+                    "connected via {}{broker_detail}",
+                    state.via.as_deref().unwrap_or("?")
+                ),
+                &format!(
+                    "已连接（{}{broker_detail}）",
+                    state.via.as_deref().unwrap_or("?")
+                ),
             )
         } else {
             cfgio::t(
                 lang,
                 &format!(
-                    "disconnected{}",
+                    "disconnected{}{broker_detail}",
                     state
                         .last_error
                         .as_deref()
@@ -118,7 +153,7 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
                         .unwrap_or_default()
                 ),
                 &format!(
-                    "未连接{}",
+                    "未连接{}{broker_detail}",
                     state
                         .last_error
                         .as_deref()
@@ -505,9 +540,78 @@ fn rename(args: &[String], lang: Lang) -> Result<(), String> {
 
 // ——— Mac Multiplex pairing & peer management ———
 
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "-h" || a == "--help")
+}
+
+fn parse_json_only_flag(args: &[String], usage: &str, lang: Lang) -> Result<bool, String> {
+    let mut json = false;
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            return Err(cfgio::t(
+                lang,
+                &format!("unknown argument: {arg}\nusage: {usage}"),
+                &format!("未知参数: {arg}\n用法: {usage}"),
+            ));
+        }
+    }
+    Ok(json)
+}
+
+fn parse_mac_approve_args(args: &[String], lang: Lang) -> Result<(String, bool), String> {
+    let mut deny = false;
+    let mut query: Option<&str> = None;
+    for arg in args {
+        if arg == "--deny" {
+            deny = true;
+        } else if arg.starts_with('-') {
+            return Err(cfgio::t(
+                lang,
+                &format!("unknown option: {arg}\nusage: channel ios mac approve <id> [--deny]"),
+                &format!("未知选项: {arg}\n用法: channel ios mac approve <id> [--deny]"),
+            ));
+        } else if query.is_none() {
+            query = Some(arg.as_str());
+        } else {
+            return Err(cfgio::t(
+                lang,
+                "usage: channel ios mac approve <id> [--deny]",
+                "用法: channel ios mac approve <id> [--deny]",
+            ));
+        }
+    }
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return Err(cfgio::t(
+            lang,
+            "usage: channel ios mac approve <id> [--deny]  (pass the claim or ticket id from 'channel ios mac status')",
+            "用法: channel ios mac approve <id> [--deny]（请提供 'channel ios mac status' 中的 claim id 或票据 id）",
+        ));
+    };
+    Ok((query.to_string(), deny))
+}
+
 fn mac_dispatch(args: &[String], lang: Lang) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = &args[args.len().min(1)..];
+    if matches!(
+        sub,
+        "invite"
+            | "invite-cancel"
+            | "join"
+            | "join-cancel"
+            | "approve"
+            | "pause"
+            | "resume"
+            | "rename"
+            | "status"
+            | "pending"
+    ) && wants_help(rest)
+    {
+        print_line(&mac_help(lang));
+        return Ok(());
+    }
     match sub {
         "invite" => mac_invite(rest, lang),
         "invite-cancel" => mac_invite_cancel(rest, lang),
@@ -531,8 +635,8 @@ fn mac_dispatch(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
+    let json = parse_json_only_flag(args, "channel ios mac invite [--json]", lang)?;
     crate::development::routing::require_config_writes()?;
-    let json = args.iter().any(|a| a == "--json");
     running_state(lang)?;
     match cfgio::block_on(crate::client::ios_op(IosOp::MacInvite))? {
         IosResult::MacInvitation {
@@ -576,14 +680,14 @@ fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_invite_cancel(args: &[String], lang: Lang) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    let query = args.first().ok_or_else(|| {
-        cfgio::t(
+    let [query] = args else {
+        return Err(cfgio::t(
             lang,
             "usage: channel ios mac invite-cancel <ticket-id>",
             "用法: channel ios mac invite-cancel <票据id>",
-        )
-    })?;
+        ));
+    };
+    crate::development::routing::require_config_writes()?;
     let state = running_state(lang)?;
     let matches: Vec<&str> = state
         .mac_invites
@@ -608,10 +712,9 @@ fn mac_invite_cancel(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    match args.first().map(|s| s.as_str()) {
-        Some("-") => {}
-        None if !cfgio::stdin_is_tty() => {}
+    match args {
+        [flag] if flag == "-" => {}
+        [] if !cfgio::stdin_is_tty() => {}
         _ => {
             return Err(cfgio::t(
                 lang,
@@ -620,6 +723,7 @@ fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
             ));
         }
     }
+    crate::development::routing::require_config_writes()?;
     let code = if cfgio::stdin_is_tty() {
         cfgio::read_secret(
             &cfgio::SecretSource::Prompt(cfgio::t(
@@ -657,14 +761,14 @@ fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_join_cancel(args: &[String], lang: Lang) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    let query = args.first().ok_or_else(|| {
-        cfgio::t(
+    let [query] = args else {
+        return Err(cfgio::t(
             lang,
             "usage: channel ios mac join-cancel <ticket-id>",
             "用法: channel ios mac join-cancel <票据id>",
-        )
-    })?;
+        ));
+    };
+    crate::development::routing::require_config_writes()?;
     let state = running_state(lang)?;
     let matches: Vec<&str> = state
         .mac_joins
@@ -739,31 +843,10 @@ fn resolve_mac_claim(
 }
 
 fn mac_approve(args: &[String], lang: Lang) -> Result<(), String> {
+    let (query, deny) = parse_mac_approve_args(args, lang)?;
     crate::development::routing::require_config_writes()?;
-    let mut deny = false;
-    let mut query: Option<&str> = None;
-    for arg in args {
-        if arg == "--deny" {
-            deny = true;
-        } else if query.is_none() {
-            query = Some(arg.as_str());
-        } else {
-            return Err(cfgio::t(
-                lang,
-                "usage: channel ios mac approve <id> [--deny]",
-                "用法: channel ios mac approve <id> [--deny]",
-            ));
-        }
-    }
-    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
-        return Err(cfgio::t(
-            lang,
-            "usage: channel ios mac approve <id> [--deny]  (pass the claim or ticket id from 'channel ios mac status')",
-            "用法: channel ios mac approve <id> [--deny]（请提供 'channel ios mac status' 中的 claim id 或票据 id）",
-        ));
-    };
     let state = running_state(lang)?;
-    let (ticket_id, claim_id, name) = resolve_mac_claim(&state, Some(query), lang)?;
+    let (ticket_id, claim_id, name) = resolve_mac_claim(&state, Some(&query), lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacDecision {
         ticket_id,
         claim_id,
@@ -778,9 +861,8 @@ fn mac_approve(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    let query = args.first().ok_or_else(|| {
-        cfgio::t(
+    let [query] = args else {
+        return Err(cfgio::t(
             lang,
             if paused {
                 "usage: channel ios mac pause <name-or-id>"
@@ -792,8 +874,9 @@ fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), Strin
             } else {
                 "用法: channel ios mac resume <名称或id>"
             },
-        )
-    })?;
+        ));
+    };
+    crate::development::routing::require_config_writes()?;
     let state = running_state(lang)?;
     let mac = resolve_mac(&state, query, lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacSetReceivePaused {
@@ -817,14 +900,14 @@ fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), Strin
 }
 
 fn mac_rename(args: &[String], lang: Lang) -> Result<(), String> {
-    crate::development::routing::require_config_writes()?;
-    let (Some(query), Some(alias)) = (args.first(), args.get(1)) else {
+    let [query, alias] = args else {
         return Err(cfgio::t(
             lang,
             "usage: channel ios mac rename <name-or-id> <alias>",
             "用法: channel ios mac rename <名称或id> <别名>",
         ));
     };
+    crate::development::routing::require_config_writes()?;
     let state = running_state(lang)?;
     let mac = resolve_mac(&state, query, lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacRename {
@@ -836,7 +919,7 @@ fn mac_rename(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 fn mac_status(args: &[String], lang: Lang) -> Result<(), String> {
-    let json = args.iter().any(|a| a == "--json");
+    let json = parse_json_only_flag(args, "channel ios mac status [--json]", lang)?;
     let state = running_state(lang)?;
     if json {
         print_line(
@@ -1516,5 +1599,57 @@ mod tests {
         assert!(mac_approve(&[], Lang::En).is_err());
         assert!(mac_approve(&["".into()], Lang::En).is_err());
         assert!(mac_approve(&["--deny".into()], Lang::En).is_err());
+    }
+
+    #[test]
+    fn mac_subcommands_handle_help_without_side_effects_and_reject_unknown_flags() {
+        for sub in [
+            "invite",
+            "invite-cancel",
+            "join",
+            "join-cancel",
+            "approve",
+            "pause",
+            "resume",
+            "rename",
+            "status",
+        ] {
+            assert!(
+                mac_dispatch(&[sub.into(), "--help".into()], Lang::En).is_ok(),
+                "mac {sub} --help must succeed without touching daemon"
+            );
+            assert!(
+                mac_dispatch(&[sub.into(), "-h".into()], Lang::Zh).is_ok(),
+                "mac {sub} -h must succeed without touching daemon"
+            );
+        }
+        assert!(
+            !parse_json_only_flag(&[], "u", Lang::En).unwrap()
+                && parse_json_only_flag(&["--json".into()], "u", Lang::En).unwrap()
+        );
+        assert!(parse_json_only_flag(&["--raw".into()], "u", Lang::En).is_err());
+        assert!(parse_json_only_flag(&["extra".into()], "u", Lang::En).is_err());
+        assert!(parse_mac_approve_args(&["--unknown".into()], Lang::En).is_err());
+        assert_eq!(
+            parse_mac_approve_args(&["claim1".into(), "--deny".into()], Lang::En).unwrap(),
+            ("claim1".into(), true)
+        );
+    }
+
+    #[test]
+    fn status_json_includes_broker_host_and_username_without_leaking_secrets() {
+        let mut s = state(vec![]);
+        s.pairing = Some(crate::ios::gateway::PairingView {
+            ticket_id: "t1".into(),
+            code: "SECRET-CODE".into(),
+            stage: "waiting".into(),
+            phone_name: None,
+            sas: None,
+            expires_at_ms: 0,
+        });
+        let val = status_json_value(Some(&s), "x.emqxsl.cn", "u123");
+        assert_eq!(val["brokerHost"], "x.emqxsl.cn");
+        assert_eq!(val["brokerUsername"], "u123");
+        assert_eq!(val["pairing"]["code"], "<redacted>");
     }
 }
