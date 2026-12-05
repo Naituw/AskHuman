@@ -16,10 +16,8 @@ describe("authored Markdown link destinations", () => {
     ["C:/project/report.md:8:2", "", "C:/project/report.md"],
     ["C:%5Cproject%5Creport.md:8", "", "C:\\project\\report.md"],
     ["docs/report.md", "C:\\project", "C:\\project\\docs/report.md"],
-    ["\\\\server\\share\\report.md:8", "", "\\\\server\\share\\report.md"],
     ["file:///Users/test/My%20Report.md:8", "", "/Users/test/My Report.md"],
     ["file:///C:/project/report.md#L8", "", "C:/project/report.md"],
-    ["file://server/share/report.md", "", "\\\\server\\share\\report.md"],
     ["https://example.com/report:82#L8", "", "https://example.com/report:82#L8"],
     ["mailto:test@example.com", "", "mailto:test@example.com"],
     ["//example.com/report", "", "https://example.com/report"],
@@ -27,7 +25,11 @@ describe("authored Markdown link destinations", () => {
     expect(resolveMarkdownLink(href, baseDirectory)).toEqual({ kind: "open", target });
   });
 
-  it.each(["", "docs/report.md", "?view=settings", "tauri://localhost/index.html", "ftp://example.com/report", "javascript:alert(1)", "data:text/html,test", "/file%XX", "/file%00"])("does not open unsupported destination %s", href => {
+  it.each([
+    "", "docs/report.md", "?view=settings", "tauri://localhost/index.html", "ftp://example.com/report",
+    "javascript:alert(1)", "data:text/html,test", "/file%XX", "/file%00",
+    "\\\\server\\share\\report.md:8", "file://server/share/report.md",
+  ])("does not open unsupported destination %s", href => {
     expect(resolveMarkdownLink(href)).toBeNull();
   });
 
@@ -41,7 +43,6 @@ describe("the local file a link names", () => {
     ["/Users/test/report.md:82", ""],
     ["docs/report.md", "/project"],
     ["C:/project/report.md", ""],
-    ["\\\\server\\share\\report.md", ""],
     ["file:///Users/test/My%20Report.md", ""],
   ])("takes %s as a file", (href, base) => {
     const link = resolveMarkdownLink(href, base);

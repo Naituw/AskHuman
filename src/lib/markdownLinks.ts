@@ -22,7 +22,9 @@ export function resolveMarkdownLink(href: string, baseDirectory = ""): MarkdownL
   if (/^file:/i.test(value)) {
     try {
       const url = new URL(value);
-      path = url.host && url.host !== "localhost" ? `\\\\${url.host}${url.pathname.replace(/\//g, "\\")}` : url.pathname;
+      // Reject remote-host file:// URLs (would map to UNC/SMB on Windows and leak Net-NTLMv2).
+      if (url.host && url.host.toLowerCase() !== "localhost") return null;
+      path = url.pathname;
       if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
     } catch { return null; }
   } else if (!/^[a-z]:(?:[\\/]|%5c|%2f)/i.test(path) && /^[a-z][a-z\d+.-]*:/i.test(path)) {
@@ -32,10 +34,11 @@ export function resolveMarkdownLink(href: string, baseDirectory = ""): MarkdownL
   path = path.replace(/:\d+(?::\d+)?$/, "");
   try { path = decodeURIComponent(path); } catch { return null; }
   if (!path || path.includes("\0")) return null;
-  if (!path.startsWith("/") && !/^[a-z]:[\\/]/i.test(path) && !path.startsWith("\\\\")) {
+  if (path.startsWith("\\\\") || path.startsWith("//")) return null;
+  if (!path.startsWith("/") && !/^[a-z]:[\\/]/i.test(path)) {
     // A relative file belongs to its request's project, never to the app resource origin.
-    if (!baseDirectory) return null;
-    const separator = /^[a-z]:[\\/]/i.test(baseDirectory) || baseDirectory.startsWith("\\\\") ? "\\" : "/";
+    if (!baseDirectory || baseDirectory.startsWith("\\\\") || baseDirectory.startsWith("//")) return null;
+    const separator = /^[a-z]:[\\/]/i.test(baseDirectory) ? "\\" : "/";
     path = `${baseDirectory.replace(/[\\/]$/, "")}${separator}${path}`;
   }
   return { kind: "open", target: path };

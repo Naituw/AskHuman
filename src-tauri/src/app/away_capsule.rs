@@ -391,25 +391,23 @@ mod window {
 
     fn open(app: &AppHandle) -> tauri::Result<()> {
         let (x, y) = initial_position(app).unwrap_or((0, 0));
-        let builder = WebviewWindowBuilder::new(
-            app,
-            LABEL,
-            WebviewUrl::App("index.html?view=away-capsule".into()),
-        )
-        .title("AskHuman")
-        .inner_size(INITIAL_SIZE.0, INITIAL_SIZE.1)
-        .position(f64::from(x), f64::from(y))
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .resizable(false)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .skip_taskbar(true)
-        // Showing it must not take the keyboard from whatever the user is typing into.
-        .focused(false)
-        .focusable(false)
-        .accept_first_mouse(true);
+        let route = "index.html?view=away-capsule";
+        let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(route.into()))
+            .title("AskHuman")
+            .inner_size(INITIAL_SIZE.0, INITIAL_SIZE.1)
+            .position(f64::from(x), f64::from(y))
+            .decorations(false)
+            .transparent(true)
+            .shadow(true)
+            .resizable(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            // Showing it must not take the keyboard from whatever the user is typing into.
+            .focused(false)
+            .focusable(false)
+            .accept_first_mouse(true);
+        let builder = crate::app::lock_window_navigation(builder, app.config(), route)?;
         let window = builder.build()?;
         note_own_move();
         harden(&window);

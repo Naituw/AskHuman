@@ -572,17 +572,10 @@ fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) ->
     local_apps.first().map(|(id, _)| (*id).to_string())
 }
 
+/// Resolves the trusted Rex CLI binary. Never honors `REX_BIN_DIR` from an inspected target
+/// process environment so a child process cannot redirect execution to an arbitrary binary.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn resolve_rex_binary(
-    bin_dir: Option<&str>,
-    home_dir: Option<&std::path::Path>,
-) -> std::path::PathBuf {
-    if let Some(dir) = bin_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        let candidate = std::path::Path::new(dir).join("rex");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
+fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::path::PathBuf {
     if let Some(home) = home_dir {
         let candidate = home.join(
             "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
@@ -592,6 +585,18 @@ fn resolve_rex_binary(
         }
     }
     std::path::PathBuf::from("rex")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(format!("focus terminal: invalid {label}"));
+    }
+    Ok(trimmed)
 }
 
 #[cfg(target_os = "macos")]
@@ -733,14 +738,18 @@ fn focus_rex_terminal(pid: u32) -> Result<(), String> {
         .ok_or_else(|| format!("focus terminal: REX_BLOCK is unavailable for process {pid}"))?;
     let block_id = env
         .get("REX_BLOCK")
+        .ok_or_else(|| format!("focus terminal: REX_BLOCK is empty for process {pid}"))
+        .and_then(|raw| validate_rex_arg(raw, "REX_BLOCK"))?;
+    let server = match env
+        .get("REX_SERVER")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("focus terminal: REX_BLOCK is empty for process {pid}"))?;
-    let server = env.get("REX_SERVER").map(String::as_str);
-    let rex_bin = resolve_rex_binary(
-        env.get("REX_BIN_DIR").map(String::as_str),
-        dirs::home_dir().as_deref(),
-    );
+    {
+        Some(raw) => Some(validate_rex_arg(raw, "REX_SERVER")?),
+        None => None,
+    };
+    let rex_bin = crate::integrations::rex::resolve_binary()
+        .unwrap_or_else(|| resolve_rex_binary(dirs::home_dir().as_deref()));
 
     let mut inspect = rex_command(&rex_bin, server);
     inspect.args(["block", "inspect", "-s", block_id, block_id, "--json"]);
@@ -938,13 +947,8 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rex_binary_prefers_env_bin_dir_then_default_install_path() {
+    fn resolve_rex_binary_uses_only_trusted_default_install_path() {
         let dir = tempfile::tempdir().unwrap();
-        let env_bin = dir.path().join("env-bin");
-        std::fs::create_dir_all(&env_bin).unwrap();
-        let env_rex = env_bin.join("rex");
-        std::fs::write(&env_rex, b"").unwrap();
-
         let home = dir.path().join("home");
         let default_rex = home.join(
             "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
@@ -952,15 +956,23 @@ mod tests {
         std::fs::create_dir_all(default_rex.parent().unwrap()).unwrap();
         std::fs::write(&default_rex, b"").unwrap();
 
+        assert_eq!(resolve_rex_binary(Some(&home)), default_rex);
         assert_eq!(
-            resolve_rex_binary(Some(env_bin.to_str().unwrap()), Some(&home)),
-            env_rex
-        );
-        assert_eq!(resolve_rex_binary(None, Some(&home)), default_rex);
-        assert_eq!(
-            resolve_rex_binary(None, Some(dir.path())),
+            resolve_rex_binary(Some(dir.path())),
             std::path::PathBuf::from("rex")
         );
+    }
+
+    #[test]
+    fn validate_rex_arg_rejects_flag_injection_and_control_chars() {
+        assert_eq!(
+            validate_rex_arg("block:123", "REX_BLOCK").unwrap(),
+            "block:123"
+        );
+        assert!(validate_rex_arg("", "REX_BLOCK").is_err());
+        assert!(validate_rex_arg("-x", "REX_BLOCK").is_err());
+        assert!(validate_rex_arg("--autostart=true", "REX_SERVER").is_err());
+        assert!(validate_rex_arg("blk\nfoo", "REX_BLOCK").is_err());
     }
 
     #[test]
