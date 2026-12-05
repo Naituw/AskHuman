@@ -109,6 +109,16 @@ final class SessionHistoryWireTests: XCTestCase {
         XCTAssertEqual(try encoder.encode(page), bytes)
     }
 
+    func testAwayReportAndOrdinaryNoteRoundTripInOneHistoryPage() throws {
+        let samples = try XCTUnwrap(Fixtures.json("messages.json")["samples"] as? [[String: Any]])
+        let sample = try XCTUnwrap(samples.first { $0["type"] as? String == SessionHistory.type && $0["name"] as? String == "away-report" })
+        let data = try JSONSerialization.data(withJSONObject: XCTUnwrap(sample["body"]))
+        let page = try AHJSON.decoder.decode(SessionHistory.self, from: data)
+        XCTAssertEqual(page.items.map(\.isNote), [true, true])
+        XCTAssertEqual(page.items.map(\.awayReport), [true, false])
+        XCTAssertEqual(try AHJSON.tree(page), try AHJSON.decoder.decode(JSONValue.self, from: data))
+    }
+
     func testNoteExchangesRoundTripWithOrWithoutReplyContent() throws {
         let data = Data("""
             [

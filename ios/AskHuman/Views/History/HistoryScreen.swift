@@ -178,8 +178,8 @@ private struct HistoryRow: View {
                 }
                 Text(entry.headline).font(.subheadline).foregroundStyle(.secondary).lineLimit(isNote ? 1 : 2)
                 HStack(spacing: 4) {
-                    if isNote {
-                        Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+                    if let ask = entry.ask, ask.isNote {
+                        ask.noteChip
                     }
                     Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
                         .foregroundStyle(entry.outcome.color)

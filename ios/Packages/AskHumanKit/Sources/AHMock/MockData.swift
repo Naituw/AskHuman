@@ -562,7 +562,7 @@ public enum MockData {
     }
 
     #if DEBUG
-    enum ReportScene: String { case group, single, mixed }
+    enum ReportScene: String { case group, single, mixed, history }
 
     static func awayReportInbox(_ scene: ReportScene, now: Date) -> [InboxItem] {
         let lines = [
@@ -575,7 +575,8 @@ public enum MockData {
         }
         views[2].ask!.awayReport = true
         if scene == .single { views = [views[2]] }
-        if scene == .mixed {
+        if scene == .history { views.removeFirst() }
+        if scene == .mixed || scene == .history {
             var question = sessionQuestion().view!
             question.createdAt = ms(now)
             question.ask!.message.text = "Should I apply the retry change?"
@@ -589,6 +590,20 @@ public enum MockData {
             view.sessionTitle = "Review pairing timeouts"
             return (homeMacId, "Home MacBook Pro", view, true, TimeInterval(view.createdAt - ms(now)) / 1000)
         }, now: now)
+    }
+    /// Finish the notes in the report scene, leaving its question open so the same exchanges can be read from the Mac.
+    static func reportHistory(_ notes: [InboxItem]) -> [HistoryEntry] {
+        notes.reversed().map { item in
+            HistoryEntry(id: item.id, macId: item.macId, macName: item.macName, request: item.view!, outcome: .answered,
+                         answers: [AnswerItem(q: 0, sel: [0])], receivedAt: item.receivedAt, finishedAt: item.receivedAt)
+        }
+    }
+
+    static func reportExchange(_ entry: HistoryEntry) -> SessionExchange {
+        let ask = entry.request.ask!
+        return SessionExchange(id: entry.request.id, at: ms(entry.finishedAt), channel: "ios", markdown: ask.isMarkdown,
+                               message: ask.message.text, qs: [SessionQuestion(text: "", selected: ["Received"])],
+                               isNote: true, awayReport: ask.awayReport)
     }
     #endif
 

@@ -318,6 +318,10 @@
       ]},
       {"id": "req-8", "at": 1792798000000, "channel": "away", "message": "", "qs": [{"text": "Continue?", "selected": ["Yes", "Later"]}]}
     ], "more": true}},
+    {"type": "history.session", "name": "away-report", "body": {"reqId": "h5", "agentKey": "cursor:pairing-review", "items": [
+      {"id": "report", "at": 1792800000000, "channel": "ios", "message": "The review is complete.", "qs": [{"text": "", "selected": ["Received"]}], "async": true, "awayReport": true},
+      {"id": "note", "at": 1792799000000, "channel": "ios", "message": "The tests passed.", "qs": [{"text": "", "selected": ["Received"]}], "async": true}
+    ], "more": false}},
     {"type": "history.session", "name": "end", "body": {"reqId": "h3", "agentKey": "claude:s1", "items": [], "more": false}},
     {"type": "hello.ack", "name": "history-pictures", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "annotations": true, "sessionHistory": true, "historyPictures": true}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "history.session.get", "name": "with-pictures", "body": {"reqId": "h4", "agentKey": "claude:s1", "beforeMs": 1792900006000, "limit": 8, "pictures": true}},

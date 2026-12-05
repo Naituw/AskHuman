@@ -185,6 +185,19 @@ public struct InboxItem: Identifiable, Sendable, Equatable {
     }
 }
 
+/// How a note identifies itself on a live request and in either history.
+public protocol AgentNote {
+    var awayReport: Bool { get }
+}
+
+extension AskView: AgentNote {}
+extension SessionExchange: AgentNote {}
+
+public extension AgentNote {
+    var noteTitle: LocalizedStringResource { awayReport ? "Away report" : "Note" }
+    var noteMessageTitle: LocalizedStringResource { awayReport ? "Away report · no reply needed" : "Note · no reply needed" }
+}
+
 extension HistoryEntry {
     public var headline: String {
         guard let ask = request.ask else { return request.confirm?.title ?? "" }

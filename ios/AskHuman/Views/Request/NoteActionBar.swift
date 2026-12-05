@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import AHCore
-import AHProtocol
 
 enum NoteAppearance {
     static let ink = Color(uiColor: UIColor { traits in
@@ -24,13 +23,15 @@ enum AwayAppearance {
     })
 }
 
-extension AskView {
-    var noteLabel: LocalizedStringKey { awayReport ? "Away report" : "Note" }
-    var noteMessageLabel: LocalizedStringKey { awayReport ? "Away report · no reply needed" : "Note · no reply needed" }
+extension AgentNote {
+    var noteLabel: LocalizedStringKey { LocalizedStringKey(noteTitle.key) }
+    var noteMessageLabel: LocalizedStringKey { LocalizedStringKey(noteMessageTitle.key) }
     var noteSymbol: String { awayReport ? "moon" : "envelope" }
     var noteInk: Color { awayReport ? AwayAppearance.ink : NoteAppearance.ink }
     var noteTint: Color { awayReport ? AwayAppearance.tint : .teal }
     var noteChipFill: Color? { awayReport ? AwayAppearance.tint : nil }
+
+    var noteChip: Chip { Chip(text: noteLabel, systemImage: noteSymbol, tint: noteInk, fill: noteChipFill) }
 }
 
 struct NoteActionBar: View {

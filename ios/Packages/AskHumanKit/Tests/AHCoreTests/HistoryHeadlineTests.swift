@@ -19,6 +19,19 @@ final class HistoryHeadlineTests: XCTestCase {
         XCTAssertEqual(entry(request).headline, "Retry reads")
     }
 
+    func testLocalAndMacHistoryUseTheSameNoteTitle() throws {
+        var request = sampleAsk(text: "Finished", options: ["Received"])
+        request.ask!.isNote = true
+        for marked in [false, true] {
+            request.ask!.awayReport = marked
+            let stored = try AHJSON.value(HistoryEntry.self, from: AHJSON.tree(entry(request)))
+            let exchange = SessionExchange(id: "r", at: 1, channel: "away", message: "Finished", qs: [], isNote: true, awayReport: marked)
+            let title = marked ? "Away report" : "Note"
+            XCTAssertEqual(stored.request.ask?.noteTitle.key, title)
+            XCTAssertEqual(exchange.noteTitle.key, title)
+        }
+    }
+
     func testAnAttachmentOnlyNoteUsesTheFileName() {
         var request = sampleAsk(text: "", options: ["Received"])
         request.ask?.isNote = true

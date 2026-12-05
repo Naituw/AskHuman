@@ -83,7 +83,7 @@ struct HistoryDetailScreen: View {
         if ask.isNote || !message.isEmpty || !ask.message.files.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 if ask.isNote {
-                    Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+                    ask.noteChip
                 }
                 if !message.isEmpty {
                     if ask.isMarkdown { WebMarkdownView(text: message) } else { Text(verbatim: message).textSelection(.enabled) }
@@ -96,7 +96,7 @@ struct HistoryDetailScreen: View {
                     Text("Only the file names are kept on this phone.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .card(tint: ask.isNote ? .teal : nil)
+            .card(tint: ask.isNote ? ask.noteTint : nil)
         }
         if ask.isNote {
             noteResponse(pictures)

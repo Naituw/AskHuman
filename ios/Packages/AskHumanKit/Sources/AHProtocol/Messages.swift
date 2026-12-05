@@ -1714,17 +1714,18 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     /// Notes written on passages of the message (a count).
     @OmitZero public var notes: UInt64
     @OmitFalse public var isNote: Bool
+    @OmitFalse public var awayReport: Bool
     public var noteReply: SessionNoteReply?
 
     private enum CodingKeys: String, CodingKey {
-        case id, at, channel, markdown, message, attachments, pictures, qs, notes, noteReply
+        case id, at, channel, markdown, message, attachments, pictures, qs, notes, awayReport, noteReply
         case isNote = "async"
     }
 
     public init(
         id: String, at: Int64, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
         pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
-        isNote: Bool = false, noteReply: SessionNoteReply? = nil
+        isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil
     ) {
         self.id = id
         self.at = at
@@ -1736,6 +1737,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         self.qs = qs
         self.notes = notes
         self.isNote = isNote
+        self.awayReport = awayReport
         self.noteReply = noteReply
     }
 }
