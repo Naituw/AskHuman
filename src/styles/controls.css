@@ -550,11 +550,17 @@ button.markdown-image-error { cursor: pointer; }
   padding-bottom: 6px;
   color: var(--text-secondary);
 }
-.mermaid-source-toggle {
+.mermaid-tools {
   position: absolute;
   top: 6px;
   right: 38px;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.mermaid-source-toggle,
+.mermaid-tools > .blk-btn {
   min-height: 26px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -566,11 +572,11 @@ button.markdown-image-error { cursor: pointer; }
   cursor: pointer;
   opacity: 0;
 }
-.mermaid-block:hover .mermaid-source-toggle,
-.mermaid-source-toggle:focus-visible {
+.mermaid-block:hover .mermaid-tools button,
+.mermaid-tools:focus-within button {
   opacity: 1;
 }
-.mermaid-source-toggle:hover {
+.mermaid-tools button:hover {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--text-primary) 8%, var(--bg-elevated));
 }
@@ -588,50 +594,200 @@ button.markdown-image-error { cursor: pointer; }
   border-top: var(--hairline) solid var(--md-hr);
   margin: 14px 0;
 }
-.markdown-body table {
-  /* Keep wide tables scrollable inside parents that clip horizontal overflow. */
-  display: block;
+.table-block {
+  position: relative;
+  min-width: 0;
+  margin: 10px 0;
+}
+.markdown-body .table-scroll {
+  position: relative;
+  z-index: 0;
   max-width: 100%;
   overflow-x: auto;
+}
+.markdown-body table {
   border-collapse: collapse;
-  margin: 10px 0;
 }
 .markdown-body th,
 .markdown-body td {
+  min-width: 68px;
+  max-width: 240px;
+  vertical-align: top;
   border: var(--hairline) solid var(--md-table-border);
   padding: 5px 10px;
   text-align: left;
 }
+.markdown-body th code,
+.markdown-body td code,
+.markdown-body th a,
+.markdown-body td a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .markdown-body thead th {
   background: var(--md-thead-bg);
 }
+.table-block.has-sticky-col th:first-child,
+.table-block.has-sticky-col td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface-overlay);
+}
+.table-block.has-sticky-col thead th:first-child {
+  z-index: 2;
+  /* The header tint is translucent in both themes; paint it over an opaque base. */
+  background: linear-gradient(var(--md-thead-bg), var(--md-thead-bg)), var(--surface-overlay);
+}
+.table-block.has-sticky-col.scrolled-x th:first-child,
+.table-block.has-sticky-col.scrolled-x td:first-child {
+  box-shadow: 1px 0 0 var(--md-table-border);
+}
+.table-block.is-card thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.table-block.is-card thead:has(.popup-find-hit-current, .an-flash, .an-draft) {
+  position: static;
+  display: block;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  margin-bottom: 6px;
+}
+.table-block.is-card thead tr { display: flex; flex-wrap: wrap; gap: 2px; }
+.table-block.is-card thead th { padding: 2px 6px; overflow-wrap: anywhere; }
+.table-block.is-card table,
+.table-block.is-card tbody {
+  display: block;
+}
+.table-block.is-card tbody tr {
+  display: block;
+  border: var(--hairline) solid var(--md-table-border);
+  border-radius: var(--radius-md);
+}
+.table-block.is-card tbody tr + tr {
+  margin-top: 6px;
+}
+.table-block.is-card th,
+.table-block.is-card td {
+  position: static;
+  min-width: 0;
+  max-width: none;
+}
+.table-block.is-card td {
+  --label-width: clamp(4em, 20vw, 8em);
+  display: flow-root;
+  padding: 5px 10px;
+  border: 0;
+  overflow-wrap: anywhere;
+  /* Leave inline markup in one continuous value, including wrapped lines. */
+  padding-left: calc(var(--label-width) + 10px);
+  text-align: left !important; /* GFM column alignment is inline. */
+}
+.table-block.is-card td + td { border-top: var(--hairline) solid var(--md-table-border); }
+.table-block.is-card td::before {
+  content: attr(data-col-label);
+  float: left;
+  box-sizing: border-box;
+  width: var(--label-width);
+  margin-left: calc(0px - var(--label-width));
+  padding-right: 8px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.code-block.is-wrapped pre { overflow-x: hidden; }
+.code-block.is-wrapped pre code {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.blk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  height: 28px;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  border-bottom: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--surface-overlay);
+  color: var(--text-secondary);
+  font: 11px/1.3 var(--font-sans);
+}
+.code-block.has-bar > .blk-bar,
+.table-block.has-bar > .blk-bar { display: flex; }
+.code-block.has-bar > .code-copy { display: none; }
+.code-block.has-bar pre { border-top-left-radius: 0; border-top-right-radius: 0; }
+.blk-caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blk-actions { display: flex; gap: 3px; }
+.blk-btn {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.blk-btn:hover,
+.blk-btn[aria-pressed="true"] { background: var(--md-code-bg); color: var(--text-primary); }
+.code-block.fade-left::before,
+.table-block.fade-left::before,
+.code-block.fade-right::after,
+.table-block.fade-right::after {
+  content: "";
+  position: absolute;
+  top: 28px;
+  bottom: 0;
+  width: 14px;
+  pointer-events: none;
+  z-index: 1;
+}
+.fade-left::before { left: 0; background: linear-gradient(to right, var(--surface-overlay), transparent); }
+.fade-right::after { right: 0; background: linear-gradient(to left, var(--surface-overlay), transparent); }
+.code-block.is-active,
+.table-block.is-active,
+.mermaid-block.is-active { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Styled native scrollbars keep overflowing Markdown discoverable at rest. */
-.markdown-body table::-webkit-scrollbar,
+.markdown-body .table-scroll::-webkit-scrollbar,
 .markdown-body pre::-webkit-scrollbar,
 .mermaid-canvas::-webkit-scrollbar {
   height: 12px;
   background: var(--bg-elevated);
 }
-.markdown-body table::-webkit-scrollbar-track,
+.markdown-body .table-scroll::-webkit-scrollbar-track,
 .markdown-body pre::-webkit-scrollbar-track,
 .mermaid-canvas::-webkit-scrollbar-track {
   background: var(--bg-elevated);
   border-radius: 6px;
 }
-.markdown-body table::-webkit-scrollbar-thumb,
+.markdown-body .table-scroll::-webkit-scrollbar-thumb,
 .markdown-body pre::-webkit-scrollbar-thumb,
 .mermaid-canvas::-webkit-scrollbar-thumb {
   background: var(--text-tertiary);
   border: 2px solid var(--bg-elevated);
   border-radius: 6px;
 }
-.markdown-body table::-webkit-scrollbar-thumb:hover,
+.markdown-body .table-scroll::-webkit-scrollbar-thumb:hover,
 .markdown-body pre::-webkit-scrollbar-thumb:hover,
 .mermaid-canvas::-webkit-scrollbar-thumb:hover {
   background: var(--text-secondary);
 }
-.markdown-body table::-webkit-scrollbar-thumb:active,
+.markdown-body .table-scroll::-webkit-scrollbar-thumb:active,
 .markdown-body pre::-webkit-scrollbar-thumb:active,
 .mermaid-canvas::-webkit-scrollbar-thumb:active {
   background: var(--text-primary);

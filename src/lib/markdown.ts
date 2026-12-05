@@ -1,6 +1,7 @@
 import type MarkdownIt from "markdown-it";
 import { shallowRef } from "vue";
 import { localFileTarget, resolveMarkdownLink } from "./markdownLinks";
+import { shouldDefaultWrap } from "./wideBlocks";
 
 // R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
 // 模块加载时立刻发起动态 import（与主 chunk 剩余执行并行）。渲染器就绪前 renderMarkdown
@@ -62,8 +63,9 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
       const rendered = defaultFence
         ? defaultFence(tokens, idx, options, env, self)
         : self.renderToken(tokens, idx, options);
-      const language = tokens[idx]?.info.trim().split(/\s+/, 1)[0]?.toLowerCase();
-      return wrapCodeBlock(md, rendered, env, language === "mermaid");
+      const token = tokens[idx];
+      const language = token.info.trim().split(/\s+/, 1)[0].toLowerCase();
+      return wrapCodeBlock(md, rendered, env, token.content, language);
     };
 
     const defaultCodeBlock = md.renderer.rules.code_block?.bind(md.renderer);
@@ -71,8 +73,30 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
       const rendered = defaultCodeBlock
         ? defaultCodeBlock(tokens, idx, options, env, self)
         : self.renderToken(tokens, idx, options);
-      return wrapCodeBlock(md, rendered, env);
+      return wrapCodeBlock(md, rendered, env, tokens[idx].content);
     };
+
+    md.renderer.rules.table_open = (tokens, idx, options, _env, self) => {
+      const headers: string[] = [];
+      let rows = 0;
+      let column = 0;
+      for (let i = idx + 1; tokens[i].type !== "table_close"; i++) {
+        const token = tokens[i];
+        if (token.type === "th_open") {
+          const inline = tokens[i + 1].children!;
+          headers.push(inline.map(child => child.type === "text" || child.type === "code_inline" ? child.content : "").join(""));
+        } else if (token.type === "tr_open") {
+          column = 0;
+          if (headers.length) rows++;
+        } else if (token.type === "td_open") {
+          token.attrSet("data-col-label", headers[column++]);
+        }
+      }
+      // Keep the renderer’s leading newline outside the wrapper in tight lists.
+      const wrapper = `<div class="table-block" data-cols="${headers.length}" data-rows="${rows}"><div class="table-scroll">`;
+      return self.renderToken(tokens, idx, options).replace("<table", wrapper + "<table");
+    };
+    md.renderer.rules.table_close = () => "</table></div></div>\n";
 
     mdRef.value = md;
   },
@@ -93,6 +117,13 @@ const COPY_ICON =
 const CHECK_ICON =
   '<svg class="cc-ico cc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
+export function codeCopyButtonHtml(labels: MarkdownOptions): string {
+  const copy = escapeHtml(labels.copyLabel ?? "Copy");
+  const copied = escapeHtml(labels.copiedLabel ?? "Copied");
+  return `<button class="code-copy" data-find-skip type="button" title="${copy}" aria-label="${copy}"` +
+    ` data-copy="${copy}" data-copied="${copied}">${COPY_ICON}${CHECK_ICON}</button>`;
+}
+
 // Wrap a rendered <pre>…</pre> code block so it can host a hover copy button.
 // The raw text is read from the DOM at click time (see handleCodeCopyClick), so
 // nothing extra needs to be embedded here beyond the localized labels.
@@ -100,17 +131,14 @@ function wrapCodeBlock(
   md: MarkdownIt,
   rendered: string,
   env: unknown,
-  isMermaid = false,
+  content: string,
+  language = "",
 ): string {
-  const e = (env ?? {}) as MarkdownOptions;
-  const copy = md.utils.escapeHtml(e.copyLabel ?? "Copy");
-  const copied = md.utils.escapeHtml(e.copiedLabel ?? "Copied");
-  const button =
-    `<button class="code-copy" type="button" title="${copy}" aria-label="${copy}"` +
-    ` data-copy="${copy}" data-copied="${copied}">${COPY_ICON}${CHECK_ICON}</button>`;
-  const marker = isMermaid ? " mermaid-block" : "";
-  const pending = isMermaid ? " data-mermaid-pending" : "";
-  return `<div class="code-block${marker}"${pending}>${rendered}${button}</div>`;
+  const attributes = language === "mermaid"
+    ? 'class="code-block mermaid-block" data-mermaid-pending'
+    : `class="code-block" data-default-wrap="${shouldDefaultWrap(language, content)}"` +
+      (language ? ` data-lang="${md.utils.escapeHtml(language)}"` : "");
+  return `<div ${attributes}>${rendered}${codeCopyButtonHtml((env ?? {}) as MarkdownOptions)}</div>`;
 }
 
 // Minimal HTML escape for the pre-load fallback (mirrors markdown-it's escapeHtml set).

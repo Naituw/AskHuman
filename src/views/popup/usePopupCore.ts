@@ -2299,7 +2299,7 @@ export function usePopupCore(scope?: PopupScope) {
     verticalMode,
     revealQuestion: revealQuestionForFind,
     previewOpen: noteFind ? noteFind.previewOwned : attach.previewOpen,
-    previewIndex: attach.previewIndex,
+    previewKey: computed(() => attach.previewOpen.value ? attach.previewKey.value : null),
     prefix: findPrefix,
   };
   const localFind = noteFind ? null : usePopupFind({ ...findParticipant, contentRef, active: popupActive });
@@ -2658,6 +2658,8 @@ export function usePopupCore(scope?: PopupScope) {
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && todoActions.handleTodoKeydown(e)) return;
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
+    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+        && (e.target as Element | null)?.closest?.(".markdown-body button")) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();

@@ -104,7 +104,7 @@ onBeforeUnmount(() => {
       </button>
       <span v-if="find.findStatus.value !== 'ready'" class="popup-find-status" role="status">
         {{ t(`popup.find.status.${find.findStatus.value}`) }}
-        <button v-if="!['loading', 'searching'].includes(find.findStatus.value)" type="button" @click="openOriginal?.()">{{ t('popup.preview.openOriginal') }}</button>
+        <button v-if="openOriginal && !['loading', 'searching'].includes(find.findStatus.value)" type="button" @click="openOriginal?.()">{{ t('popup.preview.openOriginal') }}</button>
       </span>
     </div>
 </template>

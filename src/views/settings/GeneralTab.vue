@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // 「通用」tab：外观 / 弹窗行为 / 多问题纵排 / 菜单栏 / 历史 / 语音 / 关于与自更新 / 实验开关。
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -494,12 +495,12 @@ const config = computed(() => ctx.config.value!);
       <p v-else-if="currentNotesError" class="result err">
         {{ currentNotesError }}
       </p>
-      <div
+      <RenderedMarkdown
         v-else-if="currentNotesHtml"
         class="release-notes markdown"
-        v-html="currentNotesHtml"
+        :html="currentNotesHtml"
         @click="onNotesClick"
-      ></div>
+      />
       <p v-else class="card-desc">{{ t("settings.about.noNotes") }}</p>
     </template>
 
@@ -580,11 +581,11 @@ const config = computed(() => ctx.config.value!);
       <template v-if="notesHtml">
         <hr class="divider" />
         <p class="label">{{ t("settings.about.releaseNotes") }}</p>
-        <div
+        <RenderedMarkdown
           class="release-notes markdown"
-          v-html="notesHtml"
+          :html="notesHtml"
           @click="onNotesClick"
-        ></div>
+        />
       </template>
       <div class="row" style="margin-top: 8px">
         <span class="spacer"></span>

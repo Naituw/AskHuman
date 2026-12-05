@@ -70,7 +70,7 @@ describe("renderMarkdown", () => {
       copyLabel: "复制",
       copiedLabel: "已复制",
     });
-    expect(html).toContain('<div class="code-block">');
+    expect(html).toContain('<div class="code-block" data-default-wrap="true">');
     expect(html).toContain('data-copy="复制"');
     expect(html).toContain('data-copied="已复制"');
   });
@@ -87,7 +87,7 @@ describe("renderMarkdown", () => {
     expect(mermaid).toContain('class="code-block mermaid-block"');
     expect(mermaid).toContain("data-mermaid-pending");
     expect(mermaid).toContain("graph TD; A--&gt;B");
-    expect(ordinary).toContain('<div class="code-block">');
+    expect(ordinary).toContain('<div class="code-block" data-default-wrap="false" data-lang="typescript">');
     expect(ordinary).not.toContain("data-mermaid-pending");
   });
 

@@ -32,7 +32,7 @@ type PopupFindDeps = {
   /** Reveal a question without focusing the answer composer (find navigation). */
   revealQuestion: (index: number) => void | Promise<void>;
   previewOpen?: Readonly<Ref<boolean>>;
-  previewIndex?: Ref<number | null>;
+  previewKey?: Readonly<Ref<string | null>>;
   active?: Readonly<Ref<boolean>>;
   /** Names this request's text on a note group page, where several cards share one page: `data-find-seg` ids carry it. */
   prefix?: Readonly<Ref<string>>;
@@ -61,7 +61,7 @@ export function createFindParticipant(id: string, deps: PopupFindParticipant): F
       if (deps.currentQ.value !== index || deps.verticalMode.value) return deps.revealQuestion(index);
     },
     previewOpen: deps.previewOpen,
-    previewIndex: deps.previewIndex,
+    previewKey: deps.previewKey,
   };
 }
 

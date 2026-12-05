@@ -14,6 +14,7 @@ export type AttachmentPanelContext = Pick<Attachments,
   | "browserActionError" | "browserErrorIndex" | "showPreviewMenu" | "revealFile"
   | "panelContent" | "panelLoading" | "panelReadingState" | "readingState"
   | "onAttachmentDragStart" | "previewActionError" | "previewTransition" | "previewLayout"
+  | "activeBlock" | "activeBlockId" | "isInlineBlockPreview" | "activateBlock" | "blockMode"
   // Files the text links to (docs/specs/popup-file-links.md): the panel hides its navigation for them and offers
   // Back, the text routes clicks and draws the selected state.
   | "isLinkedPreview" | "canGoBack" | "goBack" | "activateLink" | "showLinkMenu" | "activeLinkPaths"

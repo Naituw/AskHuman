@@ -1,6 +1,11 @@
-import { computed, nextTick, ref, watch, type Ref, type ComputedRef } from "vue";
+import { computed, nextTick, ref, shallowRef, watch, type Ref, type ComputedRef } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import type { ReadingState } from "./useAttachmentContent";
+import type { InlineBlockPayload } from "../../lib/wideBlocks";
+
+/** File indices belong to the backend. Reply images and inline blocks are entirely local. */
+export type PreviewItem = number | "reply" | { block: InlineBlockPayload; mode: boolean; reading: ReadingState; opener?: HTMLButtonElement };
 
 export interface PreviewLayout {
   revision: number;
@@ -19,9 +24,9 @@ export const HISTORY_LAYOUT_EVENT = "history-preview-layout";
  * in the History window. `layoutEvent` names the event the window's own geometry controller publishes.
  */
 export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Readonly<Ref<boolean>>, delegate?: PreviewDelegate, layoutEvent: string = POPUP_LAYOUT_EVENT) {
-  const previewIndex = ref<number | null>(null);
+  const previewItem = shallowRef<PreviewItem | null>(null);
   const previewLayout = ref<PreviewLayout>({ revision: 0, side: "closed", mainWidth: 560, mainHeight: 620 });
-  const previewOpen = computed(() => previewIndex.value !== null);
+  const previewOpen = computed(() => previewItem.value !== null);
   const previewTransition = ref<PreviewLayout | null>(null);
   let version = 0;
   let queue: Promise<unknown> = Promise.resolve();
@@ -78,14 +83,14 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
     });
     queue.catch((error) => console.error("Attachment layout failed", error));
   }
-  function showPreview(index: number) {
+  function showPreview(item: PreviewItem) {
     const wasOpen = previewOpen.value;
-    previewIndex.value = index;
+    previewItem.value = item;
     if (!wasOpen) layout(true);
   }
   function stopPreview(finalizing = false) {
     if (!previewOpen.value) return;
-    previewIndex.value = null;
+    previewItem.value = null;
     cancelResize();
     if (!finalizing) layout(false);
   }
@@ -103,7 +108,7 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
     stopRequest();
     cancelResize();
     disposed = true;
-    previewIndex.value = null;
+    previewItem.value = null;
     previewTransition.value = null;
     unlisten?.();
   }
@@ -134,5 +139,5 @@ export function useAttachmentPreview(requestId: ComputedRef<string>, active?: Re
       if (String(error) !== "preview geometry changed") console.error("Attachment resize failed", error);
     });
   }
-  return { previewIndex, previewLayout, previewOpen, previewTransition, showPreview, stopPreview, initPreviewLayout, disposePreview, resizePreview };
+  return { previewItem, previewLayout, previewOpen, previewTransition, showPreview, stopPreview, initPreviewLayout, disposePreview, resizePreview };
 }

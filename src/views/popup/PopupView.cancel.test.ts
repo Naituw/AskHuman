@@ -7,6 +7,7 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
+import { markdownReady } from "../../lib/markdown";
 import { desktopPlatform, primaryShortcutLabel } from "../../lib/platform";
 import type { ConfirmRequest, PopupInit } from "../../lib/types";
 import type { PopupScope } from "./usePopupCore";
@@ -94,6 +95,45 @@ describe("the Cancel button of a request in the merged window", () => {
   const windowClose = () => window.dispatchEvent(new KeyboardEvent("keydown", {
     key: "w", metaKey: desktopPlatform === "mac", ctrlKey: desktopPlatform !== "mac",
   }));
+
+  it.each(["confirm", "ask"])("leaves plain Enter on Markdown buttons to the browser in an Enter-to-submit %s", async kind => {
+    await markdownReady;
+    const source = ["```ts", "const x = 1;", "```", "", "| A | B |", "| --- | --- |", "| a | b |"].join("\n");
+    interaction = id => {
+      const init = kind === "confirm" ? permission(id) : ask(id);
+      init.popupSubmitKey = "enter";
+      if (init.interaction?.type === "confirm") init.interaction.request.detail.bodyMd = source;
+      if (init.interaction?.type === "ask") init.interaction.request.message = { text: source, files: [] };
+      return init;
+    };
+    const widths = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(600);
+    const style = document.createElement("style");
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    style.textContent = readFileSync("src/views/popup/popup.css", "utf8");
+    document.head.append(style);
+    try {
+      const { wrapper } = await mountRequest("keyboard");
+      if (kind === "ask") await wrapper.get("textarea").setValue("ready");
+      else {
+        await wrapper.get(".confirm-options [role=radio]").trigger("click");
+        expect(getComputedStyle(wrapper.get(".confirm-tool").element).overflow).toBe("clip");
+      }
+      const targets = wrapper.findAll<HTMLButtonElement>(".markdown-body button");
+      expect(targets.length).toBeGreaterThan(3);
+      for (const target of targets) {
+        target.element.focus();
+        const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+        target.element.dispatchEvent(enter);
+        expect(enter.defaultPrevented).toBe(false);
+      }
+      await flushPromises();
+      const command = kind === "confirm" ? "submit_confirm_action" : "submit_popup";
+      expect(calls(command)).toEqual([]);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushPromises();
+      expect(calls(command)).toHaveLength(1);
+    } finally { widths.mockRestore(); style.remove(); }
+  });
 
   it("cancels only its own request and never opens the window's close confirmation", async () => {
     const a = await mountRequest("a");

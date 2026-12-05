@@ -12,21 +12,21 @@ function setup() {
   content.innerHTML = '<p data-find-seg="message">alpha alpha</p>';
   const main = document.createElement("div"); main.className = "popup-main";
   main.appendChild(content); document.body.appendChild(main);
-  const previewOpen = ref(true), previewIndex = ref<number | null>(0), active = ref(true);
+  const previewOpen = ref(true), previewKey = ref<string | null>("question-0"), active = ref(true);
   const scope = effectScope(); cleanups.push(() => scope.stop());
   const find = scope.run(() => usePopupFind({
     contentRef: ref(content), isConfirm: ref(false), confirmRequest: ref(null), messageText: ref("alpha alpha"),
     viewSource: ref(false), attachments: ref([]), questions: ref([]), liveTodoOptions: ref(false), todoPrefix: ref(""),
     confirmChoiceTexts: ref([]), confirmTitle: ref(""), confirmSummary: ref(""), confirmToolName: ref(""),
     confirmBodyText: ref(""), currentQ: ref(0), verticalMode: ref(false), revealQuestion: vi.fn(),
-    previewOpen, previewIndex, active,
+    previewOpen, previewKey, active,
   }))!;
   const adapter: AttachmentFindAdapter = {
     state: ref<AttachmentFindState>({ total: 3, current: 0, status: "ready" }),
     search: vi.fn(), go: vi.fn(), clear: vi.fn(), refresh: vi.fn(), selection: () => "", restoreFocus: vi.fn(),
   };
   find.registerAttachmentFind(adapter);
-  return { content, find, adapter, previewOpen, previewIndex, active };
+  return { content, find, adapter, previewOpen, previewKey, active };
 }
 const key = (value: string, extra: KeyboardEventInit = {}) => new KeyboardEvent("keydown", {
   key: value, cancelable: true, [isMac ? "metaKey" : "ctrlKey"]: true, ...extra,
@@ -35,14 +35,14 @@ async function settle() { for (let i = 0; i < 5; i++) await nextTick(); }
 
 describe("request-scoped find routing", () => {
   it.each(["Meta", "Control", "Alt", "Shift"])("does not let %s reset the region after opening an attachment from the question pane", modifier => {
-    const { find, content, previewIndex } = setup();
-    previewIndex.value = null;
+    const { find, content, previewKey } = setup();
+    previewKey.value = null;
     const file = document.createElement("button"); file.className = "attachment";
     content.appendChild(file); file.focus();
     file.addEventListener("pointerdown", find.noteFindInteraction);
     file.addEventListener("keydown", find.noteFindInteraction);
     file.dispatchEvent(new Event("pointerdown"));
-    previewIndex.value = 0;
+    previewKey.value = "question-0";
     file.dispatchEvent(new KeyboardEvent("keydown", { key: modifier, metaKey: modifier === "Meta",
       ctrlKey: modifier === "Control", altKey: modifier === "Alt", shiftKey: modifier === "Shift" }));
     const f = key("f"); file.dispatchEvent(f); find.handleFindKeydown(f);

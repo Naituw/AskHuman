@@ -145,6 +145,22 @@ describe("usePopupFind reading order", () => {
 });
 
 describe("usePopupFind viewport ownership", () => {
+  it("scrolls a visible message's code block sideways to reveal its current match", async () => {
+    const { content, find } = setup({ vertical: true, tops: { message: 100 } });
+    const segment = content.querySelector<HTMLElement>("[data-find-seg]")!;
+    segment.innerHTML = "<pre><code>faraway</code></pre>";
+    const pre = segment.querySelector("pre")!;
+    pre.getBoundingClientRect = () => new DOMRect(40, 100, 300, 60);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(600, 120, 55, 14));
+    try {
+      find.openFind(false);
+      find.onFindQueryInput("faraway");
+      await settle();
+      expect(pre.querySelector(".popup-find-hit-current")?.textContent).toBe("faraway");
+      expect(pre.scrollLeft).toBe(548);
+      expect(content.scrollTop).toBe(0);
+    } finally { rect.mockRestore(); content.remove(); }
+  });
   it("vertical mode: scroll-spy changing currentQ neither reveals nor scrolls", async () => {
     const { content, scroll, currentQ, revealQuestion, find } = setup({
       vertical: true,

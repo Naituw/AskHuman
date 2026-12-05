@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // 顶部导航栏：来源头部（agent/workspace 胶囊 + 相对时间）+ 右侧动作（自更新入口/置顶/待办/
 // 历史/设置）。多根组件：navbar 之外还含自更新浮层背板与「更新待生效」横条（保持 .popup 的
 // flex 子级顺序）。待办按钮直接打开待办窗口（预选当前项目）；在页内清单里添加待办见
@@ -158,12 +159,12 @@ usePopupWindowTitle(sessionTitle, popupActive);
             <p class="up-title">
               {{ t("popup.update.title", { version: updateLatest }) }}
             </p>
-            <div
+            <RenderedMarkdown
               v-if="updateNotesHtml"
-              class="up-notes markdown-body"
-              v-html="updateNotesHtml"
+              class="up-notes"
+              :html="updateNotesHtml"
               @click="onContentClick"
-            ></div>
+            />
             <p v-else class="up-notes muted">{{ t("popup.update.noNotes") }}</p>
             <p class="up-hint">
               {{

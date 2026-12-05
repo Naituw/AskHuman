@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // Agent 权限确认面板（confirm 交互）：标题 + 理由 + 工具详情 + 单选动作 + 可选备注输入。
 import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -80,20 +81,20 @@ async function moveVariantFocus(
         class="confirm-raw-details"
       >
         <summary>{{ t("popup.permissionDiff.originalParams") }}</summary>
-        <div
-          class="markdown-body confirm-detail"
+        <RenderedMarkdown
+          class="confirm-detail"
           data-find-seg="confirm-body"
-          v-html="confirmDetailHtml"
+          :html="confirmDetailHtml"
           @click="onContentClick"
-        ></div>
+        />
       </details>
-      <div
+      <RenderedMarkdown
         v-else-if="confirmRequest.detail.bodyMd"
-        class="markdown-body confirm-detail"
+        class="confirm-detail"
         data-find-seg="confirm-body"
-        v-html="confirmDetailHtml"
+        :html="confirmDetailHtml"
         @click="onContentClick"
-      ></div>
+      />
     </section>
     <div class="confirm-options" role="radiogroup" :aria-label="confirmRequest.title">
       <!-- 前缀档位选择器（D51）：所有档位 group 共享；切档实时更新下方选项文案。 -->

@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  useId,
   watch,
 } from "vue";
 import { useI18n } from "vue-i18n";
@@ -17,6 +18,7 @@ import {
 import { clearAtomicFindText, setAtomicFindText } from "../lib/findInDom";
 import { handleMarkdownLinkClick } from "../lib/markdownLinks";
 import { handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
+import { enhanceWideBlocks, expandButton } from "../lib/inlineWideBlocks";
 import { loadMermaidAdapter } from "../lib/mermaidLoader";
 import { localImageCreateScope, localImagePrepare, localImageReleaseScope, openPath } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -40,6 +42,7 @@ const props = withDefaults(
 const { t, locale } = useI18n();
 // With a preview panel (Popup, History) a local file named by the text opens there; without one it opens with the system.
 const panel = useOptionalAttachmentPanel();
+const segment = useId();
 const root = ref<HTMLElement | null>(null);
 const mounted = ref(false);
 let generation = 0;
@@ -47,6 +50,7 @@ let observer: IntersectionObserver | null = null;
 let diagramCleanups: Array<() => void> = [];
 let lastAnnouncedHeight = 0;
 let imageCleanup: (() => void) | null = null;
+let wideBlockCleanup: (() => void) | undefined;
 
 const labels = computed(() => ({
   copyLabel: t("common.copyCode"),
@@ -214,6 +218,15 @@ function applyActiveLinks(): void {
   }
 }
 
+function applyActiveBlock(): void {
+  if (!panel?.activeBlockId || !root.value) return;
+  for (const block of root.value.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    const active = block.dataset.blockId === panel.activeBlockId.value;
+    block.classList.toggle("is-active", active);
+    block.querySelector(".blk-expand")?.setAttribute("aria-expanded", String(active));
+  }
+}
+
 function statusText(code: "rendering" | "failed" | "tooLarge" | "tooMany"): string {
   return t(`common.mermaid.${code}`);
 }
@@ -326,7 +339,18 @@ function installDiagram(
     makeResponsiveDiagram(canvas, shell, iframe, document, fontSize),
   );
 
-  const toggle = makeToggle(wrapper);
+  const tools = window.document.createElement("div");
+  tools.className = "mermaid-tools";
+  tools.setAttribute("data-find-skip", "");
+  wrapper.append(tools);
+  const toggle = makeToggle(tools);
+  const activate = panel?.activateBlock;
+  if (activate) {
+    tools.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
+      id: wrapper.dataset.blockId!, kind: "mermaid", title: t("common.wideBlock.mermaidTitle"),
+      language: "mermaid", text: pre.querySelector("code")!.textContent!,
+    }, opener)));
+  }
   let showingSource = false;
   const syncMode = (notify = true): void => {
     const modeBeforeHeight = rootHeight();
@@ -441,6 +465,7 @@ function scheduleBlock(wrapper: HTMLElement, token: number): void {
 
 async function hydrateMermaid(): Promise<void> {
   const token = ++generation;
+  wideBlockCleanup?.();
   imageCleanup?.();
   imageCleanup = null;
   observer?.disconnect();
@@ -453,6 +478,8 @@ async function hydrateMermaid(): Promise<void> {
   // Theme and locale changes must start from the original Markdown DOM.
   const beforeHeight = rootHeight();
   element.innerHTML = html.value;
+  wideBlockCleanup = enhanceWideBlocks(element, { t, segment, activateBlock: panel?.activateBlock, announceUpdate });
+  applyActiveBlock();
   hydrateImages(element, token);
   applyActiveLinks();
   if (!props.enableMermaid) {
@@ -493,9 +520,11 @@ watch(
   { flush: "post" },
 );
 watch(() => panel?.activeLinkPaths.value, () => { if (mounted.value) applyActiveLinks(); }, { flush: "post" });
+watch(() => panel?.activeBlockId?.value, applyActiveBlock, { flush: "post" });
 
 onBeforeUnmount(() => {
   mounted.value = false;
+  wideBlockCleanup?.();
   imageCleanup?.();
   imageCleanup = null;
   generation += 1;
@@ -511,5 +540,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="markdown-body" v-html="html" @click="onRootClick" @contextmenu="onRootContextmenu" @keydown="onRootKeydown"></div>
+  <div ref="root" class="markdown-body" :data-block-owner="panel?.ownerId?.value" v-html="html" @click="onRootClick" @contextmenu="onRootContextmenu" @keydown="onRootKeydown"></div>
 </template>
