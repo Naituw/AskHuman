@@ -630,6 +630,10 @@ async fn legacy_independent_window_mode_dispatches_to_merged_popup_host() {
         .unwrap()
         .connect(&lease.token, tx)
         .unwrap();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerMsg::PopupHostAccepted { .. }
+    ));
 
     let task = serde_json::from_value(serde_json::json!({
         "message": { "text": "legacy independent dispatch" },
