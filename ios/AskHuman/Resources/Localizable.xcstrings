@@ -990,6 +990,22 @@
         }
       }
     },
+    "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 上有一项已选技能已不可用。请刷新技能列表并检查选择。"
+          }
+        }
+      }
+    },
     "A todo you picked is no longer on the list. The list is up to date now: choose again and send." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1056,6 +1072,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加附件"
+          }
+        }
+      }
+    },
+    "Add Skill" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Skill"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加技能"
           }
         }
       }
@@ -1640,6 +1672,22 @@
         }
       }
     },
+    "Built-in" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Built-in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置"
+          }
+        }
+      }
+    },
     "Can't reach the Mac" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2176,6 +2224,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法结束离开模式"
+          }
+        }
+      }
+    },
+    "Could not load skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not load skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载技能"
           }
         }
       }
@@ -3330,6 +3394,22 @@
         }
       }
     },
+    "Loading skills…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading skills…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载技能…"
+          }
+        }
+      }
+    },
     "Loading the full request…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3760,6 +3840,22 @@
         }
       }
     },
+    "No matching skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的技能"
+          }
+        }
+      }
+    },
     "No Max needed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3866,6 +3962,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无需回复"
+          }
+        }
+      }
+    },
+    "No skills available" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No skills available"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可用技能"
           }
         }
       }
@@ -4426,6 +4538,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "原图 · %@"
+          }
+        }
+      }
+    },
+    "Plugin" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plugin"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件"
+          }
+        }
+      }
+    },
+    "Project" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目"
           }
         }
       }
@@ -5019,6 +5163,22 @@
         }
       }
     },
+    "Refresh skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新技能"
+          }
+        }
+      }
+    },
     "Registered on this Mac" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5069,6 +5229,54 @@
         }
       }
     },
+    "Remove /%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove /%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 /%@"
+          }
+        }
+      }
+    },
+    "Remove /%@, checking availability" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove /%@, checking availability"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 /%@，正在检查可用性"
+          }
+        }
+      }
+    },
+    "Remove /%@, unavailable" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove /%@, unavailable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 /%@，技能不可用"
+          }
+        }
+      }
+    },
     "Remove attachment" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5105,6 +5313,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂时移除这个请求？"
+          }
+        }
+      }
+    },
+    "Remove unavailable skills before starting the task." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove unavailable skills before starting the task."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先移除不可用的技能，再启动任务。"
           }
         }
       }
@@ -5335,6 +5559,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索项目"
+          }
+        }
+      }
+    },
+    "Search skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索技能"
           }
         }
       }
@@ -5609,6 +5849,22 @@
         }
       }
     },
+    "Show all" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部"
+          }
+        }
+      }
+    },
     "Show Mermaid source" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5665,6 +5921,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅显示前 1 MB。"
+          }
+        }
+      }
+    },
+    "Skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "技能"
           }
         }
       }
@@ -6149,6 +6421,22 @@
         }
       }
     },
+    "The Agent expands the first skill and receives reading instructions for the rest." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Agent expands the first skill and receives reading instructions for the rest."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 会展开第一个技能，其余技能会附上简短的读取提示。"
+          }
+        }
+      }
+    },
     "The Agent has not reported in" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6235,6 +6523,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agent 会在下一步读取它们。在此之前你可以修改或撤回。"
+          }
+        }
+      }
+    },
+    "The Agent receives reading instructions for the selected skills." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Agent receives reading instructions for the selected skills."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选技能会附上简短的读取提示，供 Agent 读取。"
           }
         }
       }
@@ -6345,6 +6649,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 没能保存这次修改。"
+          }
+        }
+      }
+    },
+    "The Mac could only send part of the skill list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Mac could only send part of the skill list."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 只能发送部分技能列表。"
           }
         }
       }
@@ -7427,6 +7747,22 @@
         }
       }
     },
+    "User" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "User"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户"
+          }
+        }
+      }
+    },
     "Version" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7703,6 +8039,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "是"
+          }
+        }
+      }
+    },
+    "You can select up to %lld skills per task." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can select up to %lld skills per task."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每个任务最多可选择 %lld 项技能。"
           }
         }
       }

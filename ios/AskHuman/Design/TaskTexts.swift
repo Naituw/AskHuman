@@ -1,4 +1,5 @@
 import Foundation
+import AHProtocol
 
 /// Words for the codes a Mac gives when it cannot start a task.
 enum TaskTexts {
@@ -26,6 +27,7 @@ enum TaskTexts {
         case "todoGone": String(localized: "That TODO is gone from the Mac.")
         case "modelUnavailable": String(localized: "The Agent on the Mac no longer offers that model. Open the form again and choose another.")
         case "effortUnavailable": String(localized: "That effort is not available for the chosen model. Open the form again and choose another.")
+        case "skillUnavailable": String(localized: "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection.")
         case "attachment": String(localized: "The task attachments are not available. Your task was not started. Please try again.")
         case "attachmentsUnsupported": String(localized: "Update AskHuman on this Mac to start tasks with attachments.")
         case "maxRequired": String(localized: "That model needs Max, which this task does not allow. Turn on Allow Max or choose another model.")
@@ -34,6 +36,26 @@ enum TaskTexts {
         case "invalid": String(localized: "The Mac did not accept this task.")
         case .some(let text) where !text.isEmpty: text
         default: String(localized: "The Agent could not be started.")
+        }
+    }
+
+    static func skillScope(_ scope: SkillScope) -> String {
+        switch scope {
+        case .project: String(localized: "Project")
+        case .user: String(localized: "User")
+        case .plugin: String(localized: "Plugin")
+        case .builtin: String(localized: "Built-in")
+        }
+    }
+
+    static func skillDeliveryNote(_ mode: SkillDeliveryMode?, count: Int) -> String? {
+        switch mode {
+        case .firstNativeRestGuided where count >= 2:
+            String(localized: "The Agent expands the first skill and receives reading instructions for the rest.")
+        case .guidedAll where count >= 1:
+            String(localized: "The Agent receives reading instructions for the selected skills.")
+        default:
+            nil
         }
     }
 

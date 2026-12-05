@@ -228,6 +228,24 @@ public enum TaskOptionsState: Sendable, Equatable {
     case failed(String)
 }
 
+public struct TaskSkillsKey: Hashable, Sendable {
+    public let macId: String
+    public let workspaceId: String
+    public let agentKind: String
+
+    public init(macId: String, workspaceId: String, agentKind: String) {
+        self.macId = macId
+        self.workspaceId = workspaceId
+        self.agentKind = agentKind
+    }
+}
+
+public enum TaskSkillsState: Equatable, Sendable {
+    case loading
+    case ready(TaskSkills)
+    case failed(String)
+}
+
 /// A task created from the phone, from the moment it was sent until its Agent shows up.
 public struct TaskProgress: Identifiable, Sendable, Equatable {
     /// The client message id.
@@ -247,10 +265,12 @@ public struct TaskProgress: Identifiable, Sendable, Equatable {
     public var effort: String?
     public var speed: TaskSpeed?
     public var attachmentNames: [String]
+    public var skills: [String]
 
     public init(
         id: String, macId: String, workspace: String, agentLabel: String, text: String, stage: String, reason: String? = nil,
-        agentKey: String? = nil, createdAt: Date, modelLabel: String? = nil, effort: String? = nil, speed: TaskSpeed? = nil, attachmentNames: [String] = []
+        agentKey: String? = nil, createdAt: Date, modelLabel: String? = nil, effort: String? = nil, speed: TaskSpeed? = nil,
+        attachmentNames: [String] = [], skills: [String] = []
     ) {
         self.id = id
         self.macId = macId
@@ -265,6 +285,7 @@ public struct TaskProgress: Identifiable, Sendable, Equatable {
         self.effort = effort
         self.speed = speed
         self.attachmentNames = attachmentNames
+        self.skills = skills
     }
 
     /// The user picked a model or an effort (rather than leaving both to the Agent).
@@ -306,13 +327,14 @@ public struct TaskDraft: Sendable, Equatable {
     /// Cursor only: the task may run in Max mode. Off unless the user turned it on for this task.
     public var allowMax: Bool
     public var files: [UploadSource]
+    public var skills: [String]
     /// The display name of the picked model (the progress page shows it).
     public var modelLabel: String?
 
     public init(
         workspaceId: String, workspaceName: String, agentKind: String, agentLabel: String, permission: String, todoId: String? = nil,
         model: String? = nil, effort: String? = nil, modelLabel: String? = nil, speed: TaskSpeed? = nil, allowMax: Bool = false,
-        files: [UploadSource] = [], text: String
+        files: [UploadSource] = [], skills: [String] = [], text: String
     ) {
         self.workspaceId = workspaceId
         self.workspaceName = workspaceName
@@ -326,6 +348,7 @@ public struct TaskDraft: Sendable, Equatable {
         self.speed = speed
         self.allowMax = allowMax
         self.files = files
+        self.skills = skills
         self.modelLabel = modelLabel
     }
 }

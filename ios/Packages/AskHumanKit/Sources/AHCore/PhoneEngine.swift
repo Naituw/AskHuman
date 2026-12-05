@@ -137,6 +137,8 @@ public actor PhoneEngine: RemoteBackend {
     /// the ones still waiting for an answer.
     var sessionHistorySeq = 0
     var taskOptions: [String: TaskOptionsState] = [:]
+    var taskSkills: [TaskSkillsKey: TaskSkillsState] = [:]
+    var taskSkillsRequests: [TaskSkillsKey: String] = [:]
     var taskTodos: [String: [TodoOption]] = [:]
     var tasks: [TaskProgress] = []
     /// What was sent for each task, so a failed one can be sent again unchanged.
@@ -656,6 +658,7 @@ public actor PhoneEngine: RemoteBackend {
             case InterjectState.type: onInterjectState(macId, try plain.body(as: InterjectState.self))
             case InterjectConsumed.type: onInterjectConsumed(macId, try plain.body(as: InterjectConsumed.self))
             case TaskOptions.type: onTaskOptions(macId, try plain.body(as: TaskOptions.self))
+            case TaskSkills.type: await onTaskSkills(macId, try plain.body(as: TaskSkills.self))
             case TaskTodos.type: onTaskTodos(macId, try plain.body(as: TaskTodos.self))
             case TaskStatus.type: onTaskStatus(macId, try plain.body(as: TaskStatus.self))
             case TodoProjects.type: onTodoProjects(macId, try plain.body(as: TodoProjects.self))
@@ -780,7 +783,8 @@ public actor PhoneEngine: RemoteBackend {
             removedForNowIds: Set(requests.values.filter { $0.cached.removedForNow }.map(\.cached.id)), pairing: pairingState(),
             clockSkew: macs.values.contains(where: \.clockSkew),
             push: pushStatus, historyRevision: historyRevision, traffic: traffic, brokerTraffic: brokerTraffic(), trafficStorageIssue: trafficStorageIssue, brokerHost: activeSettings?.host,
-            agents: agentItems(), watches: watches, taskOptions: taskOptions, taskTodos: taskTodos, tasks: tasks
+            agents: agentItems(), watches: watches, taskOptions: taskOptions, taskSkills: taskSkills,
+            taskTodos: taskTodos, tasks: tasks
         )
     }
 

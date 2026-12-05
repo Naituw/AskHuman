@@ -279,6 +279,43 @@ extension MockData {
         )
     }
 
+    static func taskSkills(_ request: TaskSkillsGet) -> TaskSkills {
+        var skills: [SkillOption] = []
+        switch request.workspaceId {
+        case "ws-humaninloop":
+            if request.agentKind == "codex" {
+                skills.append(SkillOption(name: "ios-testflight", displayName: "iOS TestFlight",
+                    description: "Build and upload the iOS beta.", scope: .project))
+            }
+            skills.append(SkillOption(name: "task-checklist", description: "Check the project before handoff.", scope: .project))
+        case "ws-site":
+            skills.append(SkillOption(name: "site-preview", description: "Preview the site locally.", scope: .project))
+        case "ws-dotfiles":
+            skills.append(SkillOption(name: "shell-check", description: "Check shell configuration.", scope: .project))
+        default:
+            break
+        }
+        skills.append(SkillOption(name: "review", description: "Review the current changes.", scope: .user))
+
+        let mode: SkillDeliveryMode
+        switch request.agentKind {
+        case "codex":
+            mode = .nativeMulti
+            skills += [
+                SkillOption(name: "github-pr", displayName: "GitHub pull request", scope: .plugin),
+                SkillOption(name: "skill-creator", description: "Create or update a skill.", scope: .builtin),
+            ]
+        case "grok":
+            mode = .nativeMulti
+        case "claude", "pi":
+            mode = .firstNativeRestGuided
+        default:
+            mode = .guidedAll
+        }
+        return TaskSkills(reqId: request.reqId, workspaceId: request.workspaceId, agentKind: request.agentKind,
+            status: "ok", deliveryMode: mode, skills: skills)
+    }
+
     private static let claudeEfforts = ["low", "medium", "high", "xhigh", "max"]
 
     private static let claudeModels = [

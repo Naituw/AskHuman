@@ -47,6 +47,63 @@ extension PhoneEngine {
         publish()
     }
 
+    public func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool = false) async {
+        guard let mac = macs[macId], mac.caps?.taskSkills == true else { return }
+        let key = TaskSkillsKey(macId: macId, workspaceId: workspaceId, agentKind: agentKind)
+        if let previous = taskSkillsRequests.removeValue(forKey: key) { cancelTimer("taskskills." + previous) }
+        guard mac.sync == .synced else {
+            taskSkills[key] = .failed("offline")
+            publish()
+            return
+        }
+        let reqId = Bytes.newMsgId()
+        taskSkillsRequests[key] = reqId
+        taskSkills[key] = .loading
+        publish()
+        let sent = await send(
+            TaskSkillsGet(reqId: reqId, workspaceId: workspaceId, agentKind: agentKind, forceReload: forceReload ? true : nil),
+            to: macId
+        )
+        guard taskSkillsRequests[key] == reqId else { return }
+        if sent {
+            after("taskskills." + reqId, Self.taskOptionsTimeout) { engine in
+                await engine.failTaskSkills(key, reqId: reqId, reason: "timeout")
+            }
+        } else {
+            failTaskSkills(key, reqId: reqId, reason: "offline")
+        }
+    }
+
+    func onTaskSkills(_ macId: String, _ reply: TaskSkills) async {
+        let key = TaskSkillsKey(macId: macId, workspaceId: reply.workspaceId, agentKind: reply.agentKind)
+        guard taskSkillsRequests[key] == reply.reqId else { return }
+        taskSkillsRequests[key] = nil
+        cancelTimer("taskskills." + reply.reqId)
+        switch reply.status {
+        case "workspaceExpired":
+            taskSkills[key] = .failed(reply.status)
+            if taskOptions[macId] != .loading { await loadTaskOptions(macId: macId) }
+        case "failed":
+            taskSkills[key] = .failed(reply.status)
+        default:
+            taskSkills[key] = .ready(reply)
+        }
+    }
+
+    private func failTaskSkills(_ key: TaskSkillsKey, reqId: String, reason: String) {
+        guard taskSkillsRequests[key] == reqId else { return }
+        taskSkillsRequests[key] = nil
+        taskSkills[key] = .failed(reason)
+        publish()
+    }
+
+    func dropTaskSkills(of macId: String) {
+        for key in taskSkillsRequests.keys where key.macId == macId {
+            if let reqId = taskSkillsRequests.removeValue(forKey: key) { cancelTimer("taskskills." + reqId) }
+        }
+        taskSkills = taskSkills.filter { $0.key.macId != macId }
+    }
+
     public func loadTaskTodos(macId: String, workspaceId: String) async {
         guard macs[macId]?.sync == .synced else { return }
         await send(TaskTodosGet(workspaceId: workspaceId), to: macId)
@@ -55,7 +112,8 @@ extension PhoneEngine {
     // MARK: creating
 
     public func createTask(macId: String, draft: TaskDraft, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
-        guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
+        guard let mac = macs[macId], mac.sync == .synced else { throw BackendError.macOffline }
+        guard draft.skills.isEmpty || mac.caps?.taskSkills == true else { throw BackendError.rejected("skillsUnsupported") }
         guard draft.files.count <= Wire.maxReplyAttachments, draft.files.allSatisfy({ !$0.data.isEmpty && $0.data.count <= Wire.maxAssetBytes }) else { throw BackendError.tooLarge }
         if !draft.files.isEmpty {
             guard case .ready(let options)? = taskOptions[macId], options.attachmentsSupported == true else { throw BackendError.rejected("attachmentsUnsupported") }
@@ -77,13 +135,15 @@ extension PhoneEngine {
             clientMsgId: id, workspaceId: draft.workspaceId, agentKind: draft.agentKind, permission: draft.permission,
             todoId: draft.todoId, model: draft.model, effort: draft.effort, speed: draft.speed,
             // Absent rather than false: the Mac then sees exactly what an older phone would send.
-            allowMax: draft.allowMax ? true : nil, files: uploadIds.isEmpty ? nil : uploadIds, text: draft.text
+            allowMax: draft.allowMax ? true : nil, files: uploadIds.isEmpty ? nil : uploadIds,
+            skills: draft.skills, text: draft.text
         )
         taskBodies[id] = body
         tasks.insert(
             TaskProgress(
                 id: id, macId: macId, workspace: draft.workspaceName, agentLabel: draft.agentLabel, text: draft.text,
-                stage: "sending", createdAt: clock.now(), modelLabel: draft.modelLabel, effort: draft.effort, speed: draft.speed, attachmentNames: draft.files.map(\.name)
+                stage: "sending", createdAt: clock.now(), modelLabel: draft.modelLabel, effort: draft.effort, speed: draft.speed,
+                attachmentNames: draft.files.map(\.name), skills: draft.skills
             ),
             at: 0
         )
@@ -92,19 +152,18 @@ extension PhoneEngine {
         do {
             try await transmitTask(id: id, macId: macId)
         } catch {
-            // A publish failure can still have reached the Mac. Once files were uploaded, keep
-            // the prepared task in its progress page so retry uses the same creation and file IDs.
-            if draft.files.isEmpty { throw error }
+            // A publish failure can still have reached the Mac. Keep the prepared task with
+            // files or skills in its progress page so retry uses the same creation ID.
+            if draft.files.isEmpty && draft.skills.isEmpty { throw error }
         }
         return id
     }
 
     /// Sends the stored `task.create` again, under the same id (the outcome is unknown).
     public func retryTask(id: String) async throws {
-        guard let task = tasks.first(where: { $0.id == id }), taskBodies[id] != nil,
-              task.stage == "lost" || task.stage == "failed" && task.reason == "connection"
-        else { return }
-        guard macs[task.macId]?.sync == .synced else { throw BackendError.macOffline }
+        guard let task = tasks.first(where: { $0.id == id }), task.canRetry, let body = taskBodies[id] else { return }
+        guard let mac = macs[task.macId], mac.sync == .synced else { throw BackendError.macOffline }
+        guard body.skills == nil || mac.caps?.taskSkills == true else { throw BackendError.rejected("skillsUnsupported") }
         updateTask(id) { $0.stage = "sending"; $0.reason = nil }
         publish()
         try await transmitTask(id: id, macId: task.macId)

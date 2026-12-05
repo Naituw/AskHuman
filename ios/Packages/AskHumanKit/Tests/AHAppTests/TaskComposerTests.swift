@@ -159,4 +159,90 @@ final class TaskComposerTests: XCTestCase {
         XCTAssertNil(composer.permissionChoice)
         XCTAssertEqual(composer.text, "Keep")
     }
+
+    func testSkillsKeepTheirOrderAndRespectTheLimit() {
+        let composer = TaskComposer(macId: "mac")
+        XCTAssertFalse(composer.hasContent)
+        let names = (0..<8).map { "skill-\($0)" }
+        composer.addSkill(names[0])
+        composer.addSkill(names[0])
+        names.dropFirst().forEach { composer.addSkill($0) }
+        composer.toggleSkill("over-limit")
+        XCTAssertEqual(Wire.maxTaskSkills, 8)
+        XCTAssertEqual(composer.selectedSkills, names)
+        XCTAssertTrue(composer.hasContent)
+
+        composer.toggleSkill(names[0])
+        composer.toggleSkill(names[0])
+        XCTAssertEqual(composer.selectedSkills, Array(names.dropFirst()) + [names[0]])
+        composer.clearSkills()
+        XCTAssertEqual(composer.selectedSkills, [])
+        XCTAssertFalse(composer.hasContent)
+    }
+
+    func testSkillOnlyDraftAllowsCheckingChipsAndBlocksUnavailableChips() {
+        let composer = TaskComposer(macId: "mac")
+        let choices = options(mode: "agentDefault")
+        composer.applyDefaults(options: choices, defaults: defaults())
+        composer.text = "   \n"
+        composer.addSkill("review")
+        let matching = catalog(names: ["review"])
+        XCTAssertTrue(composer.canSubmit(options: choices, skillsSupported: true, skillsState: .loading))
+        XCTAssertTrue(composer.canSubmit(options: choices, skillsSupported: true, skillsState: .failed("failed")))
+        XCTAssertTrue(composer.canSubmit(options: choices, skillsSupported: true, skillsState: matching))
+        let draft = composer.draft(options: choices, skillsSupported: true, skillsState: matching)
+        XCTAssertEqual(draft?.skills, ["review"])
+        XCTAssertEqual(draft?.text, "")
+        XCTAssertNil(draft?.todoId)
+
+        let truncated = catalog(names: [], truncated: true)
+        XCTAssertTrue(composer.hasUnavailableSkills(skillsSupported: true, catalogState: truncated))
+        XCTAssertFalse(composer.canSubmit(options: choices, skillsSupported: true, skillsState: truncated))
+        XCTAssertFalse(composer.canSubmit(options: choices, skillsSupported: false, skillsState: matching))
+        composer.clearSkills()
+        XCTAssertFalse(composer.canSubmit(options: choices, skillsSupported: true, skillsState: matching))
+    }
+
+    func testChipStateWhenTheDestinationChangesOrTheWorkspaceExpires() {
+        let composer = TaskComposer(macId: "mac")
+        composer.applyDefaults(options: options(), defaults: defaults())
+        composer.addSkill("review")
+        composer.text = "Keep this draft"
+        XCTAssertEqual(composer.skillState(for: "review", skillsSupported: true, catalogState: catalog(names: ["review"])), .available)
+
+        composer.selectAgent("cursor")
+        XCTAssertEqual(composer.skillState(for: "review", skillsSupported: true, catalogState: nil), .checking)
+        let expired = catalog(names: [], status: "workspaceExpired")
+        XCTAssertEqual(composer.skillState(for: "review", skillsSupported: true, catalogState: expired), .checking)
+        XCTAssertNil(composer.deliveryMode(in: expired))
+
+        composer.applyDefaults(options: options(workspaces: 1), defaults: defaults())
+        XCTAssertEqual(composer.workspaceId, "ws0")
+        XCTAssertEqual(composer.text, "Keep this draft")
+        XCTAssertEqual(composer.selectedSkills, ["review"])
+        let another = catalog(names: ["deploy"])
+        XCTAssertEqual(composer.skillState(for: "review", skillsSupported: true, catalogState: another), .unavailable)
+        XCTAssertEqual(composer.deliveryMode(in: another), .firstNativeRestGuided)
+
+        composer.switchMac(to: "older")
+        XCTAssertEqual(composer.selectedSkills, ["review"])
+        XCTAssertEqual(composer.skillState(for: "review", skillsSupported: false, catalogState: nil), .unavailable)
+    }
+
+    func testTaskLimitCountsTrimmedUnicodeScalars() {
+        let composer = TaskComposer(macId: "mac")
+        let choices = options(mode: "agentDefault")
+        composer.applyDefaults(options: choices, defaults: defaults())
+        composer.text = " \n" + String(repeating: "e\u{301}", count: 1500) + "\t "
+        XCTAssertEqual(composer.charCount, 3000)
+        XCTAssertTrue(composer.canSubmit(options: choices))
+        composer.text += "🚀 "
+        XCTAssertTrue(composer.overLimit)
+        XCTAssertFalse(composer.canSubmit(options: choices))
+    }
+
+    private func catalog(names: [String], status: String = "ok", truncated: Bool? = nil) -> TaskSkillsState {
+        .ready(TaskSkills(reqId: "catalog", workspaceId: "ws0", agentKind: "claude", status: status,
+            deliveryMode: .firstNativeRestGuided, truncated: truncated, skills: names.map { SkillOption(name: $0, scope: .user) }))
+    }
 }

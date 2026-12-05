@@ -295,6 +295,7 @@ public struct EngineState: Sendable, Equatable {
     public var watches: [String: WatchState]
     /// What a new task may choose from, by Mac id.
     public var taskOptions: [String: TaskOptionsState]
+    public var taskSkills: [TaskSkillsKey: TaskSkillsState]
     /// TODOs offered per workspace, by `macId|workspaceId`.
     public var taskTodos: [String: [TodoOption]]
     /// Tasks created from this phone, newest first.
@@ -305,7 +306,8 @@ public struct EngineState: Sendable, Equatable {
         removedForNowIds: Set<String> = [],
         pairing: PairingState? = nil, clockSkew: Bool = false, push: PushStatus = .noToken, historyRevision: Int = 0,
         traffic: TrafficStats? = nil, brokerTraffic: BrokerTraffic? = nil, trafficStorageIssue: Bool = false, brokerHost: String? = nil, agents: [AgentItem] = [], watches: [String: WatchState] = [:],
-        taskOptions: [String: TaskOptionsState] = [:], taskTodos: [String: [TodoOption]] = [:], tasks: [TaskProgress] = []
+        taskOptions: [String: TaskOptionsState] = [:], taskSkills: [TaskSkillsKey: TaskSkillsState] = [:],
+        taskTodos: [String: [TodoOption]] = [:], tasks: [TaskProgress] = []
     ) {
         self.phase = phase
         self.foreground = foreground
@@ -323,6 +325,7 @@ public struct EngineState: Sendable, Equatable {
         self.agents = agents
         self.watches = watches
         self.taskOptions = taskOptions
+        self.taskSkills = taskSkills
         self.taskTodos = taskTodos
         self.tasks = tasks
     }

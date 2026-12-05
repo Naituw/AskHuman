@@ -143,6 +143,7 @@ public actor MockBackend: RemoteBackend {
     var interjectQueues: [String: [String]] = [:]
     var taskTasks: [String: Task<Void, Never>] = [:]
     var taskDrafts: [String: TaskDraft] = [:]
+    var taskSkillsRequests: [TaskSkillsKey: String] = [:]
     public internal(set) var interjects: [InterjectRecord] = []
     public internal(set) var createdTasks: [TaskDraft] = []
     /// Makes the next new task fail with this reason (a one-shot).
@@ -329,7 +330,7 @@ public actor MockBackend: RemoteBackend {
                     sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures].contains(scenario) ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
-                    notes: scenario.servesNotes
+                    notes: scenario.servesNotes, taskSkills: scenario != .outdated
                 ), inbox: inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,

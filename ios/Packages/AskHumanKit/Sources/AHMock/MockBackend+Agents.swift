@@ -31,6 +31,8 @@ extension MockBackend {
         }
         state.tasks.removeAll { $0.macId == macId }
         state.taskOptions[macId] = nil
+        state.taskSkills = state.taskSkills.filter { $0.key.macId != macId }
+        taskSkillsRequests = taskSkillsRequests.filter { $0.key.macId != macId }
     }
 
     // MARK: follow
@@ -217,8 +219,32 @@ extension MockBackend {
         publish()
     }
 
+    public func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool = false) async {
+        guard state.macs.first(where: { $0.id == macId })?.caps.taskSkills == true else { return }
+        let key = TaskSkillsKey(macId: macId, workspaceId: workspaceId, agentKind: agentKind)
+        let reqId = Bytes.newMsgId()
+        taskSkillsRequests[key] = reqId
+        state.taskSkills[key] = .loading
+        publish()
+        await pause(0.3)
+        guard taskSkillsRequests[key] == reqId else { return }
+        taskSkillsRequests[key] = nil
+        do {
+            try requireOnline(macId)
+            state.taskSkills[key] = .ready(MockData.taskSkills(
+                TaskSkillsGet(reqId: reqId, workspaceId: workspaceId, agentKind: agentKind, forceReload: forceReload ? true : nil)
+            ))
+        } catch {
+            state.taskSkills[key] = .failed("offline")
+        }
+        publish()
+    }
+
     public func createTask(macId: String, draft: TaskDraft, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         try requireOnline(macId)
+        guard draft.skills.isEmpty || state.macs.first(where: { $0.id == macId })?.caps.taskSkills == true else {
+            throw BackendError.rejected("skillsUnsupported")
+        }
         guard draft.files.isEmpty || offersTaskAttachments else { throw BackendError.rejected("attachmentsUnsupported") }
         guard draft.files.count <= Wire.maxReplyAttachments, draft.files.allSatisfy({ !$0.data.isEmpty && $0.data.count <= Wire.maxAssetBytes }) else { throw BackendError.tooLarge }
         for index in draft.files.indices {
@@ -235,7 +261,8 @@ extension MockBackend {
         state.tasks.insert(
             TaskProgress(
                 id: id, macId: macId, workspace: draft.workspaceName, agentLabel: draft.agentLabel, text: draft.text,
-                stage: "sending", createdAt: now(), modelLabel: draft.modelLabel, effort: draft.effort, speed: draft.speed, attachmentNames: draft.files.map(\.name)
+                stage: "sending", createdAt: now(), modelLabel: draft.modelLabel, effort: draft.effort, speed: draft.speed,
+                attachmentNames: draft.files.map(\.name), skills: draft.skills
             ),
             at: 0
         )
@@ -278,12 +305,12 @@ extension MockBackend {
         let task = state.tasks[index]
         counter += 1
         let key = "\(draft.agentKind):mock-new-\(counter)"
-        let title = String(draft.text.split(separator: "\n").first ?? "New task").prefix(60)
+        let title = draft.text.split(separator: "\n").first.map(String.init) ?? draft.skills.first.map { "/" + $0 } ?? "New task"
         let kindLabel = draft.agentLabel
         let ms = MockData.ms(now())
         let project = ProjectRef(key: "proj-" + draft.workspaceId, name: draft.workspaceName)
         let view = AgentView(
-            key: key, kind: draft.agentKind, kindLabel: kindLabel, sessionId: "mock-new-\(counter)", title: String(title), project: project,
+            key: key, kind: draft.agentKind, kindLabel: kindLabel, sessionId: "mock-new-\(counter)", title: String(title.prefix(60)), project: project,
             state: "working", startedAt: ms, lastActivityAt: ms, turnSteps: 1, currentTool: "Read", canInterject: CanInterject(ok: true),
             followed: true
         )

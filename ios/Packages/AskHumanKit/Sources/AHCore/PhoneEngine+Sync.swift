@@ -213,6 +213,7 @@ extension PhoneEngine {
         dropWatches(of: macId, forget: true)
         interruptTasks(of: macId, forget: true)
         taskOptions[macId] = nil
+        dropTaskSkills(of: macId)
         taskTodos = taskTodos.filter { !$0.key.hasPrefix(macId + "|") }
         followRequests[macId] = nil
         cancelTimer("hello." + macId)
