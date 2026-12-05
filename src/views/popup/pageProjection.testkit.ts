@@ -13,6 +13,12 @@ export function note(id: string, sequence: number, patch: Partial<PopupInboxRequ
     ...patch,
   };
 }
+/** The report an Agent left when it ended its turn while the user was away: a note the daemon marked. */
+export function awayReport(id: string, sequence: number, patch: Partial<PopupInboxRequest> = {}): PopupInboxRequest {
+  const base = note(id, sequence, patch);
+  if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+  return { ...base, interaction: { type: "ask", request: { ...base.interaction.request, awayReport: true } } };
+}
 export function question(id: string, sequence: number, patch: Partial<PopupInboxRequest> = {}): PopupInboxRequest {
   const base = note(id, sequence);
   if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");

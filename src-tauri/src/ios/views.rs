@@ -281,6 +281,7 @@ pub fn ask_view(
             annotatable: request.annotatable,
             r#async: request.r#async,
             reply_mode: None,
+            away_report: request.away_report,
         }),
         confirm: None,
     };
@@ -463,6 +464,23 @@ mod tests {
         let ask = ask_view(&request, &origin(), 0, 0).view.ask.unwrap();
         assert!(ask.r#async && !ask.annotatable);
         assert_eq!(ask.reply_mode, None);
+    }
+
+    #[test]
+    fn an_away_report_view_carries_its_mark_and_other_views_omit_it() {
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        request.r#async = true;
+        let note = ask_view(&request, &origin(), 0, 0).view.ask.unwrap();
+        assert!(!note.away_report);
+        assert!(serde_json::to_value(&note)
+            .unwrap()
+            .get("awayReport")
+            .is_none());
+
+        request.away_report = true;
+        let report = ask_view(&request, &origin(), 0, 0).view.ask.unwrap();
+        assert!(report.away_report);
+        assert_eq!(serde_json::to_value(&report).unwrap()["awayReport"], true);
     }
 
     #[test]

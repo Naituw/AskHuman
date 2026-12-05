@@ -23,6 +23,12 @@ function request(id: string, sequence: number, patch: Partial<PopupInboxRequest>
     ...patch,
   };
 }
+/** The report an Agent left when it ended its turn while the user was away: a note the daemon marked. */
+function report(id: string, sequence: number, patch: Partial<PopupInboxRequest> = {}): PopupInboxRequest {
+  const base = request(id, sequence, patch, `Report ${id}`);
+  if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+  return { ...base, interaction: { type: "ask", request: { ...base.interaction.request, awayReport: true } } };
+}
 function question(id: string, sequence: number): PopupInboxRequest {
   const base = request(id, sequence);
   if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");
@@ -159,6 +165,45 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(row.get(".inbox-kind").attributes("aria-hidden")).toBe("true");
       expect(row.get(".inbox-sr-only").text()).toBe(spoken);
       expect(row.attributes("title")).toBe("Question q1");
+    });
+
+    describe("an Agent's away report among them", () => {
+      const tags = (w: VueWrapper, id: string) => w.findAll(`[data-inbox-row="${id}"] .inbox-kind`).map(tag => [tag.attributes("data-kind"), tag.text()]);
+      const solo = (w: VueWrapper, id: string) => w.get(`[data-inbox-row="${id}"]`);
+      const row = (...requests: PopupInboxRequest[]) => sidebar({ requests, locale: "en" });
+
+      it("has a tag of its own beside the one that counts the ordinary notes, which leaves it out", () => {
+        const w = row(request("n1", 1), request("n2", 2), report("r3", 3));
+        expect(rows(w)).toEqual(["n1"]);
+        expect(tags(w, "n1")).toEqual([["report", "Away report"], ["note", "Notes ×2"]]);
+        expect(sidebar({ requests: [request("n1", 1), request("n2", 2), report("r3", 3)], locale: "zh" })
+          .findAll('[data-inbox-row="n1"] .inbox-kind').map(tag => tag.text())).toEqual(["离开汇报", "留言 ×2"]);
+        // Both are for the eye; a screen reader hears them once, in words, before the title.
+        for (const tag of w.findAll('[data-inbox-row="n1"] .inbox-kind')) expect(tag.attributes("aria-hidden")).toBe("true");
+        expect(solo(w, "n1").get(".inbox-sr-only").text()).toBe("Away report Notes ×2:");
+      });
+
+      it("stands alone as the row's tag when it is a note's only company or the only note", () => {
+        expect(tags(row(report("r1", 1)), "r1")).toEqual([["report", "Away report"]]);
+        expect(tags(row(report("r1", 1), report("r2", 2)), "r1")).toEqual([["report", "Away reports ×2"]]);
+        // An ordinary note beside one report is "Note", not "Notes ×1".
+        expect(tags(row(request("n1", 1), report("r2", 2)), "n1")).toEqual([["report", "Away report"], ["note", "Note"]]);
+      });
+
+      it("is a lone row's tag with the moon, and a plain note keeps the tag it had", () => {
+        const w = sidebar({ requests: [report("r1", 1), request("n9", 2, { agentSessionId: "s2" })], locale: "zh" });
+        expect(tags(w, "r1")).toEqual([["report", "离开汇报"]]);
+        expect(solo(w, "r1").find(".inbox-kind svg").exists()).toBe(true);
+        expect(tags(w, "n9")).toEqual([["note", "留言"]]);
+        expect(solo(w, "n9").find(".inbox-kind svg").exists()).toBe(false);
+      });
+
+      it("rides with a question as \"+1 away report\", beside the notes that come with it", () => {
+        const askOf = (id: string, sequence: number) => ({ ...question(id, sequence), agentSessionId: "s1" });
+        expect(tags(row(report("r1", 1), askOf("q1", 2)), "q1")).toEqual([["report", "+1 away report"]]);
+        expect(tags(row(request("n1", 1), report("r2", 2), askOf("q1", 3)), "q1")).toEqual([["report", "+1 away report"], ["note", "+1 note"]]);
+        expect(tags(row(report("r1", 1), report("r2", 2), askOf("q1", 3)), "q1")).toEqual([["report", "+2 away reports"]]);
+      });
     });
 
     it("keeps the same Vue row when a first note folds and unfolds", async () => {

@@ -1834,6 +1834,14 @@ mark.popup-find-hit-current,
   background: color-mix(in srgb, var(--note) 6.5%, transparent);
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 26%, transparent);
 }
+/* The report an Agent left when it ended its turn while the user was away (docs/specs/agent-notes.md D22) is a note in
+   amber: its tag and card read the note variables, so overriding them on the marked element is the whole change. The card
+   is a little stronger than a note's so it is not mistaken for one of the progress notes it sits among. */
+[data-away-report] { --note: var(--away); --note-ink: var(--away-ink); }
+.content > .note-message[data-away-report] {
+  background: color-mix(in srgb, var(--note) 9%, transparent);
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--note) 36%, transparent);
+}
 .note-reply-disabled .textarea, .note-reply-disabled .composer-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .note-footer { position: relative; }
 .note-send { min-width: 92px; }

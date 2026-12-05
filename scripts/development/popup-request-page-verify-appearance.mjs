@@ -81,6 +81,41 @@ await withVite(root, base => withChrome(async client => {
     log({ scenario: "full-width question tools and compact note tools", widths, replyGap, lastMargin });
   }
 
+  if (!filter || filter === "away-report") {
+    // The report an Agent left when it ended its turn while the user was away has its own hue (amber) on the card, its head
+    // and the sidebar's tag, and the ordinary notes beside it keep the note hue, in both themes.
+    await motion("reduce");
+    for (const theme of ["light", "dark"]) {
+      await start({ appearance: "", lang: "en", theme, away: "2" });
+      const palette = (selector, properties = ["color", "backgroundColor", "boxShadow"]) => evaluate(`(() => {
+        const style = getComputedStyle(${field(selector)});
+        return ${JSON.stringify(properties)}.map(property => style[property]);
+      })()`);
+      const differs = (report, plain, what) => report.forEach((value, index) => assert.notEqual(value, plain[index], `${theme}: ${what} uses the note palette`));
+      differs(await palette(`${pane} .ng-head[data-note-member="n2"] .note-tag`), await palette(`${pane} .ng-head[data-note-member="n1"] .note-tag`), "the report's tag");
+      const message = id => `${body} > .note-message[data-note-member="${id}"]`;
+      const [card, plainCard] = [await palette(message("n2")), await palette(message("n1"))];
+      assert.notEqual(card[1], plainCard[1], `${theme}: the report's card has the note's fill`);
+      assert.notEqual(card[2], plainCard[2], `${theme}: the report's card has the note's ring`);
+      const hue = await evaluate(`(() => {
+        const read = (el, name) => getComputedStyle(el).getPropertyValue(name).trim();
+        const root = document.documentElement;
+        return {
+          report: read(${field(`${pane} .ng-head[data-note-member="n2"]`)}, "--note"), away: read(root, "--away"),
+          plain: read(${field(`${pane} .ng-head[data-note-member="n1"]`)}, "--note"), note: read(root, "--note"),
+        };
+      })()`);
+      assert.ok(hue.away && hue.note && hue.away !== hue.note, `${theme}: the away hue is not a token of its own: ${JSON.stringify(hue)}`);
+      assert.equal(hue.report, hue.away, `${theme}: the report's card is not the away hue`);
+      assert.equal(hue.plain, hue.note, `${theme}: an ordinary note beside it changed hue`);
+      const tag = kind => `[data-inbox-row="q1"] .inbox-kind[data-kind="${kind}"]`;
+      const edge = ["color", "backgroundColor", "borderTopColor"];
+      differs(await palette(tag("report"), edge), await palette(tag("note"), edge), "the sidebar's tag for the report");
+      if (!filter) await shot(`away-report-en-${theme}-900`);
+      log({ scenario: "away report hue", theme, hue });
+    }
+  }
+
   if (!filter || filter === "arrival") {
     await motion("no-preference");
     await start({ appearance: "", slow: "", lang: "en", theme: "dark" });

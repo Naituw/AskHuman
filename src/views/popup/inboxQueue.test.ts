@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
-import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest } from "./inboxQueue";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, isAwayReport, nextInboxRequest } from "./inboxQueue";
 import { groupPages } from "./requestPageProjection";
-import { note, question, PROJECT } from "./pageProjection.testkit";
+import { awayReport, note, question, PROJECT } from "./pageProjection.testkit";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
   return { requestId: id, project, sequence, lang: "en", source: "Codex", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
@@ -41,6 +41,20 @@ describe("request inbox navigation", () => {
     expect(inboxKind(a)).toBe("ask");
     expect(inboxTitle(note)).toBe("context");
     expect(inboxGroups([c, note, a], [a.project], compareInboxRequests)[0].requests).toEqual([a, note, c]);
+  });
+});
+
+describe("an Agent's away report", () => {
+  it("is a note the daemon marked, and nothing else: not an ordinary note, not a question, not a card that is not a note", () => {
+    expect(isAwayReport(awayReport("r", 1))).toBe(true);
+    expect(inboxKind(awayReport("r", 1))).toBe("note");
+    expect(isAwayReport(note("n", 1))).toBe(false);
+    expect(isAwayReport(question("q", 1))).toBe(false);
+    // The mark means something only on a note: the "Unread report" card of the legacy path is not async and carries none.
+    const legacy = awayReport("l", 1);
+    if (legacy.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    legacy.interaction.request.async = false;
+    expect(isAwayReport(legacy)).toBe(false);
   });
 });
 

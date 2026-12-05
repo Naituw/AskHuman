@@ -311,6 +311,8 @@ mod tests {
         assert_eq!(entry.seq, 1);
         let ask = entry.show.interaction.ask().unwrap();
         assert!(!ask.r#async);
+        // The card of an old report is not a note, so there is nothing to mark.
+        assert!(!ask.away_report);
         assert!(!ask.annotatable);
         assert_eq!(ask.reply_mode, None);
         assert_eq!(ask.message.text, legacy.message.text);
@@ -484,6 +486,8 @@ mod tests {
         assert!(entry.held);
         // A note is never marked annotatable, so a client from before notes cannot annotate its fallback form.
         assert!(entry.request().r#async && !entry.request().annotatable);
+        // The popup and the phone mark the report so it is not taken for a progress note.
+        assert!(entry.request().away_report);
         assert!(entry.coordinator.records_history());
         assert_eq!(state.registry.active_count(), 0);
         assert!(!state.registry.waiting_for_session("session"));

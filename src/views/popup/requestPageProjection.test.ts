@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PopupInboxRequest } from "../../lib/types";
 import { groupPages, type HeldPage, type PageProjection, type PageRow } from "./requestPageProjection";
-import { note, permission, question } from "./pageProjection.testkit";
+import { awayReport, note, permission, question } from "./pageProjection.testkit";
 
 const projectOrder = (requests: readonly PopupInboxRequest[]) => [...new Set(requests.map(r => r.project))];
 const unmarked = { visited: new Set<string>(), drafts: new Set<string>(), secondary: new Set<string>() };
@@ -92,6 +92,16 @@ function expectIndexes(pending: readonly PopupInboxRequest[], projection: PagePr
 }
 
 describe("page projection", () => {
+  it("counts the away reports among a row's notes without taking them out of the notes", () => {
+    const [folded] = groupedRows([note("n1", 1), awayReport("r2", 2), awayReport("r3", 3)]);
+    expect([folded.noteCount, folded.reportCount]).toEqual([3, 2]);
+    const [mixed] = rows(project([awayReport("r1", 1), note("n2", 2), question("q1", 3)]));
+    expect([mixed.noteCount, mixed.reportCount]).toEqual([2, 1]);
+    // A question is not a report, and a row of ordinary notes has none.
+    expect(rows(project([question("q9", 1)]))[0].reportCount).toBe(0);
+    expect(groupedRows([note("n1", 1), note("n2", 2)])[0].reportCount).toBe(0);
+  });
+
   it("separates sort point, representative and face", () => {
     const n1 = note("a-note", 2, { agentSessionTitle: "First", createdAtMs: 50 });
     const n2 = note("b-note", 2, { agentSessionTitle: "Latest note", createdAtMs: 2 });

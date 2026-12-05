@@ -146,6 +146,21 @@ describe("a session's notes as one page", () => {
     expect(reply("n3").parentElement).toBe(content);
   });
 
+  it("marks the card of an Agent's away report on the page: its head and message say so, the other cards keep the plain tag", async () => {
+    const report = noteRequest("n3");
+    if (report.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    report.interaction.request.awayReport = true;
+    items = [noteRequest("n1"), noteRequest("n2"), report];
+    await mountInbox();
+    expect(cards()).toEqual(["n1", "n2", "n3"]);
+    const marked = (id: string) => [".ng-head", ".note-message"].map(selector => memberRoot(id, selector)!.hasAttribute("data-away-report"));
+    expect(marked("n3")).toEqual([true, true]);
+    expect(marked("n1")).toEqual([false, false]);
+    expect(marked("n2")).toEqual([false, false]);
+    expect(memberRoot("n3", ".ng-head")!.querySelector(".note-tag")!.textContent!.trim()).toBe("Away report");
+    expect(memberRoot("n1", ".ng-head")!.querySelector(".note-tag")!.textContent!.trim()).toBe("Note");
+  });
+
   it("does not group notes of another session, or a note without a session", async () => {
     items = [noteRequest("n1"), noteRequest("n2"), noteRequest("other", "s2", 4), noteRequest("n3", null, 5)];
     await mountInbox();

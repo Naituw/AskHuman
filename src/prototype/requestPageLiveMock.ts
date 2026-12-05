@@ -17,6 +17,8 @@ export interface LiveParams {
   company: boolean;
   /** The notes (by number) whose session is idle: a reply to them has to wake the Agent. */
   wake: number[];
+  /** The notes (by number) that are an Agent's away report; the page's own mocks leave it out. */
+  away?: number[];
 }
 
 export function readLiveParams(search: string = location.search): LiveParams {
@@ -29,6 +31,7 @@ export function readLiveParams(search: string = location.search): LiveParams {
     files: q.get("files") === "1",
     company: q.get("company") === "1",
     wake: (q.get("wake") ?? "").split(",").map(Number).filter(Number.isFinite),
+    away: (q.get("away") ?? "").split(",").map(Number).filter(Number.isFinite),
   };
 }
 
@@ -54,14 +57,14 @@ function files(id: string) {
   return ["report.md", "details.txt"].map(name => ({ name, path: `/tmp/${id}/${name}`, size: 2048, isImage: false }));
 }
 
-export function makeNote(index: number, params: Pick<LiveParams, "long" | "files"> & Partial<Pick<LiveParams, "wake">>, session: string | null = SESSION): PopupInboxRequest {
+export function makeNote(index: number, params: Pick<LiveParams, "long" | "files"> & Partial<Pick<LiveParams, "wake" | "away">>, session: string | null = SESSION): PopupInboxRequest {
   const id = `n${index}`;
   return {
     requestId: id, sequence: index, project: PROJECT, source: "Codex", lang: "zh", createdAtMs: Date.now() - (60 - index) * 40_000,
     agentKind: "codex", agentSessionId: session, agentSessionTitle: "重构配对接口的超时处理",
     interaction: { type: "ask", request: {
       id, isMarkdown: true, async: true, replyMode: params.wake?.includes(index) ? "wake" : "interject", selectOnly: true, single: true, outputFormat: "json",
-      annotatable: false,
+      annotatable: false, ...(params.away?.includes(index) ? { awayReport: true } : {}),
       message: { text: noteText(index, params.long), files: params.files && index === 2 ? files(id) : [] },
       questions: [{ message: "", predefinedOptions: [{ text: "已收到", recommended: false }] }],
     } },

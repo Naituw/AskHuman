@@ -103,6 +103,12 @@ pub struct AskRequest {
     /// The daemon only supplies a reply mode for notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_mode: Option<ReplyMode>,
+    /// The note is the report an Agent left when it ended its turn while the user was away, saved by
+    /// the daemon (`docs/specs/away-completion-guidance.md` §9). The popup and the phone mark it so it is
+    /// not taken for a progress note. Only the daemon sets it; sent only when true, so a peer that predates
+    /// the field shows an ordinary note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away_report: bool,
     /// The question's todo options are the project's live queue, not a snapshot taken when the
     /// request was made (`docs/specs/todo-list-actions.md` D10). What's next questions are live
     /// queues too and say so with `whats_next`; this marks a Stop confirmation that has a project.
@@ -179,6 +185,7 @@ impl AskRequest {
             whats_next: false,
             r#async: false,
             reply_mode: None,
+            away_report: false,
             todo_queue: false,
             escalated: None,
             quick_reply: true,
@@ -973,6 +980,26 @@ mod tests {
         let note = serde_json::to_value(&ask).unwrap();
         assert_eq!(note["async"], true);
         assert!(serde_json::from_value::<AskRequest>(note).unwrap().r#async);
+    }
+
+    #[test]
+    fn away_report_uses_the_wire_key_only_when_true() {
+        let mut ask = AskRequest::new(MessagePrompt::default(), Vec::new(), false);
+        let ordinary = serde_json::to_value(&ask).unwrap();
+        assert!(ordinary.get("awayReport").is_none());
+        assert!(
+            !serde_json::from_value::<AskRequest>(ordinary)
+                .unwrap()
+                .away_report
+        );
+        ask.away_report = true;
+        let report = serde_json::to_value(&ask).unwrap();
+        assert_eq!(report["awayReport"], true);
+        assert!(
+            serde_json::from_value::<AskRequest>(report)
+                .unwrap()
+                .away_report
+        );
     }
 
     #[test]

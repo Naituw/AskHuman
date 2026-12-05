@@ -85,7 +85,8 @@ export default {
       dropToQuestion: "松手添加到第 {n} 题", dropToRequest: "松手添加到当前请求", dropToNote: "松手添加到这条留言",
       dropAdded: "已添加 {n} 个文件到「{title}」", dropAddedQuestion: "已添加 {n} 个文件到「{title}」的第 {q} 题",
       dropFailed: "无法把文件添加到「{title}」",
-      kind: { ask: "提问", permission: "权限", stop: "结束确认", note: "留言" },
+      kind: { ask: "提问", permission: "权限", stop: "结束确认", note: "留言", report: "离开汇报" },
+      reportGroup: "离开汇报 ×{n}", reportWithAsk: "+{n} 离开汇报",
       recovered: "作答窗口已重新打开，请检查未提交的内容。",
       ended: "上一条请求已结束", submitError: "发送未完成，请重试：{message}",
       closeTitle: "如何处理等待回答的请求？", continue: "继续回答", cancelCurrent: "取消当前请求", cancelAll: "取消全部待答请求", cancelOne: "取消此请求",
@@ -94,6 +95,7 @@ export default {
     },
     note: {
       tag: "留言 · 无需回复",
+      awayTag: "离开汇报 · 无需回复", awayCardTag: "离开汇报",
       placeholder: "回复这条留言",
       received: "已收到", interject: "插话", wake: "唤醒",
       wakeTitle: "重新唤醒 Agent？",

@@ -12,7 +12,13 @@ const PREFIX: &str = "note/";
 
 /// Both owned prefixes bypass lifecycle updates. Presentation still uses the stored async flag.
 pub(in crate::daemon) fn is_note(id: Option<&str>) -> bool {
-    id.is_some_and(|id| id.starts_with(PREFIX) || id.starts_with(super::cursor_reports::PREFIX))
+    id.is_some_and(|id| id.starts_with(PREFIX)) || is_away_report(id)
+}
+
+/// A note saved as an Agent's away report keeps the report's own identity prefix, so a report stored
+/// before the popup could mark it is marked as soon as it is presented again.
+pub(in crate::daemon) fn is_away_report(id: Option<&str>) -> bool {
+    id.is_some_and(|id| id.starts_with(super::cursor_reports::PREFIX))
 }
 
 fn is_submission(task: &TaskRequest) -> bool {
@@ -414,6 +420,23 @@ mod tests {
         assert!(is_note(Some("cursor-away-report/original")));
         assert!(!is_note(Some("native:ordinary")));
         assert!(!is_note(None));
+    }
+
+    #[test]
+    fn only_the_report_prefix_marks_an_away_report() {
+        assert!(is_away_report(Some("cursor-away-report/original")));
+        assert!(!is_away_report(Some("note/original")));
+        assert!(!is_away_report(Some("native:ordinary")));
+        assert!(!is_away_report(None));
+    }
+
+    #[test]
+    fn a_progress_note_is_not_marked_as_an_away_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let note = card(&state, AgentKind::Cursor, "session");
+        assert!(note.request().r#async);
+        assert!(!note.request().away_report);
     }
 
     const RECEIPT: &str = concat!(

@@ -10,6 +10,11 @@ export interface AskRequest {
   questions: Question[];
   async?: boolean;
   replyMode?: NoteReplyMode;
+  /**
+   * The note is the report an Agent left when it ended its turn while the user was away (docs/specs/away-completion-guidance.md §9);
+   * the popup marks it so it is not taken for a progress note. Absent = an ordinary note or question.
+   */
+  awayReport?: boolean;
   /** 严格选择：禁用自由文本 / 回复附件，只能勾选预设项（全局）。 */
   selectOnly: boolean;
   /** 单选：每题恰好一个选择（默认多选，全局）。 */
