@@ -920,7 +920,7 @@ export default {
         agentCaption: "把下面这段发给你的 Agent：",
         agentCopy: "复制",
         agentCopied: "已复制",
-        agentPrompt: "请帮我配置 AskHuman 的 iOS App 渠道。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        agentPrompt: "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
         stepsTitle: "设置步骤",
         stepsDone: "已完成",
         stepsShow: "查看设置步骤",

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // Paired Mac peers, daemon-owned 24h invites, join input, and pending approval decisions
 // (docs/specs/mac-multiplex.md §7.3). Closing Settings never cancels active 24h Mac invites.
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { IosMacClaim, IosMacPeer } from "../../lib/types";
+import IosAgentBox from "./IosAgentBox.vue";
 import { injectIosChannel } from "./iosChannelContext";
 
 const { t } = useI18n();
+const agentOpen = ref(false);
 const {
   state,
   now,
@@ -82,6 +84,14 @@ function peerMeta(peer: IosMacPeer): string {
       <button
         class="btn"
         type="button"
+        data-testid="mac-agent-toggle"
+        @click="agentOpen = !agentOpen"
+      >
+        {{ t("settings.channels.ios.agentButton") }}
+      </button>
+      <button
+        class="btn"
+        type="button"
         :disabled="macInviteBusy || !state"
         data-testid="mac-invite-create"
         @click="createMacInvite"
@@ -89,6 +99,7 @@ function peerMeta(peer: IosMacPeer): string {
         {{ macInviteBusy ? t("settings.channels.ios.mac.inviteCreating") : t("settings.channels.ios.mac.inviteButton") }}
       </button>
     </div>
+    <IosAgentBox v-if="agentOpen" />
     <p class="ios-subdesc">{{ t("settings.channels.ios.mac.desc") }}</p>
 
     <p v-if="macNotice" class="result" :class="macNotice.kind === 'error' ? 'err' : 'ok'" data-testid="mac-notice">
