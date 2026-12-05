@@ -329,6 +329,11 @@ impl AgentRegistry {
                     continue;
                 }
             }
+            // Re-probe previously unrecognized terminals on daemon restart so newly supported
+            // terminals take effect for live sessions without losing in-memory caching.
+            if rec.terminal.as_deref() == Some("other") {
+                rec.terminal = None;
+            }
             inner.active.push(rec);
         }
         for mut rec in parsed.ended {
@@ -1523,7 +1528,7 @@ impl AgentRegistry {
                 .to_string(),
                 pending_interject: false,
                 focusable: match r.terminal.as_deref() {
-                    Some("apple-terminal") | Some("iterm2") => r.pid.is_some(),
+                    Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
                     Some("windows-terminal") => r.launch_id.is_some(),
                     _ => false,
                 },

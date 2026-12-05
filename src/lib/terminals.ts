@@ -3,6 +3,7 @@
 export const SUPPORTED_TERMINALS = new Set<string>([
   "apple-terminal",
   "iterm2",
+  "rex",
   "windows-terminal",
 ]);
 
