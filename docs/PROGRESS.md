@@ -12,17 +12,6 @@
 - [ ] 在后续本来就需要升 `PROTOCOL_VERSION` 的改动中顺带清理历史 IPC 变体（`ClientMsg::GuiHello`、`ClientMsg::GuiWarmReady`、`ClientOperation::Popup` / `WarmPopup` 等），不为此单独升协议号。
 - [ ] 移除 `GeneralTab.vue` 中的一次性迁移提示与 `PopupChannelConfig.window_mode`（改为静默忽略未知字段或保留 serde 默认忽略）。
 
-## 待补验：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）队列交接（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
-
-2026-12-05 按 [`docs/specs/codex-desktop-session-integration.md`](specs/codex-desktop-session-integration.md) 与 [`docs/plans/codex-desktop-queue-handoff.md`](plans/codex-desktop-queue-handoff.md) 完成实现、独立只读评审修复及 macOS 全项真机验收（`0534e504`）：
-- 已验证：
-  - `AskHuman doctor` 恢复 `route=desktop preference=desktop transport=queue`；
-  - 常规创建与空闲续聊（`01a245a4`）：`Operation::Create` 3.43s 返回 `accepted`/`opened: true`，保留模型/权限设置；已加载会话的空闲 `Operation::Send` 0.13s 返回 `queued`/`opened: false`（不抢焦点）并由桌面 watcher 自动执行完成（`E2E_SEND_OK`）；
-  - 冷启动与连续双任务（`01a245b2-886b` / `01a245b2-96e7`）：完全退出 `ChatGPT.app` 后并发建 2 条任务，Task 1 冷启动拉起并完成 `COLD_1_OK`，Task 2 等 5s 未落定后主动保护首条深链返回 `opened: false`，同 ID 重试复用原 `queuedSubmissionId`（0 重复入队）2.60s 返回 `accepted` 并完成 `COLD_2_OK`；
-  - 非 YOLO 真实命令审批（`01a245bc`）：`approval_policy=on-request` + `sandbox_policy=read-only`，`exec_command` 触发一次 `AskHuman __permission-hook codex` 审批卡（无双弹窗），批准后立即执行创建 `approved.txt`。
-- 剩余项（推送后 CI 过关即可删除本节）：
-  - [ ] Windows 平台 CI 编译与单测确认（`#[cfg]` 路径与本地队列 SQLite / 锁行为）。
-
 ## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——已随 v0.18.3 作为实验开关（默认关闭）发布，一部分真实环境没验
 
 2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起（关掉弹窗窗口也算已读），有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 8 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。

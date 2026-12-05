@@ -2,13 +2,15 @@
 //! Queueing is deliberately unavailable: 0.163 cannot bind an idle submission atomically to
 //! the failed result, and its ordinary turn/start can steer a different, newly active turn.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use serde_json::json;
 use serde_json::Value;
 #[cfg(unix)]
@@ -126,14 +128,12 @@ impl Proxy {
     }
 }
 
-#[cfg(not(unix))]
-#[derive(Default)]
-pub struct Observer;
-
-#[cfg(unix)]
 #[derive(Default)]
 pub struct Observer {
+    #[cfg(unix)]
     proxy: Option<(PathBuf, Proxy)>,
+    #[cfg(not(unix))]
+    _private: (),
 }
 
 impl Observer {
