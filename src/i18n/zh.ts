@@ -34,7 +34,7 @@ export default {
     noneDetected: "暂时无法启动：未检测到 Desktop App 和 Codex CLI",
     noneDetectedReason: "未检测到 Desktop App 和 Codex CLI",
     reasonSeparator: "；",
-    reasons: {"appNotDetected": "未检测到 Desktop App", "appRuntimeMissing": "Desktop App 的内置运行程序不可用", "appDataUnavailable": "Desktop App 的本地数据不可用", "cliNotDetected": "未检测到 Codex CLI", "cliTrackingDisabled": "CLI 的生命周期追踪未启用", "cliTrackingNeedsUpdate": "CLI 的生命周期追踪需要更新", "cliTrackingNotConfigured": "CLI 的生命周期追踪未配置", "cliIntegrationNotConfigured": "CLI 的 AskHuman 集成未配置", "terminalUnavailable": "系统终端不可用", "unsupportedPlatform": "当前平台不支持此运行方式", "integrationDisabled": "Codex 集成未启用"},
+    reasons: {"appNotDetected": "未检测到 Desktop App", "appRuntimeMissing": "Desktop App 的内置运行程序不可用", "appDataUnavailable": "Desktop App 的本地数据不可用", "appIpcUnavailable": "当前 Desktop App 版本未开放本地 IPC 控制", "cliNotDetected": "未检测到 Codex CLI", "cliTrackingDisabled": "CLI 的生命周期追踪未启用", "cliTrackingNeedsUpdate": "CLI 的生命周期追踪需要更新", "cliTrackingNotConfigured": "CLI 的生命周期追踪未配置", "cliIntegrationNotConfigured": "CLI 的 AskHuman 集成未配置", "terminalUnavailable": "系统终端不可用", "unsupportedPlatform": "当前平台不支持此运行方式", "integrationDisabled": "Codex 集成未启用"},
     launchNote: "提交后将在 Desktop App 中打开新会话并执行任务。",
     "preference": "默认运行方式",
     "preferApp": "优先 Desktop App",

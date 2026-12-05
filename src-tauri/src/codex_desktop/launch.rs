@@ -11,7 +11,7 @@ pub fn integration_enabled() -> bool {
 }
 
 pub fn available(config: &Config) -> bool {
-    integration_enabled() && runtime::detect(config).is_ok()
+    integration_enabled() && runtime::inspect_for_control(config).is_ok()
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -53,7 +53,7 @@ pub fn launch_status(force: bool) -> LaunchStatus {
     let desktop_reason = if !integrated {
         Some(UnavailableReason::IntegrationDisabled)
     } else {
-        runtime::inspect(&config).err()
+        runtime::inspect_for_control(&config).err()
     };
     let lifecycle = agent_lifecycle::status(AgentKind::Codex);
     let terminal_reason = cli_unavailable_reason(
@@ -166,6 +166,7 @@ pub enum UnavailableReason {
     AppNotDetected,
     AppRuntimeMissing,
     AppDataUnavailable,
+    AppIpcUnavailable,
     CliNotDetected,
     CliTrackingDisabled,
     CliTrackingNeedsUpdate,
@@ -184,6 +185,10 @@ impl UnavailableReason {
             (Self::AppRuntimeMissing, Lang::En) => "Desktop App’s bundled runtime is unavailable",
             (Self::AppDataUnavailable, Lang::Zh) => "Desktop App 的本地数据不可用",
             (Self::AppDataUnavailable, Lang::En) => "Desktop App’s local data is unavailable",
+            (Self::AppIpcUnavailable, Lang::Zh) => "当前 Desktop App 版本未开放本地 IPC 控制",
+            (Self::AppIpcUnavailable, Lang::En) => {
+                "This Desktop App version does not expose local IPC control"
+            }
             (Self::CliNotDetected, Lang::Zh) => "未检测到 Codex CLI",
             (Self::CliNotDetected, Lang::En) => "Codex CLI was not detected",
             (Self::CliTrackingDisabled, Lang::Zh) => "CLI 的生命周期追踪未启用",
@@ -330,5 +335,39 @@ mod tests {
         status.target = Some(LaunchTarget::Desktop);
         status.desktop_reason = None;
         assert_eq!(status.description(Lang::Zh), "新任务将使用 Desktop App");
+    }
+
+    #[test]
+    fn missing_app_ipc_explains_cli_fallback_and_failure_in_both_languages() {
+        let mut status = LaunchStatus {
+            preference: LaunchTarget::Desktop,
+            target: select_target(LaunchTarget::Desktop, false, true),
+            desktop_available: false,
+            terminal_available: true,
+            integrated: true,
+            desktop_reason: Some(UnavailableReason::AppIpcUnavailable),
+            terminal_reason: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["desktopReason"],
+            "appIpcUnavailable"
+        );
+        assert_eq!(
+            status.description(Lang::Zh),
+            "新任务将使用 CLI（当前 Desktop App 版本未开放本地 IPC 控制）"
+        );
+        assert_eq!(
+            status.description(Lang::En),
+            "New tasks will use CLI (This Desktop App version does not expose local IPC control)"
+        );
+
+        status.target = select_target(LaunchTarget::Desktop, false, false);
+        status.terminal_available = false;
+        status.terminal_reason = Some(UnavailableReason::CliNotDetected);
+        assert_eq!(
+            status.description(Lang::Zh),
+            "暂时无法启动：当前 Desktop App 版本未开放本地 IPC 控制；未检测到 Codex CLI"
+        );
+        assert_eq!(status.description(Lang::En), "Unable to start: This Desktop App version does not expose local IPC control; Codex CLI was not detected");
     }
 }

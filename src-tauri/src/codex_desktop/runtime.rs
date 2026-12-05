@@ -23,6 +23,80 @@ pub fn detect(config: &Config) -> Result<Installation, String> {
     inspect(config).map_err(|reason| reason.text(crate::i18n::Lang::En).to_string())
 }
 
+// The legacy IPC router was removed in this release (openai/codex#64378 and #63037).
+const IPC_REMOVED_MIN_VERSION: (u64, u64, u64) = (26, 1117, 31558);
+
+pub fn detect_for_control(config: &Config) -> Result<Installation, String> {
+    inspect_for_control(config).map_err(|reason| reason.text(crate::i18n::Lang::En).to_string())
+}
+
+pub fn inspect_for_control(config: &Config) -> Result<Installation, UnavailableReason> {
+    let installation = inspect(config)?;
+    #[cfg(unix)]
+    if std::os::unix::net::UnixStream::connect(&installation.socket).is_ok() {
+        return Ok(installation);
+    }
+    if bundle_version(&installation.app.join("Contents/Info.plist"))
+        .is_some_and(|version| version >= IPC_REMOVED_MIN_VERSION)
+    {
+        return Err(UnavailableReason::AppIpcUnavailable);
+    }
+    Ok(installation)
+}
+
+fn bundle_version(plist: &Path) -> Option<(u64, u64, u64)> {
+    let bytes = std::fs::read(plist).ok()?;
+    if bytes.starts_with(b"bplist") {
+        let output = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleShortVersionString"])
+            .arg(plist)
+            .output()
+            .ok()?;
+        return if output.status.success() {
+            parse_version(std::str::from_utf8(&output.stdout).ok()?)
+        } else {
+            None
+        };
+    }
+    let xml = std::str::from_utf8(&bytes).ok()?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(xml, options).ok()?;
+    let dict = doc.root_element().first_element_child()?;
+    let key = dict.children().find(|node| {
+        node.has_tag_name("key")
+            && node
+                .text()
+                .is_some_and(|text| text.trim() == "CFBundleShortVersionString")
+    })?;
+    let value = key.next_sibling_element()?;
+    if value.has_tag_name("string") {
+        parse_version(value.text()?)
+    } else {
+        None
+    }
+}
+
+fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let version = version.trim();
+    if !version
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    for part in parts {
+        part.parse::<u64>().ok()?;
+    }
+    Some((major, minor, patch))
+}
+
 pub fn inspect(config: &Config) -> Result<Installation, UnavailableReason> {
     if !cfg!(target_os = "macos") {
         return Err(UnavailableReason::UnsupportedPlatform);
@@ -658,6 +732,124 @@ fn create_or_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const VERSION_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleShortVersionString</key>
+
+    <string>
+        26.1120.50957
+    </string>
+</dict></plist>"#;
+
+    #[test]
+    fn bundle_version_reads_xml_with_whitespace_and_tolerates_missing_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("Info.plist");
+        assert_eq!(bundle_version(&plist), None);
+        std::fs::write(&plist, VERSION_PLIST).unwrap();
+        assert_eq!(bundle_version(&plist), Some((26, 1120, 50957)));
+        std::fs::write(
+            &plist,
+            VERSION_PLIST.replace("ShortVersionString", "Version"),
+        )
+        .unwrap();
+        assert_eq!(bundle_version(&plist), None);
+        std::fs::write(
+            &plist,
+            VERSION_PLIST.replace("<string>", "<key>Other</key><string>"),
+        )
+        .unwrap();
+        assert_eq!(bundle_version(&plist), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn bundle_version_reads_binary_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("Info.plist");
+        std::fs::write(&plist, VERSION_PLIST).unwrap();
+        assert!(Command::new("/usr/bin/plutil")
+            .args(["-convert", "binary1"])
+            .arg(&plist)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(bundle_version(&plist), Some((26, 1120, 50957)));
+    }
+
+    #[test]
+    fn bundle_version_comparison_uses_numeric_components() {
+        for (version, removed) in [
+            ("26.1111.21308", false),
+            ("26.1117.31557", false),
+            ("26.1117.31558", true),
+            ("26.1120.50957", true),
+            ("26.1201.41126", true),
+        ] {
+            assert_eq!(
+                parse_version(version).unwrap() >= IPC_REMOVED_MIN_VERSION,
+                removed
+            );
+        }
+        assert_eq!(parse_version("26.1117"), Some((26, 1117, 0)));
+        assert_eq!(parse_version("26.1117.31558.1"), Some((26, 1117, 31558)));
+        assert_eq!(parse_version("26.1117.31558.beta"), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn control_requires_legacy_ipc_or_a_live_socket_but_open_only_needs_installation() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let app = dir.path().join("ChatGPT.app");
+        let home = dir.path().join("codex");
+        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        std::fs::write(app.join("Contents/Resources/codex"), "test runtime").unwrap();
+        std::fs::create_dir_all(home.join("ipc")).unwrap();
+        let config = Config {
+            app_path: app.to_string_lossy().into_owned(),
+            codex_home: home.to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        let plist = app.join("Contents/Info.plist");
+        assert!(inspect_for_control(&config).is_ok());
+        std::fs::write(
+            &plist,
+            VERSION_PLIST.replace("26.1120.50957", "26.1111.21308"),
+        )
+        .unwrap();
+        assert!(inspect_for_control(&config).is_ok());
+        std::fs::write(&plist, VERSION_PLIST).unwrap();
+
+        let socket = inspect(&config).unwrap().socket;
+        assert_eq!(
+            inspect_for_control(&config).err(),
+            Some(UnavailableReason::AppIpcUnavailable)
+        );
+        // Bind and close a stale socket in a child process so concurrent test spawns
+        // cannot hold the listener fd open across drop().
+        assert!(Command::new("python3")
+            .args([
+                "-c",
+                "import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()",
+            ])
+            .arg(&socket)
+            .status()
+            .unwrap()
+            .success());
+        assert!(socket.exists());
+        assert_eq!(
+            inspect_for_control(&config).err(),
+            Some(UnavailableReason::AppIpcUnavailable)
+        );
+        std::fs::remove_file(&socket).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        assert_eq!(inspect_for_control(&config).unwrap().socket, socket);
+        drop(listener);
+    }
 
     fn settings() -> ModelSettings {
         ModelSettings {

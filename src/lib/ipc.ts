@@ -875,7 +875,7 @@ export type CodexDesktopOperation = {op: "status"} | {op: "open"; sessionId?: st
 export const codexDesktop = <T = Record<string, unknown>>(operation: CodexDesktopOperation) => invoke<T>("codex_desktop", {operation});
 export const codexDesktopAttachments = (filePaths: string[], pastedImages: import("./types").ImageAttachment[]) => invoke<string[]>("codex_desktop_attachments", {filePaths, pastedImages});
 
-export type CodexUnavailableReason = "appNotDetected" | "appRuntimeMissing" | "appDataUnavailable" | "cliNotDetected" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "cliIntegrationNotConfigured" | "terminalUnavailable" | "unsupportedPlatform" | "integrationDisabled";
+export type CodexUnavailableReason = "appNotDetected" | "appRuntimeMissing" | "appDataUnavailable" | "appIpcUnavailable" | "cliNotDetected" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "cliIntegrationNotConfigured" | "terminalUnavailable" | "unsupportedPlatform" | "integrationDisabled";
 export interface CodexLaunchStatus {
   preference: "desktop" | "terminal";
   target: "desktop" | "terminal" | null;

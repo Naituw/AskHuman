@@ -97,3 +97,24 @@ it("ends detection feedback on failure instead of leaving stale results or an in
   expect(wrapper.get('[role="status"]').text()).toBe("Unable to complete detection");
   expect(wrapper.get('[role="alert"]').text()).toContain("unavailable");
 });
+
+it("explains when the installed Desktop App version does not expose local IPC control", async () => {
+  api.status.mockResolvedValue({
+    preference: "desktop",
+    target: "terminal",
+    desktopAvailable: false,
+    terminalAvailable: true,
+    integrated: true,
+    desktopReason: "appIpcUnavailable",
+    terminalReason: null,
+  });
+  await mountRow();
+  expect(wrapper.get('[role="status"]').text()).toBe(
+    "New tasks will use CLI (This Desktop App version does not expose local IPC control)",
+  );
+  i18n.global.locale.value = "zh";
+  await flushPromises();
+  expect(wrapper.get('[role="status"]').text()).toBe(
+    "新任务将使用 CLI（当前 Desktop App 版本未开放本地 IPC 控制）",
+  );
+});
