@@ -14,11 +14,13 @@
 
 ## 待补验：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）队列交接（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
 
-2026-12-05 按 [`docs/specs/codex-desktop-session-integration.md`](specs/codex-desktop-session-integration.md) 与 [`docs/plans/codex-desktop-queue-handoff.md`](plans/codex-desktop-queue-handoff.md) 完成全部实现、独立高强度只读评审修复及本机安装验收（详见主分支提交与规格文档）：
-- 已验证：`AskHuman doctor` 恢复 `route=desktop preference=desktop transport=queue`；真实 `ChatGPT.app 26.1120.50957`（`gpt-6-luna`）实测 `Operation::Create` 在 3.43s 内完成建线 → 独立入队 → 深链打开 → rollout `client_id` 关联（`status: "accepted"`, `opened: true`），完整保留 `model` / `effort` / 非 YOLO 权限策略，AskHuman Hook 自动捕获状态与完成态；已加载会话的空闲 `Operation::Send` 0.13s 入队并因 `thread-writer-locks/<id>.lock` 跳过深链打开（`opened: false`，不抢焦点）；运行中会话无旧 `ipc.sock` 时走 `PreToolUse` Hook 插话且控制台停止按钮按 `desktop.canInterrupt` 门控。
-- 剩余手动验收项（完成后可删除本节）：
-  - [ ] 冷启动验收：完全退出 `ChatGPT.app` 后触发单条任务创建，以及连续快速发起 2 条任务确认导航串行化不丢首条深链。
-  - [ ] 非 YOLO 真实命令审批弹窗视觉验收（确认仅触发一次审批，无双弹窗）。
+2026-12-05 按 [`docs/specs/codex-desktop-session-integration.md`](specs/codex-desktop-session-integration.md) 与 [`docs/plans/codex-desktop-queue-handoff.md`](plans/codex-desktop-queue-handoff.md) 完成实现、独立只读评审修复及 macOS 全项真机验收（`0534e504`）：
+- 已验证：
+  - `AskHuman doctor` 恢复 `route=desktop preference=desktop transport=queue`；
+  - 常规创建与空闲续聊（`01a245a4`）：`Operation::Create` 3.43s 返回 `accepted`/`opened: true`，保留模型/权限设置；已加载会话的空闲 `Operation::Send` 0.13s 返回 `queued`/`opened: false`（不抢焦点）并由桌面 watcher 自动执行完成（`E2E_SEND_OK`）；
+  - 冷启动与连续双任务（`01a245b2-886b` / `01a245b2-96e7`）：完全退出 `ChatGPT.app` 后并发建 2 条任务，Task 1 冷启动拉起并完成 `COLD_1_OK`，Task 2 等 5s 未落定后主动保护首条深链返回 `opened: false`，同 ID 重试复用原 `queuedSubmissionId`（0 重复入队）2.60s 返回 `accepted` 并完成 `COLD_2_OK`；
+  - 非 YOLO 真实命令审批（`01a245bc`）：`approval_policy=on-request` + `sandbox_policy=read-only`，`exec_command` 触发一次 `AskHuman __permission-hook codex` 审批卡（无双弹窗），批准后立即执行创建 `approved.txt`。
+- 剩余项（推送后 CI 过关即可删除本节）：
   - [ ] Windows 平台 CI 编译与单测确认（`#[cfg]` 路径与本地队列 SQLite / 锁行为）。
 
 ## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——已随 v0.18.3 作为实验开关（默认关闭）发布，一部分真实环境没验
