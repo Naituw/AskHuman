@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const sourceDirectories = [
   "src", "public", "scripts", "src-tauri/src", "src-tauri/resources",
@@ -91,7 +91,8 @@ export function recordBuild(root, binary, before) {
   return value;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves symlinks for the entry module, so compare real paths (a worktree under /tmp is behind a symlink).
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [operation, root, binary, before] = process.argv.slice(2);
     if (operation === "snapshot" && root) console.log(sourceFingerprint(root));
