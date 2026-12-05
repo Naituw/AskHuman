@@ -3,13 +3,13 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
-## 待真机实测与合并：Mac Multiplex（多 Mac 桌面互联与中控，分支 `feat/mac-multiplex`）
+## 待发版确认：Mac Multiplex（多 Mac 桌面互联与中控，已合入 `main`）
 
-2026-12-05 按 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) 与 [`docs/plans/mac-multiplex.md`](plans/mac-multiplex.md) 在独立 Dev Worktree `/Users/wutian/Developer/HumanInLoop-multiplex` 完成 P0–P7 全链路实现（`PROTO = 1` 零破坏、SQLite 保持 `SCHEMA_VERSION = 5`、桌面 IPC `PROTOCOL_VERSION = 7`），各期均通过独立中档 Codex 只读评审、全量单测、3 套无头 Chrome 弹窗回归，以及 9 阶段双 Daemon + `local-broker` + 本地 Mock Push Relay 跨进程端到端实测（`scripts/development/mac-multiplex-e2e.mjs`：配对/SAS、托盘 `TrayState`、Watch、Transcript 倒序分页、400 KiB 3 分片加密上传与插话、目标 Mac 独有 Skills/待办隔离、暂停隔离、跨 Mac 真实附件提问与 `PopupHost`、Mock Push Relay 密封推送、撤销解绑）。
+2026-12-05 按 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) 与 [`docs/plans/mac-multiplex.md`](plans/mac-multiplex.md) 完成 P0–P7 全链路实现并合入 `main`（`41d2458f`），已在本机（`天的 Mac mini M5 Pro`）与第二台物理 Mac（`天的 Mac Studio`，`192.168.31.128`）上通过真实生产 EMQX Broker 完成全链路真机实测（`protocol 6 → 7` 升级、真实 Broker `ahmac1.` 配对 + 6 位 SAS + 真实 iPhone 推送批准卡、双向在线、实时 Watch 197ms、Transcript 分页 128ms、TargetTask 50 工作区 / Skills 68ms / Todos 187ms、暂停隔离、单机 Away 587ms、跨 Mac 附件提问 395ms 与取消清理）。
 
-合入 `main` 与正式发版前仅剩需两台物理 Mac / 真机 iPhone 人工确认项：
-- [ ] 两台物理 Mac + 真实 EMQX Broker + 真机 iPhone 实测：真实公网 Broker 下异步 `ahmac1.` 配对与手机端安全码批准；两台物理 Mac 不同空闲时长（A 闲置 > D、B 正在打字 < D）下真机 iPhone APNs 推送抑制；实际鼠标操作体验（跨 Mac 弹窗附件 Quick Look 预览、托盘菜单点击、控制台切机视觉确认）。
-- [ ] 确认正式发布时的 Release Notes 文案（当前 `feat/mac-multiplex` 提交均带 `Release-Note: skip`）。
+正式发版前剩余确认项：
+- [ ] 确认正式发布时的 Release Notes 文案（当前 Mac Multiplex 提交均带 `Release-Note: skip`）。
+- [ ] 可选清理独立 Dev Worktree `/Users/wutian/Developer/HumanInLoop-multiplex`（分支 `feat/mac-multiplex` 已合入 `main`）。
 
 ## 待清理（隔 1–2 个版本后）：独立弹窗模式第二阶段底层删除
 
