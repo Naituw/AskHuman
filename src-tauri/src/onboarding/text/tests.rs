@@ -1277,7 +1277,7 @@ fn the_agent_option_prints_the_prompt_and_changes_nothing() {
     assert_eq!(code, 0, "{:?}", io.noted);
     // The prompt of the settings card, a line to a line, so it copies cleanly.
     for line in [
-        "Please set up AskHuman's iOS App channel. First run:",
+        "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:",
         "AskHuman channel ios --agent-guide",
         "Then follow the steps it prints.",
     ] {
@@ -1332,7 +1332,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         "{said}"
     );
     for line in [
-        "请帮我配置 AskHuman 的 iOS App 渠道。先运行：",
+        "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：",
         "AskHuman channel ios --agent-guide",
         "然后按输出的步骤做。",
     ] {

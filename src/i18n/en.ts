@@ -937,7 +937,7 @@ export default {
         agentCaption: "Send this to your Agent:",
         agentCopy: "Copy",
         agentCopied: "Copied",
-        agentPrompt: "Please set up AskHuman's iOS App channel. First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.",
+        agentPrompt: "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.",
         stepsTitle: "Setup steps",
         stepsDone: "Done",
         stepsShow: "Show setup steps",

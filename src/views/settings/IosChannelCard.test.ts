@@ -242,7 +242,7 @@ describe("IosChannelCard", () => {
       expect(wrapper.find('[data-testid="ios-agent-box"]').exists()).toBe(false);
       await byId(wrapper, "ios-agent").trigger("click");
       const prompt =
-        "Please set up AskHuman's iOS App channel. First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
+        "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(prompt);
       expect(writeText).not.toHaveBeenCalled();
 
@@ -263,7 +263,7 @@ describe("IosChannelCard", () => {
       expect(byId(wrapper, "ios-start").text()).toBe("开始设置");
       await byId(wrapper, "ios-agent").trigger("click");
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(
-        "请帮我配置 AskHuman 的 iOS App 渠道。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
       );
       wrapper.unmount();
     });
@@ -463,8 +463,11 @@ describe("IosChannelCard", () => {
       expect(wrapper.find('[data-testid="ios-steps"]').exists()).toBe(false);
       expect(byId(wrapper, "ios-ready-line").text()).toBe("Ready · broker.example.com · 1 phone online");
       expect(wrapper.get(".ios-device-name").text()).toBe("Tian's iPhone");
-      // No prompt for an Agent any more: a finished setup does not need one.
-      expect(button(wrapper, "Set up with an Agent")).toBeUndefined();
+      // Top-level setup prompt hides once ready; Mac peers section keeps a toggle so the user can still pair another Mac with an Agent.
+      expect(wrapper.find('[data-testid="ios-agent"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="mac-agent-toggle"]').exists()).toBe(true);
+      await byId(wrapper, "mac-agent-toggle").trigger("click");
+      expect(wrapper.find('[data-testid="ios-agent-box"]').exists()).toBe(true);
       wrapper.unmount();
     });
 

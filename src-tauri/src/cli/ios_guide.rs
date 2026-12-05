@@ -34,10 +34,10 @@ pub(crate) fn setup_guide_url(lang: Lang) -> String {
 pub(crate) fn agent_prompt(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => {
-            "请帮我配置 AskHuman 的 iOS App 渠道。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
+            "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
         }
         Lang::En => {
-            "Please set up AskHuman's iOS App channel. First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
+            "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
         }
     }
 }
@@ -83,6 +83,14 @@ pub struct Gateway {
     pub paired: usize,
     /// Of those, the ones that are online now.
     pub online: usize,
+    /// Paired Macs whose pairing is complete.
+    pub mac_peers: usize,
+    /// Of those, the ones that are online now.
+    pub mac_online: usize,
+    /// Pending 24h Mac invitations (waiting, requested, or approved).
+    pub mac_invites: usize,
+    /// Pending Mac join requests awaiting completion.
+    pub mac_joins: usize,
 }
 
 impl Gateway {
@@ -92,12 +100,25 @@ impl Gateway {
             .iter()
             .filter(|p| p.state == "active")
             .collect();
+        let macs: Vec<_> = state
+            .mac_peers
+            .iter()
+            .filter(|m| m.peer.state == crate::ios::multiplex::store::PeerState::Active)
+            .collect();
         Self {
             connected: state.connected,
             via: state.via.clone(),
             last_error: state.last_error.clone(),
             paired: paired.len(),
             online: paired.iter().filter(|p| p.online).count(),
+            mac_peers: macs.len(),
+            mac_online: macs.iter().filter(|m| m.hello_ready).count(),
+            mac_invites: state
+                .mac_invites
+                .iter()
+                .filter(|i| i.stage.pending())
+                .count(),
+            mac_joins: state.mac_joins.iter().filter(|j| j.stage.pending()).count(),
         }
     }
 }
@@ -191,6 +212,8 @@ struct Words {
     pair_fallback: &'static str,
     /// Said to the user at the end, while keep-alive is off.
     keep_alive_hint: &'static str,
+    /// Mac-to-Mac pairing section (works with or without a paired iPhone).
+    mac_section: &'static str,
     providers: &'static str,
     troubleshooting: &'static str,
     commands_title: &'static str,
@@ -199,19 +222,19 @@ struct Words {
 
 const ZH: Words = Words {
     title: "\
-# AskHuman iOS App 渠道：配置指南
+# AskHuman 多设备互联（iPhone 与 Mac）：配置指南
 
-你在帮用户配置 AskHuman 的 iOS App 渠道：用户在 iPhone 的 AskHuman App 里收到 Agent 的提问并回答。消息端到端加密，Broker 只能看到密文。",
+你在帮用户配置 AskHuman 的多设备互联：支持只连 iPhone、只连多台 Mac（无需手机），或同时连 iPhone 和多台 Mac。消息端到端加密，Broker 只能看到密文。",
     rules: "\
 ## 规则
 
 1. 用户只做只有人能做的事，其余由你来做。只有人能做的：在服务商登录（验证码、条款、付款）；沿用另一台 Mac 的设置时，在那台 Mac 上复制连接串；在手机上装 App、粘贴配对码、输入确认码；点测试问题的「收到」。有浏览器或电脑操作工具时，控制台里的操作（建部署、用户和访问规则，复制主机和 token）也由你来做。
 2. 第一次提问就把用户要做的几件事一次说清（包括配对后手机上会弹出一条测试问题，点「收到」）。之后，你能决定的（Mac 名称、端口、是否保活、配对方式）不要问，能用命令查到的（连接状态、配对结果）也不要问；创建账号、保存密码本来就是配置，不用再征求同意。
-3. Broker 密码由你生成并保存，flespi 的 token 同理：用 `--password-stdin` 传入（见第 1 步），不要写进文件，回复用户时不要重复它。连接串里也有 Broker 密码，同样只经管道送进命令，不要显示或复述。
+3. Broker 密码由你生成并保存，flespi 的 token 同理：用 `--password-stdin` 传入（见第 1 步），不要写进文件，回复用户时不要重复它。连接串里也有 Broker 密码，同样只经管道送进命令，不要显示或复述。Mac 邀请码（`ahmac1.…`）同样是秘密：只经标准输入传入 `AskHuman channel ios mac join -` 或剪贴板中转，不要写进命令参数、文件或聊天回复。
 4. 在控制台里只新增，不修改、不删除已有的部署、用户和访问规则。遇到付款、充值、提高消费限额或绑定银行卡的页面，停下来问用户，不要点。
 5. 用户选 EMQX 之前，先把「服务商」一节里 EMQX 的提示原样转告。
 6. 没有浏览器或电脑操作工具时，由用户操作控制台：你生成用户名和密码，把密码放进剪贴板（`printf '%s' '<密码>' | pbcopy`），一步一步告诉用户点哪里、粘贴什么，让用户把主机回给你。
-7. 配对时，用户输入的确认码和 `status --json` 里的 `pairing.sas` 数字相同，才运行 `allow`；不同就运行 `deny`。
+7. 配对时，用户输入的确认码和 `status --json` 里的 `pairing.sas` 数字相同，才运行 `allow`；不同就运行 `deny`。关联 Mac 时，同样必须先核对两台 Mac 上的 6 位安全码一致（`channel ios mac status --json` 中的 `claims.<id>.sas`），才运行 `channel ios mac approve <claimId>`；不一致则加 `--deny`。
 8. 不要修改 `general.daemonLifecycle`（全局设置，会让后台服务开机自启），除非用户要求。",
     state_title: "## 当前状态",
     steps_title: "## 步骤",
@@ -250,6 +273,18 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
     test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。",
     pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在「iOS App」卡片上点「配对新手机」（`AskHuman --settings` 打开设置），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
     keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在「iOS App」卡片里开启「保持这台 Mac 随时可连」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
+    mac_section: "\
+## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
+
+两台 Mac 无需安装 iPhone App，也不要求同时在线（支持 24 小时内交替上线异步完成配对）。前提：两台 Mac 连接到**同一个 Broker 账号**。
+
+1. 如果另一台 Mac 还没连上同一个 Broker：请用户从已配置好的 Mac 复制连接串（设置 →「多设备互联」→「连接设置」→「复制连接串」，或 `AskHuman channel ios export | pbcopy`），再到另一台 Mac 执行 `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios`（若有 SSH 权限，也可直接通过管道导入；导入后清空剪贴板 `printf '' | pbcopy`）。
+2. 在邀请方 Mac 运行 `AskHuman channel ios mac invite --json`（或 `AskHuman channel ios mac invite`）：生成 24 小时有效的一次性 `ahmac1.…` 邀请码。邀请码不要写进命令参数、文件或聊天回复。
+3. 在加入方 Mac 通过标准输入传入邀请码：`AskHuman channel ios mac join -`（经管道或剪贴板传入），记录输出的 **6 位安全码**。
+4. 回到邀请方 Mac 轮询 `AskHuman channel ios mac status --json`：待 `invites[].stage` 变为 `requested` 后，核对 `claims.<claimId>.sas` 与加入方 6 位安全码完全一致。
+   - 一致时：由用户在 iPhone / 本机批准卡片上点「批准」，或直接运行 `AskHuman channel ios mac approve <claimId>`；
+   - 不一致时：运行 `AskHuman channel ios mac approve <claimId> --deny`。
+5. 两端运行 `AskHuman channel ios devices` 核对：均出现类型为 `mac`、状态为 `active`、在线为 `yes` 的对端记录，然后清空剪贴板 `printf '' | pbcopy`。",
     providers: "\
 ## 服务商
 
@@ -295,26 +330,29 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用卡片扫码。
 - 确认码不一致，或用户输错了：运行 `deny`，再重新配对。
 - 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；`AskHuman channel ios devices --json` 里 `push` 不是 `ok`（`gone`：在手机上重新打开 App）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，卡片里的「推送时机」可以改成「立即」。
-- 手机上显示这台 Mac 离线：开启「保持这台 Mac 随时可连」。",
+- 手机上显示这台 Mac 离线：开启「保持这台 Mac 随时可连」。
+- 关联 Mac 提示 Broker 或账号不一致：两台 Mac 必须连在同一个 Broker 主机和用户名下；先用 `export` / `import -` 同步连接串再重新邀请。
+- 关联 Mac 状态变为 `contested`（离线竞争）：同一条 24h 邀请码被超过一台 Mac 同时加入；取消该邀请（`channel ios mac invite-cancel <票据>`）后重新生成一条新邀请码。
+- 已关联 Mac 显示离线：确认对方 Mac 已开启「保持这台 Mac 随时可连」，且未处于休眠断网状态。",
     commands_title: "## 命令",
     tiers: ["可以直接运行：", "只在用户要求时运行："],
 };
 
 const EN: Words = Words {
     title: "\
-# AskHuman iOS App channel: setup guide
+# AskHuman Multi-Device Interconnect (iPhone & Mac): setup guide
 
-You are helping the user set up AskHuman's iOS App channel: the user receives the Agent's questions in the AskHuman app on their iPhone and answers there. Messages are end-to-end encrypted; the broker only sees ciphertext.",
+You are helping the user set up AskHuman's Multi-Device Interconnect: iPhone only, Mac-to-Mac only (no phone required), or both together. Messages are end-to-end encrypted; the broker only sees ciphertext.",
     rules: "\
 ## Rules
 
 1. The user only does what only a person can; you do the rest. Only a person can: sign in to the provider (verification codes, terms, payment); when reusing another Mac's settings, copy the connection string on that Mac; install the app on the phone, paste the pairing code and type the check code; tap \"Received\" on the test question. With a browser or computer-use tool, the work in the console (creating the deployment, users and access rules, copying the host and token) is yours too.
 2. In your first question, tell the user in one go what they will have to do (including that a test question will pop up on the phone after pairing, to tap \"Received\"). After that, do not ask about what you can decide (Mac name, ports, keep-alive, how to pair) or look up with a command (connection state, pairing result); creating the account and saving the password are the setup itself, so do not ask for permission again.
-3. You generate and save the broker password; a flespi token is the same: pass it with `--password-stdin` (see step 1), do not write it to a file, and do not repeat it when you reply to the user. A connection string contains the broker password too: only pipe it into the command, and do not show or repeat it.
+3. You generate and save the broker password; a flespi token is the same: pass it with `--password-stdin` (see step 1), do not write it to a file, and do not repeat it when you reply to the user. A connection string contains the broker password too: only pipe it into the command, and do not show or repeat it. A Mac invite code (`ahmac1.…`) is also a secret: only pipe it via stdin into `AskHuman channel ios mac join -` or move it via clipboard; never put it in command arguments, files, or chat replies.
 4. In a console, only add: do not change or delete existing deployments, users or access rules. On a page about payment, top-ups, raising a spending limit or adding a bank card, stop and ask the user; do not click.
 5. Before the user chooses EMQX, relay EMQX's note from the \"Providers\" section verbatim.
 6. Without a browser or computer-use tool, the user works in the console: you generate the username and password, put the password on the clipboard (`printf '%s' '<password>' | pbcopy`), tell the user where to click and what to paste, one step at a time, and have them give you the host.
-7. When pairing, run `allow` only if the check code the user typed is the same digits as `pairing.sas` in `status --json`; otherwise run `deny`.
+7. When pairing, run `allow` only if the check code the user typed is the same digits as `pairing.sas` in `status --json`; otherwise run `deny`. When linking Macs, likewise run `channel ios mac approve <claimId>` only after verifying the 6-digit SAS matches on both Macs (`claims.<id>.sas` in `channel ios mac status --json`); otherwise pass `--deny`.
 8. Do not change `general.daemonLifecycle` (a global setting that starts the background service at login) unless the user asks.",
     state_title: "## Current state",
     steps_title: "## Steps",
@@ -353,6 +391,18 @@ Start once the user has installed the app (the pairing code is valid for 5 minut
     test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it.",
     pair_fallback: "Without a shared clipboard (not macOS, or the phone and the Mac use different Apple IDs): ask the user to click \"Pair a new phone\" in the \"iOS App\" card (`AskHuman --settings` opens the settings), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
     keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" in the \"iOS App\" card keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
+    mac_section: "\
+## Link another Mac (Mac-only or alongside an iPhone)
+
+No iPhone app is required to link Macs, and the two Macs do not need to be online at the same time (async pairing finishes within 24 hours). Requirement: both Macs must connect to the **same broker account**.
+
+1. If the other Mac is not on the same broker yet: ask the user to copy the connection string from the configured Mac (Settings → Multi-Device Interconnect → Connection → Copy connection string, or `AskHuman channel ios export | pbcopy`), then on the other Mac run `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios` (with SSH access, pipe it directly; clear the clipboard afterward with `printf '' | pbcopy`).
+2. On the inviting Mac, run `AskHuman channel ios mac invite --json` (or `AskHuman channel ios mac invite`): creates a 24h one-time `ahmac1.…` invite code. Never put the code in command arguments, files, or chat replies.
+3. On the joining Mac, pipe the invite code over stdin: `AskHuman channel ios mac join -`, and note the printed **6-digit SAS**.
+4. Back on the inviting Mac, poll `AskHuman channel ios mac status --json`: once `invites[].stage` is `requested`, verify `claims.<claimId>.sas` matches the joining Mac's 6-digit SAS.
+   - Match: the user taps Approve on their iPhone or Mac approval card, or you run `AskHuman channel ios mac approve <claimId>`;
+   - Mismatch: run `AskHuman channel ios mac approve <claimId> --deny`.
+5. On both Macs, verify with `AskHuman channel ios devices`: each shows the peer with type `mac`, state `active`, and online `yes`; then clear the clipboard with `printf '' | pbcopy`.",
     providers: "\
 ## Providers
 
@@ -398,7 +448,10 @@ The result of `AskHuman channel test ios`, or what happens on the phone → like
 - The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; if the phone and the Mac do not use the same Apple ID, use the card's QR code instead.
 - The check codes differ, or the user mistyped: run `deny`, then pair again.
 - The phone gets no notification: check that notifications are allowed on the phone and AskHuman has been opened; in `AskHuman channel ios devices --json`, `push` is not `ok` (`gone`: open the app on the phone again); notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in the card can be set to \"Immediately\".
-- The phone shows this Mac as offline: turn on \"Keep this Mac reachable\".",
+- The phone shows this Mac as offline: turn on \"Keep this Mac reachable\".
+- Linking Macs reports a broker or account mismatch: both Macs must use the same broker host and username; sync the connection string via `export` / `import -`, then create a new invite.
+- A Mac invite enters `contested`: more than one Mac tried to join the same 24h invite while the inviter was offline; cancel it (`channel ios mac invite-cancel <ticketId>`) and create a new invite.
+- A linked Mac shows as offline: confirm the other Mac has \"Keep this Mac reachable\" enabled and is not asleep or disconnected.",
     commands_title: "## Commands",
     tiers: ["You may run:", "Only when the user asks:"],
 };
@@ -422,7 +475,7 @@ const fn cmd(line: &'static str, en: &'static str, zh: &'static str) -> Command 
 }
 
 /// What the Agent runs to set the channel up.
-const AGENT_RUNS: [Command; 11] = [
+const AGENT_RUNS: [Command; 15] = [
     cmd("AskHuman channel ios status [--json]", "", ""),
     cmd("AskHuman channel ios devices [--json]", "", ""),
     cmd(
@@ -458,10 +511,30 @@ const AGENT_RUNS: [Command; 11] = [
         "a question to the phone only; waits up to 120 s",
         "只发给手机的提问；最多等 120 秒",
     ),
+    cmd(
+        "AskHuman channel ios mac invite [--json]",
+        "creates a 24h one-time ahmac1. invite secret; do not echo it",
+        "生成 24h 一次性 ahmac1. 邀请码（秘密）；不要复述",
+    ),
+    cmd(
+        "AskHuman channel ios mac join -",
+        "reads the ahmac1. invite code from stdin only",
+        "仅通过标准输入读入 ahmac1. 邀请码",
+    ),
+    cmd(
+        "AskHuman channel ios mac status [--json]",
+        "shows pending Mac invites, joins and 6-digit SAS",
+        "查看进行中的 Mac 邀请、加入与 6 位安全码",
+    ),
+    cmd(
+        "AskHuman channel ios mac approve <claimId> [--deny]",
+        "only after verifying the 6-digit SAS matches (rule 7)",
+        "仅在核对 6 位安全码一致后批准（规则 7）；不一致加 --deny",
+    ),
 ];
 
 /// Settings that are the user's, actions on their devices, and what carries the whole credential.
-const ON_REQUEST: [Command; 4] = [
+const ON_REQUEST: [Command; 9] = [
     cmd(
         "AskHuman config set general.daemonLifecycle keepalive",
         "global setting; starts the background service at login",
@@ -474,6 +547,15 @@ const ON_REQUEST: [Command; 4] = [
         "the connection string contains the password; for taking the settings to another Mac",
         "连接串包含密码；用于把设置带到另一台 Mac",
     ),
+    cmd("AskHuman channel ios mac invite-cancel <ticketId>", "", ""),
+    cmd("AskHuman channel ios mac join-cancel <ticketId>", "", ""),
+    cmd(
+        "AskHuman channel ios mac pause <mac>",
+        "pause remote popups from that Mac",
+        "暂停接收该 Mac 的远端弹窗",
+    ),
+    cmd("AskHuman channel ios mac resume <mac>", "", ""),
+    cmd("AskHuman channel ios mac rename <mac> <alias>", "", ""),
 ];
 
 fn wiki_link(lang: Lang, anchors: (&str, &str)) -> String {
@@ -597,6 +679,29 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
         format!("- 手机：{phones}")
     } else {
         format!("- Phones: {phones}")
+    });
+
+    let macs = match state.gateway() {
+        None => pick(
+            "unknown (the gateway is not running)",
+            "未知（网关没有运行）",
+        ),
+        Some(g) if g.mac_peers == 0 && g.mac_invites == 0 && g.mac_joins == 0 => {
+            pick("none linked yet", "还没有关联的 Mac")
+        }
+        Some(g) if zh => format!(
+            "已关联 {} 台（{} 台在线），进行中邀请 {} 条、加入 {} 条",
+            g.mac_peers, g.mac_online, g.mac_invites, g.mac_joins
+        ),
+        Some(g) => format!(
+            "{} linked ({} online), {} active invites, {} pending joins",
+            g.mac_peers, g.mac_online, g.mac_invites, g.mac_joins
+        ),
+    };
+    lines.push(if zh {
+        format!("- 关联 Mac：{macs}")
+    } else {
+        format!("- Linked Macs: {macs}")
     });
 
     let keep = match state.keep_alive {
@@ -727,6 +832,7 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
         words.steps_title,
         fill(&step_lines(state, lang, &done).join("\n"))
     ));
+    sections.push(words.mac_section.to_string());
     sections.push(fill(words.providers));
     sections.push(words.troubleshooting.to_string());
     sections.push(command_lines(lang).join("\n"));
@@ -751,6 +857,10 @@ mod tests {
             last_error: None,
             paired,
             online,
+            mac_peers: 0,
+            mac_online: 0,
+            mac_invites: 0,
+            mac_joins: 0,
         }
     }
 
@@ -1371,7 +1481,11 @@ mod tests {
                 via: Some("tls".into()),
                 last_error: None,
                 paired: 1,
-                online: 1
+                online: 1,
+                mac_peers: 0,
+                mac_online: 0,
+                mac_invites: 0,
+                mac_joins: 0,
             }
         );
         let state = GuideState::collect(&config, DaemonView::Running(Some(view)));
@@ -1593,5 +1707,43 @@ mod tests {
                 && en.contains("a test message did not come back")
         );
         assert!(section(&zh, "## 故障对照").contains("push"));
+    }
+
+    #[test]
+    fn includes_mac_interconnect_state_steps_troubleshooting_and_commands() {
+        let mut gw = gateway(true, 1, 1);
+        gw.mac_peers = 2;
+        gw.mac_online = 1;
+        gw.mac_invites = 1;
+        gw.mac_joins = 0;
+        let s = state(true, "x.emqxsl.cn", DaemonView::Running(Some(gw)));
+
+        let zh = render(&s, Lang::Zh);
+        assert!(section(&zh, "## 当前状态")
+            .contains("已关联 2 台（1 台在线），进行中邀请 1 条、加入 0 条"));
+        assert!(
+            section(&zh, "## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）").contains("mac join -")
+        );
+        assert!(
+            section(&zh, "## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）")
+                .contains("mac approve")
+        );
+        assert!(section(&zh, "## 故障对照").contains("contested"));
+        assert!(section(&zh, "## 命令").contains("AskHuman channel ios mac invite [--json]"));
+        assert!(section(&zh, "## 命令").contains("AskHuman channel ios mac pause <mac>"));
+
+        let en = render(&s, Lang::En);
+        assert!(section(&en, "## Current state")
+            .contains("2 linked (1 online), 1 active invites, 0 pending joins"));
+        assert!(
+            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+                .contains("mac join -")
+        );
+        assert!(
+            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+                .contains("mac approve")
+        );
+        assert!(section(&en, "## Troubleshooting").contains("contested"));
+        assert!(section(&en, "## Commands").contains("AskHuman channel ios mac invite [--json]"));
     }
 }
