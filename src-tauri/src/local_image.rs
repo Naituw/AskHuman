@@ -16,6 +16,25 @@ const MAX_IMAGES_PER_SCOPE: usize = 128;
 const MAX_SCOPE_PIXELS: u64 = image_resource::ANIMATION_PIXELS;
 const GENERATED_PREFIX: &str = "askhuman-preview-images-";
 
+fn is_unc_path(path: &str) -> bool {
+    let bytes = path.trim().as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'/' | b'\\') || !matches!(bytes[1], b'/' | b'\\') {
+        return false;
+    }
+    if bytes.len() >= 7
+        && bytes[0] == b'\\'
+        && bytes[1] == b'\\'
+        && bytes[2] == b'?'
+        && bytes[3] == b'\\'
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && matches!(bytes[6], b'\\' | b'/')
+    {
+        return false;
+    }
+    true
+}
+
 struct GeneratedStore {
     _lock: std::fs::File,
     dir: tempfile::TempDir,
@@ -213,6 +232,9 @@ impl Registry {
     pub fn prepare(&self, window: &str, id: &str, path: &Path) -> Result<Prepared, &'static str> {
         if !self.active(window, id) {
             return Err("stale");
+        }
+        if is_unc_path(&path.to_string_lossy()) {
+            return Err("readFailed");
         }
         let path = path.canonicalize().map_err(|_| "readFailed")?;
         {

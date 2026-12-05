@@ -137,21 +137,7 @@ pub fn reveal() {
 /// 用系统默认程序打开 skill 文件。
 pub fn open() {
     let path = paths::grok_skill_md();
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(&path)
-            .spawn();
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-    }
+    let _ = crate::commands::open_trusted_path(&path);
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {

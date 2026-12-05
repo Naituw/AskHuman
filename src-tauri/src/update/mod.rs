@@ -75,6 +75,8 @@ pub const GITHUB_REPO: &str = "AskHuman";
 pub const NPM_PACKAGE: &str = "askhuman";
 /// 期望的 macOS 签名团队标识（替换前校验，保证完整性与钥匙串信任连续）。
 pub const EXPECTED_TEAM_ID: &str = "DMJXDB9H6Q";
+/// 期望的 macOS 签名代码标识符（与 `tauri.conf.json` / `scripts/install.sh` 一致）。
+pub const EXPECTED_MACOS_IDENTIFIER: &str = "com.naituw.humaninloop";
 /// Windows release artifacts are currently unsigned. Keep automatic apply disabled until a
 /// separate signing project defines and verifies the complete publisher trust chain.
 pub const WINDOWS_AUTOMATIC_APPLY_ENABLED: bool = false;

@@ -2147,13 +2147,64 @@ pub async fn popup_preview_link(
     }
 }
 
-/// Read an image file into a base64 data URL. Shared by `read_image_data_url` and the popup's
-/// drop reader (`popup_drop::popup_drop_read_image`), which needs the `io::Error` to say why.
+/// Maximum image size accepted by `image_data_url` (32 MiB, matching `MAX_DRAFT_IMAGE_BYTES`).
+const MAX_IMAGE_DATA_URL_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum paths probed in a single `attachments_exist` IPC call.
+const MAX_ATTACHMENTS_EXIST_PATHS: usize = 256;
+
+/// Returns true for UNC / SMB / device network paths (`\\server\share`, `//server/share`,
+/// `/\server\share`, `\/server/share`, `\\?\UNC\...`, `\\?\GLOBALROOT\...`) so Windows never
+/// initiates silent SMB / Net-NTLMv2 connections from untrusted paths. Only strict local verbatim
+/// drive paths (`\\?\C:\...` or `\\?\C:/...`) are exempted.
+pub(crate) fn is_unc_path(path: &str) -> bool {
+    let bytes = path.trim().as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'/' | b'\\') || !matches!(bytes[1], b'/' | b'\\') {
+        return false;
+    }
+    // Allow strictly local Windows verbatim drive paths (`\\?\C:\...` or `\\?\C:/...`).
+    if bytes.len() >= 7
+        && bytes[0] == b'\\'
+        && bytes[1] == b'\\'
+        && bytes[2] == b'?'
+        && bytes[3] == b'\\'
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && matches!(bytes[6], b'\\' | b'/')
+    {
+        return false;
+    }
+    true
+}
+
+/// Read a bounded image file into a base64 data URL. Shared by `read_image_data_url` and the
+/// popup's drop reader (`popup_drop::popup_drop_read_image`), which needs the `io::Error` to say why.
 pub(crate) fn image_data_url(path: &str) -> std::io::Result<String> {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
-    let bytes = std::fs::read(path)?;
-    let mime = image_mime_from_path(path);
+    use std::io::Read;
+
+    if is_unc_path(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "network UNC paths are not allowed",
+        ));
+    }
+    let Some(mime) = image_mime_from_path_checked(path) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unsupported image file type",
+        ));
+    };
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_DATA_URL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_IMAGE_DATA_URL_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "image exceeds maximum size limit",
+        ));
+    }
     Ok(format!("data:{};base64,{}", mime, B64.encode(bytes)))
 }
 
@@ -2173,9 +2224,15 @@ pub fn read_image_data_url(path: String) -> Result<String, String> {
 pub fn attachments_exist(paths: Vec<String>) -> Vec<bool> {
     paths
         .iter()
-        .map(|path| match std::fs::metadata(path) {
-            Ok(_) => true,
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        .enumerate()
+        .map(|(idx, path)| {
+            if idx >= MAX_ATTACHMENTS_EXIST_PATHS || is_unc_path(path) {
+                return false;
+            }
+            match std::fs::metadata(path) {
+                Ok(_) => true,
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
         })
         .collect()
 }
@@ -2217,47 +2274,262 @@ pub fn show_attachment_menu(app: AppHandle, path: String) {
     }
 }
 
-fn open_with_system(path: &str) -> Result<(), String> {
-    use std::process::Command;
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = Command::new("open");
-        c.arg(path);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(path);
-        c
-    };
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let mut cmd = {
-        let mut c = Command::new("xdg-open");
-        c.arg(path);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|e| {
-        crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
-            .replace("{e}", &e.to_string())
-    })
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+    Url(String),
+    File(String),
+    Reveal(String),
 }
 
-pub(crate) fn image_mime_from_path(path: &str) -> &'static str {
+fn has_uri_scheme(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    // Single-letter prefix like `C:\` or `C:/` is a Windows drive letter, not a URI scheme.
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    let Some(colon) = value.find(':') else {
+        return false;
+    };
+    colon >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..colon]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn is_executable_or_bundle_path(path: &str) -> bool {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let ext = std::path::Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if cfg!(target_os = "windows") && ext == "js" {
+        return true;
+    }
+    matches!(
+        ext.as_str(),
+        "app"
+            | "command"
+            | "terminal"
+            | "webloc"
+            | "inetloc"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "ksh"
+            | "dmg"
+            | "pkg"
+            | "mpkg"
+            | "scpt"
+            | "scptd"
+            | "applescript"
+            | "workflow"
+            | "action"
+            | "osax"
+            | "jar"
+            | "jnlp"
+            | "exe"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "msi"
+            | "msp"
+            | "ps1"
+            | "psm1"
+            | "psd1"
+            | "vbs"
+            | "vbe"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "hta"
+            | "scr"
+            | "pif"
+            | "cpl"
+            | "lnk"
+            | "url"
+            | "reg"
+            | "inf"
+            | "appimage"
+            | "desktop"
+            | "run"
+            | "bin"
+    )
+}
+
+fn classify_open_target(raw: &str) -> Result<OpenTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("refused invalid path or URL".into());
+    }
+    if is_unc_path(trimmed) {
+        return Err("refused network UNC path".into());
+    }
+    if has_uri_scheme(trimmed) {
+        let parsed = reqwest::Url::parse(trimmed).map_err(|_| "invalid URL".to_string())?;
+        return match parsed.scheme() {
+            "http" | "https" | "mailto" => Ok(OpenTarget::Url(parsed.to_string())),
+            _ => Err("unsupported URL scheme".into()),
+        };
+    }
+    if trimmed.starts_with('-') {
+        return Err("refused flag-like relative path".into());
+    }
+    if is_executable_or_bundle_path(trimmed) {
+        Ok(OpenTarget::Reveal(trimmed.to_string()))
+    } else {
+        Ok(OpenTarget::File(trimmed.to_string()))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
+    // SAFETY: `ShellExecuteW` receives valid NUL-terminated UTF-16 pointers and NULL handles.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if rc <= 32 {
+        return Err(
+            crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                .replace("{e}", &format!("ShellExecuteW error {rc}")),
+        );
+    }
+    Ok(())
+}
+
+/// Safely open an application-owned local file or directory (without invoking `cmd.exe /C start`).
+pub(crate) fn open_trusted_path(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let target = path.to_string_lossy();
+        shell_execute_open(&target)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("--")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| {
+                crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                    .replace("{e}", &e.to_string())
+            })
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let target = path.to_string_lossy();
+        std::process::Command::new("xdg-open")
+            .arg(target.as_ref())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| {
+                crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                    .replace("{e}", &e.to_string())
+            })
+    }
+}
+
+fn open_with_system(path: &str) -> Result<(), String> {
+    let target = classify_open_target(path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        match target {
+            OpenTarget::Url(url) => {
+                cmd.arg(&url);
+            }
+            OpenTarget::File(file) => {
+                cmd.arg("--").arg(&file);
+            }
+            OpenTarget::Reveal(file) => {
+                cmd.args(["-R", "--"]).arg(&file);
+            }
+        }
+        cmd.spawn().map(|_| ()).map_err(|e| {
+            crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                .replace("{e}", &e.to_string())
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match target {
+            OpenTarget::Url(url) => shell_execute_open(&url),
+            OpenTarget::File(file) => shell_execute_open(&file),
+            OpenTarget::Reveal(file) => std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", file.replace('/', "\\")))
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| {
+                    crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                        .replace("{e}", &e.to_string())
+                }),
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let arg = match target {
+            OpenTarget::Url(url) => url,
+            OpenTarget::File(file) => file,
+            OpenTarget::Reveal(file) => std::path::Path::new(&file)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ".".to_string()),
+        };
+        std::process::Command::new("xdg-open")
+            .arg(&arg)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| {
+                crate::i18n::tr(crate::i18n::Lang::current(), "cmd.openFailed")
+                    .replace("{e}", &e.to_string())
+            })
+    }
+}
+
+pub(crate) fn image_mime_from_path_checked(path: &str) -> Option<&'static str> {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "svg" => "image/svg+xml",
-        _ => "application/octet-stream",
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "heic" => Some("image/heic"),
+        "heif" => Some("image/heif"),
+        "avif" => Some("image/avif"),
+        "tif" | "tiff" => Some("image/tiff"),
+        _ => None,
     }
+}
+
+pub(crate) fn image_mime_from_path(path: &str) -> &'static str {
+    image_mime_from_path_checked(path).unwrap_or("application/octet-stream")
 }
 
 pub(crate) fn theme_str(theme: ThemeMode) -> String {
@@ -6424,4 +6696,97 @@ pub async fn codex_desktop_attachments(
         .into_iter()
         .map(|f| f.path)
         .collect())
+}
+
+#[cfg(test)]
+mod open_and_image_security_tests {
+    use super::*;
+
+    #[test]
+    fn unc_detection_catches_network_paths_but_allows_local_verbatim_drives() {
+        assert!(is_unc_path(r"\\server\share\a.png"));
+        assert!(is_unc_path("//server/share/a.png"));
+        assert!(is_unc_path(r"/\server\share\a.png"));
+        assert!(is_unc_path(r"\/server/share/a.png"));
+        assert!(is_unc_path(r"\\?\UNC\server\share\a.png"));
+        assert!(is_unc_path(r"\\?\UNC/server/share/a.png"));
+        assert!(is_unc_path(r"\\?\GLOBALROOT\Device\Mup\server\share"));
+        // Multi-byte UTF-8 crossing byte index 4 must not panic.
+        assert!(is_unc_path(r"\\?\中文"));
+        assert!(!is_unc_path(r"\\?\C:\Users\me\a.png"));
+        assert!(!is_unc_path(r"\\?\C:/Users/me/a.png"));
+        assert!(!is_unc_path("/Users/me/a.png"));
+        assert!(!is_unc_path(r"C:\Users\me\a.png"));
+    }
+
+    #[test]
+    fn classify_open_target_enforces_schemes_and_reveals_executables() {
+        assert_eq!(
+            classify_open_target("https://example.com/a?x=1&y=2").unwrap(),
+            OpenTarget::Url("https://example.com/a?x=1&y=2".into())
+        );
+        assert_eq!(
+            classify_open_target("mailto:dev@example.com").unwrap(),
+            OpenTarget::Url("mailto:dev@example.com".into())
+        );
+        assert_eq!(
+            classify_open_target("/tmp/report.pdf").unwrap(),
+            OpenTarget::File("/tmp/report.pdf".into())
+        );
+        assert_eq!(
+            classify_open_target(r"C:\Users\me\report.pdf").unwrap(),
+            OpenTarget::File(r"C:\Users\me\report.pdf".into())
+        );
+        // Executables, bundles, and scripts must reveal instead of executing directly.
+        for dangerous in [
+            "/Applications/Calculator.app",
+            "/Applications/Calculator.app/",
+            "/tmp/evil.command",
+            "/tmp/evil.sh",
+            "/tmp/evil.dmg",
+            r"C:\Temp\evil.exe",
+            r"C:\Temp\evil.bat",
+            r"C:\Temp\evil.ps1",
+            r"C:\Temp\evil.lnk",
+        ] {
+            assert!(
+                matches!(classify_open_target(dangerous), Ok(OpenTarget::Reveal(_))),
+                "{dangerous} should reveal rather than execute"
+            );
+        }
+        // Dangerous schemes, UNC paths, flag-like paths, and control chars are rejected.
+        for blocked in [
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "smb://evil.example/share",
+            "ms-msdt:/id PCWDiagnostic",
+            r"\\evil\share\file.pdf",
+            "//evil/share/file.pdf",
+            "-a Safari",
+            "/tmp/bad\npath.pdf",
+        ] {
+            assert!(
+                classify_open_target(blocked).is_err(),
+                "{blocked} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn image_data_url_rejects_non_image_and_unc_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("id_rsa");
+        std::fs::write(&secret, b"PRIVATE KEY").unwrap();
+        let err = image_data_url(secret.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let unc_err = image_data_url(r"\\evil\share\pic.png").unwrap_err();
+        assert_eq!(unc_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let png = dir.path().join("ok.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let url = image_data_url(png.to_str().unwrap()).unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+    }
 }

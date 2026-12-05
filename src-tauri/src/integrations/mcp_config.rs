@@ -695,21 +695,7 @@ pub fn reveal(target: AgentTarget) {
 /// 用系统默认程序打开配置文件。
 pub fn open(target: AgentTarget) {
     let path = config_path(target);
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(&path)
-            .spawn();
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-    }
+    let _ = crate::commands::open_trusted_path(&path);
 }
 
 // MARK: - JSON (Cursor / Claude / Antigravity): minimal format-preserving CST edits

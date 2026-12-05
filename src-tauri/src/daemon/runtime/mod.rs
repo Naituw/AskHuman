@@ -5415,21 +5415,50 @@ const TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// 清理 `temp/askhuman/<id>/` 中超过 `TEMP_MAX_AGE` 未改动的目录（A10，启动 + 每小时）。
 fn cleanup_temp_dirs() {
     let base = std::env::temp_dir().join("askhuman");
-    let Ok(entries) = std::fs::read_dir(&base) else {
+    cleanup_temp_dirs_in(&base, TEMP_MAX_AGE);
+}
+
+fn cleanup_temp_dirs_in(base: &std::path::Path, max_age: Duration) {
+    let Ok(base_meta) = std::fs::symlink_metadata(base) else {
+        return;
+    };
+    if base_meta.file_type().is_symlink() || !base_meta.is_dir() {
+        return;
+    }
+    #[cfg(unix)]
+    let current_uid = {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid()` is always safe to call and has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if base_meta.uid() != uid {
+            return;
+        }
+        uid
+    };
+    let Ok(entries) = std::fs::read_dir(base) else {
         return;
     };
     let now = SystemTime::now();
     for e in entries.flatten() {
         let p = e.path();
-        if !p.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
             continue;
         }
-        let age = e
-            .metadata()
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != current_uid {
+                continue;
+            }
+        }
+        let age = meta
+            .modified()
             .ok()
-            .and_then(|m| m.modified().ok())
             .and_then(|t| now.duration_since(t).ok());
-        if matches!(age, Some(a) if a >= TEMP_MAX_AGE) {
+        if matches!(age, Some(a) if a >= max_age) {
             let _ = std::fs::remove_dir_all(&p);
         }
     }
@@ -6518,5 +6547,40 @@ mod tests {
         assert!(!expanded
             .iter()
             .any(|option| option.id == crate::select::MORE_OPTION_ID));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_temp_dirs_ignores_symlinks_and_removes_real_expired_dirs() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let victim = root.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep.txt"), b"important").unwrap();
+
+        // Symlinked base directory must never be traversed or deleted.
+        let sym_base = root.path().join("sym-base");
+        symlink(&victim, &sym_base).unwrap();
+        super::cleanup_temp_dirs_in(&sym_base, std::time::Duration::ZERO);
+        assert!(victim.join("keep.txt").exists());
+
+        // Real base with one symlinked child and one real child.
+        let real_base = root.path().join("real-base");
+        let real_child = real_base.join("expired");
+        std::fs::create_dir_all(&real_child).unwrap();
+        std::fs::write(real_child.join("old.tmp"), b"x").unwrap();
+        let sym_child = real_base.join("sym-child");
+        symlink(&victim, &sym_child).unwrap();
+
+        super::cleanup_temp_dirs_in(&real_base, std::time::Duration::ZERO);
+        assert!(
+            !real_child.exists(),
+            "real expired directory should be removed"
+        );
+        assert!(
+            victim.join("keep.txt").exists(),
+            "symlink target must remain intact"
+        );
+        assert!(std::fs::symlink_metadata(&sym_child).is_ok());
     }
 }

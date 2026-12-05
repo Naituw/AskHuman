@@ -1685,6 +1685,24 @@ fn append_window_effect_query(url: &mut String, effect: WindowEffect) {
     let _ = (url, effect);
 }
 
+/// Locks any WebView window to its initial route, blocks untrusted navigation (including
+/// middle-click / auxclick link navigation), and denies new WebView windows.
+pub(crate) fn lock_window_navigation<'a, R, M>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    config: &tauri::Config,
+    route: &str,
+) -> tauri::Result<WebviewWindowBuilder<'a, R, M>>
+where
+    R: tauri::Runtime,
+    M: Manager<R>,
+{
+    let document_url = popup_navigation::document_url(config, route)?;
+    Ok(builder
+        .initialization_script(include_str!("popup_navigation.js"))
+        .on_navigation(move |destination| popup_navigation::allows(&document_url, destination))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny))
+}
+
 /// Platform-specific initial surface:
 /// - macOS Blur gets Tauri's native `UnderWindowBackground` effect at build time;
 /// - macOS Glass stays transparent until the plugin attaches `NSGlassEffectView` after build;
@@ -2073,17 +2091,19 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, "settings", WebviewUrl::App(url.into()))
-        .title(crate::development::window_title(i18n::tr(
-            lang,
-            "title.settings",
-        )))
-        .inner_size(560.0, 640.0)
-        // 最小宽度：保证标题栏内居中的 tab 不会与左上角红绿灯重叠。
-        .min_inner_size(480.0, 520.0)
-        .center()
-        .always_on_top(pin_above_popup)
-        .theme(theme);
+    let builder =
+        WebviewWindowBuilder::new(manager, "settings", WebviewUrl::App(url.clone().into()))
+            .title(crate::development::window_title(i18n::tr(
+                lang,
+                "title.settings",
+            )))
+            .inner_size(560.0, 640.0)
+            // 最小宽度：保证标题栏内居中的 tab 不会与左上角红绿灯重叠。
+            .min_inner_size(480.0, 520.0)
+            .center()
+            .always_on_top(pin_above_popup)
+            .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2125,7 +2145,7 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, "setup", WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(manager, "setup", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.setup",
@@ -2135,6 +2155,7 @@ where
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2216,16 +2237,18 @@ where
                 )
             })?;
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, "history", WebviewUrl::App(url.into()))
-        .title(crate::development::window_title(i18n::tr(
-            lang,
-            "title.history",
-        )))
-        .inner_size(initial.0, initial.1)
-        .min_inner_size(minimum.0, minimum.1)
-        .center()
-        .always_on_top(pin_above_popup)
-        .theme(theme);
+    let builder =
+        WebviewWindowBuilder::new(manager, "history", WebviewUrl::App(url.clone().into()))
+            .title(crate::development::window_title(i18n::tr(
+                lang,
+                "title.history",
+            )))
+            .inner_size(initial.0, initial.1)
+            .min_inner_size(minimum.0, minimum.1)
+            .center()
+            .always_on_top(pin_above_popup)
+            .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2331,7 +2354,7 @@ where
         url.push_str(&urlencode(sid));
     }
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, "agents", WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(manager, "agents", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.agents",
@@ -2342,6 +2365,7 @@ where
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2383,7 +2407,7 @@ where
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
     crate::perf::mark_env("todos.win.create");
-    let builder = WebviewWindowBuilder::new(manager, "todos", WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(manager, "todos", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.todos",
@@ -2395,6 +2419,7 @@ where
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     crate::perf::mark_env("todos.win.built");
@@ -2497,16 +2522,18 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, "newtask", WebviewUrl::App(url.into()))
-        .title(crate::development::window_title(i18n::tr(
-            lang,
-            "title.newTask",
-        )))
-        .inner_size(520.0, 640.0)
-        .min_inner_size(440.0, 520.0)
-        .center()
-        .always_on_top(pin_above_popup)
-        .theme(theme);
+    let builder =
+        WebviewWindowBuilder::new(manager, "newtask", WebviewUrl::App(url.clone().into()))
+            .title(crate::development::window_title(i18n::tr(
+                lang,
+                "title.newTask",
+            )))
+            .inner_size(520.0, 640.0)
+            .min_inner_size(440.0, 520.0)
+            .center()
+            .always_on_top(pin_above_popup)
+            .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2544,16 +2571,18 @@ where
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
     let lang = Lang::resolve(&config.general.language);
-    let builder = WebviewWindowBuilder::new(manager, "fork-task", WebviewUrl::App(url.into()))
-        .title(crate::development::window_title(i18n::tr(
-            lang,
-            "title.forkTask",
-        )))
-        .inner_size(520.0, 560.0)
-        .min_inner_size(440.0, 480.0)
-        .center()
-        .always_on_top(pin_above_popup)
-        .theme(theme);
+    let builder =
+        WebviewWindowBuilder::new(manager, "fork-task", WebviewUrl::App(url.clone().into()))
+            .title(crate::development::window_title(i18n::tr(
+                lang,
+                "title.forkTask",
+            )))
+            .inner_size(520.0, 560.0)
+            .min_inner_size(440.0, 480.0)
+            .center()
+            .always_on_top(pin_above_popup)
+            .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let window = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
@@ -2597,7 +2626,7 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
-    let builder = WebviewWindowBuilder::new(manager, &label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(manager, &label, WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.interject",
@@ -2607,6 +2636,7 @@ where
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
+    let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]

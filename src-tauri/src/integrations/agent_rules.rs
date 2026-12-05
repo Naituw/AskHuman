@@ -498,21 +498,7 @@ pub fn open(agent: AgentTarget) {
         return crate::integrations::grok_skill::open();
     }
     let path = agent.shown_file();
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(&path)
-            .spawn();
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-    }
+    let _ = crate::commands::open_trusted_path(&path);
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
