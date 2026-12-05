@@ -152,6 +152,7 @@ export interface DropReceiver {
 /** The resolved question and whether the controller is aiming at the card itself. */
 export interface DropAim { question: number; card: boolean }
 export interface PopupScope {
+  remote?: Readonly<Ref<boolean>>;
   layout?: Readonly<Ref<InboxLayout | null>>;
   pin?: Ref<boolean | null>;
   /**
@@ -881,7 +882,7 @@ export function usePopupCore(scope?: PopupScope) {
   async function onOpenWorkspace() {
     if (!projectPath.value) return;
     try {
-      await openPath(projectPath.value);
+      await openPath(projectPath.value, scope?.requestId);
     } catch (err) {
       console.warn("open workspace failed", err);
     }
@@ -1312,7 +1313,7 @@ export function usePopupCore(scope?: PopupScope) {
   );
 
   // ===== 子域接线：附件 / 自更新 =====
-  const attach = useAttachments({ attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
+  const attach = useAttachments({ remote: scope?.remote, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
     replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null });
   const update = useUpdateState({ codeCopyLabels });
 

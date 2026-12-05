@@ -76,6 +76,8 @@ impl SessionMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalAway {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute_all: bool,
     pub since_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -140,6 +142,11 @@ pub enum Effective {
 impl AwayState {
     /// Mute beats away, a session entry beats the global switch (spec N1: mute > away > normal).
     pub fn effective(&self, key: Option<&str>) -> Effective {
+        if let Some(global) = self.global.as_ref().filter(|g| g.mute_all) {
+            return Effective::Mute {
+                since_ms: global.since_ms,
+            };
+        }
         if let Some(entry) = key.and_then(|k| self.sessions.get(k)) {
             return match entry.mode {
                 SessionMode::Mute => Effective::Mute {
@@ -165,7 +172,7 @@ impl AwayState {
 
     /// True while the global switch or any session's own "away" setting is on.
     pub fn any_away(&self) -> bool {
-        self.global.is_some()
+        self.global.as_ref().is_some_and(|g| !g.mute_all)
             || self
                 .sessions
                 .values()
@@ -192,10 +199,22 @@ pub enum SessionSetting {
     Normal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlobalMode {
+    Off,
+    Away,
+    Mute,
+}
+
 /// One state-changing request, from the popup directive, the tray, the console, iOS or the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AwayOp {
+    SetGlobal {
+        mode: GlobalMode,
+        note: Option<String>,
+    },
     /// Read-only snapshot.
     State,
     /// Turn global away on (or change its note).
@@ -340,6 +359,8 @@ pub struct SessionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalView {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute_all: bool,
     pub since_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -366,6 +387,7 @@ impl AwaySnapshot {
     pub fn from_state(state: &AwayState) -> Self {
         Self {
             global: state.global.as_ref().map(|g| GlobalView {
+                mute_all: g.mute_all,
                 since_ms: g.since_ms,
                 note: g.note.clone(),
                 replies: g.replies,
@@ -388,13 +410,14 @@ impl AwaySnapshot {
 
     /// True while the global switch is on.
     pub fn is_away(&self) -> bool {
-        self.global.is_some()
+        self.global.as_ref().is_some_and(|g| !g.mute_all)
     }
 
     /// True while the global switch is on or at least one session is away on its own (mute is not
     /// away mode): the desktop capsule and the welcome-back reminder exist for exactly this.
     pub fn any_away(&self) -> bool {
-        self.global.is_some() || self.sessions.iter().any(|s| s.mode == SessionMode::Away)
+        self.global.as_ref().is_some_and(|g| !g.mute_all)
+            || self.sessions.iter().any(|s| s.mode == SessionMode::Away)
     }
 
     /// True when neither the global switch nor any session override is set: nothing to show.
@@ -566,7 +589,10 @@ impl Inner {
             Effective::Normal => (Verdict::Deliver, changed),
             Effective::Mute { .. } => {
                 // Mute wins over everything, escalation included (spec N1).
-                if let Some(entry) = key.and_then(|k| self.state.sessions.get_mut(k)) {
+                if let Some(global) = self.state.global.as_mut().filter(|g| g.mute_all) {
+                    global.replies = global.replies.saturating_add(1);
+                    changed = true;
+                } else if let Some(entry) = key.and_then(|k| self.state.sessions.get_mut(k)) {
                     entry.replies = entry.replies.saturating_add(1);
                     changed = true;
                 }
@@ -647,27 +673,46 @@ impl Inner {
     fn apply(&mut self, op: &AwayOp, now_ms: u64) -> (bool, Option<String>) {
         match op {
             AwayOp::State => (false, None),
-            AwayOp::Start { note } => {
-                let note = clean_note(note.as_deref());
-                let next = match self.state.global.take() {
-                    // Starting again keeps the original start time and counters; only the note moves.
-                    Some(mut global) => {
-                        global.note = note;
-                        global
+            AwayOp::Start { note }
+            | AwayOp::SetGlobal {
+                mode: GlobalMode::Away | GlobalMode::Mute,
+                note,
+            } => {
+                let mute_all = matches!(
+                    op,
+                    AwayOp::SetGlobal {
+                        mode: GlobalMode::Mute,
+                        ..
                     }
-                    None => GlobalAway {
+                );
+                let note = clean_note(note.as_deref());
+                if let Some(global) = self
+                    .state
+                    .global
+                    .as_mut()
+                    .filter(|g| g.mute_all == mute_all)
+                {
+                    if global.note == note {
+                        return (false, None);
+                    }
+                    global.note = note;
+                } else {
+                    self.state.global = Some(GlobalAway {
+                        mute_all,
                         since_ms: now_ms,
                         note,
                         replies: 0,
                         replies_by_session: BTreeMap::new(),
-                    },
-                };
-                let changed = self.state.global.as_ref() != Some(&next);
-                self.state.global = Some(next);
+                    });
+                }
                 self.nudges.clear();
-                (changed, None)
+                (true, None)
             }
-            AwayOp::End => {
+            AwayOp::End
+            | AwayOp::SetGlobal {
+                mode: GlobalMode::Off,
+                ..
+            } => {
                 let changed = self.state.global.take().is_some();
                 // "Ask normally" overrides only mean something while globally away.
                 let before = self.state.sessions.len();
@@ -846,7 +891,7 @@ impl AwayEngine {
 
     #[cfg(test)]
     pub fn is_away(&self) -> bool {
-        self.inner.lock().unwrap().state.global.is_some()
+        self.snapshot().is_away()
     }
 
     /// Whether the global switch or any session's own setting is "away".

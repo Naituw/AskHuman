@@ -434,8 +434,7 @@ pub fn local_image_release_asset(
     registry.release_asset(window.label(), &scope, &token);
 }
 
-#[tauri::command]
-pub async fn local_image_prepare(
+pub async fn prepare_for_window(
     window: tauri::Webview,
     registry: tauri::State<'_, Registry>,
     scope: String,

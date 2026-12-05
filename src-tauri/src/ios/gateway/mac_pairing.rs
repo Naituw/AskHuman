@@ -10,6 +10,7 @@ use crate::ios::{
 };
 use tokio::sync::oneshot;
 
+pub(super) type CardCommit = Box<dyn FnOnce() -> Result<(), String> + Send>;
 pub(super) type Reply<T> = oneshot::Sender<Result<T, String>>;
 
 // The daemon's Mac CLI and settings surfaces start using these actor commands in P3.
@@ -19,6 +20,24 @@ impl IosGateway {
         let (tx, rx) = oneshot::channel();
         self.cmd.send(command(tx)).map_err(|_| "gateway stopped")?;
         rx.await.map_err(|_| "gateway stopped")?
+    }
+    pub async fn decide_approval_card(
+        &self,
+        ticket: &str,
+        claim: &str,
+        allow: bool,
+        committed: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.mac_call(|r| {
+            Cmd::MacDecide(
+                ticket.into(),
+                claim.into(),
+                allow,
+                Some(Box::new(committed)),
+                r,
+            )
+        })
+        .await
     }
     pub async fn mac_invite_start(&self) -> Result<InviteCode, String> {
         self.mac_call(Cmd::MacInviteStart).await
@@ -35,7 +54,7 @@ impl IosGateway {
             .await
     }
     pub async fn mac_decide(&self, ticket: &str, claim: &str, allow: bool) -> Result<(), String> {
-        self.mac_call(|r| Cmd::MacDecide(ticket.into(), claim.into(), allow, r))
+        self.mac_call(|r| Cmd::MacDecide(ticket.into(), claim.into(), allow, None, r))
             .await
     }
     pub async fn mac_revoke(&self, id: &str) -> Result<(), String> {
@@ -575,7 +594,7 @@ impl Actor {
             .ok_or("Mac pairing request no longer pending")?;
         if !allow {
             return self
-                .reject_claims(next, ticket, InviteStage::Rejected, "denied")
+                .commit_rejection(next, ticket, InviteStage::Rejected, "denied")
                 .await;
         }
         let claim = &invite.claims[id];
@@ -670,7 +689,9 @@ impl Actor {
             self.clear(ticket, MacPairPhase::Res, claim),
             self.clear(ticket, MacPairPhase::Done, claim),
         ];
-        self.commit_mac(next, cleanup).await
+        self.commit_mac(next, cleanup).await?;
+        self.host.on_mac_pairing_ended(ticket, claim);
+        Ok(())
     }
 
     pub(super) async fn close_invite(
@@ -713,6 +734,20 @@ impl Actor {
     }
 
     async fn reject_claims(
+        &mut self,
+        next: MultiplexState,
+        ticket: &str,
+        stage: InviteStage,
+        reason: &str,
+    ) -> Result<(), String> {
+        let claim = next.invites[ticket].selected_claim_id.clone();
+        self.commit_rejection(next, ticket, stage, reason).await?;
+        if let Some(claim) = claim {
+            self.host.on_mac_pairing_ended(ticket, &claim);
+        }
+        Ok(())
+    }
+    async fn commit_rejection(
         &mut self,
         mut next: MultiplexState,
         ticket: &str,

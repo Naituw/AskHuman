@@ -39,6 +39,41 @@ pub(super) fn apply_away_op(state: &Arc<ServerState>, op: &AwayOp) -> AwaySnapsh
     away_snapshot(state)
 }
 
+pub(super) async fn target_away(
+    state: &Arc<ServerState>,
+    scope: ipc::AwayScope,
+    id: &str,
+    op: crate::daemon::away::AwayOp,
+) -> std::collections::BTreeMap<String, ipc::AwayResult> {
+    let mut results = std::collections::BTreeMap::new();
+    if matches!(&scope, ipc::AwayScope::Local | ipc::AwayScope::AllOnline) {
+        results.insert("local".into(), apply_away_op(state, &op).into());
+    }
+    let g = ios_gateway(state);
+    let hosts = match scope {
+        ipc::AwayScope::Local => return results,
+        ipc::AwayScope::Host(host) => vec![host],
+        ipc::AwayScope::AllOnline => {
+            let mut hosts: std::collections::BTreeSet<_> =
+                state.remote.host_ids().into_iter().collect();
+            match crate::ios::multiplex::store::load(&state.remote.store_dir) {
+                Ok(mesh) => hosts.extend(
+                    mesh.peers
+                        .into_values()
+                        .filter(|p| p.state == crate::ios::multiplex::store::PeerState::Active)
+                        .map(|p| p.host_id),
+                ),
+                Err(e) => {
+                    results.insert("allOnline".into(), ipc::AwayResult::Failed(e));
+                }
+            }
+            hosts.into_iter().collect()
+        }
+    };
+    results.extend(ios_multiplex::apply_remote_away(state, hosts, g, id, &op).await);
+    results
+}
+
 /// Tells a session it may use AskHuman again, through the interject queue only (spec D15): a
 /// message sent through another channel could start a new billed turn. A session without an Agent
 /// session id (MCP instance keys) has no queue and is simply no longer intercepted.
@@ -144,6 +179,7 @@ fn auto_reply_history_entry(
     timestamp_ms: i64,
 ) -> crate::history::HistoryEntry {
     crate::history::HistoryEntry {
+        winner_device: None,
         id: request_id.to_string(),
         timestamp_ms,
         project: task.project.clone(),

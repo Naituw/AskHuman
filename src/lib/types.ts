@@ -594,6 +594,7 @@ export type WindowEffect = "glass" | "blur" | "solid";
 
 /** Daemon-owned navigation metadata; forms pull their own request by ID. */
 export interface PopupInboxRequest {
+  origin?: { kind: "local" } | { kind: "remote"; bodyState: string };
   callerCwd?: string | null;
   requestId: string;
   sequence: number;

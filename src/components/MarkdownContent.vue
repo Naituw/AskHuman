@@ -77,6 +77,7 @@ function announceUpdate(heightDelta = 0): void {
 }
 
 function hydrateImages(element: HTMLElement, token: number): void {
+  if (panel?.remote?.value) return;
   const reads = new Map<string, ReturnType<typeof localImagePrepare>>();
   let scope: Promise<string> | null = null;
   let released = false;
@@ -163,6 +164,7 @@ function openLocalImage(event: MouseEvent | KeyboardEvent): boolean {
   if (!path) return false;
   event.preventDefault();
   event.stopPropagation();
+  if (panel?.remote?.value) return true;
   void openPath(path).catch(() => {});
   return true;
 }

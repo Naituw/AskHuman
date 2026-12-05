@@ -351,6 +351,9 @@ where
     loop {
         match ipc::read_msg::<_, ServerMsg>(reader).await {
             Ok(Some(ServerMsg::HelloAck(ack))) => {
+                if op.mac_management() && ack.protocol_version != ipc::PROTOCOL_VERSION {
+                    return Err("desktop protocol mismatch".into());
+                }
                 if ack.status == HelloStatus::Ok {
                     break;
                 }

@@ -1,0 +1,1161 @@
+//! The desktop receiver for authenticated events from other Macs.
+use super::*;
+mod desktop;
+use crate::ios::multiplex::wire as mx;
+pub(super) use desktop::{apply_remote_away, desktop_connection};
+
+use crate::daemon::request::{Mirror, RemoteEntry};
+use crate::{
+    ios::{gateway::RemoteReply, wire},
+    ipc::{DesktopEvent, DesktopOp, PopupRef},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap as Map};
+use tokio::sync::broadcast;
+
+pub(super) async fn transcript_page(
+    state: Option<&ServerState>,
+    get: mx::TranscriptGet,
+) -> mx::TranscriptPage {
+    let page = async {
+        let (kind, session) = ios_agents::split_key(&get.agent_key).ok_or("invalid agent key")?;
+        let snapshot = state.ok_or("daemon unavailable")?.agents.snapshot();
+        let record = inbound::find_agent_by_session(&snapshot, session).ok_or("unknown agent")?;
+        if record["kind"] != kind.as_str() {
+            return Err("unknown agent".to_owned());
+        }
+        let start = get
+            .cursor
+            .as_deref()
+            .map(str::parse::<usize>)
+            .transpose()
+            .map_err(|_| "invalid cursor")?
+            .unwrap_or(0);
+        let limit = get.limit.unwrap_or(50).clamp(1, 200) as usize;
+        let session = session.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use crate::agents::transcript_full::{event_json, load_events};
+            let doc = load_events(kind, &session)?;
+            let events = doc.events.get(start..).ok_or("stale cursor")?;
+            let next = (events.len() > limit).then(|| (start + limit).to_string());
+            Ok((events.iter().take(limit).map(event_json).collect(), next))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    .await;
+    let (events, next_cursor, error) = match page {
+        Ok((events, next)) => (events, next, None),
+        Err(e) => (Vec::new(), None, Some(e)),
+    };
+    mx::TranscriptPage {
+        agent_key: get.agent_key,
+        op_id: get.op_id,
+        events,
+        next_cursor,
+        error,
+    }
+}
+
+pub(super) async fn pairing_card(
+    state: &Arc<ServerState>,
+    (entry, mut decisions): crate::daemon::request::ConfirmationCard,
+) {
+    let config = state.config_snapshot();
+    let Some(slot) = state.ios.settled().await else {
+        return;
+    };
+    let gateway = slot.gateway.clone();
+    if entry.coordinator.is_terminal() {
+        return;
+    }
+    let popup = development_popup_enabled(&config, None, has_display());
+    let phone = gateway.has_active_phone();
+    if popup {
+        entry.start_delivery("popup");
+    }
+    if phone {
+        entry.start_delivery("ios");
+    }
+    if popup && !inbox::dispatch_inbox_popup(InteractionEntry::Confirm(entry.clone()), state) {
+        inbox::fail_surface(&InteractionEntry::Confirm(entry.clone()));
+    }
+    if phone {
+        crate::channels::confirm::start_ios(entry.clone(), gateway.clone(), None);
+    }
+    if !popup && !phone {
+        entry
+            .coordinator
+            .fallback(ConfirmFallbackReason::NoAvailableChannel);
+    }
+    tokio::select! {
+        outcome = decisions.recv() => outcome,
+        _ = tokio::time::sleep_until(entry.deadline) => {
+            entry.coordinator.fallback(ConfirmFallbackReason::Expired);
+            decisions.recv().await
+        }
+    };
+    entry.mark_deliveries_terminal();
+    entry.cancel.notify_waiters();
+    state.registry.remove_confirm(&entry.request_id);
+    broadcast_tray_state(state);
+}
+
+#[derive(Default)]
+struct HostView {
+    name: String,
+    paused: bool,
+    online: bool,
+    epoch: Option<String>,
+    caps: Option<wire::Caps>,
+    agents: Vec<wire::AgentView>,
+    away: Option<wire::AwayState>,
+}
+
+type AssetTargets = Map<(String, String, Option<String>), Vec<(PopupRef, usize, u64)>>;
+
+#[derive(Default)]
+struct BridgeState {
+    active_control_writes: usize,
+    hosts: BTreeMap<String, HostView>,
+    retained: Map<(String, String), PopupRef>,
+    pending: BTreeMap<String, DesktopOp>,
+    bodies: Map<PopupRef, u64>,
+    uploads: Map<(String, String), PopupRef>,
+    assets: AssetTargets,
+    away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
+    transcript: Map<(String, String), u64>,
+    task: Map<(String, String), (String, u64)>,
+    todos: Map<(String, String), Vec<(PopupRef, String)>>,
+    interject: Map<(String, String), String>,
+}
+pub(super) struct RemoteBridge {
+    pub(super) store_dir: std::path::PathBuf,
+    inner: Mutex<BridgeState>,
+    events: broadcast::Sender<DesktopEvent>,
+}
+impl Default for RemoteBridge {
+    fn default() -> Self {
+        Self::new(crate::paths::ios_dir())
+    }
+}
+impl RemoteBridge {
+    pub(super) fn new(store_dir: std::path::PathBuf) -> Self {
+        Self {
+            store_dir,
+            inner: Default::default(),
+            events: broadcast::channel(256).0,
+        }
+    }
+}
+
+fn emit(state: &ServerState, event: DesktopEvent) {
+    let popup = matches!(
+        event,
+        DesktopEvent::PopupSubmissionAck { .. }
+            | DesktopEvent::Cancel { .. }
+            | DesktopEvent::PopupBodyState { .. }
+            | DesktopEvent::PopupAssetResult { .. }
+            | DesktopEvent::PopupTodoResult { .. }
+            | DesktopEvent::UploadResult { .. }
+    );
+    if popup {
+        let host = state.popup_inbox.lock().unwrap();
+        if let Some(tx) = host.v7_sender() {
+            let _ = tx.send(ServerMsg::DesktopV7(Box::new(event.clone())));
+        }
+    }
+    if !popup || matches!(event, DesktopEvent::UploadResult { .. }) {
+        let _ = state.remote.events.send(event);
+    }
+}
+
+impl RemoteBridge {
+    pub(super) fn held_ids(&self, registry: &RequestRegistry, host: &str) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        let mut ids = std::collections::BTreeSet::new();
+        for r in inner
+            .retained
+            .values()
+            .chain(inner.pending.values().filter_map(DesktopOp::request))
+        {
+            if r.target_host == host {
+                ids.insert(r.origin_request_id.clone());
+            }
+        }
+        drop(inner);
+        ids.extend(
+            registry
+                .mirrors()
+                .into_iter()
+                .filter(|e| e.request.target_host == host)
+                .map(|e| e.request.origin_request_id.clone()),
+        );
+        ids.into_iter().collect()
+    }
+    pub(super) async fn reconcile(state: &ServerState, refs: Vec<PopupRef>) {
+        let mut missing = BTreeMap::<String, Vec<String>>::new();
+        for r in refs {
+            if !r.ui_key.starts_with("remote/")
+                || state
+                    .registry
+                    .remote_by_origin(&r.target_host, &r.origin_request_id)
+                    .is_some()
+            {
+                continue;
+            }
+            missing
+                .entry(r.target_host.clone())
+                .or_default()
+                .push(r.origin_request_id.clone());
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .retained
+                .insert((r.target_host.clone(), r.origin_request_id.clone()), r);
+        }
+        if let Some(g) = ios_gateway(state) {
+            for (host, ids) in missing {
+                let _ = g.remote_send(&host, &mx::RequestOutcomeGet { ids }).await;
+            }
+        }
+    }
+    pub(super) fn upsert(
+        state: &Arc<ServerState>,
+        host: &str,
+        summary: &wire::RequestSummary,
+    ) -> bool {
+        let intent = state.exit_intent.lock().unwrap();
+        let existing = state.registry.remote_by_origin(host, &summary.id);
+        if existing.is_none()
+            && (*intent != crate::daemon::handoff::Intent::Exit
+                || state.draining.load(Ordering::SeqCst))
+        {
+            return false;
+        }
+        let restored = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .retained
+            .remove(&(host.into(), summary.id.clone()));
+        let mirror = Mirror {
+            request: restored.unwrap_or_else(|| PopupRef {
+                ui_key: format!("remote/{}", uuid::Uuid::new_v4()),
+                target_host: host.into(),
+                origin_request_id: summary.id.clone(),
+            }),
+            sequence: existing
+                .as_ref()
+                .map_or_else(|| state.registry.reserve_sequence(), |e| e.sequence),
+            host_name: state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .hosts
+                .get(host)
+                .map(|h| h.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| host.into()),
+            summary: summary.clone(),
+            view: None,
+            draft_binding: None,
+        };
+        let entry = state.registry.insert_mirror(mirror);
+        if existing.is_none() {
+            entry.held.store(
+                development_popup_enabled(&state.config_snapshot(), None, has_display()),
+                Ordering::SeqCst,
+            );
+            drop(intent);
+            Self::present(state, entry.clone());
+        }
+        development_popup_enabled(&state.config_snapshot(), None, has_display())
+            && state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .get(&entry.request.ui_key)
+                .is_some()
+            && entry.held.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn present(state: &Arc<ServerState>, entry: Arc<RemoteEntry>) {
+        if entry.held.load(Ordering::SeqCst)
+            && development_popup_enabled(&state.config_snapshot(), None, has_display())
+            && !inbox::dispatch_inbox_popup(InteractionEntry::Remote(entry.clone()), state)
+        {
+            entry.held.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn body(state: &Arc<ServerState>, host: &str, view: &wire::RequestView) {
+        if let Some(entry) = state.registry.remote_by_origin(host, &view.id) {
+            entry.mirror.lock().unwrap().view = Some(view.clone());
+            let generation = state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .bodies
+                .remove(&entry.request);
+            if let Some(tx) = state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .v7_sender()
+                .filter(|_| entry.held.load(Ordering::SeqCst))
+            {
+                let _ = tx.send(ServerMsg::Show(entry.show()));
+            }
+            let generation = generation.unwrap_or(0);
+            emit(
+                state,
+                DesktopEvent::PopupBodyState {
+                    request: entry.request.clone(),
+                    generation,
+                    status: ipc::BodyStatus::Ready,
+                    view: Some(Box::new(view.clone())),
+                    error: None,
+                },
+            );
+        }
+    }
+
+    pub(super) fn resolved(state: &Arc<ServerState>, host: &str, outcome: &wire::ResolvedOutcome) {
+        let retained = {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner.pending.retain(|_, op| {
+                op.request()
+                    .is_none_or(|r| r.target_host != host || r.origin_request_id != outcome.id)
+            });
+            inner.retained.remove(&(host.into(), outcome.id.clone()))
+        };
+        if let Some(request) = state
+            .registry
+            .remove_mirror(host, &outcome.id)
+            .map(|e| e.request.clone())
+            .or(retained)
+        {
+            let keep_draft = matches!(
+                outcome.cancel_reason.as_deref(),
+                Some("caller_disconnected")
+            );
+            emit(
+                state,
+                DesktopEvent::Cancel {
+                    request: request.clone(),
+                    winner: outcome.by.clone(),
+                    this_desktop_won: outcome.this_desktop_won.unwrap_or(false),
+                    how: outcome.how.clone(),
+                    cancel_reason: outcome.cancel_reason.clone(),
+                    keep_draft,
+                },
+            );
+            state.popup_inbox.lock().unwrap().remove(&request.ui_key);
+        }
+    }
+
+    pub(super) fn hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
+        let mut inner = self.inner.lock().unwrap();
+        let host = inner.hosts.entry(peer.host_id.clone()).or_default();
+        host.name = peer.alias.clone().unwrap_or_else(|| ack.mac_name.clone());
+        host.paused = peer.receive_paused;
+        host.epoch = Some(ack.epoch.clone());
+        host.caps = Some(ack.caps.clone());
+    }
+    pub(super) fn connection(&self, origin: &str, online: bool) {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .entry(origin.into())
+            .or_default()
+            .online = online;
+    }
+    pub(super) fn agents(&self, origin: &str, agents: &[wire::AgentView]) {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .entry(origin.into())
+            .or_default()
+            .agents = agents.to_vec();
+    }
+    pub(super) fn away(&self, origin: &str, state: &wire::AwayState) {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .entry(origin.into())
+            .or_default()
+            .away = Some(state.clone());
+    }
+    pub(super) fn host_ids(&self) -> Vec<String> {
+        self.inner.lock().unwrap().hosts.keys().cloned().collect()
+    }
+    pub(super) fn hosts(&self, broker_connected: bool) -> Vec<ipc::ConsoleHost> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .map(|(id, h)| ipc::ConsoleHost {
+                host_id: id.clone(),
+                host_name: if h.name.is_empty() {
+                    id.clone()
+                } else {
+                    h.name.clone()
+                },
+                online: h.online,
+                agents: json!(h.agents),
+                away: h.away.as_ref().map(|a| json!(a)),
+                receive_paused: h.paused,
+                broker_connected,
+                epoch: h.epoch.clone(),
+                caps: h.caps.clone(),
+                recent_projects: {
+                    let mut seen = std::collections::HashSet::new();
+                    h.agents
+                        .iter()
+                        .filter(|a| seen.insert(&a.project.key))
+                        .map(|a| a.project.clone())
+                        .collect()
+                },
+            })
+            .collect()
+    }
+    pub(super) fn console_state(state: &Arc<ServerState>) -> DesktopEvent {
+        subs::console_state_v7(state)
+    }
+    pub(super) fn publish_hosts(state: &Arc<ServerState>) {
+        if state.remote.events.receiver_count() > 0 {
+            let _ = state.remote.events.send(Self::console_state(state));
+        }
+    }
+    pub(super) fn reply(state: &Arc<ServerState>, r: RemoteReply<'_>) {
+        let host = r.origin.to_owned();
+        let op = r.body["clientMsgId"]
+            .as_str()
+            .or(r.body["reqId"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let b = r.body;
+        let mut inner = state.remote.inner.lock().unwrap();
+        let event = match r.message_type {
+            wire::t::ANSWER_ACK | wire::t::CONFIRM_ACK => {
+                let key = format!("{host}/{op}");
+                let Some(request) = inner
+                    .pending
+                    .get(&key)
+                    .and_then(DesktopOp::request)
+                    .filter(|p| Some(p.origin_request_id.as_str()) == b["requestId"].as_str())
+                    .cloned()
+                else {
+                    return;
+                };
+                let status = b["status"].as_str().unwrap_or("invalid");
+                if matches!(status, "accepted" | "lost" | "expired" | "invalid") {
+                    inner.pending.remove(&key);
+                }
+                DesktopEvent::PopupSubmissionAck {
+                    request,
+                    client_msg_id: op,
+                    status: status.into(),
+                    this_desktop_won: status == "accepted",
+                    winner: b["winner"].as_str().map(str::to_owned),
+                    error: b["reason"].as_str().map(str::to_owned),
+                }
+            }
+            wire::t::AWAY_STATE => {
+                if let Some(tx) = inner.away_replies.remove(&(host, op)) {
+                    let result = match b["error"].as_str() {
+                        Some(e) => ipc::AwayResult::Failed(e.into()),
+                        None => ipc::AwayResult::Applied(b.clone()),
+                    };
+                    let _ = tx.send(result);
+                }
+                return;
+            }
+            wire::t::WATCH_FRAME | wire::t::WATCH_CLOSED => DesktopEvent::ConsoleDetail {
+                epoch: inner.hosts.get(&host).and_then(|h| h.epoch.clone()),
+                seq: b["seq"].as_u64(),
+                closed: r.message_type == wire::t::WATCH_CLOSED,
+                host_id: host,
+                agent_key: b["agentKey"].as_str().unwrap_or_default().into(),
+                generation: b["generation"].as_u64().unwrap_or(0),
+                frame: b.clone(),
+            },
+            wire::t::TASK_OPTIONS
+            | wire::t::TASK_SKILLS
+            | wire::t::TASK_TODOS
+            | wire::t::TASK_STATUS => {
+                let k = if op.is_empty() {
+                    format!(
+                        "{}/{}",
+                        r.message_type,
+                        b["workspaceId"].as_str().unwrap_or_default()
+                    )
+                } else {
+                    op
+                };
+                let key = (host.clone(), k);
+                let waiting = r.message_type == wire::t::TASK_STATUS
+                    && matches!(b["stage"].as_str(), Some("accepted" | "launching"))
+                    || r.message_type == wire::t::TASK_STATUS
+                        && b["stage"] == "launched"
+                        && b.get("agentKey").is_none();
+                let correlation = if waiting {
+                    inner.task.get(&key).cloned()
+                } else {
+                    inner.task.remove(&key)
+                };
+                let Some((op_id, generation)) = correlation else {
+                    return;
+                };
+                DesktopEvent::TargetTaskResult {
+                    host_id: host,
+                    op_id,
+                    generation,
+                    body: b.clone(),
+                }
+            }
+            wire::t::INTERJECT_ACK | wire::t::INTERJECT_CONSUMED | wire::t::INTERJECT_STATE => {
+                let op_id = if op.is_empty() {
+                    inner
+                        .interject
+                        .remove(&(
+                            host.clone(),
+                            b["agentKey"].as_str().unwrap_or_default().into(),
+                        ))
+                        .unwrap_or_default()
+                } else {
+                    op
+                };
+                DesktopEvent::InterjectResult {
+                    host_id: host,
+                    op_id,
+                    body: b.clone(),
+                }
+            }
+            wire::t::UPLOAD_ACK => {
+                if matches!(b["status"].as_str(), Some("complete" | "error")) {
+                    inner.uploads.remove(&(
+                        host.clone(),
+                        b["uploadId"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
+                DesktopEvent::UploadResult {
+                    host_id: host,
+                    body: b.clone(),
+                }
+            }
+            wire::t::TODO_LIST | wire::t::TODO_ACK | wire::t::TODO_CHANGED => {
+                let k = if op.is_empty() {
+                    b["id"].as_str().unwrap_or_default().into()
+                } else {
+                    op
+                };
+                let Some(waiters) = inner.todos.remove(&(host, k)) else {
+                    return;
+                };
+                drop(inner);
+                for (request, op_id) in waiters {
+                    emit(
+                        state,
+                        DesktopEvent::PopupTodoResult {
+                            request,
+                            op_id,
+                            body: b.clone(),
+                        },
+                    );
+                }
+                return;
+            }
+            _ => return,
+        };
+        drop(inner);
+        emit(state, event);
+    }
+    pub(super) fn asset(
+        state: &Arc<ServerState>,
+        host: &str,
+        id: &str,
+        requested: Option<&str>,
+        variant: Option<&str>,
+        bytes: &[u8],
+    ) {
+        use base64::Engine as _;
+        let target = state.remote.inner.lock().unwrap().assets.remove(&(
+            host.into(),
+            id.into(),
+            requested.map(str::to_owned),
+        ));
+        for (request, index, generation) in target.into_iter().flatten() {
+            emit(
+                state,
+                DesktopEvent::PopupAssetResult {
+                    request,
+                    index,
+                    generation,
+                    variant: variant.map(str::to_owned),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                    error: None,
+                },
+            );
+        }
+    }
+    pub(super) fn transcript(state: &Arc<ServerState>, host: &str, page: &mx::TranscriptPage) {
+        let generation = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .transcript
+            .remove(&(host.into(), page.op_id.clone()));
+        if let Some(generation) = generation {
+            emit(
+                state,
+                DesktopEvent::TranscriptPage {
+                    host_id: host.into(),
+                    generation,
+                    page: page.clone(),
+                },
+            );
+        }
+    }
+    pub(super) fn busy(&self, registry: &RequestRegistry) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.active_control_writes > 0
+            || !inner.retained.is_empty()
+            || !inner.pending.is_empty()
+            || registry
+                .mirrors()
+                .iter()
+                .any(|e| e.held.load(Ordering::SeqCst))
+    }
+}
+
+pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
+    let (submission, assets) = {
+        let mut inner = state.remote.inner.lock().unwrap();
+        let submission = inner
+            .pending
+            .get(&format!("{host}/{op}"))
+            .and_then(DesktopOp::request)
+            .cloned();
+        let mut failed = Vec::new();
+        inner.assets.retain(|(origin, id, variant), targets| {
+            if origin != host || id != op {
+                return true;
+            }
+            failed.extend(targets.drain(..).map(|target| (target, variant.clone())));
+            false
+        });
+        (submission, failed)
+    };
+    if let Some(request) = submission {
+        emit(
+            state,
+            DesktopEvent::PopupSubmissionAck {
+                request,
+                client_msg_id: op.into(),
+                status: "retry".into(),
+                this_desktop_won: false,
+                winner: None,
+                error: Some(reason.into()),
+            },
+        );
+        return;
+    }
+    if !assets.is_empty() {
+        for ((request, index, generation), variant) in assets {
+            emit(
+                state,
+                DesktopEvent::PopupAssetResult {
+                    request,
+                    index,
+                    generation,
+                    variant,
+                    data: None,
+                    error: Some(reason.into()),
+                },
+            );
+        }
+        return;
+    }
+    if let Some(entry) = state.registry.remote_by_origin(host, op) {
+        let generation = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .bodies
+            .remove(&entry.request);
+        if let Some(generation) = generation {
+            emit(
+                state,
+                DesktopEvent::PopupBodyState {
+                    request: entry.request.clone(),
+                    generation,
+                    status: ipc::BodyStatus::Failed,
+                    view: None,
+                    error: Some(reason.into()),
+                },
+            );
+            return;
+        }
+    }
+    emit(
+        state,
+        DesktopEvent::OperationError {
+            host_id: host.into(),
+            op_id: op.into(),
+            error: reason.into(),
+        },
+    );
+}
+
+impl RemoteBridge {
+    pub(super) fn detach_for_stop(state: &ServerState) {
+        for mirror in state.registry.mirrors() {
+            state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .remove(&mirror.request.ui_key);
+            state.registry.remove_mirror(
+                &mirror.request.target_host,
+                &mirror.request.origin_request_id,
+            );
+        }
+        let mut inner = state.remote.inner.lock().unwrap();
+        inner.pending.clear();
+        inner.retained.clear();
+    }
+    pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
+        {
+            let mut inner = state.remote.inner.lock().unwrap();
+            inner.hosts.remove(host);
+            inner
+                .pending
+                .retain(|_, op| op.request().is_none_or(|r| r.target_host != host));
+        }
+        for id in state.remote.held_ids(&state.registry, host) {
+            Self::resolved(
+                state,
+                host,
+                &wire::ResolvedOutcome {
+                    this_desktop_won: Some(false),
+                    id,
+                    how: "cancelled".into(),
+                    by: None,
+                    cancel_reason: Some("unpaired".into()),
+                    resolved_at_ms: now_ms() as i64,
+                },
+            );
+        }
+        Self::publish_hosts(state);
+    }
+}
+
+pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result<(), String> {
+    let _admission = match state.recovery.as_ref() {
+        Some(r) => Some(r.admit().await),
+        None => None,
+    };
+    if state
+        .recovery
+        .as_ref()
+        .is_some_and(|r| r.suspending.load(Ordering::SeqCst))
+    {
+        return Err("daemon is updating".into());
+    }
+    let r = op.request().ok_or("expected popup request")?;
+    let host = &r.target_host;
+    let entry = state
+        .registry
+        .remote_by_origin(host, &r.origin_request_id)
+        .filter(|e| e.request == *r);
+    if matches!(op, DesktopOp::PopupClosed { .. }) {
+        if let Some(entry) = entry {
+            entry.held.store(false, Ordering::SeqCst);
+        } else {
+            let key = (host.clone(), r.origin_request_id.clone());
+            let mut inner = state.remote.inner.lock().unwrap();
+            if inner.retained.get(&key) != Some(r) {
+                return Err("unknown popup reference".into());
+            }
+            inner.retained.remove(&key);
+        }
+        state.popup_inbox.lock().unwrap().remove(&r.ui_key);
+        return Ok(());
+    }
+    let entry = entry.ok_or("waiting for Origin reconciliation")?;
+    if let DesktopOp::PopupLoadCancel { generation, .. } = op {
+        let mut inner = state.remote.inner.lock().unwrap();
+        if inner.bodies.get(r) == Some(generation) {
+            inner.bodies.remove(r);
+        }
+        inner.assets.retain(|_, targets| {
+            targets.retain(|(form, _, gen)| form != r || gen != generation);
+            !targets.is_empty()
+        });
+        return Ok(());
+    }
+    let g = ios_gateway(state).ok_or("gateway unavailable")?;
+    let view = entry.mirror.lock().unwrap().view.clone();
+    let id = r.origin_request_id.clone();
+    match op {
+        DesktopOp::PopupSeen { .. } => {
+            g.remote_send(host, &wire::RequestSeen { request_id: id })
+                .await
+        }
+        DesktopOp::PopupBodyGet { generation, .. } => {
+            if view.is_some() {
+                emit(
+                    state,
+                    DesktopEvent::PopupBodyState {
+                        request: r.clone(),
+                        generation: *generation,
+                        status: ipc::BodyStatus::Ready,
+                        view: view.map(Box::new),
+                        error: None,
+                    },
+                );
+                Ok(())
+            } else {
+                state
+                    .remote
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .bodies
+                    .insert(r.clone(), *generation);
+                emit(
+                    state,
+                    DesktopEvent::PopupBodyState {
+                        request: r.clone(),
+                        generation: *generation,
+                        status: ipc::BodyStatus::Loading,
+                        view: None,
+                        error: None,
+                    },
+                );
+                if let Err(reason) = g
+                    .remote_send(
+                        host,
+                        &wire::RequestGet {
+                            request_id: id.clone(),
+                        },
+                    )
+                    .await
+                {
+                    error(state, host, &id, &reason);
+                }
+                Ok(())
+            }
+        }
+        DesktopOp::PopupAssetGet {
+            index,
+            generation,
+            variant,
+            ..
+        } => {
+            let asset = view
+                .as_ref()
+                .and_then(|v| v.ask.as_ref())
+                .and_then(|a| a.message.files.get(*index))
+                .ok_or("unknown request attachment")?;
+            let key = (host.clone(), asset.asset_id.clone(), variant.clone());
+            let target = (r.clone(), *index, *generation);
+            {
+                let mut inner = state.remote.inner.lock().unwrap();
+                let waiting = inner.assets.entry(key.clone()).or_default();
+                if !waiting.is_empty() {
+                    if !waiting.contains(&target) {
+                        waiting.push(target);
+                    }
+                    return Ok(());
+                }
+                waiting.push(target);
+            }
+            let sent = g
+                .remote_send(
+                    host,
+                    &wire::AssetGet {
+                        asset_id: asset.asset_id.clone(),
+                        from: 0,
+                        count: 1,
+                        variant: variant.clone(),
+                    },
+                )
+                .await;
+            if let Err(reason) = sent {
+                error(state, host, &asset.asset_id, &reason);
+            }
+            Ok(())
+        }
+        DesktopOp::PopupUploadBegin { upload, .. }
+            if upload.scope.request_id.as_deref() == Some(&id)
+                && upload.scope.agent_key.is_none()
+                && upload.scope.task_id.is_none() =>
+        {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .uploads
+                .insert((host.clone(), upload.upload_id.clone()), r.clone());
+            g.remote_send(host, upload).await
+        }
+        DesktopOp::PopupUploadChunk {
+            upload_id,
+            index,
+            data,
+            ..
+        } => {
+            use base64::Engine as _;
+            if state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .uploads
+                .get(&(host.clone(), upload_id.clone()))
+                != Some(r)
+            {
+                return Err("unknown request upload".into());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|e| e.to_string())?;
+            g.remote_upload_chunk(host, upload_id, *index, bytes).await
+        }
+        DesktopOp::PopupUploadCancel { upload_id, .. } => {
+            if state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .uploads
+                .remove(&(host.clone(), upload_id.clone()))
+                .as_ref()
+                != Some(r)
+            {
+                return Err("unknown request upload".into());
+            }
+            g.remote_send(
+                host,
+                &wire::UploadCancel {
+                    upload_id: upload_id.clone(),
+                },
+            )
+            .await
+        }
+        DesktopOp::PopupTodosGet { op_id, .. } => {
+            let project = crate::ios::todos_view::project_id(
+                &entry.mirror.lock().unwrap().summary.project.key,
+            );
+            let key = (host.clone(), project.clone());
+            {
+                let mut inner = state.remote.inner.lock().unwrap();
+                let waiters = inner.todos.entry(key.clone()).or_default();
+                waiters.push((r.clone(), op_id.clone()));
+                if waiters.len() > 1 {
+                    return Ok(());
+                }
+            }
+            let sent = g
+                .remote_send(host, &wire::TodoListGet { id: project })
+                .await;
+            if let Err(e) = &sent {
+                let waiters = state
+                    .remote
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .todos
+                    .remove(&key)
+                    .unwrap_or_default();
+                for (request, op_id) in waiters {
+                    emit(
+                        state,
+                        DesktopEvent::PopupTodoResult {
+                            request,
+                            op_id,
+                            body: json!({"error": e}),
+                        },
+                    );
+                }
+            }
+            sent
+        }
+        DesktopOp::PopupTodoOp { operation, .. } => {
+            if operation.id
+                != crate::ios::todos_view::project_id(
+                    &entry.mirror.lock().unwrap().summary.project.key,
+                )
+            {
+                return Err("different todo project".into());
+            }
+            state.remote.inner.lock().unwrap().todos.insert(
+                (host.clone(), operation.client_msg_id.clone()),
+                vec![(r.clone(), operation.client_msg_id.clone())],
+            );
+            g.remote_send(host, operation).await
+        }
+        DesktopOp::PopupAnswer { submission, .. }
+            if submission.request_id == id && view.as_ref().is_some_and(|v| v.ask.is_some()) =>
+        {
+            persist_submission(
+                state,
+                op,
+                host,
+                &submission.client_msg_id,
+                g.remote_send(host, submission),
+            )
+            .await
+        }
+        DesktopOp::PopupConfirm { submission, .. }
+            if submission.request_id == id
+                && view.as_ref().is_some_and(|v| v.confirm.is_some()) =>
+        {
+            persist_submission(
+                state,
+                op,
+                host,
+                &submission.client_msg_id,
+                g.remote_send(host, submission),
+            )
+            .await
+        }
+        _ => Err("submission does not match a ready remote form".into()),
+    }
+}
+
+pub(super) async fn persist_submission(
+    state: &Arc<ServerState>,
+    op: &DesktopOp,
+    host: &str,
+    id: &str,
+    send: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let key = format!("{host}/{id}");
+    let inserted = {
+        use std::collections::btree_map::Entry;
+        match state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .pending
+            .entry(key.clone())
+        {
+            Entry::Vacant(slot) => {
+                slot.insert(op.clone());
+                true
+            }
+            Entry::Occupied(slot) if json!(slot.get()) == json!(op) => false,
+            _ => return Err("conflicting submission id".into()),
+        }
+    };
+    let result = send.await;
+    if inserted && result.is_err() {
+        state.remote.inner.lock().unwrap().pending.remove(&key);
+    }
+    result
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) struct MultiplexCheckpoint {
+    version: u32,
+    generation: u64,
+    mirrors: Vec<Mirror>,
+    held_forms: Vec<PopupRef>,
+    draft_bindings: BTreeMap<String, crate::history::DraftKey>,
+    pending_submissions: BTreeMap<String, DesktopOp>,
+}
+impl RemoteBridge {
+    pub(super) fn checkpoint(&self, state: &ServerState) -> MultiplexCheckpoint {
+        let mut held_forms: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .retained
+            .values()
+            .cloned()
+            .collect();
+        let mut draft_bindings = BTreeMap::new();
+        let mirrors = state
+            .registry
+            .mirrors()
+            .iter()
+            .map(|entry| {
+                if entry.held.load(Ordering::SeqCst) {
+                    held_forms.push(entry.request.clone());
+                    if let Some(key) = entry.show().draft_key {
+                        draft_bindings.insert(entry.request.ui_key.clone(), key);
+                    }
+                }
+                entry.mirror.lock().unwrap().clone()
+            })
+            .collect();
+        MultiplexCheckpoint {
+            version: 1,
+            generation: state
+                .popup_inbox
+                .lock()
+                .unwrap()
+                .generation()
+                .unwrap_or_default(),
+            mirrors,
+            held_forms,
+            draft_bindings,
+            pending_submissions: self.inner.lock().unwrap().pending.clone(),
+        }
+    }
+    pub(super) fn restore(
+        state: &Arc<ServerState>,
+        checkpoint: MultiplexCheckpoint,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(checkpoint.version == 1, "unsupported multiplex checkpoint");
+        state
+            .popup_inbox
+            .lock()
+            .unwrap()
+            .restore_generation(checkpoint.generation);
+        state.remote.inner.lock().unwrap().pending = checkpoint.pending_submissions;
+        for mut mirror in checkpoint.mirrors {
+            if let Some(binding) = checkpoint.draft_bindings.get(&mirror.request.ui_key) {
+                mirror.draft_binding = Some(binding.clone());
+            }
+            let held = checkpoint.held_forms.contains(&mirror.request);
+            let entry = state.registry.insert_mirror(mirror);
+            entry.held.store(held, Ordering::SeqCst);
+            if held {
+                Self::present(state, entry);
+            }
+        }
+        let mut inner = state.remote.inner.lock().unwrap();
+        for r in checkpoint.held_forms {
+            if state
+                .registry
+                .remote_by_origin(&r.target_host, &r.origin_request_id)
+                .is_none()
+            {
+                inner
+                    .retained
+                    .insert((r.target_host.clone(), r.origin_request_id.clone()), r);
+            }
+        }
+        Ok(())
+    }
+}

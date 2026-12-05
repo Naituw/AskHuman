@@ -17,7 +17,7 @@ pub mod requests;
 mod support;
 mod tasks;
 #[cfg(test)]
-mod test_multiplex;
+pub(crate) mod test_multiplex;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
@@ -80,8 +80,8 @@ use crate::daemon::away::{AwayOp, SessionSetting};
 use assets::Uploads;
 pub use hostapi::{
     AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, MacPairingRequest,
-    RemoteReply, StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices,
-    TodoPick,
+    QueueEdit, RemoteReply, StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied,
+    TodoChoices, TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -99,13 +99,31 @@ pub trait Host: Send + Sync + 'static {
     #[cfg(test)]
     fn capture_trace(&self, _message: &str) {}
 
+    fn edit_remote_interject(
+        &self,
+        _mode: QueueEdit,
+        _agent_key: &str,
+        _text: &str,
+        _files: Vec<StagedFile>,
+    ) -> InterjectResult {
+        InterjectResult::rejected("unsupported")
+    }
+
     fn on_mac_pairing_request(&self, _request: &MacPairingRequest) {}
+    fn on_mac_pairing_ended(&self, _ticket: &str, _claim: &str) {}
 
     fn remote_held_ids(&self, _origin: &str) -> Vec<String> {
         Vec::new()
     }
     fn on_remote_snapshot(&self, _origin: &str, _snapshot: &wire::InboxSnapshot) {}
-    fn on_remote_upsert(&self, _origin: &str, _summary: &wire::RequestSummary) {}
+    fn on_remote_upsert(&self, _origin: &str, _summary: &wire::RequestSummary) -> bool {
+        true
+    }
+    fn on_remote_hello(&self, _peer: &mesh::MacPeer, _ack: &wire::HelloAck) {}
+    fn draft_binding(&self, _id: &str) -> Option<crate::history::DraftKey> {
+        None
+    }
+    fn on_remote_draft_binding(&self, _host: &str, _id: &str, _binding: crate::history::DraftKey) {}
     fn on_remote_body_ready(&self, _origin: &str, _view: &wire::RequestView) {}
     fn on_remote_resolved(&self, _origin: &str, _outcome: &wire::ResolvedOutcome) {}
     fn on_remote_submit_ack(&self, _reply: RemoteReply<'_>) {}
@@ -376,6 +394,23 @@ pub struct PairingView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MacPeerView {
+    #[serde(flatten)]
+    pub peer: mesh::MacPeer,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub hello_ready: bool,
+}
+impl std::ops::Deref for MacPeerView {
+    type Target = mesh::MacPeer;
+    fn deref(&self) -> &Self::Target {
+        &self.peer
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GatewayState {
     pub connected: bool,
     /// Transport in use: `tls`, `wss` or `tcp`.
@@ -389,7 +424,7 @@ pub struct GatewayState {
     pub mac_name: String,
     pub phones: Vec<PhoneView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mac_peers: Vec<mesh::MacPeer>,
+    pub mac_peers: Vec<MacPeerView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mac_invites: Vec<mesh::InviteRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -424,6 +459,8 @@ pub struct SharedStatus {
     connected: AtomicBool,
     has_active_phone: AtomicBool,
     has_mac_work: AtomicBool,
+    pending_outbound: AtomicBool,
+    admission: tokio::sync::watch::Sender<u64>,
     has_paired_mac: AtomicBool,
     live_watch: std::sync::atomic::AtomicUsize,
 }
@@ -435,7 +472,13 @@ pub(crate) enum Cmd {
     MacInviteCancel(String, mac_pairing::Reply<()>),
     MacJoin(String, mac_pairing::Reply<mesh::JoinRecord>),
     MacJoinCancel(String, mac_pairing::Reply<()>),
-    MacDecide(String, String, bool, mac_pairing::Reply<()>),
+    MacDecide(
+        String,
+        String,
+        bool,
+        Option<mac_pairing::CardCommit>,
+        mac_pairing::Reply<()>,
+    ),
     MacRevoke(String, mac_pairing::Reply<()>),
     MacRename(String, String, mac_pairing::Reply<()>),
     MacSetReceivePaused(String, bool, mac_pairing::Reply<()>),
@@ -541,8 +584,16 @@ impl IosGateway {
         self.status.has_active_phone.load(Ordering::Relaxed)
     }
 
+    pub fn broker_connected(&self) -> bool {
+        self.status.connected.load(Ordering::Relaxed)
+    }
+
     pub fn has_content_peer(&self) -> bool {
         self.has_active_phone() || self.status.has_paired_mac.load(Ordering::Relaxed)
+    }
+
+    pub fn has_pending_outbound(&self) -> bool {
+        self.status.pending_outbound.load(Ordering::Acquire)
     }
 
     pub fn has_active_peers_or_pending_pairing(&self) -> bool {
@@ -1038,6 +1089,9 @@ impl Actor {
         self.status
             .has_paired_mac
             .store(self.has_mac_target(), Ordering::Relaxed);
+        self.status
+            .pending_outbound
+            .store(!self.store.mesh.peer_outbox.is_empty(), Ordering::Release);
         self.status.has_mac_work.store(
             self.store.mesh.has_paired_macs() || self.store.mesh.has_pending_mac_pairing(),
             Ordering::Relaxed,
@@ -1123,8 +1177,16 @@ impl Actor {
                     .await;
                 let _ = reply.send(result);
             }
-            Cmd::MacDecide(id, claim, allow, reply) => {
-                let result = self.decide(&id, &claim, allow).await;
+            Cmd::MacDecide(id, claim, allow, committed, reply) => {
+                let result = self
+                    .decide(&id, &claim, allow)
+                    .await
+                    .map(|()| {
+                        let result = committed.map_or(Ok(()), |f| f());
+                        self.host.on_mac_pairing_ended(&id, &claim);
+                        result
+                    })
+                    .and_then(|r| r);
                 let _ = reply.send(result);
             }
             Cmd::MacRevoke(id, reply) => {
@@ -1222,7 +1284,21 @@ impl Actor {
             mac_name: self.mac_name(),
             phones,
             failed_subscriptions: self.failed_subscriptions.clone(),
-            mac_peers: self.store.mesh.peers.values().cloned().collect(),
+            mac_peers: self
+                .store
+                .mesh
+                .peers
+                .values()
+                .map(|peer| {
+                    let s = self.host_sessions.get(&peer.host_id);
+                    MacPeerView {
+                        peer: peer.clone(),
+                        online: self.connected && s.is_some_and(|s| s.online),
+                        hello_ready: self.connected
+                            && s.is_some_and(peer_client::HostSession::ready),
+                    }
+                })
+                .collect(),
             mac_invites: self.store.mesh.invites.values().cloned().collect(),
             mac_joins: self.store.mesh.joins.values().cloned().collect(),
             pairing: self.pairing_view(),
@@ -1620,7 +1696,7 @@ impl Actor {
             }
             t::CONFIRM_DECIDE => {
                 let decide = body!(wire::ConfirmDecide);
-                self.on_confirm_decide(phone_id, decide);
+                self.on_confirm_decide(phone_id, decide).await;
             }
             t::ASSET_GET => match serde_json::from_value::<wire::AssetGet>(plain.b.clone()) {
                 Ok(get) => self.on_asset_get(phone_id, get, wire_len),

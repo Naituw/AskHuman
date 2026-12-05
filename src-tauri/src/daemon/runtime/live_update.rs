@@ -246,7 +246,7 @@ impl Runtime {
             || self.is_restoring()
             || state.closing.load(Ordering::SeqCst)
             || state.draining.load(Ordering::SeqCst)
-            || state.registry.active_count() != 0
+            || !replacement_drain_ready(state)
             || !lifecycle::launch_fingerprint().same_as(&state.startup_fp)
         {
             return false;
@@ -301,6 +301,15 @@ impl Runtime {
                 }
                 focus.retain_live(&live);
                 *state.popup_focus.lock().unwrap() = focus;
+            }
+            if let Some(checkpoint) = self
+                .store
+                .metadata::<Option<ios_multiplex::MultiplexCheckpoint>>("multiplex_checkpoint")?
+                .flatten()
+            {
+                ios_multiplex::RemoteBridge::restore(state, checkpoint)?;
+                self.store
+                    .set_metadata("multiplex_checkpoint", &Option::<()>::None)?;
             }
             self.initialized.store(true, Ordering::SeqCst);
         }
@@ -760,6 +769,28 @@ pub(super) async fn handle(
             inbox::reconnect_popup(token, pid, request_id, reader, writer, state).await;
             return;
         }
+        ClientOperation::PopupHostV7 {
+            desktop_protocol,
+            token,
+            pid,
+            known_ids,
+            known_refs,
+            ..
+        } => {
+            if desktop_protocol == ipc::PROTOCOL_VERSION {
+                inbox::handle_popup_host_version(
+                    token,
+                    Some(pid),
+                    (known_ids, known_refs),
+                    desktop_protocol,
+                    reader,
+                    writer,
+                    state,
+                )
+                .await;
+            }
+            return;
+        }
         ClientOperation::PopupHost {
             token,
             pid,
@@ -856,6 +887,7 @@ pub(super) fn begin(state: &Arc<ServerState>) {
                     state.shutdown.notify_one();
                     return;
                 }
+                Ok(false) if state.drain_watch_started.load(Ordering::SeqCst) => break,
                 Ok(false) => {}
                 Err(error) => log(&format!("waiting to complete the daemon update: {error}")),
             }
@@ -885,7 +917,7 @@ impl Runtime {
             .registry
             .in_flight_confirm_entries()
             .iter()
-            .any(|entry| entry.coordinator.recovery().is_none())
+            .any(|entry| entry.pairing.is_none() && entry.coordinator.recovery().is_none())
         {
             return Ok(false);
         }
@@ -906,6 +938,7 @@ impl Runtime {
             )
         {
             let gui = match &entry {
+                InteractionEntry::Remote(_) => unreachable!("owned request iterator"),
                 InteractionEntry::Ask(entry) => entry.gui_connected.load(Ordering::SeqCst),
                 InteractionEntry::Confirm(entry) => entry.gui_connected.load(Ordering::SeqCst),
             };
@@ -929,9 +962,6 @@ impl Runtime {
             return Ok(false);
         }
         let _transition = self.transition.lock().await;
-        if !self.supported_requests(state)? {
-            return Ok(false);
-        }
         let target = crate::executable::launch_path()?;
         let fingerprint = lifecycle::fingerprint_at(&target);
         // The commit step proves the target did not change since this measurement; a target that
@@ -944,15 +974,19 @@ impl Runtime {
         command.arg("--recovery-capabilities");
         command.kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
-        let capabilities: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let capabilities: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_default();
         let current = crate::daemon::recovery::capabilities();
         if !output.status.success()
+            || capabilities["desktopProtocol"] != ipc::PROTOCOL_VERSION
+            || capabilities["multiplexCheckpoint"] != 1
             || capabilities["recovery"] != VERSION
             || capabilities["maxSchema"].as_u64().unwrap_or(0)
                 < current["maxSchema"].as_u64().unwrap_or(0)
             || capabilities["minSchema"].as_u64().unwrap_or(u64::MAX)
                 > current["maxSchema"].as_u64().unwrap_or(0)
         {
+            begin_drain(state);
             return Ok(false);
         }
         let admission =
@@ -1060,6 +1094,8 @@ impl Runtime {
                 slot.gateway.suspend().await.map_err(anyhow::Error::msg)?;
                 state.ios.invalidate();
             }
+            self.store
+                .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(state))?;
             anyhow::ensure!(
                 lifecycle::fingerprint_at(&target).same_as(&fingerprint),
                 "update target changed during handoff"
@@ -1153,7 +1189,10 @@ impl Runtime {
             let Some(_operation) = context.operation() else {
                 continue;
             };
-            let candidates = confirm_im_candidates(&entry, state, &config, popup);
+            let popup_available = popup
+                || (config.channels.auto_activation
+                    && mac_admitted(state, &entry.request_id).await);
+            let candidates = confirm_im_candidates(&entry, state, &config, popup_available);
             let retry: Vec<_> = candidates
                 .into_iter()
                 .filter(|channel| entry.retry_delivery(channel))
@@ -1170,6 +1209,14 @@ impl Runtime {
     }
 
     pub async fn resume_surfaces(&self, state: &Arc<ServerState>) {
+        if let Err(error) = self
+            .store
+            .set_metadata("multiplex_checkpoint", &Option::<()>::None)
+        {
+            log(&format!(
+                "cannot discard aborted multiplex checkpoint: {error}"
+            ));
+        }
         self.committed.store(false, Ordering::SeqCst);
         for worker in self.workers.lock().unwrap().values() {
             worker.context.resume();

@@ -38,6 +38,8 @@ struct PendingDraft {
 struct Terminal {
     request_id: String,
     winner: String,
+    this_desktop_won: bool,
+    cancel_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     completion: Option<CompletionFeedback>,
     /// The page should read what this card held and hand it back (`popup_inbox_draft`) before the
@@ -89,7 +91,18 @@ impl Inner {
     /// `keep_draft`: the caller went away, so what the card held is to be kept. Only a card that
     /// names its question (`draft_key`: an Ask, not a permission card) can have a draft; it is
     /// remembered as pending until `settle_draft` or until `DRAFT_SETTLE` has passed.
+    #[cfg(test)]
     fn finish_with(&mut self, id: &str, winner: &str, keep_draft: bool) -> Option<Terminal> {
+        self.finish_decision(id, winner, winner == "popup", keep_draft, None)
+    }
+    fn finish_decision(
+        &mut self,
+        id: &str,
+        winner: &str,
+        this_desktop_won: bool,
+        keep_draft: bool,
+        cancel_reason: Option<String>,
+    ) -> Option<Terminal> {
         if !self.terminal.insert(id.to_owned()) {
             return None;
         }
@@ -113,7 +126,7 @@ impl Inner {
         let completion = submission
             .as_ref()
             .and_then(|submission| submission.completion)
-            .filter(|_| winner == "popup");
+            .filter(|_| this_desktop_won);
         if let Some(reply) = submission.and_then(|submission| submission.reply) {
             let _ = reply.send(Ok(()));
         }
@@ -130,6 +143,8 @@ impl Inner {
         Some(Terminal {
             request_id: id.to_owned(),
             winner: winner.to_owned(),
+            this_desktop_won,
+            cancel_reason,
             completion,
             keep_draft,
         })
@@ -162,6 +177,7 @@ impl Inner {
     }
 }
 pub struct Inbox {
+    pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
     recoverable: bool,
     inner: Mutex<Inner>,
     tx: UnboundedSender<ClientMsg>,
@@ -182,6 +198,7 @@ pub struct Snapshot {
 impl Inbox {
     pub fn new(tx: UnboundedSender<ClientMsg>, generation: u64, recovered: bool) -> Self {
         Self {
+            upload_events: tokio::sync::broadcast::channel(32).0,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
             tx,
@@ -220,6 +237,26 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        let remote = match owner {
+            Some(id) => inner
+                .requests
+                .get(id)
+                .ok_or("popup owner is no longer pending")?
+                .remote_ref()
+                .is_some(),
+            None => inner
+                .requests
+                .values()
+                .any(|show| show.remote_ref().is_some()),
+        };
+        if remote {
+            Err("remote popup cannot access receiver-local files".into())
+        } else {
+            Ok(())
+        }
+    }
     pub fn launch_id(&self, id: &str) -> Option<String> {
         self.inner.lock().unwrap().launch_ids.get(id).cloned()
     }
@@ -246,6 +283,7 @@ impl Inbox {
             .requests
             .get(id)
             .ok_or("popup request is no longer pending")?;
+        let remote = show.remote_ref();
         let note = show.interaction.ask().is_some_and(|ask| ask.r#async);
         state.page = page
             .iter()
@@ -254,7 +292,11 @@ impl Inbox {
             .collect();
         state.active = Some(id.to_string());
         drop(state);
-        if note {
+        if let Some(request) = remote {
+            self.send(ClientMsg::DesktopV7(Box::new(
+                crate::ipc::DesktopOp::PopupSeen { request },
+            )))?;
+        } else if note {
             self.send(ClientMsg::PopupFocused {
                 request_id: id.to_string(),
             })?;
@@ -321,6 +363,7 @@ impl Inbox {
         message: ClientMsg,
         completion: Option<CompletionFeedback>,
     ) -> Result<(), String> {
+        let message = self.address_submission(id, message).await?;
         let (reply, result) = oneshot::channel();
         {
             let mut state = self.inner.lock().unwrap();
@@ -366,8 +409,21 @@ impl Inbox {
         }
     }
     fn finish(&self, app: &AppHandle, id: String, winner: String, keep_draft: bool) {
+        self.finish_decision(app, id, winner.clone(), winner == "popup", keep_draft, None)
+    }
+    fn finish_decision(
+        &self,
+        app: &AppHandle,
+        id: String,
+        winner: String,
+        this_desktop_won: bool,
+        keep_draft: bool,
+        cancel_reason: Option<String>,
+    ) {
         let mut state = self.inner.lock().unwrap();
-        let Some(terminal) = state.finish_with(&id, &winner, keep_draft) else {
+        let Some(terminal) =
+            state.finish_decision(&id, &winner, this_desktop_won, keep_draft, cancel_reason)
+        else {
             return;
         };
         drop(state);
@@ -475,12 +531,76 @@ impl Inbox {
                     );
                 }
             }
+            ServerMsg::DesktopV7(event) => match *event {
+                crate::ipc::DesktopEvent::PopupSubmissionAck {
+                    request,
+                    status,
+                    this_desktop_won,
+                    winner,
+                    error,
+                    ..
+                } => {
+                    if matches!(status.as_str(), "accepted" | "lost" | "expired") {
+                        self.finish_decision(
+                            app,
+                            request.ui_key,
+                            winner.unwrap_or_else(|| {
+                                if this_desktop_won {
+                                    "popup".into()
+                                } else {
+                                    "remote".into()
+                                }
+                            }),
+                            this_desktop_won,
+                            false,
+                            None,
+                        );
+                    } else if status == "invalid" {
+                        self.inner
+                            .lock()
+                            .unwrap()
+                            .reject(&request.ui_key, error.unwrap_or_else(|| status.clone()));
+                    }
+                }
+                crate::ipc::DesktopEvent::Cancel {
+                    request,
+                    winner,
+                    this_desktop_won,
+                    keep_draft,
+                    cancel_reason,
+                    ..
+                } => self.finish_decision(
+                    app,
+                    request.ui_key,
+                    winner.unwrap_or_else(|| {
+                        if this_desktop_won {
+                            "popup".into()
+                        } else {
+                            "remote".into()
+                        }
+                    }),
+                    this_desktop_won,
+                    keep_draft,
+                    cancel_reason,
+                ),
+                crate::ipc::DesktopEvent::UploadResult { host_id, body } => {
+                    if let Ok(ack) = serde_json::from_value(body) {
+                        let _ = self.upload_events.send((host_id, ack));
+                    }
+                }
+                other => {
+                    let _ = app.emit("desktop-event", other);
+                }
+            },
             ServerMsg::PopupSubmissionAck {
                 request_id,
                 winner,
                 error,
             } => {
                 if let Some(error) = error {
+                    if request_id.starts_with("remote/") {
+                        return;
+                    }
                     self.inner.lock().unwrap().reject(&request_id, error);
                 } else {
                     self.finish(

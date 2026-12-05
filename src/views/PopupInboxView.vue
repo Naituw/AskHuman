@@ -618,7 +618,12 @@ function scopeFor(id: string): PopupScope {
     const kind = inboxKind(request);
     const visitFind = usesVisitFind(request)
       ? noteVisitFinds.get(visitKeys.value.get(id)!) : undefined;
-    scope = markRaw<PopupScope>({ layout: allocation, requestId: id, blocked: ordinaryBlocked, pin,
+    scope = markRaw<PopupScope>({ layout: allocation, requestId: id,
+      remote: computed(() => request.origin?.kind === "remote"),
+      blocked: computed(() => {
+        const origin = requests.value.find(r => r.requestId === id)?.origin;
+        return ordinaryBlocked.value || (origin?.kind === "remote" && origin.bodyState !== "ready");
+      }), pin,
       // Every card of an open group page is live, not only the one that stands for the page.
       active: computed(() => view.value === "expanded" && (active.value === id || (visitKeyOf(id) !== undefined && visitKeyOf(id) === presentedVisit()))),
       windowInput: computed(() => active.value === id && (pageController.page.value?.askId !== id || readyIds.has(id))),
@@ -1683,8 +1688,10 @@ onMounted(async () => {
     }
     void enqueue(() => add(show));
   }));
-  listeners.push(await listen<{ requestId: string; winner: string; completion?: CompletionFeedback; keepDraft?: boolean }>("popup-inbox-terminal", event => {
-    const { requestId, winner, completion, keepDraft } = event.payload;
+  listeners.push(await listen<{ requestId: string; winner: string; thisDesktopWon?: boolean; completion?: CompletionFeedback; keepDraft?: boolean }>("popup-inbox-terminal", event => {
+    const { requestId, completion, keepDraft, thisDesktopWon } = event.payload;
+    const winner = thisDesktopWon === undefined ? event.payload.winner
+      : thisDesktopWon ? "popup" : event.payload.winner === "popup" ? "remote" : event.payload.winner;
     // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
     if (keepDraft) keepDraftOf(requestId);
     const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
@@ -1779,7 +1786,7 @@ onBeforeUnmount(() => {
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
-    <PopupMember v-for="request in mounted" :key="request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
+    <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
     <main class="inbox-body" :inert="blocked || view === 'collapsed'">
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>

@@ -1922,10 +1922,11 @@ pub(crate) fn open_window(
             app,
             &cfg,
             target.as_ref().map(|t| t.session.as_str()),
+            None,
             pin_above_popup,
         ),
         WindowKind::Interject => match &target {
-            Some(t) => crate::app::create_interject_window(app, &cfg, t, pin_above_popup),
+            Some(t) => crate::app::create_interject_window(app, &cfg, t, None, pin_above_popup),
             None => return, // session 缺失：无法定位目标 agent，忽略。
         },
         // `param` 槽位在待办窗口语义下是「预选项目 key」（spec todo-whats-next D9）。
@@ -1938,6 +1939,7 @@ pub(crate) fn open_window(
             &cfg,
             param.as_deref(),
             todo.as_deref(),
+            None,
             pin_above_popup,
         ),
         WindowKind::ForkTask => match &target {
@@ -2185,6 +2187,75 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
     let mut reader = BufReader::new(r);
     while let Ok(Some(msg)) = ipc::read_msg::<_, HostMsg>(&mut reader).await {
         match msg {
+            HostMsg::OpenWindowV7(target) => {
+                if let Err(reason) = target.validate() {
+                    let _ = ipc::write_msg(&mut w, &HostMsg::OpenWindowRejectedV7 { reason }).await;
+                    return;
+                }
+                let app2 = app.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if app
+                    .run_on_main_thread(move || {
+                        let cfg = AppConfig::load_without_secrets();
+                        let host = Some(target.target_host.as_str());
+                        let result = match target.kind {
+                            WindowKind::Agents => crate::app::create_agents_window(
+                                &app2,
+                                &cfg,
+                                target.session.as_deref(),
+                                host,
+                                false,
+                            ),
+                            WindowKind::NewTask => crate::app::create_new_task_window(
+                                &app2,
+                                &cfg,
+                                target.project.as_deref(),
+                                target.todo.as_deref(),
+                                host,
+                                false,
+                            ),
+                            WindowKind::Interject => {
+                                let Some(session) = target.session else {
+                                    return;
+                                };
+                                crate::app::create_interject_window(
+                                    &app2,
+                                    &cfg,
+                                    &crate::gui_host::InterjectTarget {
+                                        session,
+                                        agent: None,
+                                        cwd: None,
+                                    },
+                                    host,
+                                    false,
+                                )
+                            }
+                            _ => return,
+                        };
+                        let _ = tx.send(result.is_ok());
+                    })
+                    .is_ok()
+                    && rx.await == Ok(true)
+                {
+                    let _ = ipc::write_msg(
+                        &mut w,
+                        &HostMsg::OpenWindowAcceptedV7 {
+                            protocol_version: ipc::PROTOCOL_VERSION,
+                        },
+                    )
+                    .await;
+                } else {
+                    let _ = ipc::write_msg(
+                        &mut w,
+                        &HostMsg::OpenWindowRejectedV7 {
+                            reason: crate::gui_host::TargetWindowError::OpenFailed,
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+            HostMsg::OpenWindowRejectedV7 { .. } | HostMsg::OpenWindowAcceptedV7 { .. } => return,
             HostMsg::OpenWindow {
                 kind,
                 all,
@@ -3080,6 +3151,7 @@ mod tests {
     fn away_snapshot(since_ms: u64) -> crate::daemon::away::AwaySnapshot {
         crate::daemon::away::AwaySnapshot {
             global: Some(crate::daemon::away::GlobalView {
+                mute_all: false,
                 since_ms,
                 note: None,
                 replies: 0,

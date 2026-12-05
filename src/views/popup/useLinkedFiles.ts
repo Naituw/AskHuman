@@ -33,6 +33,7 @@ function parseLinked(result: unknown): LinkedFile | null {
 export function useLinkedFiles(deps: {
   /** Owner id the paths are registered with: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: ComputedRef<string>;
+  remote?: Readonly<Ref<boolean>>;
   /** The shared navigation trail follows every kind of preview. */
   shown: Readonly<Ref<PreviewItem | null>>;
   /** The owner's real attachment at an index, if it is one: they come first in the owner's list. */
@@ -85,6 +86,7 @@ export function useLinkedFiles(deps: {
     return !disposed && token === latest && owner === deps.ownerId.value;
   }
   function openInSystem(path: string): void {
+    if (deps.remote?.value) return;
     void openPath(path).catch(() => {});
   }
   function remember(path: string, linked: Extract<LinkedFile, { kind: "file" }>): void {
@@ -109,7 +111,7 @@ export function useLinkedFiles(deps: {
    */
   function activate(path: string, event: LinkActivation, fromPanel = false): void {
     // Respond to the first click of a gesture; the second click of a double click does nothing.
-    if (event.detail > 1) return;
+    if (deps.remote?.value || event.detail > 1) return;
     // ⌘ (macOS) / Ctrl: the original file in the system's default program; the panel stays as it is.
     if (primaryModifierPressed(event)) { openInSystem(path); return; }
     const known = byPath.value.get(path);
@@ -146,6 +148,7 @@ export function useLinkedFiles(deps: {
 
   /** Right click: the attachment menu, for the file the link names. A directory has no menu. */
   function showLinkMenu(path: string): void {
+    if (deps.remote?.value) return;
     const owner = deps.ownerId.value, token = ++menu;
     popupPreviewLink(owner, path).then(result => {
       if (!current(owner, token, menu)) return;

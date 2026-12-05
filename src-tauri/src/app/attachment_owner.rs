@@ -19,6 +19,15 @@ use crate::attachment_preview::{
 use crate::models::FileAttachment;
 use tauri::{AppHandle, Manager, Window};
 
+pub fn allow_local_files(app: &AppHandle, label: &str, owner: Option<&str>) -> Result<(), String> {
+    if label == POPUP {
+        if let Some(inbox) = app.try_state::<super::popup_inbox::Inbox>() {
+            return inbox.allow_local_files(owner);
+        }
+    }
+    Ok(())
+}
+
 pub const POPUP: &str = "popup";
 pub const HISTORY: &str = "history";
 
@@ -48,6 +57,7 @@ fn attachments(
     owner_id: &str,
     require_presented: bool,
 ) -> Result<Vec<FileAttachment>, String> {
+    allow_local_files(window.app_handle(), window.label(), Some(owner_id))?;
     match window.label() {
         POPUP => super::popup_preview::assigned_request(window, owner_id, require_presented)
             .map(|request| request.message.files),

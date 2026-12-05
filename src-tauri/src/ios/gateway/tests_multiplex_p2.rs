@@ -504,7 +504,10 @@ async fn pairing_approval_only_reaches_phones_and_rings_a_foreground_phone_once(
         other.remote_values("error"),
         [json!({"op":"private","reason":"not_found"})]
     );
-    assert_eq!(other.remote_values(t::CONFIRM_ACK)[0]["status"], "expired");
+    assert_eq!(
+        other.remote_values(t::CONFIRM_ACK)[0]["status"],
+        "unresolved"
+    );
     assert_eq!(o.pusher.count(), 1);
 }
 
@@ -680,6 +683,7 @@ async fn lost_answer_ack_replays_after_peer_restart_without_a_second_decision() 
     net.settle_until(|| !net.nodes["peer"].host.remote_values("body").is_empty())
         .await;
     net.fault_down("origin", "peer", t::ANSWER_ACK, DeliveryAction::Drop);
+    net.fault_down("origin", "peer", t::REQUEST_RESOLVED, DeliveryAction::Drop);
     let answer = serde_json::from_value::<wire::AnswerSubmit>(
         json!({"clientMsgId":"answer","requestId":"ask","action":"send","answers":[]}),
     )
@@ -696,9 +700,17 @@ async fn lost_answer_ack_replays_after_peer_restart_without_a_second_decision() 
         net.mac("origin").winner_device_kind("ask").await.as_deref(),
         Some("mac")
     );
-    assert_eq!(
-        net.nodes["peer"].host.remote_values(t::ANSWER_ACK)[0]["status"],
-        "accepted"
+    assert!(
+        net.nodes["peer"]
+            .host
+            .remote_values(t::ANSWER_ACK)
+            .iter()
+            .any(|v| v["status"] == "accepted")
+            || net.nodes["peer"]
+                .host
+                .remote_values("outcome")
+                .iter()
+                .any(|v| v["id"] == "ask" && v["how"] == "answered" && v["thisDesktopWon"] == true)
     );
 }
 
@@ -999,6 +1011,7 @@ fn outcome_ring_keeps_the_latest_500_and_expires_at_seven_days() {
     for i in (0..501).rev() {
         next.record_outcome(mesh::StoredOutcome {
             result: wire::ResolvedOutcome {
+                this_desktop_won: None,
                 id: i.to_string(),
                 how: "expired".into(),
                 by: None,

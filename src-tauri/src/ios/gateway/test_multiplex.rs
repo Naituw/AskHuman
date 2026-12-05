@@ -9,16 +9,16 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 
 /// Real gateway actors with separate disks, one broker and one virtual wall clock.
-pub(super) struct TestMultiplex {
+pub(crate) struct TestMultiplex {
     pub(super) start: Instant,
     pub(super) broker: LoopbackBroker,
-    pub(super) nodes: BTreeMap<String, Fixture>,
-    pub(super) phones: BTreeMap<String, TestPhone>,
+    pub(crate) nodes: BTreeMap<String, Fixture>,
+    pub(crate) phones: BTreeMap<String, TestPhone>,
     pub(super) prior_output: String,
 }
 
 impl TestMultiplex {
-    pub(super) async fn new(names: &[&str]) -> Self {
+    pub(crate) async fn new(names: &[&str]) -> Self {
         Self::new_with_network(names, true).await
     }
     pub(super) async fn new_with_network(names: &[&str], online: bool) -> Self {
@@ -55,12 +55,12 @@ impl TestMultiplex {
         );
     }
 
-    pub(super) async fn phone(&mut self, name: &str, mac: &str) {
+    pub(crate) async fn phone(&mut self, name: &str, mac: &str) {
         self.phones
             .insert(name.into(), self.nodes[mac].live_phone().await);
     }
 
-    pub(super) fn mac(&self, name: &str) -> &IosGateway {
+    pub(crate) fn mac(&self, name: &str) -> &IosGateway {
         &self.nodes[name].gateway
     }
 
@@ -72,7 +72,7 @@ impl TestMultiplex {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    pub(super) async fn settle_until(&self, ready: impl Fn() -> bool) {
+    pub(crate) async fn settle_until(&self, ready: impl Fn() -> bool) {
         tokio::time::timeout(Duration::from_secs(10), async {
             while !ready() {
                 self.settle().await;
@@ -185,14 +185,14 @@ impl TestMultiplex {
         }
     }
 
-    pub(super) async fn request(&self, h: &str, o: &str) -> (InviteCode, JoinRecord) {
+    pub(crate) async fn request(&self, h: &str, o: &str) -> (InviteCode, JoinRecord) {
         let code = self.mac(h).mac_invite_start().await.unwrap();
         let join = self.mac(o).mac_join(&code.encode()).await.unwrap();
         self.settle_until(|| self.disk(h).mesh.invites[&code.t].stage == InviteStage::Requested)
             .await;
         (code, join)
     }
-    pub(super) async fn pair(&self, h: &str, o: &str) -> (InviteCode, JoinRecord) {
+    pub(crate) async fn pair(&self, h: &str, o: &str) -> (InviteCode, JoinRecord) {
         let (code, join) = self.request(h, o).await;
         self.mac(h)
             .mac_decide(&code.t, &join.claim_id, true)

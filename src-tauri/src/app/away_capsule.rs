@@ -614,6 +614,7 @@ mod tests {
     fn global(replies: &[(&str, u32)], total: u32) -> AwaySnapshot {
         AwaySnapshot {
             global: Some(GlobalView {
+                mute_all: false,
                 since_ms: 1_000,
                 note: Some("not prod".into()),
                 replies: total,
