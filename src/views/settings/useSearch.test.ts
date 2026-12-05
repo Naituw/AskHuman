@@ -8,9 +8,9 @@ import { useSettingsSearch } from "./useSearch";
 
 describe("useSettingsSearch", () => {
   it.each([
-    ["zh", "提问窗口模式", ["合并", "独立", "窗口模式", "Sidebar", "弹窗模式", "作答窗口"]],
-    ["en", "Question window mode", ["merged", "independent", "window mode", "Sidebar"]],
-  ] as const)("finds window modes and navigates to the visible General row in %s", async (locale, title, queries) => {
+    ["zh", "窗口置顶", ["窗口置顶"], ["提问窗口模式", "独立窗口", "合并窗口"]],
+    ["en", "Always on top", ["Always on top"], ["Question window mode", "window mode"]],
+  ] as const)("navigates to a visible General row and omits retired window mode in %s", async (locale, title, queries, retiredQueries) => {
     i18n.global.locale.value = locale;
     let search!: ReturnType<typeof useSettingsSearch>;
     const activeTab = ref<Tab>("channel");
@@ -26,6 +26,11 @@ describe("useSettingsSearch", () => {
     HTMLElement.prototype.scrollIntoView = scroll;
     vi.useFakeTimers();
     try {
+      for (const query of retiredQueries) {
+        search.searchQuery.value = query;
+        await nextTick();
+        expect(search.searchResults.value).toEqual([]);
+      }
       for (const query of queries) {
         search.searchQuery.value = query;
         await nextTick();

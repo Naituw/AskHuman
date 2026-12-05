@@ -1133,7 +1133,7 @@ impl Runtime {
                         entry.request_id.clone(),
                         entry.gui.clone(),
                     )));
-                if !dispatch_popup(&entry, state, "", false) && merged_popup(state) {
+                if !dispatch_popup(&entry, state, "", false) {
                     // Hosts started failing between the check and the dispatch.
                     inbox::fail_surface(&InteractionEntry::Ask(entry.clone()));
                 }
@@ -1161,9 +1161,7 @@ impl Runtime {
             attach_confirm_im_channels(&entry, state, &config, &retry).await;
             if popup && !inbox::popup_launch_blocked(state) && entry.retry_delivery("popup") {
                 let entry = InteractionEntry::Confirm(entry);
-                if !dispatch_interaction_popup(entry.clone(), state, "", false)
-                    && merged_popup(state)
-                {
+                if !dispatch_interaction_popup(entry.clone(), state, "", false) {
                     // Hosts started failing between the check and the dispatch.
                     inbox::fail_surface(&entry);
                 }

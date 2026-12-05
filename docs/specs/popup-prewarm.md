@@ -1,8 +1,8 @@
 # 弹窗预热：共享 Popup Host
 
-> 默认合并模式见 `docs/specs/popup-request-inbox.md`；可选独立模式沿用下文的单次 Helper 池。
+> 统一合并窗口见 `docs/specs/popup-request-inbox.md`；独立窗口模式已于 2026-12-05 按 `docs/specs/popup-window-mode-sunset.md` 软下线，所有新请求与预热一律走共享 Popup Host。
 
-`general.popupPrewarm` 仍是默认开启的常规设置。在 `channels.popup.windowMode=merged` 时，Daemon 创建至多一个隐藏共享宿主，提前
+`general.popupPrewarm` 仍是默认开启的常规设置。Daemon 创建至多一个隐藏共享宿主，提前
 完成 Tauri/WebView 与统一容器挂载；所有并发请求通过同一认证连接发送。首个正文写入 DOM
 后上屏，不依赖隐藏窗口 rAF。未打开正文惰性创建，已打开正文在同一轮保留挂载。
 
@@ -20,10 +20,7 @@ Idle。Daemon 再次确认账本为空，按预热设置确认保留或退休；
 
 ## 历史方案与测量记录
 
-选择 `channels.popup.windowMode=independent` 时，下文的单次 Helper 进程池仍为实际路径：
-一个空闲热实例，领用后补充，多个在途请求各自有窗口。模式热切换只回收空闲实例；
-在途窗口答完，草稿不迁移。迟到的旧模式 warm 连接不能重新入池，空宿主不能保活 Daemon。
-下文性能数据是历史测量，不代表合并模式。
+（历史记录：独立窗口模式已软下线，不再拉起单次 Helper 预热进程池；下文为旧方案的历史设计与测量数据，不代表当前合并模式。）
 
 ## 1. 背景与目标
 

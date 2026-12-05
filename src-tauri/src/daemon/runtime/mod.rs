@@ -371,12 +371,6 @@ struct ServerState {
     active_channel: Mutex<Option<String>>,
     /// 已启动入站监听器的注册表（防重复 spawn + 改配置时主动停旧监听并重建）。
     inbound_listeners: InboundRegistry,
-    /// 方案6 弹窗预热「热池」：最多 1 个已挂载、隐藏待命的热实例连接。来请求时 `dispatch_popup` 取出
-    /// 并把请求 entry 交给其 holder 任务领用上屏，省掉冷 spawn + WebView 初始化。**非保活**（不计入
-    /// `active`），daemon 仍可正常空闲退出（在途请求由 CLI submit 连接保活）。
-    warm_pool: Mutex<Option<WarmSlot>>,
-    /// 正在补热中（去重，避免并发 spawn 多个热实例）。
-    warm_spawning: AtomicBool,
     /// `/watch` 实时关注子系统（spec docs/specs/im-watch.md；飞书/Telegram/Slack）。
     watch: WatchState,
     /// 通用「单选卡」子系统（spec docs/specs/im-select-card.md；MVP 仅飞书）。
@@ -464,8 +458,6 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         tray_subs: Default::default(),
         active_channel: Mutex::new(None),
         inbound_listeners: Default::default(),
-        warm_pool: Mutex::new(None),
-        warm_spawning: AtomicBool::new(false),
         watch: Default::default(),
         select: Default::default(),
         pending_launches: Default::default(),
@@ -854,13 +846,6 @@ const SELECT_MAX_PICKERS_PER_CHANNEL: usize = 20;
 /// 单选卡台账 TTL（秒）：超龄未消费即清理（兜底，避免长期累积）。
 const SELECT_PICKER_TTL_SECS: u64 = 1800;
 
-/// 热池中一个待命热实例的句柄：`assign` 用于把领用的请求 entry 交给其 holder 任务（`handle_gui_warm`）；
-/// `gui_tx` 仅用于身份比对（热进程自然死亡时判定池中是否仍是本槽）。
-struct WarmSlot {
-    assign: tokio::sync::oneshot::Sender<InteractionEntry>,
-    gui_tx: tokio::sync::mpsc::UnboundedSender<ServerMsg>,
-}
-
 /// 入站监听注册表：渠道 id → 该监听任务的停止信号（`Notify`）。
 ///
 /// 既防重复 spawn（已认领的渠道不再起第二个监听），又支持「改配置时主动停掉旧监听」：
@@ -1201,8 +1186,6 @@ async fn serve(
         tray_subs: Mutex::new(Vec::new()),
         active_channel: Mutex::new(crate::autochannel::load_active()),
         inbound_listeners: InboundRegistry::default(),
-        warm_pool: Mutex::new(None),
-        warm_spawning: AtomicBool::new(false),
         watch: WatchState::default(),
         select: SelectState::default(),
         pending_launches: Mutex::new(Vec::new()),
@@ -4239,103 +4222,22 @@ async fn serve_confirm_gui(
     }
 }
 
-/// 方案6 预热弹窗连接（`--popup --warm` 拉起的进程 → `GuiWarmReady`）：建专用写端、入热池待命，
-/// 等二选一——① `dispatch_popup` 领用并经 `assign` 交来请求 entry → 进入 `serve_gui`；
-/// ② 连接 EOF/holder 死亡 → 清池 + 触发补热。**非保活**（不计入 `active`，同托盘订阅）。
-async fn handle_gui_warm(reader: Reader, w: Writer, state: &Arc<ServerState>) {
-    handle_gui_warm_supported(reader, w, state, None).await;
+/// Legacy independent warm-popup handshake (`ClientMsg::GuiWarmReady` / `ClientOperation::WarmPopup`).
+/// Independent popup mode is retired in Phase 1 soft sunset, so any standby warm helper from a
+/// previous binary is closed immediately and exits on EOF instead of sitting idle in memory.
+async fn handle_gui_warm(reader: Reader, writer: Writer, state: &Arc<ServerState>) {
+    handle_gui_warm_supported(reader, writer, state, None).await;
 }
 
 async fn handle_gui_warm_supported(
-    mut reader: Reader,
-    w: Writer,
-    state: &Arc<ServerState>,
-    recovery_pid: Option<u32>,
+    reader: Reader,
+    writer: Writer,
+    _state: &Arc<ServerState>,
+    _recovery_pid: Option<u32>,
 ) {
-    // 非保活：抵消 `handle_conn` 入口的 active+1，使「仅有待命热实例」时 daemon 仍可空闲退出。
-    state.active.fetch_sub(1, Ordering::SeqCst);
-
-    let (gui_tx, mut gui_rx) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
-    let mut w = w;
-    let announcement = state.popup_announcement.clone();
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = gui_rx.recv().await {
-            if inbox::write_popup_message(&mut w, &msg, &announcement)
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    // 入池（恒 ≤1）：池已占说明已有热实例 → 本连接多余，直接关闭退出。
-    // 注意：MutexGuard 非 Send，绝不能跨 await 持有 → 用紧作用域块只算出 `occupied` 布尔，再在块外 await。
-    let (assign_tx, assign_rx) = tokio::sync::oneshot::channel::<InteractionEntry>();
-    let occupied = {
-        let mut pool = state.warm_pool.lock().unwrap();
-        if pool.is_some() || !warm_mode_enabled(state, crate::config::PopupWindowMode::Independent)
-        {
-            true
-        } else {
-            *pool = Some(WarmSlot {
-                assign: assign_tx,
-                gui_tx: gui_tx.clone(),
-            });
-            state.warm_spawning.store(false, Ordering::SeqCst);
-            false
-        }
-    };
-    if occupied {
-        drop(gui_tx);
-        let _ = writer.await;
-        state.active.fetch_add(1, Ordering::SeqCst);
-        return;
-    }
-    log("warm popup ready; standing by");
-
-    // 待命：等领用（biased 优先，避免与 EOF 竞态丢失领用）或连接断开（热进程死亡）。
-    let assigned = tokio::select! {
-        biased;
-        a = assign_rx => a.ok(),
-        _ = wait_cli_eof(&mut reader) => None,
-    };
-
-    match assigned {
-        // 被领用：与冷路径同尾段（下发 show + 读应答）。
-        Some(entry) => {
-            if let Some(pid) = recovery_pid {
-                inbox::save_independent_lease(&entry, pid, &gui_tx);
-            }
-            match entry {
-                InteractionEntry::Ask(entry) => {
-                    serve_gui(entry, reader, gui_tx, writer, state).await
-                }
-                InteractionEntry::Confirm(entry) => {
-                    serve_confirm_gui(entry, reader, gui_tx, writer, state).await
-                }
-            }
-        }
-        // 热进程死亡 / 被回收：若池中仍是本槽则清空。
-        None => {
-            {
-                let mut pool = state.warm_pool.lock().unwrap();
-                if pool
-                    .as_ref()
-                    .map(|s| s.gui_tx.same_channel(&gui_tx))
-                    .unwrap_or(false)
-                {
-                    *pool = None;
-                }
-            }
-            drop(gui_tx);
-            let _ = writer.await;
-        }
-    }
-
-    state.active.fetch_add(1, Ordering::SeqCst);
-    // 领用 / 死亡后维持池满（self-gated：关 / 无显示 / draining 则不补）。
-    maybe_topup_warm(state);
+    drop(reader);
+    drop(writer);
+    log("closed legacy independent warm popup helper");
 }
 
 /// 按配置兜底拉起 GUI 宿主（spec D14）：`menu_bar_icon != off` 且托盘可用时尝试 spawn。
@@ -5424,51 +5326,6 @@ fn active_im_connections(state: &ServerState) -> Vec<String> {
     v
 }
 
-/// spawn 一个 GUI Helper 进程（`AskHuman --popup --endpoint <sock> --token <tok>`）。
-/// `perf_id` 非空时把性能埋点开关 + 关联 id（及可选的 autodismiss）经 env 透传给 helper，
-/// 使其 GUI/前端各阶段标记并入同一条时间线。
-fn spawn_gui_helper(token: &str, perf_id: &str, perf_autodismiss: bool) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
-    crate::executable::inherit_launch_entry(&mut cmd)?;
-    cmd.arg("--popup")
-        .arg("--endpoint")
-        .arg(transport::socket_path())
-        .arg("--token")
-        .arg(token)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if !perf_id.is_empty() {
-        cmd.env("ASKHUMAN_PERF", "1");
-        cmd.env("ASKHUMAN_PERF_ID", perf_id);
-        if perf_autodismiss {
-            cmd.env("ASKHUMAN_PERF_AUTODISMISS", "1");
-        }
-    }
-    crate::daemon::spawn::configure_background(&mut cmd);
-    crate::daemon::spawn::spawn_and_reap(&mut cmd).map(|_| ())
-}
-
-/// 方案6：spawn 一个预热弹窗进程（`--popup --warm`，无 token、无 perf env）。它会建好隐藏窗 + 挂载前端
-/// 后发 `GuiWarmReady` 入热池待命。
-fn spawn_warm_helper() -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
-    crate::executable::inherit_launch_entry(&mut cmd)?;
-    cmd.arg("--popup")
-        .arg("--warm")
-        .arg("--endpoint")
-        .arg(transport::socket_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    crate::daemon::spawn::configure_background(&mut cmd);
-    crate::daemon::spawn::spawn_and_reap(&mut cmd).map(|_| ())
-}
-
 /// Popup 渠道是否应当投放。显示环境显式传入，便于覆盖完整真值表。
 fn popup_should_dispatch(config: &AppConfig, display_available: bool) -> bool {
     config.channels.popup.enabled && display_available
@@ -5527,122 +5384,23 @@ fn dispatch_interaction_popup(
     entry: InteractionEntry,
     state: &Arc<ServerState>,
     perf_id: &str,
-    perf_autodismiss: bool,
+    _perf_autodismiss: bool,
 ) -> bool {
     if inbox::retained_popup(&entry) {
         return true;
     }
-    if merged_popup(state) {
-        crate::perf::mark(perf_id, "dmn.assigned");
-        dispatch_inbox_popup(entry, state)
-    } else {
-        dispatch_independent_popup(entry, state, perf_id, perf_autodismiss)
-    }
+    // Independent window mode is retired (Phase 1 soft sunset): all new popup requests route
+    // to the merged Popup Host regardless of any legacy channels.popup.windowMode setting.
+    crate::perf::mark(perf_id, "dmn.assigned");
+    dispatch_inbox_popup(entry, state)
 }
 
-fn merged_popup(state: &Arc<ServerState>) -> bool {
-    state.config.lock().unwrap().channels.popup.window_mode
-        == crate::config::PopupWindowMode::Merged
-}
-fn warm_mode_enabled(state: &Arc<ServerState>, mode: crate::config::PopupWindowMode) -> bool {
-    state
-        .config
-        .lock()
-        .map(|c| popup_prewarm_requested(&c) && c.channels.popup.window_mode == mode)
-        .unwrap_or(false)
-}
 fn maybe_topup_warm(state: &Arc<ServerState>) {
-    if merged_popup(state) {
-        prewarm_inbox(state);
-    } else {
-        topup_independent_warm(state);
-    }
+    prewarm_inbox(state);
 }
 
-fn dispatch_independent_popup(
-    entry: InteractionEntry,
-    state: &Arc<ServerState>,
-    perf_id: &str,
-    perf_autodismiss: bool,
-) -> bool {
-    let request_id = entry.request_id().to_string();
-    let seq = entry.seq();
-    update_popup_focus(state, |focus| focus.reserve(request_id.clone(), seq));
-    // 取出热池槽（恒 ≤1）。
-    let slot = state.warm_pool.lock().unwrap().take();
-    if let Some(slot) = slot {
-        match slot.assign.send(entry.clone()) {
-            Ok(()) => {
-                crate::perf::mark(perf_id, "dmn.assigned");
-                // 领用成功 → 立即补热，维持池满。
-                maybe_topup_warm(state);
-                return true;
-            }
-            Err(_) => {
-                // holder 已死（罕见竞态）：池已 take 空，触发补热后回退冷路径。
-                maybe_topup_warm(state);
-            }
-        }
-    }
-    // 冷路径（兜底，完整保留）。
-    match spawn_gui_helper(entry.token(), perf_id, perf_autodismiss) {
-        Ok(()) => {
-            crate::perf::mark(perf_id, "dmn.spawned");
-            true
-        }
-        Err(e) => {
-            log(&format!("failed to spawn GUI helper: {}", e));
-            update_popup_focus(state, |focus| focus.dispatch_failed(&request_id));
-            false
-        }
-    }
-}
-
-/// 方案6 补热（top-up，恒维持 1 个待命热实例）。自门控：开关关 / 无显示 / 排空中 / 池非空 / 已在补热
-/// 任一满足则不补。补热进程连上发 `GuiWarmReady` 后由 `handle_gui_warm` 入池并清 `warm_spawning`。
-fn topup_independent_warm(state: &Arc<ServerState>) {
-    if !warm_mode_enabled(state, crate::config::PopupWindowMode::Independent)
-        || !has_display()
-        || state.draining.load(Ordering::SeqCst)
-    {
-        return;
-    }
-    if state.warm_pool.lock().unwrap().is_some() {
-        return;
-    }
-    // 去重：已在补热中则跳过（避免并发 spawn 多个热实例）。
-    if state.warm_spawning.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    match spawn_warm_helper() {
-        Ok(()) => {
-            log("preheating popup helper");
-            // 兜底：若热进程崩溃于连接前，N 秒后清 `warm_spawning` 允许再次补热。
-            let state = state.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                if state.warm_pool.lock().unwrap().is_none() {
-                    state.warm_spawning.store(false, Ordering::SeqCst);
-                }
-            });
-        }
-        Err(e) => {
-            state.warm_spawning.store(false, Ordering::SeqCst);
-            log(&format!("failed to preheat popup helper: {}", e));
-        }
-    }
-}
-
-/// 方案6 回收：清空热池槽（drop `assign`/`gui_tx` → holder 的 `assign_rx` 收 Err → 走死亡分支 →
-/// drop 其写端 → 热进程收 EOF 自杀）。用于关开关 / 进入排空 / 关停。
 fn recycle_warm(state: &Arc<ServerState>) {
     recycle_inbox(state);
-    let slot = state.warm_pool.lock().unwrap().take();
-    if slot.is_some() {
-        log("recycling warm popup helper");
-    }
-    drop(slot);
-    state.warm_spawning.store(false, Ordering::SeqCst);
 }
 
 fn cleanup() {
@@ -5700,7 +5458,7 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // 待命期切到 Blur 若仍领用旧进程且上屏只挂玻璃，会半透明无材质。重建后按新效果 apply_surface。
     let effect_changed = old.general.window_effect != new.general.window_effect;
     if warm_enabled(state) {
-        if effect_changed || old.channels.popup.window_mode != new.channels.popup.window_mode {
+        if effect_changed {
             recycle_warm(state);
         }
         maybe_topup_warm(state);

@@ -1130,7 +1130,8 @@ export interface PopupSoundSupport {
 
 export interface PopupChannelConfig {
   enabled: boolean;
-  windowMode: "merged" | "independent";
+  /** Legacy field retained in Phase 1 soft sunset; absent once cleared to merged. */
+  windowMode?: "merged" | "independent";
   width: number;
   height: number;
   rememberSize: boolean;

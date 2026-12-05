@@ -3,6 +3,15 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
+## 待清理（隔 1–2 个版本后）：独立弹窗模式第二阶段底层删除
+
+2026-12-05 按 [`docs/specs/popup-window-mode-sunset.md`](specs/popup-window-mode-sunset.md) 完成第一阶段软下线：所有新弹窗与预热统一走合并 Popup Host，已移除独立弹窗派发与 `warm_pool`，设置页隐藏开关并对旧 `independent` 配置展示一次性提示，未升 `PROTOCOL_VERSION`（仍为 6）。
+
+隔 1–2 个版本、确认无强回退需求后执行第二阶段清理：
+- [ ] 移除在途旧独立窗收尾与恢复路径：`popup/independent` 恢复点、`inbox::{save_independent_lease, retained_popup, reconnect_popup}`、`daemon/runtime/mod.rs` 中的 `handle_gui` / `serve_gui` / `serve_confirm_gui`、`daemon/popup_focus.rs`、`app/mod.rs` 独立 `--popup` 入口与 `app/popup_recovery.rs` 的 `Kind::Independent`、`App.vue` 独立 `PopupView` 挂载路由。
+- [ ] 在后续本来就需要升 `PROTOCOL_VERSION` 的改动中顺带清理历史 IPC 变体（`ClientMsg::GuiHello`、`ClientMsg::GuiWarmReady`、`ClientOperation::Popup` / `WarmPopup` 等），不为此单独升协议号。
+- [ ] 移除 `GeneralTab.vue` 中的一次性迁移提示与 `PopupChannelConfig.window_mode`（改为静默忽略未知字段或保留 serde 默认忽略）。
+
 ## 待调研后实施：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）免 `ipc.sock` 创建任务（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
 
 2026-12-05 查明 `ChatGPT.app` 从 `26.1117.31558` 起移除了 `IpcRouterManager`（`~/.codex/ipc/ipc.sock`，上游见 `openai/codex#64378`、`#63037`）；已先合入轻止血修复 `bd440335`（探测无旧 IPC 时报 `appIpcUnavailable` 自动回退 CLI，新建前做 IPC 预检杜绝空线程；另在 `b7a22181` 修好 `agents/codex_cli.rs` 的 Unix WebSocket 帧格式）。
@@ -188,9 +197,6 @@ TestFlight 公共链接 + Pages 落地页、卡片顶部「设置步骤」清单
 与 [统一作答窗口 §22](specs/popup-request-inbox.md#22-宿主启动失败的收束2026-11-15)。下面这些在用户确认的范围之外，
 记在这里，由用户决定要不要做，做完（或决定不做）后删除对应行，全部处理完删除本节：
 
-- [ ] 独立窗口模式（`channels.popup.windowMode=independent`）的 Helper 仍由 `spawn_and_reap` 每个请求拉一个，
-  没有「放弃即终止」，也不共用失败预算；同样形态的事故（Helper 启动后迟迟不认证）在该模式下没有收束。
-  换代后继承到的 Helper 现在会被回收（不再留僵尸），但仍不会被终止。
 - [ ] 换代后接管的作答宿主只有 daemon 自己的子进程会被终止、被立刻发现退出（`daemon/runtime/inherited.rs`）。
   换成新 pid 的替换（launchd bootout / bootstrap）后，宿主已被 launchd 接管，不再是子进程，没有所有权证明：
   放弃它的租约不终止进程，它退出也只能等 5 秒启动计时发现。按 pid 与出生时间核验后再 kill 有误杀风险，没有做。

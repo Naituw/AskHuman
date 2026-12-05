@@ -102,12 +102,9 @@ Windows 前置先调用 Tauri `show()` 同步 Tao 的可见状态，再执行原
 仅供缩放回归样例引用。完整时序及生命周期见 `specs/popup-arrival-envelope.md`。
 
 GUI Host 保留独立的设置/历史/托盘职责；空宿主不保活 Daemon，沿用 popupPrewarm 控制
-空队列后的待命/退出。共享宿主、独立冷热 Helper 和 GUI Host 的启动统一走
+空队列后的待命/退出。共享宿主与 GUI Host 的启动统一走
 `daemon/spawn.rs::spawn_and_reap`；Unix 在启动前分配等待线程，子进程退出后异步回收。
-`channels.popup.windowMode` 默认 `merged`，在设置「通用 → 弹窗行为」
-第一项「提问窗口模式」可改为 `independent`；设置搜索可按模式名称或 Sidebar 定位。
-设置对新提问生效；在途窗口和草稿保留。独立模式继续使用 `PopupFocusArbiter` / 冷热
-Helper 及原有级联；只对所选模式补热，闲置的旧模式宿主回收。当前规格与实施记录见 `docs/specs/popup-request-inbox.md`、
+独立窗口模式已于 2026-12-05 软下线（见 `docs/specs/popup-window-mode-sunset.md`）：所有新请求和预热一律走共享 Popup Host，设置页已隐藏切换开关与搜索项；仅对旧配置仍为 `channels.popup.windowMode=independent` 的用户在「通用 → 弹窗行为」顶部展示一次性提示，点「知道了」后清除该字段。热更新期间已在途的旧独立窗口及草稿暂保留收尾通路。当前规格与实施记录见 `docs/specs/popup-request-inbox.md`、
 `docs/plans/popup-request-inbox.md`；旧级联记录见 `docs/plans/popup-focus-arbitration.md`。
 
 共享宿主收到 `ConfigChanged` 时先同步原生窗口主题与材质，再发 `settings-updated`，

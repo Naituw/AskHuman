@@ -347,10 +347,19 @@ pub enum PopupWindowMode {
     Independent,
 }
 
+impl PopupWindowMode {
+    pub fn is_merged(&self) -> bool {
+        matches!(self, Self::Merged)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PopupChannelConfig {
     pub enabled: bool,
+    // Legacy preference retained in Phase 1 soft sunset so Settings can show a one-time notice to
+    // users whose config.json still specifies "independent"; omitted once cleared to "merged".
+    #[serde(default, skip_serializing_if = "PopupWindowMode::is_merged")]
     pub window_mode: PopupWindowMode,
     pub width: f64,
     pub height: f64,
@@ -988,6 +997,17 @@ mod tests {
         let old: PopupChannelConfig =
             serde_json::from_str(r#"{"enabled":true,"width":560}"#).unwrap();
         assert_eq!(old.window_mode, PopupWindowMode::Merged);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("windowMode")
+            .is_none());
+        let explicit_merged: PopupChannelConfig =
+            serde_json::from_str(r#"{"windowMode":"merged"}"#).unwrap();
+        assert_eq!(explicit_merged.window_mode, PopupWindowMode::Merged);
+        assert!(serde_json::to_value(&explicit_merged)
+            .unwrap()
+            .get("windowMode")
+            .is_none());
         let independent: PopupChannelConfig =
             serde_json::from_str(r#"{"windowMode":"independent"}"#).unwrap();
         assert_eq!(independent.window_mode, PopupWindowMode::Independent);

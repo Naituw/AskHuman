@@ -66,6 +66,11 @@ const {
 } = ctx;
 // 父组件仅在 config 加载后渲染本 tab，这里可安全断言非空。
 const config = computed(() => ctx.config.value!);
+
+function dismissWindowModeNotice() {
+  config.value.channels.popup.windowMode = "merged";
+  persist();
+}
 </script>
 
 <template>
@@ -117,18 +122,23 @@ const config = computed(() => ctx.config.value!);
 
   <div class="card">
     <p class="card-title">{{ t("settings.popupBehavior.title") }}</p>
-    <div class="row">
-      <span class="label">{{ t("settings.channels.windowMode") }}</span>
-      <span class="spacer"></span>
-      <div class="segmented">
-        <button type="button" :class="{ active: (config.channels.popup.windowMode ?? 'merged') === 'merged' }"
-          @click="config.channels.popup.windowMode = 'merged'; persist()">{{ t("settings.channels.windowModeMerged") }}</button>
-        <button type="button" :class="{ active: config.channels.popup.windowMode === 'independent' }"
-          @click="config.channels.popup.windowMode = 'independent'; persist()">{{ t("settings.channels.windowModeIndependent") }}</button>
-      </div>
+    <div
+      v-if="config.channels.popup.windowMode === 'independent'"
+      class="window-mode-notice"
+      data-testid="window-mode-retired-notice"
+    >
+      <span class="window-mode-notice-text">{{
+        t("settings.channels.windowModeRetiredNotice")
+      }}</span>
+      <button
+        type="button"
+        class="btn"
+        data-testid="window-mode-retired-dismiss"
+        @click="dismissWindowModeNotice"
+      >
+        {{ t("settings.channels.windowModeRetiredDismiss") }}
+      </button>
     </div>
-    <p class="card-desc">{{ t("settings.channels.windowModeHint") }}</p>
-    <hr class="divider" />
     <div class="row">
       <span class="label">{{ t("settings.popupBehavior.alwaysOnTop") }}</span>
       <span class="spacer"></span>
