@@ -14,6 +14,14 @@ struct CaretTextView: UIViewRepresentable {
     var revealTarget: InputRevealTarget?
     var groupedReply = false
     var markedReply: Binding<Bool>?
+    var onEditingChange: ((EditSnapshot) -> Void)?
+
+    struct EditSnapshot {
+        let text: String
+        let selection: NSRange
+        let hasMarkedText: Bool
+        let replace: @MainActor (NSRange, String) -> Bool
+    }
 
     @Environment(\.isEnabled) private var enabled
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -72,6 +80,7 @@ struct CaretTextView: UIViewRepresentable {
         /// True while the native text is being written to the binding. Observation can render synchronously from `willSet`,
         /// while the model still holds the previous edit; that render must not write the stale text back into the editor.
         private(set) var isPublishingText = false
+        private var isReplacingText = false
         private var focusUpdateQueued = false
         private var focusEnabled = true
         init(_ parent: CaretTextView) { self.parent = parent }
@@ -109,6 +118,7 @@ struct CaretTextView: UIViewRepresentable {
         func textViewDidBeginEditing(_ textView: UITextView) {
             if !parent.focused.wrappedValue { parent.focused.wrappedValue = true }
             (textView as? InlineTextView)?.requestReveal(resuming: true)
+            reportEditing(in: textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
@@ -121,16 +131,48 @@ struct CaretTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            guard !isReplacingText else { return }
             publishText(of: textView)
             textView.invalidateIntrinsicContentSize()
             (textView as? InlineTextView)?.updatePlaceholder()
             parent.markedReply?.wrappedValue = textView.markedTextRange != nil
             (textView as? InlineTextView)?.requestReveal(resuming: true)
+            reportEditing(in: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isReplacingText else { return }
             parent.markedReply?.wrappedValue = textView.markedTextRange != nil
             (textView as? InlineTextView)?.requestReveal(resuming: true)
+            reportEditing(in: textView)
+        }
+
+        private func reportEditing(in view: UITextView) {
+            guard let report = parent.onEditingChange, view.isFirstResponder else { return }
+            let text = view.text ?? ""
+            let selection = view.selectedRange
+            report(EditSnapshot(text: text, selection: selection, hasMarkedText: view.markedTextRange != nil) {
+                [weak self, weak view] range, replacement in
+                guard let self, let view, view.isFirstResponder, view.isEditable,
+                      view.text == text, view.selectedRange == selection else { return false }
+                return replace(range, with: replacement, in: view)
+            })
+        }
+
+        private func replace(_ range: NSRange, with replacement: String, in view: UITextView) -> Bool {
+            let count = view.text.utf16.count
+            guard view.markedTextRange == nil,
+                  range.location >= 0, range.location <= count,
+                  range.length >= 0, range.length <= count - range.location,
+                  let start = view.position(from: view.beginningOfDocument, offset: range.location),
+                  let end = view.position(from: start, offset: range.length),
+                  let nativeRange = view.textRange(from: start, to: end) else { return false }
+            isReplacingText = true
+            view.replace(nativeRange, withText: replacement)
+            view.selectedRange = NSRange(location: range.location + replacement.utf16.count, length: 0)
+            isReplacingText = false
+            textViewDidChange(view)
+            return true
         }
     }
 }

@@ -94,6 +94,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     // tasks
     /// Asks a Mac for the workspaces and Agents a new task may use (answer lands in the state).
     func loadTaskOptions(macId: String) async
+    func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool) async
     func loadTaskTodos(macId: String, workspaceId: String) async
     /// Sends a new task; returns its id (the progress is in `EngineState.tasks`).
     func createTask(macId: String, draft: TaskDraft, progress: @escaping @Sendable (Double) -> Void) async throws -> String

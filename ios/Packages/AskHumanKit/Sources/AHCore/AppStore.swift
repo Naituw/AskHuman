@@ -200,7 +200,10 @@ public final class AppStore {
     /// When the Agent of an Agent page last picked up the messages sent to it (by `AgentItem.id`).
     public private(set) var consumed: [String: Date] = [:]
     /// The new task form while its sheet is open.
-    public var taskComposer: TaskComposer?
+    public var taskComposer: TaskComposer? {
+        didSet { lastTaskSkillsKey = nil }
+    }
+    @ObservationIgnored var lastTaskSkillsKey: TaskSkillsKey?
     /// The task whose progress the sheet shows (after sending it, or when opened from the list).
     public var viewingTask: String?
     /// Jump to the next pending request after a submission, and, a few seconds after the request being read ended

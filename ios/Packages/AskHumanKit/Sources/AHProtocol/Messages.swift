@@ -11,6 +11,7 @@ public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var trafficSync: Bool
     @OmitFalse public var liveUpdate: Bool
     public var newTask: Bool
+    @OmitFalse public var taskSkills: Bool
     public var interject: Bool
     public var watch: Bool
     /// The Mac serves the todo screen (`todo.*`). Macs from before it, and pairings stored before it,
@@ -54,7 +55,8 @@ public struct Caps: Codable, Equatable, Sendable {
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
         away: Bool = false, annotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
-        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false
+        leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
+        taskSkills: Bool = false
     ) {
         self.assetPreview = assetPreview
         self.binary = binary
@@ -63,6 +65,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.trafficSync = trafficSync
         self.liveUpdate = liveUpdate
         self.newTask = newTask
+        self.taskSkills = taskSkills
         self.interject = interject
         self.watch = watch
         self.todos = todos
@@ -77,6 +80,7 @@ public struct Caps: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         newTask = try c.decode(Bool.self, forKey: .newTask)
+        taskSkills = try c.decodeIfPresent(Bool.self, forKey: .taskSkills) ?? false
         interject = try c.decode(Bool.self, forKey: .interject)
         watch = try c.decode(Bool.self, forKey: .watch)
         todos = try c.decodeIfPresent(Bool.self, forKey: .todos) ?? false
@@ -1226,6 +1230,69 @@ public struct TaskTodos: WireMessage {
     public var overflow: UInt64
 }
 
+public enum SkillScope: String, Codable, Equatable, Hashable, Sendable {
+    case project, user, plugin, builtin
+}
+
+public enum SkillDeliveryMode: String, Codable, Equatable, Hashable, Sendable {
+    case nativeMulti, firstNativeRestGuided, guidedAll
+}
+
+public struct SkillOption: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String { name }
+    public var name: String
+    public var displayName: String?
+    public var description: String?
+    public var scope: SkillScope
+
+    public init(name: String, displayName: String? = nil, description: String? = nil, scope: SkillScope) {
+        self.name = name
+        self.displayName = displayName
+        self.description = description
+        self.scope = scope
+    }
+}
+
+public struct TaskSkillsGet: WireMessage {
+    public static let type = "task.skills.get"
+    public var reqId: String
+    public var workspaceId: String
+    public var agentKind: String
+    public var forceReload: Bool?
+
+    public init(reqId: String, workspaceId: String, agentKind: String, forceReload: Bool? = nil) {
+        self.reqId = reqId
+        self.workspaceId = workspaceId
+        self.agentKind = agentKind
+        self.forceReload = forceReload
+    }
+}
+
+public struct TaskSkills: WireMessage {
+    public static let type = "task.skills"
+    public var reqId: String
+    public var workspaceId: String
+    public var agentKind: String
+    /// `ok`, `workspaceExpired` or `failed`.
+    public var status: String
+    public var deliveryMode: SkillDeliveryMode
+    public var truncated: Bool?
+    public var skills: [SkillOption]
+
+    public init(
+        reqId: String, workspaceId: String, agentKind: String, status: String,
+        deliveryMode: SkillDeliveryMode, truncated: Bool? = nil, skills: [SkillOption]
+    ) {
+        self.reqId = reqId
+        self.workspaceId = workspaceId
+        self.agentKind = agentKind
+        self.status = status
+        self.deliveryMode = deliveryMode
+        self.truncated = truncated
+        self.skills = skills
+    }
+}
+
 public enum TaskSpeed: String, Codable, Equatable, Hashable, Sendable {
     case standard, fast
 }
@@ -1248,11 +1315,21 @@ public struct TaskCreate: WireMessage {
     /// and the Mac then keeps Max off).
     public var allowMax: Bool?
     public var files: [String]?
+    @OmitEmpty private var skillNames: [String] = []
+    public var skills: [String]? {
+        get { skillNames.isEmpty ? nil : skillNames }
+        set { skillNames = newValue ?? [] }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clientMsgId, workspaceId, agentKind, permission, todoId, text, model, effort, speed, allowMax, files
+        case skillNames = "skills"
+    }
 
     public init(
         clientMsgId: String, workspaceId: String, agentKind: String, permission: String, todoId: String? = nil,
         model: String? = nil, effort: String? = nil, speed: TaskSpeed? = nil, allowMax: Bool? = nil,
-        files: [String]? = nil, text: String
+        files: [String]? = nil, skills: [String]? = nil, text: String
     ) {
         self.clientMsgId = clientMsgId
         self.workspaceId = workspaceId
@@ -1265,6 +1342,7 @@ public struct TaskCreate: WireMessage {
         self.speed = speed
         self.allowMax = allowMax
         self.files = files
+        self.skills = skills
     }
 }
 
@@ -1959,7 +2037,7 @@ public enum MessageRegistry {
         WatchOpen.self, WatchClose.self, WatchFrame.self, WatchClosed.self, InterjectSend.self,
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,
         InterjectConsumed.self, TaskOptionsGet.self, TaskOptions.self, TaskTodosGet.self,
-        TaskTodos.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
+        TaskTodos.self, TaskSkillsGet.self, TaskSkills.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
         AwayState.self, AwaySet.self, AwaySessionSet.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,

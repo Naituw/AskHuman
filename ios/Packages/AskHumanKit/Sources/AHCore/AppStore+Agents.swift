@@ -271,6 +271,7 @@ extension AppStore {
         defaults.set(macId, forKey: Self.taskMacKey)
         guard composer.macId != macId else { return }
         composer.switchMac(to: macId)
+        lastTaskSkillsKey = nil
         let backend = backend
         Task { await backend.loadTaskOptions(macId: macId) }
     }
@@ -295,6 +296,7 @@ extension AppStore {
         let macId = composer.macId
         let backend = backend
         Task { await backend.loadTaskTodos(macId: macId, workspaceId: workspaceId) }
+        loadTaskSkillsForSelection()
     }
 
     /// Fills in the form's defaults once the choices of its Mac are there.
@@ -307,12 +309,54 @@ extension AppStore {
             let backend = backend
             Task { await backend.loadTaskTodos(macId: macId, workspaceId: workspaceId) }
         }
+        loadTaskSkillsForSelection()
+    }
+
+    public func taskSkillsSupported(for macId: String) -> Bool {
+        state.macs.first { $0.id == macId }?.caps.taskSkills == true
+    }
+
+    public func taskSkillsState(for composer: TaskComposer) -> TaskSkillsState? {
+        guard let key = taskSkillsKey(for: composer) else { return nil }
+        return state.taskSkills[key]
+    }
+
+    public func loadTaskSkills(forceReload: Bool = false) {
+        guard let composer = taskComposer, let key = taskSkillsKey(for: composer) else { return }
+        loadTaskSkills(key, forceReload: forceReload)
+    }
+
+    private func taskSkillsKey(for composer: TaskComposer) -> TaskSkillsKey? {
+        guard taskSkillsSupported(for: composer.macId), let workspaceId = composer.workspaceId,
+              let agentKind = composer.agentKind else { return nil }
+        return TaskSkillsKey(macId: composer.macId, workspaceId: workspaceId, agentKind: agentKind)
+    }
+
+    private func loadTaskSkillsForSelection() {
+        // Engine snapshots also reapply defaults. Fetch once per selection, including after an
+        // options refresh that moves the form to a new workspace.
+        let key = taskComposer.flatMap { taskSkillsKey(for: $0) }
+        guard key != lastTaskSkillsKey else { return }
+        lastTaskSkillsKey = key
+        if let key { loadTaskSkills(key, forceReload: false) }
+    }
+
+    private func loadTaskSkills(_ key: TaskSkillsKey, forceReload: Bool) {
+        lastTaskSkillsKey = key
+        let backend = backend
+        Task {
+            await backend.loadTaskSkills(
+                macId: key.macId, workspaceId: key.workspaceId, agentKind: key.agentKind, forceReload: forceReload
+            )
+        }
     }
 
     /// Sends the form. Returns the id of the task to watch, or `nil` when the form is incomplete.
     public func createTask() async throws -> String? {
         guard let composer = taskComposer, case .ready(let options)? = state.taskOptions[composer.macId],
-              var draft = composer.draft(options: options)
+              var draft = composer.draft(
+                options: options, skillsSupported: taskSkillsSupported(for: composer.macId), skillsState: taskSkillsState(for: composer)
+              )
         else { return nil }
         composer.remember(options: options, defaults: defaults)
         draft.files = try composer.sources()

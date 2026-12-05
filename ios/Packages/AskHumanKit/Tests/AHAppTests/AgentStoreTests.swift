@@ -474,6 +474,74 @@ final class AgentStoreTests: XCTestCase {
         XCTAssertNil(store.taskComposer?.draft(options: options))
     }
 
+    func testSkillCatalogTracksTheComposerDestinationAndRefreshesOnRequest() async throws {
+        await make()
+        store.presentNewTask(macId: MockData.homeMacId)
+        let composer = try XCTUnwrap(store.taskComposer)
+        func catalog() -> TaskSkills? {
+            guard case .ready(let reply) = store.taskSkillsState(for: composer) else { return nil }
+            return reply
+        }
+        await eventually("the default agent's catalog") { catalog()?.agentKind == "claude" }
+        XCTAssertEqual(catalog()?.deliveryMode, .firstNativeRestGuided)
+        XCTAssertTrue(store.taskSkillsSupported(for: MockData.homeMacId))
+
+        store.selectTaskAgent("codex")
+        await eventually("the selected agent's catalog") { catalog()?.agentKind == "codex" }
+        let codex = try XCTUnwrap(catalog())
+        XCTAssertEqual(codex.deliveryMode, .nativeMulti)
+        XCTAssertEqual(Set(codex.skills.map(\.scope)), [.project, .user, .plugin, .builtin])
+        composer.addSkill("ios-testflight")
+        XCTAssertEqual(composer.skillState(for: "ios-testflight", skillsSupported: true, catalogState: store.taskSkillsState(for: composer)), .available)
+
+        store.selectTaskWorkspace("ws-site")
+        await eventually("the selected workspace's catalog") { catalog()?.workspaceId == "ws-site" }
+        XCTAssertEqual(composer.selectedSkills, ["ios-testflight"])
+        XCTAssertTrue(composer.hasUnavailableSkills(skillsSupported: true, catalogState: store.taskSkillsState(for: composer)))
+        let site = try XCTUnwrap(catalog())
+        store.loadTaskSkills(forceReload: true)
+        await eventually("a fresh reply for the same selection") {
+            guard let reply = catalog() else { return false }
+            return reply.workspaceId == site.workspaceId && reply.reqId != site.reqId
+        }
+
+        store.selectTaskMac(MockData.officeMacId)
+        XCTAssertFalse(store.taskSkillsSupported(for: MockData.officeMacId))
+        XCTAssertNil(store.taskSkillsState(for: composer))
+        XCTAssertEqual(composer.selectedSkills, ["ios-testflight"])
+        XCTAssertTrue(composer.hasUnavailableSkills(skillsSupported: false, catalogState: nil))
+
+        store.selectTaskMac(MockData.homeMacId)
+        await eventually("the initial workspace on the capable Mac") {
+            guard let reply = catalog() else { return false }
+            return reply.workspaceId == "ws-humaninloop" && reply.reqId != codex.reqId
+        }
+    }
+
+    func testStoreValidatesSkillsAndSubmitsASkillOnlyTask() async throws {
+        await make()
+        store.presentNewTask(macId: MockData.homeMacId)
+        let composer = try XCTUnwrap(store.taskComposer)
+        await eventually("the task catalog") {
+            if case .ready? = self.store.taskSkillsState(for: composer) { return true }
+            return false
+        }
+        composer.permissionChoice = .standard
+        composer.addSkill("review")
+        composer.addSkill("missing")
+        let blocked = try await store.createTask()
+        XCTAssertNil(blocked)
+
+        composer.removeSkill("missing")
+        let submitted = try await store.createTask()
+        let id = try XCTUnwrap(submitted)
+        await eventually("skill-only task matched") { self.store.task(id: id)?.stage == "watching" }
+        XCTAssertEqual(store.task(id: id)?.skills, ["review"])
+        let drafts = await backend.createdTasks
+        XCTAssertEqual(drafts.map(\.skills), [["review"]])
+        XCTAssertEqual(drafts.map(\.text), [""])
+    }
+
     func testSwitchingTheMacStartsOverWithItsOwnChoices() async {
         await make()
         store.presentNewTask(macId: MockData.homeMacId)

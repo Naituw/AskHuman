@@ -23,7 +23,7 @@ public enum MockData {
     public static func macs(
         now: Date = Date(), link: MacLink = .online, knowTodos: Bool = true, pickTodos: Bool = false, awayMode: Bool = false,
         annotations: Bool = false, sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
-        assetPreviewMacs: Set<String> = [], notes: Bool = false
+        assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true
     ) -> [MacState] {
         [
             MacState(
@@ -32,7 +32,7 @@ public enum MockData {
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes
+                    notes: notes, taskSkills: taskSkills
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"

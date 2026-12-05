@@ -74,10 +74,23 @@ struct TaskProgressScreen: View {
                     .font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("task-speed-pick")
             }
-            Text(verbatim: task.text)
-                .font(.subheadline)
+            if !task.skills.isEmpty {
+                Label {
+                    Text(verbatim: task.skills.map { "/\($0)" }.joined(separator: ", "))
+                } icon: {
+                    Image(systemName: "sparkles").accessibilityHidden(true)
+                }
+                .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(4)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("task-skills-summary")
+            }
+            if !task.text.isEmpty {
+                Text(verbatim: task.text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
         }
         .card()
     }

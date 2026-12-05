@@ -11,6 +11,10 @@ public enum PermissionChoice: String, Sendable {
     case yolo
 }
 
+public enum SkillChipState: Equatable, Sendable {
+    case checking, available, unavailable
+}
+
 /// The reasoning efforts the form offers for the model chosen so far.
 public struct EffortChoices: Equatable, Sendable {
     /// The levels, in the order the Mac gave them.
@@ -59,11 +63,12 @@ public final class TaskComposer {
     public private(set) var allowMax = false
     public var text = ""
     public private(set) var attachments: [DraftAttachment] = []
+    public private(set) var selectedSkills: [String] = []
     public var isSending = false
     public var uploadProgress: Double?
     private var attachmentPreparations: Set<UUID> = []
     public var isPreparingAttachments: Bool { !attachmentPreparations.isEmpty }
-    public var hasContent: Bool { !trimmedText.isEmpty || !attachments.isEmpty }
+    public var hasContent: Bool { !trimmedText.isEmpty || !attachments.isEmpty || !selectedSkills.isEmpty }
     public var canAttachMore: Bool { attachments.count < Wire.maxReplyAttachments }
     @ObservationIgnored private let directory: URL
 
@@ -114,6 +119,44 @@ public final class TaskComposer {
 
     public func sources() throws -> [UploadSource] {
         try attachments.map { UploadSource(name: $0.name, mime: $0.mime, data: try Data(contentsOf: url(of: $0)), isImage: $0.isImage) }
+    }
+
+    // MARK: skills
+
+    public func addSkill(_ name: String) {
+        guard selectedSkills.count < Wire.maxTaskSkills, !selectedSkills.contains(name) else { return }
+        selectedSkills.append(name)
+    }
+
+    public func removeSkill(_ name: String) {
+        selectedSkills.removeAll { $0 == name }
+    }
+
+    public func toggleSkill(_ name: String) {
+        if selectedSkills.contains(name) {
+            removeSkill(name)
+        } else {
+            addSkill(name)
+        }
+    }
+
+    public func clearSkills() {
+        selectedSkills.removeAll()
+    }
+
+    public func skillState(for name: String, skillsSupported: Bool, catalogState: TaskSkillsState?) -> SkillChipState {
+        guard skillsSupported else { return .unavailable }
+        guard case .ready(let catalog) = catalogState, catalog.status == "ok" else { return .checking }
+        return catalog.skills.contains { $0.name == name } ? .available : .unavailable
+    }
+
+    public func hasUnavailableSkills(skillsSupported: Bool, catalogState: TaskSkillsState?) -> Bool {
+        selectedSkills.contains { skillState(for: $0, skillsSupported: skillsSupported, catalogState: catalogState) == .unavailable }
+    }
+
+    public func deliveryMode(in catalogState: TaskSkillsState?) -> SkillDeliveryMode? {
+        guard case .ready(let catalog) = catalogState, catalog.status == "ok" else { return nil }
+        return catalog.deliveryMode
     }
 
     // MARK: choices
@@ -334,27 +377,30 @@ public final class TaskComposer {
     }
 
     public var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    public var charCount: Int { trimmedText.count }
+    public var charCount: Int { trimmedText.unicodeScalars.count }
     public var overLimit: Bool { charCount > Self.maxChars }
 
-    public func canSubmit(options: TaskOptions) -> Bool {
+    public func canSubmit(options: TaskOptions, skillsSupported: Bool = false, skillsState: TaskSkillsState? = nil) -> Bool {
         guard !isSending, !isPreparingAttachments else { return false }
         guard attachments.isEmpty || options.attachmentsSupported == true else { return false }
         guard options.enabled, workspace(in: options) != nil, let agent = agent(in: options), agent.ready else { return false }
         guard !overLimit else { return false }
         guard !isBlockedByMax(in: options) else { return false }
+        guard !hasUnavailableSkills(skillsSupported: skillsSupported, catalogState: skillsState) else { return false }
         if offersPermissionChoice(in: options), permissionChoice == nil { return false }
-        return !trimmedText.isEmpty || todoId != nil
+        return !trimmedText.isEmpty || todoId != nil || !selectedSkills.isEmpty
     }
 
     /// What to send, or `nil` while the form is incomplete.
-    public func draft(options: TaskOptions) -> TaskDraft? {
-        guard canSubmit(options: options), let workspace = workspace(in: options), let agent = agent(in: options) else { return nil }
+    public func draft(options: TaskOptions, skillsSupported: Bool = false, skillsState: TaskSkillsState? = nil) -> TaskDraft? {
+        guard canSubmit(options: options, skillsSupported: skillsSupported, skillsState: skillsState),
+              let workspace = workspace(in: options), let agent = agent(in: options) else { return nil }
         let model = model(in: options)
         return TaskDraft(
             workspaceId: workspace.id, workspaceName: workspace.label, agentKind: agent.kind, agentLabel: agent.label,
             permission: permission(in: options), todoId: todoId, model: model?.id, effort: effort(in: options),
-            modelLabel: model?.label, speed: speed(in: options), allowMax: allowsMax(in: options), text: trimmedText
+            modelLabel: model?.label, speed: speed(in: options), allowMax: allowsMax(in: options),
+            skills: selectedSkills, text: trimmedText
         )
     }
 }

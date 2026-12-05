@@ -29,10 +29,18 @@ private struct NewTaskForm: View {
     @State private var confirmDiscard = false
     @State private var sentTick = 0
     @State private var textFocused = false
+    @State private var activeSlashQuery: SlashSuggestion?
+    @State private var showSkillPicker = false
+    @State private var skillSuggestionReveal = InputRevealTarget()
+
+    private struct SlashSuggestion {
+        let query: SkillSlashHelper.Query
+        let replace: @MainActor (NSRange, String) -> Bool
+    }
 
     var body: some View {
-        @Bindable var composer = composer
         let state = store.state.taskOptions[composer.macId]
+        let canStart = canStart
         Form {
             if store.taskMacs.count > 1 {
                 Section {
@@ -67,6 +75,9 @@ private struct NewTaskForm: View {
         .disabled(sending)
         .navigationTitle("New task")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showSkillPicker) {
+            SkillPickerScreen(composer: composer)
+        }
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -94,6 +105,9 @@ private struct NewTaskForm: View {
             Text(problem ?? "")
         }
         .sensoryFeedback(.success, trigger: sentTick)
+        .onChange(of: textFocused) { _, focused in
+            if !focused { activeSlashQuery = nil }
+        }
         .onChange(of: store.state.taskOptions[composer.macId]) { _, _ in store.taskOptionsArrived() }
         .onAppear { store.taskOptionsArrived() }
     }
@@ -104,14 +118,16 @@ private struct NewTaskForm: View {
 
     private var canStart: Bool {
         guard case .ready(let options)? = store.state.taskOptions[composer.macId] else { return false }
-        return composer.canSubmit(options: options) && !sending
+        return !sending && composer.canSubmit(options: options, skillsSupported: skillsSupported, skillsState: skillsState)
     }
+
+    private var skillsSupported: Bool { store.taskSkillsSupported(for: composer.macId) }
+    private var skillsState: TaskSkillsState? { store.taskSkillsState(for: composer) }
 
     // MARK: fields
 
     @ViewBuilder
     private func fields(_ options: TaskOptions) -> some View {
-        @Bindable var composer = composer
         Section {
             Picker("Workspace", selection: Binding(get: { composer.workspaceId ?? "" }, set: { store.selectTaskWorkspace($0) })) {
                 ForEach(options.workspaces) { workspace in
@@ -179,7 +195,16 @@ private struct NewTaskForm: View {
 
         permissionSection(options)
 
-        Section {
+        taskSection
+        taskAttachments(options)
+    }
+
+    private var taskSection: some View {
+        @Bindable var composer = composer
+        let state = skillsState
+        let supported = skillsSupported
+        let selected = composer.selectedSkills
+        return Section {
             if let todos = store.state.todos(macId: composer.macId, workspaceId: composer.workspaceId ?? ""), !todos.isEmpty {
                 Picker("Start from", selection: $composer.todoId) {
                     Text("A new task I write").tag(String?.none)
@@ -190,25 +215,134 @@ private struct NewTaskForm: View {
                 .pickerStyle(.navigationLink)
                 .accessibilityIdentifier("task-todo")
             }
+            if !selected.isEmpty {
+                FlowLayout {
+                    ForEach(selected, id: \.self) { name in
+                        skillChip(name, state: composer.skillState(for: name, skillsSupported: supported, catalogState: state))
+                    }
+                }
+            }
+            if supported {
+                NavigationLink {
+                    SkillPickerScreen(composer: composer)
+                } label: {
+                    if selected.isEmpty {
+                        Label("Add Skill", systemImage: "plus")
+                    } else {
+                        LabeledContent("Skills", value: selected.count.formatted())
+                    }
+                }
+                .accessibilityIdentifier("task-skills")
+            }
             CaretTextView(
                 placeholder: composer.todoId == nil ? String(localized: "Describe the task") : String(localized: "Anything to add? (optional)"),
                 text: $composer.text, focused: $textFocused,
-                lines: 4...12, identifier: "task-text"
+                lines: 4...12, identifier: "task-text", revealTarget: skillSuggestionReveal,
+                onEditingChange: updateSlashQuery
             )
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { textFocused = true })
+            if supported, let activeSlashQuery {
+                skillSuggestions(activeSlashQuery, state: state)
+                    .background(InputRevealAnchor(target: skillSuggestionReveal, part: .attachment))
+            }
         } header: {
             Text("Task")
         } footer: {
-            if composer.charCount > TaskComposer.maxChars - 500 {
-                Text("\(composer.charCount) / \(TaskComposer.maxChars)")
-                    .foregroundStyle(composer.overLimit ? Color.red : Color.secondary)
-                    .monospacedDigit()
-            } else {
-                Text("The Agent starts on your Mac.")
+            VStack(alignment: .leading, spacing: 6) {
+                if composer.hasUnavailableSkills(skillsSupported: supported, catalogState: state) {
+                    Label {
+                        Text("Remove unavailable skills before starting the task.")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.red)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("task-skills-unavailable")
+                }
+                if let note = TaskTexts.skillDeliveryNote(composer.deliveryMode(in: state), count: selected.count) {
+                    Text(note)
+                        .accessibilityIdentifier("task-skills-delivery")
+                }
+                if composer.charCount > TaskComposer.maxChars - 500 {
+                    Text("\(composer.charCount) / \(TaskComposer.maxChars)")
+                        .foregroundStyle(composer.overLimit ? Color.red : Color.secondary)
+                        .monospacedDigit()
+                } else {
+                    Text("The Agent starts on your Mac.")
+                }
             }
         }
-        taskAttachments(options)
+    }
+
+    private func updateSlashQuery(_ edit: CaretTextView.EditSnapshot) {
+        activeSlashQuery = skillsSupported
+            ? SkillSlashHelper.query(in: edit.text, selection: edit.selection, hasMarkedText: edit.hasMarkedText)
+                .map { SlashSuggestion(query: $0, replace: edit.replace) }
+            : nil
+    }
+
+    private func skillSuggestions(_ suggestion: SlashSuggestion, state: TaskSkillsState?) -> some View {
+        FlowLayout {
+            if case .ready(let catalog)? = state, catalog.status == "ok" {
+                let matches = SkillSlashHelper.groups(in: catalog.skills, matching: suggestion.query.text)
+                    .flatMap(\.skills).prefix(5)
+                if matches.isEmpty && !suggestion.query.text.isEmpty {
+                    Text("No matching skills")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("task-skill-no-match")
+                }
+                ForEach(matches) { skill in
+                    Button {
+                        if suggestion.replace(suggestion.query.range, "") { composer.addSkill(skill.name) }
+                    } label: {
+                        Text(verbatim: "/\(skill.name)").lineLimit(1)
+                    }
+                    .disabled(composer.selectedSkills.count >= Wire.maxTaskSkills && !composer.selectedSkills.contains(skill.name))
+                    .accessibilityIdentifier("task-skill-suggestion-\(skill.name)")
+                }
+            }
+            Button("Show all") {
+                textFocused = false
+                activeSlashQuery = nil
+                showSkillPicker = true
+            }
+            .accessibilityIdentifier("task-skill-show-all")
+        }
+        .font(.subheadline)
+        .buttonStyle(.bordered)
+    }
+
+    private func skillChip(_ name: String, state: SkillChipState) -> some View {
+        let tint: Color
+        let label: LocalizedStringKey
+        switch state {
+        case .checking:
+            tint = .secondary
+            label = "Remove /\(name), checking availability"
+        case .available:
+            tint = .accentColor
+            label = "Remove /\(name)"
+        case .unavailable:
+            tint = .red
+            label = "Remove /\(name), unavailable"
+        }
+        return Button {
+            composer.removeSkill(name)
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: "/\(name)").lineLimit(1)
+                Image(systemName: "xmark").imageScale(.small)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(tint.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier("task-skill-chip-\(name)")
     }
 
     @ViewBuilder
