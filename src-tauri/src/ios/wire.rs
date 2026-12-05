@@ -589,6 +589,10 @@ pub struct AskView {
     /// The live reply mode, attached to outgoing views of notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_mode: Option<crate::models::ReplyMode>,
+    /// The note is an Agent's away report, which the phone marks so it is not taken for a progress note.
+    /// Additive: older phones show an ordinary note, older Macs never send it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub away_report: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2252,6 +2256,17 @@ mod tests {
             assert_eq!(body["replyMode"], expected);
             assert_eq!(serde_json::from_value::<AskView>(body).unwrap(), ask);
         }
+
+        // The report mark is additive: absent on a note, true on an away report, and read back as sent.
+        assert!(!ask.away_report);
+        assert!(serde_json::to_value(&ask)
+            .unwrap()
+            .get("awayReport")
+            .is_none());
+        ask.away_report = true;
+        let body = serde_json::to_value(&ask).unwrap();
+        assert_eq!(body["awayReport"], true);
+        assert_eq!(serde_json::from_value::<AskView>(body).unwrap(), ask);
 
         let legacy = serde_json::json!({
             "clientMsgId": "c", "requestId": "r", "action": "send", "answers": [],

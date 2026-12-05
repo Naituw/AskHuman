@@ -86,7 +86,8 @@ export default {
       dropAdded: "Added {n} file to “{title}” | Added {n} files to “{title}”",
       dropAddedQuestion: "Added {n} file to “{title}”, question {q} | Added {n} files to “{title}”, question {q}",
       dropFailed: "Could not add the files to “{title}”",
-      kind: { ask: "Question", permission: "Permission", stop: "Finish task", note: "Note" },
+      kind: { ask: "Question", permission: "Permission", stop: "Finish task", note: "Note", report: "Away report" },
+      reportGroup: "Away reports ×{n}", reportWithAsk: "+{n} away report | +{n} away reports",
       recovered: "The answer window has reopened. Please check any unsubmitted answers.",
       ended: "The previous request ended", submitError: "Answer was not sent. Please retry: {message}",
       closeTitle: "How should pending requests be handled?", continue: "Continue answering", cancelCurrent: "Cancel current request", cancelAll: "Cancel all pending requests", cancelOne: "Cancel this request",
@@ -95,6 +96,7 @@ export default {
     },
     note: {
       tag: "Note · no reply needed",
+      awayTag: "Away report · no reply needed", awayCardTag: "Away report",
       placeholder: "Reply to this note",
       received: "Received", interject: "Interject", wake: "Wake",
       wakeTitle: "Wake the Agent?",

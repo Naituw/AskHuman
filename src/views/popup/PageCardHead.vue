@@ -7,7 +7,7 @@ import { noteCardTime } from "./noteCardText";
 
 const { t } = useI18n();
 const props = withDefaults(defineProps<{ kind?: "note" | "ask" }>(), { kind: "note" });
-const { createdAtMs, popupTimeAbs, hasAnyContent, submitting, pageLink, popupRequestId } = usePopupContext();
+const { createdAtMs, popupTimeAbs, hasAnyContent, submitting, pageLink, popupRequestId, isAwayReport } = usePopupContext();
 const time = computed(() => noteCardTime(createdAtMs.value));
 // A card with something on it (a reply, a picture, a file, a note on a passage) goes out with the page, so the check
 // is only for a card with nothing; and not while the page is being sent, which takes every card with it.
@@ -15,11 +15,12 @@ const canAcknowledge = computed(() => props.kind === "note" && !hasAnyContent.va
 </script>
 
 <template>
-  <header class="ng-head" data-find-skip>
+  <header class="ng-head" :data-away-report="isAwayReport || undefined" data-find-skip>
     <span class="note-tag" :class="{ 'question-card-tag': kind === 'ask' }">
       <svg v-if="kind === 'ask'" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M9.2 9.3a2.8 2.8 0 0 1 5.4 1c0 1.9-2.8 2.5-2.8 2.5M12 17.2h.01" /></svg>
+      <svg v-else-if="isAwayReport" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
       <svg v-else viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
-      {{ t(kind === 'ask' ? 'popup.question.cardTag' : 'popup.note.cardTag') }}
+      {{ t(kind === 'ask' ? 'popup.question.cardTag' : isAwayReport ? 'popup.note.awayCardTag' : 'popup.note.cardTag') }}
     </span>
     <time v-if="time" class="ng-time" :title="popupTimeAbs">{{ time }}</time>
     <button

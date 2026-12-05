@@ -44,3 +44,7 @@ export function inboxKind(request: PopupInboxRequest) {
   if (request.interaction.type === "ask" && request.interaction.request.async) return "note";
   return request.kind ?? (request.interaction.type === "confirm" ? "permission" : "ask");
 }
+/** The report an Agent left when it ended its turn while the user was away: a note the daemon marked (docs/specs/agent-notes.md D22). */
+export function isAwayReport(request: PopupInboxRequest) {
+  return request.interaction.type === "ask" && request.interaction.request.async === true && request.interaction.request.awayReport === true;
+}

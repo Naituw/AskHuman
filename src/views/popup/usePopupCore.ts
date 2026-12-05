@@ -231,6 +231,7 @@ export function usePopupCore(scope?: PopupScope) {
 
   const request = ref<AskRequest | null>(null);
   const isNote = computed(() => request.value?.async === true);
+  const isAwayReport = computed(() => isNote.value && request.value?.awayReport === true);
   const noteReplyMode = computed(() => request.value?.replyMode ?? "off");
   const noteReplyDisabled = computed(() => isNote.value && noteReplyMode.value === "off");
   // Strict questions do not render an answer composer.
@@ -3356,6 +3357,7 @@ export function usePopupCore(scope?: PopupScope) {
     confirmRequest,
     isConfirm,
     isNote,
+    isAwayReport,
     noteReplyDisabled,
     loadError,
     // 视图 / 复制

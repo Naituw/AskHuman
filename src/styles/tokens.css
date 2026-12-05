@@ -60,6 +60,9 @@
   --accent-annotation: #af52de;
   --note: #2fa8bf;
   --note-ink: #168399;
+  /* 离开汇报（Agent 在你离开时结束本轮留下的那条留言）：琥珀色，和青色留言拉开，且不占用蓝（提问）、紫（附注）、绿（工作中）、红（报错）。 */
+  --away: #e8912d;
+  --away-ink: #b3620a;
   /* Agent 控制台「工作中」指示器（spec gui-agent-console C13）：低饱和绿，浅色取深灰绿。 */
   --ind-working: color-mix(in srgb, #248a3d 70%, #3c3c3e);
   /* 推荐 Badge 文字色：浅色下用更鲜艳但仍清晰的绿（比 #34c759 更沉、比 #1a7f37 更亮更显眼）。 */
@@ -101,6 +104,8 @@
   --accent-annotation: #bf5af2;
   --note: #4cc3d9;
   --note-ink: #6fd2e4;
+  --away: #f2a74a;
+  --away-ink: #f7c27a;
   /* 控制台「工作中」指示器：深色下近白带一点绿（C13）。 */
   --ind-working: color-mix(in srgb, #30d158 42%, #f5f5f7);
   /* 深色下亮绿在深底上对比度已足够，沿用 accent-green。 */
@@ -138,6 +143,8 @@
     --accent-annotation: #bf5af2;
     --note: #4cc3d9;
     --note-ink: #6fd2e4;
+    --away: #f2a74a;
+    --away-ink: #f7c27a;
     --ind-working: color-mix(in srgb, #30d158 42%, #f5f5f7);
     --rec-badge-fg: #30d158;
     --diff-add-bg: #173d25;

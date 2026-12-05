@@ -15,6 +15,7 @@ const ctx = usePopupContext();
 const {
   request,
   isNote,
+  isAwayReport,
   showDescription,
   questionAsMessage,
   currentQuestion,
@@ -45,9 +46,10 @@ const {
 
 <template>
   <!-- On a note group page the card's head says it. -->
-  <div v-if="isNote && !(memberAttrs && 'data-note-member' in memberAttrs)" class="note-tag" data-find-skip v-bind="memberAttrs">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
-    {{ t("popup.note.tag") }}
+  <div v-if="isNote && !(memberAttrs && 'data-note-member' in memberAttrs)" class="note-tag" :data-away-report="isAwayReport || undefined" data-find-skip v-bind="memberAttrs">
+    <svg v-if="isAwayReport" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+    <svg v-else viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>
+    {{ t(isAwayReport ? "popup.note.awayTag" : "popup.note.tag") }}
   </div>
   <!-- 共享 Message 区（描述 + 附件），仅在有内容时展示，顶部常驻 -->
   <template v-if="showDescription">
@@ -57,6 +59,7 @@ const {
       :source="messageText"
       :base-directory="projectPath"
       :class="{ 'note-message': isNote }"
+      :data-away-report="isAwayReport || undefined"
       v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"
@@ -66,6 +69,7 @@ const {
       v-annotation-root="annotationTarget === 'message'"
       class="plain-body"
       :class="{ 'note-message': isNote }"
+      :data-away-report="isAwayReport || undefined"
       v-bind="memberAttrs"
       :data-find-seg="`${findPrefix}message`"
       :data-annotation-root="annotationTarget === 'message' ? '' : undefined"

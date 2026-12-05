@@ -9,7 +9,7 @@ import { useI18n } from "vue-i18n";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import UnreadRipple from "./UnreadRipple.vue";
 import type { PopupInboxRequest } from "../../lib/types";
-import { inboxKind, inboxTitle } from "./inboxQueue";
+import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import type { PageRow, ProjectRows } from "./requestPageProjection";
 import type { InboxMotion } from "./inboxTransition";
 
@@ -55,6 +55,20 @@ function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).
 
 const isFolded = (row: PageRow) => row.memberIds.length > 1;
 const isMixed = (row: PageRow) => row.askId !== null && row.noteCount > 0;
+// A folded row says what it folds. An Agent's away report is a note of its own colour, so it gets its own tag next to the
+// one that counts the ordinary notes (the tag's count leaves the report out).
+const plainNotes = (row: PageRow) => row.noteCount - row.reportCount;
+const reportTag = (row: PageRow) => isMixed(row)
+  ? t("popup.inbox.reportWithAsk", { n: row.reportCount })
+  : row.reportCount === 1 ? t("popup.inbox.kind.report") : t("popup.inbox.reportGroup", { n: row.reportCount });
+const noteTag = (row: PageRow) => isMixed(row)
+  ? t("popup.inbox.noteGroupWithAsk", { n: plainNotes(row) })
+  : plainNotes(row) === 1 && row.reportCount > 0 ? t("popup.inbox.kind.note") : t("popup.inbox.noteGroup", { n: plainNotes(row) });
+// What a screen reader gets in place of the tags: the count in words for a plain group, the tags themselves with a report.
+const foldedLabel = (row: PageRow) => row.reportCount > 0
+  ? [reportTag(row), plainNotes(row) > 0 ? noteTag(row) : ""].filter(Boolean).join(" ") + ": "
+  : t(isMixed(row) ? "popup.inbox.noteGroupWithAskLabel" : "popup.inbox.noteGroupLabel", { n: row.noteCount });
+const singleKind = (row: PageRow) => isAwayReport(row.face) ? "report" : inboxKind(row.face);
 const isSelected = (row: PageRow) => props.selectedId !== null && row.memberIds.includes(props.selectedId);
 const isArriving = (row: PageRow) => row.memberIds.some(id => props.arriving.has(id));
 const isFlashed = (row: PageRow) => row.memberIds.some(id => props.flashed.has(id));
@@ -101,7 +115,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
               <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
               <span class="inbox-row-content">
-                <strong><template v-if="isFolded(row)"><span class="inbox-kind" data-kind="note" aria-hidden="true">{{ t(isMixed(row) ? 'popup.inbox.noteGroupWithAsk' : 'popup.inbox.noteGroup', { n: row.noteCount }) }}</span><span class="inbox-sr-only">{{ t(isMixed(row) ? 'popup.inbox.noteGroupWithAskLabel' : 'popup.inbox.noteGroupLabel', { n: row.noteCount }) }}</span></template><span v-else-if="inboxKind(row.face) !== 'ask'" class="inbox-kind" :data-kind="inboxKind(row.face)">{{ t(`popup.inbox.kind.${inboxKind(row.face)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong><template v-if="isFolded(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <span class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
                   <template v-if="row.sessionTitle">
@@ -210,6 +224,13 @@ function chooseFromMenu(act: (row: PageRow) => void) {
   color: var(--note-ink); border-color: color-mix(in srgb, var(--note) 45%, transparent);
   background: color-mix(in srgb, var(--note) 10%, transparent);
 }
+/* An Agent's away report: the amber of its card, with the card tag's moon. */
+.inbox-kind[data-kind="report"] {
+  display: inline-flex; align-items: center; gap: 3px;
+  color: var(--away-ink); border-color: color-mix(in srgb, var(--away) 45%, transparent);
+  background: color-mix(in srgb, var(--away) 10%, transparent);
+}
+.inbox-kind[data-kind="report"] svg { flex: none; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .inbox-row-meta {
   display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; line-height: 1.5; color: var(--text-secondary); margin-top: 6px;
   max-height: 20px; overflow: hidden;

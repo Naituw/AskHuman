@@ -632,6 +632,10 @@ impl RequestRegistry {
         if let Some(original) = restored.as_ref().and_then(|show| show.interaction.ask()) {
             request = original.clone();
         }
+        // Read from the identity, not from what was stored, so a report presented before the mark existed gets it.
+        // With the Agent-notes switch off a report is the legacy "Unread report" card, which is not a note.
+        request.away_report = task.r#async
+            && super::server_impl::notes::is_away_report(task.native_request_id.as_deref());
         request.recovery = recovery;
 
         let (final_tx, final_rx) = tokio::sync::mpsc::unbounded_channel();

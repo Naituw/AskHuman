@@ -268,6 +268,8 @@ describe("notes on the Agent's text", () => {
       interaction = () => agentNote("interject");
       const w = await mountPopup();
       expect(w.get(".note-tag").text()).toBe("Note · no reply needed");
+      expect(w.get(".note-tag").attributes("data-away-report")).toBeUndefined();
+      expect(w.get(".note-message").attributes("data-away-report")).toBeUndefined();
       expect(w.get(".note-message").text()).toContain("The migration drops");
       expect(answerBox(w).attributes("placeholder")).toBe("Reply to this note");
       expect(w.find(".q-header").exists()).toBe(false);
@@ -279,6 +281,21 @@ describe("notes on the Agent's text", () => {
         requestId: undefined,
         submission: { answers: [{ selectedOptions: [ACK_OPTION], userInput: "", images: [], files: [] }] },
       }]);
+    });
+
+    it("marks the report an Agent left when it ended its turn: its own tag and a card the note styles do not reach", async () => {
+      interaction = () => ask("a", {
+        async: true, awayReport: true, replyMode: "wake", annotatable: false, single: true, selectOnly: true,
+        questions: [{ message: "", predefinedOptions: [{ text: ACK_OPTION, recommended: false }] }],
+      });
+      const w = await mountPopup();
+      expect(w.get(".note-tag").text()).toBe("Away report · no reply needed");
+      expect(w.get(".note-tag").attributes("data-away-report")).toBe("true");
+      expect(w.get(".note-message").attributes("data-away-report")).toBe("true");
+      // It is still a note: no question header, one way to receive it, a reply that can wake the Agent.
+      expect(w.find(".q-header").exists()).toBe(false);
+      expect(w.get(".note-received").text()).toContain("Received");
+      expect(answerBox(w).attributes("placeholder")).toBe("Reply to this note");
     });
 
     it("interjects with an annotation alone and puts its chip before the primary action", async () => {

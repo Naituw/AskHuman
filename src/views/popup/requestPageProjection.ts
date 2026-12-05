@@ -1,6 +1,6 @@
 // Inbox rows group pending requests by session without changing their individual request identities.
 import type { PopupInboxRequest } from "../../lib/types";
-import { compareInboxPosition, compareInboxRequests, inboxKind } from "./inboxQueue";
+import { compareInboxPosition, compareInboxRequests, inboxKind, isAwayReport } from "./inboxQueue";
 
 export interface HeldPage {
   visitKey: string;
@@ -31,6 +31,8 @@ export interface PageRow {
   faceTime: number;
   sessionTitle: string;
   noteCount: number;
+  /** How many of the notes are an Agent's away report (counted in `noteCount` too). */
+  reportCount: number;
   unread: boolean;
   hasDraft: boolean;
   allLater: boolean;
@@ -84,6 +86,7 @@ export function groupPages(
       sessionKey, project: first.project, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
       memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
       faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
+      reportCount: notes.filter(isAwayReport).length,
       unread: memberIds.some(id => !marks.visited.has(id)), hasDraft, allLater: memberIds.every(id => marks.secondary.has(id)),
       canAcknowledgeAll: ask === null && noteIds.length > 1 && !hasDraft,
     };
