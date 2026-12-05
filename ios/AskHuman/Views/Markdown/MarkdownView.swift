@@ -9,12 +9,16 @@ struct MarkdownView: View {
     @Environment(LinkPresenter.self) private var links
 
     var body: some View {
-        MarkdownBlocks(blocks: MarkdownCache.blocks(for: text), baseFont: baseFont)
-            .id(text)
-            .modifier(WideBlockPresentation())
-            .textSelection(.enabled)
-            .environment(\.openURL, OpenURLAction { url in links.request(url) })
-            .frame(maxWidth: .infinity, alignment: .leading)
+        // Isolate `.id(text)` inside a concrete container so MarkdownView never exposes an explicit
+        // ViewList ID to parent containers like `ViewThatFits`, which asserts unique child IDs.
+        VStack(alignment: .leading, spacing: 0) {
+            MarkdownBlocks(blocks: MarkdownCache.blocks(for: text), baseFont: baseFont)
+                .id(text)
+        }
+        .modifier(WideBlockPresentation())
+        .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in links.request(url) })
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -234,8 +238,10 @@ private struct MarkdownTableView: View {
 
     var body: some View {
         if card {
-            controls
-            MarkdownTableCards(table: table)
+            VStack(alignment: .leading, spacing: 6) {
+                controls
+                MarkdownTableCards(table: table)
+            }
         } else {
             ViewThatFits(in: .horizontal) {
                 MarkdownTableGrid(table: table).fixedSize(horizontal: true, vertical: false)
