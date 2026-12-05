@@ -272,7 +272,12 @@ async function onFocusTerminal(a: AgentRecord): Promise<void> {
     if (a.desktop) await codexDesktop({ op: "open", sessionId: a.sessionId });
     else await focusAgentTerminal(a.pid, a.launchId);
   } catch (err) {
-    if (a.desktop) focusError.value = String(err);
+    const msg = String(err);
+    if (msg.includes("rex_remote_control_required")) {
+      focusError.value = t("agents.rexRemoteControlRequired");
+    } else if (a.desktop) {
+      focusError.value = msg;
+    }
     console.warn("focus terminal failed", err);
   }
 }

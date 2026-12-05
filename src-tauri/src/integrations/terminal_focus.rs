@@ -468,6 +468,20 @@ fn run_focus_script(script: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 const REX_BUNDLE_ID: &str = "com.superlogical.rex";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const REX_REMOTE_CONTROL_REQUIRED: &str = "rex_remote_control_required";
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_rex_remote_control_disabled_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("remote control") || lower.contains("not accepting actions")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn rex_session_window_count(raw: &[u8]) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    value.get("windows")?.as_array().map(Vec::len)
+}
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -656,6 +670,7 @@ pub(crate) fn focus_rex_session(
     window_id: Option<&str>,
     owner: Option<&str>,
 ) -> Result<(), String> {
+    let mut remote_control_disabled = false;
     let mut clients = rex_command(rex_bin, server);
     clients.args(["client", "ls", "--json"]);
     if let Ok(clients_out) = run_rex_command(clients, "client ls") {
@@ -671,27 +686,45 @@ pub(crate) fn focus_rex_session(
             if let Some(window_id) = window_id {
                 select.arg(format!("window_id={window_id}"));
             }
-            if run_rex_command(select, "session.select").is_ok() {
-                return activate_rex_app();
+            match run_rex_command(select, "session.select") {
+                Ok(_) => return activate_rex_app(),
+                Err(err) => {
+                    remote_control_disabled = is_rex_remote_control_disabled_error(&err);
+                }
             }
         }
     }
 
     // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected
-    // (or Rex.app may not be open yet). When this is the only session on the server, activating
-    // Rex.app needs no Automation permission. Otherwise use Rex's AppleScript `show`.
+    // (or Rex.app may not be open yet). Still bring Rex to the front on the target session via
+    // activation or AppleScript `show`, then surface an actionable hint if switching tabs inside a
+    // multi-tab session was blocked by Remote Control being off.
+    let mut activated = false;
     let mut ls = rex_command(rex_bin, server);
     ls.args(["ls", "--json"]);
     if let Ok(ls_out) = run_rex_command(ls, "ls") {
         if rex_only_session_matches(&ls_out, session_id) {
-            return activate_rex_app();
+            activate_rex_app()?;
+            activated = true;
+        }
+    }
+    if !activated && run_focus_script(&rex_show_session_script(session_id)).is_err() {
+        activate_rex_app()?;
+    }
+
+    if remote_control_disabled && window_id.is_some() {
+        let mut windows = rex_command(rex_bin, server);
+        windows.args(["window", "ls", "-s", session_id, "--json"]);
+        let multi_tab = run_rex_command(windows, "window ls")
+            .ok()
+            .and_then(|out| rex_session_window_count(&out))
+            .is_some_and(|n| n > 1);
+        if multi_tab {
+            return Err(REX_REMOTE_CONTROL_REQUIRED.to_string());
         }
     }
 
-    if run_focus_script(&rex_show_session_script(session_id)).is_ok() {
-        return Ok(());
-    }
-    activate_rex_app()
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -927,6 +960,21 @@ mod tests {
             resolve_rex_binary(None, Some(dir.path())),
             std::path::PathBuf::from("rex")
         );
+    }
+
+    #[test]
+    fn rex_remote_control_error_and_window_count_are_detected() {
+        assert!(is_rex_remote_control_disabled_error(
+            "focus terminal: rex session.select failed: Error: Rex.app is not accepting actions. Turn on Remote Control in its Settings under General."
+        ));
+        assert!(!is_rex_remote_control_disabled_error(
+            "focus terminal: rex session.select failed: connection refused"
+        ));
+        assert_eq!(
+            rex_session_window_count(br#"{"windows":[{"window_id":"w1"},{"window_id":"w2"}]}"#),
+            Some(2)
+        );
+        assert_eq!(rex_session_window_count(br#"{"windows":[]}"#), Some(0));
     }
 
     #[test]
