@@ -1355,6 +1355,8 @@ impl RequestRegistry {
                             agent_kind: entry.agent_family().map(|kind| kind.as_str().to_string()),
                             // `quick_reply` is true exactly for an Agent's own question.
                             agent_ask: entry.request().quick_reply,
+                            host_id: None,
+                            host_name: None,
                         },
                     )
                 })
@@ -1370,6 +1372,8 @@ impl RequestRegistry {
                             escalated: false,
                             agent_kind: None,
                             agent_ask: false,
+                            host_id: None,
+                            host_name: None,
                         },
                     )
                 }))

@@ -258,6 +258,8 @@ mod tests {
             escalated: false,
             agent_kind: kind.map(str::to_string),
             agent_ask,
+            host_id: None,
+            host_name: None,
         }
     }
 

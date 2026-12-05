@@ -6,7 +6,8 @@ use super::cfgio;
 use super::ios_guide;
 use crate::config::AppConfig;
 use crate::i18n::Lang;
-use crate::ios::gateway::{GatewayState, PhoneView};
+use crate::ios::gateway::{GatewayState, MacPeerView, PhoneView};
+use crate::ios::multiplex::store::{InviteStage, JoinStage, PeerState};
 use crate::ipc::{IosOp, IosResult};
 use crate::onboarding::probe::{self, Outcome, ProbeTarget};
 use crate::onboarding::probe_run::ASK_TIMEOUT;
@@ -27,6 +28,7 @@ pub fn dispatch(args: &[String], lang: Lang) -> Result<(), String> {
         "rename" => rename(rest, lang),
         "export" => export(lang),
         "import" => import(rest, lang),
+        "mac" => mac_dispatch(rest, lang),
         "--agent-guide" => agent_guide(lang),
         "help" | "-h" | "--help" => {
             print_line(&help(lang));
@@ -87,6 +89,8 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
         return Ok(());
     };
     let online = state.phones.iter().filter(|p| p.online).count();
+    let macs_online = state.mac_peers.iter().filter(|m| m.online).count();
+    let macs_paused = state.mac_peers.iter().filter(|m| m.receive_paused).count();
     print_line(&format!(
         "{}: {} ({})",
         cfgio::t(lang, "Mac", "本机"),
@@ -127,16 +131,38 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
     print_line(&cfgio::t(
         lang,
         &format!(
-            "Devices: {} ({online} online), pending requests: {}",
+            "Phones: {} ({online} online), Macs: {} ({macs_online} online, {macs_paused} paused), pending requests: {}",
             state.phones.len(),
+            state.mac_peers.len(),
             state.pending_requests
         ),
         &format!(
-            "设备：{} 台（{online} 台在线），待回答请求：{}",
+            "手机：{} 台（{online} 台在线），关联 Mac：{} 台（{macs_online} 台在线，{macs_paused} 台暂停弹窗），待回答请求：{}",
             state.phones.len(),
+            state.mac_peers.len(),
             state.pending_requests
         ),
     ));
+    let pending_invites = state
+        .mac_invites
+        .iter()
+        .filter(|i| i.stage.pending())
+        .count();
+    let pending_approvals: usize = state
+        .mac_invites
+        .iter()
+        .filter(|i| i.stage == InviteStage::Requested)
+        .map(|i| i.claims.len())
+        .sum();
+    if pending_invites > 0 || pending_approvals > 0 {
+        print_line(&cfgio::t(
+            lang,
+            &format!(
+                "Mac invites: {pending_invites} active ({pending_approvals} awaiting approval)"
+            ),
+            &format!("Mac 邀请：{pending_invites} 个有效（{pending_approvals} 个待批准）"),
+        ));
+    }
     if let Some(idle) = state.mac_idle_secs {
         print_line(&cfgio::t(
             lang,
@@ -171,33 +197,77 @@ fn devices(args: &[String], lang: Lang) -> Result<(), String> {
     let json = args.iter().any(|a| a == "--json");
     let state = running_state(lang)?;
     if json {
-        print_line(&serde_json::to_string_pretty(&state.phones).unwrap_or_default());
+        let mut entries: Vec<serde_json::Value> = state
+            .phones
+            .iter()
+            .filter_map(|p| {
+                let mut v = serde_json::to_value(p).ok()?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("type".into(), serde_json::Value::String("phone".into()));
+                }
+                Some(v)
+            })
+            .collect();
+        for m in &state.mac_peers {
+            if let Ok(mut v) = serde_json::to_value(m) {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("type".into(), serde_json::Value::String("mac".into()));
+                }
+                entries.push(v);
+            }
+        }
+        print_line(&serde_json::to_string_pretty(&entries).unwrap_or_default());
         return Ok(());
     }
-    if state.phones.is_empty() {
+    if state.phones.is_empty() && state.mac_peers.is_empty() {
         print_line(&cfgio::t(
             lang,
-            "No paired devices. Run 'channel ios pair' to pair one.",
-            "还没有配对的设备。运行 'channel ios pair' 配对。",
+            "No paired devices. Run 'channel ios pair' (phone) or 'channel ios mac invite' (Mac).",
+            "还没有配对的设备。运行 'channel ios pair'（手机）或 'channel ios mac invite'（Mac）配对。",
         ));
         return Ok(());
     }
-    print_line(&cfgio::t(
+    for line in format_devices_table(&state, lang) {
+        print_line(&line);
+    }
+    Ok(())
+}
+
+fn format_devices_table(state: &GatewayState, lang: Lang) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(cfgio::t(
         lang,
-        "id        name                     state     online  last seen",
-        "id        名称                     状态      在线    最近在线",
+        "id        type   name                     state          online  last seen",
+        "id        类型   名称                     状态           在线    最近在线",
     ));
     for phone in &state.phones {
-        print_line(&format!(
-            "{:<9} {:<24} {:<9} {:<7} {}",
+        lines.push(format!(
+            "{:<9} {:<6} {:<24} {:<14} {:<7} {}",
             short_id(&phone.phone_id),
+            "phone",
             display_name(phone),
             phone.state,
             if phone.online { "yes" } else { "no" },
             format_time(phone.last_seen_at)
         ));
     }
-    Ok(())
+    for mac in &state.mac_peers {
+        let peer_state = match (mac.state, mac.receive_paused) {
+            (PeerState::Active, true) => "paused",
+            (PeerState::Active, false) => "active",
+            (PeerState::PendingConfirm, _) => "pendingConfirm",
+        };
+        lines.push(format!(
+            "{:<9} {:<6} {:<24} {:<14} {:<7} {}",
+            short_id(&mac.host_id),
+            "mac",
+            mac_display_name(mac),
+            peer_state,
+            if mac.online { "yes" } else { "no" },
+            format_time(mac.last_seen_at_ms)
+        ));
+    }
+    lines
 }
 
 fn short_id(id: &str) -> String {
@@ -212,6 +282,121 @@ fn display_name(phone: &PhoneView) -> String {
         .unwrap_or_else(|| phone.name.clone())
 }
 
+fn mac_display_name(mac: &MacPeerView) -> String {
+    mac.alias
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| mac.name.clone())
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedDevice {
+    Phone(PhoneView),
+    Mac(MacPeerView),
+}
+
+impl ResolvedDevice {
+    fn label(&self) -> String {
+        match self {
+            Self::Phone(p) => display_name(p),
+            Self::Mac(m) => mac_display_name(m),
+        }
+    }
+}
+
+/// Finds a paired Mac peer by full host id, prefix or display name.
+fn resolve_mac(state: &GatewayState, query: &str, lang: Lang) -> Result<MacPeerView, String> {
+    let query = query.trim();
+    let by_id: Vec<&MacPeerView> = state
+        .mac_peers
+        .iter()
+        .filter(|m| m.host_id == query || (query.len() >= 4 && m.host_id.starts_with(query)))
+        .collect();
+    let candidates: Vec<&MacPeerView> = if by_id.is_empty() {
+        state
+            .mac_peers
+            .iter()
+            .filter(|m| {
+                mac_display_name(m).eq_ignore_ascii_case(query)
+                    || m.name.eq_ignore_ascii_case(query)
+            })
+            .collect()
+    } else {
+        by_id
+    };
+    match candidates.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(cfgio::t(
+            lang,
+            &format!("no such Mac: {query} (see 'channel ios devices')"),
+            &format!("没有这台 Mac：{query}（见 'channel ios devices'）"),
+        )),
+        _ => Err(cfgio::t(
+            lang,
+            &format!("more than one Mac matches: {query}; use its id"),
+            &format!("多台 Mac 匹配：{query}；请改用 id"),
+        )),
+    }
+}
+
+/// Finds a phone or Mac device by full id, id prefix or name (alias first).
+fn resolve_device(state: &GatewayState, query: &str, lang: Lang) -> Result<ResolvedDevice, String> {
+    let query = query.trim();
+    let mut by_id: Vec<ResolvedDevice> = state
+        .phones
+        .iter()
+        .filter(|p| p.phone_id == query || (query.len() >= 4 && p.phone_id.starts_with(query)))
+        .cloned()
+        .map(ResolvedDevice::Phone)
+        .collect();
+    by_id.extend(
+        state
+            .mac_peers
+            .iter()
+            .filter(|m| m.host_id == query || (query.len() >= 4 && m.host_id.starts_with(query)))
+            .cloned()
+            .map(ResolvedDevice::Mac),
+    );
+    let candidates: Vec<ResolvedDevice> = if !by_id.is_empty() {
+        by_id
+    } else {
+        let mut by_name: Vec<ResolvedDevice> = state
+            .phones
+            .iter()
+            .filter(|p| {
+                display_name(p).eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query)
+            })
+            .cloned()
+            .map(ResolvedDevice::Phone)
+            .collect();
+        by_name.extend(
+            state
+                .mac_peers
+                .iter()
+                .filter(|m| {
+                    mac_display_name(m).eq_ignore_ascii_case(query)
+                        || m.name.eq_ignore_ascii_case(query)
+                })
+                .cloned()
+                .map(ResolvedDevice::Mac),
+        );
+        by_name
+    };
+    match candidates.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(cfgio::t(
+            lang,
+            &format!("no such device: {query} (see 'channel ios devices')"),
+            &format!("没有这台设备：{query}（见 'channel ios devices'）"),
+        )),
+        _ => Err(cfgio::t(
+            lang,
+            &format!("more than one device matches: {query}; use its id"),
+            &format!("多台设备匹配：{query}；请改用 id"),
+        )),
+    }
+}
+
 fn format_time(ms: i64) -> String {
     use chrono::TimeZone;
     if ms <= 0 {
@@ -224,7 +409,8 @@ fn format_time(ms: i64) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
-/// Finds a device by full id, id prefix or name (alias first).
+/// Finds a phone device by full id, id prefix or name (alias first).
+#[cfg(test)]
 fn resolve_phone(state: &GatewayState, query: &str, lang: Lang) -> Result<PhoneView, String> {
     let query = query.trim();
     let by_id: Vec<&PhoneView> = state
@@ -268,14 +454,23 @@ fn revoke(args: &[String], lang: Lang) -> Result<(), String> {
         )
     })?;
     let state = running_state(lang)?;
-    let phone = resolve_phone(&state, query, lang)?;
-    cfgio::block_on(crate::client::ios_op(IosOp::Revoke {
-        phone_id: phone.phone_id.clone(),
-    }))?;
+    let device = resolve_device(&state, query, lang)?;
+    match &device {
+        ResolvedDevice::Phone(phone) => {
+            cfgio::block_on(crate::client::ios_op(IosOp::Revoke {
+                phone_id: phone.phone_id.clone(),
+            }))?;
+        }
+        ResolvedDevice::Mac(mac) => {
+            cfgio::block_on(crate::client::ios_op(IosOp::MacRevoke {
+                host_id: mac.host_id.clone(),
+            }))?;
+        }
+    }
     print_line(&cfgio::t(
         lang,
-        &format!("revoked {}", display_name(&phone)),
-        &format!("已撤销 {}", display_name(&phone)),
+        &format!("revoked {}", device.label()),
+        &format!("已撤销 {}", device.label()),
     ));
     Ok(())
 }
@@ -290,13 +485,452 @@ fn rename(args: &[String], lang: Lang) -> Result<(), String> {
         ));
     };
     let state = running_state(lang)?;
-    let phone = resolve_phone(&state, query, lang)?;
-    cfgio::block_on(crate::client::ios_op(IosOp::Rename {
-        phone_id: phone.phone_id.clone(),
-        name: name.clone(),
+    match resolve_device(&state, query, lang)? {
+        ResolvedDevice::Phone(phone) => {
+            cfgio::block_on(crate::client::ios_op(IosOp::Rename {
+                phone_id: phone.phone_id,
+                name: name.clone(),
+            }))?;
+        }
+        ResolvedDevice::Mac(mac) => {
+            cfgio::block_on(crate::client::ios_op(IosOp::MacRename {
+                host_id: mac.host_id.clone(),
+                alias: name.clone(),
+            }))?;
+        }
+    }
+    print_line(&cfgio::t(lang, "renamed", "已重命名"));
+    Ok(())
+}
+
+// ——— Mac Multiplex pairing & peer management ———
+
+fn mac_dispatch(args: &[String], lang: Lang) -> Result<(), String> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
+    let rest = &args[args.len().min(1)..];
+    match sub {
+        "invite" => mac_invite(rest, lang),
+        "invite-cancel" => mac_invite_cancel(rest, lang),
+        "join" => mac_join(rest, lang),
+        "join-cancel" => mac_join_cancel(rest, lang),
+        "approve" => mac_approve(rest, lang),
+        "pause" => mac_set_paused(rest, true, lang),
+        "resume" => mac_set_paused(rest, false, lang),
+        "rename" => mac_rename(rest, lang),
+        "status" | "pending" => mac_status(rest, lang),
+        "help" | "-h" | "--help" => {
+            print_line(&mac_help(lang));
+            Ok(())
+        }
+        other => Err(cfgio::t(
+            lang,
+            &format!("unknown mac subcommand: {other}\n\n{}", mac_help(lang)),
+            &format!("未知 mac 子命令: {other}\n\n{}", mac_help(lang)),
+        )),
+    }
+}
+
+fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let json = args.iter().any(|a| a == "--json");
+    running_state(lang)?;
+    match cfgio::block_on(crate::client::ios_op(IosOp::MacInvite))? {
+        IosResult::MacInvitation {
+            ticket_id,
+            code,
+            expires_at_ms,
+        } => {
+            if json {
+                print_line(
+                    &serde_json::to_string_pretty(&serde_json::json!({
+                        "ticketId": ticket_id,
+                        "code": code,
+                        "expiresAtMs": expires_at_ms,
+                    }))
+                    .unwrap_or_default(),
+                );
+            } else {
+                eprintln!(
+                    "{}",
+                    cfgio::t(
+                        lang,
+                        &format!(
+                            "Mac invite created (ticket {}, valid until {}). Paste this code on the other Mac (stdin via 'channel ios mac join -'):",
+                            short_id(&ticket_id),
+                            format_time(expires_at_ms)
+                        ),
+                        &format!(
+                            "已生成 Mac 邀请码（票据 {}，有效期至 {}）。请在另一台 Mac 上通过 'channel ios mac join -'（stdin）粘贴：",
+                            short_id(&ticket_id),
+                            format_time(expires_at_ms)
+                        ),
+                    )
+                );
+                // The invite code carries a one-time pairing secret: stdout only, never logged.
+                print_line(&code);
+            }
+            Ok(())
+        }
+        _ => Err("unexpected reply from the daemon".into()),
+    }
+}
+
+fn mac_invite_cancel(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let query = args.first().ok_or_else(|| {
+        cfgio::t(
+            lang,
+            "usage: channel ios mac invite-cancel <ticket-id>",
+            "用法: channel ios mac invite-cancel <票据id>",
+        )
+    })?;
+    let state = running_state(lang)?;
+    let matches: Vec<&str> = state
+        .mac_invites
+        .iter()
+        .filter(|i| i.ticket_id == *query || (query.len() >= 4 && i.ticket_id.starts_with(query)))
+        .map(|i| i.ticket_id.as_str())
+        .collect();
+    let ticket_id = match matches.as_slice() {
+        [one] => (*one).to_string(),
+        [] => query.clone(),
+        _ => {
+            return Err(cfgio::t(
+                lang,
+                &format!("more than one invite matches: {query}"),
+                &format!("多个邀请匹配：{query}"),
+            ));
+        }
+    };
+    cfgio::block_on(crate::client::ios_op(IosOp::MacInviteCancel { ticket_id }))?;
+    print_line(&cfgio::t(lang, "invite cancelled", "邀请已取消"));
+    Ok(())
+}
+
+fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    match args.first().map(|s| s.as_str()) {
+        Some("-") => {}
+        None if !cfgio::stdin_is_tty() => {}
+        _ => {
+            return Err(cfgio::t(
+                lang,
+                "usage: channel ios mac join -  (pass the ahmac1. invite code on stdin so it never enters shell history)",
+                "用法: channel ios mac join -（请经 stdin 传入 ahmac1. 邀请码，避免进入命令行历史）",
+            ));
+        }
+    }
+    let code = if cfgio::stdin_is_tty() {
+        cfgio::read_secret(
+            &cfgio::SecretSource::Prompt(cfgio::t(
+                lang,
+                "Paste invite code (ahmac1.…)",
+                "粘贴邀请码（ahmac1.…）",
+            )),
+            lang,
+        )?
+    } else {
+        cfgio::read_secret(&cfgio::SecretSource::Stdin, lang)?
+    };
+    running_state(lang)?;
+    match cfgio::block_on(crate::client::ios_op(IosOp::MacJoin { code }))? {
+        IosResult::MacJoinState { join } => {
+            print_line(&cfgio::t(
+                lang,
+                &format!(
+                    "Join request sent to \"{}\" (ticket {}). Confirm check code: {}",
+                    join.inviter_name,
+                    short_id(&join.ticket_id),
+                    format_sas(&join.sas)
+                ),
+                &format!(
+                    "已向「{}」发起加入请求（票据 {}）。请核对安全码：{}",
+                    join.inviter_name,
+                    short_id(&join.ticket_id),
+                    format_sas(&join.sas)
+                ),
+            ));
+            Ok(())
+        }
+        _ => Err("unexpected reply from the daemon".into()),
+    }
+}
+
+fn mac_join_cancel(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let query = args.first().ok_or_else(|| {
+        cfgio::t(
+            lang,
+            "usage: channel ios mac join-cancel <ticket-id>",
+            "用法: channel ios mac join-cancel <票据id>",
+        )
+    })?;
+    let state = running_state(lang)?;
+    let matches: Vec<&str> = state
+        .mac_joins
+        .iter()
+        .filter(|j| j.ticket_id == *query || (query.len() >= 4 && j.ticket_id.starts_with(query)))
+        .map(|j| j.ticket_id.as_str())
+        .collect();
+    let ticket_id = match matches.as_slice() {
+        [one] => (*one).to_string(),
+        [] => query.clone(),
+        _ => {
+            return Err(cfgio::t(
+                lang,
+                &format!("more than one join matches: {query}"),
+                &format!("多个加入请求匹配：{query}"),
+            ));
+        }
+    };
+    cfgio::block_on(crate::client::ios_op(IosOp::MacJoinCancel { ticket_id }))?;
+    print_line(&cfgio::t(lang, "join cancelled", "加入请求已取消"));
+    Ok(())
+}
+
+fn resolve_mac_claim(
+    state: &GatewayState,
+    query: Option<&str>,
+    lang: Lang,
+) -> Result<(String, String, String), String> {
+    let mut all: Vec<(String, String, String, String)> = Vec::new();
+    for inv in &state.mac_invites {
+        if inv.stage != InviteStage::Requested {
+            continue;
+        }
+        for (claim_id, claim) in &inv.claims {
+            all.push((
+                inv.ticket_id.clone(),
+                claim_id.clone(),
+                claim.name.clone(),
+                claim.mac_id.clone(),
+            ));
+        }
+    }
+    let matched: Vec<_> = match query.map(str::trim).filter(|q| !q.is_empty()) {
+        None => all,
+        Some(q) => all
+            .into_iter()
+            .filter(|(ticket_id, claim_id, name, mac_id)| {
+                claim_id == q
+                    || ticket_id == q
+                    || mac_id == q
+                    || (q.len() >= 4
+                        && (claim_id.starts_with(q)
+                            || ticket_id.starts_with(q)
+                            || mac_id.starts_with(q)))
+                    || name.eq_ignore_ascii_case(q)
+            })
+            .collect(),
+    };
+    match matched.as_slice() {
+        [(ticket_id, claim_id, name, _)] => Ok((ticket_id.clone(), claim_id.clone(), name.clone())),
+        [] => Err(cfgio::t(
+            lang,
+            "no matching Mac pairing request awaiting approval (see 'channel ios mac status')",
+            "没有匹配的待批准 Mac 配对请求（见 'channel ios mac status'）",
+        )),
+        _ => Err(cfgio::t(
+            lang,
+            "more than one Mac pairing request matches; specify its claim or ticket id",
+            "有多个待批准 Mac 配对请求，请指定 claim id 或票据 id",
+        )),
+    }
+}
+
+fn mac_approve(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let mut deny = false;
+    let mut query: Option<&str> = None;
+    for arg in args {
+        if arg == "--deny" {
+            deny = true;
+        } else if query.is_none() {
+            query = Some(arg.as_str());
+        } else {
+            return Err(cfgio::t(
+                lang,
+                "usage: channel ios mac approve <id> [--deny]",
+                "用法: channel ios mac approve <id> [--deny]",
+            ));
+        }
+    }
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return Err(cfgio::t(
+            lang,
+            "usage: channel ios mac approve <id> [--deny]  (pass the claim or ticket id from 'channel ios mac status')",
+            "用法: channel ios mac approve <id> [--deny]（请提供 'channel ios mac status' 中的 claim id 或票据 id）",
+        ));
+    };
+    let state = running_state(lang)?;
+    let (ticket_id, claim_id, name) = resolve_mac_claim(&state, Some(query), lang)?;
+    cfgio::block_on(crate::client::ios_op(IosOp::MacDecision {
+        ticket_id,
+        claim_id,
+        allow: !deny,
+    }))?;
+    print_line(&if deny {
+        cfgio::t(lang, &format!("denied {name}"), &format!("已拒绝 {name}"))
+    } else {
+        cfgio::t(lang, &format!("approved {name}"), &format!("已批准 {name}"))
+    });
+    Ok(())
+}
+
+fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let query = args.first().ok_or_else(|| {
+        cfgio::t(
+            lang,
+            if paused {
+                "usage: channel ios mac pause <name-or-id>"
+            } else {
+                "usage: channel ios mac resume <name-or-id>"
+            },
+            if paused {
+                "用法: channel ios mac pause <名称或id>"
+            } else {
+                "用法: channel ios mac resume <名称或id>"
+            },
+        )
+    })?;
+    let state = running_state(lang)?;
+    let mac = resolve_mac(&state, query, lang)?;
+    cfgio::block_on(crate::client::ios_op(IosOp::MacSetReceivePaused {
+        host_id: mac.host_id.clone(),
+        paused,
+    }))?;
+    print_line(&if paused {
+        cfgio::t(
+            lang,
+            &format!("paused remote popups from {}", mac_display_name(&mac)),
+            &format!("已暂停接收来自 {} 的远端弹窗", mac_display_name(&mac)),
+        )
+    } else {
+        cfgio::t(
+            lang,
+            &format!("resumed remote popups from {}", mac_display_name(&mac)),
+            &format!("已恢复接收来自 {} 的远端弹窗", mac_display_name(&mac)),
+        )
+    });
+    Ok(())
+}
+
+fn mac_rename(args: &[String], lang: Lang) -> Result<(), String> {
+    crate::development::routing::require_config_writes()?;
+    let (Some(query), Some(alias)) = (args.first(), args.get(1)) else {
+        return Err(cfgio::t(
+            lang,
+            "usage: channel ios mac rename <name-or-id> <alias>",
+            "用法: channel ios mac rename <名称或id> <别名>",
+        ));
+    };
+    let state = running_state(lang)?;
+    let mac = resolve_mac(&state, query, lang)?;
+    cfgio::block_on(crate::client::ios_op(IosOp::MacRename {
+        host_id: mac.host_id.clone(),
+        alias: alias.clone(),
     }))?;
     print_line(&cfgio::t(lang, "renamed", "已重命名"));
     Ok(())
+}
+
+fn mac_status(args: &[String], lang: Lang) -> Result<(), String> {
+    let json = args.iter().any(|a| a == "--json");
+    let state = running_state(lang)?;
+    if json {
+        print_line(
+            &serde_json::to_string_pretty(&serde_json::json!({
+                "peers": state.mac_peers,
+                "invites": state.mac_invites,
+                "joins": state.mac_joins,
+            }))
+            .unwrap_or_default(),
+        );
+        return Ok(());
+    }
+    let active_invites: Vec<_> = state
+        .mac_invites
+        .iter()
+        .filter(|i| i.stage.pending())
+        .collect();
+    let active_joins: Vec<_> = state
+        .mac_joins
+        .iter()
+        .filter(|j| {
+            j.stage.pending() || matches!(j.stage, JoinStage::Rejected | JoinStage::Expired)
+        })
+        .collect();
+    if active_invites.is_empty() && active_joins.is_empty() && state.mac_peers.is_empty() {
+        print_line(&cfgio::t(
+            lang,
+            "No paired Macs or active Mac invitations.",
+            "暂无关联 Mac 或进行中的 Mac 邀请。",
+        ));
+        return Ok(());
+    }
+    for inv in active_invites {
+        print_line(&format!(
+            "invite {}  stage={:?}  expires={}",
+            short_id(&inv.ticket_id),
+            inv.stage,
+            format_time(inv.expires_at_ms)
+        ));
+        for (claim_id, claim) in &inv.claims {
+            print_line(&format!(
+                "  claim {}  from=\"{}\"  sas={}",
+                short_id(claim_id),
+                claim.name,
+                format_sas(&claim.sas)
+            ));
+        }
+    }
+    for join in active_joins {
+        print_line(&format!(
+            "join {}  to=\"{}\"  stage={:?}  sas={}",
+            short_id(&join.ticket_id),
+            join.inviter_name,
+            join.stage,
+            format_sas(&join.sas)
+        ));
+    }
+    Ok(())
+}
+
+fn format_sas(sas: &str) -> String {
+    if sas.len() == 6 {
+        format!("{} {}", &sas[..3], &sas[3..])
+    } else {
+        sas.to_string()
+    }
+}
+
+fn mac_help(lang: Lang) -> String {
+    cfgio::t(
+        lang,
+        "AskHuman channel ios mac — pair and manage linked Macs\n\
+\n\
+  channel ios mac invite [--json]          Create a 24h one-time invite code (ahmac1.…)\n\
+  channel ios mac invite-cancel <ticket>   Cancel an active invite\n\
+  channel ios mac join -                   Join another Mac (reads ahmac1. code from stdin)\n\
+  channel ios mac join-cancel <ticket>     Cancel an outgoing join request\n\
+  channel ios mac approve <id> [--deny]    Approve or deny a pending Mac join request\n\
+  channel ios mac pause <name-or-id>       Pause passive popups from a Mac\n\
+  channel ios mac resume <name-or-id>      Resume passive popups from a Mac\n\
+  channel ios mac rename <name> <alias>    Set a local alias for a paired Mac\n\
+  channel ios mac status [--json]          Show active Mac invites, joins and approvals",
+        "AskHuman channel ios mac —— 关联 Mac 配对与管理\n\
+\n\
+  channel ios mac invite [--json]          生成 24h 一次性邀请码（ahmac1.…）\n\
+  channel ios mac invite-cancel <票据>     取消有效邀请\n\
+  channel ios mac join -                   加入另一台 Mac（经 stdin 读入 ahmac1. 邀请码）\n\
+  channel ios mac join-cancel <票据>       取消待确认的加入请求\n\
+  channel ios mac approve <id> [--deny]    批准或拒绝待处理的 Mac 加入请求\n\
+  channel ios mac pause <名称或id>         暂停接收某台 Mac 的远端弹窗\n\
+  channel ios mac resume <名称或id>        恢复接收某台 Mac 的远端弹窗\n\
+  channel ios mac rename <名称> <别名>     为关联 Mac 设置本地别名\n\
+  channel ios mac status [--json]          查看进行中的 Mac 邀请、加入与待批准请求",
+    )
 }
 
 // ——— pairing ———
@@ -640,8 +1274,9 @@ pub(crate) fn help(lang: Lang) -> String {
                                      --no-wait prints only the code and returns (for an Agent)\n\
   channel ios allow | deny           Decide a waiting pairing request (when not in a terminal)\n\
   channel ios test-question          Send a test question to the phone and wait for the answer\n\
-  channel ios revoke <device>        Unpair a device (id, id prefix or name)\n\
-  channel ios rename <device> <name> Rename a device\n\
+  channel ios revoke <device>        Unpair a phone or Mac (id, id prefix or name)\n\
+  channel ios rename <device> <name> Rename a phone or Mac\n\
+  channel ios mac <subcommand>       Pair and manage linked Macs (invite, join, approve, pause, resume, rename)\n\
   channel ios export                 Print the connection string (includes the broker password)\n\
   channel ios import <text|->        Take over the broker settings of another Mac\n\
 \n\
@@ -657,8 +1292,9 @@ pub(crate) fn help(lang: Lang) -> String {
                                      --no-wait 只打印配对码就返回（给 Agent 用）\n\
   channel ios allow | deny           处理等待中的配对请求（不在终端时）\n\
   channel ios test-question          给手机发一条测试问题，等待回答\n\
-  channel ios revoke <设备>          解除某台设备的配对（id、id 前缀或名称）\n\
-  channel ios rename <设备> <名称>   重命名设备\n\
+  channel ios revoke <设备>          解除某台手机或 Mac 的配对（id、id 前缀或名称）\n\
+  channel ios rename <设备> <名称>   重命名手机或 Mac\n\
+  channel ios mac <子命令>           配对与管理关联 Mac（invite / join / approve / pause / resume / rename）\n\
   channel ios export                 打印连接串（包含 Broker 密码）\n\
   channel ios import <文本|->        沿用另一台 Mac 的 Broker 设置\n\
 \n\
@@ -804,5 +1440,81 @@ mod tests {
         assert_eq!(ios.host, "broker.example.com");
         assert_eq!(ios.password, "pw");
         assert!(apply_connection(&mut cfg, "nonsense").is_err());
+    }
+
+    #[test]
+    fn mac_devices_table_and_resolution_support_phones_and_macs() {
+        let mut s = state(vec![phone("aaaa1111bbbb", "iPhone 16", None)]);
+        s.mac_peers.push(MacPeerView {
+            peer: crate::ios::multiplex::store::MacPeer {
+                broker_fingerprint: "bf".into(),
+                broker_username: "u".into(),
+                host_id: "mmmm1111nnnn".into(),
+                peer_id: "p".into(),
+                name: "Studio Mac".into(),
+                alias: Some("Home Mac".into()),
+                state: PeerState::Active,
+                created_at_ms: 1,
+                last_seen_at_ms: 2,
+                receive_paused: true,
+                last_enqueue_seq: 0,
+                sas_verified_at_ms: Some(1),
+            },
+            online: true,
+            hello_ready: true,
+        });
+        let lines = format_devices_table(&s, Lang::En);
+        assert!(lines[0].contains("type"));
+        assert!(lines[1].contains("phone"));
+        assert!(lines[2].contains("mac"));
+        assert!(lines[2].contains("paused"));
+        assert!(matches!(
+            resolve_device(&s, "home mac", Lang::En).unwrap(),
+            ResolvedDevice::Mac(m) if m.host_id == "mmmm1111nnnn"
+        ));
+        assert!(matches!(
+            resolve_device(&s, "mmmm1111", Lang::En).unwrap(),
+            ResolvedDevice::Mac(m) if m.host_id == "mmmm1111nnnn"
+        ));
+        assert!(help(Lang::En).contains("channel ios mac"));
+        assert!(help(Lang::Zh).contains("channel ios mac"));
+    }
+
+    #[test]
+    fn mac_claim_resolution_matches_claim_or_ticket_prefix() {
+        let mut s = state(vec![]);
+        let mut claims = std::collections::BTreeMap::new();
+        claims.insert(
+            "claim123456".into(),
+            crate::ios::multiplex::store::ClaimInfo {
+                mac_id: "mac9999".into(),
+                name: "Laptop".into(),
+                ek: "ek".into(),
+                sas: "123456".into(),
+            },
+        );
+        s.mac_invites
+            .push(crate::ios::multiplex::store::InviteRecord {
+                broker_fingerprint: "bf".into(),
+                broker_username: "u".into(),
+                ticket_id: "tkt99998888".into(),
+                created_at_ms: 1,
+                expires_at_ms: 2,
+                stage: InviteStage::Requested,
+                claims,
+                respond_until_expiry: false,
+                selected_claim_id: None,
+            });
+        let (t, c, n) = resolve_mac_claim(&s, Some("claim12"), Lang::En).unwrap();
+        assert_eq!(
+            (t.as_str(), c.as_str(), n.as_str()),
+            ("tkt99998888", "claim123456", "Laptop")
+        );
+        let (t2, _, _) = resolve_mac_claim(&s, Some("tkt9999"), Lang::En).unwrap();
+        assert_eq!(t2, "tkt99998888");
+        assert!(mac_join(&["ahmac1.literal-secret".into()], Lang::En).is_err());
+        assert!(mac_approve(&[], Lang::En).is_err());
+        assert!(mac_approve(&["".into()], Lang::En).is_err());
+        assert!(mac_approve(&["--deny".into()], Lang::En).is_err());
     }
 }
