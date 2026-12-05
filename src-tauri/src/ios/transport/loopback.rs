@@ -40,6 +40,10 @@ struct BrokerInner {
     retained: BTreeMap<String, Vec<u8>>,
     /// Publishes to topics containing one of these fragments are silently dropped (fault injection).
     drop_topics: Vec<String>,
+    trace: Option<Vec<(String, Vec<u8>)>>,
+    disconnect_before: Option<String>,
+    fail_subscription: Option<String>,
+    reverse_retained: bool,
 }
 
 /// In-process MQTT broker for tests.
@@ -53,6 +57,14 @@ impl LoopbackBroker {
         Self::default()
     }
 
+    pub fn fail_next_subscription(&self, fragment: &str) {
+        self.inner.lock().unwrap().fail_subscription = Some(fragment.into());
+    }
+
+    pub fn reverse_retained_order(&self) {
+        self.inner.lock().unwrap().reverse_retained = true;
+    }
+
     /// Connects a client (a previous connection with the same id is replaced, like a real broker).
     pub fn connect(
         &self,
@@ -60,25 +72,20 @@ impl LoopbackBroker {
         will: Option<Will>,
         acl_prefix: Option<&str>,
     ) -> (Arc<LoopbackTransport>, UnboundedReceiver<TransportEvent>) {
-        let (tx, rx) = unbounded_channel();
+        let endpoint = self.offline_endpoint(client_id, will, acl_prefix);
         let mut inner = self.inner.lock().unwrap();
-        if inner.clients.contains_key(client_id) {
-            Self::drop_locked(&mut inner, client_id, "taken over");
-        }
-        let _ = tx.send(TransportEvent::Connected {
-            via: "loopback".into(),
-        });
-        inner.clients.insert(
-            client_id.to_string(),
-            LoopbackClient {
-                tx: tx.clone(),
-                subs: vec![],
-                will: will.clone(),
-                acl_prefix: acl_prefix.map(str::to_string),
-                connected: true,
-            },
-        );
-        drop(inner);
+        Self::drop_locked(&mut inner, client_id, "taken over");
+        endpoint.0.register(&mut inner);
+        endpoint
+    }
+
+    pub fn offline_endpoint(
+        &self,
+        client_id: &str,
+        will: Option<Will>,
+        acl_prefix: Option<&str>,
+    ) -> (Arc<LoopbackTransport>, UnboundedReceiver<TransportEvent>) {
+        let (tx, rx) = unbounded_channel();
         (
             Arc::new(LoopbackTransport {
                 broker: self.clone(),
@@ -124,6 +131,18 @@ impl LoopbackBroker {
         self.inner.lock().unwrap().drop_topics.clear();
     }
 
+    pub fn record_trace(&self) {
+        self.inner.lock().unwrap().trace = Some(Vec::new());
+    }
+
+    pub fn disconnect_before_publish(&self, topic: String) {
+        self.inner.lock().unwrap().disconnect_before = Some(topic);
+    }
+
+    pub fn trace(&self) -> Vec<(String, Vec<u8>)> {
+        self.inner.lock().unwrap().trace.clone().unwrap()
+    }
+
     pub fn retained(&self, topic: &str) -> Option<Vec<u8>> {
         self.inner.lock().unwrap().retained.get(topic).cloned()
     }
@@ -138,6 +157,9 @@ impl LoopbackBroker {
     }
 
     fn route_locked(inner: &mut BrokerInner, topic: &str, payload: Vec<u8>, retain: bool) {
+        if let Some(trace) = &mut inner.trace {
+            trace.push((topic.to_owned(), payload.clone()));
+        }
         if retain {
             if payload.is_empty() {
                 inner.retained.remove(topic);
@@ -176,6 +198,10 @@ impl LoopbackTransport {
         if inner.clients.contains_key(&self.client_id) {
             return;
         }
+        self.register(&mut inner);
+    }
+
+    fn register(&self, inner: &mut BrokerInner) {
         let _ = self.tx.send(TransportEvent::Connected {
             via: "loopback".into(),
         });
@@ -202,7 +228,7 @@ impl LoopbackTransport {
 #[async_trait]
 impl BrokerTransport for LoopbackTransport {
     async fn publish(&self, topic: &str, payload: Vec<u8>, retain: bool) -> Result<(), String> {
-        self.publish_with_traffic(topic, payload, retain, true)
+        self.publish_with_traffic(topic, payload, retain, true, None)
             .await
     }
 
@@ -212,16 +238,30 @@ impl BrokerTransport for LoopbackTransport {
         payload: Vec<u8>,
         retain: bool,
         announce: bool,
+        receipt: Option<String>,
     ) -> Result<(), String> {
         let bytes = payload.len();
         let mut inner = self.broker.inner.lock().unwrap();
+        if inner.disconnect_before.as_deref() == Some(topic) {
+            inner.disconnect_before = None;
+            LoopbackBroker::drop_locked(
+                &mut inner,
+                &self.client_id,
+                "connection lost before publish",
+            );
+            return Err("not connected".into());
+        }
         let Some(client) = inner.clients.get(&self.client_id) else {
             return Err("not connected".into());
         };
         if !Self::allowed(client, topic) {
             return Err(format!("not authorized to publish {topic}"));
         }
-        let _ = self.tx.send(TransportEvent::Published { bytes, announce });
+        let _ = self.tx.send(TransportEvent::Published {
+            bytes,
+            announce,
+            receipt,
+        });
         if inner.drop_topics.iter().any(|f| topic.contains(f.as_str())) {
             return Ok(());
         }
@@ -231,12 +271,23 @@ impl BrokerTransport for LoopbackTransport {
 
     async fn subscribe(&self, topic: &str) -> Result<(), String> {
         let mut inner = self.broker.inner.lock().unwrap();
-        let retained: Vec<(String, Vec<u8>)> = inner
+        if inner
+            .fail_subscription
+            .as_ref()
+            .is_some_and(|f| topic.contains(f))
+        {
+            inner.fail_subscription = None;
+            return Err("subscription refused".into());
+        }
+        let mut retained: Vec<(String, Vec<u8>)> = inner
             .retained
             .iter()
             .filter(|(t, _)| topic_matches(topic, t))
             .map(|(t, p)| (t.clone(), p.clone()))
             .collect();
+        if inner.reverse_retained {
+            retained.reverse();
+        }
         let Some(client) = inner.clients.get_mut(&self.client_id) else {
             return Err("not connected".into());
         };

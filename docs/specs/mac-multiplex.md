@@ -129,12 +129,12 @@ ahmac1.<base64url(JSON)>
      - **立即推送**：在手机通知过滤之前应用显式批准卡策略，每部可推手机立即发一条推送（不等 Mac 空闲 `D`）；
      - H 本机或任一已配对手机率先表决，其余面自动撤销（无头且无手机时可在设置页或 CLI 批准）。
 4. **回执与激活（H ↔ O，兼容严格交替上线）**：
-   - 批准后 H 写入 `PendingConfirm` 状态的对端记录，在 `ah/{user}/p/{ticket_id}/res/{claim_id}` 发布**保留消息** `peer.accept`；拒绝则发 `peer.reject{reason:"denied"}`。
+   - 批准后 H 写入 `PendingConfirm` 状态的对端记录，在 `ah/{user}/p/{ticket_id}/res/{claim_id}` 发布**保留消息** `peer.accept`；拒绝则发 `peer.reject{reason:"denied"}`。两种回执均使用与对应加入者协商出的 `inviter_host_m2p`（`KID_PAIR`）加密，只有请求使用共享票据密钥。
    - O 收到 `peer.accept` 后落盘双向密钥并激活记录，在 `ah/{user}/p/{ticket_id}/done/{claim_id}` 发布**经新通道密钥加密的保留消息** `peer.done`（同时发空载荷清除自己的 `/req/{claim_id}`），并立即进入正常 `hello` 同步——即使此时 H 离线，H 下次上线仍能收到 `/done/{claim_id}`。
    - H 收到合法加密 `peer.done`（或首次有效 `hello`）后激活记录，发空载荷清除 `/res/{claim_id}` 与 `/done/{claim_id}` 并在本地留存已终结 `ticket_id` 防重放。
    - **配对话题时间戳窗口**：`p/{ticket_id}/+/+` 允许 `ts ∈ [ticket_created - 15m, min(ticket_expires, now) + 15m]`，以容纳跨小时异步保留消息；正常通道严格保持 ±15 分钟防重放窗口；收到空载荷保留清理帧时在信封解码前直接按清理消费。
 5. **撤销与解除**：
-   - 任一方撤销某对端时，删除双方向记录、密钥、发件箱与该对端全部本地镜像，并向对方发送 `unpair`；对方收到后清理两侧状态。解除只影响这一对 Mac，不影响其他已配对 Mac。
+   - 任一方撤销某对端时，删除双方向记录、密钥、发件箱与该对端全部本地镜像，并向对方发送 `unpair`；对方收到后清理两侧状态。本地先持久撤销信任；通知所需密钥不可用时仍完成本地撤销并记录错误。成功封装的通知按原 Broker 与账号保存最多 24 小时（每机最多 32 条），对端在线时重发。对于这种显式携带期限的 Mac 解除通知，接收方按该期限校验；重新批准配对会换用新的一组双向密钥。解除只影响这一对 Mac，不影响其他已配对 Mac。
    - 对端上限 `MAX_MAC_PEERS = 8`；每台远端 Mac 待答条目上限 `MAX_PENDING_PER_PEER = 30`（超出丢弃并记状态告警）。
 
 ---

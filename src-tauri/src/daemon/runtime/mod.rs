@@ -1332,7 +1332,7 @@ async fn serve(
                         .iter()
                         .any(|s| !s.rewatchable)
                     // A phone watching an Agent live is the same kind of subscription.
-                    && ios_gateway(&state).is_none_or(|gateway| gateway.live_watch_count() == 0)
+                    && ios_gateway(&state).is_none_or(|gateway| gateway.live_watch_count() == 0 && !gateway.has_active_peers_or_pending_pairing())
                 {
                     let idle = state
                         .last_active

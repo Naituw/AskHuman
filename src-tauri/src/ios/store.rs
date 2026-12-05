@@ -47,7 +47,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+pub(super) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
@@ -274,7 +274,7 @@ impl IosState {
 
 // ---------------------------------------------------------------- pairing keys
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct StoredKeys {
     kid: u32,
     m2p: String,
@@ -374,10 +374,16 @@ pub enum JournalLookup {
 pub struct Store {
     dir: PathBuf,
     pub state: IosState,
+    pub mesh: super::multiplex::store::MultiplexState,
+    pub mesh_load_error: Option<String>,
     journal: JournalFile,
     /// Keys kept in memory so the hot path never touches the keychain.
     keys: BTreeMap<String, PhoneKeys>,
     use_keychain: bool,
+    #[cfg(test)]
+    pub(in crate::ios) keychain_delete_error: bool,
+    #[cfg(test)]
+    pub(in crate::ios) fail_writing_account: Option<String>,
 }
 
 impl Store {
@@ -390,12 +396,25 @@ impl Store {
         let mut state: IosState = read_json(&dir.join("state.json")).unwrap_or_default();
         state.version = 1;
         let journal = read_json(&dir.join("journal.json")).unwrap_or_default();
+        let (mesh, mesh_load_error) = match super::multiplex::store::load(&dir) {
+            Ok(mesh) => (mesh, None),
+            Err(error) => {
+                eprintln!("askhuman: Mac trust disabled: {error}");
+                (Default::default(), Some(error))
+            }
+        };
         let mut store = Self {
+            mesh,
+            mesh_load_error,
             dir,
             state,
             journal,
             keys: BTreeMap::new(),
             use_keychain,
+            #[cfg(test)]
+            keychain_delete_error: false,
+            #[cfg(test)]
+            fail_writing_account: None,
         };
         if store.state.mac_id.is_empty() {
             store.state.mac_id = crypto::new_id();
@@ -408,8 +427,39 @@ impl Store {
             .map(|p| p.phone_id.clone())
             .collect();
         for id in ids {
-            if let Some(keys) = store.load_keys(&id) {
+            if let Some(keys) = store.load_account(&crate::secrets::ios_pairing_account(&id), &id) {
                 store.keys.insert(id, keys);
+            }
+        }
+        let accounts = store
+            .mesh
+            .peers
+            .keys()
+            .flat_map(|id| {
+                [
+                    crate::secrets::ios_mesh_host_account(id),
+                    crate::secrets::ios_mesh_peer_account(id),
+                ]
+            })
+            .chain(
+                store
+                    .mesh
+                    .invites
+                    .values()
+                    .filter(|i| i.stage.pending() || i.awaits_late_claims())
+                    .map(|i| crate::secrets::ios_mesh_ticket_account(&i.ticket_id)),
+            )
+            .chain(
+                store
+                    .mesh
+                    .joins
+                    .values()
+                    .filter(|j| j.stage.pending())
+                    .map(|j| crate::secrets::ios_mesh_ticket_account(&j.ticket_id)),
+            );
+        for account in accounts {
+            if let Some(keys) = store.load_account(&account, &account) {
+                store.keys.insert(account, keys);
             }
         }
         store
@@ -442,15 +492,27 @@ impl Store {
         self.dir.join("keys.json")
     }
 
-    fn read_key_file(&self) -> BTreeMap<String, StoredKeys> {
-        read_json(&self.keys_file()).unwrap_or_default()
+    fn read_key_file(&self) -> Result<BTreeMap<String, StoredKeys>, String> {
+        match std::fs::read(self.keys_file()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
-    fn load_keys(&self, phone_id: &str) -> Option<PhoneKeys> {
-        if self.use_keychain {
-            if let Ok(Some(text)) =
-                crate::secrets::get(&crate::secrets::ios_pairing_account(phone_id))
+    fn load_account(&self, account: &str, file_key: &str) -> Option<PhoneKeys> {
+        // A Mac fallback can be newer than an inaccessible item left in the keychain.
+        if file_key == account {
+            if let Some(keys) = self
+                .read_key_file()
+                .ok()
+                .and_then(|file| file.get(file_key).and_then(PhoneKeys::from_stored))
             {
+                return Some(keys);
+            }
+        }
+        if self.use_keychain {
+            if let Ok(Some(text)) = crate::secrets::get(account) {
                 if let Some(keys) = serde_json::from_str::<StoredKeys>(&text)
                     .ok()
                     .and_then(|s| PhoneKeys::from_stored(&s))
@@ -459,36 +521,59 @@ impl Store {
                 }
             }
         }
-        PhoneKeys::from_stored(self.read_key_file().get(phone_id)?)
+        PhoneKeys::from_stored(self.read_key_file().ok()?.get(file_key)?)
     }
 
     /// Stores the keys of one pairing; returns where they ended up.
     pub fn put_keys(&mut self, phone_id: &str, keys: PhoneKeys) -> KeyBackend {
-        let stored = keys.to_stored();
-        let json = serde_json::to_string(&stored).expect("keys serialize");
-        self.keys.insert(phone_id.to_string(), keys);
-        if self.use_keychain
-            && crate::secrets::set(&crate::secrets::ios_pairing_account(phone_id), &json).is_ok()
-        {
-            // A stale plaintext copy (from an earlier fallback) must not outlive the keychain item.
-            self.remove_key_file_entry(phone_id);
-            return KeyBackend::Keychain;
-        }
-        let mut file = self.read_key_file();
-        file.insert(phone_id.to_string(), stored);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
-            let _ = write_private(&self.keys_file(), &bytes);
-        }
-        KeyBackend::File
+        let account = crate::secrets::ios_pairing_account(phone_id);
+        self.store_account(&account, phone_id, keys.clone())
+            .unwrap_or_else(|error| {
+                eprintln!("askhuman: could not save phone keys: {error}");
+                self.keys.insert(phone_id.to_owned(), keys);
+                KeyBackend::File
+            })
     }
 
-    fn remove_key_file_entry(&self, phone_id: &str) {
-        let mut file = self.read_key_file();
-        if file.remove(phone_id).is_some() {
-            if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
-                let _ = write_private(&self.keys_file(), &bytes);
-            }
+    pub(super) fn store_account(
+        &mut self,
+        account: &str,
+        file_key: &str,
+        keys: PhoneKeys,
+    ) -> Result<KeyBackend, String> {
+        #[cfg(test)]
+        if self.fail_writing_account.as_deref() == Some(account) {
+            return Err("injected account write failure".into());
         }
+        let stored = keys.to_stored();
+        let json = serde_json::to_string(&stored).expect("keys serialize");
+        let backend = if self.use_keychain && crate::secrets::set(account, &json).is_ok() {
+            self.remove_key_file_entry(file_key)?;
+            KeyBackend::Keychain
+        } else {
+            let mut file = self.read_key_file()?;
+            file.insert(file_key.to_owned(), stored);
+            self.write_key_file(&file)?;
+            KeyBackend::File
+        };
+        self.keys.insert(file_key.to_owned(), keys);
+        Ok(backend)
+    }
+
+    fn write_key_file(&self, file: &BTreeMap<String, StoredKeys>) -> Result<(), String> {
+        write_private(
+            &self.keys_file(),
+            &serde_json::to_vec_pretty(file).expect("keys serialize"),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn remove_key_file_entry(&self, key: &str) -> Result<(), String> {
+        let mut file = self.read_key_file()?;
+        if file.remove(key).is_some() {
+            self.write_key_file(&file)?;
+        }
+        Ok(())
     }
 
     pub fn keys(&self, phone_id: &str) -> Option<&PhoneKeys> {
@@ -511,11 +596,25 @@ impl Store {
     }
 
     pub fn delete_keys(&mut self, phone_id: &str) {
-        self.keys.remove(phone_id);
-        if self.use_keychain {
-            let _ = crate::secrets::delete(&crate::secrets::ios_pairing_account(phone_id));
-        }
-        self.remove_key_file_entry(phone_id);
+        let _ = self.delete_account(&crate::secrets::ios_pairing_account(phone_id), phone_id);
+    }
+
+    pub(super) fn delete_account(&mut self, account: &str, file_key: &str) -> Result<(), String> {
+        self.keys.remove(file_key);
+        let keychain = if self.use_keychain && !crate::secrets::writes_disabled() {
+            crate::secrets::delete(account)
+                .map_err(|_| "keychain unavailable during key removal".to_string())
+        } else {
+            Ok(())
+        };
+        #[cfg(test)]
+        let keychain = if self.keychain_delete_error {
+            Err("keychain unavailable during key removal".into())
+        } else {
+            keychain
+        };
+        self.remove_key_file_entry(file_key)?;
+        keychain
     }
 
     // ------------------------------------------------------------ phones

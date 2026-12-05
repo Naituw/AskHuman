@@ -44,6 +44,9 @@ pub struct TestHost {
     pub updating: std::sync::atomic::AtomicBool,
     pub pending_ios: Mutex<Vec<String>>,
     start: tokio::time::Instant,
+    name: String,
+    pub mac_requests: Mutex<Vec<super::MacPairingRequest>>,
+    pub traces: Mutex<Vec<String>>,
     pub slot: Mutex<SlotInfo>,
     pub agents: Mutex<Vec<AgentView>>,
     pub frames: Mutex<HashMap<String, FrameData>>,
@@ -193,11 +196,18 @@ impl crate::ios::preview::PreviewMaker for FakePreviews {
 
 impl TestHost {
     pub fn new() -> Arc<Self> {
+        Self::at("Test Mac", tokio::time::Instant::now())
+    }
+
+    pub fn at(name: &str, start: tokio::time::Instant) -> Arc<Self> {
         Arc::new(Self {
+            name: name.into(),
+            mac_requests: Mutex::default(),
+            traces: Mutex::default(),
             recovery: Mutex::new(None),
             updating: std::sync::atomic::AtomicBool::new(false),
             pending_ios: Mutex::new(Vec::new()),
-            start: tokio::time::Instant::now(),
+            start,
             slot: Mutex::new(SlotInfo {
                 active: true,
                 auto_activation: true,
@@ -316,6 +326,13 @@ impl TestHost {
 
 #[async_trait]
 impl Host for TestHost {
+    fn on_mac_pairing_request(&self, request: &super::MacPairingRequest) {
+        self.mac_requests.lock().unwrap().push(request.clone());
+    }
+    fn capture_trace(&self, message: &str) {
+        self.traces.lock().unwrap().push(message.into());
+    }
+
     fn updating(&self) -> bool {
         self.updating.load(Ordering::SeqCst)
     }
@@ -337,7 +354,7 @@ impl Host for TestHost {
     }
 
     fn mac_name(&self) -> String {
-        "Test Mac".into()
+        self.name.clone()
     }
 
     fn caps(&self) -> Caps {
@@ -1003,6 +1020,15 @@ impl Fixture {
         broker: LoopbackBroker,
         host: Arc<TestHost>,
     ) -> Self {
+        Self::build_with_network(dir, broker, host, true).await
+    }
+
+    pub async fn build_with_network(
+        dir: tempfile::TempDir,
+        broker: LoopbackBroker,
+        host: Arc<TestHost>,
+        online: bool,
+    ) -> Self {
         let store = Store::open_with(dir.path().to_path_buf(), false);
         let mac_id = store.state.mac_id.clone();
         let will = Will {
@@ -1018,11 +1044,13 @@ impl Fixture {
             .unwrap(),
             retain: true,
         };
-        let (transport, events) = broker.connect(
-            &format!("mac-{mac_id}"),
-            Some(will),
-            Some(&format!("ah/{USER}/")),
-        );
+        let id = format!("mac-{mac_id}");
+        let prefix = format!("ah/{USER}/");
+        let (transport, events) = if online {
+            broker.connect(&id, Some(will), Some(&prefix))
+        } else {
+            broker.offline_endpoint(&id, Some(will), Some(&prefix))
+        };
         let pusher = Arc::new(FakePusher::default());
         let gateway = IosGateway::start(GatewayDeps {
             host: host.clone(),
@@ -1149,6 +1177,15 @@ pub struct TestPhone {
 }
 
 impl TestPhone {
+    pub async fn reconnect(&self) {
+        self.transport.reconnect();
+        self.transport
+            .subscribe(&wire::topic_down(USER, &self.phone_id))
+            .await
+            .unwrap();
+        self.set_presence(true, true).await;
+    }
+
     pub async fn connect(fx: &Fixture) -> Self {
         let phone_id = crypto::new_id();
         let will = Will {

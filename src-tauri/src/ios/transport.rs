@@ -21,8 +21,12 @@ pub enum TransportEvent {
     Published {
         bytes: usize,
         announce: bool,
+        receipt: Option<String>,
     },
     TrafficUncertain,
+    SubscriptionFailed {
+        topic: String,
+    },
     /// Connection (re)established. The session is clean, so subscriptions must be re-issued.
     Connected {
         via: String,
@@ -60,6 +64,7 @@ pub trait BrokerTransport: Send + Sync {
         payload: Vec<u8>,
         retain: bool,
         _announce: bool,
+        _receipt: Option<String>,
     ) -> Result<(), String> {
         self.publish(topic, payload, retain).await
     }
@@ -121,14 +126,16 @@ impl Via {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Publication {
+    receipt: Option<String>,
     bytes: usize,
     announce: bool,
 }
 
 #[derive(Clone)]
 struct ConnectionClient {
+    subscriptions: Arc<Mutex<VecDeque<String>>>,
     client: rumqttc::AsyncClient,
     publications: Arc<Mutex<VecDeque<Publication>>>,
 }
@@ -248,7 +255,7 @@ impl RumqttcTransport {
 #[async_trait]
 impl BrokerTransport for RumqttcTransport {
     async fn publish(&self, topic: &str, payload: Vec<u8>, retain: bool) -> Result<(), String> {
-        self.publish_with_traffic(topic, payload, retain, true)
+        self.publish_with_traffic(topic, payload, retain, true, None)
             .await
     }
 
@@ -258,6 +265,7 @@ impl BrokerTransport for RumqttcTransport {
         payload: Vec<u8>,
         retain: bool,
         announce: bool,
+        receipt: Option<String>,
     ) -> Result<(), String> {
         let _enqueue = self.shared.enqueue.lock().await;
         let connection = self.client()?;
@@ -268,6 +276,7 @@ impl BrokerTransport for RumqttcTransport {
             .push_back(Publication {
                 bytes: payload.len(),
                 announce,
+                receipt,
             });
         let result = connection
             .client
@@ -281,11 +290,22 @@ impl BrokerTransport for RumqttcTransport {
     }
 
     async fn subscribe(&self, topic: &str) -> Result<(), String> {
-        self.client()?
+        let _enqueue = self.shared.enqueue.lock().await;
+        let connection = self.client()?;
+        connection
+            .subscriptions
+            .lock()
+            .unwrap()
+            .push_back(topic.into());
+        let result = connection
             .client
             .subscribe(topic, rumqttc::QoS::AtLeastOnce)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if result.is_err() {
+            connection.subscriptions.lock().unwrap().pop_back();
+        }
+        result
     }
 
     async fn unsubscribe(&self, topic: &str) -> Result<(), String> {
@@ -325,7 +345,34 @@ fn account_publication(
                 let _ = events.send(TransportEvent::Published {
                     bytes: publication.bytes,
                     announce: publication.announce,
+                    receipt: publication.receipt,
                 });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn account_subscription(
+    event: &rumqttc::Event,
+    queued: &Mutex<VecDeque<String>>,
+    inflight: &mut HashMap<u16, String>,
+    events: &UnboundedSender<TransportEvent>,
+) {
+    match event {
+        rumqttc::Event::Outgoing(rumqttc::Outgoing::Subscribe(id)) => {
+            if let Some(topic) = queued.lock().unwrap().pop_front() {
+                inflight.insert(*id, topic);
+            }
+        }
+        rumqttc::Event::Incoming(rumqttc::Packet::SubAck(ack)) => {
+            if let Some(topic) = inflight.remove(&ack.pkid) {
+                if ack
+                    .return_codes
+                    .contains(&rumqttc::SubscribeReasonCode::Failure)
+                {
+                    let _ = events.send(TransportEvent::SubscriptionFailed { topic });
+                }
             }
         }
         _ => {}
@@ -373,8 +420,11 @@ async fn supervise(
         network.set_tcp_nodelay(true);
         eventloop.set_network_options(network);
         let publications = Arc::new(Mutex::new(VecDeque::new()));
+        let subscriptions = Arc::new(Mutex::new(VecDeque::new()));
+        let mut pending_subscriptions = HashMap::new();
         let mut inflight = HashMap::new();
         *shared.client.lock().unwrap() = Some(ConnectionClient {
+            subscriptions: subscriptions.clone(),
             client: client.clone(),
             publications: publications.clone(),
         });
@@ -416,7 +466,10 @@ async fn supervise(
                             retain: p.retain,
                         });
                     }
-                    Ok(event) => account_publication(event, &publications, &mut inflight, &events),
+                    Ok(event) => {
+                        account_subscription(&event,&subscriptions,&mut pending_subscriptions,&events);
+                        account_publication(event, &publications, &mut inflight, &events);
+                    }
                     Err(error) => {
                         if !inflight.is_empty() || !publications.lock().unwrap().is_empty() {
                             let _ = events.send(TransportEvent::TrafficUncertain);
@@ -556,6 +609,11 @@ async fn probe_over(
                 if let Err(reason) = sent {
                     return Err(ProbeError::Failed { reason });
                 }
+            }
+            Some(TransportEvent::SubscriptionFailed { topic }) => {
+                return Err(ProbeError::Failed {
+                    reason: format!("broker refused subscription to {topic}"),
+                })
             }
             Some(TransportEvent::Message { topic: got, .. }) if got == topic => {
                 let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -707,6 +765,7 @@ mod tests {
     fn a_queued_or_written_publication_is_counted_only_after_puback() {
         let publications = Mutex::new(VecDeque::from([Publication {
             bytes: 42,
+            receipt: Some("tracked".into()),
             announce: false,
         }]));
         let mut inflight = HashMap::new();
@@ -729,6 +788,7 @@ mod tests {
             rx.try_recv().unwrap(),
             TransportEvent::Published {
                 bytes: 42,
+                receipt: Some("tracked".into()),
                 announce: false
             }
         );
@@ -739,6 +799,40 @@ mod tests {
             &tx,
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn suback_failure_reports_only_the_corresponding_filter() {
+        use rumqttc::{Event, Outgoing, Packet, SubAck, SubscribeReasonCode};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let topics = Mutex::new(VecDeque::from(["base".into(), "pair".into()]));
+        let mut inflight = HashMap::new();
+        for id in [31, 32] {
+            account_subscription(
+                &Event::Outgoing(Outgoing::Subscribe(id)),
+                &topics,
+                &mut inflight,
+                &tx,
+            );
+        }
+        for (id, code) in [
+            (32, SubscribeReasonCode::Failure),
+            (31, SubscribeReasonCode::Success(rumqttc::QoS::AtLeastOnce)),
+        ] {
+            account_subscription(
+                &Event::Incoming(Packet::SubAck(SubAck::new(id, vec![code]))),
+                &topics,
+                &mut inflight,
+                &tx,
+            );
+        }
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            TransportEvent::SubscriptionFailed {
+                topic: "pair".into()
+            }
+        );
+        assert!(rx.try_recv().is_err() && inflight.is_empty());
     }
 
     async fn next(rx: &mut UnboundedReceiver<TransportEvent>) -> TransportEvent {

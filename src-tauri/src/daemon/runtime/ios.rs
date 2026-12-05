@@ -506,7 +506,7 @@ async fn reconcile_ios_gateway(
         return None;
     }
 
-    let (current, retired, config) = {
+    let (current, replaced, config) = {
         // One (re)build at a time, and never while anything that has to answer promptly can be
         // waiting for it: building opens the store and spawns the transport and a subprocess, and
         // readers of the slot (`ios_gateway`, Status, the handoff) do not take this gate.
@@ -522,35 +522,48 @@ async fn reconcile_ios_gateway(
         // it saw, so the last caller always reconciles against the newest one.
         let config = state.config_snapshot();
         let wanted = crate::app::is_ios_active(&config).then(|| ConnKey::of(&config.channels.ios));
-        let (current, retired) = match wanted {
+        if let Some(running) = attempt
+            .current()
+            .filter(|running| Some(&running.key) == wanted.as_ref())
+        {
+            return Some(running.gateway.clone());
+        }
+        let old = attempt.clear();
+        let replaced = old.is_some();
+        if let Some(old) = old {
+            old.gateway.retire().await;
+        }
+        if leaving() {
+            return None;
+        }
+        let current = match wanted {
             Some(key) => {
-                if let Some(running) = attempt.current().filter(|running| running.key == key) {
-                    return Some(running.gateway.clone());
-                }
                 let gateway = build(state, &config.channels.ios);
                 let slot = Arc::new(IosSlot {
                     gateway: gateway.clone(),
                     key,
                 });
                 match attempt.install(&slot, leaving) {
-                    Installed::Shared { replaced } => (Some(gateway), replaced),
+                    Installed::Shared { replaced } => {
+                        debug_assert!(
+                            replaced.is_none(),
+                            "the previous gateway retired under the connect gate"
+                        );
+                        Some(gateway)
+                    }
                     // The daemon started leaving, or the slot was emptied for good, while this was
                     // being built: nobody will use it. The gate is still held, so a handoff waits
                     // for the gateway to be gone before the process is replaced.
                     Installed::Private | Installed::Suspended => {
                         gateway.retire().await;
-                        (None, None)
+                        None
                     }
                 }
             }
-            None => (None, attempt.clear()),
+            None => None,
         };
-        (current, retired, config)
+        (current, replaced, config)
     };
-    let replaced = retired.is_some();
-    if let Some(old) = retired {
-        old.gateway.retire().await;
-    }
     match &current {
         Some(_) => log("iOS gateway started"),
         None if replaced => log("iOS gateway stopped"),
@@ -894,6 +907,68 @@ mod tests {
     /// would stop it, which is also an answer: the assertions below expect it to be gone.)
     async fn is_retired(gateway: &IosGateway) -> bool {
         gateway.suspend().await.is_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replacement_opens_trust_after_a_queued_revocation_commits() {
+        use crate::ios::{
+            gateway::{
+                testkit::{test_config, TestHost},
+                GatewayDeps,
+            },
+            store::Store,
+        };
+        let host = Fixture::new().await;
+        let remote = Fixture::build(
+            tempfile::tempdir().unwrap(),
+            host.broker.clone(),
+            TestHost::new(),
+        )
+        .await;
+        let code = host.gateway.mac_invite_start().await.unwrap();
+        let join = remote.gateway.mac_join(&code.encode()).await.unwrap();
+        host.settle().await;
+        host.gateway
+            .mac_decide(&code.t, &join.claim_id, true)
+            .await
+            .unwrap();
+        host.settle().await;
+        let path = host.dir.path();
+        assert!(Store::open_with(path.into(), false)
+            .mesh
+            .peers
+            .contains_key(&remote.mac_id));
+        let state = super::super::test_state(path);
+        configure(&state, true, "broker-a");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(host.gateway.clone()))
+            .await
+            .unwrap();
+        configure(&state, true, "broker-b");
+        let replace = reconcile_ios_gateway(&state, |_, _| {
+            let store = Store::open_with(path.into(), false);
+            assert!(
+                store.mesh.peers.is_empty(),
+                "successor opened a stale snapshot"
+            );
+            let (transport, events) =
+                host.broker
+                    .connect(&format!("mac-{}", host.mac_id), None, None);
+            Arc::new(IosGateway::start(GatewayDeps {
+                store,
+                cfg: test_config(),
+                host: host.host.clone(),
+                pusher: host.pusher.clone(),
+                transport,
+                events,
+            }))
+        });
+        let (revoked, successor) =
+            tokio::join!(biased; host.gateway.mac_revoke(&remote.mac_id), replace);
+        revoked.unwrap();
+        let successor = successor.unwrap();
+        successor.mac_invite_start().await.unwrap();
+        assert!(Store::open_with(path.into(), false).mesh.peers.is_empty());
+        assert!(successor.state().await.unwrap().mac_peers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
