@@ -885,6 +885,7 @@ export const codexDesktop = <T = Record<string, unknown>>(operation: CodexDeskto
 export const codexDesktopAttachments = (filePaths: string[], pastedImages: import("./types").ImageAttachment[]) => invoke<string[]>("codex_desktop_attachments", {filePaths, pastedImages});
 
 export type CodexUnavailableReason = "appNotDetected" | "appRuntimeMissing" | "appDataUnavailable" | "appIpcUnavailable" | "cliNotDetected" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "cliIntegrationNotConfigured" | "terminalUnavailable" | "unsupportedPlatform" | "integrationDisabled";
+export type CodexCreateTransport = "legacyIpc" | "queue";
 export interface CodexLaunchStatus {
   preference: "desktop" | "terminal";
   target: "desktop" | "terminal" | null;
@@ -893,6 +894,7 @@ export interface CodexLaunchStatus {
   desktopReason: CodexUnavailableReason | null;
   terminalReason: CodexUnavailableReason | null;
   integrated: boolean;
+  createTransport?: CodexCreateTransport | null;
 }
 export const codexLaunchStatus = (force = false) => invoke<CodexLaunchStatus>("codex_launch_status", {force});
 

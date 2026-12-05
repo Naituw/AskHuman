@@ -1622,7 +1622,12 @@ impl AgentRegistry {
                 if let Some(obj) = v.as_object_mut() {
                     if r.terminal.as_deref() == Some("codex-app") {
                         let native = crate::codex_desktop::shared().session(&r.session_id);
-                        obj.insert("desktop".into(), serde_json::json!({"connected":native.as_ref().is_some_and(|s|s.connected),"error":native.as_ref().and_then(|s|s.error.clone())}));
+                        let connected = native.as_ref().is_some_and(|s| s.connected);
+                        obj.insert("desktop".into(), serde_json::json!({
+                            "connected": connected,
+                            "canInterrupt": connected,
+                            "error": native.and_then(|s| s.error),
+                        }));
                     }
                     obj.insert(
                         "activeElapsedSecs".to_string(),
@@ -2258,6 +2263,27 @@ mod tests {
             !r.has_working(AgentKind::Cursor),
             "an ended session is not working"
         );
+    }
+
+    #[test]
+    fn desktop_snapshot_can_interrupt_only_when_the_native_session_is_connected() {
+        let r = reg();
+        let sid = "desktop-interrupt-snapshot";
+        r.update_desktop(sid, "Task", "/repo", true);
+        let bridge = crate::codex_desktop::shared();
+        for connected in [false, true] {
+            bridge.sessions.lock().unwrap().insert(
+                sid.into(),
+                crate::codex_desktop::Session {
+                    connected,
+                    ..Default::default()
+                },
+            );
+            let snapshot = r.snapshot();
+            assert_eq!(snapshot[0]["desktop"]["connected"], connected);
+            assert_eq!(snapshot[0]["desktop"]["canInterrupt"], connected);
+        }
+        bridge.sessions.lock().unwrap().remove(sid);
     }
 
     #[test]

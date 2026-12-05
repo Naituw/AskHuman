@@ -479,6 +479,10 @@ pub(super) fn deliver_msg(
             .await;
             let receipt = match (sent.status, sent.reason.as_deref()) {
                 ("delivered", _) => crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").into(),
+                ("queued", _) => match lang {
+                    Lang::Zh => "消息已加入 Codex App 队列。".into(),
+                    Lang::En => "The message is queued in Codex App.".into(),
+                },
                 (_, Some("controlUnknown" | "desktopUnknown")) => {
                     super::agent_control::message_unknown(lang)
                 }
@@ -491,7 +495,10 @@ pub(super) fn deliver_msg(
         });
         return Ok(crate::i18n::tr(lang, "autoChannel.msgSubmitting").into());
     }
-    if crate::codex_desktop::shared().session(session_id).is_some() {
+    if crate::codex_desktop::shared()
+        .session(session_id)
+        .is_some_and(|s| s.connected)
+    {
         let state = state.clone();
         let channel = channel_id.to_string();
         let sid = session_id.to_string();
@@ -1581,7 +1588,18 @@ async fn start_task_input_form(
                             ),
                         }
                     }
-                    _ => format!("Codex App accepted the task. Session: {session_id}"),
+                    _ => match (value["status"].as_str(), lang) {
+                        (Some("queued"), Lang::Zh) => {
+                            format!("任务已加入 Codex App 队列。会话：{session_id}")
+                        }
+                        (Some("queued"), Lang::En) => {
+                            format!("The task is queued in Codex App. Session: {session_id}")
+                        }
+                        (_, Lang::Zh) => format!("Codex App 已接受任务。会话：{session_id}"),
+                        (_, Lang::En) => {
+                            format!("Codex App accepted the task. Session: {session_id}")
+                        }
+                    },
                 }
             }
             Ok(Started::Terminal) => match lang {

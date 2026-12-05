@@ -69,7 +69,7 @@ function canSend(): boolean {
 }
 
 function placeholder(): string {
-  if (props.record.desktop) return t("desktop.message");
+  if (props.record.desktop?.connected) return t("desktop.message");
   return t(props.record.canMessage || direct.value ? "console.messagePlaceholder" : "console.composerPlaceholder");
 }
 
@@ -116,7 +116,7 @@ async function send(): Promise<void> {
     await sendDirect(direct.value?.text ?? text);
     return;
   }
-  if (!props.record.desktop) {
+  if (!props.record.desktop || (!props.record.desktop.connected && props.record.state === "working" && !pending.value)) {
     emit("send", text, attachments.filePaths.value, attachments.pastedImages.value);
     draft.value = "";
     attachments.reset();
@@ -148,7 +148,7 @@ async function send(): Promise<void> {
 }
 async function stop() {
   if (busy.value) return;
-  if (!props.record.desktop?.connected) { error.value = t("desktop.reconnect"); return; }
+  if (!props.record.desktop?.canInterrupt) { error.value = t("desktop.reconnect"); return; }
   busy.value = true;
   error.value = "";
   try {
@@ -204,7 +204,7 @@ onBeforeUnmount(() => unlistenDrop?.());
 <template>
   <div class="interact">
     <template v-if="canSend()">
-      <div v-if="!record.desktop && pendingCount > 0" class="ij-pending">
+      <div v-if="!record.desktop?.connected && pendingCount > 0" class="ij-pending">
         <span class="pending-badge">{{ t("console.pendingCount", { n: pendingCount }) }}</span>
         <span v-if="pendingAttachmentCount" class="pending-attachments">
           {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}
@@ -255,7 +255,7 @@ onBeforeUnmount(() => unlistenDrop?.());
             @remove-file="(index) => editable() && attachments.removeComposerFile(index)"
           />
           <div class="composer-actions">
-            <button v-if="record.desktop && record.state === 'working'" class="btn" :disabled="busy" @click="stop">{{ t('desktop.stop') }}</button>
+            <button v-if="record.desktop?.canInterrupt && record.state === 'working'" class="btn" :disabled="busy" @click="stop">{{ t('desktop.stop') }}</button>
             <button
               class="btn primary send"
               :disabled="(!draft.trim() && !attachments.hasAttachments.value) || attachments.busy.value || busy || direct?.unknown"

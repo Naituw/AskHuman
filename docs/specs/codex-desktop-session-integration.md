@@ -15,12 +15,15 @@ Codex 卡沿用整体提问集成（CLI / MCP / 未集成）、权限与生命�
 
 CLI/MCP 表示调用 AskHuman 的方式；运行偏好表示新任务的执行位置。两类会话共存：优先项
 不可用时选择另一项，两者不可用才阻止启动。App 可用性依赖本地安装、已启用 Codex 集成，
-以及当前安装的 App 版本仍提供本地控制 IPC（不依赖 PATH 中的 codex 或终端生命周期 Hook，
-检测不启动 App）：先探测 `ipc/ipc.sock` 是否有活跃监听者（有则直接判定可用，便于上游恢复
-监听后自动自愈）；无活跃监听者时读取 `Contents/Info.plist` 的 `CFBundleShortVersionString`，
-对已移除 `IpcRouterManager` 的版本（`>= 26.1117.31558`，见 `openai/codex#64378`）返回
-`appIpcUnavailable` 并自动回退到 CLI；旧版未运行时仍按可用处理。`Operation::Open`（「打开
-原会话」深链）只依赖静态安装发现，不受此限制。
+以及当前安装的 App 支持以下两种控制传输之一（不依赖 PATH 中的 codex 或终端生命周期 Hook，
+检测不启动 App）：
+- **旧版 IPC（`legacyIpc`）**：`ipc/ipc.sock` 存在活跃监听者，或 `Contents/Info.plist`
+  版本 `< 26.1117.31558`（未运行仍按可用处理）；保留完整实时流、运行中 `steer`、停止按钮与原生审批桥接。
+- **队列交接（`queue`）**：对已移除 `IpcRouterManager` 的新版 `ChatGPT.app`（`>= 26.1117.31558`，
+  见 `openai/codex#64378`），当 App 包内置的 `codex` 版本 `>= 0.148.0`（支持 `thread/queue/add`
+  与 `thread/settings/update`）时，仍判 `desktopAvailable: true`（`createTransport: "queue"`），
+  不改写 `CODEX_CLI_PATH` 或 `app.asar`。内置 CLI 不满足门槛时返回 `appIpcUnavailable` 并自动回退 CLI。
+`Operation::Open`（「打开原会话」深链）只依赖静态安装发现，不受此限制。
 关闭整体 Codex 集成同时停止桌面接入；切换运行偏好不关闭已有连接或迁移已有会话。
 
 设置页、新建表单、IM `/new` 与实际启动共用后端判定。配置事件、页面重新聚焦和集成模式变化
@@ -90,6 +93,31 @@ sandbox=danger-full-access。App 接管空线程可能按默认权限恢复，�
 的 SandboxPolicy 类型使用 camelCase，不能全局替换拼写。
 App 打开失败保留已创建 ID；传输结果未知保留任务和附件，提示检查原聊天，不回退终端。
 深链接可能切换桌面当前聊天。发送中附件以绝对路径引用，图片同时使用 localImage 输入。
+
+## 队列交接链路（`ChatGPT.app >= 26.1117.31558`，2026-12-05）
+
+新版 `ChatGPT.app` 移除 `ipc.sock` 后，新建任务与桌面空闲续聊改走 Codex 官方持久队列（`~/.codex/queue_1.sqlite`）+ 可见 UI 深链 `codex://threads/<id>`（不走无头 `threads/wake`，后者无渲染窗会导致审批失败）：
+
+```text
+新建任务（transport = queue）：
+  进程 1（创建者）：内置 codex app-server --listen stdio://
+    → initialize(experimentalApi=true) → config/read / model/list
+    → thread/start(ephemeral=false, cwd, model, effort, serviceTier?, YOLO?)
+    → 仅首次创建时调 thread/name/set(首行裁剪 80 字，纯附件取文件名) 强制落盘空线程（重试绝不覆盖用户改名）
+    → thread/settings/update(model, effort, serviceTier?, collaborationMode, YOLO?)
+    → 关闭 stdin 并等待进程 1 完全退出释放线程
+  进程 2（独立入队者，线程处于未加载状态，避免在临时进程内自发开跑）：
+    → 落盘台账 stage=enqueueing（跨过此边界同一操作 UUID 绝不重复 thread/queue/add）
+    → thread/queue/add(threadId, clientUserMessageId=操作 UUID, input 含文本/skills/localImage 快照)
+    → 关闭 stdin 并等待退出 → 落盘 status=queued 与 queuedSubmissionId
+  导航与回执：
+    → 在 Daemon 串行导航锁下执行 open -a <app> codex://threads/<id>（防冷启动单导航槽互相覆盖）
+    → 最多等待 3 秒轮询 rollout 的 UserMessage.client_id 关联：匹配则返回 accepted，否则如实返回 queued(opened=true)
+    → 不提前把会话标为断连的桌面 working 态；由 ~/.codex/hooks.json 生命周期 Hook 上报真实工作/空闲/完成态
+```
+
+- **空闲续聊**：对 `state_*.sqlite` 确认为桌面/AskHuman 来源的未归档线程（排除 `codex_cli_rs` 终端线程），沿用同一套防重发台账经独立进程 `thread/queue/add` 入队。通过非阻塞探查 `~/.codex/thread-writer-locks/<id>.lock` 判定线程是否已被桌面加载：已持锁时不调用 `open`（不抢窗口焦点，由桌面 10 秒轮询自动拾取）；未持锁时调用 `open codex://threads/<id>` 立即拉起并执行。
+- **运行中插话与停止按钮**：队列不提供运行中 `steer`，也无 `interrupt` 通道。当旧 `ipc.sock` 未连接时，控制台、IM `/msg` 与 iOS 对运行中会话放通至现有 `PreToolUse` Hook 插话队列（不再拦为 `desktopDisconnected`）；控制台「停止」按钮仅在每会话 `desktop.canInterrupt` 为真（旧 IPC 连通）时显示。权限审批由 `~/.codex/hooks.json` 的 `PermissionRequest` Hook 与桌面原生窗口承接。
 
 ## 原生自动标题（2026-11-01）
 

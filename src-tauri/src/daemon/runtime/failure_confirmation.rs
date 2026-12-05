@@ -1052,7 +1052,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                 },
             )
             .await;
-            if response.status == "delivered" {
+            if matches!(response.status, "delivered" | "queued") {
                 break;
             }
             let unknown = matches!(

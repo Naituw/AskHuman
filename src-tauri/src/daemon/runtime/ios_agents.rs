@@ -120,8 +120,8 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// Desktop chats accept both a running turn's additions and an idle chat's next message.
-/// Other supported sessions need a working hook to carry the text.
+/// Legacy Desktop connections accept native messages. Hooks carry interjections in other
+/// supported working sessions.
 pub(super) fn can_interject(rec: &Value) -> CanInterject {
     let refuse = |reason: &str| CanInterject {
         ok: false,
@@ -131,7 +131,7 @@ pub(super) fn can_interject(rec: &Value) -> CanInterject {
         return refuse("unsupported");
     }
     if crate::codex_desktop::is_desktop_session(rec) {
-        if rec["desktop"]["connected"] != true {
+        if rec["desktop"]["connected"] != true && text(rec, "state") != "working" {
             return refuse("desktopDisconnected");
         }
     } else if text(rec, "state") == "ended" {
@@ -363,7 +363,7 @@ pub(super) async fn interject(
     if !can.ok {
         return InterjectResult::rejected(can.reason.as_deref().unwrap_or("notWorking"));
     }
-    if crate::codex_desktop::is_desktop_session(rec) {
+    if crate::codex_desktop::is_desktop_session(rec) && rec["desktop"]["connected"] == true {
         let operation = desktop_message(phone_id, client_msg_id, session_id, text_in, &files);
         let crate::codex_desktop::Operation::Send { ref id, .. } = operation else {
             unreachable!();
@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_can_continue_idle_chats_but_never_falls_back_to_a_hook() {
+    fn disconnected_desktop_chats_can_interject_via_a_working_hook() {
         for state in ["working", "idle", "ended"] {
             assert!(
                 can_interject(&record(json!({
@@ -614,16 +614,39 @@ mod tests {
                 .ok
             );
             for desktop in [json!({"connected":false}), Value::Null] {
+                let can = can_interject(&record(json!({
+                    "kind":"codex", "state":state, "terminal":"codex-app", "desktop":desktop
+                })));
+                assert_eq!(can.ok, state == "working");
                 assert_eq!(
-                    can_interject(&record(json!({
-                        "kind":"codex", "state":state, "terminal":"codex-app", "desktop":desktop
-                    })))
-                    .reason
-                    .as_deref(),
-                    Some("desktopDisconnected")
+                    can.reason.as_deref(),
+                    (state != "working").then_some("desktopDisconnected")
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn working_desktop_without_legacy_ipc_routes_phone_messages_to_hook_interject() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let sid = "phone-working-queue-desktop";
+        state
+            .agents
+            .update_desktop(sid, "Desktop chat", "/repo", true);
+        let receipt = interject(
+            &state,
+            "phone",
+            "msg",
+            &agent_key(AgentKind::Codex, sid),
+            "Follow up",
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(receipt.status, "queued");
+        assert_eq!(receipt.pending, 1);
+        assert_eq!(receipt.reason, None);
+        assert_eq!(state.interject.pending_count(sid), 1);
     }
 
     #[test]

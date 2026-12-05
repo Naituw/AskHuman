@@ -280,7 +280,7 @@ async fn route_reply_with(
     };
     let target = if let Some(operation) = &prior_wake {
         let receipt = agent_control::receipt(operation);
-        if receipt.status != "delivered" {
+        if !matches!(receipt.status, "delivered" | "queued") {
             return Err(native_rejection(
                 receipt.reason.as_deref().unwrap_or("controlUnknown"),
                 lang,
@@ -359,7 +359,7 @@ async fn route_reply_with(
         chats,
     )
     .await;
-    if result.status == "delivered" {
+    if matches!(result.status, "delivered" | "queued") {
         return Ok(Route::Woken(reply));
     }
     let reason = result.reason.as_deref().unwrap_or("controlUnknown");
