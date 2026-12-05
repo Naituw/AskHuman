@@ -138,11 +138,12 @@ pre code {
 .has-bar > .blk-bar {
   display: flex;
   align-items: center;
+  gap: 2px;
   position: sticky;
   top: 0;
   z-index: 2;
-  min-height: 28px;
-  padding: 0 4px 0 10px;
+  min-height: 30px;
+  padding: 3px 5px 3px 10px;
   border-radius: 8px 8px 0 0;
   border-bottom: 0.5px solid var(--border);
   background: color-mix(in srgb, var(--surface) 94%, var(--fg));
@@ -157,13 +158,18 @@ pre code {
   white-space: nowrap;
 }
 .blk-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--fg);
   font: inherit;
+  line-height: 1.2;
   background: transparent;
   border: 0;
-  border-radius: 4px;
-  min-height: 28px;
-  padding: 0 8px;
+  border-radius: 5px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
 }
 .blk-bar button[aria-pressed="true"] { background: var(--code-bg); }
 .has-bar > .code-copy { display: none; }

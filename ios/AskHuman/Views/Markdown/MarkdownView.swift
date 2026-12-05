@@ -159,8 +159,10 @@ private struct CodeBlock: View {
                     expand(WideBlockItem(.code(language: language, text: text, initialWrap: wrapped)))
                 }) {
                     Button { wrapped.toggle() } label: {
-                        Text("Wrap").padding(3)
-                            .background(wrapped ? Color(.tertiarySystemFill) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                        Text("Wrap")
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(wrapped ? Color(.tertiarySystemFill) : .clear, in: RoundedRectangle(cornerRadius: 5))
                     }
                     .accessibilityAddTraits(wrapped ? .isSelected : [])
                 }
