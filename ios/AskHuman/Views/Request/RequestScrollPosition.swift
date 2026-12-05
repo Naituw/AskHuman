@@ -55,6 +55,9 @@ struct RequestScrollPosition: UIViewRepresentable {
     /// the menu): a position still waiting to be restored is then given up, like it is on a drag.
     var intent = 0
     var members: [String] = []
+    /// Called once a user-initiated scroll (finger drag, including its subsequent deceleration)
+    /// moves at least 60 pt away from where the drag began, so navigation anchors reset cleanly.
+    var onUserScrollAway: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(id: id, store: store, intent: intent) }
     func makeUIView(context: Context) -> RequestScrollAttachment {
@@ -68,6 +71,7 @@ struct RequestScrollPosition: UIViewRepresentable {
     func updateUIView(_ view: RequestScrollAttachment, context: Context) {
         commands?.coordinator = context.coordinator
         context.coordinator.members = members
+        context.coordinator.onUserScrollAway = onUserScrollAway
         context.coordinator.setIntent(intent)
         context.coordinator.setReady(ready)
         context.coordinator.attach(view)
@@ -92,7 +96,9 @@ struct RequestScrollPosition: UIViewRepresentable {
         private var queued = false
         private var intent: Int
         private var todoToCenter: String?
+        private var dragOriginY: CGFloat?
         var members: [String] = []
+        var onUserScrollAway: (() -> Void)?
 
         init(id: String, store: AppStore, intent: Int) {
             self.id = id
@@ -112,6 +118,7 @@ struct RequestScrollPosition: UIViewRepresentable {
             restoring = nil
             lastLayout = nil
             expectedOffset = nil
+            dragOriginY = nil
         }
 
         func setIntent(_ value: Int) {
@@ -173,14 +180,20 @@ struct RequestScrollPosition: UIViewRepresentable {
         }
 
         /// A named ScrollViewReader destination can keep following the question after history takes over.
-        /// Move the page's own scroll view to the same padded sub-question frame that Next measures.
+        /// Move the page's own scroll view to the target question frame (top-aligned with breathing room,
+        /// or bottom-aligned when revealing the foot of a tall last question).
         func go(to target: QuestionNavigator.Target, owner: String) {
+            dragOriginY = nil
             let name = QuestionRequestCard.cardID(target.question)
             guard let scroll, let mark = anchors(in: scroll).first(where: { $0.owner == owner && $0.name == name }) else { return }
             let inset = scroll.adjustedContentInset
-            let edge = target.anchor == .bottom ? mark.bottom - scroll.bounds.height + inset.bottom : mark.top - inset.top
-            let y = max(-inset.top, min(scroll.contentSize.height - scroll.bounds.height + inset.bottom, edge))
-            UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            let minY = -inset.top
+            let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+            let edge = target.anchor == .bottom
+                ? mark.bottom - scroll.bounds.height + inset.bottom
+                : mark.top - inset.top - QuestionNavigator.topPadding
+            let y = max(minY, min(maxY, edge))
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
                 scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: y)
             }
         }
@@ -199,6 +212,19 @@ struct RequestScrollPosition: UIViewRepresentable {
             guard let scroll, store.inboxPath.last == id else { return }
             let dragging = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
             if dragging { relinquish() }
+            // Only genuine user pan (never taps where `isTracking` alone is true, nor programmatic
+            // `UIView.animate` scrolls) starts tracking drag distance; keep it across deceleration
+            // so a quick flick still resets the navigation anchor once it moves >= 60 pt.
+            if scroll.isDragging {
+                if dragOriginY == nil { dragOriginY = scroll.contentOffset.y }
+            }
+            if let origin = dragOriginY, abs(scroll.contentOffset.y - origin) >= 60 {
+                onUserScrollAway?()
+                dragOriginY = scroll.contentOffset.y
+            }
+            if !scroll.isDragging && !scroll.isDecelerating {
+                dragOriginY = nil
+            }
             if let key = todoToCenter, let frame = todoFrame(key, in: scroll, scroll: scroll) {
                 todoToCenter = nil
                 let inset = scroll.adjustedContentInset

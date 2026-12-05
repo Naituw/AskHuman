@@ -281,17 +281,18 @@ final class AskHumanUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.0)
     }
 
-    /// Taps "Next" until the last question is on screen, and says in which order the questions came
-    /// between the bars (by their text fields): a question that was skipped is missing from the order.
+    /// Taps "Next" until the last question is on screen and no "Next" button remains, returning the
+    /// order in which the questions appeared between the bars.
     private func questionsReachedByNext(limit: Int = 4, shotPrefix: String? = nil) -> [Int] {
         var order: [Int] = []
         for tap in 1...limit {
+            guard element("next-button").exists else { break }
             tapNext()
             if let shotPrefix { shot("\(shotPrefix)-\(tap)") }
             for index in 0..<3 where isBetweenTheBars("answer-text-\(index)") && !order.contains(index) {
                 order.append(index)
             }
-            if order.contains(2) { break }
+            if order.contains(2), !element("next-button").exists { break }
         }
         return order
     }
@@ -427,6 +428,30 @@ final class AskHumanUITests: XCTestCase {
         app.typeText("Question three.")
         XCTAssertTrue(typedText("answer-text-2").contains("three"))
         XCTAssertTrue(answeredCount().contains("3/3"))
+    }
+
+    /// Tapping an option on a question whose bottom (e.g. optional note field) is slightly below the
+    /// bottom bar used to make "Next" re-highlight that same question instead of advancing.
+    func testNextAfterTappingOptionAdvancesDirectlyToNextQuestion() {
+        launch()
+        openRequest("req-migration")
+        _ = requireElement("next-button")
+        // Bring Q0's first option into view without opening the keyboard, then tap it and press Next.
+        tapOption("option-0-0")
+        XCTAssertFalse(keyboardIsUp())
+        requireElement("next-button").tap()
+        XCTAssertTrue(
+            waitUntil { self.isBetweenTheBars("option-1-0") && self.isBetweenTheBars("answer-text-1") },
+            "tapping Next after choosing an option on Q0 advances cleanly to Q1"
+        )
+        tapOption("option-1-0")
+        if element("next-button").exists {
+            requireElement("next-button").tap()
+        }
+        XCTAssertTrue(
+            waitUntil { self.isBetweenTheBars("answer-text-2") && self.element("send-button").exists },
+            "continuing after choosing on Q1 reaches Q2 and unlocks Send"
+        )
     }
 
     func testTheHintOfAnIncompleteSelectOnlyFormLeadsToTheFirstOpenQuestion() {

@@ -2,7 +2,7 @@ import CoreGraphics
 import XCTest
 @testable import AHCore
 
-/// Where "Next" leads follows the position on screen, not what was looked at before.
+/// Tests for the unified iOS "Next" navigation state machine (spec `ios-answer-flow.md` F1–F7, F12–F13).
 final class QuestionNavigatorTests: XCTestCase {
     typealias Viewport = QuestionNavigator.Viewport
     typealias Target = QuestionNavigator.Target
@@ -23,27 +23,35 @@ final class QuestionNavigatorTests: XCTestCase {
         viewport([card(first, 330), card(first + 346, 330), card(first + 692, 330)])
     }
 
-    func testNextLeadsToTheFirstQuestionWhoseBottomIsNotOnScreen() {
-        // Q1 is on screen (110–440), Q2 sticks out at the bottom (456–786), Q3 is below.
-        XCTAssertEqual(QuestionNavigator.next(in: three(first: 110), count: 3), Target(question: 1, anchor: .bottom))
+    // MARK: viewport-based navigation (no active anchor)
+
+    func testNextTopAlignsFirstQuestionBelowTheCurrentOne() {
+        // Q1 is at the top (110–440), Q2 sticks out at the bottom (456–786), Q3 is below.
+        XCTAssertEqual(QuestionNavigator.next(in: three(first: 110), count: 3), Target(question: 1, anchor: .top))
     }
 
     func testAQuestionSeenButNotAnsweredIsNotSkippedAfterScrollingBack() {
-        // The person went down to the end and came back: the screen shows the top again, as when the
-        // form opened. "Next" leads to the question after the one on screen, never past the ones that
-        // were looked at on the way.
-        XCTAssertEqual(QuestionNavigator.next(in: three(first: 110), count: 3)?.question, 1)
-        // Scrolled down by 346: Q1 is above the screen, Q2 is all on screen, Q3 is cut off.
-        XCTAssertEqual(QuestionNavigator.next(in: three(first: -236), count: 3)?.question, 2)
+        // The person scrolled back to the top: Q1 is at 110–440, Q2 at 456–786, Q3 below.
+        XCTAssertEqual(QuestionNavigator.next(in: three(first: 110), count: 3), Target(question: 1, anchor: .top))
+        // After Q2 is top-aligned (Q1 at -236, Q2 at 110–440, Q3 at 456–786): next is Q3.
+        XCTAssertEqual(QuestionNavigator.next(in: three(first: -236), count: 3), Target(question: 2, anchor: .top))
     }
 
-    func testALongMessageThatHidesTheFirstQuestionLeadsToTheFirstQuestion() {
-        XCTAssertEqual(QuestionNavigator.next(in: three(first: 900), count: 3), Target(question: 0, anchor: .bottom))
+    func testALongMessageThatHidesTheFirstQuestionLeadsToTheFirstQuestionTopAligned() {
+        XCTAssertEqual(QuestionNavigator.next(in: three(first: 900), count: 3), Target(question: 0, anchor: .top))
     }
 
-    func testAQuestionCutOffAtTheBottomIsTheNextOne() {
-        let screen = viewport([card(110, 520), card(646, 300)])
-        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 2)?.question, 1)
+    func testAQuestionAlreadyAtTopIsNeverRetargetedEvenWhenSlightlyPastBottomBar() {
+        // Q0 sits at top (112) and its optional note box extends 25 pt below bottom (725 > 700).
+        // Old bottom-edge logic re-highlighted Q0; top-edge logic moves straight to Q1.
+        let screen = viewport([card(112, 613), card(741, 300), card(1057, 300)])
+        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 3), Target(question: 1, anchor: .top))
+    }
+
+    func testSmallBottomSlackDoesNotRetargetAComfortablyVisibleCard() {
+        // Q0 ends 12 pt below bottom (within 16 pt bottomTolerance): treated as visible, moves on.
+        let screen = viewport([card(380, 332), card(728, 300)])
+        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 2), Target(question: 1, anchor: .top))
     }
 
     func testNothingIsLeftOnceTheLastQuestionIsOnScreen() {
@@ -51,33 +59,40 @@ final class QuestionNavigatorTests: XCTestCase {
         XCTAssertNil(QuestionNavigator.next(in: viewport([card(110, 100), card(226, 200)]), count: 2), "a form that fits")
     }
 
-    func testAQuestionTallerThanTheScreenIsShownFromItsTopThenFromItsBottom() {
-        // Q2 is 900 high: more than the 600 of the screen. Q1 and Q3 are 200 high, 16 apart from it.
-        func form(scrolledTo q2Top: CGFloat) -> Viewport {
-            viewport([card(q2Top - 216, 200), card(q2Top, 900), card(q2Top + 916, 200)])
+    func testTallNonLastQuestionAdvancesInOneTapWithoutTwoStepScrolling() {
+        // Q1 is 900 high (taller than the 600 viewport). Q0 and Q2 are 200 high, 16 apart.
+        func form(scrolledTo q1Top: CGFloat) -> Viewport {
+            viewport([card(q1Top - 216, 200), card(q1Top, 900), card(q1Top + 916, 200)])
         }
-        // Its top is below the top edge: show the top first.
+        // Before reaching Q1: leads to Q1 top-aligned.
         XCTAssertEqual(QuestionNavigator.next(in: form(scrolledTo: 326), count: 3), Target(question: 1, anchor: .top))
-        // Its top is at the edge: the bottom is the next stop.
-        XCTAssertEqual(QuestionNavigator.next(in: form(scrolledTo: 100), count: 3), Target(question: 1, anchor: .bottom))
-        // Past its top: still its bottom, not the top again.
-        XCTAssertEqual(QuestionNavigator.next(in: form(scrolledTo: -100), count: 3), Target(question: 1, anchor: .bottom))
-        // Once its bottom is on screen it is passed, and so is the last one here.
-        XCTAssertNil(QuestionNavigator.next(in: form(scrolledTo: -500), count: 3))
+        // Once Q1's top is at the top (112, within topLeadIn): one tap moves straight to Q2, never re-flashes Q1.
+        XCTAssertEqual(QuestionNavigator.next(in: form(scrolledTo: 112), count: 3), Target(question: 2, anchor: .top))
+        // Halfway down tall Q1: still moves straight to Q2.
+        XCTAssertEqual(QuestionNavigator.next(in: form(scrolledTo: -100), count: 3), Target(question: 2, anchor: .top))
     }
 
-    func testAQuestionThatJustFitsIsLinedUpWithTheBottomWithAGap() {
-        // 584 high leaves the 16 of gap in the 600 of the screen; one point more does not fit.
-        let fits = viewport([card(110, 100), card(226, 584)])
-        XCTAssertEqual(QuestionNavigator.next(in: fits, count: 2), Target(question: 1, anchor: .bottom))
-        let tooTall = viewport([card(110, 100), card(226, 585)])
-        XCTAssertEqual(QuestionNavigator.next(in: tooTall, count: 2), Target(question: 1, anchor: .top))
+    func testTallUnansweredLastQuestionRevealsItsBottomWithoutFlashingToUnlockSend() {
+        // Q1 is the last question and 900 high, currently top-aligned at 112 so its bottom (1012) is off screen.
+        let screen = viewport([card(-234, 330), card(112, 900)])
+        // Before reaching end ("Next" is still the main button): scrolls to bottom without re-flashing.
+        XCTAssertEqual(
+            QuestionNavigator.next(in: screen, count: 2, hasReachedEnd: false),
+            Target(question: 1, anchor: .bottom, flash: false)
+        )
+        XCTAssertEqual(
+            QuestionNavigator.next(after: 1, in: screen, count: 2, hasReachedEnd: false),
+            Target(question: 1, anchor: .bottom, flash: false)
+        )
+        // Once end was reached (e.g. user already answered Q1 so "Send" is shown): returns nil.
+        XCTAssertNil(QuestionNavigator.next(in: screen, count: 2, hasReachedEnd: true))
+        XCTAssertNil(QuestionNavigator.next(after: 1, in: screen, count: 2, hasReachedEnd: true))
     }
 
     func testMissingFramesAreLeftOut() {
         var screen = three(first: 110)
         screen.cards[1] = nil
-        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 3)?.question, 2, "an unmeasured card cannot be the target")
+        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 3), Target(question: 2, anchor: .top), "an unmeasured card cannot be the target")
         XCTAssertNil(QuestionNavigator.next(in: Viewport(cards: [:], top: 100, bottom: 700), count: 3), "nothing is laid out yet")
     }
 
@@ -85,69 +100,82 @@ final class QuestionNavigatorTests: XCTestCase {
         XCTAssertNil(QuestionNavigator.next(in: viewport([card(110, 250)]), count: 1))
     }
 
-    // MARK: typing in a question (the keyboard sets the starting point)
+    // MARK: anchored navigation (after toggling option, typing, dismissing keyboard, or prior Next)
 
-    func testAfterTypingNextLeadsToTheQuestionAfterTheOneTypedIn() {
-        // Q1 was typed in and reaches 2 points below the bar line of 700 (the keyboard-time layout), Q2 is
-        // below. The position would call Q1 not reached; the keyboard says it is where the person is.
-        let screen = viewport([card(380, 322), card(718, 300), card(1034, 300)])
-        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 3)?.question, 0, "by position, the card typed in")
-        XCTAssertEqual(QuestionNavigator.next(after: 0, in: screen, count: 3), Target(question: 1, anchor: .bottom))
+    func testAnchoredQuestionNeverBouncesBackToItselfEvenWhenPartiallyBelowBar() {
+        // Q0 starts at 380 and extends 40 pt below bottom bar (740 > 700), e.g. user tapped an option
+        // on Q0 without scrolling Q0 to the top first, or dismissed the keyboard right after typing.
+        let screen = viewport([card(380, 360), card(756, 300), card(1072, 300)])
+        XCTAssertEqual(QuestionNavigator.next(in: screen, count: 3), Target(question: 0, anchor: .top), "without anchor, brings Q0 up")
+        XCTAssertEqual(QuestionNavigator.next(after: 0, in: screen, count: 3), Target(question: 1, anchor: .top), "with anchor on Q0, advances to Q1")
     }
 
-    func testAfterTypingAQuestionThatIsAllOnScreenIsOnlyPointedAt() {
-        // Q2 sits entirely on screen under Q1: by position it would be passed over for Q3.
-        let narrow = viewport([card(110, 200), card(326, 200), card(542, 300)])
-        XCTAssertEqual(QuestionNavigator.next(in: narrow, count: 3)?.question, 2, "by position, Q2 is passed")
-        XCTAssertEqual(QuestionNavigator.next(after: 0, in: narrow, count: 3), Target(question: 1, anchor: .stay))
-        XCTAssertEqual(QuestionNavigator.next(after: 1, in: narrow, count: 3), Target(question: 2, anchor: .bottom))
-    }
-
-    func testAfterTypingATallQuestionIsShownFromItsTopThenFromItsBottom() {
-        func form(scrolledTo q2Top: CGFloat) -> Viewport {
-            viewport([card(q2Top - 216, 200), card(q2Top, 900), card(q2Top + 916, 200)])
-        }
-        XCTAssertEqual(QuestionNavigator.next(after: 0, in: form(scrolledTo: 326), count: 3), Target(question: 1, anchor: .top))
-        XCTAssertEqual(QuestionNavigator.next(after: 0, in: form(scrolledTo: 100), count: 3), Target(question: 1, anchor: .bottom))
-        XCTAssertEqual(QuestionNavigator.next(after: 0, in: form(scrolledTo: -100), count: 3), Target(question: 1, anchor: .bottom),
-                       "past its top: its bottom, not the top again")
-    }
-
-    func testAfterTypingAQuestionWithItsBottomOnScreenButItsTopCutOffIsShownFromTheTop() {
-        let screen = viewport([card(-400, 200), card(-30, 300), card(286, 200)])
+    func testAnchoredShortFormBringsNextVisibleQuestionToTopInsteadOfSkippingIt() {
+        // Q0 and Q1 both sit on screen while Q2 is below. Answering Q0 and tapping Next leads to Q1,
+        // scrolling Q1 cleanly to the top rather than skipping Q1 to Q2.
+        let screen = viewport([card(112, 200), card(328, 200), card(544, 300)])
         XCTAssertEqual(QuestionNavigator.next(after: 0, in: screen, count: 3), Target(question: 1, anchor: .top))
+        XCTAssertEqual(QuestionNavigator.next(after: 1, in: screen, count: 3), Target(question: 2, anchor: .top))
     }
 
-    func testTypingInTheLastQuestionLeadsNowhere() {
-        XCTAssertNil(QuestionNavigator.next(after: 2, in: three(first: 110), count: 3))
-        XCTAssertNil(QuestionNavigator.next(after: 0, in: viewport([card(110, 250)]), count: 1), "a single question")
+    func testAnchoredNextStaysOnlyWhenTargetIsAlreadyTopAlignedAndFullyVisible() {
+        // Q1 is already positioned at viewport.top + topPadding (112) and ends above viewport.bottom.
+        let screen = viewport([card(-234, 330), card(112, 300), card(428, 300)])
+        XCTAssertEqual(QuestionNavigator.next(after: 0, in: screen, count: 3), Target(question: 1, anchor: .stay))
     }
 
-    func testAfterTypingAnUnmeasuredNextQuestionHasNoTarget() {
+    func testAnchoredNextOnLastQuestionLeadsNowhereOnceEndIsReached() {
+        // Even if the last question extends slightly below the bottom bar, an anchor on the last
+        // question never falls back to re-highlighting it once Send is available.
+        let screen = viewport([card(-600, 330), card(-254, 330), card(380, 350)])
+        XCTAssertNil(QuestionNavigator.next(after: 2, in: screen, count: 3, hasReachedEnd: true))
+        XCTAssertNil(QuestionNavigator.next(after: 0, in: viewport([card(110, 250)]), count: 1))
+    }
+
+    func testAnchoredUnmeasuredNextQuestionHasNoTarget() {
         var screen = three(first: 110)
         screen.cards[1] = nil
-        XCTAssertNil(QuestionNavigator.next(after: 0, in: screen, count: 3), "the caller falls back to the position")
-        XCTAssertNil(QuestionNavigator.next(after: 7, in: three(first: 110), count: 3), "not a question of the form")
+        XCTAssertNil(QuestionNavigator.next(after: 0, in: screen, count: 3))
+        XCTAssertNil(QuestionNavigator.next(after: 7, in: three(first: 110), count: 3))
     }
 
-    // MARK: revealing a given question
+    // MARK: secondary "Next" (⌄) visibility beside Send
+
+    func testHasMoreBelowHidesSecondaryButtonOnLastQuestionAndWhenSubsequentCardsFit() {
+        // Q1 and Q2 both fit on screen: no secondary Next button needed even after answering Q1.
+        let bothFit = viewport([card(-234, 330), card(112, 240), card(368, 200)])
+        XCTAssertFalse(QuestionNavigator.hasMoreBelow(in: bothFit, count: 3, anchor: 1))
+
+        // Keyboard shrinks viewport.bottom to 420 so Q2 is now behind the keyboard: show ⌄!
+        let keyboardUp = Viewport(cards: bothFit.cards, top: 100, bottom: 420)
+        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: keyboardUp, count: 3, anchor: 1))
+
+        // On the last question (anchor == 2), even if its bottom extends past the bar: never show ⌄.
+        let lastExtends = viewport([card(-600, 330), card(-254, 330), card(380, 360)])
+        XCTAssertFalse(QuestionNavigator.hasMoreBelow(in: lastExtends, count: 3, anchor: 2))
+
+        // Scrolled back to top with Q1 and Q2 below: show ⌄.
+        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: three(first: 110), count: 3, anchor: nil))
+        XCTAssertTrue(QuestionNavigator.hasMoreBelow(in: three(first: 110), count: 3, anchor: 0))
+    }
+
+    // MARK: revealing a given question (select-only hint)
 
     func testRevealLeavesAQuestionThatIsAllOnScreenAlone() {
         let screen = viewport([card(110, 250), card(376, 250)])
         XCTAssertNil(QuestionNavigator.reveal(1, in: screen))
     }
 
-    func testRevealShowsAQuestionAboveTheScreenFromItsTop() {
-        let screen = viewport([card(-300, 250), card(-34, 250), card(232, 250)])
-        XCTAssertEqual(QuestionNavigator.reveal(0, in: screen), Target(question: 0, anchor: .top))
-        XCTAssertEqual(QuestionNavigator.reveal(1, in: screen), Target(question: 1, anchor: .top), "its top is cut off")
-    }
+    func testRevealAlwaysTopAlignsOffScreenQuestions() {
+        let above = viewport([card(-300, 250), card(-34, 250), card(232, 250)])
+        XCTAssertEqual(QuestionNavigator.reveal(0, in: above), Target(question: 0, anchor: .top))
+        XCTAssertEqual(QuestionNavigator.reveal(1, in: above), Target(question: 1, anchor: .top))
 
-    func testRevealShowsAQuestionBelowTheScreenFromItsBottomWhenItFits() {
-        let screen = viewport([card(110, 250), card(900, 250)])
-        XCTAssertEqual(QuestionNavigator.reveal(1, in: screen), Target(question: 1, anchor: .bottom))
+        let below = viewport([card(110, 250), card(900, 250)])
+        XCTAssertEqual(QuestionNavigator.reveal(1, in: below), Target(question: 1, anchor: .top))
+
         let tall = viewport([card(110, 250), card(900, 800)])
         XCTAssertEqual(QuestionNavigator.reveal(1, in: tall), Target(question: 1, anchor: .top))
-        XCTAssertNil(QuestionNavigator.reveal(5, in: screen), "not there at all")
+        XCTAssertNil(QuestionNavigator.reveal(5, in: below))
     }
 }
