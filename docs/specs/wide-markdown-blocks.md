@@ -1,6 +1,6 @@
 # 设计规格：消息中超宽代码块、文本块、表格与 Mermaid 的阅读体验优化
 
-> 状态：**已定稿（2026-12-05，经 4 轮问答确认，待排期实现）**
+> 状态：**已实现（2026-12-05，桌面 P1–P2 与 iOS P3–P4 均已完成、经独立评审修复并通过测试与构建验证）**
 > 覆盖端：Desktop（弹窗 / 历史完整支持；确认卡、Agent 控制台等无右侧栏界面自动继承原位优化）+ iOS（`WebMarkdown` 与原生 `MarkdownView` 回落）
 > 关联既有：`docs/specs/popup-attachment-preview-panel.md`（同窗右侧预览栏与 `previewWidth`）、`docs/specs/message-annotations.md`（消息附注坐标系）、`docs/specs/popup-find-scopes.md`（页内查找）、`docs/specs/ios-web-markdown.md`（iOS 网页正文与 CSP / 附注）、`docs/specs/ios-large-screen.md`（iPad / iPhone Duo 大屏 720pt 限宽与旋转）
 
