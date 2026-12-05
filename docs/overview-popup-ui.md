@@ -230,6 +230,12 @@ Markdown 提问附件的同窗预览也识别显式 Mermaid fence：`attachment_
 `sandbox=""` 的无权限 iframe 重新封装；HTML label、回调、
 外部链接与远程资源都不启用。
 
+## 超宽代码块、文本块与表格（`docs/specs/wide-markdown-blocks.md`）
+
+- 共享 Markdown 正文（Popup、历史详情、Confirm、设置更新说明、Agent 控制台、Markdown 附件预览）通过 `lib/wideBlocks.ts` 与 `lib/inlineWideBlocks.ts` 提供原位增强：纯文本 / 文档引用类围栏块（非盒绘、目录树、ASCII 框或 CJK/多列对齐表）默认开启软换行，其余代码与框图保持对齐；仅在溢出或触发自动换行时显示按需素色顶栏（无彩色指示标签，所有控件带 `data-find-skip` 以保持附注坐标不变），未溢出块维持原极简外观。
+- 表格改为外层 `.table-scroll` 横向滚动、单元格 `68–240px` 宽限与长路径断词，溢出且 ≥3 列且首列 ≤35% 时启用固定首列；「卡片视图」采用纯 CSS + `data-col-label` 伪元素变形（零 DOM 复制，与附注和页内查找坐标完全一致），零数据行表格隐藏卡片切换；页内查找在卡片态命中 `thead` 时显露表头，并在横滚时避让固定首列与粘性表头。
+- 在具备右侧预览栏的窗口（Popup 与历史详情）中，代码块、表格与 Mermaid 图表的「展开（`⤢`）」直接复用 `AttachmentPreviewPanel`（`inlineBlock` 项，不触发后端 `popup_preview_read`），沿用既有 `channels.popup.previewWidth`（默认 `700px`、历史只读）、返回栈（含滚动与缩放状态保留）、左侧 `.is-active` 联动与 Esc 关窗聚焦恢复；展开视图只读可复制（Popup 内支持 `⌘F` 查找），写附注仍留在原正文。
+
 ## 多问题纵向模式
 
 设计见 `docs/specs/multi-question-vertical.md`，实现计划见 `docs/plans/multi-question-vertical.md`。该模式由 `experimental.verticalQuestions` 控制，出厂默认开启（设置「通用」Tab 可关），仅在开启且问题数大于 1 时生效；关闭时保留一次一题的左右切换。
