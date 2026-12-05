@@ -1,0 +1,328 @@
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { nextTick, ref } from "vue";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import MarkdownIt from "markdown-it";
+import { i18n } from "../i18n";
+import { anchorFromRange, highlight, textOf } from "../lib/annotations";
+import { collectFindableText, findHighlightableRanges } from "../lib/findInDom";
+import { markdownReady, renderMarkdown } from "../lib/markdown";
+import type { InlineBlockPayload } from "../lib/wideBlocks";
+import { AttachmentPanelKey, type AttachmentPanelContext } from "../views/popup/attachmentPanelContext";
+import MarkdownContent from "./MarkdownContent.vue";
+import RenderedMarkdown from "./RenderedMarkdown.vue";
+import AttachmentMarkdownContent from "./AttachmentMarkdownContent.vue";
+
+vi.mock("../lib/mermaidLoader", () => ({
+  loadMermaidAdapter: async () => ({
+    renderMermaid: async () => ({
+      accTitle: "Flow", accDescription: "", width: 300, height: 150,
+      documentUrl: "about:blank", findText: "A to B",
+    }),
+  }),
+}));
+
+const tableSource = '| **Name** | `Path & "id"` | [State](/state) |\n| :--- | ---: | --- |\n| Alpha | /path | OK |\n| Beta | | Done |';
+const prose = "A long sentence with the selected passage.".repeat(3);
+const source = [tableSource, "```TEXT extra\n" + prose + "\n```", "    short"].join("\n\n");
+let viewport = 300;
+let firstCol = 70;
+
+class TestResizeObserver {
+  static instances: TestResizeObserver[] = [];
+  targets = new Set<Element>();
+  disconnect = vi.fn(() => this.targets.clear());
+  constructor(readonly callback: ResizeObserverCallback) { TestResizeObserver.instances.push(this); }
+  observe(target: Element) { this.targets.add(target); }
+  resize() {
+    this.callback(Array.from(this.targets, target => ({
+      target, contentRect: { width: target.clientWidth },
+    } as ResizeObserverEntry)), this as unknown as ResizeObserver);
+  }
+}
+
+enableAutoUnmount(afterEach);
+beforeAll(() => markdownReady);
+beforeEach(() => {
+  i18n.global.locale.value = "en";
+  firstCol = 70;
+  viewport = 300;
+  TestResizeObserver.instances = [];
+  vi.stubGlobal("ResizeObserver", TestResizeObserver);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => viewport);
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) {
+    if (this.closest(".is-card, .is-wrapped")) return viewport;
+    if (this.matches("table, .table-scroll")) return 500;
+    if (this.matches("pre")) return Math.max(viewport, this.textContent!.length * 8);
+    return viewport;
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return { width: this.matches("th") ? firstCol : viewport, height: 100 } as DOMRect;
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+async function loadStyles(path: string) {
+  // Vitest stubs stylesheet imports; use the actual cascade for layout assertions.
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+  const style = document.createElement("style");
+  style.textContent = readFileSync(path, "utf8");
+  document.head.append(style);
+  return style;
+}
+
+function panel() {
+  const activateBlock = vi.fn<(payload: InlineBlockPayload) => void>();
+  const activeBlockId = ref<string | null>(null);
+  const context = { activateBlock, activeBlockId, activeLinkPaths: ref(new Set()) } as unknown as AttachmentPanelContext;
+  return { activateBlock, activeBlockId, context };
+}
+async function render(message = source, context?: AttachmentPanelContext) {
+  const wrapper = mount(MarkdownContent, {
+    props: { source: message }, attrs: { "data-find-seg": "message" }, attachTo: document.body,
+    global: { plugins: [i18n], provide: context ? { [AttachmentPanelKey as symbol]: context } : {} },
+  });
+  await flushPromises();
+  return wrapper;
+}
+function anchor(root: HTMLElement, selector: string) {
+  const range = document.createRange();
+  range.selectNodeContents(root.querySelector(selector)!);
+  return anchorFromRange(root, range)!;
+}
+
+describe("desktop inline wide blocks", () => {
+  it("renders escaped plain-text column labels, dimensions and code metadata before hydration", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source + '\n\n| Last |\n| --- |\n\n```a"&b\nx\n```');
+    const table = root.querySelector("table")!;
+    expect(Array.from(table.querySelectorAll("td"), td => td.dataset.colLabel)).toEqual(
+      ['Name', 'Path & "id"', 'State', 'Name', 'Path & "id"', 'State'],
+    );
+    expect(table.querySelectorAll("td")[1].style.textAlign).toBe("right");
+    expect(root.querySelector(".table-scroll > table")).toBe(table);
+    expect(Array.from(root.querySelectorAll<HTMLElement>(".table-block"), b => [b.dataset.cols, b.dataset.rows])).toEqual([["3", "2"], ["1", "0"]]);
+    const blocks = root.querySelectorAll<HTMLElement>(".code-block");
+    expect(Array.from(blocks, b => [b.dataset.lang, b.dataset.defaultWrap])).toEqual([["text", "true"], [undefined, "true"], ['a"&b', "false"]]);
+    // Adding wrappers and labels must also preserve offsets in annotations saved by the old renderer.
+    const stock = document.createElement("div");
+    stock.innerHTML = new MarkdownIt().render(tableSource);
+    const rendered = document.createElement("div");
+    rendered.innerHTML = renderMarkdown(tableSource);
+    expect(textOf(rendered)).toBe(textOf(stock));
+    expect(table.textContent!.split("Name")).toHaveLength(2);
+  });
+
+  it("preserves existing table offsets inside a tight list", () => {
+    const message = "- Intro\n  " + tableSource.replace(/\n/g, "\n  ") + "\n- Next";
+    const root = document.createElement("div");
+    root.innerHTML = new MarkdownIt().render(message);
+    const original = textOf(root);
+    root.innerHTML = renderMarkdown(message);
+    expect(root.querySelector("li .table-block")).not.toBeNull();
+    expect(textOf(root)).toBe(original);
+  });
+
+  it("keeps annotation offsets, selected nodes and find hits through hydration, card view and wrap changes", async () => {
+    const original = document.createElement("div");
+    original.innerHTML = renderMarkdown(source);
+    const texts = [textOf(original), collectFindableText(original)];
+    const anchors = ["tbody td", "pre code"].map(selector => anchor(original, selector));
+    const needle = "selected passage";
+    const content = ["Alpha", needle, "Name"];
+    const hits = content.map(query => findHighlightableRanges(original, query, true));
+    const wrapper = await render();
+    const root = wrapper.element as HTMLElement;
+    const cell = root.querySelector("td")!;
+    const updated = vi.fn();
+    root.addEventListener("markdown-content-updated", updated);
+    const check = () => {
+      expect([textOf(root), collectFindableText(root)]).toEqual(texts);
+      expect(["tbody td", "pre code"].map(selector => anchor(root, selector))).toEqual(anchors);
+      expect(content.map(query => findHighlightableRanges(root, query, true))).toEqual(hits);
+      for (const label of ["Copy", "Wrap", "Cards", "Table", "3 × 2"]) {
+        expect(findHighlightableRanges(root, label, true)).toEqual([]);
+      }
+    };
+    expect(hits.map(ranges => ranges.length)).toEqual([1, 3, 1]);
+    check();
+    highlight(root, [{ ...anchors[0], id: 1, n: 1 }]);
+    const mark = cell.firstChild;
+    for (const selector of [".table-block", ".code-block", ".table-block", ".code-block"]) {
+      await wrapper.get(selector + " [aria-pressed]").trigger("click");
+      check();
+      expect(root.querySelector("td")).toBe(cell);
+      expect(cell.firstChild).toBe(mark);
+    }
+    expect(updated).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows controls only at overflow, preserves the chosen mode on resize, and fades the remaining scroll edges", async () => {
+    const style = await loadStyles("src/styles/controls.css");
+    try {
+      const wrapper = await render(source + '\n\n```ts\n' + prose + '\n```');
+      const [long, short, explicit] = wrapper.findAll(".code-block");
+      const table = wrapper.get(".table-block");
+      expect(short.classes()).toContain("is-wrapped");
+      expect(short.find(".blk-bar").exists()).toBe(false);
+      expect(getComputedStyle(short.get(".code-copy").element).display).toBe("inline-flex");
+      expect(long.classes()).toEqual(expect.arrayContaining(["is-wrapped", "has-bar"]));
+      expect(long.classes()).not.toContain("fade-right");
+      expect(getComputedStyle(long.get(".code-copy").element).display).toBe("none");
+      expect(long.get(".blk-bar").attributes("data-find-skip")).toBe("");
+      expect(long.find('[aria-label="Expand"]').exists()).toBe(false);
+      expect(explicit.classes()).toContain("fade-right");
+      await long.get('[aria-pressed="true"]').trigger("click");
+      expect(long.classes()).toContain("fade-right");
+      const pre = long.get("pre");
+      pre.element.scrollLeft = pre.element.scrollWidth - viewport;
+      await pre.trigger("scroll");
+      expect(long.classes()).toContain("fade-left");
+      expect(long.classes()).not.toContain("fade-right");
+      expect(table.classes()).toEqual(expect.arrayContaining(["has-bar", "has-sticky-col", "fade-right"]));
+      expect(getComputedStyle(table.get("th").element).position).toBe("sticky");
+      const scroll = table.get(".table-scroll");
+      scroll.element.scrollLeft = 200;
+      await scroll.trigger("scroll");
+      expect(table.classes()).toEqual(expect.arrayContaining(["scrolled-x", "fade-left"]));
+      expect(table.classes()).not.toContain("fade-right");
+      const observer = TestResizeObserver.instances[0];
+      firstCol = 140;
+      observer.resize();
+      expect(table.classes()).not.toContain("has-sticky-col");
+      await table.get('[aria-label="Cards"]').trigger("click");
+      expect(table.classes()).toContain("is-card");
+      expect(table.classes()).not.toContain("scrolled-x");
+      expect(getComputedStyle(table.get("thead").element).position).toBe("absolute");
+      expect(getComputedStyle(table.get("td").element).position).toBe("static");
+      viewport = 2000;
+      observer.resize();
+      expect(long.classes()).not.toContain("is-wrapped");
+      expect(long.classes()).not.toContain("has-bar");
+      expect(getComputedStyle(long.get(".blk-bar").element).display).toBe("none");
+      expect(table.classes()).toContain("has-bar");
+      await table.get('[aria-label="Table"]').trigger("click");
+      expect(table.classes()).not.toContain("has-bar");
+      viewport = 499; // exactly one pixel of table overflow
+      observer.resize();
+      expect(table.classes()).not.toContain("has-bar");
+      expect(long.get("[aria-pressed]").attributes("aria-pressed")).toBe("false");
+      await wrapper.setProps({ source: "new message" });
+      await flushPromises();
+      expect(observer.disconnect).toHaveBeenCalledOnce();
+      await wrapper.setProps({ source });
+      await flushPromises();
+      wrapper.unmount();
+      expect(TestResizeObserver.instances[1].disconnect).toHaveBeenCalledOnce();
+    } finally { style.remove(); }
+  });
+
+  it("keeps a narrow table bare and leaves both columns scrollable when a two-column table overflows", async () => {
+    viewport = 600;
+    const wrapper = await render("| Key | Value |\n| --- | --- |\n| x | y |");
+    const table = wrapper.get(".table-block");
+    expect(table.find(".blk-bar").exists()).toBe(false);
+    viewport = 350;
+    TestResizeObserver.instances[0].resize();
+    expect(table.classes()).toContain("has-bar");
+    expect(table.classes()).not.toContain("has-sticky-col");
+  });
+
+  it("copies code and Markdown tables and opens the selected mode with stable per-segment IDs", async () => {
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
+    const { context, activateBlock, activeBlockId } = panel();
+    const wrapper = await render(source + '\n\n```mermaid\ngraph TD; A-->B\n```', context);
+    const table = wrapper.get(".table-block");
+    const code = wrapper.get(".code-block");
+    await table.get("[aria-pressed]").trigger("click");
+    await table.get('[aria-label="Copy table as Markdown"]').trigger("click");
+    expect(clipboard).toHaveBeenLastCalledWith(expect.stringContaining('| Name | `Path & "id"` | [State](/state) |\n| --- | --- | --- |'));
+    expect(table.get('[aria-label="Copied"]').text()).toBe("Copied");
+    await table.get('[aria-label="Expand"]').trigger("click");
+    const payload = activateBlock.mock.calls[0][0];
+    expect(payload).toMatchObject({ id: "block:message:0", kind: "table", title: "Table · 3 × 2", cols: 3, rows: 2, cardView: true, text: clipboard.mock.calls[0][0] });
+    expect(payload.html).toMatch(/^<table>/);
+    expect(payload.html).not.toContain("blk-bar");
+    activeBlockId.value = payload.id;
+    await nextTick();
+    expect(table.classes()).toContain("is-active");
+    await code.get('[aria-label="Copy code"].blk-btn').trigger("click");
+    expect(clipboard).toHaveBeenLastCalledWith(prose + "\n");
+    await code.get('[aria-label="Expand"]').trigger("click");
+    expect(activateBlock).toHaveBeenLastCalledWith(expect.objectContaining({ id: "block:message:1", kind: "code", title: "Text snippet", language: "text", wrapped: true, text: prose + "\n" }), code.get(".blk-expand").element);
+    const mermaid = wrapper.get(".mermaid-block");
+    await mermaid.get('[aria-label="Expand"][data-find-skip]').trigger("click");
+    expect(activateBlock).toHaveBeenLastCalledWith(expect.objectContaining({ id: "block:message:3", kind: "mermaid", text: "graph TD; A-->B\n" }), mermaid.get(".blk-expand").element);
+    activeBlockId.value = "block:message:3";
+    await nextTick();
+    expect(mermaid.classes()).toContain("is-active");
+    expect(table.classes()).not.toContain("is-active");
+    expect(mermaid.find(".blk-bar").exists()).toBe(false);
+  });
+
+  it("uses the same localized controls for rendered notes and sanitized attachment HTML", async () => {
+    i18n.global.locale.value = "zh";
+    const global = { plugins: [i18n] };
+    const notes = mount(RenderedMarkdown, { props: { html: renderMarkdown(tableSource) }, global });
+    const attachment = mount(AttachmentMarkdownContent, { props: { html: new MarkdownIt().render(source) }, global });
+    await flushPromises();
+    for (const wrapper of [notes, attachment]) {
+      expect(wrapper.get(".blk-caption").text()).toBe("3 列 × 2 行");
+      expect(wrapper.find('[aria-label="展开"]').exists()).toBe(false);
+      await wrapper.get('[aria-label="卡片"]').trigger("click");
+      expect(wrapper.get(".table-block").classes()).toContain("is-card");
+      expect(wrapper.get("td").attributes("data-col-label")).toBe("Name");
+    }
+    expect(attachment.get(".code-block").classes()).toContain("is-wrapped");
+  });
+
+  it("reveals the original card header while a Find or annotation target is inside it", async () => {
+    const style = await loadStyles("src/styles/controls.css");
+    try {
+      const wrapper = await render(tableSource);
+      await wrapper.get(".table-block [aria-pressed]").trigger("click");
+      const header = wrapper.get("thead").element;
+      const label = wrapper.get("th strong").element;
+      const original = anchor(wrapper.element, "th");
+      for (const target of ["popup-find-hit-current", "an-flash", "an-draft"]) {
+        expect(getComputedStyle(header).clipPath).toBe("inset(50%)");
+        label.classList.add(target);
+        expect(getComputedStyle(header).clipPath).toBe("none");
+        expect(getComputedStyle(header).position).toBe("static");
+        expect(anchor(wrapper.element, "th")).toEqual(original);
+        label.classList.remove(target);
+      }
+    } finally { style.remove(); }
+  });
+
+  it("copies a short attachment code block through its floating Copy button", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const wrapper = mount(AttachmentMarkdownContent, {
+      props: { html: "<pre><code>short &amp; sweet\n</code></pre>" }, global: { plugins: [i18n] },
+    });
+    await flushPromises();
+    expect(wrapper.get(".code-block").classes()).toEqual(["code-block", "is-wrapped"]);
+    const copy = wrapper.get(".code-copy");
+    await copy.trigger("click");
+    expect(writeText).toHaveBeenCalledWith("short & sweet\n");
+    expect(copy.classes()).toContain("copied");
+  });
+
+  it("measures wrapped blocks in one batch and skips the observer's initial unchanged sizes", async () => {
+    const wrappedSiblings: number[] = [];
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) {
+      if (this.matches("pre")) wrappedSiblings.push(this.closest(".markdown-body")!.querySelectorAll(".is-wrapped").length);
+      return 500;
+    });
+    const wrapper = await render(Array(3).fill("    " + prose).join("\n\n---\n\n"));
+    expect(wrapper.findAll(".is-wrapped")).toHaveLength(3);
+    expect(wrappedSiblings).toEqual([0, 0, 0]);
+    const observer = TestResizeObserver.instances[0];
+    observer.resize();
+    expect(wrappedSiblings).toHaveLength(3);
+    viewport -= 20;
+    observer.resize();
+    expect(wrappedSiblings).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+});

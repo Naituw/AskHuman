@@ -6,7 +6,51 @@ import {
   findHighlightableRanges,
   setAtomicFindText,
   setCurrentFindMark,
+  scrollFindMarkIntoView,
 } from "./findInDom";
+
+describe("scrollFindMarkIntoView", () => {
+  function place(element: Element, left: number, top: number, width: number, height: number) {
+    element.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+  }
+
+  it.each(["message", "panel"])("reveals table hits past the sticky column in the %s", pane => {
+    const viewport = document.createElement("div");
+    viewport.innerHTML = '<div class="table-block has-sticky-col"><div><table><thead><tr><th>A</th><th>B</th></tr></thead>' +
+      '<tbody><tr><td><mark>a</mark></td><td><mark>b</mark></td></tr></tbody></table></div></div>';
+    const block = viewport.firstElementChild!;
+    const scroller = pane === "message" ? block.firstElementChild! : viewport;
+    if (pane === "message") scroller.classList.add("table-scroll");
+    else block.classList.add("inline-block-table");
+    const [first, second] = viewport.querySelectorAll("mark");
+    place(viewport, 10, 100, 300, 300);
+    place(scroller, 10, 100, 300, 300);
+    place(first.parentElement!, 10, 100, 80, 30);
+    place(viewport.querySelector("thead")!, 10, 100, 380, 70);
+    place(second, 35, 155, 20, 10);
+    scroller.scrollLeft = 140; viewport.scrollTop = 300;
+    scrollFindMarkIntoView(second, viewport, 16);
+    expect(scroller.scrollLeft).toBe(73);
+    expect(viewport.scrollTop).toBe(pane === "panel" ? 175 : 300);
+    place(first, 12, 210, 20, 10);
+    scrollFindMarkIntoView(first, viewport, 16);
+    expect(scroller.scrollLeft).toBe(73);
+  });
+
+  it.each(["nested", "expanded"])("scrolls the %s code viewport horizontally even when a hit is vertically visible", kind => {
+    const viewport = document.createElement("div");
+    viewport.innerHTML = "<pre><code><mark>hit</mark></code></pre>";
+    const pre = viewport.querySelector("pre")!;
+    if (kind === "expanded") pre.classList.add("attachment-preview-text");
+    for (const element of [viewport, pre]) place(element, 20, 100, 300, 300);
+    const mark = viewport.querySelector("mark")!;
+    place(mark, 540, 250, 20, 10);
+    scrollFindMarkIntoView(mark, viewport, 48);
+    expect(viewport.scrollTop).toBe(0);
+    expect((kind === "expanded" ? viewport : pre).scrollLeft).toBe(508);
+    expect((kind === "expanded" ? pre : viewport).scrollLeft).toBe(0);
+  });
+});
 
 describe("findAllRanges", () => {
   it("finds case-insensitive non-overlapping ranges", () => {

@@ -37,6 +37,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     activateLink: vi.fn(), showLinkMenu: vi.fn(), goBack: vi.fn(), showPreview: vi.fn(), stopPreview: vi.fn(),
   };
   const context = {
+    activeBlock: ref(null), blockMode: ref(false), isInlineBlockPreview: ref(false),
     previewFile: ref<FileAttachment | null>(guide), previewIndex: ref<number | null>(2), previewName: ref("guide.md"),
     previewCount: ref(3), previewKey: ref("a:2"), isReplyPreview: ref(false),
     showPreview: calls.showPreview, stopPreview: calls.stopPreview, openFile: vi.fn(), openPreviewFile: vi.fn(),

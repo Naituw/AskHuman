@@ -2,13 +2,13 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isMac } from "../../lib/platform";
-import { applyFindMarks, clearFindMarks, findHighlightableRanges, setCurrentFindMark } from "../../lib/findInDom";
+import { applyFindMarks, clearFindMarks, findHighlightableRanges, scrollFindMarkIntoView, setCurrentFindMark } from "../../lib/findInDom";
 import { DIFF_ROW_HEIGHT, diffFindMatches, type AttachmentFindAdapter, type AttachmentFindState, type DiffFindMatch } from "./attachmentFind";
-import type { PreviewContent } from "./useAttachmentContent";
+import type { PanelContent } from "./useAttachments";
 
 let nativeGeneration = 0;
 export function useAttachmentFind(deps: {
-  requestId: Ref<string>; index: Ref<number | null>; content: Ref<PreviewContent | null>;
+  requestId: Ref<string>; index: Ref<number | null>; content: Ref<PanelContent | null>;
   loading: Ref<boolean>; raw: Ref<boolean>; active: Ref<boolean>; enabled: Ref<boolean>;
   body: Ref<HTMLElement | null>; nativeBody: Ref<HTMLElement | null>; failed: Ref<string | null>;
   restoreScroll: () => Promise<void>; syncNative: () => Promise<void>; setTop: (top: number) => void;
@@ -24,7 +24,7 @@ export function useAttachmentFind(deps: {
   let listenerReady: Promise<void> | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const live = () => !disposed && deps.active.value && deps.enabled.value;
-  const domRoot = () => deps.body.value?.querySelector<HTMLElement>(".attachment-preview-text, .attachment-preview-markdown") ?? null;
+  const domRoot = () => deps.body.value?.querySelector<HTMLElement>(".attachment-preview-text, .attachment-preview-markdown, .inline-block-table") ?? null;
   async function nativeAction(action: string, delta = 0) {
     if (!isMac || deps.index.value === null) return;
     const generation = action === "search" || action === "cancel" ? ++nativeGeneration : nativeToken;
@@ -48,14 +48,7 @@ export function useAttachmentFind(deps: {
   function scrollTo(el: HTMLElement) {
     const viewport = deps.body.value;
     if (!viewport) return;
-    const rect = el.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
-    if (rect.top < bounds.top + 16 || rect.bottom > bounds.bottom - 16)
-      viewport.scrollTop += rect.top - bounds.top - bounds.height / 2 + rect.height / 2;
-    // Nested code blocks own their horizontal scrolling.
-    const scroller = el.closest("pre") ?? viewport;
-    const horizontal = scroller.getBoundingClientRect();
-    if (rect.left < horizontal.left + 12 || rect.right > horizontal.right - 12)
-      scroller.scrollLeft += rect.left - horizontal.left - 12;
+    scrollFindMarkIntoView(el, viewport, 16);
   }
   async function paint(navigate: boolean) {
     const token = version;
@@ -91,7 +84,7 @@ export function useAttachmentFind(deps: {
     clearMarks();
     const content = deps.content.value;
     const failure = deps.failed.value ?? (content.kind === "unavailable" ? content.reason : null);
-    if (failure || content.kind === "image") {
+    if (failure || content.kind === "image" || (content.kind === "inlineBlock" && content.block.kind === "mermaid" && !deps.raw.value)) {
       state.value = { total: 0, current: -1, status: failure === "readFailed" ? "readFailed" : failure === "limit" ? "limit" : "unsupported" };
       pendingNavigation = false; return;
     }
@@ -155,9 +148,9 @@ export function useAttachmentFind(deps: {
   };
   watch([deps.index, deps.content, deps.raw, deps.loading, deps.failed], (values, old) => {
     if (!live()) return;
-    const changedFile = values[0] !== old[0];
+    const changedFile = values[0] !== old[0] || (values[1]?.kind === "inlineBlock" && values[1] !== old[1]);
     nativeSelection = "";
-    void rebuild(changedFile, changedFile, true);
+    void rebuild(changedFile, changedFile, values[1]?.kind !== "inlineBlock");
   }, { flush: "post" });
   watch(deps.active, active => { if (!active) clear(); }, { flush: "sync" });
   function ensureNativeListener(): Promise<void> {

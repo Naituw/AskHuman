@@ -202,6 +202,31 @@ export function applyFindMarks(
   return marks;
 }
 
+/** Reveal a hit within its reading pane and the horizontal scroller that owns its block. */
+export function scrollFindMarkIntoView(mark: HTMLElement, viewport: HTMLElement, margin: number): void {
+  const hit = mark.getBoundingClientRect();
+  const bounds = viewport.getBoundingClientRect();
+  const cell = mark.closest<HTMLTableCellElement>("td, th");
+  const table = cell?.closest("table");
+  const block = table?.closest(".table-block");
+  const header = block?.matches(".inline-block-table:not(.is-card)") && !mark.closest("thead") ? table?.tHead : null;
+  const top = bounds.top + (header?.getBoundingClientRect().height ?? 0);
+  if (hit.top < top + margin || hit.bottom > bounds.bottom - margin) {
+    viewport.scrollTop += hit.top - top - (bounds.bottom - top - hit.height) / 2;
+  }
+
+  const scroller = mark.closest<HTMLElement>(".table-scroll, pre:not(.attachment-preview-text)") ?? viewport;
+  const horizontal = scroller === viewport ? bounds : scroller.getBoundingClientRect();
+  let left = horizontal.left;
+  if (cell && block?.matches(".has-sticky-col:not(.is-card)")) {
+    if (cell.cellIndex === 0) return;
+    left = Math.max(left, cell.parentElement!.firstElementChild!.getBoundingClientRect().right);
+  }
+  if (hit.left < left + 12 || hit.right > horizontal.right - 12) {
+    scroller.scrollLeft += hit.left - left - 12;
+  }
+}
+
 export function setCurrentFindMark(
   marks: HTMLElement[],
   currentIndex: number,

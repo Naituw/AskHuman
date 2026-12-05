@@ -13,6 +13,7 @@ vi.mock("../../lib/platform", async importOriginal => {
   const actual = await importOriginal<typeof import("../../lib/platform")>();
   return { ...actual, primaryModifierPressed: (event: Pick<KeyboardEvent, "metaKey" | "ctrlKey">) => actual.primaryModifierPressed(event, mocks.platform.value) };
 });
+import type { PreviewItem } from "./useAttachmentPreview";
 import { BACK_STACK_LIMIT, useLinkedFiles, type LinkActivation } from "./useLinkedFiles";
 
 const attachment = (name: string): FileAttachment => ({ path: `/att/${name}`, name, size: 5, isImage: false });
@@ -37,8 +38,8 @@ function deferred<T>() {
 
 function setup() {
   const ownerId = ref("r1");
-  const shown = ref<number | null>(null);
-  const show = vi.fn((index: number) => { shown.value = index; });
+  const shown = ref<PreviewItem | null>(null);
+  const show = vi.fn((item: PreviewItem) => { shown.value = item; });
   const collapse = vi.fn(() => { shown.value = null; });
   const showMenu = vi.fn();
   const linked = useLinkedFiles({

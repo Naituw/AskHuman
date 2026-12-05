@@ -8,6 +8,7 @@ import {
   findAllRanges,
   findHighlightableRanges,
   setCurrentFindMark,
+  scrollFindMarkIntoView,
   type TextRange,
 } from "../../lib/findInDom";
 import { isMac } from "../../lib/platform";
@@ -27,7 +28,7 @@ export interface FindParticipant {
   revision: Readonly<Ref<unknown>>;
   reveal(index: number): void | Promise<void>;
   previewOpen?: Readonly<Ref<boolean>>;
-  previewIndex?: Readonly<Ref<number | null>>;
+  previewKey?: Readonly<Ref<string | null>>;
 }
 
 export interface FindMatch {
@@ -156,26 +157,6 @@ export function useFindSession(deps: {
     await participant.reveal(match.qIndex);
   }
 
-  function scrollMarkIntoView(el: HTMLElement): void {
-    const content = deps.contentRef.value;
-    if (!content) {
-      el.scrollIntoView({ block: "center", inline: "nearest" });
-      return;
-    }
-    const cRect = content.getBoundingClientRect();
-    const mRect = el.getBoundingClientRect();
-    const margin = 48;
-    if (
-      mRect.top >= cRect.top + margin &&
-      mRect.bottom <= cRect.bottom - margin
-    ) {
-      return;
-    }
-    const delta =
-      mRect.top - cRect.top - (cRect.height / 2 - mRect.height / 2);
-    content.scrollTop += delta;
-  }
-
   /** Re-wrap marks on the mounted DOM and style the current one; returns that mark, if mounted. */
   function paintMarks(root: HTMLElement): HTMLElement | null {
     const query = findQuery.value;
@@ -242,7 +223,7 @@ export function useFindSession(deps: {
     await nextTick();
     if (token !== applyToken || findScope.value !== "question" || !isActive()) return;
     const currentEl = paintMarks(root);
-    if (currentEl) scrollMarkIntoView(currentEl);
+    if (currentEl) scrollFindMarkIntoView(currentEl, root, 48);
   }
 
   /**
@@ -466,15 +447,15 @@ export function useFindSession(deps: {
     registeredAttachment.value = adapter ? { ownerId, adapter } : null;
     if (adapter && findActive.value && findScope.value === "attachment") adapter.search(findQuery.value, findCaseSensitive.value, false);
   }
-  watch(() => previewOwner.value?.previewIndex?.value ?? null, (index) => {
-    if (index !== null && isActive()) lastRegion.value = "attachment";
+  watch(() => previewOwner.value?.previewKey?.value ?? null, key => {
+    if (key !== null && isActive()) lastRegion.value = "attachment";
   }, { flush: "sync" });
   watch(previewOwner, (owner, previous) => {
     if (previous) {
       if (findActive.value && findScope.value === "attachment") closeFind();
       lastRegion.value = "question";
     }
-    if (owner?.previewIndex?.value != null && isActive()) lastRegion.value = "attachment";
+    if (owner?.previewKey?.value != null && isActive()) lastRegion.value = "attachment";
   }, { flush: "sync" });
   if (deps.active) watch(deps.active, active => {
     applyToken++;

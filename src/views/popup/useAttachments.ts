@@ -1,16 +1,19 @@
 // Popup attachments and reply images: activation, keyboard focus and preview routing.
-import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from "vue";
+import { computed, reactive, ref, shallowReactive, shallowRef, watch, type ComputedRef, type Ref } from "vue";
+import type { InlineBlockPayload } from "../../lib/wideBlocks";
 import { attachmentsExist, fileIconDataUrl, openPath } from "../../lib/ipc";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import type { FileAttachment, ImageAttachment } from "../../lib/types";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { primaryModifierPressed } from "../../lib/platform";
-import { useAttachmentContent } from "./useAttachmentContent";
+import { newReadingState, useAttachmentContent, type PreviewContent } from "./useAttachmentContent";
 import { useAttachmentPreview, type PreviewDelegate } from "./useAttachmentPreview";
 import { useLinkedFiles } from "./useLinkedFiles";
 import { useReplyImagePreview } from "./useReplyImagePreview";
 import fallbackDragIcon from "../../../src-tauri/icons/32x32.png?inline";
+
+export type PanelContent = PreviewContent | { kind: "inlineBlock"; block: InlineBlockPayload };
 
 // The native drag plugin requires PNG even when the attached image is another format.
 const FALLBACK_ICON = fallbackDragIcon;
@@ -31,26 +34,42 @@ export function useAttachments(deps: {
 }) {
   const { attachments } = deps;
   const preview = useAttachmentPreview(deps.requestId, deps.active, deps.layout, deps.layoutEvent);
-  const isReplyPreview = ref(false);
-  const selectedFile = computed(() => isReplyPreview.value ? null : preview.previewIndex.value);
+  const item = preview.previewItem;
+  const isReplyPreview = computed(() => item.value === "reply");
+  const blockItem = computed(() => typeof item.value === "object" ? item.value : null);
+  const activeBlock = computed(() => blockItem.value?.block ?? null);
+  const blockMode = computed({
+    get: () => blockItem.value?.mode ?? false,
+    set: (mode: boolean) => { if (blockItem.value) blockItem.value.mode = mode; },
+  });
+  const activeBlockId = computed(() => activeBlock.value?.id ?? null);
+  const isInlineBlockPreview = computed(() => activeBlock.value !== null);
+  const selectedFile = computed(() => typeof item.value === "number" ? item.value : null);
   // Files the text links to follow the real attachments in the owner's index space (docs/specs/popup-file-links.md).
   // `selectedFile` may point at one of them, so every lookup of "the file at an index" goes through `fileAt`.
   const linked = useLinkedFiles({
     ownerId: deps.requestId,
-    shown: selectedFile,
+    shown: item,
     attachmentAt: index => attachments.value[index] ?? null,
-    show: index => { isReplyPreview.value = false; preview.showPreview(index); },
+    show: preview.showPreview,
     collapse: () => stopPreview(),
     showMenu: index => showPreviewMenu(index),
   });
   const fileAt = linked.fileAt;
   const content = useAttachmentContent(deps.requestId, selectedFile, deps.active, deps.mayCancelRead);
   const reply = useReplyImagePreview(deps.replyImages ?? ref([]),
-    computed(() => isReplyPreview.value && preview.previewOpen.value && (deps.active?.value ?? true)),
+    computed(() => isReplyPreview.value && (deps.active?.value ?? true)),
     index => {
-      if (!isReplyPreview.value || !preview.previewOpen.value) return;
-      if (index === null) stopPreview(); else preview.showPreview(index);
+      if (index !== null) return;
+      linked.forgetReply();
+      if (isReplyPreview.value) stopPreview();
     }, deps.replyResolve);
+  const previewIndex = computed(() => isReplyPreview.value ? reply.index.value : selectedFile.value);
+  function activateBlock(block: InlineBlockPayload, opener?: HTMLButtonElement) {
+    if (block.id === activeBlockId.value) stopPreview();
+    else linked.visit(shallowReactive({ block, opener, reading: reactive(newReadingState()), mode: block.wrapped ?? block.cardView ?? false }));
+  }
+
   let disposed = false;
   let menuListener: UnlistenFn | undefined;
   const focusedFile = ref<number | null>(null);
@@ -105,6 +124,10 @@ export function useAttachments(deps: {
   function setAttRef(el: Element | null, i: number) {
     if (el) attRefs.value[i] = el as HTMLElement;
   }
+  function showDirect(item: number | "reply") {
+    linked.cancelPending();
+    preview.showPreview(item);
+  }
   function selectFile(index: number, event?: MouseEvent) {
     // Respond immediately to the first click; additional clicks in the same gesture do nothing.
     if (Date.now() < suppressClickUntil || (event && event.detail > 1)) return;
@@ -115,23 +138,23 @@ export function useAttachments(deps: {
       if (file) openFile(file);
       return;
     }
-    if (selectedFile.value === index) preview.stopPreview();
-    else { isReplyPreview.value = false; preview.showPreview(index); }
+    if (selectedFile.value === index) stopPreview();
+    else showDirect(index);
   }
   function showPreview(index: number) {
     if (isReplyPreview.value) {
-      if (reply.questionIndex.value !== null && reply.select(reply.questionIndex.value, index)) preview.showPreview(index);
-    } else if (index >= 0 && index < attachments.value.length) preview.showPreview(index);
+      if (reply.questionIndex.value !== null && reply.select(reply.questionIndex.value, index)) showDirect("reply");
+    } else if (index >= 0 && index < attachments.value.length) showDirect(index);
   }
   function showQuestionPreview(index: number) {
     // The menu's quick look names a linked file by its index too: `fileAt` knows the ones this window registered.
     if (index < 0 || !fileAt(index)) return;
-    isReplyPreview.value = false; preview.showPreview(index);
+    showDirect(index);
   }
   function selectReplyImage(qIndex: number, index: number, event?: MouseEvent) {
     if (event && event.detail > 1) return;
     if (isReplyPreview.value && preview.previewOpen.value && reply.questionIndex.value === qIndex && reply.index.value === index) stopPreview();
-    else if (reply.select(qIndex, index)) { isReplyPreview.value = true; preview.showPreview(index); }
+    else if (reply.select(qIndex, index)) showDirect("reply");
   }
   function openFile(file: FileAttachment) { openPath(file.path).catch(() => {}); }
   const primaryBrowser = computed(() => content.previewContent.value?.kind === "markdown" && !content.currentReadingState.value?.raw);
@@ -154,14 +177,22 @@ export function useAttachments(deps: {
   }
   function stopPreview(finalizing = false) {
     const i = selectedFile.value;
-    const returnFocus = !finalizing && document.activeElement?.closest(".attachment-preview");
     const replyTarget = isReplyPreview.value && reply.questionIndex.value !== null
       ? deps.replyImageElement?.(reply.questionIndex.value, reply.index.value)
       : null;
+    const origin = blockItem.value ?? linked.previousBlock();
+    const focus = document.activeElement;
+    const returnFocus = !finalizing && (focus?.closest(".attachment-preview") || (origin && focus === document.body));
+    linked.cancelPending();
     preview.stopPreview(finalizing);
     // The focus goes back to the opener, but the page stays where the reader scrolled to while the preview was open.
     if (returnFocus) {
-      if (replyTarget) replyTarget.focus({ preventScroll: true });
+      const blockTarget = origin?.opener?.isConnected ? origin.opener : origin
+        ? document.querySelector<HTMLButtonElement>(
+          `.markdown-body[data-block-owner="${CSS.escape(deps.requestId.value)}"] [data-block-id="${CSS.escape(origin.block.id)}"] .blk-expand`,
+        ) : null;
+      if (blockTarget) blockTarget.focus({ preventScroll: true });
+      else if (replyTarget) replyTarget.focus({ preventScroll: true });
       else if (i !== null) attRefs.value[i]?.focus({ preventScroll: true });
     }
   }
@@ -179,7 +210,7 @@ export function useAttachments(deps: {
       if (!count || !["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(e.key)) return false;
       const next = Math.max(0, Math.min(count - 1, i + (["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : -1)));
       if (reply.select(q, next)) {
-        isReplyPreview.value = true; preview.showPreview(next);
+        showDirect("reply");
         deps.replyImageElement?.(q, next)?.focus();
       }
       e.preventDefault(); return true;
@@ -187,7 +218,7 @@ export function useAttachments(deps: {
     const item = target?.closest(".attachment");
     const toolbar = target?.closest(".attachment-preview-toolbar");
     if (!item && !toolbar) return false;
-    const i = item ? Number((item as HTMLElement).dataset.attachmentIndex) : preview.previewIndex.value;
+    const i = item ? Number((item as HTMLElement).dataset.attachmentIndex) : previewIndex.value;
     const count = item || !isReplyPreview.value ? attachments.value.length : reply.items.value.length;
     if (i === null || !Number.isInteger(i) || i < 0 || i >= count) return false;
     focusedFile.value = i;
@@ -259,13 +290,13 @@ export function useAttachments(deps: {
     });
     if (disposed) browserOff(); else { const previous = menuListener; menuListener = () => { previous?.(); browserOff(); }; }
   }
-  const stopReplyRequest = watch(deps.requestId, () => {
-    if (isReplyPreview.value) preview.stopPreview(true);
-    reply.reset(); isReplyPreview.value = false;
+  const stopRequest = watch(deps.requestId, () => {
+    if (isReplyPreview.value || isInlineBlockPreview.value) preview.stopPreview(true);
+    reply.reset();
   }, { flush: "sync" });
   function disposeAttachments() {
     disposed = true; browserToken++; missingToken++; clearTimeout(refusedTimer); stopMissingWatch();
-    stopReplyRequest(); reply.dispose(); stopBrowserWatch(); stopErrorWatch(); menuListener?.(); linked.disposeLinked();
+    stopRequest(); reply.dispose(); stopBrowserWatch(); stopErrorWatch(); menuListener?.(); linked.disposeLinked();
     content.disposeContent(); preview.disposePreview();
   }
   async function onAttachmentDragStart(file: FileAttachment, e: DragEvent) {
@@ -286,17 +317,18 @@ export function useAttachments(deps: {
   const previewFile = computed(() => selectedFile.value === null ? null : fileAt(selectedFile.value));
   const browserErrorFile = computed(() => browserErrorIndex.value === null ? null : fileAt(browserErrorIndex.value));
   return {
-    ...preview, ...content, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
     fileAt, isLinkedPreview: linked.isLinkedPreview, canGoBack: linked.canGoBack, goBack: linked.goBack,
     activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths: linked.activePaths,
     isReplyPreview, selectReplyImage, replyPreviewQuestion: reply.questionIndex,
     selectedReplyImage: computed(() => isReplyPreview.value && preview.previewOpen.value ? reply.index.value : null),
-    previewName: computed(() => isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name),
+    previewName: computed(() => activeBlock.value?.title ?? (isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name)),
     previewCount: computed(() => isReplyPreview.value ? reply.items.value.length : attachments.value.length),
-    previewKey: computed(() => isReplyPreview.value ? reply.key.value : `question-${selectedFile.value}`),
-    panelContent: computed(() => isReplyPreview.value ? reply.content.value : content.previewContent.value),
-    panelLoading: computed(() => isReplyPreview.value ? reply.loading.value : content.previewLoading.value),
-    panelReadingState: computed(() => isReplyPreview.value ? reply.readingState.value : content.currentReadingState.value),
+    previewKey: computed(() => activeBlockId.value ?? (isReplyPreview.value ? reply.key.value : `question-${selectedFile.value}`)),
+    panelContent: computed<PanelContent | null>(() => activeBlock.value ? { kind: "inlineBlock", block: activeBlock.value }
+      : isReplyPreview.value ? reply.content.value : content.previewContent.value),
+    panelLoading: computed(() => !isInlineBlockPreview.value && (isReplyPreview.value ? reply.loading.value : content.previewLoading.value)),
+    panelReadingState: computed(() => blockItem.value?.reading ?? (isReplyPreview.value ? reply.readingState.value : content.currentReadingState.value)),
     thumbs, draggingOut, missing, refusedDrag, setAttRef, selectFile, openFile, openBrowser, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, browserErrorFile, onBackgroundClick,
     handleAttachmentKey, formatBytes, loadThumbs, loadDragIcons, onAttachmentContextMenu, onAttachmentDragStart,
     initAttachmentPreviewListeners, disposeAttachments,
