@@ -5,10 +5,10 @@
 
 ## 待真机实测与合并：Mac Multiplex（多 Mac 桌面互联与中控，分支 `feat/mac-multiplex`）
 
-2026-12-05 按 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) 与 [`docs/plans/mac-multiplex.md`](plans/mac-multiplex.md) 在独立 Dev Worktree `/Users/wutian/Developer/HumanInLoop-multiplex` 完成 P0–P7 全链路实现（`PROTO = 1` 零破坏、SQLite 保持 `SCHEMA_VERSION = 5`、桌面 IPC `PROTOCOL_VERSION = 7`），各期均通过独立中档 Codex 只读评审与全量自动化测试（含双 Daemon + `ios/Tools/local-broker` 跨进程端到端实测）。
+2026-12-05 按 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) 与 [`docs/plans/mac-multiplex.md`](plans/mac-multiplex.md) 在独立 Dev Worktree `/Users/wutian/Developer/HumanInLoop-multiplex` 完成 P0–P7 全链路实现（`PROTO = 1` 零破坏、SQLite 保持 `SCHEMA_VERSION = 5`、桌面 IPC `PROTOCOL_VERSION = 7`），各期均通过独立中档 Codex 只读评审、全量单测、3 套无头 Chrome 弹窗回归，以及 9 阶段双 Daemon + `local-broker` + 本地 Mock Push Relay 跨进程端到端实测（`scripts/development/mac-multiplex-e2e.mjs`：配对/SAS、托盘 `TrayState`、Watch、Transcript 倒序分页、400 KiB 3 分片加密上传与插话、目标 Mac 独有 Skills/待办隔离、暂停隔离、跨 Mac 真实附件提问与 `PopupHost`、Mock Push Relay 密封推送、撤销解绑）。
 
-合入 `main` 与正式发版前剩余真机人工验收项：
-- [ ] 两台真实 Mac（如家里 Mac + 公司 Mac）实测：异步 `ahmac1.` 邀请 / 加入 / 6 位安全码手机与本机批准、跨 Mac 会话页作答与只读附件 Quick Look 预览、在席抑制 iPhone 推送、Agents 控制台跨 Mac Watch / 插话 / 建任务（带目标 Mac 独有 Skills）、托盘一键暂停与跨 Mac 离开模式。
+合入 `main` 与正式发版前仅剩需两台物理 Mac / 真机 iPhone 人工确认项：
+- [ ] 两台物理 Mac + 真实 EMQX Broker + 真机 iPhone 实测：真实公网 Broker 下异步 `ahmac1.` 配对与手机端安全码批准；两台物理 Mac 不同空闲时长（A 闲置 > D、B 正在打字 < D）下真机 iPhone APNs 推送抑制；实际鼠标操作体验（跨 Mac 弹窗附件 Quick Look 预览、托盘菜单点击、控制台切机视觉确认）。
 - [ ] 确认正式发布时的 Release Notes 文案（当前 `feat/mac-multiplex` 提交均带 `Release-Note: skip`）。
 
 ## 待清理（隔 1–2 个版本后）：独立弹窗模式第二阶段底层删除
