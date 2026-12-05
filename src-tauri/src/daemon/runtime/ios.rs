@@ -482,7 +482,7 @@ pub(super) fn ios_gateway(state: &ServerState) -> Option<Arc<IosGateway>> {
 /// attaching to a request.
 pub(super) fn ios_can_deliver(state: &ServerState, config: &AppConfig) -> bool {
     crate::app::is_ios_active(config)
-        && ios_gateway(state).is_some_and(|gateway| gateway.has_active_phone())
+        && ios_gateway(state).is_some_and(|gateway| gateway.has_content_peer())
 }
 
 /// Idempotently brings the gateway in line with the current configuration: starts it when the
@@ -656,6 +656,7 @@ pub(super) fn ios_channel_for(
     Some(Arc::new(
         crate::channels::ios::IosChannel::new(gateway, &entry.request_id, entry.seq)
             .with_session(session)
+            .with_stop_kind(entry.show.kind == crate::ipc::PopupRequestKind::Stop)
             .with_quiet_feedback(entry.quiet_feedback),
     ))
 }

@@ -197,7 +197,7 @@ impl Actor {
             return;
         }
         self.todos.polled_at = now;
-        let live: BTreeSet<String> = self.live_phones().into_iter().collect();
+        let live: BTreeSet<String> = self.live_recipients().into_iter().collect();
         self.todos.watchers.retain(|phone| live.contains(phone));
         if self.todos.watchers.is_empty() {
             return;

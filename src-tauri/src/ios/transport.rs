@@ -81,7 +81,7 @@ pub trait BrokerTransport: Send + Sync {
 #[cfg(test)]
 mod loopback;
 #[cfg(test)]
-pub use loopback::{topic_matches, LoopbackBroker, LoopbackTransport};
+pub use loopback::{topic_matches, DeliveryAction, LoopbackBroker, LoopbackTransport};
 
 // ---------------------------------------------------------------- rumqttc transport
 

@@ -24,6 +24,7 @@ async fn live() -> (Fixture, TestPhone) {
 
 fn set(on: bool, note: Option<&str>) -> wire::AwaySet {
     wire::AwaySet {
+        mute_all: None,
         client_msg_id: "a1".into(),
         on,
         note: note.map(str::to_string),

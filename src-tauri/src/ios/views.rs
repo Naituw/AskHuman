@@ -339,6 +339,7 @@ pub fn ask_view(
         })
         .collect();
     let view = RequestView {
+        popup_kind: None,
         id: request.id.clone(),
         sequence: Some(sequence),
         kind: "ask".into(),
@@ -353,6 +354,7 @@ pub fn ask_view(
         truncated: false,
         escalated: request.escalated.is_some(),
         ask: Some(AskView {
+            quick_reply: None,
             is_markdown: request.is_markdown,
             message: MessageView {
                 text: request.message.text.clone(),
@@ -438,6 +440,7 @@ pub fn confirm_view(
         }
     });
     RequestView {
+        popup_kind: None,
         id: request.id.clone(),
         sequence: Some(sequence),
         kind: "confirm".into(),

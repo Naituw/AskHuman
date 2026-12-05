@@ -265,7 +265,11 @@ impl Actor {
     /// ios-attachment-traffic.md §6.6).
     pub(super) fn on_asset_get(&mut self, phone_id: &str, get: AssetGet, wire_len: usize) {
         // A file of a pending request first.
-        if let Some(source) = self.requests.find_asset(&get.asset_id).cloned() {
+        if let Some(source) = self
+            .requests
+            .find_asset(&get.asset_id, phone_id.starts_with("mac:"))
+            .cloned()
+        {
             self.count_asset_part(AssetPart::GetRequest, wire_len);
             self.serve_asset(phone_id, &get, &source);
             return;
@@ -282,7 +286,7 @@ impl Actor {
         // Only ids of the shape the Mac gives out are worth asking about.
         if !crypto::is_valid_id(&get.asset_id) {
             self.count_asset_part(AssetPart::GetUnresolved, wire_len);
-            self.send_asset_error(phone_id, &get.asset_id, "notFound");
+            self.send_asset_error(phone_id, &get, "notFound");
             return;
         }
         let host = self.host.clone();
@@ -299,26 +303,37 @@ impl Actor {
                 }
                 None => {
                     actor.count_asset_part(AssetPart::GetUnresolved, wire_len);
-                    actor.send_asset_error(&phone, &get.asset_id, "notFound")
+                    actor.send_asset_error(&phone, &get, "notFound")
                 }
             },
         );
     }
 
-    fn send_asset_error(&mut self, phone_id: &str, asset_id: &str, reason: &str) {
-        self.send(
-            phone_id,
-            &AssetError {
-                asset_id: asset_id.to_string(),
-                reason: reason.to_string(),
-            },
-        );
+    fn send_asset_error(&mut self, phone_id: &str, get: &AssetGet, reason: &str) {
+        let mut body = AssetError {
+            asset_id: get.asset_id.clone(),
+            reason: reason.into(),
+        }
+        .to_value();
+        self.tag_requested_variant(phone_id, get.variant.as_deref(), &mut body);
+        self.send_value(phone_id, AssetError::TYPE, body);
+    }
+
+    fn tag_requested_variant(
+        &self,
+        recipient: &str,
+        variant: Option<&str>,
+        body: &mut serde_json::Value,
+    ) {
+        if self.mac_receiver(recipient).is_some() {
+            body["requestedVariant"] = variant.into();
+        }
     }
 
     /// Sends what `get` asks for of `source`'s file, or says why it cannot.
     fn serve_asset(&mut self, phone_id: &str, get: &AssetGet, source: &AssetSource) {
         if source.size > MAX_ASSET_BYTES {
-            self.send_asset_error(phone_id, &get.asset_id, "tooLarge");
+            self.send_asset_error(phone_id, get, "tooLarge");
             return;
         }
         match get.variant.as_deref() {
@@ -345,11 +360,11 @@ impl Actor {
         let data = match std::fs::read(&source.path) {
             Ok(data) if data.len() as u64 <= MAX_ASSET_BYTES => data,
             Ok(_) => {
-                self.send_asset_error(phone_id, &get.asset_id, "tooLarge");
+                self.send_asset_error(phone_id, get, "tooLarge");
                 return;
             }
             Err(_) => {
-                self.send_asset_error(phone_id, &get.asset_id, "notFound");
+                self.send_asset_error(phone_id, get, "notFound");
                 return;
             }
         };
@@ -365,7 +380,7 @@ impl Actor {
             return;
         }
         let Some(key) = PreviewKey::of(&source.path) else {
-            self.send_asset_error(phone_id, &get.asset_id, "notFound");
+            self.send_asset_error(phone_id, get, "notFound");
             return;
         };
         if let Some(made) = self.previews.lookup(&key) {
@@ -402,10 +417,8 @@ impl Actor {
             } = waiter;
             match &generated {
                 Generated::Made(made) => self.serve_made(&phone_id, &get, &source, made),
-                Generated::Unreadable => {
-                    self.send_asset_error(&phone_id, &get.asset_id, "notFound")
-                }
-                Generated::TooLarge => self.send_asset_error(&phone_id, &get.asset_id, "tooLarge"),
+                Generated::Unreadable => self.send_asset_error(&phone_id, &get, "notFound"),
+                Generated::TooLarge => self.send_asset_error(&phone_id, &get, "tooLarge"),
             }
         }
     }
@@ -445,7 +458,7 @@ impl Actor {
     ) {
         let total = chunk_count(data.len() as u64);
         if get.from >= total {
-            self.send_asset_error(phone_id, &get.asset_id, "internal");
+            self.send_asset_error(phone_id, get, "internal");
             return;
         }
         let count = get.count.clamp(1, MAX_ASSET_CHUNKS_PER_GET as u64);
@@ -484,6 +497,7 @@ impl Actor {
                     variant: variant.map(str::to_string),
                     data: String::new(),
                 },
+                get.variant.as_deref(),
                 &data[start..stop],
                 part,
             );
@@ -495,8 +509,16 @@ impl Actor {
     /// with an empty `data`: the header of a blob frame is the message without that key, and the JSON message gets the
     /// bytes in it (an empty file's one chunk keeps an empty `data`, which older phones need to read it). What goes out
     /// is also counted under `part`.
-    fn send_chunk(&mut self, phone_id: &str, mut chunk: AssetChunk, bytes: &[u8], part: AssetPart) {
+    fn send_chunk(
+        &mut self,
+        phone_id: &str,
+        mut chunk: AssetChunk,
+        requested: Option<&str>,
+        bytes: &[u8],
+        part: AssetPart,
+    ) {
         let mut head = chunk.to_value();
+        self.tag_requested_variant(phone_id, requested, &mut head);
         if let Some(object) = head.as_object_mut() {
             object.remove("data");
         }
@@ -504,7 +526,9 @@ impl Actor {
             return;
         }
         chunk.data = crypto::b64u(bytes);
-        self.send_value_as(phone_id, AssetChunk::TYPE, chunk.to_value(), Some(part));
+        let mut body = chunk.to_value();
+        self.tag_requested_variant(phone_id, requested, &mut body);
+        self.send_value_as(phone_id, AssetChunk::TYPE, body, Some(part));
     }
 
     // ------------------------------------------------------------ uploads
@@ -582,7 +606,10 @@ impl Actor {
             }
         } else {
             match (begin.scope.request_id.as_deref(), agent_known) {
-                (Some(request_id), _) if self.requests.find(request_id).is_some() => {}
+                (Some(request_id), _)
+                    if self.requests.find(request_id).is_some_and(|p| {
+                        !p.approval_phone_only || self.mac_receiver(phone_id).is_none()
+                    }) => {}
                 (Some(_), _) => return reject(self, "gone"),
                 (None, Some(true)) => {}
                 (None, Some(false)) => return reject(self, "gone"),

@@ -14,5 +14,52 @@
   "peer.done": {
     "ticketId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
     "claimId": "3t5VXQkkNOk"
+  },
+  "peer.activity": {
+    "active": true,
+    "idleSecs": 2,
+    "seq": 3
+  },
+  "request.body.get": {
+    "id": "r",
+    "offset": 0,
+    "maxChunks": 2
+  },
+  "request.body.chunk": {
+    "id": "r",
+    "offset": 0,
+    "totalBytes": 3,
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  },
+  "transcript.get": {
+    "agentKey": "codex:1",
+    "cursor": "page1",
+    "limit": 25,
+    "opId": "op"
+  },
+  "transcript.page": {
+    "agentKey": "codex:1",
+    "opId": "op",
+    "events": [
+      {
+        "text": "done"
+      }
+    ],
+    "nextCursor": "page2"
+  },
+  "request.outcome.get": {
+    "ids": [
+      "r"
+    ]
+  },
+  "request.outcome": {
+    "outcomes": [
+      {
+        "id": "r",
+        "how": "cancelled",
+        "cancelReason": "caller_disconnected",
+        "resolvedAtMs": 123
+      }
+    ]
   }
 }

@@ -415,6 +415,15 @@ pub fn open_frame(
     scope: Scope<'_>,
     frame: &Frame,
 ) -> Result<Vec<u8>, EnvelopeError> {
+    open_frame_with_limit(key, scope, frame, MAX_PLAIN_BYTES)
+}
+
+fn open_frame_with_limit(
+    key: &[u8; KEY_LEN],
+    scope: Scope<'_>,
+    frame: &Frame,
+    inflated_limit: usize,
+) -> Result<Vec<u8>, EnvelopeError> {
     if frame.compressed && scope == Scope::Push {
         return Err(EnvelopeError::Malformed);
     }
@@ -426,7 +435,7 @@ pub fn open_frame(
     )
     .ok_or(EnvelopeError::Auth)?;
     if frame.compressed {
-        inflate(&plain, MAX_PLAIN_BYTES)
+        inflate(&plain, inflated_limit)
     } else {
         Ok(plain)
     }
@@ -468,7 +477,8 @@ pub fn seal_plain(
 
 /// Builds the wire bytes for one message, compressed when `compress` is set, the message is at least
 /// [`MIN_COMPRESS_BYTES`] long, it goes on a topic and compressing makes it smaller. What the receiver of such an
-/// envelope must be able to do was agreed in `hello` (`Hello::compression`).
+/// envelope must be able to do was agreed in `hello` (`Hello::compression`). Negotiated Mac request
+/// bodies always use raw DEFLATE, including small views.
 pub fn seal_plain_with(
     key: &[u8; KEY_LEN],
     scope: Scope<'_>,
@@ -493,10 +503,16 @@ pub fn seal_plain_as(
 ) -> Vec<u8> {
     let pt = serde_json::to_vec(plain).expect("plain message serializes");
     let nonce = crypto::random_bytes::<NONCE_LEN>();
-    let packed = if compress_it && scope != Scope::Push {
-        pack_if_worth_it(&pt)
-    } else {
+    let packed = if !compress_it || scope == Scope::Push {
         None
+    } else if matches!(
+        plain.t.as_str(),
+        super::wire::t::REQUEST_NEW | super::wire::t::REQUEST_FULL
+    ) && plain.b["full"] == true
+    {
+        Some(compress(&pt))
+    } else {
+        pack_if_worth_it(&pt)
     };
     let frame = match &packed {
         Some(packed) => seal_frame(key, scope, sender, kid, &nonce, packed, true),
@@ -559,10 +575,56 @@ pub fn open_downlink(
     frame: &Frame,
     deflate: bool,
 ) -> Result<Opened, EnvelopeError> {
+    let scope = Scope::Topic(topic);
     if frame.compressed && !deflate {
         return Err(EnvelopeError::Malformed);
     }
-    open_message(key, Scope::Topic(topic), frame)
+    const ROUTING_OVERHEAD: usize = 1024;
+    let bytes = open_frame_with_limit(key, scope, frame, MAX_PLAIN_BYTES + ROUTING_OVERHEAD)?;
+    if bytes.first() == Some(&BLOB_MARKER) {
+        if frame.compressed {
+            return Err(EnvelopeError::Malformed);
+        }
+        let (head, bytes) = decode_blob(&bytes)?;
+        return Ok(Opened::Blob { head, bytes });
+    }
+    let message: Plain = serde_json::from_slice(&bytes).map_err(|_| EnvelopeError::Malformed)?;
+    let request_message = matches!(
+        message.t.as_str(),
+        super::wire::t::REQUEST_NEW | super::wire::t::REQUEST_FULL
+    );
+    let view = &message.b["request"];
+    let full = message.b["full"].as_bool().unwrap_or(true);
+    if request_message && !full && (!view["ask"].is_null() || !view["confirm"].is_null()) {
+        return Err(EnvelopeError::Malformed);
+    }
+    let inline = request_message && !view.is_null() && full;
+    if inline {
+        if !deflate || !frame.compressed {
+            return Err(EnvelopeError::Malformed);
+        }
+        if frame.ciphertext.len() > super::wire::INLINE_REQUEST_BYTES + ROUTING_OVERHEAD + TAG_LEN {
+            return Err(EnvelopeError::TooLarge);
+        }
+        let supplied = serde_json::to_vec(view).expect("JSON serializes");
+        if supplied.len() > MAX_PLAIN_BYTES
+            || bytes.len().saturating_sub(supplied.len()) > ROUTING_OVERHEAD
+        {
+            return Err(EnvelopeError::TooLarge);
+        }
+        // The sender measures the typed view before putting it in the routing envelope.
+        let request: super::wire::RequestView =
+            serde_json::from_value(view.clone()).map_err(|_| EnvelopeError::Malformed)?;
+        let encoded = serde_json::to_vec(&request).expect("request serializes");
+        if !super::multiplex::view::fits_inline(&encoded)
+            || (supplied.len() != encoded.len() && !super::multiplex::view::fits_inline(&supplied))
+        {
+            return Err(EnvelopeError::TooLarge);
+        }
+    } else if frame.compressed && bytes.len() > MAX_PLAIN_BYTES {
+        return Err(EnvelopeError::TooLarge);
+    }
+    Ok(Opened::Message(message))
 }
 
 /// The plaintext of a blob frame: the marker, the length of the header (u32, big endian), the header, then the bytes.

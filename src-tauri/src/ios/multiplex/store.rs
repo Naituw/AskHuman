@@ -32,6 +32,8 @@ pub struct MacPeer {
     pub created_at_ms: i64,
     pub last_seen_at_ms: i64,
     pub receive_paused: bool,
+    #[serde(default)]
+    pub last_enqueue_seq: u64,
     pub sas_verified_at_ms: Option<i64>,
 }
 
@@ -138,6 +140,33 @@ pub struct PendingUnpair {
     pub packet: Publication,
 }
 
+pub const MAX_OUTCOMES: usize = 500;
+pub const OUTCOME_TTL_DAYS: i64 = 7;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOutcome {
+    #[serde(flatten)]
+    pub result: crate::ios::wire::ResolvedOutcome,
+    pub winner: Option<String>,
+    pub winner_name: Option<String>,
+    pub ordinal: u64,
+    pub winner_device_kind: Option<String>,
+    pub approval_phone_only: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboundSubmission {
+    #[serde(default)]
+    pub enqueue_seq: u64,
+    pub host_id: String,
+    pub msg_type: String,
+    pub body: serde_json::Value,
+    pub created_at_ms: i64,
+    pub timeout_reported: bool,
+}
+
 /// A process can stop between the trust-file commit and deletion from the secret backend.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum RetiredSecret {
@@ -148,6 +177,8 @@ enum RetiredSecret {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MultiplexState {
+    pub outcomes: BTreeMap<String, StoredOutcome>,
+    pub peer_outbox: BTreeMap<String, OutboundSubmission>,
     pub peers: BTreeMap<String, MacPeer>,
     pub invites: BTreeMap<String, InviteRecord>,
     pub joins: BTreeMap<String, JoinRecord>,
@@ -163,6 +194,56 @@ pub struct MultiplexState {
 }
 
 impl MultiplexState {
+    /// Older queues have timestamps but no sequence numbers. Number them on load so
+    /// every subsequent snapshot and replay uses the same per-Origin ordering.
+    fn number_legacy_submissions(&mut self) {
+        let origins: BTreeSet<_> = self
+            .peer_outbox
+            .values()
+            .filter(|op| op.enqueue_seq == 0)
+            .map(|op| op.host_id.clone())
+            .collect();
+        for origin in origins {
+            let Some(peer) = self.peers.get_mut(&origin) else {
+                continue;
+            };
+            let mut pending: Vec<_> = self
+                .peer_outbox
+                .values_mut()
+                .filter(|op| op.host_id == origin)
+                .collect();
+            // The legacy BTreeMap's key breaks ties when two timestamps are identical.
+            pending.sort_by_key(|op| (op.enqueue_seq, op.created_at_ms));
+            for op in pending {
+                peer.last_enqueue_seq += 1;
+                op.enqueue_seq = peer.last_enqueue_seq;
+            }
+        }
+    }
+
+    pub fn record_outcome(&mut self, mut outcome: StoredOutcome) {
+        let now = outcome.result.resolved_at_ms;
+        self.outcomes
+            .retain(|_, item| Self::outcome_fresh(item, now));
+        outcome.ordinal = self.outcomes.values().map(|o| o.ordinal).max().unwrap_or(0) + 1;
+        self.outcomes.insert(outcome.result.id.clone(), outcome);
+        if self.outcomes.len() > MAX_OUTCOMES {
+            let oldest = self
+                .outcomes
+                .values()
+                .min_by_key(|item| item.ordinal)
+                .unwrap()
+                .result
+                .id
+                .clone();
+            self.outcomes.remove(&oldest);
+        }
+    }
+
+    pub fn outcome_fresh(item: &StoredOutcome, now: i64) -> bool {
+        now.saturating_sub(item.result.resolved_at_ms) < OUTCOME_TTL_DAYS * 86_400_000
+    }
+
     pub fn has_paired_macs(&self) -> bool {
         self.peers.values().any(|p| p.state == PeerState::Active)
     }
@@ -215,6 +296,7 @@ impl MultiplexState {
         if self.peers.remove(id).is_none() {
             return false;
         }
+        self.peer_outbox.retain(|_, op| op.host_id != id);
         self.retired_secrets.insert(RetiredSecret::Peer(id.into()));
         true
     }
@@ -282,14 +364,33 @@ impl MultiplexState {
 pub(crate) fn load(dir: &Path) -> Result<MultiplexState, String> {
     let path = dir.join("multiplex_state.json");
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|e| format!("cannot parse {}: {e}", path.display())),
+        Ok(bytes) => {
+            let mut state: MultiplexState = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+            state.number_legacy_submissions();
+            Ok(state)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MultiplexState::default()),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
 }
 
 impl Store {
+    pub fn expire_outcomes(&mut self, now: i64) -> Result<(), String> {
+        if self
+            .mesh
+            .outcomes
+            .values()
+            .any(|o| !MultiplexState::outcome_fresh(o, now))
+        {
+            let mut next = self.mesh.clone();
+            next.outcomes
+                .retain(|_, o| MultiplexState::outcome_fresh(o, now));
+            self.save_mesh(next)?;
+        }
+        Ok(())
+    }
+
     /// Publish the in-memory snapshot only after the private atomic write succeeds.
     pub fn save_mesh(&mut self, next: MultiplexState) -> Result<(), String> {
         self.write_mesh(next)?;
@@ -363,6 +464,7 @@ impl Store {
         if let RetiredSecret::Peer(id) = &secret {
             // Explicitly approved replacement: the old generation must never load partial new keys.
             intent.peers.remove(id);
+            intent.peer_outbox.retain(|_, op| op.host_id != *id);
         }
         intent.retired_secrets.insert(secret);
         self.write_mesh(intent)

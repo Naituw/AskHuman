@@ -20,6 +20,7 @@ enum Terminal {
     Final(ConfirmResult),
     Fallback(ConfirmFallbackReason),
     Cancelled,
+    DaemonStopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum ConfirmTerminalKind {
     Decision(ConfirmResult),
     Fallback(ConfirmFallbackReason),
     Cancelled,
+    DaemonStopped,
 }
 
 /// Two-phase commit hook run for the winning submission only, before the terminal gate is
@@ -178,6 +180,11 @@ impl ConfirmCoordinator {
         self.terminal.try_set(Terminal::Cancelled)
     }
 
+    pub fn daemon_stopped(&self) -> bool {
+        let _submission = self.submit_lock.lock().unwrap();
+        self.terminal.try_set(Terminal::DaemonStopped)
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.terminal.is_set()
     }
@@ -193,6 +200,7 @@ impl ConfirmCoordinator {
         self.terminal.with(|terminal| match terminal {
             Some(Terminal::Final(result)) => Some(ConfirmTerminalKind::Decision(result.clone())),
             Some(Terminal::Fallback(reason)) => Some(ConfirmTerminalKind::Fallback(*reason)),
+            Some(Terminal::DaemonStopped) => Some(ConfirmTerminalKind::DaemonStopped),
             Some(Terminal::Cancelled) => Some(ConfirmTerminalKind::Cancelled),
             None => None,
         })

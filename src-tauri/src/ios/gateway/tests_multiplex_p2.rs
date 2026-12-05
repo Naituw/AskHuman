@@ -1,0 +1,1029 @@
+use super::{
+    requests::{DeliverRequest, Resolution, Sink},
+    test_multiplex::TestMultiplex,
+    testkit::*,
+    *,
+};
+use crate::ios::{multiplex::view, transport::DeliveryAction};
+use serde_json::json;
+
+fn deliver(fx: &Fixture, id: &str, text: &str) -> Arc<FakeAsk> {
+    let (mut ask, mut view) = sample_ask(id);
+    Arc::make_mut(&mut ask).message.text = text.into();
+    view.ask.as_mut().unwrap().message.text = text.into();
+    view.sequence = Some(0);
+    view.agent_key = Some("codex:remote:1".into());
+    let sink = FakeAsk::new();
+    fx.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(sink.clone()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    sink
+}
+
+async fn advance(seconds: u64) {
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
+impl TestMultiplex {
+    async fn ready_pair(&self, origin: &str, peer: &str) {
+        self.pair(origin, peer).await;
+        self.settle_until(|| {
+            self.nodes[peer]
+                .host
+                .remote
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, t, v)| id == &self.nodes[origin].mac_id && t == "online" && v == true)
+        })
+        .await;
+        advance(1).await;
+    }
+
+    fn fault_down(&self, origin: &str, peer: &str, ty: &'static str, action: DeliveryAction) {
+        let dst = &self.nodes[peer].mac_id;
+        let topic = wire::topic_down(USER, dst);
+        let key = self.disk(origin).mesh_peer_keys(dst).unwrap().m2p;
+        self.broker
+            .fault_next_delivery(&format!("mac-{dst}"), action, move |path, bytes| {
+                if path != topic {
+                    return false;
+                }
+                envelope::parse_frame(bytes)
+                    .ok()
+                    .and_then(|f| envelope::open_downlink(&key, path, &f, true).ok())
+                    .is_some_and(|opened| match opened {
+                        Opened::Blob { head, .. } | Opened::Message(head) => head.t == ty,
+                    })
+            });
+    }
+
+    async fn command<M: Msg>(&self, peer: &str, origin: &str, body: &M) {
+        self.mac(peer)
+            .remote_send(&self.nodes[origin].mac_id, body)
+            .await
+            .unwrap();
+    }
+}
+
+#[test]
+fn inline_limits_are_inclusive_and_independent() {
+    use wire::{INLINE_REQUEST_BYTES as packed, MAX_PLAIN_BYTES as plain};
+    for (n, inline) in [(packed - 1, true), (packed, true), (packed + 1, false)] {
+        assert_eq!(view::inline_size(plain, n), inline);
+    }
+    assert!(!view::inline_size(plain + 1, packed - 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn large_compressible_request_survives_a_dropped_and_duplicate_body_chunk() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    net.fault_down(
+        "origin",
+        "peer",
+        mx::RequestBodyChunk::TYPE,
+        DeliveryAction::Drop,
+    );
+    net.fault_down(
+        "origin",
+        "peer",
+        mx::RequestBodyChunk::TYPE,
+        DeliveryAction::Duplicate,
+    );
+    let text = "z".repeat(600 * 1024);
+    assert!(envelope::compress(text.as_bytes()).len() < wire::INLINE_REQUEST_BYTES);
+    deliver(origin, "big", &text);
+    net.settle_until(|| !peer.host.remote_values("body").is_empty())
+        .await;
+    let bodies = peer.host.remote_values("body");
+    assert_eq!(bodies.len(), 1);
+    let view = &bodies[0];
+    assert_eq!(view["ask"]["message"]["text"].as_str(), Some(text.as_str()));
+    assert_eq!(view["ask"]["questions"].as_array().unwrap().len(), 2);
+    assert_eq!(view["sequence"], 0);
+    assert_eq!(view["popupKind"], "ask");
+    assert_eq!(view["agentKey"], "codex:remote:1");
+    let topic = wire::topic_down(USER, &peer.mac_id);
+    let key = net.disk("origin").mesh_peer_keys(&peer.mac_id).unwrap().m2p;
+    let frames = net
+        .broker
+        .trace()
+        .into_iter()
+        .filter(|(t, _)| *t == topic)
+        .filter_map(|(_, b)| {
+            envelope::parse_frame(&b)
+                .ok()
+                .and_then(|f| envelope::open_downlink(&key, &topic, &f, true).ok())
+        })
+        .collect::<Vec<_>>();
+    assert!(frames.iter().any(|o|matches!(o,Opened::Message(p) if p.t==t::REQUEST_NEW && p.b["full"]==false && p.b["request"]["sequence"]==0)));
+    assert!(
+        frames
+            .iter()
+            .filter(|o| matches!(o,Opened::Blob{head,..} if head.t==mx::RequestBodyChunk::TYPE))
+            .count()
+            >= 4
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn note_flags_attachment_references_and_permission_indices_survive_delivery() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let (mut ask, mut view) = sample_ask("note");
+    let raw = Arc::make_mut(&mut ask);
+    raw.r#async = true;
+    raw.quick_reply = false;
+    raw.annotatable = true;
+    raw.away_report = true;
+    let display = view.ask.as_mut().unwrap();
+    display.r#async = true;
+    display.annotatable = true;
+    display.away_report = true;
+    display.message.files.push(
+        serde_json::from_value(json!({
+            "assetId":"picture","name":"p.jpg","mime":"image/jpeg","isImage":true,
+            "size":8,"thumb":"dGh1bWI"
+        }))
+        .unwrap(),
+    );
+    o.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(FakeAsk::new()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    let sink = FakeConfirm::new();
+    o.gateway.deliver(DeliverRequest {
+        view: sample_confirm("permission", o.host.now_ms() + 60_000),
+        ask: None,
+        sink: Sink::Confirm(sink.clone()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    net.settle_until(|| p.host.remote_values("body").len() == 2)
+        .await;
+    let views = p.host.remote_values("body");
+    let note = views.iter().find(|v| v["id"] == "note").unwrap();
+    assert_eq!(note["popupKind"], "note");
+    let ask = &note["ask"];
+    assert_eq!(ask["async"], true);
+    assert_eq!(ask["awayReport"], true);
+    assert_eq!(ask["annotatable"], true);
+    assert_eq!(ask["quickReply"], false);
+    let file = &ask["message"]["files"][0];
+    assert_eq!(file["assetId"], "picture");
+    assert!(file.get("thumb").is_none());
+    let permission = views.iter().find(|v| v["id"] == "permission").unwrap();
+    assert_eq!(permission["popupKind"], "confirm");
+    assert_eq!(permission["confirm"]["choices"][1]["wireIndex"], 2);
+    net.command(
+        "peer",
+        "origin",
+        &wire::ConfirmDecide {
+            client_msg_id: "decision".into(),
+            request_id: "permission".into(),
+            wire_index: Some(2),
+            dismiss: false,
+            input: None,
+        },
+    )
+    .await;
+    net.settle_until(|| !sink.decisions.lock().unwrap().is_empty())
+        .await;
+    assert_eq!(sink.decisions.lock().unwrap()[0].0, 2);
+    assert_eq!(
+        o.gateway.winner_device_kind("permission").await.as_deref(),
+        Some("mac")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn plaintext_boundary_counts_the_view_independently_of_routing_metadata() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let topic = wire::topic_down(USER, &p.mac_id);
+    let key = net.disk("origin").mesh_peer_keys(&p.mac_id).unwrap().m2p;
+    for (id, size) in [
+        ("exact", wire::MAX_PLAIN_BYTES),
+        ("above", wire::MAX_PLAIN_BYTES + 1),
+    ] {
+        let (_, mut raw) = sample_ask(id);
+        raw.sequence = Some(0);
+        raw.agent_key = Some("codex:remote:1".into());
+        let ask = raw.ask.as_mut().unwrap();
+        ask.quick_reply = Some(true);
+        ask.message.text.clear();
+        let text = "x".repeat(size - view::MacView::new(raw).bytes.len());
+        deliver(o, id, &text);
+        net.settle_until(|| {
+            p.host
+                .remote_values("body")
+                .iter()
+                .any(|r| r["id"] == id && r["ask"]["message"]["text"].as_str() == Some(&text))
+        })
+        .await;
+        assert!(net.broker.trace().into_iter().filter(|(t,_)|*t==topic).any(|(_,data)|{
+            envelope::parse_frame(&data).ok().and_then(|f|envelope::open_downlink(&key,&topic,&f,true).ok())
+                .is_some_and(|msg| matches!(msg, Opened::Message(p) if p.t == t::REQUEST_NEW && p.b["request"]["id"] == id && p.b["full"] == (size <= wire::MAX_PLAIN_BYTES)))
+        }));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreground_phone_fallback_ignores_local_typing() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.live_phone().await;
+    fx.host.set_alert_after(600);
+    fx.host.touch_input();
+    deliver(&fx, "fallback", "hi");
+    phone.recv(t::REQUEST_NEW).await;
+    advance(4).await;
+    assert_eq!(fx.pusher.count(), 1);
+    advance(4).await;
+    assert_eq!(fx.pusher.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreground_fallback_and_follow_release_when_the_last_peer_pauses() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    o.host
+        .set_agents(vec![sample_agent("claude:s1", "working")]);
+    o.host.set_alert_after(300);
+    o.host.touch_input();
+    net.nodes["peer"].host.touch_input();
+    net.ready_pair("origin", "peer").await;
+    net.phone("phone", "origin").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let phone = net.phones.get_mut("phone").unwrap();
+    deliver(o, "fallback", "waiting");
+    phone.recv(t::REQUEST_NEW).await;
+    advance(4).await;
+    assert_eq!(o.pusher.count(), 0);
+    p.gateway
+        .mac_set_receive_paused(&o.mac_id, true)
+        .await
+        .unwrap();
+    advance(2).await;
+    assert_eq!(o.pusher.count(), 1);
+    p.gateway
+        .mac_set_receive_paused(&o.mac_id, false)
+        .await
+        .unwrap();
+    advance(2).await;
+    phone
+        .send(&wire::FollowSet {
+            client_msg_id: "follow".into(),
+            agent_key: "claude:s1".into(),
+            on: true,
+        })
+        .await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone.set_presence(true, false).await;
+    o.host.idle_for(400);
+    o.gateway.agent_event(super::tests_agents::turn_end(true));
+    advance(5).await;
+    assert_eq!(o.pusher.count(), 1);
+    p.gateway
+        .mac_set_receive_paused(&o.mac_id, true)
+        .await
+        .unwrap();
+    advance(2).await;
+    assert_eq!(o.pusher.count(), 2);
+    advance(5).await;
+    assert_eq!(o.pusher.count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn per_request_admission_pause_and_seen_control_phone_push() {
+    let mut net = TestMultiplex::new(&["origin", "first", "second"]).await;
+    net.phone("phone", "origin").await;
+    net.phones
+        .get_mut("phone")
+        .unwrap()
+        .set_presence(true, false)
+        .await;
+    let o = &net.nodes["origin"];
+    o.host.set_alert_after(120);
+    o.host.idle_for(150);
+    for name in ["first", "second"] {
+        net.nodes[name].host.touch_input();
+        net.ready_pair("origin", name).await;
+    }
+    for i in 0..30 {
+        let id = format!("r{i}");
+        deliver(o, &id, "Which?");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !o.gateway.has_admitted_mac_peer(&id).await {
+                net.settle().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    deliver(o, "r30", "Which?");
+    net.settle().await;
+    net.settle_until(|| net.nodes["second"].host.remote_values("body").len() == 30)
+        .await;
+    assert_eq!(o.pusher.count(), 1);
+    assert_eq!(o.pusher.last().unwrap().collapse_id, "rq-r30");
+    assert!(!o.gateway.has_admitted_mac_peer("r30").await);
+    assert!(o.gateway.has_admitted_mac_peer("r0").await);
+    net.command(
+        "first",
+        "origin",
+        &wire::RequestSeen {
+            request_id: "r0".into(),
+        },
+    )
+    .await;
+    net.mac("first")
+        .mac_set_receive_paused(&o.mac_id, true)
+        .await
+        .unwrap();
+    advance(1).await;
+    assert_eq!(o.pusher.count(), 1);
+    net.offline("second");
+    advance(1).await;
+    assert_eq!(o.pusher.count(), 30);
+    advance(5).await;
+    assert_eq!(o.pusher.count(), 30);
+    for (topic, payload) in net
+        .broker
+        .trace()
+        .into_iter()
+        .filter(|(t, _)| t.contains("/s/"))
+    {
+        let p: Value = serde_json::from_slice(&payload).unwrap();
+        assert!(
+            p.as_object()
+                .unwrap()
+                .keys()
+                .all(|k| matches!(k.as_str(), "o" | "t" | "r" | "fg" | "e" | "u")),
+            "{topic}: {p}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn activity_expires_or_crosses_the_threshold_and_zero_delay_always_pushes() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.phone("phone", "origin").await;
+    net.phones
+        .get_mut("phone")
+        .unwrap()
+        .set_presence(true, false)
+        .await;
+    let o = &net.nodes["origin"];
+    o.host.set_alert_after(500);
+    net.nodes["peer"].host.touch_input();
+    net.ready_pair("origin", "peer").await;
+    deliver(o, "first", "one");
+    advance(2).await;
+    assert_eq!(o.pusher.count(), 0);
+    let up = wire::topic_up(USER, &o.mac_id);
+    net.broker.drop_publishes_to(&up);
+    advance(92).await;
+    assert_eq!(o.pusher.count(), 1);
+    net.broker.clear_faults();
+    net.nodes["peer"].host.touch_input();
+    advance(61).await;
+    o.host.set_alert_after(70);
+    deliver(o, "second", "two");
+    advance(2).await;
+    assert_eq!(o.pusher.count(), 1);
+    advance(15).await;
+    assert_eq!(o.pusher.count(), 2);
+    net.nodes["peer"].host.touch_input();
+    o.host.touch_input();
+    o.host.set_alert_after(0);
+    deliver(o, "now", "three");
+    advance(1).await;
+    assert_eq!(o.pusher.count(), 3);
+}
+
+struct Approval;
+impl requests::ConfirmSink for Approval {
+    fn decide(&self, _: usize, _: Option<String>) -> Result<bool, String> {
+        panic!("approval crossed the phone audience")
+    }
+    fn winner(&self) -> Option<String> {
+        None
+    }
+    fn surface_lost(&self, _: &str) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_approval_only_reaches_phones_and_rings_a_foreground_phone_once() {
+    let mut net = TestMultiplex::new(&["origin", "other", "claimant"]).await;
+    net.phone("phone", "origin").await;
+    net.nodes["other"].host.touch_input();
+    let o = &net.nodes["origin"];
+    o.host.set_alert_after(300);
+    o.host.touch_input();
+    net.ready_pair("origin", "other").await;
+    net.request("origin", "claimant").await;
+    let exp = o.host.now_ms() + 600_000;
+    o.gateway.deliver(DeliverRequest {
+        view: sample_confirm("private", exp),
+        sink: Sink::PairingApproval(Arc::new(Approval)),
+        assets: vec![],
+        ask: None,
+        deadline_ms: Some(exp),
+    });
+    let new = net
+        .phones
+        .get_mut("phone")
+        .unwrap()
+        .recv_body::<wire::RequestNew>(t::REQUEST_NEW)
+        .await;
+    assert_eq!(new.request.id, "private");
+    net.settle().await;
+    assert_eq!(o.pusher.count(), 1);
+    net.command(
+        "other",
+        "origin",
+        &wire::Resync {
+            stream: "inbox".into(),
+        },
+    )
+    .await;
+    net.command(
+        "other",
+        "origin",
+        &wire::RequestGet {
+            request_id: "private".into(),
+        },
+    )
+    .await;
+    net.command(
+        "other",
+        "origin",
+        &mx::RequestBodyGet {
+            id: "private".into(),
+            offset: None,
+            max_chunks: None,
+        },
+    )
+    .await;
+    net.command(
+        "other",
+        "origin",
+        &wire::ConfirmDecide {
+            client_msg_id: "approval".into(),
+            request_id: "private".into(),
+            wire_index: Some(0),
+            dismiss: false,
+            input: None,
+        },
+    )
+    .await;
+    advance(4).await;
+    let other = &net.nodes["other"].host;
+    assert!(other
+        .remote_values("snapshot")
+        .iter()
+        .all(|s| s["items"].as_array().unwrap().is_empty()));
+    assert!(other.remote_values("body").is_empty());
+    assert!(!o.gateway.has_admitted_mac_peer("private").await);
+    assert_eq!(
+        other.remote_values("error"),
+        [json!({"op":"private","reason":"not_found"})]
+    );
+    assert_eq!(other.remote_values(t::CONFIRM_ACK)[0]["status"], "expired");
+    assert_eq!(o.pusher.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sleeping_peer_recovers_exact_outcomes_after_origin_restarts() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    for id in ["caller", "cancel", "answered"] {
+        deliver(&net.nodes["origin"], id, id);
+    }
+    net.settle_until(|| net.nodes["peer"].host.remote_values("body").len() == 3)
+        .await;
+    net.offline("peer");
+    for (id, resolution) in [
+        (
+            "caller",
+            Resolution::Abandoned {
+                by: "Caller".into(),
+                reason: "caller_disconnected",
+            },
+        ),
+        ("cancel", Resolution::Cancelled("Popup".into())),
+        ("answered", Resolution::AnsweredElsewhere("Slack".into())),
+    ] {
+        net.mac("origin").resolve_and_wait(id, resolution).await;
+    }
+    net.restart("origin").await;
+    net.online("peer").await;
+    net.settle_until(|| net.nodes["peer"].host.remote_values("outcome").len() == 3)
+        .await;
+    let outcomes = net.nodes["peer"].host.remote_values("outcome");
+    assert!(outcomes
+        .iter()
+        .any(|o| o["id"] == "caller" && o["cancelReason"] == "caller_disconnected"));
+    assert!(outcomes
+        .iter()
+        .any(|o| o["id"] == "cancel" && o["cancelReason"] == "user_cancelled"));
+    assert!(outcomes
+        .iter()
+        .any(|o| o["id"] == "answered" && o["how"] == "answeredElsewhere" && o["by"] == "Slack"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let agent = "claude:s1";
+    o.host.set_agents(vec![sample_agent(agent, "working")]);
+    o.host.frames.lock().unwrap().insert(
+        agent.into(),
+        FrameData {
+            sig: "1".into(),
+            frame: json!({"text":"old"}),
+            ended: false,
+        },
+    );
+    net.ready_pair("origin", "peer").await;
+    p.gateway
+        .mac_set_receive_paused(&o.mac_id, true)
+        .await
+        .unwrap();
+    advance(1).await;
+    deliver(o, "silent", "hello");
+    net.fault_down("origin", "peer", t::WATCH_FRAME, DeliveryAction::Hold);
+    let open = wire::WatchOpen {
+        agent_key: agent.into(),
+    };
+    net.command("peer", "origin", &open).await;
+    advance(3).await;
+    assert!(p.host.remote_values(t::WATCH_FRAME).is_empty());
+    o.host.frames.lock().unwrap().insert(
+        agent.into(),
+        FrameData {
+            sig: "2".into(),
+            frame: json!({"text":"new"}),
+            ended: false,
+        },
+    );
+    net.command("peer", "origin", &open).await;
+    advance(3).await;
+    net.broker.release_deliveries();
+    net.settle().await;
+    let frames = p.host.remote_values(t::WATCH_FRAME);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["frame"]["text"], "new");
+    net.command(
+        "peer",
+        "origin",
+        &mx::TranscriptGet {
+            agent_key: agent.into(),
+            cursor: Some("page2".into()),
+            limit: Some(10),
+            op_id: "tr".into(),
+        },
+    )
+    .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::InterjectSend {
+            client_msg_id: "i".into(),
+            agent_key: agent.into(),
+            text: "run tests".into(),
+            files: vec![],
+        },
+    )
+    .await;
+    net.command("peer", "origin", &wire::TaskOptionsGet {})
+        .await;
+    net.settle_until(|| !p.host.remote_values(t::TASK_OPTIONS).is_empty())
+        .await;
+    let skill = wire::SkillOption {
+        name: "origin-only".into(),
+        display_name: None,
+        description: None,
+        scope: crate::agents::skill_catalog::SkillScope::Project,
+    };
+    *o.host.task_skills_reply.lock().unwrap() = TaskSkillsReply {
+        status: "ok".into(),
+        delivery_mode: wire::SkillDeliveryMode::NativeMulti,
+        truncated: false,
+        skills: vec![skill],
+    };
+    net.command(
+        "peer",
+        "origin",
+        &wire::TaskSkillsGet {
+            workspace_id: "ws1".into(),
+            agent_kind: "claude".into(),
+            req_id: "skills".into(),
+            force_reload: None,
+        },
+    )
+    .await;
+    let task=serde_json::from_value::<wire::TaskCreate>(json!({"workspaceId":"ws1","agentKind":"claude","permission":"default","text":"start","clientMsgId":"task","skills":["origin-only"]})).unwrap();
+    net.command("peer", "origin", &task).await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::AwaySet {
+            on: true,
+            note: None,
+            mute_all: Some(true),
+            client_msg_id: "away".into(),
+        },
+    )
+    .await;
+    advance(2).await;
+    assert_eq!(
+        p.host.remote_values(mx::TranscriptPage::TYPE)[0]["events"][0]["cursor"],
+        "page2"
+    );
+    assert_eq!(o.host.interjects.lock().unwrap().len(), 1);
+    assert_eq!(
+        p.host.remote_values(t::TASK_SKILLS)[0]["skills"][0]["name"],
+        "origin-only"
+    );
+    assert_eq!(o.host.launches.lock().unwrap()[0].skills, ["origin-only"]);
+    assert!(p
+        .host
+        .remote_values(t::AWAY_STATE)
+        .iter()
+        .any(|a| a["muteAll"] == true));
+    assert!(p.host.remote_values("body").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_answer_ack_replays_after_peer_restart_without_a_second_decision() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let sink = deliver(&net.nodes["origin"], "ask", "text");
+    net.settle_until(|| !net.nodes["peer"].host.remote_values("body").is_empty())
+        .await;
+    net.fault_down("origin", "peer", t::ANSWER_ACK, DeliveryAction::Drop);
+    let answer = serde_json::from_value::<wire::AnswerSubmit>(
+        json!({"clientMsgId":"answer","requestId":"ask","action":"send","answers":[]}),
+    )
+    .unwrap();
+    net.command("peer", "origin", &answer).await;
+    net.settle_until(|| !sink.results.lock().unwrap().is_empty())
+        .await;
+    assert!(!net.disk("peer").mesh.peer_outbox.is_empty());
+    net.restart("peer").await;
+    net.settle_until(|| net.disk("peer").mesh.peer_outbox.is_empty())
+        .await;
+    assert_eq!(sink.results.lock().unwrap().len(), 1);
+    assert_eq!(
+        net.mac("origin").winner_device_kind("ask").await.as_deref(),
+        Some("mac")
+    );
+    assert_eq!(
+        net.nodes["peer"].host.remote_values(t::ANSWER_ACK)[0]["status"],
+        "accepted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn serialized_mac_views_straddle_the_exact_deflate_boundary() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut state = 42u32;
+    let noise: String = (0..200_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            alphabet[(state & 63) as usize] as char
+        })
+        .collect();
+    let topic = wire::topic_down(USER, &peer.mac_id);
+    let key = net.disk("origin").mesh_peer_keys(&peer.mac_id).unwrap().m2p;
+    // Fixed slices of deterministic noise produce these sizes with the wire compressor.
+    for (id, start, len, target) in [
+        ("below", 1, 173_414, wire::INLINE_REQUEST_BYTES - 1),
+        ("exact", 0, 173_415, wire::INLINE_REQUEST_BYTES),
+        ("above", 0, 173_417, wire::INLINE_REQUEST_BYTES + 1),
+    ] {
+        let (_, mut raw) = sample_ask(id);
+        raw.sequence = Some(0);
+        raw.agent_key = Some("codex:remote:1".into());
+        raw.ask.as_mut().unwrap().quick_reply = Some(true);
+        raw.ask.as_mut().unwrap().message.text = noise[start..start + len].into();
+        let mac = view::MacView::new(raw);
+        assert_eq!(envelope::compress(&mac.bytes).len(), target);
+        if target > wire::INLINE_REQUEST_BYTES {
+            // The outer frame fits the routing allowance, but the view exceeds its own budget.
+            let p = Plain::new(
+                t::REQUEST_NEW,
+                json!({"rev":1,"request":mac.request,"full":true}),
+                0,
+            );
+            let f = envelope::parse_frame(&envelope::seal_plain_as(
+                &key,
+                Scope::Topic(&topic),
+                &origin.mac_id,
+                1,
+                &p,
+                true,
+                Format::Binary,
+            ))
+            .unwrap();
+            assert!(f.ciphertext.len() < wire::INLINE_REQUEST_BYTES + 1024);
+            assert_eq!(
+                envelope::open_downlink(&key, &topic, &f, true),
+                Err(envelope::EnvelopeError::TooLarge)
+            );
+        }
+        deliver(origin, id, &noise[start..start + len]);
+        net.settle_until(|| {
+            peer.host
+                .remote_values("body")
+                .iter()
+                .any(|b| b["id"] == id)
+        })
+        .await;
+        let (compressed, plain) = net
+            .broker
+            .trace()
+            .into_iter()
+            .filter(|(t, _)| *t == topic)
+            .find_map(|(_, b)| {
+                let frame = envelope::parse_frame(&b).ok()?;
+                let Opened::Message(p) =
+                    envelope::open_downlink(&key, &topic, &frame, true).ok()?
+                else {
+                    return None;
+                };
+                (p.t == t::REQUEST_NEW && p.b["request"]["id"] == id)
+                    .then_some((frame.compressed, p))
+            })
+            .unwrap();
+        assert_eq!(plain.b["full"], target <= wire::INLINE_REQUEST_BYTES);
+        if target <= wire::INLINE_REQUEST_BYTES {
+            assert!(compressed);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn changing_epoch_invalidates_previous_activity_and_releases_one_alert() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.phone("phone", "origin").await;
+    net.phones
+        .get_mut("phone")
+        .unwrap()
+        .set_presence(true, false)
+        .await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    o.host.set_alert_after(300);
+    p.host.touch_input();
+    net.ready_pair("origin", "peer").await;
+    deliver(o, "held", "wait");
+    advance(1).await;
+    assert_eq!(o.pusher.count(), 0);
+    let topic = wire::topic_presence(USER, &p.mac_id);
+    let new_epoch = wire::Presence {
+        o: 1,
+        fg: 0,
+        u: None,
+        r: "mac".into(),
+        t: p.host.now_ms() / 1000,
+        e: Some("fresh".into()),
+    };
+    use crate::ios::transport::BrokerTransport;
+    p.transport
+        .publish(&topic, serde_json::to_vec(&new_epoch).unwrap(), true)
+        .await
+        .unwrap();
+    advance(2).await;
+    assert_eq!(o.pusher.count(), 1);
+    assert!(!o.gateway.has_admitted_mac_peer("held").await);
+    advance(4).await;
+    assert_eq!(o.pusher.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_submission_reports_one_timeout_and_commits_on_reconnect() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let sink = deliver(o, "pending", "yes?");
+    net.settle_until(|| !p.host.remote_values("body").is_empty())
+        .await;
+    net.offline("origin");
+    advance(1).await;
+    let answer = serde_json::from_value::<wire::AnswerSubmit>(
+        json!({"clientMsgId":"op","requestId":"pending","action":"send","answers":[]}),
+    )
+    .unwrap();
+    net.command("peer", "origin", &answer).await;
+    advance(35).await;
+    assert_eq!(
+        p.host.remote_values("error"),
+        [json!({"op":"op","reason":"timeout"})]
+    );
+    net.online("origin").await;
+    net.settle_until(|| !p.host.remote_values(t::ANSWER_ACK).is_empty())
+        .await;
+    assert_eq!(sink.results.lock().unwrap().len(), 1);
+    assert!(net.disk("peer").mesh.peer_outbox.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn revision_gap_requests_a_snapshot_and_reconciles_missed_requests() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    net.fault_down("origin", "peer", t::REQUEST_NEW, DeliveryAction::Drop);
+    deliver(o, "missed", "first");
+    deliver(o, "next", "second");
+    net.settle_until(|| p.host.remote_values("body").len() == 2)
+        .await;
+    let bodies = p.host.remote_values("body");
+    assert!(bodies.iter().any(|v| v["id"] == "missed"));
+    assert!(bodies.iter().any(|v| v["id"] == "next"));
+    net.fault_down("origin", "peer", t::REQUEST_RESOLVED, DeliveryAction::Drop);
+    o.gateway
+        .resolve_and_wait(
+            "missed",
+            Resolution::Abandoned {
+                by: "client".into(),
+                reason: "caller_disconnected",
+            },
+        )
+        .await;
+    deliver(o, "third", "after a lost resolution");
+    net.settle_until(|| {
+        p.host
+            .remote_values("outcome")
+            .iter()
+            .any(|o| o["id"] == "missed" && o["cancelReason"] == "caller_disconnected")
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn asset_download_reply_upload_and_todos_use_the_authenticated_origin() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let bytes = vec![73u8; wire::ASSET_CHUNK_BYTES + 17];
+    let hash = crypto::sha256_hex(&bytes);
+    let path = origin.dir.path().join("original.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    let asset_id = crypto::new_id();
+    let source = crate::ios::views::AssetSource {
+        asset_id: asset_id.clone(),
+        path,
+        name: "original.bin".into(),
+        mime: "application/octet-stream".into(),
+        size: bytes.len() as u64,
+        sha256: Some(hash.clone()),
+    };
+    let (ask, view) = sample_ask("with-file");
+    let sink = FakeAsk::new();
+    origin.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(sink.clone()),
+        deadline_ms: None,
+        assets: vec![source],
+    });
+    net.settle_until(|| !peer.host.remote_values("body").is_empty())
+        .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::AssetGet {
+            asset_id: asset_id.clone(),
+            from: 0,
+            count: 1,
+            variant: None,
+        },
+    )
+    .await;
+    let upload = crypto::new_id();
+    net.command(
+        "peer",
+        "origin",
+        &wire::UploadBegin {
+            upload_id: upload.clone(),
+            name: "reply.bin".into(),
+            mime: "application/octet-stream".into(),
+            size: bytes.len() as u64,
+            chunks: 2,
+            sha256: hash.clone(),
+            scope: wire::UploadScope {
+                request_id: Some("with-file".into()),
+                agent_key: None,
+                task_id: None,
+            },
+        },
+    )
+    .await;
+    net.settle_until(|| !peer.host.remote_values(t::UPLOAD_ACK).is_empty())
+        .await;
+    for (index, chunk) in bytes.chunks(wire::ASSET_CHUNK_BYTES).enumerate() {
+        peer.gateway
+            .remote_upload_chunk(&origin.mac_id, &upload, index as u64, chunk.to_vec())
+            .await
+            .unwrap();
+    }
+    net.settle_until(|| {
+        peer.host
+            .remote_values(t::UPLOAD_ACK)
+            .iter()
+            .any(|a| a["status"] == "complete")
+    })
+    .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::TodoListGet {
+            id: "project".into(),
+        },
+    )
+    .await;
+    let op = serde_json::from_value::<wire::TodoOp>(
+        json!({"clientMsgId":"todo","id":"project","op":"add","text":"origin todo"}),
+    )
+    .unwrap();
+    net.command("peer", "origin", &op).await;
+    let answer=serde_json::from_value::<wire::AnswerSubmit>(json!({"clientMsgId":"attach","requestId":"with-file","action":"send","answers":[{"q":0,"files":[upload]}]})).unwrap();
+    net.command("peer", "origin", &answer).await;
+    advance(2).await;
+    assert_eq!(
+        peer.host.remote_values("asset"),
+        [json!({"id":asset_id,"sha256":hash})]
+    );
+    assert_eq!(origin.host.todo_ops.lock().unwrap().len(), 1);
+    assert!(!peer.host.remote_values(t::TODO_LIST).is_empty());
+    let results = sink.results.lock().unwrap();
+    assert_eq!(
+        std::fs::read(&results[0].answers[0].files[0]).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn outcome_ring_keeps_the_latest_500_and_expires_at_seven_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open_with(dir.path().to_owned(), false);
+    let mut next = store.mesh.clone();
+    for i in (0..501).rev() {
+        next.record_outcome(mesh::StoredOutcome {
+            result: wire::ResolvedOutcome {
+                id: i.to_string(),
+                how: "expired".into(),
+                by: None,
+                cancel_reason: None,
+                resolved_at_ms: 1,
+            },
+            winner: None,
+            winner_device_kind: None,
+            winner_name: None,
+            ordinal: 0,
+            approval_phone_only: false,
+        });
+    }
+    assert_eq!(next.outcomes.len(), 500);
+    assert!(!next.outcomes.contains_key("500"));
+    store.save_mesh(next).unwrap();
+    let mut store = Store::open_with(dir.path().to_owned(), false);
+    store.expire_outcomes(7 * 86_400_000).unwrap();
+    assert_eq!(store.mesh.outcomes.len(), 500);
+    store.expire_outcomes(1 + 7 * 86_400_000).unwrap();
+    assert!(Store::open_with(dir.path().to_owned(), false)
+        .mesh
+        .outcomes
+        .is_empty());
+}
+
+#[path = "tests_multiplex_recovery.rs"]
+mod recovery;

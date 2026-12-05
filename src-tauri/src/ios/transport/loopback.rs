@@ -44,6 +44,22 @@ struct BrokerInner {
     disconnect_before: Option<String>,
     fail_subscription: Option<String>,
     reverse_retained: bool,
+    delivery_faults: Vec<DeliveryFault>,
+    held: Vec<(String, TransportEvent)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryAction {
+    Drop,
+    Hold,
+    Duplicate,
+}
+
+type PacketMatch = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
+struct DeliveryFault {
+    recipient: String,
+    matches: PacketMatch,
+    action: DeliveryAction,
 }
 
 /// In-process MQTT broker for tests.
@@ -59,6 +75,32 @@ impl LoopbackBroker {
 
     pub fn fail_next_subscription(&self, fragment: &str) {
         self.inner.lock().unwrap().fail_subscription = Some(fragment.into());
+    }
+
+    pub fn fault_next_delivery(
+        &self,
+        recipient: &str,
+        action: DeliveryAction,
+        matches: impl Fn(&str, &[u8]) -> bool + Send + Sync + 'static,
+    ) {
+        self.inner
+            .lock()
+            .unwrap()
+            .delivery_faults
+            .push(DeliveryFault {
+                recipient: recipient.into(),
+                matches: Box::new(matches),
+                action,
+            });
+    }
+
+    pub fn release_deliveries(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        for (id, packet) in std::mem::take(&mut inner.held) {
+            if let Some(client) = inner.clients.get(&id) {
+                let _ = client.tx.send(packet);
+            }
+        }
     }
 
     pub fn reverse_retained_order(&self) {
@@ -169,13 +211,38 @@ impl LoopbackBroker {
         }
         // Like MQTT, a client sees its own publishes when it subscribed to the topic (the
         // gateway subscribes to `s/+` and therefore sees its own presence).
-        for client in inner.clients.values() {
-            if client.subs.iter().any(|f| topic_matches(f, topic)) {
-                let _ = client.tx.send(TransportEvent::Message {
-                    topic: topic.to_string(),
-                    payload: payload.clone(),
-                    retain: false,
-                });
+        let recipients: Vec<_> = inner
+            .clients
+            .iter()
+            .filter(|(_, client)| client.subs.iter().any(|f| topic_matches(f, topic)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in recipients {
+            Self::deliver_locked(inner, &id, topic, &payload, false);
+        }
+    }
+
+    fn deliver_locked(inner: &mut BrokerInner, id: &str, topic: &str, bytes: &[u8], retain: bool) {
+        let event = TransportEvent::Message {
+            topic: topic.into(),
+            payload: bytes.to_owned(),
+            retain,
+        };
+        let action = inner
+            .delivery_faults
+            .iter()
+            .position(|f| f.recipient == id && (f.matches)(topic, bytes))
+            .map(|i| inner.delivery_faults.remove(i).action);
+        let tx = &inner.clients[id].tx;
+        match action {
+            Some(DeliveryAction::Drop) => {}
+            Some(DeliveryAction::Hold) => inner.held.push((id.into(), event)),
+            Some(DeliveryAction::Duplicate) => {
+                let _ = tx.send(event.clone());
+                let _ = tx.send(event);
+            }
+            None => {
+                let _ = tx.send(event);
             }
         }
     }
@@ -298,11 +365,7 @@ impl BrokerTransport for LoopbackTransport {
             client.subs.push(topic.to_string());
         }
         for (t, payload) in retained {
-            let _ = client.tx.send(TransportEvent::Message {
-                topic: t,
-                payload,
-                retain: true,
-            });
+            LoopbackBroker::deliver_locked(&mut inner, &self.client_id, &t, &payload, true);
         }
         Ok(())
     }

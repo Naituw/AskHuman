@@ -148,6 +148,8 @@ impl RequestEntry {
 /// A structured confirmation entry. Popup/IM transport fields are added independently from Ask so
 /// the existing Ask output/history contract remains untouched while both live in one registry.
 pub struct ConfirmEntry {
+    /// Set only by the registry for a Mac pairing approval.
+    pub approval_phone_only: bool,
     pub development: Option<Box<crate::development::verification::VerificationInfo>>,
     pub request_id: String,
     pub seq: u64,
@@ -351,6 +353,7 @@ pub fn create_internal_confirm(
         draft_key: None,
     };
     let entry = Arc::new(ConfirmEntry {
+        approval_phone_only: false,
         development: None,
         request_id,
         seq: 0,
@@ -895,6 +898,7 @@ impl RequestRegistry {
             (show, self.reserve_sequence())
         };
         let entry = Arc::new(ConfirmEntry {
+            approval_phone_only: false,
             development: task.development,
             request_id: request_id.clone(),
             seq,
@@ -1220,7 +1224,7 @@ impl RequestRegistry {
             entry.cancel.notify_waiters();
         }
         for entry in inner.confirm_by_id.values() {
-            entry.coordinator.cancel();
+            entry.coordinator.daemon_stopped();
             entry.cancel.notify_waiters();
         }
         inner.by_id.len() + inner.confirm_by_id.len()
