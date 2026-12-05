@@ -171,7 +171,7 @@ export function useSettingsSearch(deps: {
         "settings.channels.defaultWidth",
         "settings.channels.defaultHeight",
       ]),
-      // The iOS App card sits right under the popup card; the card itself is the anchor.
+      // The Multi-Device Interconnect (iOS & Mac) card sits right under the popup card; the card itself is the anchor.
       {
         ...e("channel", "settings.channels.ios.title", [
           "settings.channels.ios.desc",
@@ -182,7 +182,39 @@ export function useSettingsSearch(deps: {
           "settings.channels.ios.username",
           "settings.channels.ios.keep.title",
           "settings.channels.ios.testQuestion.send",
+          "settings.channels.ios.mac.title",
+          "settings.channels.ios.mac.inviteButton",
+          "settings.channels.ios.mac.joinTitle",
+          "settings.channels.ios.mac.pause",
         ]),
+        extra: [
+          ...([
+            "settings.channels.ios.desc",
+            "settings.channels.ios.step.broker",
+            "settings.channels.ios.step.app",
+            "settings.channels.ios.step.pair",
+            "settings.channels.ios.host",
+            "settings.channels.ios.username",
+            "settings.channels.ios.keep.title",
+            "settings.channels.ios.testQuestion.send",
+            "settings.channels.ios.mac.title",
+            "settings.channels.ios.mac.inviteButton",
+            "settings.channels.ios.mac.joinTitle",
+            "settings.channels.ios.mac.pause",
+          ].map((k) => t(k))),
+          "iOS App",
+          "iPhone",
+          "Mac",
+          "Multi-Mac",
+          "Interconnect",
+          "Invite",
+          "Pause",
+          "多设备",
+          "互联",
+          "关联 Mac",
+          "邀请",
+          "暂停",
+        ],
         target: "channel-ios",
       },
       e("channel", "settings.channels.feishuTitle", [

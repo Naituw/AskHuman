@@ -170,9 +170,9 @@ describe("useSettingsSearch", () => {
     wrapper.unmount();
   });
   it.each([
-    ["en", ["iphone", "broker host", "keep this mac"]],
-    ["zh", ["iPhone", "保持这台 Mac", "发一条测试问题"]],
-  ] as const)("finds the iOS App card on the Channels tab in %s and anchors on the card itself", async (locale, queries) => {
+    ["en", ["iphone", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"], "Multi-Device Interconnect (iOS & Mac)"],
+    ["zh", ["iPhone", "保持这台 Mac", "发一条测试问题", "多设备", "互联", "邀请", "暂停"], "多设备互联（iOS & Mac）"],
+  ] as const)("finds the Multi-Device Interconnect card on the Channels tab in %s and anchors on the card itself", async (locale, queries, expectedTitle) => {
     i18n.global.locale.value = locale;
     let search!: ReturnType<typeof useSettingsSearch>;
     const activeTab = ref<Tab>("general");
@@ -195,10 +195,10 @@ describe("useSettingsSearch", () => {
         search.searchQuery.value = query;
         await nextTick();
         expect(search.searchResults.value).toContainEqual(
-          expect.objectContaining({ tab: "channel", title: "iOS App", target: "channel-ios" }),
+          expect.objectContaining({ tab: "channel", title: expectedTitle, target: "channel-ios" }),
         );
       }
-      await search.gotoSearchResult(search.searchResults.value.find((entry) => entry.title === "iOS App")!);
+      await search.gotoSearchResult(search.searchResults.value.find((entry) => entry.title === expectedTitle)!);
       expect(activeTab.value).toBe("channel");
       expect(wrapper.get("#channel-ios").classes()).toContain("search-hit-highlight");
       expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });

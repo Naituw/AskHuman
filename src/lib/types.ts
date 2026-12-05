@@ -1597,6 +1597,49 @@ export interface IosTrafficRecord extends IosTraffic {
   updatedAt: number;
 }
 
+export interface IosMacPeer {
+  hostId: string;
+  peerId: string;
+  name: string;
+  alias?: string | null;
+  state: "pendingConfirm" | "active" | string;
+  createdAtMs: number;
+  lastSeenAtMs: number;
+  receivePaused: boolean;
+  sasVerifiedAtMs?: number | null;
+  online: boolean;
+  helloReady: boolean;
+}
+
+export interface IosMacClaim {
+  macId: string;
+  name: string;
+  ek: string;
+  sas: string;
+}
+
+export interface IosMacInvite {
+  ticketId: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  stage: "waiting" | "requested" | "approved" | "rejected" | "expired" | "cancelled" | "contested" | "done" | string;
+  claims: Record<string, IosMacClaim>;
+  selectedClaimId?: string | null;
+}
+
+export interface IosMacJoin {
+  ticketId: string;
+  inviterMacId: string;
+  inviterName: string;
+  inviterEk: string;
+  claimId: string;
+  sas: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  stage: "joining" | "accepted" | "rejected" | "expired" | "cancelled" | "done" | string;
+  reason?: string | null;
+}
+
 export interface IosGatewayState {
   connected: boolean;
   /** `tls` | `wss` | `tcp` */
@@ -1605,6 +1648,9 @@ export interface IosGatewayState {
   macId: string;
   macName: string;
   phones: IosPhone[];
+  macPeers?: IosMacPeer[];
+  macInvites?: IosMacInvite[];
+  macJoins?: IosMacJoin[];
   pairing?: IosPairing;
   traffic?: IosTraffic;
   trafficRecords?: IosTrafficRecord[];
@@ -1622,11 +1668,21 @@ export type IosOp =
   | { op: "pairCancel" }
   | { op: "pairDecision"; ticketId: string; allow: boolean }
   | { op: "revoke"; phoneId: string }
-  | { op: "rename"; phoneId: string; name: string };
+  | { op: "rename"; phoneId: string; name: string }
+  | { op: "macInvite" }
+  | { op: "macInviteCancel"; ticketId: string }
+  | { op: "macJoin"; code: string }
+  | { op: "macJoinCancel"; ticketId: string }
+  | { op: "macDecision"; ticketId: string; claimId: string; allow: boolean }
+  | { op: "macSetReceivePaused"; hostId: string; paused: boolean }
+  | { op: "macRename"; hostId: string; alias: string }
+  | { op: "macRevoke"; hostId: string };
 
 export type IosResult =
   | { kind: "state"; state: IosGatewayState | null }
   | { kind: "pairing"; ticketId: string; code: string; expiresAtMs: number }
+  | { kind: "macInvitation"; ticketId: string; code: string; expiresAtMs: number }
+  | { kind: "macJoinState"; join: IosMacJoin }
   | { kind: "done"; found: boolean };
 
 /** 粘贴 `ahconn1.` 连接串解析出的表单字段。 */

@@ -777,8 +777,18 @@ async fn reconcile_ios_gateway(
         (current, replaced, config)
     };
     match &current {
-        Some(_) => log("iOS gateway started"),
-        None if replaced => log("iOS gateway stopped"),
+        Some(gw) => {
+            log("iOS gateway started");
+            if let Some(gs) = gw.state().await {
+                state.remote.seed_peers(&gs.mac_peers);
+                super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            }
+        }
+        None if replaced => {
+            log("iOS gateway stopped");
+            state.remote.clear_hosts();
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+        }
         None => {}
     }
     // Requests the retired gateway handed back are delivered again by the new one.
@@ -858,14 +868,20 @@ pub(super) async fn handle_ios_op(
         }
         ipc::IosOp::MacSetReceivePaused { host_id, paused } => {
             gateway.mac_set_receive_paused(&host_id, paused).await?;
+            state.remote.set_paused(&host_id, paused);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::MacRename { host_id, alias } => {
             gateway.mac_rename(&host_id, &alias).await?;
+            state.remote.set_name(&host_id, &alias);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::MacRevoke { host_id } => {
             gateway.mac_revoke(&host_id).await?;
+            state.remote.remove_host(&host_id);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::State => unreachable!("handled above"),

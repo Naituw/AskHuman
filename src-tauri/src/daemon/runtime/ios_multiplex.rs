@@ -301,6 +301,7 @@ impl RemoteBridge {
         {
             entry.held.store(false, Ordering::SeqCst);
         }
+        subs::broadcast_tray_state(state);
     }
 
     pub(super) fn body(state: &Arc<ServerState>, host: &str, view: &wire::RequestView) {
@@ -367,6 +368,7 @@ impl RemoteBridge {
                 },
             );
             state.popup_inbox.lock().unwrap().remove(&request.ui_key);
+            subs::broadcast_tray_state(state);
         }
     }
 
@@ -442,10 +444,68 @@ impl RemoteBridge {
     pub(super) fn console_state(state: &Arc<ServerState>) -> DesktopEvent {
         subs::console_state_v7(state)
     }
+    pub(super) fn set_paused(&self, origin: &str, paused: bool) {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .entry(origin.into())
+            .or_default()
+            .paused = paused;
+    }
+    pub(super) fn set_name(&self, origin: &str, name: &str) {
+        if !name.trim().is_empty() {
+            self.inner
+                .lock()
+                .unwrap()
+                .hosts
+                .entry(origin.into())
+                .or_default()
+                .name = name.trim().to_string();
+        }
+    }
+    pub(super) fn seed_peers(&self, peers: &[crate::ios::gateway::MacPeerView]) {
+        let mut inner = self.inner.lock().unwrap();
+        let active_ids: std::collections::HashSet<&str> =
+            peers.iter().map(|p| p.host_id.as_str()).collect();
+        inner.hosts.retain(|id, _| active_ids.contains(id.as_str()));
+        for peer in peers {
+            let h = inner.hosts.entry(peer.host_id.clone()).or_default();
+            h.online = peer.hello_ready;
+            h.name = peer.alias.clone().unwrap_or_else(|| peer.name.clone());
+            h.paused = peer.receive_paused;
+        }
+    }
+    pub(super) fn clear_hosts(&self) {
+        self.inner.lock().unwrap().hosts.clear();
+    }
+    pub(super) fn remove_host(&self, origin: &str) {
+        self.inner.lock().unwrap().hosts.remove(origin);
+    }
+    pub(super) fn tray_peers(&self) -> Vec<ipc::TrayMacPeerInfo> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hosts
+            .iter()
+            .map(|(id, h)| ipc::TrayMacPeerInfo {
+                host_id: id.clone(),
+                name: if h.name.is_empty() {
+                    id.clone()
+                } else {
+                    h.name.clone()
+                },
+                online: h.online,
+                receive_paused: h.paused,
+                away: h.away.as_ref().is_some_and(|a| a.global.is_some()),
+            })
+            .collect()
+    }
     pub(super) fn publish_hosts(state: &Arc<ServerState>) {
         if state.remote.events.receiver_count() > 0 {
             let _ = state.remote.events.send(Self::console_state(state));
         }
+        subs::broadcast_tray_state(state);
     }
     pub(super) fn reply(state: &Arc<ServerState>, r: RemoteReply<'_>) {
         let host = r.origin.to_owned();
@@ -820,6 +880,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
             inner.retained.remove(&key);
         }
         state.popup_inbox.lock().unwrap().remove(&r.ui_key);
+        subs::broadcast_tray_state(state);
         return Ok(());
     }
     let entry = entry.ok_or("waiting for Origin reconciliation")?;

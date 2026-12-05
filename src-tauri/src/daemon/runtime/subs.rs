@@ -201,13 +201,52 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             .session_mode(&crate::daemon::away::sid_key(&a.session_id))
             .map(|mode| mode.as_str().to_string());
     }
+    let mut pending_requests = state.registry.pending_infos();
+    let mut remote_held = 0usize;
+    let mut mirrors = state.registry.mirrors();
+    mirrors.sort_by_key(|e| e.sequence);
+    for entry in mirrors {
+        if !entry.held.load(Ordering::SeqCst) {
+            continue;
+        }
+        remote_held += 1;
+        let mirror = entry.mirror.lock().unwrap();
+        let preview = if !mirror.summary.preview.trim().is_empty() {
+            mirror.summary.preview.trim().to_string()
+        } else {
+            mirror
+                .summary
+                .session_title
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        pending_requests.push(ipc::PendingRequestInfo {
+            id: entry.request.ui_key.clone(),
+            preview,
+            escalated: mirror.summary.escalated,
+            agent_kind: (!mirror.summary.agent.kind.is_empty())
+                .then(|| mirror.summary.agent.kind.clone()),
+            agent_ask: false,
+            host_id: Some(entry.request.target_host.clone()),
+            host_name: Some(mirror.host_name.clone()),
+        });
+    }
+    let mut mac_peers = state.remote.tray_peers();
+    mac_peers.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.host_id.cmp(&b.host_id))
+    });
     ServerMsg::TrayState {
         running: true,
         version: version(),
         uptime_secs: now_secs().saturating_sub(state.started_at),
         // Cards the daemon holds for the user are not waited for by a drain, but they are pending
         // questions all the same: the icon and the list below show them.
-        active_requests: state.registry.in_flight_count(),
+        active_requests: state.registry.in_flight_count() + remote_held,
         im_connections: active_im_connections(state),
         draining: state.draining.load(Ordering::SeqCst),
         agents_working: state.agents.working_count(),
@@ -215,10 +254,11 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
         update_available: u.available,
         update_latest: u.latest_version,
         pending: u.pending,
-        pending_requests: state.registry.pending_infos(),
+        pending_requests,
         agents,
         channel_issues: channel_issue_infos(),
         away: (!away_picture.is_empty()).then_some(away_picture),
+        mac_peers,
     }
 }
 

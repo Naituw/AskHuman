@@ -505,6 +505,24 @@ pub struct PendingRequestInfo {
     /// card, a native Codex question, a development relay or one of the wizard's own checks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_ask: bool,
+    /// Origin Mac host id when this pending request is mirrored from a paired Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// Origin Mac display name when mirrored from a paired Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+}
+
+/// Summary of one paired remote Mac peer shown in the tray menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayMacPeerInfo {
+    pub host_id: String,
+    pub name: String,
+    pub online: bool,
+    pub receive_paused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
 }
 
 /// 一条活动 agent 的菜单栏摘要（D→宿主，托盘「Agent 状态」子菜单用，spec agent-interject D7）。
@@ -1154,6 +1172,9 @@ pub enum ServerMsg {
         /// desktop capsule). Absent while nothing is set (and from an older daemon).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         away: Option<crate::daemon::away::AwaySnapshot>,
+        /// Paired remote Mac peers shown in the tray's Macs submenu.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mac_peers: Vec<TrayMacPeerInfo>,
     },
     /// 聚焦并闪烁某请求的弹窗（daemon→该请求的 GUI Helper）。弹窗进程据此 `set_focus` + 通知前端闪烁。
     FocusPopup {
@@ -1620,6 +1641,8 @@ mod tests {
                 escalated: false,
                 agent_kind: Some("claude".to_string()),
                 agent_ask: true,
+                host_id: None,
+                host_name: None,
             }],
             agents: vec![TrayAgentInfo {
                 session_id: "s1".to_string(),
@@ -1653,6 +1676,7 @@ mod tests {
                 sessions: Vec::new(),
                 escalated_waiting: 1,
             }),
+            mac_peers: Vec::new(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"trayState""#));
@@ -1719,6 +1743,8 @@ mod tests {
             escalated: false,
             agent_kind: None,
             agent_ask: false,
+            host_id: None,
+            host_name: None,
         };
         let value = serde_json::to_value(&plain).unwrap();
         assert!(value.get("agent_kind").is_none());
