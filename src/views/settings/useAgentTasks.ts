@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   agentTaskReadiness,
+  agentTaskTerminalStatus,
   agentTaskTestTerminal,
   agentTaskWorkspaceAdd,
   agentTaskWorkspaceForget,
@@ -12,7 +13,13 @@ import {
   agentTaskWorkspaces,
   openPath,
 } from "../../lib/ipc";
-import type { AgentKind, AgentTaskReadiness, AgentTaskWorkspace } from "../../lib/types";
+import type {
+  AgentKind,
+  AgentTaskReadiness,
+  AgentTaskTerminal,
+  AgentTaskWorkspace,
+  RexSessionMode,
+} from "../../lib/types";
 import { supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
 import type { ReadinessIssue } from "./readiness";
@@ -34,6 +41,7 @@ export function useAgentTasks(core: SettingsCore) {
 
   const taskWorkspaces = ref<AgentTaskWorkspace[]>([]);
   const taskReadiness = ref<AgentTaskReadiness[]>([]);
+  const rexAvailable = ref<boolean | null>(null);
   const taskSettingsBusy = ref(false);
   const taskSettingsMessage = ref("");
   const workspacePanelOpen = ref(false);
@@ -44,6 +52,15 @@ export function useAgentTasks(core: SettingsCore) {
     Promise<AgentTaskReadiness | undefined>
   >();
 
+  async function refreshTerminalStatus() {
+    try {
+      const status = await agentTaskTerminalStatus();
+      rexAvailable.value = status.rexAvailable;
+    } catch {
+      rexAvailable.value = null;
+    }
+  }
+
   async function refreshAgentTaskSettings(scan = false) {
     taskSettingsBusy.value = true;
     taskSettingsMessage.value = "";
@@ -52,6 +69,7 @@ export function useAgentTasks(core: SettingsCore) {
         agentTaskWorkspaces(scan),
         agentTaskReadiness({ force: scan }),
       ]);
+      await refreshTerminalStatus();
     } catch (e) {
       taskSettingsMessage.value = String(e);
     } finally {
@@ -244,6 +262,21 @@ export function useAgentTasks(core: SettingsCore) {
     if (settingsTargetTimer) window.clearTimeout(settingsTargetTimer);
   });
 
+  async function changeAgentTaskTerminal(terminal: AgentTaskTerminal) {
+    if (!config.value) return;
+    if ((config.value.agentTasks.terminal ?? "system") === terminal) return;
+    config.value.agentTasks.terminal = terminal;
+    taskSettingsMessage.value = "";
+    await persist();
+    await refreshTerminalStatus();
+  }
+
+  async function changeRexSessionMode(mode: RexSessionMode) {
+    if (!config.value) return;
+    config.value.agentTasks.rexSessionMode = mode;
+    await persist();
+  }
+
   async function testAgentTaskTerminal() {
     taskSettingsMessage.value = "";
     try {
@@ -257,6 +290,7 @@ export function useAgentTasks(core: SettingsCore) {
   return {
     taskWorkspaces,
     taskReadiness,
+    rexAvailable,
     taskSettingsBusy,
     taskSettingsMessage,
     workspacePanelOpen,
@@ -278,6 +312,8 @@ export function useAgentTasks(core: SettingsCore) {
     settingsTargetHighlight,
     gotoSettingsTarget,
     openReadinessIssue,
+    changeAgentTaskTerminal,
+    changeRexSessionMode,
     testAgentTaskTerminal,
   };
 }

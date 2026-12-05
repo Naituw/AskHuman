@@ -570,4 +570,24 @@ describe("AdvancedTab: cards that belong to one Agent", () => {
     expect(wrapper.findAll(".brand-badge")).toHaveLength(AGENTS.length + 2);
     expect(wrapper.findAll(".agent-card-title")).toHaveLength(2);
   });
+
+  it("lets macOS users switch between Terminal.app and Rex and pick Rex session mode", async () => {
+    const { wrapper, api } = mountTab();
+    await flushPromises();
+
+    const segmented = wrapper.get('[data-testid="agent-task-terminal"]');
+    const buttons = segmented.findAll("button");
+    expect(buttons.map((b) => b.text())).toEqual(["Terminal.app", "Rex"]);
+    expect(wrapper.find('[data-testid="rex-session-mode-row"]').exists()).toBe(false);
+
+    await buttons[1].trigger("click");
+    expect(api.config.value.agentTasks.terminal).toBe("rex");
+    expect(api.persist).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-testid="rex-session-mode-row"]').exists()).toBe(true);
+
+    const select = wrapper.get('[data-testid="rex-session-mode-row"] select');
+    await select.setValue("shared");
+    expect(api.config.value.agentTasks.rexSessionMode).toBe("shared");
+    expect(api.persist).toHaveBeenCalledTimes(2);
+  });
 });

@@ -131,6 +131,16 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
         return Err("directory is unavailable".into());
     }
     #[cfg(target_os = "macos")]
+    {
+        if crate::config::AppConfig::load_without_secrets()
+            .agent_tasks
+            .terminal
+            == crate::config::AgentTaskTerminal::Rex
+        {
+            return crate::integrations::rex::open_directory(path);
+        }
+    }
+    #[cfg(target_os = "macos")]
     let status = Command::new("/usr/bin/open")
         .args(["-a", "Terminal"])
         .arg(path)

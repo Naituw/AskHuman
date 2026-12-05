@@ -649,6 +649,52 @@ fn activate_rex_app() -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn focus_rex_session(
+    rex_bin: &std::path::Path,
+    server: Option<&str>,
+    session_id: &str,
+    window_id: Option<&str>,
+    owner: Option<&str>,
+) -> Result<(), String> {
+    let mut clients = rex_command(rex_bin, server);
+    clients.args(["client", "ls", "--json"]);
+    if let Ok(clients_out) = run_rex_command(clients, "client ls") {
+        if let Some(client_id) = select_rex_macos_client(&clients_out, session_id, owner) {
+            let mut select = rex_command(rex_bin, server);
+            select.args([
+                "-C",
+                &client_id,
+                "do",
+                "session.select",
+                &format!("session_id={session_id}"),
+            ]);
+            if let Some(window_id) = window_id {
+                select.arg(format!("window_id={window_id}"));
+            }
+            if run_rex_command(select, "session.select").is_ok() {
+                return activate_rex_app();
+            }
+        }
+    }
+
+    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected
+    // (or Rex.app may not be open yet). When this is the only session on the server, activating
+    // Rex.app needs no Automation permission. Otherwise use Rex's AppleScript `show`.
+    let mut ls = rex_command(rex_bin, server);
+    ls.args(["ls", "--json"]);
+    if let Ok(ls_out) = run_rex_command(ls, "ls") {
+        if rex_only_session_matches(&ls_out, session_id) {
+            return activate_rex_app();
+        }
+    }
+
+    if run_focus_script(&rex_show_session_script(session_id)).is_ok() {
+        return Ok(());
+    }
+    activate_rex_app()
+}
+
+#[cfg(target_os = "macos")]
 fn focus_rex_terminal(pid: u32) -> Result<(), String> {
     let env = crate::agents::detect::find_process_env_with(pid, "REX_BLOCK")
         .ok_or_else(|| format!("focus terminal: REX_BLOCK is unavailable for process {pid}"))?;
@@ -672,43 +718,13 @@ fn focus_rex_terminal(pid: u32) -> Result<(), String> {
     focus.args(["block", "focus", "-s", &location.session_id, block_id]);
     run_rex_command(focus, "block focus")?;
 
-    let mut clients = rex_command(&rex_bin, server);
-    clients.args(["client", "ls", "--json"]);
-    let clients_out = run_rex_command(clients, "client ls")?;
-    let client_id = select_rex_macos_client(
-        &clients_out,
+    focus_rex_session(
+        &rex_bin,
+        server,
         &location.session_id,
+        location.window_id.as_deref(),
         location.owner.as_deref(),
     )
-    .ok_or_else(|| "focus terminal: no local Rex app client is connected".to_string())?;
-
-    let mut select = rex_command(&rex_bin, server);
-    select.args([
-        "-C",
-        &client_id,
-        "do",
-        "session.select",
-        &format!("session_id={}", location.session_id),
-    ]);
-    if let Some(window_id) = location.window_id.as_deref() {
-        select.arg(format!("window_id={window_id}"));
-    }
-    if run_rex_command(select, "session.select").is_ok() {
-        return activate_rex_app();
-    }
-
-    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected.
-    // When this is the only session on the server, `block focus` already selected the tab and pane
-    // and activating Rex.app needs no Automation permission. Otherwise use Rex's AppleScript `show`.
-    let mut ls = rex_command(&rex_bin, server);
-    ls.args(["ls", "--json"]);
-    if let Ok(ls_out) = run_rex_command(ls, "ls") {
-        if rex_only_session_matches(&ls_out, &location.session_id) {
-            return activate_rex_app();
-        }
-    }
-
-    run_focus_script(&rex_show_session_script(&location.session_id))
 }
 
 #[cfg(test)]

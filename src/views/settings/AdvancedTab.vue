@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Advanced: daemon lifecycle, on-demand IM delivery, Agent task launch, and permission grants.
 // Only the task-launch card is limited to platforms with a supported terminal.
-import { computed } from "vue";
+import { computed, unref } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { useSettingsContext } from "./context";
@@ -24,6 +24,9 @@ const {
   persist,
   changeDaemonLifecycle,
   toggleAgentTasks,
+  rexAvailable,
+  changeAgentTaskTerminal,
+  changeRexSessionMode,
   testAgentTaskTerminal,
   taskSettingsBusy,
   taskSettingsMessage,
@@ -35,6 +38,30 @@ const {
 } = ctx;
 // 父组件仅在 config 加载后渲染本 tab，这里可安全断言非空。
 const config = computed(() => ctx.config.value!);
+const selectedTerminal = computed(() => config.value.agentTasks.terminal ?? "system");
+const rexSessionMode = computed(() => config.value.agentTasks.rexSessionMode ?? "by-workspace");
+const showRexUnavailable = computed(
+  () => !unref(isWindows) && selectedTerminal.value === "rex" && rexAvailable?.value === false,
+);
+
+function selectTerminal(value: "system" | "rex") {
+  if (changeAgentTaskTerminal) {
+    void changeAgentTaskTerminal(value);
+  } else {
+    config.value.agentTasks.terminal = value;
+    void persist();
+  }
+}
+
+function onRexSessionModeChange(event: Event) {
+  const mode = (event.target as HTMLSelectElement).value as "by-workspace" | "shared" | "per-task";
+  if (changeRexSessionMode) {
+    void changeRexSessionMode(mode);
+  } else {
+    config.value.agentTasks.rexSessionMode = mode;
+    void persist();
+  }
+}
 
 // What each Agent still lacks and the state of its row, worked out once per change rather than once
 // per use in the template. The row's state is the backend's verdict (the one the phone acts on), so
@@ -192,6 +219,46 @@ const ISSUE_TEXT: Record<ReadinessIssue, string> = {
         <span class="track"></span>
       </label>
     </div>
+    <hr class="divider" />
+    <div class="row">
+      <span class="label">{{ isWindows ? "Windows Terminal" : t("settings.agentTasks.terminalLabel") }}</span>
+      <span class="spacer"></span>
+      <div v-if="!isWindows" class="segmented" data-testid="agent-task-terminal">
+        <button
+          type="button"
+          :class="{ active: selectedTerminal === 'system' }"
+          @click="selectTerminal('system')"
+        >
+          {{ t("settings.agentTasks.terminalSystemMac") }}
+        </button>
+        <button
+          type="button"
+          :class="{ active: selectedTerminal === 'rex' }"
+          @click="selectTerminal('rex')"
+        >
+          {{ t("settings.agentTasks.terminalRex") }}
+        </button>
+      </div>
+      <button class="btn" type="button" @click="testAgentTaskTerminal">
+        {{ t("settings.agentTasks.testTerminal") }}
+      </button>
+      <button v-if="config.agentTasks.enabled" class="btn" type="button" :disabled="taskSettingsBusy" @click="refreshAgentTaskSettings(true)">
+        {{ t("settings.agentTasks.refresh") }}
+      </button>
+    </div>
+    <p v-if="showRexUnavailable" class="card-desc warn" data-testid="rex-unavailable">
+      {{ t("settings.agentTasks.rexUnavailable") }}
+    </p>
+    <div v-if="!isWindows && selectedTerminal === 'rex'" class="row" data-testid="rex-session-mode-row">
+      <span class="label">{{ t("settings.agentTasks.rexSessionMode") }}</span>
+      <span class="spacer"></span>
+      <select class="select" :value="rexSessionMode" @change="onRexSessionModeChange">
+        <option value="by-workspace">{{ t("settings.agentTasks.rexSessionByWorkspace") }}</option>
+        <option value="shared">{{ t("settings.agentTasks.rexSessionShared") }}</option>
+        <option value="per-task">{{ t("settings.agentTasks.rexSessionPerTask") }}</option>
+      </select>
+    </div>
+    <p v-if="!isWindows" class="card-desc">{{ t("settings.agentTasks.terminalHint") }}</p>
     <template v-if="config.agentTasks.enabled">
       <hr class="divider" />
       <div class="row">
@@ -206,17 +273,6 @@ const ISSUE_TEXT: Record<ReadinessIssue, string> = {
       <p v-if="config.agentTasks.permissionPrompt === 'yolo'" class="result err">
         {{ t("settings.agentTasks.yoloWarning") }}
       </p>
-      <hr class="divider" />
-      <div class="row">
-        <span class="label">{{ isWindows ? "Windows Terminal" : "Terminal.app" }}</span>
-        <span class="spacer"></span>
-        <button class="btn" type="button" @click="testAgentTaskTerminal">
-          {{ t("settings.agentTasks.testTerminal") }}
-        </button>
-        <button class="btn" type="button" :disabled="taskSettingsBusy" @click="refreshAgentTaskSettings(true)">
-          {{ t("settings.agentTasks.refresh") }}
-        </button>
-      </div>
       <hr class="divider" />
       <p class="label">{{ t("settings.agentTasks.readiness") }}</p>
       <div
@@ -313,8 +369,8 @@ const ISSUE_TEXT: Record<ReadinessIssue, string> = {
           {{ t("settings.agentTasks.manageWorkspaces") }}
         </button>
       </div>
-      <p v-if="taskSettingsMessage" class="result">{{ taskSettingsMessage }}</p>
     </template>
+    <p v-if="taskSettingsMessage" class="result">{{ taskSettingsMessage }}</p>
   </div>
 
   <!-- Cursor 任务的 Max 控制（spec cursor-max-control §6）：与 IM 任务开关无关，GUI／iOS 新建任务同样受它管 -->

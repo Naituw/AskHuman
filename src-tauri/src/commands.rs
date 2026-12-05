@@ -2988,6 +2988,20 @@ pub async fn agent_task_readiness(
     .map_err(|e| e.to_string())
 }
 
+/// Status of optional terminal backends shown in Settings → Advanced.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTaskTerminalStatus {
+    pub rex_available: bool,
+}
+
+#[tauri::command]
+pub fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
+    AgentTaskTerminalStatus {
+        rex_available: crate::integrations::rex::is_available(),
+    }
+}
+
 /// Open a harmless platform terminal self-check. It never resolves or starts an Agent binary.
 #[tauri::command]
 pub fn agent_task_test_terminal() -> Result<(), String> {
