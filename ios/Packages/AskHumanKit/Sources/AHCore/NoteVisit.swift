@@ -37,6 +37,12 @@ public struct NoteVisit: Equatable, Sendable {
     public var isLast: Bool { members.count == 1 }
     public var isEmpty: Bool { members.isEmpty }
 
+    /// A live question can make a cached wake or off route interjectable. A refusal stays until reopened.
+    public func wakeRefreshQuestionID(for item: InboxItem) -> String? {
+        guard let ask = item.view?.ask, ask.isNote, ask.noteReplyMode != .interject, item.noteReplyRejection == nil else { return nil }
+        return question?.id
+    }
+
     init(opener: InboxItem, row: RequestPageRow, epoch: UInt64 = 0) {
         self.epoch = epoch
         id = opener.id

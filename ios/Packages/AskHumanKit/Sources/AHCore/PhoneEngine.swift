@@ -182,7 +182,7 @@ public actor PhoneEngine: RemoteBackend {
         }
         for item in store.outboxItems() { outbox[item.clientMsgId] = item }
         for cached in store.cachedRequests() where macs[cached.macId] != nil {
-            var state = RequestInternalState.pending
+            var state = RequestState.pending
             if let entry = outbox.values.filter({ $0.macId == cached.macId && $0.subject == cached.requestId })
                 .max(by: { $0.createdAt < $1.createdAt }) {
                 state = .sending(clientMsgId: entry.clientMsgId, since: entry.createdAt)
@@ -785,16 +785,10 @@ public actor PhoneEngine: RemoteBackend {
         }
         let inbox = listed.compactMap { runtime -> InboxItem? in
             guard let mac = macs[runtime.cached.macId] else { return nil }
-            let state: RequestState
-            switch runtime.state {
-            case .pending: state = .pending
-            case .sending(let id, let since): state = .sending(clientMsgId: id, since: since)
-            case .failed(let id, let reason): state = .failed(clientMsgId: id, reason: reason)
-            }
             return InboxItem(
                 macId: runtime.cached.macId, macName: mac.record.displayName, requestId: runtime.cached.requestId,
                 summary: runtime.cached.summary, view: runtime.cached.view, receivedAt: runtime.cached.receivedAt,
-                unread: runtime.cached.unread, state: state,
+                unread: runtime.cached.unread, state: runtime.state,
                 submissionAction: runtime.state.submissionId.flatMap { outbox[$0]?.body["action"]?.stringValue }
             )
         }.sorted { $0.summary.createdAt > $1.summary.createdAt }
@@ -906,22 +900,9 @@ struct MacRuntime {
     }
 }
 
-enum RequestInternalState: Equatable {
-    case pending
-    case sending(clientMsgId: String, since: Date)
-    case failed(clientMsgId: String, reason: String)
-
-    var submissionId: String? {
-        switch self {
-        case .pending: nil
-        case .sending(let id, _), .failed(let id, _): id
-        }
-    }
-}
-
 struct RequestRuntime {
     var cached: CachedRequest
-    var state: RequestInternalState
+    var state: RequestState
     /// A definite refusal can be retried by hand. It is no longer pending delivery.
     var rejectedNote: AnswerSubmit?
 }

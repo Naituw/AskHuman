@@ -85,15 +85,19 @@ struct RequestScreen: View {
 
     private func canCancel(_ item: InboxItem) -> Bool { item.view?.ask?.isNote == false }
 
-    private struct Opening: Equatable {
+    private struct Opening {
         let id: String
         let canRefreshNote: Bool
+        let wakeQuestionID: String?
     }
 
     private var opening: [Opening] {
-        let cards = store.noteVisit(for: id)?.members ?? [store.item(id: id)].compactMap { $0 }
+        let visit = store.noteVisit(for: id)
+        let cards = visit?.members ?? [store.item(id: id)].compactMap { $0 }
         return cards.map { item in
-            Opening(id: item.id, canRefreshNote: item.view?.ask?.isNote == true && store.state.requestConnection(macId: item.macId) == .ready)
+            Opening(id: item.id,
+                    canRefreshNote: item.view?.ask?.isNote == true && store.state.requestConnection(macId: item.macId) == .ready,
+                    wakeQuestionID: visit?.wakeRefreshQuestionID(for: item))
         }
     }
 
@@ -184,11 +188,20 @@ struct RequestScreen: View {
             if store.removalPrompt == old { store.removalPrompt = nil }
         }
         .background {
-            // Independent tasks keep a new card from refreshing the mode (and clearing a rejection) on its siblings.
+            // Open each card independently. A joining question only refreshes siblings with a cached wake route.
             ForEach(opening, id: \.id) { card in
-                Color.clear.task(id: card) {
-                    if let item = store.item(id: card.id) { await store.opened(item) }
-                }
+                Color.clear
+                    .task(id: card.canRefreshNote) {
+                        if let item = store.item(id: card.id) { await store.opened(item) }
+                    }
+                    .onChange(of: card.wakeQuestionID) { _, questionID in
+                        guard let questionID else { return }
+                        Task {
+                            guard let item = store.item(id: card.id),
+                                  store.noteVisit(for: id)?.wakeRefreshQuestionID(for: item) == questionID else { return }
+                            await store.opened(item)
+                        }
+                    }
             }
             .allowsHitTesting(false)
         }

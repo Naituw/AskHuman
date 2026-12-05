@@ -6,6 +6,65 @@ import AHStore
 
 @MainActor
 final class RequestPageBatchTests: RequestPageTestCase {
+    func testQuestionJoiningOnlyRefreshesCachedWakeNotesWithoutARejection() async throws {
+        var wake = note(1), rejected = note(2)
+        let ordinary = note(3), q = questionCard()
+        wake.view!.ask!.replyMode = "wake"
+        rejected.view!.ask!.replyMode = "wake"
+        rejected.state = .failed(clientMsgId: "refused", reason: "needsWake")
+        await open([wake, rejected, ordinary])
+        form(wake).setText("Keep this reply", question: 0)
+        XCTAssertNil(store.noteVisit?.wakeRefreshQuestionID(for: wake))
+
+        await snapshot([wake, rejected, ordinary, q])
+        let visit = try XCTUnwrap(store.noteVisit)
+        XCTAssertEqual(visit.members.compactMap { visit.wakeRefreshQuestionID(for: $0) }, [q.id])
+        XCTAssertEqual(visit.wakeRefreshQuestionID(for: wake), q.id)
+        form(q).setText("Answer", question: 0)
+        XCTAssertEqual(store.pageSendBlock(capture()), .stopped(id: wake.id, reason: "needsWake"))
+
+        wake.view!.ask!.replyMode = "interject"
+        await snapshot([wake, rejected, ordinary, q])
+        XCTAssertNil(store.noteVisit?.wakeRefreshQuestionID(for: wake))
+        XCTAssertEqual(store.item(id: rejected.id)?.noteReplyRejection, .needsWake)
+        XCTAssertEqual(form(wake).answers[0].text, "Keep this reply")
+        XCTAssertNil(store.pageSendBlock(capture()))
+    }
+
+    func testUnfinishedAddTodoProtectsANoteGroupFromReceiveAll() async throws {
+        let a = note(1), b = note(2)
+        await open([a, b])
+        func row() throws -> RequestPageRow { try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id]) }
+        let original = try row()
+        XCTAssertTrue(store.canReceiveAll(original))
+        store.bindProjectPicker(for: a.id)
+        let picker = try XCTUnwrap(store.projectPicker(for: a.id))
+        picker.beginAdd()
+        picker.addText = "Finish writing this todo"
+        store.inboxPath = []
+
+        let group = try row()
+        XCTAssertTrue(group.hasDraft)
+        XCTAssertFalse(store.canReceiveAll(group))
+        let result = await store.receiveAll(original)
+        XCTAssertEqual(result, .paused)
+        XCTAssertEqual(picker.addText, "Finish writing this todo")
+        await assertSent([])
+    }
+
+    func testArmedDirectiveAloneMarksTheQuestionRowAsADraft() async throws {
+        let q = questionCard()
+        await open([q])
+        let composer = form(q)
+        for directive in [AnswerDirectiveChoice.mute, .away] {
+            composer.directive = directive
+            XCTAssertTrue(store.hasDraft(for: q))
+            XCTAssertTrue(try XCTUnwrap(store.requestPages([q]).rows.first).hasDraft)
+        }
+        composer.directive = nil
+        XCTAssertFalse(store.hasDraft(for: q))
+    }
+
     func testNoteArrivingDuringTheControlsYieldStaysUnreadByTheBatch() async {
         let a = note(1), b = note(2), arrival = note(3)
         await open([a, b], hold: false)

@@ -208,6 +208,62 @@ final class QuestionEnvelopeTests: XCTestCase {
         await q.checkEvents([q.failure("timeout"), q.failure("timeout"), q.finished(.answered)])
     }
 
+    @MainActor
+    func testLostMixedPageCancelReleasesThePageWhileOlderAnswersRemainInTheOutbox() async throws {
+        var question = sampleAsk()
+        question.agentKey = "codex:session"
+        let q = await Fixture(question)
+        let h = q.h
+        let app = AppStore(backend: h.engine, drafts: h.store, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await app.start()
+        let first = try await q.submit()
+        await q.timeOut(first)
+        let second = try await q.submit(text: "Edited")
+        await q.timeOut(second)
+
+        var note = sampleAsk(options: ["Received"])
+        note.agentKey = question.agentKey
+        note.createdAt = question.createdAt - 1
+        note.ask!.isNote = true
+        await h.mac.deliver(note)
+        let noteID = CachedRequest.key(h.mac.macId, note.id)
+        let questionID = CachedRequest.key(h.mac.macId, question.id)
+        let timeout = RequestState.failed(clientMsgId: second.clientMsgId, reason: "timeout")
+        await eventually { app.item(id: noteID)?.view != nil && app.item(id: questionID)?.state == timeout }
+        app.openFromList(noteID)
+        let batch = app.captureRequestPage(try XCTUnwrap(app.noteVisit), intent: .cancel)
+        XCTAssertEqual(batch.ids, [noteID, questionID])
+        var result: RequestPageCancelResult?
+        Task { result = await app.cancelPage(batch) }
+
+        await eventually { h.store.outboxItems().contains { $0.subject == note.id } }
+        let receipt = try XCTUnwrap(h.store.outboxItems().first { $0.subject == note.id })
+        await h.mac.sendDown(AnswerAck(clientMsgId: receipt.id, requestId: note.id, status: "accepted"), to: h.phoneId)
+        await eventually { app.item(id: questionID)?.submissionAction == "cancel" }
+        let third = try XCTUnwrap(app.item(id: questionID)?.state.submissionId)
+        XCTAssertTrue(app.notePageBusy)
+        await h.mac.sendDown(AnswerAck(clientMsgId: third, requestId: question.id, status: "lost"), to: h.phoneId)
+        await eventually("the cancel returns on the fallback snapshot") { result != nil }
+        let pass = try XCTUnwrap(result)
+        XCTAssertEqual(pass.failures, [.init(id: questionID, reason: "timeout")])
+        XCTAssertEqual(pass.survivors?.ids, [questionID])
+        XCTAssertFalse(app.notePageBusy)
+        XCTAssertEqual(app.item(id: questionID)?.state, timeout)
+        XCTAssertEqual(Set(h.store.outboxItems().map(\.id)), [first.clientMsgId, second.clientMsgId])
+
+        h.mac.ignoreAnswers = false
+        let other = sampleAsk()
+        await h.mac.deliver(other)
+        let otherID = CachedRequest.key(h.mac.macId, other.id)
+        await eventually { app.item(id: otherID)?.view != nil }
+        app.openFromList(otherID)
+        let next = app.captureRequestPage(try XCTUnwrap(app.noteVisit), intent: .cancel)
+        let nextPass = await app.cancelPage(next)
+        XCTAssertFalse(nextPass.blockedBeforeStart)
+        XCTAssertNil(nextPass.survivors)
+        XCTAssertEqual(h.mac.answer(for: other.id)?.action, "cancel")
+    }
+
     func testInvalidEditedAnswerRemainsFailedUntilAnOlderAcceptedAck() async throws {
         let q = await Fixture()
         let first = try await q.submit()

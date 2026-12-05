@@ -262,6 +262,8 @@ extension PhoneEngine {
 
     // MARK: user actions
 
+    public func requestState(id: String) -> RequestState? { requests[id]?.state }
+
     /// Takes a request off the lists of the phone until its Mac is back (docs/specs/ios-offline-remove.md). Nothing is
     /// sent, so the Agent keeps waiting; the draft stays where it is; the next inbox snapshot of the Mac brings the
     /// request back if it is still there (`onInboxSnapshot`). Only while the Mac is known to be offline: a request of a
@@ -505,7 +507,7 @@ extension PhoneEngine {
 
     private func failRequest(_ key: String, item: OutboxItem, reason: String) {
         guard let request = requests[key], request.state.submissionId == item.clientMsgId else { return }
-        let failure = RequestInternalState.failed(clientMsgId: item.clientMsgId, reason: reason)
+        let failure = RequestState.failed(clientMsgId: item.clientMsgId, reason: reason)
         guard request.state != failure else { return }
         requests[key]?.state = failure
         emit(.submissionFailed(macId: item.macId, requestId: request.cached.requestId, reason: reason))

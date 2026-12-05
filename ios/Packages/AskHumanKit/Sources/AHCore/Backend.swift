@@ -42,6 +42,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func forgetAll() async
 
     // requests
+    /// The current state of one request, including changes still in the snapshot stream.
+    func requestState(id: String) async -> RequestState?
     /// The request was opened in the UI: clears the unread flag and tells the Mac. For a note, also refreshes its reply mode.
     func markSeen(macId: String, requestId: String) async
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot

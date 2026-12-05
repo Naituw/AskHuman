@@ -576,6 +576,8 @@ public actor MockBackend: RemoteBackend {
 
     // MARK: requests
 
+    public func requestState(id: String) -> RequestState? { state.inbox.first { $0.id == id }?.state }
+
     public func markSeen(macId: String, requestId: String) async {
         guard let index = state.inbox.firstIndex(where: { $0.macId == macId && $0.requestId == requestId }) else { return }
         seen.append(requestId)
