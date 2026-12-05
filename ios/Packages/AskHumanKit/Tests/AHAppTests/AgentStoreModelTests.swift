@@ -98,11 +98,13 @@ final class AgentStoreModelTests: XCTestCase {
         XCTAssertEqual(reopened.agentKind, "codex")
         XCTAssertEqual(reopened.modelId, "gpt-5.1-codex-mini")
         XCTAssertEqual(reopened.effortId, "high")
-        XCTAssertNil(reopened.permissionChoice, "permission still requires a fresh choice")
+        XCTAssertEqual(reopened.permissionChoice, .standard, "permission choice is remembered per Agent")
         store.selectTaskAgent("claude")
         XCTAssertNil(reopened.modelId, "preferences are per Agent")
+        XCTAssertNil(reopened.permissionChoice, "permission preferences are per Agent")
         store.selectTaskAgent("codex")
         XCTAssertEqual(reopened.modelId, "gpt-5.1-codex-mini")
+        XCTAssertEqual(reopened.permissionChoice, .standard)
 
         store.selectTaskMac(MockData.officeMacId)
         await eventually("office Mac choices") {
