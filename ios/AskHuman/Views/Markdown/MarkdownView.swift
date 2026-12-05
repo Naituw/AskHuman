@@ -10,6 +10,8 @@ struct MarkdownView: View {
 
     var body: some View {
         MarkdownBlocks(blocks: MarkdownCache.blocks(for: text), baseFont: baseFont)
+            .id(text)
+            .modifier(WideBlockPresentation())
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in links.request(url) })
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,7 +94,7 @@ private struct MarkdownBlockView: View {
         case .code(let language, let text):
             CodeBlock(language: language, text: text)
         case .table(let table):
-            MarkdownTableView(table: table, baseFont: baseFont)
+            MarkdownTableView(table: table)
         case .image(_, let alt):
             ImagePlaceholder(alt: alt)
         case .rule:
@@ -134,35 +136,84 @@ private struct MarkdownList: View {
 private struct CodeBlock: View {
     let language: String?
     let text: String
+    @Environment(\.expandMarkdownBlock) private var expand
+    @State private var wrapped: Bool
+
+    init(language: String?, text: String) {
+        self.language = language
+        self.text = text
+        _wrapped = State(initialValue: WideBlockHeuristic.shouldDefaultWrap(language: language, text: text))
+    }
+
+    private var code: some View {
+        Text(verbatim: text).font(.system(.footnote, design: .monospaced))
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            code.fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .topTrailing) { BlockCopyButton(label: Text("Copy code")) { text } }
+            VStack(alignment: .leading, spacing: 6) {
+                BlockBar(title: language ?? "", copyLabel: Text("Copy code"), copy: { text }, expand: {
+                    expand(WideBlockItem(.code(language: language, text: text, initialWrap: wrapped)))
+                }) {
+                    Button { wrapped.toggle() } label: {
+                        Text("Wrap").padding(3)
+                            .background(wrapped ? Color(.tertiarySystemFill) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .accessibilityAddTraits(wrapped ? .isSelected : [])
+                }
+                if wrapped {
+                    code.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView(.horizontal) { code.fixedSize() }
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct BlockBar<Mode: View>: View {
+    let title: String
+    let copyLabel: Text
+    let copy: () -> String
+    let expand: () -> Void
+    @ViewBuilder let mode: () -> Mode
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(verbatim: title).lineLimit(1)
+            Spacer(minLength: 2)
+            mode()
+            Button(action: expand) { Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right") }
+            BlockCopyButton(label: copyLabel, text: copy)
+        }
+        .labelStyle(.iconOnly)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .frame(minHeight: 28)
+    }
+}
+
+private struct BlockCopyButton: View {
+    let label: Text
+    let text: () -> String
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(language ?? "").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = text
-                    copied = true
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc").imageScale(.small)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Copy code")
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(text)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                    .padding(.top, 4)
-            }
+        Button {
+            UIPasteboard.general.string = text()
+            copied = true
+        } label: {
+            Label { label } icon: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }.labelStyle(.iconOnly)
         }
-        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))
@@ -173,40 +224,109 @@ private struct CodeBlock: View {
 
 private struct MarkdownTableView: View {
     let table: MarkdownTable
-    let baseFont: Font
+    @Environment(\.expandMarkdownBlock) private var expand
+    @State private var card = false
+    @State private var viewport: CGFloat = 0
+
+    private var markdown: String { WideBlockHeuristic.markdownTable(from: table) }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
-                        cellView(cell, column: column, header: true)
-                    }
-                }
-                .background(Color(.tertiarySystemFill))
-                ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            cellView(cell, column: column, header: false)
-                        }
-                    }
+        if card {
+            controls
+            MarkdownTableCards(table: table)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                MarkdownTableGrid(table: table).fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    controls
+                    ScrollView(.horizontal) { MarkdownTableGrid(table: table, viewport: viewport) }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(.separator), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
-    private func cellView(_ cell: AttributedString, column: Int, header: Bool) -> some View {
-        let alignment = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
-        return Text(cell.withCodeBackground)
-            .font(header ? .subheadline.weight(.semibold) : .subheadline)
-            .multilineTextAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(minWidth: 60, maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
-            .gridColumnAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
+    private var controls: some View {
+        BlockBar(title: String(localized: "\(table.header.count) × \(table.rows.count)"), copyLabel: Text("Copy table"), copy: { markdown }, expand: {
+            expand(WideBlockItem(.table(
+                title: String(localized: "Table"), content: .native(table), initialCard: card
+            )))
+        }) {
+            if !table.rows.isEmpty {
+                Button(card ? String(localized: "Table") : String(localized: "Card")) { card.toggle() }
+                    .accessibilityAddTraits(card ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+struct MarkdownTableGrid: View {
+    let table: MarkdownTable
+    var viewport: CGFloat = 0
+
+    var body: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            row(table.header, header: true)
+            ForEach(table.rows.indices, id: \.self) { index in
+                Divider().gridCellUnsizedAxes(.horizontal)
+                row(table.rows[index], header: false)
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(.separator), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func row(_ cells: [AttributedString], header: Bool) -> some View {
+        GridRow(alignment: .top) {
+            ForEach(cells.indices, id: \.self) { column in
+                let align = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
+                let position: Alignment = align == .leading ? .topLeading : align == .center ? .top : .topTrailing
+                let cell = Text(cells[column].withCodeBackground)
+                    .font(header ? .subheadline.weight(.semibold) : .subheadline)
+                    .multilineTextAlignment(align == .leading ? .leading : align == .center ? .center : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: 64, maxWidth: 240, maxHeight: .infinity, alignment: position)
+                    .background(header ? Color(.secondarySystemBackground) : Color(.systemBackground))
+                if column == 0, viewport > 0, table.header.count >= 3 {
+                    cell.overlay(alignment: .trailing) { Divider() }.visualEffect { content, geometry in
+                        let left = geometry.frame(in: .scrollView(axis: .horizontal)).minX
+                        let pinned = geometry.size.width <= viewport * 0.35 && left < 0
+                        return content.offset(x: pinned ? -left : 0)
+                    }
+                    .zIndex(1)
+                } else {
+                    cell
+                }
+            }
+        }
+    }
+}
+
+struct MarkdownTableCards: View {
+    let table: MarkdownTable
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(table.rows.indices, id: \.self) { index in
+                Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    ForEach(table.rows[index].indices, id: \.self) { column in
+                        GridRow(alignment: .top) {
+                            if table.header.indices.contains(column) {
+                                Text(table.header[column]).foregroundStyle(.secondary)
+                            }
+                            Text(table.rows[index][column].withCodeBackground)
+                        }
+                    }
+                }
+                .font(.subheadline)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 }
 

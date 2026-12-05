@@ -64,13 +64,13 @@ private struct Builder {
         let root = Node(kind: .root, identity: 0)
         for run in source.runs {
             var content = AttributedString(source[run.range])
-            content.presentationIntent = nil
-            if run.inlinePresentationIntent?.contains(.softBreak) == true {
+            content[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] = nil
+            if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.softBreak) == true {
                 // A line break inside a paragraph stays a line break, as on the Mac (markdown-it's
                 // `breaks: true`); Foundation turns it into a space.
                 content = AttributedString("\n")
             }
-            let components = run.presentationIntent?.components.reversed() ?? []
+            let components = run[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self]?.components.reversed() ?? []
             insert(content, under: Array(components), into: root)
         }
         return blocks(of: root.children)
@@ -202,7 +202,7 @@ private struct Builder {
             current = AttributedString()
         }
         for run in content.runs {
-            if let url = run.imageURL {
+            if let url = run[AttributeScopes.FoundationAttributes.ImageURLAttribute.self] {
                 flush()
                 result.append(.image(source: url.absoluteString, alt: String(content[run.range].characters)))
             } else {

@@ -7,6 +7,7 @@
      height    the content's height in points, whenever it changes
      rendered  the content's height once the text is laid out and every diagram is drawn (or given up on)
      copy      the text of a code block whose button was tapped
+     expand    a block to open in the fullscreen reader
      failed    the page cannot be used; the app draws the text itself
    The page has no other way to reach the app. */
 (function () {
@@ -25,7 +26,8 @@
 
   // Words the page shows itself. The app passes them in the phone's language; these are the fallback.
   var DEFAULT_STRINGS = {
-    copy: 'Copy',
+    copy: 'Copy', wrap: 'Wrap', expand: 'Expand', card: 'Card', table: 'Table',
+    code: 'Code', tableSize: '%lld × %lld',
     showSource: 'Show Mermaid source',
     showDiagram: 'Show diagram',
     drawing: 'Rendering diagram\u2026',
@@ -42,23 +44,62 @@
   var CHECK_ICON =
     '<svg class="cc-ico cc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
 
-  function wrapCodeBlock(rendered, isMermaid) {
-    var marker = isMermaid ? ' mermaid-block' : '';
-    var pending = isMermaid ? ' data-mermaid-pending' : '';
-    return '<div class="code-block' + marker + '"' + pending + '>' + rendered +
+  // BMP East_Asian_Width W/F ranges (the ICU character property used by WideBlockHeuristic).
+  // Supplementary CJK already takes two UTF-16 columns. ES5 regular expressions have no EAW property.
+  var wideCharacter = new RegExp('[\u1100-\u115F\u231A-\u231B\u2329-\u232A\u23E9-\u23EC\u23F0\u23F3\u25FD-\u25FE\u2614-\u2615' +
+    '\u2630-\u2637\u2648-\u2653\u267F\u268A-\u268F\u2693\u26A1\u26AA-\u26AB\u26BD-\u26BE\u26C4-\u26C5' +
+    '\u26CE\u26D4\u26EA\u26F2-\u26F3\u26F5\u26FA\u26FD\u2705\u270A-\u270B\u2728\u274C\u274E' +
+    '\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF\u2B1B-\u2B1C\u2B50\u2B55\u2E80-\u2E99\u2E9B-\u2EF3' +
+    '\u2F00-\u2FD5\u2FF0-\u303E\u3041-\u3096\u3099-\u30FF\u3105-\u312F\u3131-\u318E\u3190-\u31E5' +
+    '\u31EF-\u321E\u3220-\u3247\u3250-\uA48C\uA490-\uA4C6\uA960-\uA97C\uAC00-\uD7A3\uF880-\uF881' +
+    '\uF8A1-\uF8D6\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE52\uFE54-\uFE66\uFE68-\uFE6B\uFF01-\uFF60' +
+    '\uFFE0-\uFFE6]', 'g');
+  function shouldDefaultWrap(language, text) {
+    var lang = (language || '').trim().toLowerCase().split(/\s+/, 1)[0];
+    if (lang && !/^(text|txt|plain|plaintext|markdown|md|log|output|prompt|quote|note|doc)$/.test(lang)) return false;
+    if (/[\u2500-\u257f]/.test(text)) return false;
+    var counts = {};
+    var borders = 0;
+    var pipeRows = 0;
+    return !text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).some(function (line) {
+      if (/^\s*\+[-=+]+\+\s*$/.test(line) && ++borders === 2) return true;
+      if (/^\s*\|.*\|\s*$/.test(line) && ++pipeRows === 2) return true;
+      if (line.indexOf('   ') < 0) return false;
+      var columns = line.replace(wideCharacter, '$&$&');
+      var seen = {};
+      var gaps = /\S( {3,})(?=\S)/g;
+      var match;
+      while ((match = gaps.exec(columns))) {
+        var start = gaps.lastIndex;
+        for (var col = start - 2; col <= start + 2; col++) {
+          if (seen[col]) continue;
+          seen[col] = true;
+          counts[col] = (counts[col] || 0) + 1;
+          if (counts[col] === 3) return true;
+        }
+      }
+      return false;
+    });
+  }
+
+  function wrapCodeBlock(rendered, lang, text) {
+    var wrap = shouldDefaultWrap(lang, text);
+    var mermaid = lang === 'mermaid';
+    var classes = 'code-block' + (mermaid ? ' mermaid-block' : '') + (wrap ? ' is-wrapped' : '');
+    return '<div class="' + classes + '" data-lang="' + md.utils.escapeHtml(lang) +
+      '" data-default-wrap="' + wrap + '"' + (mermaid ? ' data-mermaid-pending' : '') + '>' + rendered +
       '<button class="code-copy" type="button" aria-label="' + md.utils.escapeHtml(word('copy')) + '">' +
       COPY_ICON + CHECK_ICON + '</button></div>';
   }
 
   var defaultFence = md.renderer.rules.fence.bind(md.renderer);
   md.renderer.rules.fence = function (tokens, idx, options, env, self) {
-    var rendered = defaultFence(tokens, idx, options, env, self);
-    var lang = (tokens[idx].info.trim().split(/\s+/, 1)[0] || '').toLowerCase();
-    return wrapCodeBlock(rendered, lang === 'mermaid');
+    var lang = tokens[idx].info.trim().toLowerCase().split(/\s+/, 1)[0];
+    return wrapCodeBlock(defaultFence(tokens, idx, options, env, self), lang, tokens[idx].content);
   };
   var defaultCodeBlock = md.renderer.rules.code_block.bind(md.renderer);
   md.renderer.rules.code_block = function (tokens, idx, options, env, self) {
-    return wrapCodeBlock(defaultCodeBlock(tokens, idx, options, env, self), false);
+    return wrapCodeBlock(defaultCodeBlock(tokens, idx, options, env, self), '', tokens[idx].content);
   };
 
   // Pictures are only shown when they are in the text (data: URLs). The page never goes to the network
@@ -74,13 +115,164 @@
     return defaultImage(tokens, idx, options, env, self);
   };
 
-  // A wide table scrolls sideways inside its own box instead of squeezing the columns.
+  // Serialize the inline tokens, which retain Markdown formatting even inside lists and quotes.
   md.renderer.rules.table_open = function (tokens, idx, options, env, self) {
-    return '<div class="table-wrap">' + self.renderToken(tokens, idx, options);
+    var rows = [];
+    var separators = [];
+    var cells;
+    for (var i = idx + 1; tokens[i].type !== 'table_close'; i++) {
+      var token = tokens[i];
+      if (token.type === 'tr_open') cells = [];
+      if (token.type === 'inline') cells.push(token.content.replace(/\|/g, '\\|'));
+      if (token.type === 'th_open') {
+        var align = token.attrGet('style') || '';
+        separators.push(/right/.test(align) ? '---:' : /center/.test(align) ? ':---:' : '---');
+      }
+      if (token.type === 'tr_close') rows.push('| ' + cells.join(' | ') + ' |');
+    }
+    rows.splice(1, 0, '| ' + separators.join(' | ') + ' |');
+    env.tables.push({markdown: rows.join('\n'), lines: tokens[idx].map});
+    return '<div class="table-block"><div class="table-scroll">' + self.renderToken(tokens, idx, options);
   };
   md.renderer.rules.table_close = function (tokens, idx, options, env, self) {
-    return self.renderToken(tokens, idx, options) + '</div>';
+    return self.renderToken(tokens, idx, options) + '</div></div>';
   };
+
+  function blockBar(block, label) {
+    var bar = document.createElement('div');
+    bar.className = 'blk-bar';
+    bar.setAttribute('data-find-skip', '');
+    var caption = document.createElement('span');
+    caption.textContent = label;
+    bar.appendChild(caption);
+    block.insertBefore(bar, block.firstChild);
+    return bar;
+  }
+
+  function button(bar, label, glyph, action) {
+    var el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = glyph || label;
+    el.setAttribute('aria-label', label);
+    el.addEventListener('click', action);
+    bar.appendChild(el);
+    return el;
+  }
+
+  function installWideBlocks(markdownTables, limit) {
+    var codes = [];
+    var tables = [];
+    function installCode(block) {
+      var pre = block.querySelector('pre');
+      var lang = block.dataset.lang;
+      var bar = blockBar(block, lang);
+      function wrapped() { return block.classList.contains('is-wrapped'); }
+      function edges() {
+        pre.classList.toggle('fade-left', !wrapped() && pre.scrollLeft > 1);
+        pre.classList.toggle('fade-right', !wrapped() && pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 1);
+      }
+      var toggle = button(bar, word('wrap'), '', function () {
+        toggle.setAttribute('aria-pressed', block.classList.toggle('is-wrapped'));
+        edges();
+        reportHeight();
+      });
+      toggle.setAttribute('aria-pressed', wrapped());
+      button(bar, word('expand'), '⤢', function () {
+        post('expand', {kind: 'code', title: lang || word('code'), language: lang, text: pre.textContent, wrapped: wrapped()});
+      });
+      button(bar, word('copy'), '', function () { post('copy', pre.textContent); });
+      pre.addEventListener('scroll', edges, {passive: true});
+      codes.push({block: block, pre: pre, edges: edges});
+    }
+    content.querySelectorAll('.code-block:not(.mermaid-block)').forEach(installCode);
+
+    content.querySelectorAll('.table-block').forEach(function (block, index) {
+      var scroll = block.querySelector('.table-scroll');
+      var table = scroll.firstElementChild;
+      // Keep only the clean HTML, before card labels or annotation marks can inflate it.
+      var html = table.outerHTML;
+      var source = markdownTables[index];
+      var headers = Array.prototype.map.call(table.tHead.rows[0].cells, function (th) { return th.textContent; });
+      var body = table.tBodies[0];
+      var rows = body ? body.rows.length : 0;
+      if (body) Array.prototype.forEach.call(body.rows, function (row) {
+        Array.prototype.forEach.call(row.cells, function (td, i) { td.dataset.colLabel = headers[i]; });
+      });
+      block.dataset.cols = headers.length;
+      block.dataset.rows = rows;
+      var size = word('tableSize').replace('%lld', headers.length).replace('%lld', rows);
+      var bar = blockBar(block, size);
+      if (rows > 0) {
+        var toggle = button(bar, word('card'), '', function () {
+          var card = block.classList.toggle('is-card');
+          var next = word(card ? 'table' : 'card');
+          toggle.textContent = next;
+          toggle.setAttribute('aria-label', next);
+          toggle.setAttribute('aria-pressed', card);
+          measureWide();
+        });
+        toggle.setAttribute('aria-pressed', false);
+      }
+      button(bar, word('expand'), '⤢', function () {
+        var payload = {kind: 'table', title: word('table'), cols: headers.length, rows: rows,
+          cardView: block.classList.contains('is-card')};
+        var remaining = limit - payload.title.length - source.markdown.length;
+        if (remaining >= 0) {
+          payload.text = source.markdown;
+          if (html.length <= remaining) payload.html = html;
+        } else {
+          payload.lines = source.lines;
+        }
+        post('expand', payload);
+      });
+      button(bar, word('copy'), '', function () { post('copy', source.markdown); });
+      scroll.addEventListener('scroll', function () {
+        block.classList.toggle('scrolled', scroll.scrollLeft > 1);
+      }, {passive: true});
+      tables.push({block: block, table: table, scroll: scroll, cols: headers.length});
+    });
+
+    // Read natural widths in one layout pass, including blocks already displaying soft wraps.
+    function measureWide() {
+      content.classList.add('measure-unwrapped');
+      var wide = codes.map(function (c) { return c.pre.scrollWidth > c.pre.clientWidth + 1; });
+      var dimensions = tables.map(function (t) {
+        var card = t.block.classList.contains('is-card');
+        var overflow = t.scroll.scrollWidth > t.scroll.clientWidth + 1;
+        return {bar: card || overflow, sticky: !card && overflow && t.cols >= 3 &&
+          t.table.tHead.rows[0].cells[0].getBoundingClientRect().width <= t.scroll.clientWidth * 0.35};
+      });
+      content.classList.remove('measure-unwrapped');
+      codes.forEach(function (c, i) { c.block.classList.toggle('has-bar', wide[i]); });
+      tables.forEach(function (t, i) {
+        t.block.classList.toggle('has-bar', dimensions[i].bar);
+        t.block.classList.toggle('has-sticky-col', dimensions[i].sticky);
+      });
+      codes.forEach(function (c) { c.edges(); });
+      reportHeight();
+    }
+    if (!codes.length && !tables.length && !content.querySelector('.mermaid-block')) return;
+    measureWide();
+    var observer = new ResizeObserver(function (entries) {
+      var changed = false;
+      entries.forEach(function (entry) {
+        if (entry.target.measuredWidth !== entry.contentRect.width) changed = true;
+        entry.target.measuredWidth = entry.contentRect.width;
+      });
+      if (changed) measureWide();
+    });
+    codes.concat(tables).forEach(function (item) { observer.observe(item.block); });
+    tables.forEach(function (t) { observer.observe(t.table); });
+    fitters.push(observer);
+    return function showFailedSource(block, reason) {
+      block.removeAttribute('data-mermaid-pending');
+      block.classList.add('mermaid-error');
+      status(block, reason);
+      installCode(block);
+      observer.observe(block);
+      measureWide();
+    };
+  }
 
   // ---- height ----
   var content = null;
@@ -136,7 +328,9 @@
     if (avail <= 0) return;
     // Shrink to the width, but not below 75% (about 12 px text): wider diagrams scroll sideways.
     var scale = Math.max(Math.min(1, avail / natural.w), 0.75);
-    svg.setAttribute('width', Math.ceil(natural.w * scale));
+    var width = Math.ceil(natural.w * scale);
+    canvas.parentNode.classList.toggle('has-bar', width > avail + 1);
+    svg.setAttribute('width', width);
     svg.setAttribute('height', Math.ceil(natural.h * scale));
     svg.style.maxWidth = 'none';
     reportHeight();
@@ -176,16 +370,20 @@
         fitters.push(ro);
       }
     }
-    var toggle = document.createElement('button');
-    toggle.className = 'mermaid-source-toggle';
-    toggle.type = 'button';
-    toggle.textContent = word('showSource');
-    toggle.addEventListener('click', function () {
+    var bar = blockBar(block, 'Mermaid');
+    var toggle = button(bar, word('showSource'), '', function () {
       var showing = block.classList.toggle('show-source');
-      toggle.textContent = showing ? word('showDiagram') : word('showSource');
+      toggle.textContent = word(showing ? 'showDiagram' : 'showSource');
+      toggle.setAttribute('aria-label', toggle.textContent);
       reportHeight();
     });
-    block.appendChild(toggle);
+    var source = block.querySelector('pre').textContent;
+    button(bar, word('expand'), '⤢', function () {
+      post('expand', {kind: 'mermaid', title: 'Mermaid', text: source, svg: svgText,
+        width: natural.w, height: natural.h});
+    });
+    var copy = button(bar, word('copy'), '', function () { post('copy', source); });
+    copy.innerHTML = COPY_ICON;
     reportHeight();
   }
 
@@ -205,7 +403,7 @@
     settleIfDone(token);
   }
 
-  function renderDiagrams(root, token) {
+  function renderDiagrams(root, token, showFailedSource) {
     var blocks = Array.prototype.slice.call(root.querySelectorAll('.mermaid-block[data-mermaid-pending]'));
     if (!blocks.length) return;
     drawing = blocks.length;
@@ -227,21 +425,21 @@
       blocks.forEach(function (block, index) {
         chain = chain.then(function () {
           if (token !== generation) return null;
-          if (index >= MAX_DIAGRAMS) { status(block, word('tooMany')); return null; }
+          if (index >= MAX_DIAGRAMS) { showFailedSource(block, word('tooMany')); return null; }
           var pre = block.querySelector('pre');
           var source = pre ? pre.textContent || '' : '';
-          if (source.length > MAX_SOURCE) { status(block, word('tooLarge')); return null; }
+          if (source.length > MAX_SOURCE) { showFailedSource(block, word('tooLarge')); return null; }
           diagramSeq += 1;
           return mermaid.render('mmd' + diagramSeq, source).then(function (result) {
             if (token === generation) install(block, result.svg);
-          }, function () {
-            if (token === generation) { status(block, word('failed')); reportHeight(); }
           });
-        }).then(function () { diagramDone(token); }, function () { diagramDone(token); });
+        }).catch(function () {
+          if (token === generation) showFailedSource(block, word('failed'));
+        }).then(function () { diagramDone(token); });
       });
     }, function () {
       if (token !== generation) return;
-      blocks.forEach(function (block) { status(block, word('unavailable')); });
+      blocks.forEach(function (block) { showFailedSource(block, word('unavailable')); });
       reportHeight();
       drawing = 0;
       settleIfDone(token);
@@ -264,8 +462,10 @@
         drawing = 0;
         fitters.forEach(function (ro) { ro.disconnect(); });
         fitters = [];
-        content.innerHTML = md.render(String(source));
-        renderDiagrams(content, generation);
+        var env = {tables: []};
+        content.innerHTML = md.render(String(source), env);
+        var showFailedSource = installWideBlocks(env.tables, options.blockLimit || 1000000);
+        renderDiagrams(content, generation, showFailedSource);
         var token = generation;
         requestAnimationFrame(function () {
           reportHeight();

@@ -7,6 +7,7 @@
   --link: #007aff;
   --code-bg: rgba(120, 120, 128, 0.14);
   --border: rgba(60, 60, 67, 0.29);
+  --surface: #fff;
   --thead-bg: rgba(120, 120, 128, 0.12);
   --quote-border: rgba(60, 60, 67, 0.3);
   --btn-bg: rgba(255, 255, 255, 0.85);
@@ -22,6 +23,7 @@
     --link: #0a84ff;
     --code-bg: rgba(120, 120, 128, 0.28);
     --border: rgba(84, 84, 88, 0.65);
+    --surface: #1c1c1e;
     --thead-bg: rgba(120, 120, 128, 0.24);
     --quote-border: rgba(235, 235, 245, 0.3);
     --btn-bg: rgba(60, 60, 67, 0.85);
@@ -127,37 +129,139 @@ pre code {
 }
 .code-copy .cc-ico { width: 14px; height: 14px; }
 .code-copy .cc-check { display: none; }
-.code-copy.copied { color: var(--link); }
+.code-copy.copied { color: var(--fg); }
 .code-copy.copied .cc-copy { display: none; }
 .code-copy.copied .cc-check { display: block; }
 
-/* A wide table scrolls sideways inside its own box instead of squeezing the columns. */
-.table-wrap {
-  max-width: 100%;
-  overflow-x: auto;
-  margin: 10px 0;
+/* Controls are outside the selectable text. Narrow blocks keep their original silhouette. */
+.blk-bar { display: none; }
+.has-bar > .blk-bar {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px 8px 0 0;
+  border-bottom: 0.5px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 94%, var(--fg));
+  color: var(--fg2);
+  font: -apple-system-caption1;
+  -webkit-user-select: none;
 }
-table {
-  border-collapse: collapse;
-  /* As wide as the content, up to a cap: long cells wrap there, and the box scrolls sideways. */
-  width: max-content;
-  max-width: 34em;
+.blk-bar span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.blk-bar button {
+  color: var(--fg);
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+}
+.blk-bar button[aria-pressed="true"] { background: var(--code-bg); }
+.has-bar > .code-copy { display: none; }
+.has-bar > pre { border-radius: 0 0 8px 8px; }
+.is-wrapped > pre, .is-wrapped > pre code {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.measure-unwrapped .is-wrapped > pre, .measure-unwrapped .is-wrapped > pre code { white-space: pre; }
+pre.fade-left, pre.fade-right {
+  --left-edge: black;
+  --right-edge: black;
+  mask-image: linear-gradient(to right, var(--left-edge), black 14px, black calc(100% - 14px), var(--right-edge));
+}
+pre.fade-left { --left-edge: transparent; }
+pre.fade-right { --right-edge: transparent; }
+
+.table-block { max-width: 100%; margin: 10px 0; }
+.table-scroll { overflow-x: auto; }
+table { border-collapse: separate; border-spacing: 0; width: max-content; }
 th, td {
-  border: 0.5px solid var(--border);
+  box-sizing: border-box;
+  border-right: 0.5px solid var(--border);
+  border-bottom: 0.5px solid var(--border);
   padding: 5px 10px;
   text-align: left;
-  /* Without a floor the auto layout squeezes the short columns of a phone-wide table to one character. */
+  vertical-align: top;
   min-width: 4.5em;
+  max-width: 16em;
+  overflow-wrap: anywhere;
 }
-thead th { background: var(--thead-bg); }
+tr > :first-child { border-left: 0.5px solid var(--border); }
+thead th { border-top: 0.5px solid var(--border); background: var(--thead-bg); }
+td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; }
+.has-sticky-col tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+.has-sticky-col th:first-child { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
+.has-sticky-col.scrolled tr > :first-child { box-shadow: 1px 0 2px var(--border); }
 
-/* Mermaid */
+.table-block.is-card {
+  max-height: 3600px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.is-card .table-scroll { overflow: visible; }
+.is-card table, .is-card tbody { display: block; width: auto; }
+.is-card thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.is-card tbody tr {
+  display: block;
+  margin: 6px 0;
+  border: 0.5px solid var(--border);
+  border-radius: 8px;
+}
+.is-card td {
+  display: flow-root;
+  min-width: 0;
+  max-width: none;
+  --label-width: clamp(4em, 25vw, 9em);
+  padding-left: calc(var(--label-width) + 10px);
+  text-align: start !important;
+  border: none;
+}
+.is-card td + td { border-top: 0.5px solid var(--border); }
+.is-card td::before {
+  content: attr(data-col-label);
+  float: left;
+  box-sizing: border-box;
+  width: var(--label-width);
+  margin-left: calc(0px - var(--label-width));
+  padding-right: 8px;
+  color: var(--fg2);
+}
+/* A diagram that fits needs only the actions, without a caption or sticky bar. */
+.mermaid-rendered:not(.has-bar) > .blk-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  font: -apple-system-caption1;
+}
+.mermaid-rendered:not(.has-bar) > .blk-bar span,
+.mermaid-rendered > .code-copy { display: none; }
+.mermaid-rendered .blk-bar .cc-ico { width: 14px; height: 14px; }
+
 .mermaid-block.mermaid-rendered > pre { display: none; }
 .mermaid-block.mermaid-rendered.show-source > pre { display: block; }
 .mermaid-block.mermaid-rendered.show-source > .mermaid-canvas { display: none; }
-.mermaid-block.mermaid-rendered > .code-copy { display: none; }
-.mermaid-block.mermaid-rendered.show-source > .code-copy { display: inline-flex; }
 .mermaid-canvas {
   overflow-x: auto;
   padding: 8px;
@@ -174,16 +278,6 @@ thead th { background: var(--thead-bg); }
   font-size: 0.8em;
   padding: 6px 2px 0;
 }
-.mermaid-source-toggle {
-  margin-top: 6px;
-  padding: 3px 10px;
-  border: 0.5px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--link);
-  font: -apple-system-footnote;
-}
-
 /* Notes on passages of the text (annotations.js wraps the text nodes in <mark>; the look is the Mac popup's). */
 mark.an-mark {
   color: inherit;

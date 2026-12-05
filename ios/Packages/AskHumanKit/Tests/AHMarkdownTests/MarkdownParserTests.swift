@@ -20,11 +20,11 @@ final class MarkdownParserTests: XCTestCase {
         let blocks = MarkdownParser.parse("Some **bold**, *italic*, `code` and [a link](https://example.com).")
         guard case .paragraph(let paragraph) = blocks.first else { return XCTFail("paragraph") }
         XCTAssertEqual(String(paragraph.characters), "Some bold, italic, code and a link.")
-        let intents = paragraph.runs.compactMap { $0.inlinePresentationIntent }
+        let intents = paragraph.runs.compactMap { $0[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] }
         XCTAssertTrue(intents.contains(.stronglyEmphasized))
         XCTAssertTrue(intents.contains(.emphasized))
         XCTAssertTrue(intents.contains(.code))
-        XCTAssertEqual(paragraph.runs.compactMap(\.link).map(\.absoluteString), ["https://example.com"])
+        XCTAssertEqual(paragraph.runs.compactMap { $0[AttributeScopes.FoundationAttributes.LinkAttribute.self] }.map(\.absoluteString), ["https://example.com"])
     }
 
     func testListsKeepOrderNestingAndStartNumbers() {
