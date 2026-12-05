@@ -658,6 +658,39 @@ pub struct ConfirmView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextUsageView {
+    pub used_tokens: u64,
+    pub window_tokens: u64,
+    /// Rounded percentage remaining (0..=100).
+    pub remaining_percent: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+}
+
+/// Snapshot of the asking session's metadata when the request went out. Additive: older phones
+/// ignore it, and older Macs omit it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSessionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<crate::agents::model_catalog::TaskSpeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Unix milliseconds when this metadata was reported by the Agent, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RequestView {
     pub id: String,
     /// Registry order on the originating Mac. Older peers omit it.
@@ -679,6 +712,10 @@ pub struct RequestView {
     /// (docs/specs/ios-session-history.md S5). Additive: older phones ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key: Option<String>,
+    /// Metadata snapshot of the asking session (model, reasoning, speed, max mode, context,
+    /// workspace). Additive: older phones ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_info: Option<RequestSessionInfo>,
     pub source: String,
     pub content_hash: String,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2396,6 +2433,49 @@ mod tests {
         })
         .unwrap();
         assert_eq!(flagged["escalated"], true);
+    }
+
+    #[test]
+    fn request_session_info_is_additive_and_round_trips() {
+        let legacy: RequestView = serde_json::from_value(serde_json::json!({
+            "id": "r1",
+            "kind": "ask",
+            "createdAt": 1,
+            "agent": {"kind": "codex", "label": "Codex"},
+            "project": {"key": "k", "name": "p"},
+            "source": "Codex",
+            "contentHash": "h"
+        }))
+        .unwrap();
+        assert_eq!(legacy.session_info, None);
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("sessionInfo")
+            .is_none());
+
+        let with_info = RequestView {
+            session_info: Some(RequestSessionInfo {
+                model: Some("GPT-5.4".into()),
+                reasoning: Some("high".into()),
+                speed: Some(crate::agents::model_catalog::TaskSpeed::Fast),
+                max_mode: Some(true),
+                context: Some(ContextUsageView {
+                    used_tokens: 40_000,
+                    window_tokens: 200_000,
+                    remaining_percent: 80,
+                    estimated: true,
+                }),
+                workspace: Some("/Users/w/repo".into()),
+                reported_at: Some(1_700_000_000_000),
+            }),
+            ..legacy
+        };
+        let encoded = serde_json::to_value(&with_info).unwrap();
+        assert_eq!(encoded["sessionInfo"]["model"], "GPT-5.4");
+        assert_eq!(encoded["sessionInfo"]["maxMode"], true);
+        assert_eq!(encoded["sessionInfo"]["context"]["remainingPercent"], 80);
+        let decoded: RequestView = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, with_info);
     }
 
     /// The session history is additive (docs/specs/ios-session-history.md §5.4): the capability bit and the key of the

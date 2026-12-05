@@ -89,6 +89,56 @@ impl SessionRef {
         .await
     }
 
+    /// The session metadata snapshot (model, reasoning, speed, max mode, context, workspace) as
+    /// known when the request is delivered. Never waits longer than `limit`.
+    pub async fn session_info(
+        &self,
+        limit: Duration,
+        fallback_workspace: Option<String>,
+    ) -> Option<crate::ios::wire::RequestSessionInfo> {
+        let session = self.clone();
+        let fallback = fallback_workspace.clone();
+        let fresh = tokio::time::timeout(
+            limit,
+            tokio::task::spawn_blocking(move || {
+                let mut info =
+                    crate::agents::session_info::resolve(session.kind, &session.session_id);
+                if session.kind == AgentKind::Codex {
+                    if let Some(native) = crate::codex_desktop::shared()
+                        .session(&session.session_id)
+                        .filter(|s| s.connected)
+                    {
+                        info.speed = crate::codex_desktop::protocol::turns(&native.state)
+                            .last()
+                            .and_then(|turn| {
+                                match turn["params"]["serviceTierForTurn"]
+                                    .as_str()
+                                    .or_else(|| turn["params"]["serviceTier"].as_str())
+                                {
+                                    Some("fast" | "priority") => {
+                                        Some(crate::agents::model_catalog::TaskSpeed::Fast)
+                                    }
+                                    Some("default") => {
+                                        Some(crate::agents::model_catalog::TaskSpeed::Standard)
+                                    }
+                                    _ => None,
+                                }
+                            });
+                    }
+                }
+                views::session_info_view(&info, fallback.as_deref())
+            }),
+        )
+        .await;
+        match fresh {
+            Ok(Ok(info)) => info,
+            _ => views::session_info_view(
+                &crate::agents::session_info::SessionInfo::default(),
+                fallback_workspace.as_deref(),
+            ),
+        }
+    }
+
     async fn title_with(
         &self,
         limit: Duration,
@@ -175,6 +225,7 @@ impl Channel for IosChannel {
                         .map(|saved| saved.request.created_at_ms as i64)
                 })
                 .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+            let fallback_workspace = Some(origin.project_key().to_string());
             let view = {
                 let request = request.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -187,13 +238,23 @@ impl Channel for IosChannel {
                     None => None,
                 }
             };
-            let (prepared, title) = tokio::join!(view, title);
+            let session_info = async {
+                match &session {
+                    Some(session) => session.session_info(TITLE_WAIT, fallback_workspace).await,
+                    None => views::session_info_view(
+                        &crate::agents::session_info::SessionInfo::default(),
+                        fallback_workspace.as_deref(),
+                    ),
+                }
+            };
+            let (prepared, title, session_info) = tokio::join!(view, title, session_info);
             let Ok(mut built) = prepared else {
                 sink.surface_lost(CHANNEL_ID, "failed to prepare the request");
                 return;
             };
             built.view.session_title = title;
             built.view.agent_key = session.as_ref().map(SessionRef::agent_key);
+            built.view.session_info = session_info;
             if interrupted.load(Ordering::SeqCst) || sink.is_finalizing() {
                 return;
             }
