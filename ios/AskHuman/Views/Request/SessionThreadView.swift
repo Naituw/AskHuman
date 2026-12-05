@@ -242,7 +242,7 @@ private struct SessionExchangeCard: View {
         if exchange.isNote {
             HStack(spacing: 6) {
                 Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
-                Chip(text: "Note", systemImage: "envelope", tint: NoteAppearance.ink)
+                exchange.noteChip
             }
         } else {
             Text(verbatim: header).font(.caption).foregroundStyle(.secondary)
@@ -412,7 +412,7 @@ private struct SessionExchangeCard: View {
 
     /// What VoiceOver reads for the head of the card: when, where, and the message.
     private var headSpoken: String {
-        var parts = exchange.isNote ? [String(localized: "Note"), header] : [header]
+        var parts = exchange.isNote ? [String(localized: exchange.noteTitle), header] : [header]
         if !exchange.message.isEmpty {
             parts.append(exchange.markdown ? MarkdownParser.plainText(exchange.message) : exchange.message)
         }

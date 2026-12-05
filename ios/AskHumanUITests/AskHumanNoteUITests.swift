@@ -246,6 +246,49 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertEqual(head.value as? String, localized("Collapsed", "已折叠"))
     }
 
+    private func launchReportHistory(open: String? = nil) {
+        launch("sessionNotes", open: open, environment: SingletonPageBaseline.environment,
+               extra: ["-AHAwayReportScene", "history"] + (open == nil ? ["-AHTab", "history"] : []))
+    }
+
+    func testHistoryListNamesTheReportAndOrdinaryNote() {
+        launchReportHistory()
+        let report = element("history-row-req-note-group-3")
+        XCTAssertTrue(report.waitForExistence(timeout: 10))
+        XCTAssertTrue(report.label.contains(localized("Away report", "离开汇报")), report.label)
+        let note = element("history-row-req-note-group-2")
+        XCTAssertTrue(note.label.contains(localized("Note", "留言")), note.label)
+        shot("history-list")
+    }
+
+    func testHistoryDetailNamesTheAwayReport() {
+        launchReportHistory()
+        let report = element("history-row-req-note-group-3")
+        XCTAssertTrue(report.waitForExistence(timeout: 10))
+        report.tap()
+        XCTAssertTrue(element("history-note-received").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[localized("Away report", "离开汇报")].isHittable)
+        shot("history-detail")
+    }
+
+    func testSessionThreadNamesTheReportAndOrdinaryNote() {
+        launchReportHistory(open: "req-session-question")
+        let menu = element("request-menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        element("request-menu-session-history").tap()
+        let heads = app.descendants(matching: .any)
+        let report = heads.matching(NSPredicate(format: "label CONTAINS %@", "The timeout review is complete.")).firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 10))
+        XCTAssertTrue(report.label.hasPrefix(localized("Away report.", "离开汇报.")), report.label)
+        let note = heads.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                              localized("Note.", "留言."), "The retry change")).firstMatch
+        XCTAssertTrue(note.exists)
+        // Bring the earlier notes into view alongside the report for comparison.
+        app.scrollViews.firstMatch.swipeDown(velocity: .slow)
+        shot("session-thread")
+    }
+
     func testAcknowledgingANoteShowsReceivedInLocalHistory() {
         launch("notes", open: "req-note-interject")
         action("Received", "已收到").tap()

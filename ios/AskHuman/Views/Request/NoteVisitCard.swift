@@ -96,7 +96,7 @@ struct NoteVisitCard: View {
 
     private var header: some View {
         HStack {
-            Chip(text: ask.noteLabel, systemImage: ask.noteSymbol, tint: ask.noteInk, fill: ask.noteChipFill)
+            ask.noteChip
             Text(verbatim: item.noteTime).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("note-card-time-\(item.requestId)")
             Spacer()

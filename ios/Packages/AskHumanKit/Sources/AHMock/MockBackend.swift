@@ -380,7 +380,15 @@ public actor MockBackend: RemoteBackend {
         }
         #if DEBUG
         if let value = UserDefaults.standard.string(forKey: "AHAwayReportScene"), let scene = MockData.ReportScene(rawValue: value) {
-            initial.inbox = MockData.awayReportInbox(scene, now: date)
+            let inbox = MockData.awayReportInbox(scene, now: date)
+            if scene == .history {
+                let question = inbox.last!
+                initial.inbox = [question]
+                entries = MockData.reportHistory(Array(inbox.dropLast()))
+                sessionHistories[question.view!.agentKey!] = entries.map(MockData.reportExchange)
+            } else {
+                initial.inbox = inbox
+            }
         }
         #endif
         if summariesOnly {
@@ -400,7 +408,7 @@ public actor MockBackend: RemoteBackend {
         #endif
         state = initial
         if scenario == .sessionHistory { sessionHistories = MockData.sessionHistories(now: date) }
-        if scenario == .sessionNotes { sessionHistories = [MockData.notesSessionKey: MockData.sessionNoteExchanges(now: date)] }
+        if scenario == .sessionNotes { sessionHistories[MockData.notesSessionKey] = MockData.sessionNoteExchanges(now: date) }
         if scenario == .historyPictures { sessionHistories = MockData.sessionHistories(now: date, withPictures: true) }
         if scenario == .previews { failingOriginals = [MockData.flakyOriginalAssetId] }
         let sample = MockData.todoSample(now: date)
