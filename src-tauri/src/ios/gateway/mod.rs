@@ -69,7 +69,7 @@ use crate::daemon::away::{AwayOp, SessionSetting};
 use assets::Uploads;
 pub use hostapi::{
     AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, StagedFile, TaskChoices,
-    TaskLaunch, TodoApplied, TodoChoices, TodoPick,
+    TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -168,6 +168,15 @@ pub trait Host: Send + Sync + 'static {
     /// Todos of the project a workspace belongs to.
     async fn task_todos(&self, _workspace: &str) -> TodoChoices {
         TodoChoices::default()
+    }
+    /// Skills available for the workspace and current launch route.
+    async fn task_skills(
+        &self,
+        _workspace: &str,
+        _agent_kind: &str,
+        _force_reload: bool,
+    ) -> TaskSkillsReply {
+        TaskSkillsReply::failed()
     }
     /// Starts the Agent in a new terminal window. `Err` carries a short reason for the phone.
     async fn task_create(&self, _launch: TaskLaunch) -> Result<(), String> {
@@ -1423,6 +1432,10 @@ impl Actor {
             t::TASK_TODOS_GET => {
                 let get = body!(wire::TaskTodosGet);
                 self.on_task_todos_get(phone_id, &get.workspace_id);
+            }
+            t::TASK_SKILLS_GET => {
+                let get = body!(wire::TaskSkillsGet);
+                self.on_task_skills_get(phone_id, plain.i, get);
             }
             t::TASK_CREATE => {
                 let create = body!(wire::TaskCreate);

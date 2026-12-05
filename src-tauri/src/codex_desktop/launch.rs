@@ -99,6 +99,11 @@ pub fn catalog_runtime(
     }
 }
 
+/// Where to look for disk skills if the catalog runtime is unavailable.
+pub fn catalog_home() -> PathBuf {
+    runtime::data_home(&crate::config::AppConfig::load_without_secrets().codex_desktop)
+}
+
 fn cli_unavailable_reason(
     binary: bool,
     integrated: bool,

@@ -4,12 +4,12 @@
 
 use super::*;
 use crate::agents::model_catalog::ModelChoice;
+use crate::agents::skill_catalog::{
+    compose_task_prompt, compose_terminal_task, derive_clean_title, SkillEntry,
+};
 use crate::codex_desktop::LaunchTarget;
 use crate::integrations::agent_launch::{self, LaunchPermission, LaunchRecord, LaunchSource};
 use crate::todos::TodoEntry;
-
-/// Longest task text, in characters (the limit of the IM input card).
-pub(super) const MAX_TASK_CHARS: usize = 3000;
 
 /// Why creating a task is not possible right now. Each surface words it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,21 +61,21 @@ pub(super) fn resolve_task_input(
     todo: Option<&TodoEntry>,
     input: Option<&str>,
 ) -> Result<String, String> {
+    resolve_task_body(todo, input, false)
+}
+
+pub(super) fn resolve_task_body(
+    todo: Option<&TodoEntry>,
+    input: Option<&str>,
+    has_skills: bool,
+) -> Result<String, String> {
     let input = input.unwrap_or_default().trim();
     let task = match todo {
         Some(todo) if input.is_empty() => todo.text.trim().to_string(),
         Some(todo) => format!("{}\n\n{input}", todo.text.trim()),
         None => input.to_string(),
     };
-    if task.is_empty() {
-        return Err("Task must not be empty".into());
-    }
-    if task.contains('\0') {
-        return Err("Task must not contain NUL characters".into());
-    }
-    if task.chars().count() > MAX_TASK_CHARS {
-        return Err("Task exceeds 3000 characters".into());
-    }
+    agent_launch::validate_task_body(&task, has_skills)?;
     Ok(task)
 }
 
@@ -92,6 +92,7 @@ pub(super) struct TaskSpec {
     pub permission: LaunchPermission,
     pub target: Option<LaunchTarget>,
     pub task: String,
+    pub skills: Vec<SkillEntry>,
     /// `(project key, entry)` of the TODO the task comes from; taken off the list once started.
     pub todo: Option<(String, TodoEntry)>,
     /// The model and effort picked for the task; the default leaves both to the Agent. Callers
@@ -136,6 +137,7 @@ struct CursorDesktopTask {
     permission: &'static str,
     id: String,
     model: Option<String>,
+    title: Option<String>,
     allow_max: bool,
 }
 
@@ -149,6 +151,7 @@ async fn start_cursor_desktop(task: CursorDesktopTask) -> Result<serde_json::Val
         permission,
         id,
         model,
+        title,
         allow_max,
     } = task;
     let planned = {
@@ -172,7 +175,7 @@ async fn start_cursor_desktop(task: CursorDesktopTask) -> Result<serde_json::Val
         id,
         model,
         allow_max,
-        title: None,
+        title,
         dry_run: false,
     })
     .await
@@ -187,6 +190,7 @@ struct AntigravityDesktopTask {
     permission: &'static str,
     id: String,
     model: Option<String>,
+    title: Option<String>,
 }
 
 /// Creates the task in the Antigravity App through the folder's sidecar. The answer carries the
@@ -201,7 +205,7 @@ async fn start_antigravity_desktop(
             permission: task.permission.into(),
             id: task.id,
             model: task.model,
-            title: None,
+            title: task.title,
             dry_run: false,
         },
     ))
@@ -276,6 +280,7 @@ pub(super) async fn start_task(
         permission,
         target,
         task,
+        skills,
         todo,
         choice,
         allow_max,
@@ -302,8 +307,11 @@ pub(super) async fn start_task(
             let _ = crate::todos::take(project, std::slice::from_ref(&todo.id));
         }
     };
-    let target = crate::codex_desktop::resolve_launch(kind, Some(&delivery_request_id), target)
-        .map_err(StartError::Message)?;
+    let target = match target {
+        Some(target) => target,
+        None => crate::codex_desktop::resolve_launch(kind, Some(&delivery_request_id), None)
+            .map_err(StartError::Message)?,
+    };
 
     if target == LaunchTarget::Desktop {
         if !delivery.warnings.is_empty() {
@@ -313,13 +321,15 @@ pub(super) async fn start_task(
             LaunchPermission::AgentDefault => "agent-default",
             LaunchPermission::Yolo => "yolo",
         };
+        let title = derive_clean_title(&task, &skills);
         if kind == AgentKind::Antigravity {
             let answer = start_antigravity_desktop(AntigravityDesktopTask {
                 workspace: workspace.clone(),
-                text: agent_launch::task_with_attachments(&task, &delivery.files, &[]),
+                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
                 permission,
                 id: delivery_request_id.clone(),
                 model: choice.model,
+                title,
             })
             .await?;
             if let Some(session_id) = answer["sessionId"].as_str() {
@@ -331,10 +341,11 @@ pub(super) async fn start_task(
         if kind == AgentKind::Cursor {
             let answer = start_cursor_desktop(CursorDesktopTask {
                 workspace,
-                text: agent_launch::task_with_attachments(&task, &delivery.files, &[]),
+                text: compose_task_prompt(kind, target, &skills, &task, &delivery.files, &[]),
                 permission,
                 id: delivery_request_id.clone(),
                 model: choice.model,
+                title,
                 allow_max,
             })
             .await?;
@@ -344,13 +355,14 @@ pub(super) async fn start_task(
         let answer = crate::codex_desktop::shared()
             .execute(crate::codex_desktop::Operation::Create {
                 cwd: workspace,
-                text: task,
+                text: compose_task_prompt(kind, target, &skills, &task, &[], &[]),
                 files: delivery.files,
                 permission: permission.into(),
                 id: delivery_request_id.clone(),
                 model: choice.model,
                 effort: choice.effort,
                 speed: choice.speed,
+                skills: skills.iter().map(Into::into).collect(),
             })
             .await
             .map_err(StartError::Message)?;
@@ -367,12 +379,13 @@ pub(super) async fn start_task(
         return Ok(Started::Desktop(answer));
     }
 
+    let prompt = compose_terminal_task(kind, &skills, task, &mut delivery);
     let record = match agent_launch::create_record_with_options(
         source,
         std::path::Path::new(&workspace),
         kind,
         permission,
-        &task,
+        &prompt,
         &delivery.files,
         &delivery.warnings,
         &choice,
@@ -412,6 +425,19 @@ pub(super) async fn start_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_body_allows_skill_only_and_counts_unicode_scalars() {
+        assert_eq!(resolve_task_body(None, None, true).unwrap(), "");
+        assert!(resolve_task_body(None, Some(" "), false)
+            .unwrap_err()
+            .contains("empty"));
+        let body = "👋".repeat(3000);
+        assert_eq!(resolve_task_body(None, Some(&body), true).unwrap(), body);
+        assert!(resolve_task_body(None, Some(&(body + "a")), true)
+            .unwrap_err()
+            .contains("3000"));
+    }
 
     #[test]
     fn the_gate_reports_the_first_problem_in_settings_order() {

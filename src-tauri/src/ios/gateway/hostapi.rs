@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::ios::wire::{TaskOptions, TodoList, TodoOption};
+use crate::ios::wire::{SkillDeliveryMode, SkillOption, TaskOptions, TodoList, TodoOption};
 
 /// One Watch frame as the daemon computes it.
 #[derive(Debug, Clone)]
@@ -80,6 +80,26 @@ impl TaskChoices {
     }
 }
 
+/// The catalog result for a workspace and Agent.
+#[derive(Debug, Clone)]
+pub struct TaskSkillsReply {
+    pub status: String,
+    pub delivery_mode: SkillDeliveryMode,
+    pub truncated: bool,
+    pub skills: Vec<SkillOption>,
+}
+
+impl TaskSkillsReply {
+    pub fn failed() -> Self {
+        Self {
+            status: "failed".into(),
+            delivery_mode: SkillDeliveryMode::NativeMulti,
+            truncated: false,
+            skills: Vec::new(),
+        }
+    }
+}
+
 /// A validated `task.create`.
 #[derive(Debug, Clone)]
 pub struct TaskLaunch {
@@ -95,6 +115,7 @@ pub struct TaskLaunch {
     pub permission: String,
     pub todo_id: Option<String>,
     pub text: String,
+    pub skills: Vec<String>,
     /// A model id the phone picked; `None` leaves it to the Agent. Well-formed, but not yet
     /// matched against the Agent's catalog: the host does that.
     pub model: Option<String>,

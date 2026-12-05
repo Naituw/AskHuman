@@ -10,17 +10,18 @@ use sha2::{Digest, Sha256};
 
 use super::ios_agents::agent_key;
 use super::task_launch::{
-    resolve_task_input, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
+    resolve_task_body, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
 };
 use super::*;
 use crate::agents::model_catalog::cache::{CatalogCache, CATALOG_TTL, FAILURE_RETRY};
 use crate::agents::model_catalog::source::{self, CatalogSource};
 use crate::agents::model_catalog::{resolve_choice, AgentCatalog, ModelChoice};
-use crate::codex_desktop::LaunchTarget;
+use crate::agents::skill_catalog;
+use crate::codex_desktop::{self, LaunchTarget};
 use crate::config::AgentTaskPermission;
 use crate::integrations::agent_launch::{self, AgentReadiness, LaunchPermission, LaunchRecord};
 use crate::integrations::agent_start::{self, LaunchStatuses};
-use crate::ios::gateway::{TaskChoices, TaskLaunch, TodoChoices};
+use crate::ios::gateway::{TaskChoices, TaskLaunch, TaskSkillsReply, TodoChoices};
 use crate::ios::wire::{
     AgentOption, DefaultModel, ModelOption, TaskOptions, TodoOption, WorkspaceOption,
 };
@@ -29,8 +30,10 @@ use crate::ios::wire::{
 const TODO_PREVIEW_CHARS: usize = 600;
 /// Leave room for the message wrapper below the 512 KiB plaintext limit.
 const TODO_OPTIONS_BYTES_BUDGET: usize = 480 * 1024;
-/// Longest reason text passed through to the phone.
+/// Longest readiness reason sent to the phone.
 const REASON_MAX_CHARS: usize = 160;
+/// The phone's maximum wait for skill discovery. A late load can still fill the shared cache.
+const SKILLS_CATALOG_WAIT: Duration = Duration::from_secs(4);
 /// How long `task.options` waits for an Agent's model list the first time it is asked for. A
 /// list that is later than this fills the cache for the next ask; the phone shows "Default" only
 /// until then.
@@ -463,6 +466,30 @@ fn todo_choices(entries: Vec<crate::todos::TodoEntry>) -> TodoChoices {
     }
 }
 
+pub(super) async fn skills(
+    workspace: &str,
+    agent_kind: &str,
+    force_reload: bool,
+) -> TaskSkillsReply {
+    let Some(kind) = AgentKind::parse(agent_kind) else {
+        return TaskSkillsReply::failed();
+    };
+    let workspace = PathBuf::from(workspace);
+    let load = tokio::task::spawn_blocking(move || {
+        let route = codex_desktop::resolve_launch(kind, None, None)?;
+        skill_catalog::list_task_skills(kind, route, &workspace, force_reload)
+    });
+    match tokio::time::timeout(SKILLS_CATALOG_WAIT, load).await {
+        Ok(Ok(Ok(catalog))) => TaskSkillsReply {
+            status: "ok".into(),
+            delivery_mode: catalog.delivery_mode,
+            truncated: catalog.truncated,
+            skills: catalog.skills,
+        },
+        _ => TaskSkillsReply::failed(),
+    }
+}
+
 /// The permission a launch will use, or `None` when the phone asked for something the Mac's
 /// setting no longer allows (the phone's options are stale).
 fn effective_permission(
@@ -577,43 +604,54 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     if !Path::new(&launch.workspace).is_dir() {
         return Err("workspaceGone".into());
     }
-    // A model or effort the phone picked is matched against the Agent's own list below; for that
-    // the list's source is read from the same probe that says whether the Agent can start.
+    // The catalog and the launcher must use the same route.
     let wanted = ModelChoice {
         speed: launch.speed,
         ..ModelChoice::new(launch.model.clone(), launch.effort.clone())
     };
     let want_source = !wanted.is_default();
-    let (ready, source) = tokio::task::spawn_blocking(move || {
+    let (route, source) = tokio::task::spawn_blocking(move || {
         let readiness = agent_launch::readiness(kind);
-        // Whether a task can start is the one rule every surface shares; where its model list
-        // comes from depends on the route a Codex task would take.
-        let ready = agent_start::startable_now(&readiness);
-        if kind == AgentKind::Codex {
-            let runtime = crate::codex_desktop::launch_status(false)
-                .target
-                .filter(|_| want_source)
-                .and_then(|target| {
-                    crate::codex_desktop::catalog_runtime(target, readiness.executable.as_deref())
-                });
-            (ready, catalog_source(kind, None, runtime.as_ref()))
-        } else {
-            // Cursor's list of models is the CLI's whichever route the task takes.
-            let source = catalog_source(kind, readiness.executable.as_deref(), None);
-            (ready, source)
+        if !readiness.launch_supported
+            || (!matches!(
+                kind,
+                AgentKind::Codex | AgentKind::Cursor | AgentKind::Antigravity
+            ) && !readiness.ready)
+        {
+            return Err("agentNotReady");
         }
+        let route = codex_desktop::resolve_launch(kind, None, None).map_err(|_| "agentNotReady")?;
+        let source = want_source
+            .then(|| {
+                let executable = readiness.executable.as_deref();
+                let runtime = (kind == AgentKind::Codex)
+                    .then(|| codex_desktop::catalog_runtime(route, executable))
+                    .flatten();
+                // Cursor's model list comes from the CLI for both routes.
+                catalog_source(kind, executable, runtime.as_ref())
+            })
+            .flatten();
+        Ok((route, source))
     })
     .await
-    .unwrap_or((false, None));
-    if !ready {
-        return Err("agentNotReady".into());
-    }
+    .map_err(|_| "agentNotReady")??;
     let permission = effective_permission(
         config.agent_tasks.permission_prompt,
         kind,
         &launch.permission,
     )
     .ok_or("permissionChanged")?;
+    let skills = if launch.skills.is_empty() {
+        Vec::new()
+    } else {
+        let workspace = launch.workspace.clone();
+        let names = launch.skills;
+        tokio::task::spawn_blocking(move || {
+            skill_catalog::resolve_selected_skills(kind, route, Path::new(&workspace), &names)
+        })
+        .await
+        .map_err(|_| "skillUnavailable")??
+    };
     let project = crate::project::detect_from(Path::new(&launch.workspace));
     let todo = match launch.todo_id.as_deref() {
         Some(id) => Some(
@@ -624,7 +662,8 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         ),
         None => None,
     };
-    let task = resolve_task_input(todo.as_ref(), Some(&launch.text)).map_err(|_| "invalid")?;
+    let task = resolve_task_body(todo.as_ref(), Some(&launch.text), !skills.is_empty())
+        .map_err(|_| "invalid")?;
     // The last check: it may wait for the Agent's own model list. The launch carries what that
     // list resolved the pick to, not what the phone wrote.
     if wanted.speed.is_some() {
@@ -663,8 +702,9 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         workspace: launch.workspace,
         kind,
         permission,
-        target: None,
+        target: Some(route),
         task,
+        skills,
         todo: todo.map(|todo| (project, todo)),
         // Resolved against the Agent's model list above; a default pick stays default.
         choice,
@@ -685,7 +725,11 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
             }
             Ok(())
         }
-        Err(StartError::Message(message)) => Err(clip(&message, REASON_MAX_CHARS)),
+        Err(StartError::Message(message)) => {
+            // Desktop errors can contain local paths, including Todo attachments.
+            log(&format!("ios: task launch failed: {message}"));
+            Err(String::new())
+        }
         Err(StartError::MaxRequired(_)) => Err(agent_launch::MaxRequired::REASON.into()),
         Err(StartError::Terminal(error)) => {
             log(&format!("ios: task launch failed: {error:#}"));
@@ -700,6 +744,41 @@ mod model_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn task_skills_list_uses_the_shared_caps_and_omits_local_paths() {
+        let workspace = tempfile::tempdir().unwrap();
+        let commands = workspace.path().join(".claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        let description = "界".repeat(161);
+        for index in 0..201 {
+            std::fs::write(
+                commands.join(format!("p3-skill-{index:03}.md")),
+                format!("---\ndescription: {description}\n---\nRun the checks."),
+            )
+            .unwrap();
+        }
+        let reply = skills(workspace.path().to_str().unwrap(), "claude", true).await;
+        assert_eq!(reply.status, "ok");
+        assert_eq!(
+            reply.delivery_mode,
+            crate::ios::wire::SkillDeliveryMode::FirstNativeRestGuided
+        );
+        assert!(reply.truncated);
+        assert_eq!(reply.skills.len(), 200);
+        assert_eq!(
+            serde_json::to_value(&reply.skills[0]).unwrap(),
+            serde_json::json!({
+                "name": "p3-skill-000",
+                "scope": "project",
+                "description": "界".repeat(160),
+            })
+        );
+
+        let unknown = skills(workspace.path().to_str().unwrap(), "unknown", false).await;
+        assert_eq!(unknown.status, "failed");
+        assert!(unknown.skills.is_empty());
+    }
 
     fn todo_entry(index: usize, text: &str) -> crate::todos::TodoEntry {
         crate::todos::TodoEntry {
@@ -728,7 +807,7 @@ mod tests {
         // The id the phone selects still resolves to the complete stored task.
         let selected = &choices.todos[14];
         let entry = entries.iter().find(|todo| todo.id == selected.id).unwrap();
-        let resolved = resolve_task_input(Some(entry), Some("also verify it")).unwrap();
+        let resolved = resolve_task_body(Some(entry), Some("also verify it"), false).unwrap();
         assert!(resolved.contains("task 14"));
         assert!(resolved.contains("also verify it"));
     }

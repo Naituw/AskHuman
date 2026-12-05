@@ -3,10 +3,10 @@
 pub(crate) mod actions;
 mod launch;
 pub use launch::{
-    available, catalog_runtime, integration_enabled, launch_status, resolve_launch, select_target,
-    LaunchStatus, UnavailableReason,
+    available, catalog_home, catalog_runtime, integration_enabled, launch_status, resolve_launch,
+    select_target, LaunchStatus, UnavailableReason,
 };
-mod models;
+pub(crate) mod models;
 pub use models::list_models;
 pub use models::validate_task_speed;
 pub mod protocol;
@@ -29,12 +29,19 @@ pub struct Config {
     pub codex_home: String,
     pub launch_preference: LaunchTarget,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LaunchTarget {
     Terminal,
     #[default]
     Desktop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexSkillInput {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +75,8 @@ pub enum Operation {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<crate::agents::model_catalog::TaskSpeed>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<CodexSkillInput>,
     },
 }
 
@@ -697,9 +706,12 @@ impl Bridge {
         };
         let intent = match &op {
             Operation::Stop { .. } => ControlIntent::Stop,
-            Operation::Create { permission, .. } => ControlIntent::Create {
+            Operation::Create {
+                permission, skills, ..
+            } => ControlIntent::Create {
                 yolo: permission == "yolo",
                 model_settings: model_settings.as_ref().unwrap(),
+                skills,
             },
             _ => ControlIntent::Inherit,
         };
@@ -743,6 +755,7 @@ enum ControlIntent<'a> {
     Create {
         yolo: bool,
         model_settings: &'a runtime::ModelSettings,
+        skills: &'a [CodexSkillInput],
     },
     Stop,
 }
@@ -777,7 +790,14 @@ fn control_request(
             input_text.push_str("\n\nAttached files:\n");
             input_text.push_str(&serde_json::to_string(files).map_err(|e| e.to_string())?);
         }
-        let mut input = json!([{"type":"text","text":input_text,"text_elements":[]}]);
+        let mut input = vec![json!({"type":"text","text":input_text,"text_elements":[]})];
+        if let ControlIntent::Create { skills, .. } = intent {
+            input.extend(
+                skills
+                    .iter()
+                    .map(|skill| json!({"type":"skill","name":skill.name,"path":skill.path})),
+            );
+        }
         for file in files {
             if std::path::Path::new(file)
                 .extension()
@@ -789,16 +809,14 @@ fn control_request(
                     )
                 })
             {
-                input
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"type":"localImage","path":file}));
+                input.push(json!({"type":"localImage","path":file}));
             }
         }
         let mut request = json!({"threadId":session_id,"input":input,"clientUserMessageId":id});
         if let ControlIntent::Create {
             yolo,
             model_settings,
+            ..
         } = intent
         {
             request["model"] = json!(model_settings.model);
@@ -1080,6 +1098,7 @@ mod tests {
             ControlIntent::Create {
                 yolo: true,
                 model_settings: &model_settings,
+                skills: &[],
             },
         )
         .unwrap();
@@ -1135,7 +1154,8 @@ mod tests {
             &[],
             ControlIntent::Create {
                 yolo: true,
-                model_settings: &model_settings
+                model_settings: &model_settings,
+                skills: &[],
             },
         )
         .is_err());
@@ -1168,6 +1188,7 @@ mod tests {
                 ControlIntent::Create {
                     yolo,
                     model_settings: &settings,
+                    skills: &[],
                 },
             )
             .unwrap();
@@ -1205,10 +1226,68 @@ mod tests {
             &[],
             ControlIntent::Create {
                 yolo: false,
-                model_settings: &settings
+                model_settings: &settings,
+                skills: &[],
             }
         )
         .is_err());
+    }
+
+    #[test]
+    fn create_skill_inputs_follow_text_in_order_and_keep_local_images() {
+        let skills = [
+            CodexSkillInput {
+                name: "review".into(),
+                path: "/fixture/review/SKILL.md".into(),
+            },
+            CodexSkillInput {
+                name: "test".into(),
+                path: "/fixture/test/SKILL.md".into(),
+            },
+        ];
+        let (_, params) = control_request(
+            &Session::default(),
+            "thread",
+            "operation",
+            "$review $test",
+            &["/fixture/photo.png".into()],
+            ControlIntent::Create {
+                yolo: false,
+                model_settings: &runtime::ModelSettings {
+                    model: "model".into(),
+                    reasoning_effort: "high".into(),
+                    speed: None,
+                },
+                skills: &skills,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            params["turnStart"]["request"]["input"],
+            json!([
+                {"type": "text", "text": "$review $test\n\nAttached files:\n[\"/fixture/photo.png\"]", "text_elements": []},
+                {"type": "skill", "name": "review", "path": "/fixture/review/SKILL.md"},
+                {"type": "skill", "name": "test", "path": "/fixture/test/SKILL.md"},
+                {"type": "localImage", "path": "/fixture/photo.png"},
+            ])
+        );
+        let mut operation = Operation::Create {
+            cwd: "/fixture".into(),
+            text: "$review $test".into(),
+            files: vec![],
+            permission: "agent-default".into(),
+            id: "operation".into(),
+            model: None,
+            effort: None,
+            speed: None,
+            skills: skills.to_vec(),
+        };
+        let input = serde_json::to_value(&operation).unwrap();
+        assert_eq!(input["skills"], json!(skills));
+        if let Operation::Create { skills, .. } = &mut operation {
+            skills.reverse();
+        }
+        assert_ne!(input, serde_json::to_value(&operation).unwrap());
     }
 
     #[test]
@@ -1249,6 +1328,7 @@ mod tests {
     fn create_operations_carry_a_model_choice_only_when_there_is_one() {
         let create = |model: Option<&str>, effort: Option<&str>| Operation::Create {
             speed: None,
+            skills: Vec::new(),
             cwd: "/project".into(),
             text: "task".into(),
             files: Vec::new(),
@@ -1396,6 +1476,7 @@ mod speed_tests {
                 ControlIntent::Create {
                     yolo: false,
                     model_settings: &settings,
+                    skills: &[],
                 },
             )
             .unwrap();
