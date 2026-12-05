@@ -1,9 +1,6 @@
 <script setup lang="ts">
-// 「新建 Agent 任务」共享表单主体（spec gui-agent-task-launch + gui-agent-console C4）：
-// 项目 → 任务来源（直接输入 / 项目待办 + 可选补充）→ Agent → 权限 → 启动。
-// 窗口版（NewTaskView）与控制台内嵌版（NewTaskPane）共用；宿主负责主题/语言与启动后的收尾
-// （关窗 / 选中新会话），本组件成功后仅 emit `launched`。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+// Shared by the standalone window and embedded console. The host handles post-launch navigation.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -36,7 +33,10 @@ import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
 import { cursorLaunchDescription } from "../../lib/cursorLaunch";
 import LaunchPermission from "./LaunchPermission.vue";
+import SkillPickerPopover from "./SkillPickerPopover.vue";
+import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
 import { useTaskSettings } from "./useTaskSettings";
+import { useTaskSkills } from "./useTaskSkills";
 
 const { t, te } = useI18n();
 
@@ -116,36 +116,50 @@ const selectedTodo = ref<{
 /** 选中的待办已被别处删除（仍可按快照启动，仅提示）。 */
 const todoMissing = ref(false);
 const inputText = ref("");
+let todoSequence = 0;
+let todoToPreselect: string | null = null;
 
 async function loadTodosFor(path: string): Promise<void> {
-  if (!path) {
-    projectKey.value = "";
-    todos.value = [];
-    return;
-  }
+  const current = ++todoSequence;
+  if (!path) return;
+
   try {
-    projectKey.value = await projectKeyOf(path);
-    todos.value = projectKey.value ? await todosList(projectKey.value) : [];
+    const key = await projectKeyOf(path);
+    if (current !== todoSequence) return;
+    const entries = key ? await todosList(key) : [];
+    if (current !== todoSequence) return;
+    projectKey.value = key;
+    todos.value = entries;
+    if (todoToPreselect) {
+      const entry = entries.find((item) => item.id === todoToPreselect);
+      todoToPreselect = null;
+      if (entry) selectTodo(entry);
+    } else {
+      todoMissing.value = !!selectedTodo.value && !entries.some((item) => item.id === selectedTodo.value?.id);
+    }
   } catch (err) {
+    if (current !== todoSequence) return;
     console.warn("new-task todos load failed", err);
     todos.value = [];
   }
 }
 
 async function onProjectChange(): Promise<void> {
-  // 切换项目：清除待办预选（G8），任务来源回到「直接输入」。
-  selectedTodo.value = null;
-  todoMissing.value = false;
+  selectManual();
+  projectKey.value = "";
+  todos.value = [];
   launchError.value = "";
   await loadTodosFor(selectedProject.value);
 }
 
 function selectManual(): void {
+  todoToPreselect = null;
   selectedTodo.value = null;
   todoMissing.value = false;
 }
 
 function selectTodo(entry: TodoEntry): void {
+  todoToPreselect = null;
   selectedTodo.value = {
     id: entry.id,
     text: entry.text,
@@ -159,6 +173,7 @@ function selectTodo(entry: TodoEntry): void {
 // ===== Agent（G4/G5）=====
 const readiness = ref<AgentTaskReadiness[] | null>(null);
 const selectedKind = ref<AgentKind | null>(null);
+const LAST_AGENT_KEY = "askhuman.task.last-agent";
 const desktop = ref<CodexLaunchStatus | null>(null);
 /** Where a new Cursor task would run; `null` while unknown, which leaves Cursor judged by its own readiness. */
 const cursorLaunch = ref<CursorLaunchStatus | null>(null);
@@ -205,13 +220,14 @@ async function loadReadiness(): Promise<void> {
     cursorLaunch.value = cursor;
     antigravityLaunch.value = antigravity;
     readiness.value = list;
-    // 已选 Agent 不再就绪（重查后）→ 取消选择。
-    if (
-      selectedKind.value &&
-      !list.some((r) => r.launchSupported && r.kind === selectedKind.value && agentAvailable(r))
-    ) {
-      selectedKind.value = null;
+    const available = list.filter((item) => item.launchSupported && agentAvailable(item));
+    if (selectedKind.value) {
+      if (!available.some((item) => item.kind === selectedKind.value)) selectedKind.value = null;
+      return;
     }
+    let lastAgent: string | null = null;
+    try { lastAgent = localStorage.getItem(LAST_AGENT_KEY); } catch { /* Preferences are optional. */ }
+    selectedKind.value = (available.find((item) => item.kind === lastAgent) ?? available[0])?.kind ?? null;
   } catch (err) {
     console.warn("new-task readiness failed", err);
     readiness.value = [];
@@ -291,6 +307,86 @@ function effortLabel(id: string): string {
   return te(key) ? t(key) : id;
 }
 
+const {
+  catalog, loading: skillsLoading, failed: skillsFailed, deliveryMode, truncated,
+  selectedSkills, chipItems, hasUnavailable, addSkill, removeSkill, clearSkills, reload: reloadSkills,
+} = useTaskSkills(selectedProject, selectedKind);
+const skillListId = useId();
+const taskInput = ref<HTMLTextAreaElement>();
+const skillButton = ref<HTMLButtonElement>();
+const skillPicker = ref<InstanceType<typeof SkillPickerPopover>>();
+const browseSkills = ref(false);
+const slashQuery = ref<SlashQuery | null>(null);
+const pickerAnchor = computed(() => browseSkills.value ? skillButton.value : slashQuery.value ? taskInput.value : undefined);
+const deliveryHint = computed(() => {
+  if (deliveryMode.value === "firstNativeRestGuided" && selectedSkills.value.length >= 2) {
+    const agent = launchableReadiness.value?.find((item) => item.kind === selectedKind.value)?.label;
+    return t("newTask.skills.firstNative", { agent });
+  }
+  if (deliveryMode.value === "guidedAll" && selectedSkills.value.length) return t("newTask.skills.guided");
+  return "";
+});
+
+let dismissedSlashQuery: SlashQuery | null = null;
+let composing = false;
+let imeKeydown = false;
+
+function dismissSkillPicker(restoreFocus = false) {
+  const anchor = pickerAnchor.value;
+  if (slashQuery.value) dismissedSlashQuery = slashQuery.value;
+  browseSkills.value = false;
+  slashQuery.value = null;
+  if (restoreFocus) anchor?.focus({ preventScroll: true });
+}
+
+watch([selectedProject, selectedKind], () => dismissSkillPicker());
+
+function syncSlashQuery(event?: Event) {
+  const input = taskInput.value;
+  if (!input || !selectedKind.value || browseSkills.value || composing || imeKeydown || (event as InputEvent | undefined)?.isComposing) return;
+  const match = extractSlashQuery(input.value, input.selectionStart, input.selectionEnd);
+  if (match && dismissedSlashQuery?.start === match.start && dismissedSlashQuery.end === match.end && dismissedSlashQuery.query === match.query) return;
+  dismissedSlashQuery = null;
+  slashQuery.value = match;
+}
+
+function onCompositionStart() {
+  composing = true;
+  slashQuery.value = null;
+}
+
+function onCompositionEnd() {
+  composing = false;
+  imeKeydown = false;
+  syncSlashQuery();
+}
+
+function onInputKeyup(event: KeyboardEvent) {
+  imeKeydown = false;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) syncSlashQuery();
+}
+
+function toggleSkillPicker() {
+  const open = !browseSkills.value;
+  dismissSkillPicker();
+  browseSkills.value = open;
+}
+
+async function pickSkill(name: string) {
+  if (!addSkill(name) && !selectedSkills.value.includes(name)) return;
+  const match = slashQuery.value;
+  const input = taskInput.value;
+  if (!match || !input) return;
+
+  const next = removeSlashQuery(input.value, match);
+  dismissSkillPicker();
+  inputText.value = next.text;
+  await nextTick();
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(next.caret, next.caret);
+}
+
 // ===== 任务拼装与校验（spec §3.3）=====
 const MAX_TASK_CHARS = 3000;
 
@@ -313,6 +409,7 @@ function readPendingCreate(): { storageKey: string; key: string; submittedSpeed:
   const kind = selectedKind.value;
   if (kind !== "codex" && kind !== "cursor" && kind !== "antigravity") return null;
   const base = [selectedProject.value, finalTask.value, effectivePermission.value, selectedTodo.value?.project, selectedTodo.value?.id, selectedTodo.value?.attachments];
+  const skills = selectedSkills.value.length ? [selectedSkills.value] : [];
   const storageKey = `${kind}-desktop-pending-create`;
   let saved: { key: string; id: string } | null = null;
   try { saved = JSON.parse(localStorage.getItem(storageKey) || "null"); } catch { /* Ignore malformed local state. */ }
@@ -322,10 +419,10 @@ function readPendingCreate(): { storageKey: string; key: string; submittedSpeed:
     : kind === "cursor"
       ? [JSON.stringify([...base, modelId.value ?? "", maxControl.value ? allowMax.value : false])]
       : [];
-  const legacy = !!saved && typeof saved.id === "string" && !effortId.value && !fast.value
+  const legacy = !skills.length && !!saved && typeof saved.id === "string" && !effortId.value && !fast.value
     && (kind === "cursor" || !modelId.value) && oldKeys.includes(saved.key);
   const submittedSpeed = legacy ? undefined : speed.value;
-  const key = legacy ? saved!.key : JSON.stringify([...base, modelId.value, effortId.value, submittedSpeed, maxControl.value ? allowMax.value : false]);
+  const key = legacy ? saved!.key : JSON.stringify([...base, modelId.value, effortId.value, submittedSpeed, maxControl.value ? allowMax.value : false, ...skills]);
   return { storageKey, key, submittedSpeed, inheritedSpeed: legacy && kind === "codex", id: saved && typeof saved.id === "string" && saved.key === key ? saved.id : null };
 }
 const pendingCreate = computed(() => { pendingVersion.value; return readPendingCreate(); });
@@ -336,8 +433,9 @@ const canLaunch = computed(
     !!selectedProject.value &&
     !!selectedKind.value &&
     !!effectivePermission.value &&
-    finalTask.value.length > 0 &&
+    (finalTask.value.length > 0 || selectedSkills.value.length > 0) &&
     !tooLong.value &&
+    !hasUnavailable.value &&
     !maxBlocked.value
 );
 
@@ -353,6 +451,7 @@ async function launch(): Promise<void> {
   launchError.value = "";
   try {
     rememberChoices();
+    try { localStorage.setItem(LAST_AGENT_KEY, selectedKind.value); } catch { /* Preferences are optional. */ }
     const pending = readPendingCreate();
     if (pending) {
       operationId.value = pending.id ?? crypto.randomUUID();
@@ -365,6 +464,7 @@ async function launch(): Promise<void> {
       kind: selectedKind.value,
       permission: effectivePermission.value,
       task: finalTask.value,
+      ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
       todoProject: selectedTodo.value?.project ?? null,
       todoId: selectedTodo.value?.id ?? null,
       todoAttachments:
@@ -397,11 +497,10 @@ async function launch(): Promise<void> {
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
-  // 与弹窗/待办窗口一致的提交快捷键；IME 组词中的 Enter 不当提交。
+  imeKeydown = e.isComposing || e.keyCode === 229;
+  if (composing || imeKeydown) return;
+  if (slashQuery.value && skillPicker.value?.handleKeydown(e)) return;
   if (e.key !== "Enter") return;
-  if (e.isComposing || (e as KeyboardEvent & { keyCode?: number }).keyCode === 229) {
-    return;
-  }
   const mod = primaryModifierPressed(e);
   const anyMod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
   const isPrimarySendMod = mod && !e.shiftKey && !e.altKey;
@@ -420,16 +519,17 @@ async function applyPreselect(
     selectedProject.value = project;
     applyProjects(projects.value.slice());
   }
-  selectedTodo.value = null;
-  todoMissing.value = false;
+  selectManual();
+  todoToPreselect = todoId;
+  projectKey.value = "";
+  todos.value = [];
   launchError.value = "";
   inputText.value = "";
+  clearSkills();
+  dismissSkillPicker();
+  dismissedSlashQuery = null;
   resetTaskChoices();
   await loadTodosFor(selectedProject.value);
-  if (todoId) {
-    const entry = todos.value.find((e) => e.id === todoId);
-    if (entry) selectTodo(entry);
-  }
 }
 
 defineExpose({ applyPreselect });
@@ -472,15 +572,7 @@ onMounted(async () => {
     }
   );
   // todos.json 被任意进程改写 → 重载所选项目待办；选中待办被删时保留快照并提示（IM D31）。
-  unlistenTodos = await listen("todos-updated", async () => {
-    await loadTodosFor(selectedProject.value);
-    if (
-      selectedTodo.value &&
-      !todos.value.some((e) => e.id === selectedTodo.value?.id)
-    ) {
-      todoMissing.value = true;
-    }
-  });
+  unlistenTodos = await listen("todos-updated", () => void loadTodosFor(selectedProject.value));
 
   // 首屏：本地项目列表 + 所选项目待办（瞬时）；Agent 就绪与冷扫描合并放后台。
   // 锁定项目（控制台内嵌）不加载候选下拉。
@@ -567,94 +659,6 @@ onBeforeUnmount(() => {
               </option>
             </optgroup>
           </select>
-        </section>
-
-        <!-- 任务来源：直接输入 / 项目待办（全部列出、可滚动，G9） -->
-        <section class="nt-section">
-          <span class="nt-label">{{ t("newTask.taskLabel") }}</span>
-          <div v-if="todos.length || selectedTodo" class="nt-choices">
-            <button
-              type="button"
-              class="nt-choice"
-              :class="{ active: !selectedTodo }"
-              @click="selectManual"
-            >
-              <span class="nt-radio" :class="{ on: !selectedTodo }" />
-              <span class="nt-choice-text">{{ t("newTask.manualEntry") }}</span>
-            </button>
-            <button
-              v-for="e in todos"
-              :key="e.id"
-              type="button"
-              class="nt-choice"
-              :class="{ active: selectedTodo?.id === e.id }"
-              @click="selectTodo(e)"
-            >
-              <span class="nt-radio" :class="{ on: selectedTodo?.id === e.id }" />
-              <span
-                class="nt-choice-text"
-                :class="{ clamp: selectedTodo?.id !== e.id }"
-              >
-                <!-- 待办前缀：与飞书/钉钉任务卡的琥珀色【TODO】标记同语义（IM D29）。 -->
-                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
-                ><span v-if="e.auto" class="nt-auto">⚡</span>{{ e.text }}
-                <span v-if="e.attachments?.length" class="nt-file-count">
-                  {{ t("common.attachmentBadge", { n: e.attachments.length }) }}
-                </span>
-              </span>
-            </button>
-            <!-- 快照兜底：选中的待办已被删除（不再出现在列表）仍显示为选中项。 -->
-            <button
-              v-if="selectedTodo && !todos.some((e) => e.id === selectedTodo?.id)"
-              type="button"
-              class="nt-choice active"
-            >
-              <span class="nt-radio on" />
-              <span class="nt-choice-text">
-                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
-                ><span v-if="selectedTodo.auto" class="nt-auto">⚡</span
-                >{{ selectedTodo.text }}
-                <span
-                  v-if="selectedTodo.attachments?.length"
-                  class="nt-file-count"
-                >
-                  {{ t("common.attachmentBadge", { n: selectedTodo.attachments.length }) }}
-                </span>
-              </span>
-            </button>
-          </div>
-          <div
-            v-if="selectedTodo?.attachments.length"
-            class="nt-selected-files"
-          >
-            <span
-              v-for="attachment in selectedTodo.attachments"
-              :key="attachment.id"
-              class="nt-selected-file"
-              :title="attachment.sourcePath"
-            >
-              📎 {{ attachment.name }}
-            </span>
-          </div>
-          <p v-if="todoMissing" class="nt-note">{{ t("newTask.todoMissing") }}</p>
-          <label class="nt-sublabel" for="nt-input">
-            {{ selectedTodo ? t("newTask.supplementLabel") : todos.length ? t("newTask.taskLabel") : "" }}
-          </label>
-          <textarea
-            id="nt-input"
-            v-model="inputText"
-            class="nt-input"
-            rows="3"
-            :placeholder="
-              selectedTodo
-                ? t('newTask.supplementPlaceholder')
-                : t('newTask.taskPlaceholder')
-            "
-            @keydown="onInputKeydown"
-          />
-          <p v-if="tooLong" class="nt-error">
-            {{ t("newTask.tooLong", { n: taskChars }) }}
-          </p>
         </section>
 
         <!-- Agent：仅列出可启动的 family（readiness 仍为设置/doctor 提供全量） -->
@@ -789,6 +793,147 @@ onBeforeUnmount(() => {
         />
         <p v-else class="nt-sublabel">{{ t("newTask.piPermissionHint") }}</p>
         <p v-if="selectedKind === 'antigravity' && antigravityLaunch?.target === 'desktop'" class="nt-sublabel" data-testid="nt-antigravity-permission-hint">{{ t("newTask.antigravityPermissionHint") }}</p>
+        <!-- Task: manual entry or a todo snapshot, with optional skills. -->
+        <section class="nt-section">
+          <span class="nt-label">{{ t("newTask.taskLabel") }}</span>
+          <div v-if="todos.length || selectedTodo" class="nt-choices">
+            <button
+              type="button"
+              class="nt-choice"
+              :class="{ active: !selectedTodo }"
+              @click="selectManual"
+            >
+              <span class="nt-radio" :class="{ on: !selectedTodo }" />
+              <span class="nt-choice-text">{{ t("newTask.manualEntry") }}</span>
+            </button>
+            <button
+              v-for="e in todos"
+              :key="e.id"
+              type="button"
+              class="nt-choice"
+              :class="{ active: selectedTodo?.id === e.id }"
+              @click="selectTodo(e)"
+            >
+              <span class="nt-radio" :class="{ on: selectedTodo?.id === e.id }" />
+              <span
+                class="nt-choice-text"
+                :class="{ clamp: selectedTodo?.id !== e.id }"
+              >
+                <!-- Matches the amber TODO marker on Feishu and DingTalk task cards (IM D29). -->
+                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
+                ><span v-if="e.auto" class="nt-auto">⚡</span>{{ e.text }}
+                <span v-if="e.attachments?.length" class="nt-file-count">
+                  {{ t("common.attachmentBadge", { n: e.attachments.length }) }}
+                </span>
+              </span>
+            </button>
+            <!-- Keep the selected snapshot visible after the todo is deleted. -->
+            <button
+              v-if="selectedTodo && !todos.some((e) => e.id === selectedTodo?.id)"
+              type="button"
+              class="nt-choice active"
+            >
+              <span class="nt-radio on" />
+              <span class="nt-choice-text">
+                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span
+                ><span v-if="selectedTodo.auto" class="nt-auto">⚡</span
+                >{{ selectedTodo.text }}
+                <span
+                  v-if="selectedTodo.attachments?.length"
+                  class="nt-file-count"
+                >
+                  {{ t("common.attachmentBadge", { n: selectedTodo.attachments.length }) }}
+                </span>
+              </span>
+            </button>
+          </div>
+          <div
+            v-if="selectedTodo?.attachments.length"
+            class="nt-selected-files"
+          >
+            <span
+              v-for="attachment in selectedTodo.attachments"
+              :key="attachment.id"
+              class="nt-selected-file"
+              :title="attachment.sourcePath"
+            >
+              📎 {{ attachment.name }}
+            </span>
+          </div>
+          <p v-if="todoMissing" class="nt-note">{{ t("newTask.todoMissing") }}</p>
+          <label class="nt-sublabel" for="nt-input">
+            {{ selectedTodo ? t("newTask.supplementLabel") : todos.length ? t("newTask.taskLabel") : "" }}
+          </label>
+          <div v-if="selectedKind || chipItems.length" class="nt-skills">
+            <button
+              v-for="chip in chipItems"
+              :key="chip.name"
+              type="button"
+              class="nt-skill-chip"
+              :class="chip.status"
+              :title="chip.status === 'available' ? chip.skill?.description ?? '' : t(`newTask.skills.${chip.status}`)"
+              :aria-label="t('newTask.skills.remove', { name: chip.name })"
+              :aria-description="t(`newTask.skills.${chip.status}`)"
+              @click="removeSkill(chip.name)"
+            >
+              <span>/{{ chip.name }}</span><span aria-hidden="true">×</span>
+            </button>
+            <button
+              v-if="selectedKind"
+              ref="skillButton"
+              type="button"
+              class="nt-add-skill"
+              aria-haspopup="listbox"
+              :aria-expanded="browseSkills"
+              :aria-controls="browseSkills ? skillListId : undefined"
+              @click="toggleSkillPicker"
+            >{{ t("newTask.skills.add") }}</button>
+          </div>
+          <textarea
+            id="nt-input"
+            ref="taskInput"
+            v-model="inputText"
+            class="nt-input"
+            rows="3"
+            :aria-label="t(selectedTodo ? 'newTask.supplementLabel' : 'newTask.taskLabel')"
+            :aria-controls="slashQuery ? skillListId : undefined"
+            :aria-activedescendant="slashQuery ? skillPicker?.activeOptionId : undefined"
+            :placeholder="
+              selectedTodo
+                ? t('newTask.supplementPlaceholder')
+                : t('newTask.taskPlaceholder')
+            "
+            @input="syncSlashQuery"
+            @click="syncSlashQuery"
+            @select="syncSlashQuery"
+            @keydown="onInputKeydown"
+            @keyup="onInputKeyup"
+            @compositionstart="onCompositionStart"
+            @compositionend="onCompositionEnd"
+          />
+          <SkillPickerPopover
+            v-if="pickerAnchor"
+            :key="browseSkills ? 'browse' : 'inline'"
+            ref="skillPicker"
+            :anchor="pickerAnchor"
+            :list-id="skillListId"
+            :inline-query="slashQuery?.query"
+            :catalog="catalog"
+            :selected-skills="selectedSkills"
+            :loading="skillsLoading"
+            :failed="skillsFailed"
+            :truncated="truncated"
+            @select="pickSkill"
+            @refresh="reloadSkills(true)"
+            @dismiss="dismissSkillPicker"
+          />
+          <p v-if="deliveryHint" class="nt-note">{{ deliveryHint }}</p>
+          <p v-if="hasUnavailable" class="nt-error" role="status">{{ t("newTask.skills.removeUnavailable") }}</p>
+          <p v-if="tooLong" class="nt-error">
+            {{ t("newTask.tooLong", { n: taskChars }) }}
+          </p>
+        </section>
+
       </template>
     </div>
 
@@ -1028,6 +1173,37 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nt-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.nt-skill-chip,
+.nt-add-skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: var(--hairline) solid var(--control-border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--control-bg);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.nt-skill-chip > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nt-skill-chip:hover,
+.nt-add-skill:hover { background: var(--control-hover-bg); }
+.nt-skill-chip.checking { color: var(--text-secondary); border-style: dashed; }
+.nt-skill-chip.available { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
+.nt-skill-chip.unavailable { color: var(--away-ink); border-color: var(--accent-orange); }
+.nt-add-skill { color: var(--text-secondary); }
 .nt-input {
   display: block;
   width: 100%;

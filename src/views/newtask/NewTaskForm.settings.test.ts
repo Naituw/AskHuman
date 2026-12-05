@@ -13,6 +13,7 @@ vi.mock("../../lib/ipc", () => ({
   antigravityLaunchStatus: vi.fn(async () => null),
   newTaskInit: vi.fn(async () => ({ popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" })),
   newTaskOptions: api.options, newTaskLaunch: api.launch,
+  newTaskSkills: vi.fn(async () => ({ skills: [], deliveryMode: "nativeMulti", truncated: false })),
   newTaskProjects: vi.fn(async () => []), newTaskProjectsRefreshed: vi.fn(async () => []),
   openPath: vi.fn(), openSettings: vi.fn(), projectKeyOf: vi.fn(async () => "/project"), todosList: vi.fn(async () => []),
 }));

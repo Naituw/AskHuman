@@ -22,6 +22,7 @@ vi.mock("../../lib/ipc", () => ({
     permissionPrompt: "agent-default",
   })),
   newTaskLaunch: api.launch,
+  newTaskSkills: vi.fn(async () => ({ skills: [], deliveryMode: "guidedAll", truncated: false })),
   newTaskProjects: vi.fn(async () => []),
   newTaskProjectsRefreshed: vi.fn(async () => []),
   openPath: vi.fn(),

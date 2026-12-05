@@ -58,6 +58,7 @@ import type {
   SlackDetectArgs,
   SlackTestArgs,
   SlackWaitArgs,
+  TaskSkillsResult,
   TelegramTestArgs,
   ThemeMode,
   DiffFileView,
@@ -782,6 +783,9 @@ export const projectKeyOf = (dir: string) =>
 export const newTaskOptions = (kind: string) =>
   invoke<import("./types").NewTaskOptions>("new_task_options", { kind });
 
+export const newTaskSkills = (workspace: string, kind: AgentKind, forceReload?: boolean) =>
+  invoke<TaskSkillsResult>("new_task_skills", { workspace, kind, forceReload });
+
 /** Start a task through the private LaunchRecord and platform-terminal bridge. */
 export const newTaskLaunch = (payload: {
   launchTarget?: "terminal" | "desktop";
@@ -790,6 +794,7 @@ export const newTaskLaunch = (payload: {
   kind: string;
   permission: "agent-default" | "yolo";
   task: string;
+  skills?: string[];
   todoProject?: string | null;
   todoId?: string | null;
   todoAttachments?: import("./types").TodoAttachmentSnapshot[];
@@ -807,6 +812,7 @@ export const newTaskLaunch = (payload: {
     kind: payload.kind,
     permission: payload.permission,
     task: payload.task,
+    ...(payload.skills?.length ? { skills: payload.skills } : {}),
     todoProject: payload.todoProject ?? null,
     todoId: payload.todoId ?? null,
     todoAttachments: payload.todoAttachments ?? [],

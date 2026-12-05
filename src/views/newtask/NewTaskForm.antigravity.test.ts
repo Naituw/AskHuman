@@ -34,6 +34,7 @@ vi.mock("../../lib/ipc", () => ({
   newTaskOptions: api.options,
   newTaskInit: api.init,
   newTaskLaunch: api.launch,
+  newTaskSkills: vi.fn(async () => ({ skills: [], deliveryMode: "guidedAll", truncated: false })),
   newTaskProjects: vi.fn(async () => []),
   newTaskProjectsRefreshed: vi.fn(async () => []),
   openPath: vi.fn(),
