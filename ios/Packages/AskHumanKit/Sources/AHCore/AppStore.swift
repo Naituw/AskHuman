@@ -494,6 +494,7 @@ public final class AppStore {
             interjectComposers[key] = nil
         }
         presentArrivals()
+        await reconcilePageWaiter()
     }
 
     private func coversArrival(_ id: String) -> Bool {
@@ -577,12 +578,9 @@ public final class AppStore {
             if case .request(let bannerMac, let bannerId)? = banner?.kind, bannerMac == macId, bannerId == requestId {
                 banner = nil
             }
-        case .submissionFailed(let macId, let requestId, let reason):
-            let key = CachedRequest.key(macId, requestId)
-            if let operation = pageSubmission, let waiter = operation.waiter, waiter.item.id == key {
-                let askForWake = reason == NoteReplyRejection.needsWake.rawValue && operation.batch.allowsWakeConsent
-                waiter.resolve(.blocked(askForWake ? .needsWake : .stopped(id: key, reason: reason)))
-            }
+        case .submissionFailed:
+            // A timeout event names the request. Its snapshot identifies the envelope the page is waiting for.
+            break
         case .macUnpaired(let macId, let macName):
             pendingArrivals = pendingArrivals.filter { $0.value.macId != macId }
             requestArrivals.removeAll { $0.macId == macId }
@@ -821,7 +819,8 @@ public final class AppStore {
     public var unreadCount: Int { state.inbox.filter(\.unread).count }
 
     public func hasDraft(for item: InboxItem) -> Bool {
-        if let composer = composers[item.id] { return composer.hasContent }
+        if hasTodoDraft(for: item.id) { return true }
+        if let composer = composers[item.id] { return composer.hasContent || composer.directive != nil }
         return drafts.draft(key: item.id)?.isEmpty == false
     }
 
@@ -1167,7 +1166,7 @@ public final class AppStore {
         let epoch = requestNavigationEpoch
         return {
             guard !self.isReservedForPage(item), noteAction == nil || !composer.isSending else { return .paused }
-            try await self.send(composer, item: item, quickReply: quickReply, noteAction: noteAction, epoch: epoch, operation: nil)
+            _ = try await self.send(composer, item: item, quickReply: quickReply, noteAction: noteAction, epoch: epoch, operation: nil)
             return nil
         }
     }
@@ -1175,7 +1174,7 @@ public final class AppStore {
     func send(
         _ composer: AnswerComposer, item: InboxItem, quickReply: String?, noteAction: AnswerComposer.NoteAction?,
         epoch: UInt64, operation: PageSubmission?
-    ) async throws {
+    ) async throws -> String? {
         clearSubmissionError(for: item.id)
         composer.isSending = true
         composer.uploadProgress = nil
@@ -1201,19 +1200,18 @@ public final class AppStore {
             )
             if let operation, !canSubmitAfterUpload(operation, item: item, form: composer, action: noteAction) {
                 operation.waiter!.resolve(.blocked(.paused))
-                return
+                return nil
             }
         }
         submissionNavigationEpochs[item.id] = epoch
         if let noteAction {
             let submission = composer.noteSubmission(action: noteAction, uploads: uploads, allowsAnnotations: noteAllowsAnnotations(item))
-            _ = try await backend.submitAnswer(
+            return try await backend.submitAnswer(
                 macId: item.macId, requestId: item.requestId, action: "send", answers: submission.answers,
                 todoIds: [], directive: nil, annotations: submission.annotations, wake: submission.wake
             )
-            return
         }
-        _ = try await backend.submitAnswer(
+        return try await backend.submitAnswer(
             macId: item.macId, requestId: item.requestId, action: "send",
             answers: composer.items(uploads: uploads, fillingWith: quickReply),
             todoIds: macTakesPickedTodos(item.macId) ? composer.todoIds : [],
@@ -1221,7 +1219,6 @@ public final class AppStore {
             // Notes are written only where the Mac offered them (`AskView.annotatable`), so they go as they are.
             annotations: composer.annotationItems
         )
-        operation?.submittedQuestion = true
     }
 
     /// A Mac from before the todo picker would drop the ids, and the answer would go without them silently:
@@ -1243,14 +1240,14 @@ public final class AppStore {
         let epoch = requestNavigationEpoch
         return {
             guard !self.isReservedForPage(item) else { return }
-            try await self.cancel(item, epoch: epoch)
+            _ = try await self.cancel(item, epoch: epoch)
         }
     }
 
-    func cancel(_ item: InboxItem, epoch: UInt64) async throws {
+    func cancel(_ item: InboxItem, epoch: UInt64) async throws -> String {
         submissionNavigationEpochs[item.id] = epoch
         clearSubmissionError(for: item.id)
-        _ = try await backend.submitAnswer(macId: item.macId, requestId: item.requestId, action: "cancel", answers: [])
+        return try await backend.submitAnswer(macId: item.macId, requestId: item.requestId, action: "cancel", answers: [])
     }
 
     /// Whether "Remove for now" is on offer for the request (docs/specs/ios-offline-remove.md): its Mac is offline, so

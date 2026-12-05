@@ -26,6 +26,47 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await backend.simulateFinished(requestId: q.requestId, macId: q.macId, outcome: .cancelled)
     }
 
+    func testCancelReconcilesAFallbackEvenWhenItsSendingSnapshotWasSkipped() async throws {
+        let a = note(1)
+        var q = questionCard()
+        q.state = .failed(clientMsgId: "older", reason: "timeout")
+        for state in [q.state, .sending(clientMsgId: "older", since: q.receivedAt), .pending] {
+            await open([a, q])
+            var restored = q
+            restored.state = state
+            // By the time submit returns, the snapshot stream has already skipped over this cancel.
+            await backend.beforePageSendingSnapshot { [restored] item in
+                if item.id == restored.id { await self.snapshot([restored]) }
+            }
+            let task = cancel(capture(.cancel))
+            await sending(a)
+            await accepted(a)
+            let pass = try await result(task)
+            XCTAssertEqual(pass.failures.map(\.id), [q.id])
+            XCTAssertEqual(pass.survivors?.ids, [q.id])
+            XCTAssertFalse(store.notePageBusy)
+        }
+    }
+
+    func testDelayedTimeoutEventForAnOlderAnswerCannotFailTheNewCancel() async throws {
+        let a = note(1)
+        var q = questionCard()
+        q.state = .failed(clientMsgId: "older", reason: "timeout")
+        await open([a, q])
+        let task = cancel(capture(.cancel))
+        await sending(a)
+        await accepted(a)
+        await sending(q)
+        await backend.eventOut.yield(.submissionFailed(macId: mac, requestId: q.requestId, reason: "timeout"))
+        let barrier = await backend.eventBarrier(mac)
+        await eventually { self.store.consumed[barrier] != nil }
+        XCTAssertTrue(store.notePageBusy)
+        await cancelAck(q)
+        let pass = try await result(task)
+        XCTAssertTrue(pass.failures.isEmpty)
+        XCTAssertNil(pass.survivors)
+    }
+
     private func assertPayloads(_ notes: [InboxItem], question q: InboxItem?,
                                 file: StaticString = #filePath, line: UInt = #line) async {
         var expected = notes.map { item in

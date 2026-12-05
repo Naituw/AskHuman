@@ -122,6 +122,13 @@ public enum RequestState: Sendable, Equatable {
     case sending(clientMsgId: String, since: Date)
     /// The last submission did not get through (timeout, rejected as invalid, …).
     case failed(clientMsgId: String, reason: String)
+
+    var submissionId: String? {
+        switch self {
+        case .pending: nil
+        case .sending(let id, _), .failed(let id, _): id
+        }
+    }
 }
 
 public enum NoteReplyRejection: String, Sendable {

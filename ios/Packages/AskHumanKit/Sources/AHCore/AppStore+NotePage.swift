@@ -38,6 +38,7 @@ enum PageMemberResult {
 @MainActor
 final class PageMemberWaiter {
     let item: InboxItem
+    var clientMsgId: String?
     private var result: PageMemberResult?
     private var continuation: CheckedContinuation<PageMemberResult, Never>?
 
@@ -90,6 +91,23 @@ final class PageSubmission {
 }
 
 extension AppStore {
+    func reconcilePageWaiter() async {
+        guard let operation = pageSubmission, let waiter = operation.waiter, !waiter.isResolved, let id = waiter.clientMsgId else { return }
+        let requestID = waiter.item.id
+        if case .sending(id, _) = item(id: requestID)?.state { return }
+        // A conflated snapshot can still predate enqueue, or skip directly to an older envelope.
+        // Read the current state before settling. Removal has its own ordered finish event.
+        guard let current = await backend.requestState(id: requestID) else { return }
+        switch current {
+        case .sending(id, _): return
+        case .failed(let failedID, let reason):
+            let needsWake = failedID == id && reason == NoteReplyRejection.needsWake.rawValue && operation.batch.allowsWakeConsent
+            waiter.resolve(.blocked(needsWake ? .needsWake : .stopped(id: requestID, reason: reason)))
+        case .pending, .sending:
+            waiter.resolve(.blocked(.stopped(id: requestID, reason: "not sent")))
+        }
+    }
+
     public func isSubmittingPage(_ visitID: String) -> Bool { pageSubmission?.batch.visitID == visitID }
 
     public func isCurrentPage(_ batch: RequestPageBatch) -> Bool {
@@ -303,7 +321,7 @@ extension AppStore {
                 result = .blocked(.stopped(id: id, reason: BackendError.macOffline.localizedDescription))
             case .blocked(let result): return result
             case .ready(let item, let form, let action):
-                if operation.receivedOnly, form.hasContent || (item.state != .pending && item.noteReplyRejection == nil) { return .paused }
+                if operation.receivedOnly, hasDraft(for: item) || (item.state != .pending && item.noteReplyRejection == nil) { return .paused }
                 result = await sendMember(item, form: form, action: action, operation: operation)
             }
             switch result {
@@ -340,15 +358,16 @@ extension AppStore {
         defer { operation.waiter = nil }
         do {
             if action == nil, batch.intent == .cancel {
-                try await cancel(item, epoch: batch.epoch)
-                operation.submittedQuestion = true
+                waiter.clientMsgId = try await cancel(item, epoch: batch.epoch)
             } else if action == nil, case .retry(let message) = batch.intent {
                 try await retry(message, item: item, epoch: batch.epoch)
-                operation.submittedQuestion = true
+                waiter.clientMsgId = message
             } else {
                 let preset: String? = if case .preset(let text) = batch.intent { text } else { nil }
-                try await send(form, item: item, quickReply: preset, noteAction: action, epoch: batch.epoch, operation: operation)
+                waiter.clientMsgId = try await send(form, item: item, quickReply: preset, noteAction: action, epoch: batch.epoch, operation: operation)
             }
+            if action == nil { operation.submittedQuestion = waiter.clientMsgId != nil }
+            await reconcilePageWaiter()
         } catch {
             if error as? BackendError == .unknownRequest, await backend.history().contains(where: { $0.id == item.id }) {
                 waiter.resolve(.ended)
