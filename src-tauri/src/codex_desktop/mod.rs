@@ -234,11 +234,25 @@ pub(crate) fn session_title(config: &Config, session_id: &str) -> Option<String>
 impl Bridge {
     pub async fn refresh(self: &Arc<Self>, config: Config) {
         let _refresh = self.refresh_gate.lock().await;
-        let previous = self.config.lock().unwrap().clone();
-        let changed =
-            previous.app_path != config.app_path || previous.codex_home != config.codex_home;
         let enabled = integration_enabled();
-        *self.config.lock().unwrap() = config.clone();
+        self.refresh_config(&config, enabled).await;
+        if enabled {
+            if let Err(error) = self.connect_and_scan(&config).await {
+                *self.error.lock().unwrap() = Some(error);
+            }
+        } else {
+            *self.error.lock().unwrap() = None;
+        }
+    }
+
+    async fn refresh_config(&self, config: &Config, enabled: bool) {
+        let changed = {
+            let mut previous = self.config.lock().unwrap();
+            let changed =
+                previous.app_path != config.app_path || previous.codex_home != config.codex_home;
+            *previous = config.clone();
+            changed
+        };
         if changed || !enabled {
             self.generation.fetch_add(1, Ordering::SeqCst);
             if let Some(c) = self.connection.lock().await.take() {
@@ -246,13 +260,6 @@ impl Bridge {
             }
             self.sessions.lock().unwrap().clear();
             *self.last_scan.lock().unwrap() = None;
-        }
-        if !enabled {
-            *self.error.lock().unwrap() = None;
-            return;
-        }
-        if let Err(error) = self.connect_and_scan(&config).await {
-            *self.error.lock().unwrap() = Some(error);
         }
     }
 
@@ -417,6 +424,54 @@ impl Bridge {
             .filter(|c| c.alive.load(Ordering::SeqCst))
             .ok_or_else(|| "Codex App is not connected".into())
     }
+
+    async fn ensure_ipc_ready(
+        self: &Arc<Self>,
+        installation: &runtime::Installation,
+        config: &Config,
+    ) -> Result<(), String> {
+        let mut last_error = None;
+        let ready = tokio::time::timeout(Duration::from_secs(8), async {
+            let _refresh = self.refresh_gate.lock().await;
+            self.refresh_config(config, true).await;
+            if self.connection().await.is_ok() {
+                return Ok(());
+            }
+            let mut wake = Some(installation.clone());
+            loop {
+                if !integration_enabled() {
+                    return Err("Codex integration was disabled".into());
+                }
+                // Let an in-flight handshake finish and clean up if the preflight expires.
+                let bridge = Arc::clone(self);
+                let config = config.clone();
+                let scan = tokio::spawn(async move { bridge.connect_and_scan(&config).await });
+                if let Err(error) = scan.await.map_err(|e| e.to_string())? {
+                    last_error = Some(error);
+                }
+                if self.connection().await.is_ok() {
+                    return Ok(());
+                }
+                if let Some(installation) = wake.take() {
+                    tokio::task::spawn_blocking(move || runtime::open(&installation, None))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+            }
+        })
+        .await;
+        ready.unwrap_or_else(|_| {
+            let error = last_error
+                .as_deref()
+                .unwrap_or("connection attempt timed out");
+            Err(format!(
+                "Codex Desktop IPC is unavailable before creating a chat: {error}"
+            ))
+        })
+    }
+
     pub async fn call(&self, id: &str, method: &str, mut params: Value) -> Result<Value, String> {
         let session = self
             .session(id)
@@ -441,21 +496,37 @@ impl Bridge {
         tokio::task::spawn_blocking(move || runtime::open(&installation, Some(&thread)))
             .await
             .map_err(|e| e.to_string())??;
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while std::time::Instant::now() < deadline {
+        self.wait_for_session(id, integration_enabled).await
+    }
+
+    async fn wait_for_session(
+        self: &Arc<Self>,
+        id: &str,
+        enabled: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut last_error = None;
+        while tokio::time::Instant::now() < deadline {
             let config = self.config.lock().unwrap().clone();
-            if !integration_enabled() {
+            if !enabled() {
                 return Err("Codex integration was disabled".into());
             }
             if let Ok(conn) = self.connection().await {
                 conn.follow(id, true).await?;
-            } else {
-                let _ = self.connect_and_scan(&config).await;
+            } else if let Err(error) = self.connect_and_scan(&config).await {
+                last_error = Some(error);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             if self.session(id).is_some_and(|s| s.connected) {
                 return Ok(());
             }
+        }
+        if self.connection().await.is_err() {
+            let message = "Codex Desktop IPC is not connected";
+            return Err(match last_error {
+                Some(error) => format!("{message}: {error}"),
+                None => message.into(),
+            });
         }
         Err(
             "Desktop has not loaded this chat. It may have switched pages; no message was sent."
@@ -511,6 +582,7 @@ impl Bridge {
         if let Some(receipt) = action.receipt()? {
             return Ok(receipt);
         }
+        let config = crate::config::AppConfig::load_without_secrets().codex_desktop;
         let validation = (|| {
             if !integration_enabled() {
                 return Err("Enable Codex integration in Settings first".to_string());
@@ -549,14 +621,15 @@ impl Bridge {
                 }
                 .check_for(crate::agents::AgentKind::Codex)?;
             }
-            runtime::detect(&crate::config::AppConfig::load_without_secrets().codex_desktop)
+            runtime::detect_for_control(&config)
         })();
         let installation = match validation {
             Ok(installation) => installation,
             Err(error) => return Err(action.fail_before_submit("validation", &error)),
         };
-        self.refresh(crate::config::AppConfig::load_without_secrets().codex_desktop)
-            .await;
+        if !matches!(op, Operation::Create { .. }) || action.session_id().is_some() {
+            self.refresh(config.clone()).await;
+        }
         let session_id = match &op {
             Operation::Create {
                 cwd,
@@ -572,18 +645,17 @@ impl Bridge {
                     speed: *speed,
                     ..ModelChoice::new(model.clone(), effort.clone())
                 };
-                let (updated, result) = tokio::task::spawn_blocking(move || {
-                    let result = action.ensure_thread(&installation, &cwd, yolo, &choice);
-                    (action, result)
-                })
-                .await
-                .map_err(|e| {
-                    format!(
-                        "Creation helper failed: {e}. Check the operation receipt before retrying."
-                    )
-                })?;
+                let (updated, id) = create_thread(
+                    action,
+                    &installation,
+                    cwd,
+                    yolo,
+                    choice,
+                    self.ensure_ipc_ready(&installation, &config),
+                )
+                .await?;
                 action = updated;
-                result?
+                id
             }
             Operation::Send { session_id, .. } | Operation::Stop { session_id, .. } => {
                 session_id.clone()
@@ -639,6 +711,30 @@ impl Bridge {
             })
             .await
     }
+}
+
+async fn create_thread(
+    mut action: actions::Action,
+    installation: &runtime::Installation,
+    cwd: String,
+    yolo: bool,
+    choice: ModelChoice,
+    preflight: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(actions::Action, String), String> {
+    if action.session_id().is_none() {
+        preflight
+            .await
+            .map_err(|error| action.fail_before_submit("preflight", &error))?;
+    }
+    let installation = installation.clone();
+    tokio::task::spawn_blocking(move || {
+        let id = action.ensure_thread(&installation, &cwd, yolo, &choice)?;
+        Ok((action, id))
+    })
+    .await
+    .map_err(|e| {
+        format!("Creation helper failed: {e}. Check the operation receipt before retrying.")
+    })?
 }
 
 #[derive(Clone, Copy)]
@@ -819,6 +915,74 @@ mod tests {
             generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn new_thread_preflight_failure_rejects_before_starting_the_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operation.json");
+        let input = json!({"id":"test-operation","op":"create","text":"task"});
+        let action = actions::Action::load(path.clone(), input.clone()).unwrap();
+        let executable = dir.path().join("codex");
+        std::fs::write(&executable, "#!/bin/sh\ntouch runtime-started\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let installation = runtime::Installation {
+            app: dir.path().into(),
+            executable,
+            home: dir.path().into(),
+            socket: dir.path().join("ipc.sock"),
+        };
+        let error = "Codex Desktop IPC is unavailable before creating a chat: Connection refused";
+        let result = create_thread(
+            action,
+            &installation,
+            dir.path().to_string_lossy().into_owned(),
+            false,
+            ModelChoice::default(),
+            std::future::ready(Err(error.into())),
+        )
+        .await;
+
+        assert!(result.err().unwrap().starts_with(error));
+        let saved = actions::Action::load(path, input).unwrap();
+        assert_eq!(saved.value["status"], "rejected");
+        assert_eq!(saved.value["failure"]["stage"], "preflight");
+        assert!(saved.session_id().is_none());
+        assert!(saved.receipt().unwrap().is_none());
+        assert!(!dir.path().join("runtime-started").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn activate_timeout_reports_the_last_ipc_connection_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            app_path: dir
+                .path()
+                .join("Missing.app")
+                .to_string_lossy()
+                .into_owned(),
+            ..Config::default()
+        };
+        let expected = runtime::detect(&config).err().unwrap();
+        let bridge = Arc::new(bridge());
+        *bridge.config.lock().unwrap() = config;
+        bridge
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("s".into(), Session::default());
+
+        let started = tokio::time::Instant::now();
+        let error = bridge.wait_for_session("s", || true).await.unwrap_err();
+        assert_eq!(started.elapsed(), Duration::from_secs(20));
+        assert_eq!(
+            error,
+            format!("Codex Desktop IPC is not connected: {expected}")
+        );
+    }
+
     fn snapshot(owner: &str, version: u64, revision: Value) -> Value {
         json!({"method":"thread-stream-state-changed","version":version,"sourceClientId":owner,"params":{"hostId":"local","conversationId":"s","change":{"type":"snapshot","revision":revision,"conversationState":{"id":"s","threadRuntimeStatus":{"type":"idle"}}}}})
     }

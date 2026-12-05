@@ -14,8 +14,13 @@ Codex 卡沿用整体提问集成（CLI / MCP / 未集成）、权限与生命�
 不沿用上一次偏好的结果冒充当前检测。检测失败会结束等待并显示错误。检测不改变偏好、不启动 App。没有独立连接开关、连接状态面板、聊天列表或路径表单。
 
 CLI/MCP 表示调用 AskHuman 的方式；运行偏好表示新任务的执行位置。两类会话共存：优先项
-不可用时选择另一项，两者不可用才阻止启动。App 可用性依赖本地安装及已启用 Codex 集成，
-不依赖 PATH 中的 codex 或终端生命周期 Hook，也不以 App 是否正在运行、socket 是否连接作为判断。
+不可用时选择另一项，两者不可用才阻止启动。App 可用性依赖本地安装、已启用 Codex 集成，
+以及当前安装的 App 版本仍提供本地控制 IPC（不依赖 PATH 中的 codex 或终端生命周期 Hook，
+检测不启动 App）：先探测 `ipc/ipc.sock` 是否有活跃监听者（有则直接判定可用，便于上游恢复
+监听后自动自愈）；无活跃监听者时读取 `Contents/Info.plist` 的 `CFBundleShortVersionString`，
+对已移除 `IpcRouterManager` 的版本（`>= 26.1117.31558`，见 `openai/codex#64378`）返回
+`appIpcUnavailable` 并自动回退到 CLI；旧版未运行时仍按可用处理。`Operation::Open`（「打开
+原会话」深链）只依赖静态安装发现，不受此限制。
 关闭整体 Codex 集成同时停止桌面接入；切换运行偏好不关闭已有连接或迁移已有会话。
 
 设置页、新建表单、IM `/new` 与实际启动共用后端判定。配置事件、页面重新聚焦和集成模式变化
@@ -61,13 +66,14 @@ iOS Agent 详情页也复用 `Operation::Send`，支持运行中补充、空闲�
 ## 新建链路与权限
 
 ```text
-验证目录、任务、权限、附件及操作 UUID
+验证目录、任务、权限、附件及操作 UUID（含控制面 IPC 兼容性检查）
+  → 新建且尚无线程 ID 时先做有界 IPC 预检（未连接则先无深链唤起 App 并等待 initialize 握手；失败直接报错，不建空线程）
   → App 内置 codex app-server --listen stdio://
   → initialize / initialized → config/read(cwd) → 按需 model/list
   → thread/start(ephemeral=false，显式模型与思考强度)
   → 立即记录 thread ID / 模型设置 / created → thread/read(includeTurns=false)
   → 关闭 stdin，等待辅助进程退出
-  → codex://threads/<id> 打开 App → 等待 owner 接管
+  → codex://threads/<id> 打开 App → 等待 owner 接管（超时时若 IPC 未连接则明确报 IPC 不可用，不误报切换页面）
   → 原生 start-turn 提交首条任务（普通会话类型）→ 记录 accepted → 待办出队
   → Codex App 异步生成原生标题 → 桌面状态与后续提问读取原生名称
 ```

@@ -438,6 +438,19 @@ fn render_text(
         out.push_str(&format!("  {error}\n"));
     }
 
+    let codex = crate::codex_desktop::launch_status(false);
+    out.push_str(&format!(
+        "\nCodex Tasks\n  route={} preference={}\n",
+        launch_route_name(codex.target),
+        launch_route_name(Some(codex.preference)),
+    ));
+    if let Some(reason) = codex.desktop_reason {
+        out.push_str(&format!("  app: {}\n", reason.text(lang)));
+    }
+    if let Some(reason) = codex.terminal_reason {
+        out.push_str(&format!("  cli: {}\n", reason.text(lang)));
+    }
+
     let antigravity = crate::antigravity_desktop::launch_status(false);
     out.push_str(&format!(
         "\nAntigravity Tasks\n  route={} preference={} manage-sidecars={}\n",
