@@ -137,6 +137,8 @@ impl Actor {
     /// phone whose Agents list is out of step with the Mac's is diagnosed from these lines (what was sent, to whom, and
     /// what the phone had done before): the phone shows what it was sent, and nothing else tells what that was.
     pub(super) fn trace(&self, line: std::fmt::Arguments<'_>) {
+        #[cfg(test)]
+        self.host.capture_trace(&line.to_string());
         eprintln!("[askhuman-daemon {}] ios: {line}", self.now() / 1000);
     }
 

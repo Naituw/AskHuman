@@ -1,0 +1,18 @@
+{
+  "peer.request": {
+    "macId": "3qjxfkln6hdpmcvbtzaswe4r5y",
+    "name": "Office Mac",
+    "ek": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ"
+  },
+  "peer.accept": {
+    "ticketId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "claimId": "3t5VXQkkNOk"
+  },
+  "peer.reject": {
+    "reason": "contested"
+  },
+  "peer.done": {
+    "ticketId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "claimId": "3t5VXQkkNOk"
+  }
+}

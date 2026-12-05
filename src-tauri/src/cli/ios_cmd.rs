@@ -694,6 +694,10 @@ mod tests {
 
     fn state(phones: Vec<PhoneView>) -> GatewayState {
         GatewayState {
+            failed_subscriptions: Default::default(),
+            mac_peers: Vec::new(),
+            mac_invites: Vec::new(),
+            mac_joins: Vec::new(),
             connected: true,
             via: None,
             last_error: None,

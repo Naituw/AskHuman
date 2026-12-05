@@ -198,6 +198,58 @@ pub fn derive_pair_keys(shared_secret: &[u8; 32], ctx: &PairContext<'_>) -> Pair
     keys
 }
 
+/// Independent host channels and the comparison code for a Mac-to-Mac pairing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MultiplexKeys {
+    pub inviter_host_m2p: [u8; 32],
+    pub inviter_host_p2m: [u8; 32],
+    pub joiner_host_m2p: [u8; 32],
+    pub joiner_host_p2m: [u8; 32],
+    // Exported for independent protocol implementations and the interoperability vectors.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub sas_key: [u8; 32],
+    pub sas: String,
+}
+
+impl std::fmt::Debug for MultiplexKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MultiplexKeys(..)")
+    }
+}
+
+pub fn derive_multiplex_keys(
+    ticket_secret: &[u8; 32],
+    inviter_id: &str,
+    joiner_id: &str,
+    ticket_id: &str,
+    inviter_pub: &[u8; 32],
+    joiner_pub: &[u8; 32],
+    shared: &[u8; 32],
+) -> MultiplexKeys {
+    let parts: [&[u8]; 6] = [
+        b"ah1-mesh",
+        inviter_id.as_bytes(),
+        joiner_id.as_bytes(),
+        ticket_id.as_bytes(),
+        inviter_pub,
+        joiner_pub,
+    ];
+    let info = parts.join(&0);
+    let mut output = [[0u8; KEY_LEN]; 5];
+    Hkdf::<Sha256>::new(Some(ticket_secret), shared)
+        .expand(&info, output.as_flattened_mut())
+        .expect("valid HKDF output length");
+    let [inviter_host_m2p, inviter_host_p2m, joiner_host_m2p, joiner_host_p2m, sas_key] = output;
+    MultiplexKeys {
+        inviter_host_m2p,
+        inviter_host_p2m,
+        joiner_host_m2p,
+        joiner_host_p2m,
+        sas_key,
+        sas: sas_code(&sas_key),
+    }
+}
+
 /// Six-digit verification code: first four bytes of `HMAC-SHA256(k_sas, "ah1-sas")`, big-endian,
 /// modulo 1,000,000, zero padded.
 pub fn sas_code(k_sas: &[u8; KEY_LEN]) -> String {

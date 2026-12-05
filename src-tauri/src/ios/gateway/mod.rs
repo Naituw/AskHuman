@@ -9,6 +9,7 @@ mod agents;
 mod assets;
 mod history;
 mod hostapi;
+mod mac_pairing;
 mod pairing;
 pub mod requests;
 mod support;
@@ -30,6 +31,8 @@ mod tests_counts;
 #[cfg(test)]
 mod tests_history;
 #[cfg(test)]
+mod tests_multiplex_p1;
+#[cfg(test)]
 mod tests_preview;
 #[cfg(test)]
 mod tests_reduction;
@@ -45,7 +48,7 @@ mod todos;
 mod traffic;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,6 +61,7 @@ use tokio::sync::oneshot;
 
 use super::crypto;
 use super::envelope::{self, Format, Opened, Plain, Scope};
+use super::multiplex::{invite, store as mesh};
 use super::preview;
 use super::push::{PushClient, PushOutcome};
 use super::store::{AssetPart, PhoneState, Store, Traffic, TrafficBreakdown};
@@ -68,8 +72,8 @@ use crate::daemon::away::{AwayOp, SessionSetting};
 
 use assets::Uploads;
 pub use hostapi::{
-    AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, StagedFile, TaskChoices,
-    TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
+    AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, MacPairingRequest,
+    StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -84,6 +88,11 @@ use support::{Dedup, Outbox};
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
+    #[cfg(test)]
+    fn capture_trace(&self, _message: &str) {}
+
+    fn on_mac_pairing_request(&self, _request: &MacPairingRequest) {}
+
     fn update_status(&self) -> Option<String> {
         None
     }
@@ -312,9 +321,17 @@ pub struct GatewayState {
     pub via: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed_subscriptions: BTreeMap<String, String>,
     pub mac_id: String,
     pub mac_name: String,
     pub phones: Vec<PhoneView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mac_peers: Vec<mesh::MacPeer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mac_invites: Vec<mesh::InviteRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mac_joins: Vec<mesh::JoinRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing: Option<PairingView>,
     pub traffic: Traffic,
@@ -344,10 +361,21 @@ pub struct GatewayState {
 pub struct SharedStatus {
     connected: AtomicBool,
     has_active_phone: AtomicBool,
+    has_mac_work: AtomicBool,
     live_watch: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) enum Cmd {
+    #[cfg(test)]
+    Crash,
+    MacInviteStart(mac_pairing::Reply<invite::InviteCode>),
+    MacInviteCancel(String, mac_pairing::Reply<()>),
+    MacJoin(String, mac_pairing::Reply<mesh::JoinRecord>),
+    MacJoinCancel(String, mac_pairing::Reply<()>),
+    MacDecide(String, String, bool, mac_pairing::Reply<()>),
+    MacRevoke(String, mac_pairing::Reply<()>),
+    MacRename(String, String, mac_pairing::Reply<()>),
+    MacSetReceivePaused(String, bool, mac_pairing::Reply<()>),
     PairStart(oneshot::Sender<Result<PairInfo, String>>),
     PairCancel,
     PairDecision {
@@ -449,6 +477,10 @@ impl IosGateway {
     /// the push path may still work).
     pub fn has_active_phone(&self) -> bool {
         self.status.has_active_phone.load(Ordering::Relaxed)
+    }
+
+    pub fn has_active_peers_or_pending_pairing(&self) -> bool {
+        self.status.has_mac_work.load(Ordering::Relaxed)
     }
 
     /// Whether any phone is watching an Agent live (keeps an idle daemon alive).
@@ -605,7 +637,7 @@ impl IosGateway {
     pub async fn retire(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd.send(Cmd::Retire(tx)).is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(6), rx).await;
+            let _ = rx.await;
         }
     }
 
@@ -717,6 +749,7 @@ pub(crate) struct Actor {
     pub connected: bool,
     pub via: Option<String>,
     pub last_error: Option<String>,
+    failed_subscriptions: BTreeMap<String, String>,
     /// Snapshots go to online phones shortly after (re)connecting, once presence has arrived.
     pub sync_at: Option<i64>,
 
@@ -860,6 +893,7 @@ impl Actor {
             connected: false,
             via: None,
             last_error: None,
+            failed_subscriptions: BTreeMap::new(),
             sync_at: None,
             rt: HashMap::new(),
             presence_cache: HashMap::new(),
@@ -909,6 +943,8 @@ impl Actor {
             eprintln!("askhuman: waiting to recover mobile delivery: {error}");
         }
         actor.sweep_upload_files();
+        actor.store.clean_retired_mesh_keys();
+        actor.restore_mac_requests();
         actor.refresh_status();
         actor
     }
@@ -924,6 +960,10 @@ impl Actor {
         self.status
             .has_active_phone
             .store(self.store.state.has_active_phone(), Ordering::Relaxed);
+        self.status.has_mac_work.store(
+            self.store.mesh.has_paired_macs() || self.store.mesh.has_pending_mac_pairing(),
+            Ordering::Relaxed,
+        );
         self.status
             .live_watch
             .store(self.live_watch_total(), Ordering::Relaxed);
@@ -949,6 +989,8 @@ impl Actor {
             tokio::select! {
                 Some(event) = events.recv() => self.on_transport(event).await,
                 cmd = cmds.recv() => match cmd {
+                    #[cfg(test)]
+                    Some(Cmd::Crash) => break,
                     Some(Cmd::Suspend(done)) => {
                         let result = self.checkpoint(true);
                         if result.is_ok() { self.shutdown(&mut events).await; }
@@ -983,6 +1025,41 @@ impl Actor {
 
     async fn on_cmd(&mut self, cmd: Cmd) {
         match cmd {
+            #[cfg(test)]
+            Cmd::Crash => unreachable!("handled in run"),
+            Cmd::MacInviteStart(reply) => {
+                let _ = reply.send(self.start_invite().await);
+            }
+            Cmd::MacInviteCancel(id, reply) => {
+                let result = self
+                    .close_invite(&id, mesh::InviteStage::Cancelled, "cancelled")
+                    .await;
+                let _ = reply.send(result);
+            }
+            Cmd::MacJoin(code, reply) => {
+                let _ = reply.send(self.start_join(&code).await);
+            }
+            Cmd::MacJoinCancel(id, reply) => {
+                let result = self
+                    .close_join(&id, mesh::JoinStage::Cancelled, "cancelled")
+                    .await;
+                let _ = reply.send(result);
+            }
+            Cmd::MacDecide(id, claim, allow, reply) => {
+                let result = self.decide(&id, &claim, allow).await;
+                let _ = reply.send(result);
+            }
+            Cmd::MacRevoke(id, reply) => {
+                let _ = reply.send(self.remove_mac(&id, true).await);
+            }
+            Cmd::MacRename(id, alias, reply) => {
+                let alias = mac_pairing::mac_name(&alias);
+                let _ = reply
+                    .send(self.update_mac(&id, |p| p.alias = (!alias.is_empty()).then_some(alias)));
+            }
+            Cmd::MacSetReceivePaused(id, paused, reply) => {
+                let _ = reply.send(self.update_mac(&id, |p| p.receive_paused = paused));
+            }
             Cmd::PairStart(reply) => {
                 let result = self.pair_start().await;
                 let _ = reply.send(result);
@@ -1054,10 +1131,18 @@ impl Actor {
         GatewayState {
             connected: self.connected,
             via: self.via.clone(),
-            last_error: self.last_error.clone(),
+            last_error: self
+                .store
+                .mesh_load_error
+                .clone()
+                .or_else(|| self.last_error.clone()),
             mac_id: self.mac_id.clone(),
             mac_name: self.mac_name(),
             phones,
+            failed_subscriptions: self.failed_subscriptions.clone(),
+            mac_peers: self.store.mesh.peers.values().cloned().collect(),
+            mac_invites: self.store.mesh.invites.values().cloned().collect(),
+            mac_joins: self.store.mesh.joins.values().cloned().collect(),
             pairing: self.pairing_view(),
             traffic: self.current_traffic(),
             traffic_breakdown: self.current_breakdown(),
@@ -1078,10 +1163,20 @@ impl Actor {
 
     async fn on_transport(&mut self, event: TransportEvent) {
         match event {
-            TransportEvent::Published { bytes, announce } => {
+            TransportEvent::Published {
+                bytes,
+                announce,
+                receipt,
+            } => {
+                if let Some(id) = receipt {
+                    self.mac_puback(&id);
+                }
                 self.count_traffic(false, bytes, announce)
             }
             TransportEvent::TrafficUncertain => self.uncertain_traffic(),
+            TransportEvent::SubscriptionFailed { topic } => {
+                self.subscription_failed(topic, "broker refused subscription".into())
+            }
             TransportEvent::Connected { via } => self.on_connected(via).await,
             TransportEvent::Disconnected {
                 reason,
@@ -1095,9 +1190,22 @@ impl Actor {
         }
     }
 
+    fn subscription_failed(&mut self, topic: String, reason: String) {
+        self.last_error = Some(format!("cannot subscribe to {topic}: {reason}"));
+        self.failed_subscriptions.insert(topic, reason);
+    }
+
+    async fn subscribe_filter(&mut self, topic: &str) {
+        if let Err(error) = self.transport.subscribe(topic).await {
+            self.subscription_failed(topic.into(), error);
+        }
+    }
+
     async fn on_connected(&mut self, via: String) {
-        self.connected = true;
+        self.failed_subscriptions.clear();
         self.last_error = None;
+        self.expire_mac_pairings().await;
+        self.connected = true;
         self.trace(format_args!("broker connected via {via}"));
         if (via == "tls" || via == "wss")
             && self.store.state.last_transport.as_deref() != Some(via.as_str())
@@ -1110,12 +1218,24 @@ impl Actor {
         let mut topics = vec![
             wire::topic_up(&self.user, &self.mac_id),
             wire::topic_presence_filter(&self.user),
+            wire::topic_down(&self.user, &self.mac_id),
         ];
         if let Some(pairing) = &self.pairing {
             topics.push(wire::topic_pair(&self.user, &pairing.ticket_id));
         }
+        topics.extend(self.mac_filters());
         for topic in topics {
-            let _ = self.transport.subscribe(&topic).await;
+            self.subscribe_filter(&topic).await;
+        }
+        let broker = self.fingerprint();
+        for p in self
+            .store
+            .mesh
+            .publications
+            .iter()
+            .filter(|p| p.broker_fingerprint == broker)
+        {
+            self.outbox.send_durable(p);
         }
         self.publish_presence(true);
         self.sync_at = Some(self.now() + 1_000);
@@ -1177,8 +1297,25 @@ impl Actor {
             self.on_presence(&device, payload);
             return;
         }
+        if let Some((ticket, phase, claim)) = invite::parse_mac_pair_topic(&self.user, topic) {
+            if !payload.is_empty() {
+                let result = self
+                    .mac_pair_packet(&ticket, phase, &claim, topic, payload)
+                    .await;
+                self.report_mac_error(result);
+            }
+            return;
+        }
+        if topic == wire::topic_down(&self.user, &self.mac_id) {
+            self.mac_channel_packet(topic, payload, true).await;
+            return;
+        }
         if topic == wire::topic_up(&self.user, &self.mac_id) {
-            self.on_up(topic, payload).await;
+            if self.store.mesh.peers.is_empty()
+                || !self.mac_channel_packet(topic, payload, false).await
+            {
+                self.on_up(topic, payload).await;
+            }
             return;
         }
         if let Some(ticket_id) = topic.strip_prefix(&format!("ah/{}/p/", self.user)) {
@@ -1195,6 +1332,13 @@ impl Actor {
         let Ok(presence) = serde_json::from_slice::<Presence>(payload) else {
             return;
         };
+        if presence.r == "mac" && presence.o == 1 {
+            if let Some(p) = self.store.mesh.pending_unpairs.get(device).filter(|p| {
+                p.packet.broker_fingerprint == self.fingerprint() && p.expires_at_ms > self.now()
+            }) {
+                self.outbox.send_durable(&p.packet);
+            }
+        }
         if presence.r != "phone" {
             return;
         }
@@ -1836,6 +1980,7 @@ impl Actor {
             }
         }
         self.tick_pairing(now).await;
+        self.expire_mac_pairings().await;
         self.tick_requests(now);
         self.prune_uploads(now);
         self.tick_slot();
@@ -1974,7 +2119,14 @@ impl Actor {
         self.transport.disconnect().await;
         while let Ok(event) = events.try_recv() {
             match event {
-                TransportEvent::Published { bytes, announce } => {
+                TransportEvent::Published {
+                    bytes,
+                    announce,
+                    receipt,
+                } => {
+                    if let Some(id) = receipt {
+                        self.mac_puback(&id);
+                    }
                     self.count_traffic(false, bytes, announce)
                 }
                 TransportEvent::Message { payload, .. } => {

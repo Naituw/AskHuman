@@ -79,6 +79,7 @@ enum Out {
         payload: Vec<u8>,
         retain: bool,
         announce: bool,
+        receipt: Option<String>,
     },
     Flush(oneshot::Sender<()>),
 }
@@ -101,6 +102,7 @@ impl Outbox {
                         payload,
                         retain,
                         announce,
+                        receipt,
                     } => {
                         let wait = bucket.reserve();
                         if !wait.is_zero() {
@@ -108,7 +110,7 @@ impl Outbox {
                         }
                         // A publish the transport refuses (not connected, not authorized) is dropped.
                         let _ = transport
-                            .publish_with_traffic(&topic, payload, retain, announce)
+                            .publish_with_traffic(&topic, payload, retain, announce, receipt)
                             .await;
                     }
                     Out::Flush(done) => {
@@ -130,6 +132,17 @@ impl Outbox {
             payload,
             retain,
             announce,
+            receipt: None,
+        });
+    }
+
+    pub fn send_durable(&self, publication: &crate::ios::multiplex::store::Publication) {
+        let _ = self.tx.send(Out::Publish {
+            topic: publication.topic.clone(),
+            payload: publication.payload.clone(),
+            retain: publication.retain,
+            announce: true,
+            receipt: Some(publication.id.clone()),
         });
     }
 

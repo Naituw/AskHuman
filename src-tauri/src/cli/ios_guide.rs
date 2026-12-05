@@ -1325,6 +1325,10 @@ mod tests {
         config.channels.ios.username = "abc123".into();
         config.channels.ios.password = SENTINEL_PASSWORD.into();
         let mut gateway_state = GatewayState {
+            failed_subscriptions: Default::default(),
+            mac_peers: Vec::new(),
+            mac_invites: Vec::new(),
+            mac_joins: Vec::new(),
             connected: true,
             via: Some("tls".into()),
             last_error: None,

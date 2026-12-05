@@ -241,3 +241,14 @@ pub struct AgentEventInfo {
     pub result: Option<crate::agents::result::TurnResult>,
     pub started_control: Option<crate::agents::control::StartedControl>,
 }
+
+/// Durable identity of the approval card. The host can reconstruct the same card after restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacPairingRequest {
+    pub ticket_id: String,
+    pub claim_id: String,
+    pub mac_id: String,
+    pub mac_name: String,
+    pub sas: String,
+    pub expires_at_ms: i64,
+}

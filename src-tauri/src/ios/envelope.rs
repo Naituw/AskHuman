@@ -552,6 +552,19 @@ pub fn open_message(
     Ok(Opened::Blob { head, bytes })
 }
 
+/// Opens an authenticated downlink after the sender's host key has been selected.
+pub fn open_downlink(
+    key: &[u8; KEY_LEN],
+    topic: &str,
+    frame: &Frame,
+    deflate: bool,
+) -> Result<Opened, EnvelopeError> {
+    if frame.compressed && !deflate {
+        return Err(EnvelopeError::Malformed);
+    }
+    open_message(key, Scope::Topic(topic), frame)
+}
+
 /// The plaintext of a blob frame: the marker, the length of the header (u32, big endian), the header, then the bytes.
 /// `head` is a [`Plain`] whose body leaves out the bytes (`data`). Fails when the header is longer than
 /// [`BLOB_HEADER_MAX_BYTES`] or the bytes are more than one chunk ([`ASSET_CHUNK_BYTES`]).
