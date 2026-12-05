@@ -1621,7 +1621,7 @@ export default {
     unknownProject: "未知项目",
     focusTerminal: "聚焦终端",
     rexRemoteControlRequired:
-      "已切到 Rex，但未开启「Remote Control」无法切换到指定标签页（请在 Rex 设置 → General 中开启）。",
+      "无法切换到 Rex 的指定标签页：请在 Rex 设置 → General 中开启「Remote Control」。",
     markIdle: "置为空闲",
     markIdleConfirm: "确认把此 Agent 置为空闲？",
     confirmOk: "置为空闲",

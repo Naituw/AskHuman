@@ -716,6 +716,7 @@ pub fn open_task_terminal(record: &LaunchRecord, mode: RexSessionMode, focus: bo
             &session_id,
             window_id.as_deref(),
             None,
+            false,
         );
     }
     Ok(())
@@ -825,6 +826,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
         &session_id,
         window_id.as_deref(),
         None,
+        false,
     );
     Ok(())
 }
@@ -955,6 +957,7 @@ pub fn test_terminal() -> Result<()> {
         &session_id,
         window_id.as_deref(),
         None,
+        false,
     );
     Ok(())
 }
