@@ -273,7 +273,7 @@ public struct CachedRequest: Codable, Equatable, Sendable, Identifiable {
 
     /// Raise this when `RequestView` gains a field that a stored view has to carry, so that views stored by the app before
     /// are read again once. A request that arrives or is read again is stored under the current model.
-    public static let currentModel = 2
+    public static let currentModel = 3
 
     public var id: String { Self.key(macId, requestId) }
     public static func key(_ macId: String, _ requestId: String) -> String { "\(macId)/\(requestId)" }

@@ -561,6 +561,37 @@ public enum MockData {
         return items([(homeMacId, "Home MacBook Pro", view, true, offset)], now: now)[0]
     }
 
+    #if DEBUG
+    enum ReportScene: String { case group, single, mixed }
+
+    static func awayReportInbox(_ scene: ReportScene, now: Date) -> [InboxItem] {
+        let lines = [
+            "The timeout branch throws before retrying the request.",
+            "The retry change is covered by the pairing tests.",
+            "The timeout review is complete. All pairing tests passed."
+        ]
+        var views = lines.enumerated().map { index, text in
+            groupNote(number: index + 1, mode: .interject, minutesAgo: 5 - index, text: text, now: now).view!
+        }
+        views[2].ask!.awayReport = true
+        if scene == .single { views = [views[2]] }
+        if scene == .mixed {
+            var question = sessionQuestion().view!
+            question.createdAt = ms(now)
+            question.ask!.message.text = "Should I apply the retry change?"
+            views.append(question)
+        }
+        return items(views.map { original in
+            var view = original
+            view.agent = cursor
+            view.agentKey = "cursor:pairing-review"
+            view.source = "cursor"
+            view.sessionTitle = "Review pairing timeouts"
+            return (homeMacId, "Home MacBook Pro", view, true, TimeInterval(view.createdAt - ms(now)) / 1000)
+        }, now: now)
+    }
+    #endif
+
     static func notesPageInbox(mixed: Bool, now: Date) -> [InboxItem] {
         var notes = [
             groupNote(number: 1, mode: .interject, minutesAgo: 6,

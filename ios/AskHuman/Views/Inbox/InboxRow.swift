@@ -55,16 +55,29 @@ struct InboxRow: View {
                     .lineLimit(2)
                 if let group {
                     FlowLayout(spacing: 6, lineSpacing: 4) {
-                        if group.question != nil {
+                        if let tags = group.reportTags {
+                            let report = tags.report.localized
+                            let notes = tags.notes?.localized
+                            Chip(verbatim: report, systemImage: "moon", tint: AwayAppearance.ink, fill: AwayAppearance.tint)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text(verbatim: [report, notes].compactMap { $0 }.joined(separator: " ") + ":"))
+                            if let notes {
+                                Chip(verbatim: notes, systemImage: group.question == nil ? "envelope" : "square.stack", tint: NoteAppearance.ink)
+                                    .accessibilityHidden(true)
+                            }
+                        } else if group.question != nil {
                             Chip(text: "+\(group.notes.count) notes", systemImage: "square.stack", tint: NoteAppearance.ink)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel(Text("+\(group.notes.count) notes"))
-                            flagChips
                         } else {
                             Chip(text: "Notes ×\(group.count)", systemImage: "envelope", tint: NoteAppearance.ink)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel(Text("\(group.count) notes"))
-                            if hasDraft { Chip(text: "Draft", systemImage: "pencil.line", tint: .blue) }
+                        }
+                        if group.question != nil {
+                            flagChips
+                        } else if hasDraft {
+                            Chip(text: "Draft", systemImage: "pencil.line", tint: .blue)
                         }
                         if group.isSending { sending }
                         if group.hasFailure { failure }
@@ -93,7 +106,7 @@ struct InboxRow: View {
     }
 
     private var flagChips: some View {
-        ForEach(flags, id: \.id) { Chip(text: $0.text, systemImage: $0.symbol, tint: $0.tint) }
+        ForEach(flags, id: \.id) { Chip(text: $0.text, systemImage: $0.symbol, tint: $0.tint, fill: $0.fill) }
     }
 
     private var sending: some View {
@@ -112,6 +125,7 @@ struct InboxRow: View {
         var text: LocalizedStringKey
         var symbol: String
         var tint: Color
+        var fill: Color?
     }
 
     private var flags: [Flag] {
@@ -122,7 +136,7 @@ struct InboxRow: View {
         }
         if let ask = item.view?.ask {
             if ask.isNote {
-                result.append(Flag(id: "note", text: "Note", symbol: "envelope", tint: NoteAppearance.ink))
+                result.append(Flag(id: "note", text: ask.noteLabel, symbol: ask.noteSymbol, tint: ask.noteInk, fill: ask.noteChipFill))
             } else if ask.questions.count > 1 {
                 result.append(Flag(id: "count", text: "\(ask.questions.count) questions", symbol: "list.number", tint: .secondary))
             }
@@ -139,5 +153,18 @@ struct InboxRow: View {
             result.append(Flag(id: "draft", text: "Draft", symbol: "pencil.line", tint: .blue))
         }
         return result
+    }
+}
+
+private extension RequestPageRow.FoldedTag {
+    var localized: String {
+        switch self {
+        case .report: String(localized: "Away report")
+        case .reports(let n): String(localized: "Away reports ×\(n)")
+        case .addedReports(let n): String(localized: "+\(n) away reports")
+        case .note: String(localized: "Note")
+        case .notes(let n): String(localized: "Notes ×\(n)")
+        case .addedNotes(let n): String(localized: "+\(n) notes")
+        }
     }
 }

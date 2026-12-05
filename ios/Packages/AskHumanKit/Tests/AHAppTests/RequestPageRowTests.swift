@@ -29,6 +29,32 @@ func groupNote(
 }
 
 final class RequestPageRowTests: XCTestCase {
+    func testFoldedReportTagsCountOnlyTheirOwnKindOfNote() throws {
+        typealias Tag = RequestPageRow.FoldedTag
+        let cases: [(reports: Int, notes: Int, question: Bool, reportTag: Tag?, noteTag: Tag?)] = [
+            (0, 2, false, nil, nil), (0, 1, true, nil, nil),
+            (2, 0, false, .reports(2), nil),
+            (1, 1, false, .report, .note), (1, 2, false, .report, .notes(2)),
+            (1, 0, true, .addedReports(1), nil), (2, 0, true, .addedReports(2), nil),
+            (1, 1, true, .addedReports(1), .addedNotes(1)), (2, 3, true, .addedReports(2), .addedNotes(3))
+        ]
+        for entry in cases {
+            var items = (0..<(entry.reports + entry.notes)).map { index in
+                var note = groupNote("n\(index)", at: Int64(index))
+                note.view!.ask!.awayReport = index < entry.reports
+                return note
+            }
+            if entry.question { items.append(pageQuestion("q", at: 10)) }
+            let rows = projectRequestPages(items) { _ in false }.rows
+            XCTAssertEqual(rows.count, 1)
+            let row = try XCTUnwrap(rows.first)
+            XCTAssertEqual(row.notes.count, entry.notes + entry.reports)
+            XCTAssertEqual(row.reportCount, entry.reports)
+            XCTAssertEqual(row.reportTags?.report, entry.reportTag)
+            XCTAssertEqual(row.reportTags?.notes, entry.noteTag)
+        }
+    }
+
     func testNotesOnlyRowsMatchFrozenOracle() {
         func permutations(_ items: [InboxItem]) -> [[InboxItem]] {
             if items.isEmpty { return [[]] }

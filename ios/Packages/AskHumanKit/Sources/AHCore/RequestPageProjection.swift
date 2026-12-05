@@ -47,6 +47,28 @@ public struct RequestPageRow: Identifiable, Equatable, Sendable {
     public var id: String { anchor.id }
     public var count: Int { members.count }
     public var isGroup: Bool { count > 1 }
+    public let reportCount: Int
+
+    public enum FoldedTag: Equatable, Sendable {
+        case report, reports(Int), addedReports(Int)
+        case note, notes(Int), addedNotes(Int)
+    }
+
+    /// A report gets its own tag before the ordinary note count.
+    public var reportTags: (report: FoldedTag, notes: FoldedTag?)? {
+        guard reportCount > 0 else { return nil }
+        let ordinary = notes.count - reportCount
+        if question != nil {
+            return (.addedReports(reportCount), ordinary > 0 ? .addedNotes(ordinary) : nil)
+        }
+        let report: FoldedTag = reportCount == 1 ? .report : .reports(reportCount)
+        switch ordinary {
+        case 0: return (report, nil)
+        case 1: return (report, .note)
+        default: return (report, .notes(ordinary))
+        }
+    }
+
     public let unread: Bool
     public let hasDraft: Bool
     public let isSending: Bool
@@ -59,6 +81,7 @@ public struct RequestPageRow: Identifiable, Equatable, Sendable {
         self.question = question
         let notes = ordered.filter { $0.pageRole == .note }
         self.notes = notes
+        reportCount = notes.count { $0.view!.ask!.awayReport }
         members = ordered
         unread = members.contains(where: \.unread)
         self.hasDraft = members.contains(where: hasDraft)

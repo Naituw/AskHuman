@@ -378,6 +378,11 @@ public actor MockBackend: RemoteBackend {
         if scenario == .awayOn {
             MockData.applyAwayOn(to: &initial, now: date)
         }
+        #if DEBUG
+        if let value = UserDefaults.standard.string(forKey: "AHAwayReportScene"), let scene = MockData.ReportScene(rawValue: value) {
+            initial.inbox = MockData.awayReportInbox(scene, now: date)
+        }
+        #endif
         if summariesOnly {
             for index in initial.inbox.indices { initial.inbox[index].view = nil }
         }

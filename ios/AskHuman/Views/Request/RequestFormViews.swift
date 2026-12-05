@@ -175,7 +175,7 @@ struct MessageCard: View {
         if ask.isNote || !text.isEmpty || !ask.message.files.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 if ask.isNote && showsNoteChip {
-                    Chip(text: "Note · no reply needed", systemImage: "envelope", tint: NoteAppearance.ink)
+                    Chip(text: ask.noteMessageLabel, systemImage: ask.noteSymbol, tint: ask.noteInk, fill: ask.noteChipFill)
                 }
                 if !text.isEmpty {
                     if ask.isMarkdown {
@@ -193,7 +193,7 @@ struct MessageCard: View {
                     AssetList(macId: macId, assets: ask.message.files)
                 }
             }
-            .card(tint: ask.isNote ? .teal : nil)
+            .card(tint: ask.isNote ? ask.noteTint : nil)
         }
     }
 }
