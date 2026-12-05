@@ -27,6 +27,7 @@ import PopupOverlays from "./PopupOverlays.vue";
 import PopupMemberPreview from "./PopupMemberPreview.vue";
 import AnnotationLayer from "./AnnotationLayer.vue";
 import NoteBody from "./NoteBody.vue";
+import NoteDropFrame from "./NoteDropFrame.vue";
 import PageCardHead from "./PageCardHead.vue";
 import "./popup.css";
 
@@ -134,6 +135,8 @@ const regions = computed(() => readyMembers.value.map(member => {
 watch(facePage, ctx => {
   if (props.visitFind && contentEl.value) ctx.syncContentScrollTop(contentEl.value.scrollTop);
 }, { flush: "post" });
+// The note card a file drag is aimed at, if any. A question card wears its own frame; a note card is a run of elements.
+const aimedNote = computed(() => regions.value.find(member => member.ctx.isNote.value && member.ctx.dropCardLabel.value !== undefined));
 
 function onScroll(event: Event) {
   const top = contentEl.value!.scrollTop;
@@ -210,6 +213,8 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
           <div v-if="bodyDropHint" class="drop-hint" aria-hidden="true"><span>{{ bodyDropHint }}</span></div>
         </Transition>
       </MemberProvider>
+      <!-- Files over a note card: the same frame and pill, around the whole card. -->
+      <NoteDropFrame v-if="aimedNote && contentEl" :key="aimedNote.id" :content="contentEl" :member="aimedNote.id" :label="aimedNote.ctx.dropCardLabel.value!" />
     </template>
     <template #navbar>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">

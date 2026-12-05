@@ -22,7 +22,7 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, dropCardLabel } = usePopupContext();
+const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered } = usePopupContext();
 
 const state = computed(() => {
   if (!props.grouped) return undefined;
@@ -87,7 +87,6 @@ function onFocusOut(event: FocusEvent) {
     :data-note-end-row="endRow"
     :data-note-reply="grouped ? id : undefined"
     :data-reply-state="state"
-    :data-drop-label="dropCardLabel"
     @mousedown="keepFocus"
     @focusout="onFocusOut"
   >

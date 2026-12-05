@@ -62,11 +62,23 @@ await withVite(root, base => withChrome(async client => {
   })`);
   const calls = names => evaluate(`__ng.calls.filter(call => ${JSON.stringify(names)}.includes(call.command))`);
   const ledger = () => calls(["popup_inbox_activate", "popup_show_window", "popup_inbox_layout"]);
+  // Every card wearing a drop mark: a question card is marked itself, a note card (a run of elements) by its own frame.
   const marks = () => evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(pane + " [data-drop-label]")}))
-    .map(el => [el.getAttribute("data-note-member"), el.getAttribute("data-q-index"), el.getAttribute("data-drop-label"),
-      getComputedStyle(el, "::before").outlineStyle, getComputedStyle(el, "::before").content,
-      getComputedStyle(el, "::after").content, getComputedStyle(el).position,
-      parseFloat(getComputedStyle(el, "::after").top) >= el.clientHeight])`);
+    .map(el => el.matches(".ng-drop")
+      ? [el.getAttribute("data-drop-frame"), "frame", el.getAttribute("data-drop-label"),
+        getComputedStyle(el.firstElementChild).outlineStyle, getComputedStyle(el, "::after").content, getComputedStyle(el).position]
+      : [el.getAttribute("data-note-member"), el.getAttribute("data-q-index"), el.getAttribute("data-drop-label"),
+        getComputedStyle(el, "::before").outlineStyle, getComputedStyle(el, "::after").content, getComputedStyle(el).position])`);
+  // How far the frame of a note card stands off the run of elements the card is made of, on each side.
+  const standoff = id => evaluate(`(() => {
+    const frame = document.querySelector(${JSON.stringify(`${pane} [data-drop-frame="${id}"]`)});
+    const run = Array.from(document.querySelector(${JSON.stringify(pane + " .content")}).querySelectorAll(
+      ':scope > [data-note-member="${id}"], :scope > [data-note-drop-member="${id}"]')).map(el => el.getBoundingClientRect());
+    const box = frame.getBoundingClientRect();
+    return { elements: run.length >= 2, top: Math.round(Math.min(...run.map(r => r.top)) - box.top),
+      left: Math.round(Math.min(...run.map(r => r.left)) - box.left), right: Math.round(box.right - Math.max(...run.map(r => r.right))),
+      bottom: Math.round(box.bottom - Math.max(...run.map(r => r.bottom))) };
+  })()`);
   async function shot(name) {
     await mkdir(output, { recursive: true });
     const { data } = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -79,6 +91,7 @@ await withVite(root, base => withChrome(async client => {
     ["f", false, true, secondNoteMessage, true],
   ];
   let tested = 0;
+  let scrolled = 0;
   for (const [scenario, strict, focused, target, notesOnly = false] of variants) {
     if (selected && selected !== scenario) continue;
     for (const lang of ["zh", "en"]) for (const theme of ["light", "dark"]) {
@@ -102,10 +115,25 @@ await withVite(root, base => withChrome(async client => {
         await wait('document.querySelector(".inbox-root").dataset.dragging === "yes"');
         assert.deepEqual(await marks(), []);
       } else {
-        const text = intoNote ? (lang === "zh" ? "松手添加到当前请求" : "Release to add to this request")
+        const text = intoNote ? (lang === "zh" ? "松手添加到这条留言" : "Release to add to this note")
           : (lang === "zh" ? "松手添加到第 3 题" : "Release to add to question 3");
-        await wait(`${field(aimed)}.hasAttribute("data-drop-label")`);
-        assert.deepEqual(await marks(), [[targetId, intoNote ? null : "2", text, "dashed", '""', JSON.stringify(text), "relative", intoNote]]);
+        await wait(field(intoNote ? pane + ` [data-drop-frame="${targetId}"]` : aimed + "[data-drop-label]"));
+        assert.deepEqual(await marks(), [[targetId, intoNote ? "frame" : "2", text, "dashed", JSON.stringify(text), intoNote ? "absolute" : "relative"]]);
+        if (intoNote) {
+          assert.deepEqual(await standoff(targetId), { elements: true, top: 8, left: 8, right: 8, bottom: 8 });
+          // The frame follows its card when the page scrolls under it (a short page has nothing to scroll).
+          const moved = await evaluate(`(() => {
+            const content = ${field(pane + " .content")};
+            const before = content.scrollTop;
+            content.scrollTop = before + 24;
+            return content.scrollTop - before;
+          })()`);
+          await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+          assert.deepEqual(await standoff(targetId), { elements: true, top: 8, left: 8, right: 8, bottom: 8 });
+          await evaluate(`${field(pane + " .content")}.scrollTop -= ${moved}`);
+          await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+          scrolled += moved;
+        }
         assert.equal(await evaluate(field(pane + " .drop-hint") + " === null"), true);
         await shot(`${scenario}-${lang}-${theme}-900`);
       }
@@ -136,5 +164,6 @@ await withVite(root, base => withChrome(async client => {
     }
   }
   assert.deepEqual(errors, []);
-  process.stdout.write(JSON.stringify({ scenarios: tested, screenshots: output, consoleErrors: errors.length }) + "\n");
+  assert.ok(selected || scrolled > 0, "Expected at least one scenario whose page scrolls under the frame");
+  process.stdout.write(JSON.stringify({ scenarios: tested, scrolledPx: scrolled, screenshots: output, consoleErrors: errors.length }) + "\n");
 }));

@@ -82,7 +82,7 @@ export default {
       noteGroup: "Notes ×{n}", noteGroupLabel: "{n} notes: ", ackAll: "All received", laterHintGroup: "Set these notes aside; the window shrinks once every request is set aside",
       noteGroupWithAsk: "+{n} note | +{n} notes", noteGroupWithAskLabel: "{n} note and 1 question: | {n} notes and 1 question: ",
       expand: "Expand", shrink: "Shrink to small window",
-      dropToQuestion: "Release to add to question {n}", dropToRequest: "Release to add to this request",
+      dropToQuestion: "Release to add to question {n}", dropToRequest: "Release to add to this request", dropToNote: "Release to add to this note",
       dropAdded: "Added {n} file to “{title}” | Added {n} files to “{title}”",
       dropAddedQuestion: "Added {n} file to “{title}”, question {q} | Added {n} files to “{title}”, question {q}",
       dropFailed: "Could not add the files to “{title}”",
