@@ -1414,6 +1414,13 @@ pub fn open_new_task(
 }
 
 #[tauri::command]
+pub async fn open_target_window(target: crate::gui_host::TargetWindow) -> Result<(), String> {
+    crate::gui_host::open_target(target)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn open_fork_task(app: AppHandle, session: String) -> Result<(), String> {
     let session = session.trim();
     if session.is_empty() {
@@ -1591,6 +1598,29 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
     if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
         let id = request_id.ok_or("shared cancellation requires a request ID")?;
         let show = inbox.request(&id)?;
+        if let Some(request) = show
+            .remote_ref()
+            .filter(|_| show.interaction.confirm().is_some())
+        {
+            let submission = crate::ios::wire::ConfirmDecide {
+                client_msg_id: uuid::Uuid::new_v4().to_string(),
+                request_id: request.origin_request_id.clone(),
+                wire_index: None,
+                dismiss: true,
+                input: None,
+            };
+            return inbox
+                .submit(
+                    &id,
+                    crate::ipc::ClientMsg::DesktopV7(Box::new(
+                        crate::ipc::DesktopOp::PopupConfirm {
+                            request,
+                            submission,
+                        },
+                    )),
+                )
+                .await;
+        }
         let message = match show.interaction {
             InteractionRequest::Ask(_) => crate::ipc::ClientMsg::Answer {
                 request_id: id.clone(),
@@ -1623,9 +1653,36 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
 
 // ===== 文件附件：打开 / 预览 / 缩略图 =====
 
+#[tauri::command]
+pub async fn local_image_prepare(
+    window: tauri::Webview,
+    registry: tauri::State<'_, crate::local_image::Registry>,
+    scope: String,
+    path: String,
+    request_id: Option<String>,
+) -> Result<crate::local_image::Prepared, String> {
+    crate::app::attachment_owner::allow_local_files(
+        tauri::Manager::app_handle(&window),
+        window.label(),
+        request_id.as_deref(),
+    )?;
+    crate::local_image::prepare_for_window(window, registry, scope, path).await
+}
+
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
 #[tauri::command]
-pub fn open_path(path: String) -> Result<(), String> {
+pub fn open_path(
+    window: tauri::Window,
+    path: String,
+    request_id: Option<String>,
+) -> Result<(), String> {
+    if !tauri::Url::parse(&path).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto")) {
+        crate::app::attachment_owner::allow_local_files(
+            window.app_handle(),
+            window.label(),
+            request_id.as_deref(),
+        )?;
+    }
     open_with_system(&path)
 }
 
@@ -2170,7 +2227,20 @@ pub fn read_image_data_url(path: String) -> Result<String, String> {
 /// gone: a path that cannot be examined for any other reason (a refused look at a protected folder, say) is not marked,
 /// since a wrong "gone" costs the user a file they could still use.
 #[tauri::command]
-pub fn attachments_exist(paths: Vec<String>) -> Vec<bool> {
+pub fn attachments_exist(
+    window: tauri::Window,
+    paths: Vec<String>,
+    request_id: Option<String>,
+) -> Result<Vec<bool>, String> {
+    crate::app::attachment_owner::allow_local_files(
+        window.app_handle(),
+        window.label(),
+        request_id.as_deref(),
+    )?;
+    Ok(local_attachments_exist(paths))
+}
+
+fn local_attachments_exist(paths: Vec<String>) -> Vec<bool> {
     paths
         .iter()
         .map(|path| match std::fs::metadata(path) {
@@ -2183,7 +2253,13 @@ pub fn attachments_exist(paths: Vec<String>) -> Vec<bool> {
 /// 获取文件的系统图标（macOS：NSWorkspace，Finder 同款）并返回 PNG data URL，
 /// 供前端把 -f 附件胶囊拖出到其它应用时作为拖拽预览图标。
 #[tauri::command]
-pub fn file_icon_data_url(app: AppHandle, path: String) -> Result<String, String> {
+pub fn file_icon_data_url(
+    window: tauri::Window,
+    app: AppHandle,
+    path: String,
+    request_id: Option<String>,
+) -> Result<String, String> {
+    crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())?;
     #[cfg(target_os = "macos")]
     {
         use std::sync::mpsc::channel;
@@ -2372,10 +2448,11 @@ pub(crate) fn route_open_window(
                     &fallback,
                     &cfg,
                     target.as_ref().map(|t| t.session.as_str()),
+                    None,
                     pin,
                 ),
                 WindowKind::Interject => match &target {
-                    Some(t) => crate::app::create_interject_window(&fallback, &cfg, t, pin),
+                    Some(t) => crate::app::create_interject_window(&fallback, &cfg, t, None, pin),
                     None => Ok(()),
                 },
                 // `project` 槽位在待办窗口语义下是「预选项目 key」。
@@ -2388,6 +2465,7 @@ pub(crate) fn route_open_window(
                     &cfg,
                     project.as_deref(),
                     todo.as_deref(),
+                    None,
                     pin,
                 ),
                 WindowKind::ForkTask => match &target {
@@ -6330,7 +6408,7 @@ mod tests {
         let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         // A file, a file that was cleaned up, a folder (still there) and an empty path (nothing to find).
         assert_eq!(
-            attachments_exist(vec![
+            local_attachments_exist(vec![
                 text(&file),
                 text(&dir.path().join("gone.png")),
                 text(dir.path()),
@@ -6338,7 +6416,7 @@ mod tests {
             ]),
             vec![true, false, true, false]
         );
-        assert!(attachments_exist(Vec::new()).is_empty());
+        assert!(local_attachments_exist(Vec::new()).is_empty());
     }
 
     #[cfg(unix)]
@@ -6351,7 +6429,7 @@ mod tests {
         let file = locked.join("a.txt");
         std::fs::write(&file, "x").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let answer = attachments_exist(vec![file.to_string_lossy().into_owned()]);
+        let answer = local_attachments_exist(vec![file.to_string_lossy().into_owned()]);
         // Restore before asserting so the temporary folder can be removed even when the assertion fails.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(answer, vec![true]);

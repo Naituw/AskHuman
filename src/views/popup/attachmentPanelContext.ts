@@ -21,6 +21,7 @@ export type AttachmentPanelContext = Pick<Attachments,
 > & {
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
+  remote?: Readonly<Ref<boolean>>;
   popupActive: Readonly<Ref<boolean>>;
   /** A window-level overlay is up: the native preview view floats above the page and has to step aside. */
   nativePreviewBlocked: Readonly<Ref<boolean>>;

@@ -1928,6 +1928,14 @@ pub(super) async fn handle_inbound(state: &Arc<ServerState>, channel_id: &str, t
 /// （若为 IM）。补推是「渠道激活」的固有行为，与触发方式无关（`/here`、普通消息、`/status`、作答切槽均同）。
 /// 返回 `(是否切换, 补推条数)`；新渠道激活回执文案由调用方按场景发送（弹窗无需）。
 pub(super) async fn set_active_channel(state: &Arc<ServerState>, new_id: &str) -> (bool, usize) {
+    activate_slot(state, new_id, true).await
+}
+
+pub(super) async fn activate_slot(
+    state: &Arc<ServerState>,
+    new_id: &str,
+    end_previous_watch: bool,
+) -> (bool, usize) {
     let prev = {
         let mut guard = state.active_channel.lock().unwrap();
         if guard.as_deref() == Some(new_id) {
@@ -1954,7 +1962,7 @@ pub(super) async fn set_active_channel(state: &Arc<ServerState>, new_id: &str) -
             // 「按需发送」子开关：活跃槽从某 IM 切走时自动结束该渠道的全部 watch（D1/D2，
             // spec docs/specs/im-auto-end-watch.md）。卡片定格「已切换到 {new} · 自动结束关注」，
             // 不额外发文字（D4，反激活提示已发）。
-            if cfg.channels.auto_activation && cfg.channels.auto_end_watch {
+            if end_previous_watch && cfg.channels.auto_activation && cfg.channels.auto_end_watch {
                 let targets: Vec<WatchEntry> = state
                     .watch
                     .subs

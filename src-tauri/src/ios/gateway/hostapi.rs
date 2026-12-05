@@ -43,6 +43,14 @@ impl InterjectResult {
     }
 }
 
+/// Explicit queue edits never start a native continuation on an idle agent.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueEdit {
+    Append,
+    Replace,
+}
+
 /// A file the phone uploaded for an interjection or task, staged on disk by the gateway.
 #[derive(Debug, Clone)]
 pub struct StagedFile {
@@ -198,6 +206,7 @@ impl AwayView {
             global: snapshot
                 .global
                 .as_ref()
+                .filter(|global| !global.mute_all)
                 .map(|global| crate::ios::wire::AwayGlobal {
                     since_ms: global.since_ms as i64,
                     note: global.note.clone(),

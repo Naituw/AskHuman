@@ -38,6 +38,8 @@ pub(crate) trait PendingInterjectionSource: Send + Sync {
 
 pub struct Coordinator {
     inner: Mutex<Inner>,
+    winner_device: Mutex<Option<crate::history::WinnerDevice>>,
+    pub(crate) mac_winner: std::sync::atomic::AtomicBool,
     submit_lock: Mutex<()>,
     terminal: FirstTerminalGate<()>,
     /// 结果渲染 / 收尾文案使用的界面语言（调用方上送的 lang）。
@@ -120,6 +122,8 @@ impl Coordinator {
                 channels: Vec::new(),
             }),
             terminal: FirstTerminalGate::new(),
+            winner_device: Default::default(),
+            mac_winner: Default::default(),
             submit_lock: Mutex::new(()),
             lang,
             project,
@@ -363,6 +367,10 @@ impl Coordinator {
         let Some(decision) = saved.decision else {
             return Ok(false);
         };
+        *self.winner_device.lock().unwrap() =
+            serde_json::from_value(decision["winnerDevice"].clone())?;
+        self.mac_winner
+            .store(decision["macWinner"] == true, Ordering::SeqCst);
         let result = serde_json::from_value(decision["answer"].clone())?;
         let directive = serde_json::from_value(decision["directive"].clone())?;
         let ids = decision
@@ -440,6 +448,11 @@ impl Coordinator {
                 "answer": result,
                 "directive": directive,
             });
+            if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
+                decision["macWinner"] = true.into();
+                decision["winnerDevice"] =
+                    serde_json::json!(receipt.and_then(|r| r.winner_device.as_ref()));
+            }
             if !interjection_ids.is_empty() {
                 decision["interjection_ids"] = serde_json::json!(interjection_ids);
             }
@@ -460,6 +473,10 @@ impl Coordinator {
         }
         if !self.terminal.try_set(()) {
             return false;
+        }
+        if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
+            *self.winner_device.lock().unwrap() = receipt.and_then(|r| r.winner_device.clone());
+            self.mac_winner.store(true, Ordering::SeqCst);
         }
         *self.directive.lock().unwrap() = if result.action == ChannelAction::Send {
             directive
@@ -720,6 +737,7 @@ impl Coordinator {
                 .collect(),
         };
         crate::history::HistoryEntry {
+            winner_device: self.winner_device.lock().unwrap().clone(),
             id: request.id.clone(),
             timestamp_ms,
             project: self.project.clone(),

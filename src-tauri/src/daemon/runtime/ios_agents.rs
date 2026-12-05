@@ -418,6 +418,45 @@ pub(super) async fn interject(
     }
 }
 
+pub(super) fn edit_queue(
+    state: &Arc<ServerState>,
+    mode: crate::ios::gateway::QueueEdit,
+    key: &str,
+    text: &str,
+    files: Vec<StagedFile>,
+) -> InterjectResult {
+    use crate::ios::gateway::QueueEdit;
+    let Some((kind, sid)) = split_key(key) else {
+        return InterjectResult::rejected("notFound");
+    };
+    let snapshot = state.agents.snapshot();
+    if !find_agent_by_session(&snapshot, sid)
+        .is_some_and(|r| r["kind"] == kind.as_str() && r["state"] == "working")
+    {
+        return InterjectResult::rejected("notWorking");
+    }
+    let attachments = files
+        .into_iter()
+        .map(|f| FileAttachment {
+            path: f.path.to_string_lossy().into_owned(),
+            size: f.size,
+            name: f.name,
+            is_image: f.is_image,
+        })
+        .collect();
+    match mode {
+        QueueEdit::Append => subs::interject_append(state, sid, text, attachments),
+        QueueEdit::Replace => subs::interject_submit(state, sid, text, attachments),
+    }
+    let pending = state.interject.pending_count(sid) as u64;
+    InterjectResult {
+        status: if pending == 0 { "delivered" } else { "queued" },
+        pending,
+        reason: None,
+        started_control: None,
+    }
+}
+
 /// Stable, phone-scoped operation identity also protects the native Desktop receipt journal.
 fn desktop_message(
     phone_id: &str,

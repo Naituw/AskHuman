@@ -443,6 +443,7 @@ mod tests {
         AwayState {
             version: 1,
             global: global.then(|| GlobalAway {
+                mute_all: false,
                 since_ms: 0,
                 note: Some("not prod".into()),
                 replies: 6,

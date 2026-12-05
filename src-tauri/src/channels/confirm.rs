@@ -948,6 +948,9 @@ struct IosConfirmSink {
 }
 
 impl crate::ios::gateway::requests::ConfirmSink for IosConfirmSink {
+    fn pairing_claim(&self) -> Option<&crate::ios::gateway::MacPairingRequest> {
+        self.entry.pairing.as_ref()
+    }
     fn operation(&self) -> Result<Option<crate::daemon::recovery::Operation>, ()> {
         self.entry
             .coordinator
@@ -1035,7 +1038,7 @@ pub fn start_ios(
         });
         gateway.deliver(DeliverRequest {
             view,
-            sink: if entry.approval_phone_only {
+            sink: if entry.pairing.is_some() {
                 Sink::PairingApproval(sink)
             } else {
                 Sink::Confirm(sink)

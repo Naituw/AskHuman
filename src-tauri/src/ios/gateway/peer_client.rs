@@ -32,6 +32,7 @@ pub(super) struct HostSession {
     agents_rev: Option<u64>,
     away_rev: Option<u64>,
     agents: BTreeMap<String, AgentView>,
+    pending_at_origin: BTreeSet<String>,
     held: BTreeSet<String>,
     // IDs missing from the pending snapshot, with the time they first disappeared.
     unresolved_held: BTreeMap<String, i64>,
@@ -46,6 +47,7 @@ pub(super) struct HostSession {
     watch: Option<String>,
     generation: u64,
     watch_seq: u64,
+    desktop_generation: Option<u64>,
     last_submit: HashMap<String, i64>,
     dedup: Dedup,
 }
@@ -57,6 +59,7 @@ impl HostSession {
         self.synced_receive_rev = None;
         self.acked = false;
         self.inbox_rev = None;
+        self.pending_at_origin.clear();
         self.agents_rev = None;
         self.away_rev = None;
         self.activity = None;
@@ -65,7 +68,7 @@ impl HostSession {
         self.watch_seq = 0;
         self.last_submit.clear();
     }
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.online && self.acked && self.inbox_rev.is_some()
     }
 }
@@ -86,12 +89,46 @@ impl IosGateway {
     /// Send a typed command to its Origin. Submissions persist before this method returns.
     #[allow(dead_code)]
     pub async fn remote_send<M: Msg>(&self, origin: &str, message: &M) -> Result<(), String> {
+        self.remote_command(origin, M::TYPE, message.to_value())
+            .await
+    }
+
+    pub async fn remote_watch(
+        &self,
+        origin: &str,
+        key: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        self.remote_command(
+            origin,
+            t::WATCH_OPEN,
+            serde_json::json!({"agentKey":key,"desktopGeneration":generation}),
+        )
+        .await
+    }
+
+    pub async fn remote_queue_edit(
+        &self,
+        origin: &str,
+        mode: QueueEdit,
+        send: wire::InterjectSend,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!(send);
+        body["queueEdit"] = serde_json::json!(mode);
+        self.remote_command(origin, t::INTERJECT_SEND, body).await
+    }
+
+    async fn remote_command(
+        &self,
+        origin: &str,
+        ty: &'static str,
+        body: Value,
+    ) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         let origin = origin.to_owned();
-        let body = message.to_value();
         self.cmd
             .send(Cmd::Run(Box::new(move |a| {
-                let _ = tx.send(a.client_command(&origin, M::TYPE, body));
+                let _ = tx.send(a.client_command(&origin, ty, body));
             })))
             .map_err(|_| "gateway stopped")?;
         rx.await.map_err(|_| "gateway stopped")?
@@ -127,7 +164,46 @@ impl IosGateway {
         }
     }
 
-    #[allow(dead_code)]
+    pub async fn wait_for_mac_admission(&self, id: &str) -> bool {
+        if !self.status.has_paired_mac.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut changed = self.status.admission.subscribe();
+        tokio::time::timeout(Duration::from_secs(wire::PUSH_FALLBACK_SECS), async {
+            loop {
+                if self.has_admitted_mac_peer(id).await {
+                    return true;
+                }
+                let (tx, rx) = oneshot::channel();
+                let request = id.to_owned();
+                if self
+                    .cmd
+                    .send(Cmd::Run(Box::new(move |a| {
+                        let delivered = a.requests.find(&request).is_some();
+                        let possible = a.connected
+                            && a.rt
+                                .values()
+                                .filter_map(|rt| rt.mac_receiver.as_ref())
+                                .any(|m| {
+                                    m.active(None, a.now(), a.host.alert_after_secs())
+                                        && (m.reserved.contains(&request)
+                                            || (!delivered
+                                                && m.reserved.len() < MAX_PENDING_PER_PEER))
+                                });
+                        let _ = tx.send(possible);
+                    })))
+                    .is_err()
+                    || !rx.await.unwrap_or(false)
+                    || changed.changed().await.is_err()
+                {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub async fn has_admitted_mac_peer(&self, request_id: &str) -> bool {
         let id = request_id.to_owned();
         let (tx, rx) = oneshot::channel();
@@ -359,7 +435,18 @@ impl Actor {
                     .held
                     .iter()
                     .chain(s.unresolved_held.keys())
-                    .cloned()
+                    .map(String::as_str)
+                    .chain(
+                        self.store
+                            .mesh
+                            .peer_outbox
+                            .values()
+                            .filter(|op| op.host_id == id)
+                            .filter_map(|op| op.body["requestId"].as_str()),
+                    )
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(str::to_owned)
                     .collect(),
                 nonce: s.nonce.clone(),
                 proto: PROTO,
@@ -404,6 +491,10 @@ impl Actor {
             }
             if position == 0
                 && s.ready()
+                && (!matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
+                    || item.body["requestId"]
+                        .as_str()
+                        .is_none_or(|req| !s.unresolved_held.contains_key(req)))
                 && s.last_submit.get(op).is_none_or(|at| now - at >= RETRY_MS)
             {
                 self.uplink(id, &s.nonce, &item.msg_type, item.body.clone(), None);
@@ -457,7 +548,9 @@ impl Actor {
                     timeout_reported: false,
                 },
             );
-            return self.store.save_mesh(next);
+            let result = self.store.save_mesh(next);
+            self.refresh_status();
+            return result;
         }
         let now = self.now();
         let s = self
@@ -466,6 +559,10 @@ impl Actor {
             .filter(|s| s.ready())
             .ok_or("Mac is offline or syncing")?;
         if ty == t::WATCH_OPEN {
+            s.desktop_generation = body
+                .as_object_mut()
+                .and_then(|o| o.remove("desktopGeneration"))
+                .and_then(|n| n.as_u64());
             s.generation += 1;
             s.watch = body["agentKey"].as_str().map(str::to_owned);
             s.watch_seq = 0;
@@ -604,6 +701,7 @@ impl Actor {
         if p.t == t::HELLO_ACK {
             let ack = body!(wire::HelloAck);
             if ack.nonce == s.nonce && s.epoch.as_ref().is_none_or(|e| *e == ack.epoch) {
+                self.host.on_remote_hello(&self.store.mesh.peers[id], &ack);
                 s.epoch = Some(ack.epoch);
                 s.acked = true;
                 s.alert_after = b["alertAfterSecs"].as_u64().unwrap_or(60);
@@ -635,9 +733,11 @@ impl Actor {
                 s.unresolved_held.remove(&r.request_id);
                 s.held.remove(&r.request_id);
                 s.bodies.remove(&r.request_id);
-                self.host.on_remote_resolved(
+                self.authoritative_resolution(
                     id,
+                    s,
                     &wire::ResolvedOutcome {
+                        this_desktop_won: b["thisDesktopWon"].as_bool(),
                         id: r.request_id,
                         how: r.how,
                         by: r.by,
@@ -651,7 +751,7 @@ impl Actor {
                     s.unresolved_held.remove(&o.id);
                     s.held.remove(&o.id);
                     s.bodies.remove(&o.id);
-                    self.host.on_remote_resolved(id, &o);
+                    self.authoritative_resolution(id, s, &o);
                 }
             }
             t::AGENTS_SNAPSHOT => {
@@ -700,7 +800,16 @@ impl Actor {
                     }
                     s.watch_seq = seq;
                 }
-                self.host.on_remote_watch(reply());
+                if let Some(generation) = s.desktop_generation {
+                    let mut body = b.clone();
+                    body["generation"] = generation.into();
+                    self.host.on_remote_watch(RemoteReply {
+                        body: &body,
+                        ..reply()
+                    });
+                } else {
+                    self.host.on_remote_watch(reply());
+                }
             }
             mx::TranscriptPage::TYPE => self
                 .host
@@ -772,6 +881,15 @@ impl Actor {
         if p.t == t::TASK_STATUS && matches!(b["stage"].as_str(), Some("accepted" | "launching")) {
             return;
         }
+        if matches!(p.t.as_str(), t::ANSWER_ACK | t::CONFIRM_ACK) && b["status"] == "unresolved" {
+            if let Some(request) = b["requestId"].as_str() {
+                s.pending_at_origin.remove(request);
+                if s.held.contains(request) || s.unresolved_held.contains_key(request) {
+                    s.unresolved_held.insert(request.into(), self.now());
+                    return;
+                }
+            }
+        }
         if matches!(
             (item.msg_type.as_str(), p.t.as_str()),
             (t::ANSWER_SUBMIT, t::ANSWER_ACK)
@@ -785,12 +903,37 @@ impl Actor {
             next.peer_outbox.remove(&op);
             let saved = self.store.save_mesh(next);
             self.report_mac_error(saved);
+            self.refresh_status();
             s.last_submit.remove(&op);
         }
     }
 
+    fn authoritative_resolution(
+        &mut self,
+        host: &str,
+        s: &mut HostSession,
+        outcome: &wire::ResolvedOutcome,
+    ) {
+        s.pending_at_origin.remove(&outcome.id);
+        if self
+            .store
+            .mesh
+            .peer_outbox
+            .values()
+            .any(|op| op.host_id == host && op.body["requestId"] == outcome.id)
+        {
+            let mut next = self.store.mesh.clone();
+            next.peer_outbox
+                .retain(|_, op| op.host_id != host || op.body["requestId"] != outcome.id);
+            let result = self.store.save_mesh(next);
+            self.report_mac_error(result);
+            self.refresh_status();
+        }
+        self.host.on_remote_resolved(host, outcome);
+    }
+
     fn receive_snapshot(
-        &self,
+        &mut self,
         id: &str,
         s: &mut HostSession,
         snap: wire::InboxSnapshot,
@@ -801,11 +944,12 @@ impl Actor {
         }
         let was_ready = s.ready();
         s.inbox_rev = Some(snap.rev);
+        s.pending_at_origin = snap.items.iter().map(|i| i.id.clone()).collect();
         s.synced_receive_rev = Some(s.receive_rev);
         for o in &snap.resolved_outcomes {
             s.unresolved_held.remove(&o.id);
             s.held.remove(&o.id);
-            self.host.on_remote_resolved(id, o);
+            self.authoritative_resolution(id, s, o);
         }
         if !paused {
             let current: BTreeSet<_> = snap
@@ -818,12 +962,29 @@ impl Actor {
             for missing in s.held.difference(&current) {
                 s.unresolved_held.entry(missing.clone()).or_insert(now);
             }
+            for req in self
+                .store
+                .mesh
+                .peer_outbox
+                .values()
+                .filter(|item| {
+                    item.host_id == id
+                        && matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
+                })
+                .filter_map(|item| item.body["requestId"].as_str())
+                .filter(|req| !current.contains(*req))
+            {
+                s.unresolved_held.entry(req.to_owned()).or_insert(now);
+            }
             s.unresolved_held.retain(|key, _| !current.contains(key));
             self.query_unresolved(id, s, now);
             s.held = current;
             s.bodies.retain(|key, _| s.held.contains(key));
             for item in snap.items.iter().take(MAX_PENDING_PER_PEER) {
-                self.host.on_remote_upsert(id, item);
+                if !self.host.on_remote_upsert(id, item) {
+                    s.held.remove(&item.id);
+                    continue;
+                }
                 self.ack_request(id, s, &item.id);
                 s.bodies.entry(item.id.clone()).or_default().requested_at = self.now();
                 self.uplink(
@@ -871,6 +1032,7 @@ impl Actor {
             return;
         };
         if p.t == t::REQUEST_NEW {
+            s.pending_at_origin.insert(request.id.clone());
             if s.held.len() >= MAX_PENDING_PER_PEER && !s.held.contains(&request.id) {
                 return;
             }
@@ -885,10 +1047,19 @@ impl Actor {
                     )
                 });
             s.unresolved_held.remove(&request.id);
-            self.host.on_remote_upsert(id, &summary);
+            if !self.host.on_remote_upsert(id, &summary) {
+                s.held.remove(&request.id);
+                return;
+            }
             self.ack_request(id, s, &request.id);
         } else if !s.held.contains(&request.id) {
             return;
+        }
+        if let Some(binding) = b
+            .get("draftBinding")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            self.host.on_remote_draft_binding(id, &request.id, binding);
         }
         if full {
             s.bodies.remove(&request.id);

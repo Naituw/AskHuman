@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 ///
 /// 改本文件的消息类型前先读 `docs/overview.md` 的「IPC 协议号」：什么改动要 +1、什么不要，
 /// 以及 +1 时要同步更新的文档。
-pub const PROTOCOL_VERSION: u32 = 6;
+mod multiplex;
+pub use multiplex::*;
+
+pub const PROTOCOL_VERSION: u32 = 7;
 
 fn is_zero_u32(value: &u32) -> bool {
     *value == 0
@@ -372,6 +375,32 @@ pub enum PermissionRulesResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum IosOp {
+    MacInvite,
+    MacInviteCancel {
+        ticket_id: String,
+    },
+    MacJoin {
+        code: String,
+    },
+    MacJoinCancel {
+        ticket_id: String,
+    },
+    MacDecision {
+        ticket_id: String,
+        claim_id: String,
+        allow: bool,
+    },
+    MacSetReceivePaused {
+        host_id: String,
+        paused: bool,
+    },
+    MacRename {
+        host_id: String,
+        alias: String,
+    },
+    MacRevoke {
+        host_id: String,
+    },
     /// Gateway state: broker connection, paired phones, pairing in progress.
     State,
     /// Starts a pairing ticket (replaces one in progress) and returns the pairing code.
@@ -391,6 +420,20 @@ pub enum IosOp {
     },
 }
 
+impl IosOp {
+    pub fn mac_management(&self) -> bool {
+        !matches!(
+            self,
+            Self::State
+                | Self::PairStart
+                | Self::PairCancel
+                | Self::PairDecision { .. }
+                | Self::Revoke { .. }
+                | Self::Rename { .. }
+        )
+    }
+}
+
 /// `IosOp` reply.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -399,6 +442,14 @@ pub enum IosOp {
     rename_all_fields = "camelCase"
 )]
 pub enum IosResult {
+    MacInvitation {
+        ticket_id: String,
+        code: String,
+        expires_at_ms: i64,
+    },
+    MacJoinState {
+        join: crate::ios::multiplex::store::JoinRecord,
+    },
     /// `None` while the gateway is not running (channel disabled or not configured).
     State {
         state: Option<Box<crate::ios::gateway::GatewayState>>,
@@ -512,6 +563,8 @@ pub enum PopupRequestKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShowPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PopupOrigin>,
     /// Actual invocation directory, distinct from the session's stable project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_cwd: Option<String>,
@@ -588,6 +641,13 @@ pub enum PopupPresentation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ClientMsg {
+    DesktopV7(Box<DesktopOp>),
+    PopupHostHelloV7 {
+        token: String,
+    },
+    DesktopHello {
+        protocol_version: u32,
+    },
     /// Versioned recovery bootstrap, sent only after Status advertises this capability.
     Recover {
         version: u32,
@@ -633,11 +693,17 @@ pub enum ClientMsg {
     /// Boxed: the task (with optional permission memory) dwarfs the other variants.
     SubmitConfirm(Box<ConfirmTask>),
     /// GUI Helper 握手：出示 Daemon 下发的一次性 token。
-    GuiHello { token: String },
+    GuiHello {
+        token: String,
+    },
     /// One authenticated connection carries all popup requests for this daemon instance.
-    PopupHostHello { token: String },
+    PopupHostHello {
+        token: String,
+    },
     /// The host has no visible requests; retirement is authorized against the current ledger.
-    PopupHostIdle { generation: u64 },
+    PopupHostIdle {
+        generation: u64,
+    },
     /// 预热 GUI Helper 握手（方案6）：由 daemon 以 `--popup --warm` 拉起的进程在建好隐藏窗 + 挂载前端后
     /// 发送，表示「已就绪、入热池待命」。daemon 据此把该连接登记进热池，来请求时直接发 `Show` 领用，
     /// 无需现 spawn 新进程。无 token（领用时才关联具体请求）。
@@ -649,9 +715,13 @@ pub enum ClientMsg {
         window_number: Option<i64>,
     },
     /// A visible waiting popup gained native focus through an explicit user action.
-    PopupFocused { request_id: String },
+    PopupFocused {
+        request_id: String,
+    },
     /// The native popup window has been destroyed and no longer blocks focus handoff.
-    PopupDismissed { request_id: String },
+    PopupDismissed {
+        request_id: String,
+    },
     /// 设置进程请求「自动识别 userId/open_id」（Q6）。握手后发送，阻塞等单个结果。
     Detect(DetectRequest),
     /// GUI Helper 回传用户作答（`action` 区分发送/取消）。
@@ -682,7 +752,9 @@ pub enum ClientMsg {
         comment: Option<String>,
     },
     /// GUI reports readiness only after the confirmation view has completed its first paint.
-    ConfirmReady { request_id: String },
+    ConfirmReady {
+        request_id: String,
+    },
     /// Agent 生命周期事件上报（`AskHuman __agent-hook <agent> <event>` → daemon，spec D20）。
     /// 即发即走、不等回包；daemon 据此更新注册表。
     AgentEvent {
@@ -785,14 +857,20 @@ pub enum ClientMsg {
     RefreshUpdateState,
     /// 托盘「待答」子菜单点击：请求 daemon 聚焦 / 闪烁对应请求的弹窗（宿主→daemon，即发即走）。
     /// daemon 找到该请求的弹窗连接转发 `FocusPopup`；无弹窗（如弹窗拉起失败）则静默忽略。
-    FocusRequest { request_id: String },
+    FocusRequest {
+        request_id: String,
+    },
     /// 手动把某 agent 置为「空闲」（状态窗口→daemon，即发即走）：用户发现某 agent 因漏 hook
     /// （如 Claude 被打断）卡在「工作中」时，可在状态窗口手动纠正。仅改状态、不结束会话。
-    AgentForceIdle { session_id: String },
+    AgentForceIdle {
+        session_id: String,
+    },
     /// 插话 composer 窗口连接登记（spec agent-interject D7）：daemon 接管该连接并把该 session 标记
     /// 「composer 打开中」（此后到来的 PreToolUse poll 会挂起等待）；**连接断开＝关闭**（杜绝宿主
     /// 崩溃后的僵尸状态挂起 hook）。同连接上可继续收 `InterjectSubmit` / `InterjectQuery`。非保活。
-    InterjectComposer { session_id: String },
+    InterjectComposer {
+        session_id: String,
+    },
     /// 插话提交（整体覆盖该 session 的待送达队列，D2）：空文本＝清空。有等待中的 hook 时立即交付。
     /// 可在 composer 连接上发，也可独立连接即发即走。
     InterjectSubmit {
@@ -809,16 +887,26 @@ pub enum ClientMsg {
         attachments: Vec<FileAttachment>,
     },
     /// 撤回：清空该 session 的待送达队列（AgentsView 撤回按钮 / IM `/msg-clear`）。即发即走。
-    InterjectClear { session_id: String },
+    InterjectClear {
+        session_id: String,
+    },
     /// 查询该 session 的待送达全文（composer 预填 / IM 回显）。回一帧 `InterjectState`。
-    InterjectQuery { session_id: String },
+    InterjectQuery {
+        session_id: String,
+    },
     /// 权限授权管理面板操作（设置进程，§6.3）。回一帧 `PermissionRules`。
-    PermissionRules { op: PermissionRulesOp },
+    PermissionRules {
+        op: PermissionRulesOp,
+    },
     /// iOS channel management (settings process / CLI). Replies with one `Ios` frame.
-    Ios { op: IosOp },
+    Ios {
+        op: IosOp,
+    },
     /// Away mode and per-session mute (`docs/specs/special-replies.md`): read or change the state.
     /// Replies with one `Away` frame carrying the state afterwards.
-    Away { op: crate::daemon::away::AwayOp },
+    Away {
+        op: crate::daemon::away::AwayOp,
+    },
     /// GUI 启动新任务后把活跃槽切到 popup（spec gui-agent-task-launch G11）：人在电脑旁，
     /// 新 Agent 的提问默认弹窗。即发即走，无回包；旧 daemon 解析失败断连无副作用。
     ActivatePopupSlot,
@@ -833,7 +921,9 @@ pub enum ClientMsg {
         source_session_id: Option<String>,
     },
     /// Remove a GUI pending launch when the platform terminal rejected the request.
-    CancelLaunch { id: String },
+    CancelLaunch {
+        id: String,
+    },
 }
 
 /// 一次工具调用的实时上报（随 `AgentEvent` 的 activity 事件携带）。跨进程只传**原始工具名**与
@@ -881,6 +971,7 @@ pub enum InterjectAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ServerMsg {
+    DesktopV7(Box<DesktopEvent>),
     /// Recovery peers alone receive this versioned envelope.
     Recovery {
         version: u32,
@@ -951,6 +1042,8 @@ pub enum ServerMsg {
         title: String,
     },
     PopupHostAccepted {
+        #[serde(default)]
+        protocol_version: u32,
         generation: u64,
         recovered: bool,
     },
@@ -1551,6 +1644,7 @@ mod tests {
             }],
             away: Some(crate::daemon::away::AwaySnapshot {
                 global: Some(crate::daemon::away::GlobalView {
+                    mute_all: false,
                     since_ms: 1_700_000_000_000,
                     note: None,
                     replies: 2,

@@ -22,6 +22,7 @@ export function useAttachments(deps: {
   attachments: ComputedRef<FileAttachment[]>;
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   requestId: ComputedRef<string>;
+  remote?: Readonly<Ref<boolean>>;
   active?: Readonly<Ref<boolean>>;
   layout?: PreviewDelegate;
   mayCancelRead?: () => boolean;
@@ -49,6 +50,7 @@ export function useAttachments(deps: {
   // `selectedFile` may point at one of them, so every lookup of "the file at an index" goes through `fileAt`.
   const linked = useLinkedFiles({
     ownerId: deps.requestId,
+    remote: deps.remote,
     shown: item,
     attachmentAt: index => attachments.value[index] ?? null,
     show: preview.showPreview,
@@ -98,6 +100,7 @@ export function useAttachments(deps: {
   let missingToken = 0;
   /** The paths among `files` that are gone, or null when the look failed (a failed look says nothing about the files). */
   async function lookForMissing(files: FileAttachment[]): Promise<Set<string> | null> {
+    if (deps.remote?.value) return null;
     try {
       const present = await attachmentsExist(files.map(file => file.path));
       if (!Array.isArray(present) || present.length !== files.length) return null;
@@ -156,7 +159,10 @@ export function useAttachments(deps: {
     if (isReplyPreview.value && preview.previewOpen.value && reply.questionIndex.value === qIndex && reply.index.value === index) stopPreview();
     else if (reply.select(qIndex, index)) showDirect("reply");
   }
-  function openFile(file: FileAttachment) { openPath(file.path).catch(() => {}); }
+  function openFile(file: FileAttachment) {
+    if (deps.remote?.value) return;
+    openPath(file.path).catch(() => {});
+  }
   const primaryBrowser = computed(() => content.previewContent.value?.kind === "markdown" && !content.currentReadingState.value?.raw);
   async function openBrowser(index = selectedFile.value) {
     if (index === null || !fileAt(index) || disposed || browserOpening.value) return;
@@ -253,6 +259,7 @@ export function useAttachments(deps: {
     }
   }
   async function loadDragIcons() {
+    if (deps.remote?.value) return;
     for (const file of attachments.value) {
       if (dragIcons.value[file.path]) continue;
       try { dragIcons.value[file.path] = await fileIconDataUrl(file.path); } catch { /* Use the valid PNG fallback. */ }

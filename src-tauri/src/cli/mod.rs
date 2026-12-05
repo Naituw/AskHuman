@@ -863,6 +863,7 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
         let prefix = i18n::tr(lang, "whatsNext.todoPrefix");
         crate::history::record(
             crate::history::HistoryEntry {
+                winner_device: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 timestamp_ms: crate::history::now_ms(),
                 project: project.to_string(),

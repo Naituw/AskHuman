@@ -159,7 +159,7 @@ export const confirmPopupReady = (requestId?: string) => invoke<void>("confirm_p
 
 export const cancelPopup = (requestId?: string) => invoke<void>("cancel_popup", { requestId });
 
-export const openPath = (path: string) => invoke<void>("open_path", { path });
+export const openPath = (path: string, requestId?: string) => invoke<void>("open_path", { path, requestId });
 
 /**
  * Register the file a text links to with its owner (the request id in a Popup, `history:<entry id>` in History).
@@ -184,17 +184,17 @@ export const popupDropLog = async (entry: DropLogEntry): Promise<void> => {
 };
 
 export const localImageCreateScope = () => invoke<string>("local_image_create_scope");
-export const localImagePrepare = (scope: string, path: string) =>
-  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path });
+export const localImagePrepare = (scope: string, path: string, requestId?: string) =>
+  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId });
 export const localImageReleaseScope = (scope: string) => invoke<void>("local_image_release_scope", { scope });
 export const localImageReleaseAsset = (scope: string, token: string) => invoke<void>("local_image_release_asset", { scope, token });
 
-export const fileIconDataUrl = (path: string) =>
-  invoke<string>("file_icon_data_url", { path });
+export const fileIconDataUrl = (path: string, requestId?: string) =>
+  invoke<string>("file_icon_data_url", { path, requestId });
 
 /** Per path, in the order given: false only when the file is no longer there (a path that cannot be examined stays true). */
-export const attachmentsExist = (paths: string[]) =>
-  invoke<boolean[]>("attachments_exist", { paths });
+export const attachmentsExist = (paths: string[], requestId?: string) =>
+  invoke<boolean[]>("attachments_exist", { paths, requestId });
 
 export const showAttachmentMenu = (path: string) =>
   invoke<void>("show_attachment_menu", { path });

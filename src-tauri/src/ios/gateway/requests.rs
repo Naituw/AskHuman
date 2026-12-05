@@ -66,6 +66,9 @@ pub trait AskSink: Send + Sync + 'static {
 
 /// The confirmation side of a request.
 pub trait ConfirmSink: Send + Sync + 'static {
+    fn pairing_claim(&self) -> Option<&super::MacPairingRequest> {
+        None
+    }
     fn operation(&self) -> Result<Option<crate::daemon::recovery::Operation>, ()> {
         Ok(None)
     }
@@ -1027,6 +1030,13 @@ impl Actor {
             return;
         }
         let receipt = crate::daemon::recovery::Receipt {
+            winner_device: phone_id
+                .strip_prefix("mac:")
+                .and_then(|id| self.store.mesh.peers.get(id))
+                .map(|p| crate::history::WinnerDevice {
+                    kind: "mac".into(),
+                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
+                }),
             phone_id: phone_id.to_string(),
             client_msg_id: submit.client_msg_id.clone(),
             hash,
@@ -1109,7 +1119,7 @@ impl Actor {
         }
     }
 
-    pub(super) fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
+    pub(super) async fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
         if !self.inbox_ready() {
             return;
         }
@@ -1145,6 +1155,13 @@ impl Actor {
             return;
         }
         let receipt = crate::daemon::recovery::Receipt {
+            winner_device: phone_id
+                .strip_prefix("mac:")
+                .and_then(|id| self.store.mesh.peers.get(id))
+                .map(|p| crate::history::WinnerDevice {
+                    kind: "mac".into(),
+                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
+                }),
             phone_id: phone_id.to_string(),
             client_msg_id: decide.client_msg_id.clone(),
             hash,
@@ -1160,7 +1177,7 @@ impl Actor {
             },
             at_ms: self.now(),
         };
-        let (status, reason) = self.try_decide(&decide, &receipt);
+        let (status, reason) = self.try_decide(&decide, &receipt).await;
         if status == "retry" {
             return;
         }
@@ -1500,7 +1517,7 @@ impl Actor {
         Ok(answers)
     }
 
-    fn try_decide(
+    async fn try_decide(
         &mut self,
         decide: &ConfirmDecide,
         receipt: &crate::daemon::recovery::Receipt,
@@ -1536,7 +1553,23 @@ impl Actor {
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         let sink = sink.clone();
-        match sink.decide_identified(index, comment, receipt) {
+        let pairing = sink.pairing_claim().cloned();
+        if let Some(claim) = &pairing {
+            // Pairing cards have exactly the Allow and Deny wire choices.
+            let allow = confirm
+                .choices
+                .first()
+                .is_some_and(|c| c.wire_index == index);
+            if let Err(reason) = self.decide(&claim.ticket_id, &claim.claim_id, allow).await {
+                return ("invalid", Some(reason));
+            }
+        }
+        let decision = sink.decide_identified(index, comment, receipt);
+        if let Some(claim) = pairing {
+            self.host
+                .on_mac_pairing_ended(&claim.ticket_id, &claim.claim_id);
+        }
+        match decision {
             Ok(true) => ("accepted", None),
             Ok(false) => match sink.winner() {
                 Some(winner) => ("lost", Some(winner)),

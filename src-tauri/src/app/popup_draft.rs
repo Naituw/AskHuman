@@ -163,9 +163,35 @@ pub fn load(
 ///
 /// Blocking (file locks, image files): call it off the async executor.
 pub fn claim(key: &DraftKey, request_id: &str) -> Option<DraftLoad> {
+    if request_id.starts_with("remote/") {
+        let path = remote_draft_path(key)?;
+        let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock")).ok()?;
+        let mut draft: HistoryDraft = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        if draft
+            .claimed_by
+            .as_deref()
+            .is_some_and(|id| id != request_id)
+        {
+            return None;
+        }
+        draft.claimed_by = Some(request_id.into());
+        crate::ios::store::write_private(&path, &serde_json::to_vec(&draft).ok()?).ok()?;
+        return Some(load(draft, read_image, file_gone));
+    }
     let session = key.session_key.as_deref()?;
     let draft = history::claim_draft(session, &key.fingerprint, request_id)?;
     Some(load(draft, read_image, file_gone))
+}
+
+fn remote_draft_path(key: &DraftKey) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    key.session_key.as_ref()?;
+    let hash = Sha256::digest(serde_json::to_vec(key).ok()?);
+    Some(
+        crate::paths::state_dir()
+            .join("remote-drafts")
+            .join(format!("{hash:x}.json")),
+    )
 }
 
 /// Keep the draft of the ask `request_id` on its cancel entry in the history. Best-effort: with
@@ -177,6 +203,20 @@ pub fn keep(request_id: &str, key: DraftKey, mut save: DraftSave, lang: Lang) ->
     save.annotations = sanitize(save.annotations, true);
     if save.is_empty() {
         return false;
+    }
+    if request_id.starts_with("remote/") {
+        let Some(path) = remote_draft_path(&key) else {
+            return false;
+        };
+        let Ok(_lock) = crate::file_lock::FileLock::exclusive(&path.with_extension("lock")) else {
+            return false;
+        };
+        let draft = build(Some(key), save, |question, images| {
+            crate::cli::image_writer::save(images, request_id, question, lang)
+        });
+        return serde_json::to_vec(&draft)
+            .ok()
+            .is_some_and(|bytes| crate::ios::store::write_private(&path, &bytes).is_ok());
     }
     // Ask first, so no image is written for a draft that nothing would take.
     if !history::accepts_draft(request_id) {

@@ -338,7 +338,21 @@ fn gui_focus_tick(state: &Arc<ServerState>) {
         let Some(f) = focus.get_mut(idx).filter(|f| f.session_id == session_id) else {
             continue;
         };
-        if f.tx.send(ServerMsg::AgentDetail { detail }).is_err() {
+        let message = match &f.desktop {
+            Some((key, generation)) => {
+                ServerMsg::DesktopV7(Box::new(ipc::DesktopEvent::ConsoleDetail {
+                    host_id: "local".into(),
+                    agent_key: key.clone(),
+                    generation: *generation,
+                    epoch: Some(state.started_at.to_string()),
+                    seq: Some(seq),
+                    closed: rec.is_none(),
+                    frame: detail,
+                }))
+            }
+            None => ServerMsg::AgentDetail { detail },
+        };
+        if f.tx.send(message).is_err() {
             focus.remove(idx);
             continue;
         }

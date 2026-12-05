@@ -61,6 +61,7 @@ impl Actor {
                     return None;
                 }
                 let mut result = saved.result.clone();
+                result.this_desktop_won = Some(saved.winner.as_deref() == Some(key));
                 if result.how == "answered"
                     && saved.winner.as_deref().is_some_and(|winner| winner != key)
                 {
@@ -86,6 +87,7 @@ impl Actor {
             _ => None,
         };
         let result = ResolvedOutcome {
+            this_desktop_won: None,
             id: pending.view.id.clone(),
             how: if reason.is_some() { "cancelled" } else { how }.into(),
             by,
@@ -134,16 +136,16 @@ impl Actor {
             } else {
                 (result.how.clone(), result.by.clone())
             };
-            self.send(
-                &key,
-                &wire::RequestResolved {
-                    rev,
-                    request_id: result.id.clone(),
-                    how,
-                    by,
-                    cancel_reason: result.cancel_reason.clone(),
-                },
-            );
+            let mut body = wire::RequestResolved {
+                rev,
+                request_id: result.id.clone(),
+                how,
+                by,
+                cancel_reason: result.cancel_reason.clone(),
+            }
+            .to_value();
+            body["thisDesktopWon"] = (winner == Some(&key)).into();
+            self.send_value(&key, t::REQUEST_RESOLVED, body);
         }
     }
 
@@ -239,6 +241,7 @@ impl Actor {
                 m.reserved.insert(request.to_owned());
             }
         }
+        self.status.admission.send_modify(|rev| *rev += 1);
     }
 
     fn send_mac_view(&mut self, key: &str, id: &str, rev: Option<u64>) -> bool {
@@ -259,6 +262,9 @@ impl Actor {
             v.metadata()
         };
         let mut body = serde_json::json!({"request":request,"full":full});
+        if let Some(binding) = self.host.draft_binding(id) {
+            body["draftBinding"] = serde_json::json!(binding);
+        }
         if !full {
             body["summary"] =
                 serde_json::json!(requests::summarize(&v.request, v.bytes.len() as u64));
@@ -452,12 +458,14 @@ impl Actor {
                             .map(|o| !o.approval_phone_only)
                     });
                 if visible != Some(true) {
+                    // Return the exact same status for unknown and phone-only approval IDs so
+                    // Mac peers cannot probe whether a phone-only pairing approval card exists.
                     self.send_ack(
                         &key,
                         plain.t == t::CONFIRM_DECIDE,
                         plain.b["clientMsgId"].as_str().unwrap_or_default(),
                         request,
-                        "expired",
+                        "unresolved",
                         None,
                     );
                     return;
@@ -514,6 +522,7 @@ impl Actor {
                         .unwrap()
                         .confirmed
                         .insert(ack.request_id);
+                    self.status.admission.send_modify(|rev| *rev += 1);
                 }
             }
             t::REQUEST_SEEN => {
@@ -537,6 +546,12 @@ impl Actor {
                 rt.watches.clear();
                 rt.mac_receiver.as_mut().unwrap().watch_generation = plain.b["generation"].as_u64();
                 self.on_watch_open(&key, &open.agent_key);
+            }
+            t::INTERJECT_SEND if plain.b.get("queueEdit").is_some() => {
+                let Ok(mode) = serde_json::from_value(plain.b["queueEdit"].clone()) else {
+                    return;
+                };
+                self.interject_send_mode(&key, body!(wire::InterjectSend), Some(mode));
             }
             t::WATCH_CLOSE if receiver.watch_generation != plain.b["generation"].as_u64() => {}
             t::ANSWER_SUBMIT

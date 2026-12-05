@@ -149,7 +149,7 @@ impl RequestEntry {
 /// the existing Ask output/history contract remains untouched while both live in one registry.
 pub struct ConfirmEntry {
     /// Set only by the registry for a Mac pairing approval.
-    pub approval_phone_only: bool,
+    pub pairing: Option<crate::ios::gateway::MacPairingRequest>,
     pub development: Option<Box<crate::development::verification::VerificationInfo>>,
     pub request_id: String,
     pub seq: u64,
@@ -175,8 +175,11 @@ pub struct ConfirmEntry {
     pub memory_save_failed: Arc<AtomicBool>,
 }
 
+pub use super::remote_entry::{Mirror, RemoteEntry};
+
 #[derive(Clone)]
 pub enum InteractionEntry {
+    Remote(Arc<RemoteEntry>),
     Ask(Arc<RequestEntry>),
     Confirm(Arc<ConfirmEntry>),
 }
@@ -184,6 +187,7 @@ pub enum InteractionEntry {
 impl InteractionEntry {
     pub fn request_id(&self) -> &str {
         match self {
+            Self::Remote(entry) => &entry.request.ui_key,
             Self::Ask(entry) => &entry.request_id,
             Self::Confirm(entry) => &entry.request_id,
         }
@@ -191,6 +195,7 @@ impl InteractionEntry {
 
     pub fn token(&self) -> &str {
         match self {
+            Self::Remote(_) => "",
             Self::Ask(entry) => &entry.token,
             Self::Confirm(entry) => &entry.token,
         }
@@ -198,15 +203,17 @@ impl InteractionEntry {
 
     pub fn seq(&self) -> u64 {
         match self {
+            Self::Remote(entry) => entry.sequence,
             Self::Ask(entry) => entry.seq,
             Self::Confirm(entry) => entry.seq,
         }
     }
 
-    pub fn show(&self) -> &ShowPayload {
+    pub fn show(&self) -> ShowPayload {
         match self {
-            Self::Ask(entry) => &entry.show,
-            Self::Confirm(entry) => &entry.show,
+            Self::Remote(entry) => entry.show(),
+            Self::Ask(entry) => entry.show.clone(),
+            Self::Confirm(entry) => entry.show.clone(),
         }
     }
 }
@@ -234,10 +241,14 @@ impl ConfirmEntry {
                 }
             }
         }
+        self.declare_delivery(channel_id);
+    }
+
+    pub fn declare_delivery(&self, channel_id: impl Into<String>) {
         self.delivery
             .lock()
             .unwrap()
-            .entry(channel_id)
+            .entry(channel_id.into())
             .or_insert(ConfirmDeliveryState::Starting);
     }
 
@@ -328,13 +339,37 @@ pub fn create_internal_confirm(
     let request_id = uuid::Uuid::new_v4().to_string();
     let created_at_ms = crate::perf::now_ms() as u64;
     let expires_at_ms = created_at_ms.saturating_add(ttl.as_millis() as u64);
-    let request = Arc::new(spec.into_request(request_id.clone(), created_at_ms, expires_at_ms)?);
+    let request = spec.into_request(request_id, created_at_ms, expires_at_ms)?;
+    let (entry, receiver) =
+        surface_confirm(request, source_channel, lang, project, agent_kind, 0, None);
+    entry.start_delivery(source_channel);
+    Ok((entry, receiver))
+}
+
+fn surface_confirm(
+    request: ConfirmRequest,
+    source_channel: &str,
+    lang: &str,
+    project: &str,
+    agent_kind: &str,
+    seq: u64,
+    pairing: Option<crate::ios::gateway::MacPairingRequest>,
+) -> (Arc<ConfirmEntry>, UnboundedReceiver<ConfirmOutcome>) {
+    let request_id = request.id.clone();
+    let created_at_ms = request.created_at_ms;
+    let ttl = std::time::Duration::from_millis(
+        request
+            .expires_at_ms
+            .saturating_sub(crate::perf::now_ms() as u64),
+    );
+    let request = Arc::new(request);
     let (final_tx, final_rx) = tokio::sync::mpsc::unbounded_channel();
     let coordinator = ConfirmCoordinator::new(request.clone(), final_tx);
     let show = ShowPayload {
+        origin: None,
         caller_cwd: None,
         request_id: request_id.clone(),
-        sequence: 0,
+        sequence: seq,
         kind: crate::ipc::PopupRequestKind::Permission,
         interaction: InteractionRequest::Confirm((*request).clone()),
         popup_edit: None,
@@ -353,10 +388,10 @@ pub fn create_internal_confirm(
         draft_key: None,
     };
     let entry = Arc::new(ConfirmEntry {
-        approval_phone_only: false,
+        pairing,
         development: None,
         request_id,
-        seq: 0,
+        seq,
         token: String::new(),
         coordinator,
         request,
@@ -375,8 +410,7 @@ pub fn create_internal_confirm(
         pause: Arc::new(Notify::new()),
         memory_save_failed: Arc::new(AtomicBool::new(false)),
     });
-    entry.start_delivery(source_channel);
-    Ok((entry, final_rx))
+    (entry, final_rx)
 }
 
 /// Build the two-phase commit finalizer for a permission memory task (spec
@@ -463,6 +497,8 @@ fn quick_replies_for(
 
 #[derive(Default)]
 struct Inner {
+    remote_by_origin: HashMap<(String, String), String>,
+    remote_by_key: HashMap<String, Arc<RemoteEntry>>,
     by_id: HashMap<String, Arc<RequestEntry>>,
     confirm_by_id: HashMap<String, Arc<ConfirmEntry>>,
     by_token: HashMap<String, String>,
@@ -475,12 +511,154 @@ pub struct RequestRegistry {
     next_seq: AtomicU64,
 }
 
+pub(super) type ConfirmationCard = (Arc<ConfirmEntry>, UnboundedReceiver<ConfirmOutcome>);
+
 impl RequestRegistry {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner::default()),
             next_seq: AtomicU64::new(0),
         })
+    }
+
+    pub fn pairing_approval(
+        &self,
+        claim: &crate::ios::gateway::MacPairingRequest,
+        lang: &str,
+    ) -> Result<Option<ConfirmationCard>, String> {
+        use crate::models::*;
+        let zh = Lang::resolve(lang) == Lang::Zh;
+        let label = |en: &str, cn: &str| if zh { cn.to_owned() } else { en.to_owned() };
+        let title = if zh {
+            format!("批准与 {} 配对", claim.mac_name)
+        } else {
+            format!("Approve pairing with {}", claim.mac_name)
+        };
+        let risk=label("Pairing lets this Mac read requests and conversations, answer requests, approve agent permissions, and start tasks on this computer.","配对后，这台 Mac 可以读取提问和会话、代你回答、批准 Agent 权限，并在本机创建任务。");
+        let field = |id: &str, label: String, value: String| ConfirmField {
+            id: id.into(),
+            label,
+            value,
+            kind: ConfirmFieldKind::Text,
+        };
+        let choice = |id: &str, label: String, role| ConfirmChoice {
+            id: id.into(),
+            label,
+            role,
+            description: String::new(),
+            variant: None,
+        };
+        let spec = ConfirmSpec {
+            title: title.clone(),
+            context: vec![
+                field("mac", "Mac".into(), claim.mac_name.clone()),
+                field(
+                    "sas",
+                    label("Verification code", "核对码"),
+                    claim.sas.clone(),
+                ),
+            ],
+            detail: ConfirmDetail {
+                summary: format!("{title}\n{risk}"),
+                body_md: risk,
+            },
+            choices: vec![
+                choice(
+                    "allow",
+                    label("Allow", "允许"),
+                    crate::confirm::ActionRole::Primary,
+                ),
+                choice(
+                    "deny",
+                    label("Deny", "拒绝"),
+                    crate::confirm::ActionRole::Destructive,
+                ),
+            ],
+            presentation: ConfirmPresentation::SingleSelectSubmit {
+                input: None,
+                submit_label: label("Confirm", "确认"),
+                default_action_id: None,
+            },
+            dismiss_action_id: "deny".into(),
+        };
+        let id = format!("mac-pairing/{}", claim.ticket_id);
+        let mut inner = self.inner.lock().unwrap();
+        if inner.confirm_by_id.contains_key(&id) {
+            return Ok(None);
+        }
+        let request = spec.into_request(
+            id.clone(),
+            crate::perf::now_ms() as u64,
+            claim.expires_at_ms.max(0) as u64,
+        )?;
+        let (entry, rx) = surface_confirm(
+            request,
+            "AskHuman",
+            lang,
+            "",
+            "",
+            self.reserve_sequence(),
+            Some(claim.clone()),
+        );
+        inner.confirm_by_id.insert(id, entry.clone());
+        Ok(Some((entry, rx)))
+    }
+
+    pub fn remote_by_origin(&self, host: &str, id: &str) -> Option<Arc<RemoteEntry>> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .remote_by_origin
+            .get(&(host.to_owned(), id.to_owned()))
+            .and_then(|key| inner.remote_by_key.get(key))
+            .cloned()
+    }
+
+    pub fn mirrors(&self) -> Vec<Arc<RemoteEntry>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .remote_by_key
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn insert_mirror(&self, mirror: Mirror) -> Arc<RemoteEntry> {
+        let mut inner = self.inner.lock().unwrap();
+        let key = (
+            mirror.request.target_host.clone(),
+            mirror.request.origin_request_id.clone(),
+        );
+        if let Some(entry) = inner
+            .remote_by_origin
+            .get(&key)
+            .and_then(|key| inner.remote_by_key.get(key))
+        {
+            let mut saved = entry.mirror.lock().unwrap();
+            if saved.summary.content_hash != mirror.summary.content_hash {
+                saved.view = None;
+                saved.draft_binding = None;
+            }
+            saved.summary = mirror.summary;
+            return entry.clone();
+        }
+        self.restore_sequence(mirror.sequence);
+        let entry = Arc::new(RemoteEntry::new(mirror));
+        inner
+            .remote_by_origin
+            .insert(key, entry.request.ui_key.clone());
+        inner
+            .remote_by_key
+            .insert(entry.request.ui_key.clone(), entry.clone());
+        entry
+    }
+
+    pub fn remove_mirror(&self, host: &str, id: &str) -> Option<Arc<RemoteEntry>> {
+        let mut inner = self.inner.lock().unwrap();
+        let key = inner
+            .remote_by_origin
+            .remove(&(host.to_owned(), id.to_owned()))?;
+        inner.remote_by_key.remove(&key)
     }
 
     pub fn reserve_sequence(&self) -> u64 {
@@ -670,6 +848,7 @@ impl RequestRegistry {
         let show_agent_session_id = task.agent_session_id.clone();
         let show_mcp_instance_id = task.mcp_instance_id.clone();
         let mut show = ShowPayload {
+            origin: None,
             caller_cwd: task.caller_cwd,
             request_id: request_id.clone(),
             sequence: seq,
@@ -870,6 +1049,7 @@ impl RequestRegistry {
             coordinator.set_recovery(context);
         }
         let show = ShowPayload {
+            origin: None,
             caller_cwd: task.caller_cwd,
             request_id: request_id.clone(),
             sequence: 0,
@@ -898,7 +1078,7 @@ impl RequestRegistry {
             (show, self.reserve_sequence())
         };
         let entry = Arc::new(ConfirmEntry {
-            approval_phone_only: false,
+            pairing: None,
             development: task.development,
             request_id: request_id.clone(),
             seq,
@@ -963,7 +1143,12 @@ impl RequestRegistry {
     /// 它们没有调用方在等，换新后由持久化记录恢复，排空不应为它们等上最长 24 小时。
     pub fn active_count(&self) -> usize {
         let inner = self.inner.lock().unwrap();
-        inner.by_id.values().filter(|entry| !entry.held).count() + inner.confirm_by_id.len()
+        inner.by_id.values().filter(|entry| !entry.held).count()
+            + inner
+                .confirm_by_id
+                .values()
+                .filter(|e| e.pairing.is_none())
+                .count()
     }
 
     /// Looks up a live question or note by its request ID.

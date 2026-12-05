@@ -785,6 +785,8 @@ msg!(InboxSnapshot, t::INBOX_SNAPSHOT);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedOutcome {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub this_desktop_won: Option<bool>,
     pub id: String,
     pub how: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
