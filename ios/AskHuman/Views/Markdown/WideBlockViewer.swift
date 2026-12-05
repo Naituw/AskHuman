@@ -161,24 +161,52 @@ struct WideBlockViewer: View {
         else { _source = State(initialValue: false) }
     }
 
+    private var isVerticalCardTable: Bool {
+        if case .table = item.content { return card }
+        return false
+    }
+
+    private var hasModeControls: Bool {
+        switch item.content {
+        case .code, .mermaid: return true
+        case .table(_, let table, _): return table.hasRows
+        }
+    }
+
+    private var hasFitButton: Bool {
+        if case .mermaid(_, _, let svg, _, _) = item.content { return !source && svg != nil }
+        return false
+    }
+
     var body: some View {
         NavigationStack {
-            GeometryReader { geometry in
-                let width = max(1, geometry.size.width - 24)
-                ZoomableScrollView(viewport: geometry.size, fitRequest: fitRequest) {
-                    block(width: width)
-                        .fixedSize()
-                        .padding(12)
-                        .textSelection(.enabled)
-                        .environment(\.openURL, OpenURLAction { _ in .handled })
+            Group {
+                if isVerticalCardTable {
+                    cardTableBody
+                } else {
+                    GeometryReader { geometry in
+                        let width = max(1, geometry.size.width - 24)
+                        ZoomableScrollView(viewport: geometry.size, resetKey: zoomResetKey, fitRequest: fitRequest) {
+                            block(width: width)
+                                .fixedSize()
+                                .padding(12)
+                                .textSelection(.enabled)
+                                .environment(\.openURL, OpenURLAction { _ in .handled })
+                        }
+                    }
                 }
             }
             .navigationTitle(item.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { CloseToolbarButton { dismiss() } }
+                if sizeClass == .regular, hasModeControls {
+                    modeToolbarItem
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if sizeClass == .regular { modeControls.fixedSize() }
+                    if hasFitButton {
+                        Button { fitRequest += 1 } label: { Label("Fit to width", systemImage: "arrow.left.and.right") }
+                    }
                     if compactPhone {
                         Button { WideBlockOrientation.rotate() } label: { Label("Rotate", systemImage: "rotate.right") }
                     }
@@ -187,16 +215,64 @@ struct WideBlockViewer: View {
             }
             // A separate row leaves room for both segments even on a phone's cover screen.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if sizeClass != .regular {
-                    modeControls.padding(.horizontal, 12).padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.bar)
+                if sizeClass != .regular, hasModeControls {
+                    compactModeBar
                 }
             }
             .tint(.primary)
         }
         .onChange(of: compactPhone, initial: true) { WideBlockOrientation.setReaderOpen(true) }
         .onDisappear { WideBlockOrientation.setReaderOpen(false) }
+    }
+
+    private var zoomResetKey: String {
+        switch item.content {
+        case .code: return "code-\(wrap)"
+        case .table: return "table-\(card)"
+        case .mermaid: return "mermaid-\(source)"
+        }
+    }
+
+    @ToolbarContentBuilder private var modeToolbarItem: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) {
+                modeControls.fixedSize()
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                modeControls.fixedSize()
+            }
+        }
+    }
+
+    @ViewBuilder private var compactModeBar: some View {
+        let bar = modeControls
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if #available(iOS 26.0, *) {
+            bar
+        } else {
+            bar.background(.bar)
+        }
+    }
+
+    @ViewBuilder private var cardTableBody: some View {
+        switch item.content {
+        case .table(_, .html(let html, _, _), _):
+            ScrollableCardMarkup(fragment: html)
+                .ignoresSafeArea(.container, edges: .bottom)
+        case .table(_, .native(let table, _), _):
+            ScrollView(.vertical) {
+                MarkdownTableCards(table: table)
+                    .padding(12)
+                    .textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { _ in .handled })
+            }
+        default:
+            EmptyView()
+        }
     }
 
     @ViewBuilder private var modeControls: some View {
@@ -211,14 +287,10 @@ struct WideBlockViewer: View {
                 }.pickerStyle(.segmented)
             }
         case .mermaid(_, _, let svg, _, _):
-            HStack {
-                Picker("Diagram", selection: $source) {
-                    Text("Diagram").tag(false)
-                    Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
-                }.pickerStyle(.segmented).disabled(svg == nil)
-                Button { fitRequest += 1 } label: { Label("Fit to width", systemImage: "arrow.left.and.right") }
-                    .labelStyle(.iconOnly)
-            }
+            Picker("Diagram", selection: $source) {
+                Text("Diagram").tag(false)
+                Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
+            }.pickerStyle(.segmented).disabled(svg == nil)
         }
     }
 
@@ -227,18 +299,13 @@ struct WideBlockViewer: View {
         case .code(_, let text, _):
             SelectableCode(text: text, wrapWidth: wrap ? width : nil)
         case .table(_, .html(let html, _, _), _):
-            let cardWidth = card ? width : nil
-            ReaderMarkup(fragment: html, cardWidth: cardWidth, onSize: { markupSize = $0 })
-                .frame(width: cardWidth ?? markupSize.width, height: markupSize.height)
+            ReaderMarkup(fragment: html, onSize: { markupSize = $0 })
+                .frame(width: markupSize.width, height: markupSize.height)
         case .table(_, .native(let table, _), _):
-            if card {
-                MarkdownTableCards(table: table).frame(width: width)
-            } else {
-                MarkdownTableGrid(table: table).fixedSize()
-            }
+            MarkdownTableGrid(table: table).fixedSize()
         case .mermaid(_, let text, let svg, let w, let h):
             if !source, let svg, let w, let h, w.isFinite, h.isFinite, w > 0, h > 0 {
-                ReaderMarkup(fragment: svg, cardWidth: nil, onSize: nil)
+                ReaderMarkup(fragment: svg, onSize: nil)
                     .frame(width: w, height: h)
             } else {
                 SelectableCode(text: text, wrapWidth: nil)
@@ -274,10 +341,77 @@ private struct SelectableCode: UIViewRepresentable {
     }
 }
 
+/// A vertically scrolling, script-free card view of an expanded HTML table. WebKit owns the scroll axis directly so
+/// touch scrolling and text selection never contend with an outer zooming scroll view.
+private struct ScrollableCardMarkup: UIViewRepresentable {
+    let fragment: String
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        let scroll = view.scrollView
+        scroll.backgroundColor = .clear
+        scroll.isScrollEnabled = true
+        scroll.alwaysBounceVertical = true
+        scroll.alwaysBounceHorizontal = false
+        scroll.showsHorizontalScrollIndicator = false
+        view.allowsLinkPreview = false
+        view.navigationDelegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        guard fragment != coordinator.fragment else { return }
+        coordinator.fragment = fragment
+        let document = """
+        <!doctype html><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+        <style>\(ReaderMarkup.stylesheet)
+        body {padding:12px 12px 28px;box-sizing:border-box;-webkit-text-size-adjust:100%}
+        main {display:flow-root;width:100%}
+        a {pointer-events:none}
+        </style><main class="is-card">\(fragment)</main>
+        """
+        coordinator.navigation = view.loadHTMLString(document, baseURL: nil)
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        var fragment: String?
+        var navigation: WKNavigation?
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            action.navigationType == .other && action.targetFrame?.isMainFrame == true &&
+                action.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === self.navigation else { return }
+            let script = """
+            (() => {
+              const table = document.querySelector('main table');
+              if (!table || !table.tHead || !table.tHead.rows.length || !table.tBodies.length) return;
+              const headers = Array.from(table.tHead.rows[0].cells, th => th.textContent);
+              for (const row of table.tBodies[0].rows) {
+                for (const cell of row.cells) cell.dataset.colLabel = headers[cell.cellIndex] || '';
+              }
+            })()
+            """
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+}
+
 /// The rich table or vector diagram lives in a script-free page. Its parent owns both scroll axes and zoom.
 private struct ReaderMarkup: UIViewRepresentable {
     let fragment: String
-    let cardWidth: CGFloat?
     let onSize: ((CGSize) -> Void)?
 
     static let stylesheet: String = {
@@ -294,8 +428,11 @@ private struct ReaderMarkup: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
         view.backgroundColor = .clear
-        view.scrollView.backgroundColor = .clear
-        view.scrollView.isScrollEnabled = false
+        let scroll = view.scrollView
+        scroll.backgroundColor = .clear
+        scroll.isScrollEnabled = false
+        scroll.bounces = false
+        scroll.contentInsetAdjustmentBehavior = .never
         view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
         return view
@@ -304,25 +441,22 @@ private struct ReaderMarkup: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         coordinator.onSize = onSize
-        guard fragment != coordinator.fragment || cardWidth != coordinator.cardWidth else { return }
+        guard fragment != coordinator.fragment else { return }
         coordinator.fragment = fragment
-        coordinator.cardWidth = cardWidth
-        let width = cardWidth.map { "\($0)px" } ?? "max-content"
         let document = """
         <!doctype html><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
         <style>\(Self.stylesheet)
-        main {display:flow-root;width:\(width)} main > svg {display:block;width:100vw!important;height:100vh!important;max-width:none!important}
+        main {display:flow-root;width:max-content} main > svg {display:block;width:100vw!important;height:100vh!important;max-width:none!important}
         a {pointer-events:none} body {-webkit-text-size-adjust:100%}
-        </style><main class="\(cardWidth == nil ? "" : "is-card")">\(fragment)</main>
+        </style><main>\(fragment)</main>
         """
         coordinator.navigation = view.loadHTMLString(document, baseURL: nil)
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
         var fragment: String?
-        var cardWidth: CGFloat?
         var navigation: WKNavigation?
         var onSize: ((CGSize) -> Void)?
 
@@ -333,20 +467,7 @@ private struct ReaderMarkup: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === self.navigation, onSize != nil else { return }
-            // Labels are materialized only in the reader's card layout, outside the bridge payload.
-            let measure = """
-            (() => {
-              const main = document.querySelector('main');
-              if (main.classList.contains('is-card')) {
-                const table = main.querySelector('table');
-                const headers = Array.from(table.tHead.rows[0].cells, th => th.textContent);
-                for (const row of table.tBodies[0].rows) {
-                  for (const cell of row.cells) cell.dataset.colLabel = headers[cell.cellIndex];
-                }
-              }
-              return [main.offsetWidth, main.offsetHeight];
-            })()
-            """
+            let measure = "(() => { const m = document.querySelector('main'); return [m.offsetWidth, m.offsetHeight]; })()"
             webView.evaluateJavaScript(measure) { [weak self] result, _ in
                 guard let self, navigation === self.navigation, let size = result as? [CGFloat], size.count == 2 else { return }
                 self.onSize?(CGSize(width: max(1, size[0]), height: max(1, size[1])))
@@ -358,11 +479,13 @@ private struct ReaderMarkup: UIViewRepresentable {
 /// UIKit owns a single canvas with an intrinsic size at 100%. Updating the toolbar does not discard the zoom.
 private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable {
     let viewport: CGSize
+    let resetKey: String
     let fitRequest: Int
     let content: Content
 
-    init(viewport: CGSize, fitRequest: Int, @ViewBuilder content: () -> Content) {
+    init(viewport: CGSize, resetKey: String, fitRequest: Int, @ViewBuilder content: () -> Content) {
         self.viewport = viewport
+        self.resetKey = resetKey
         self.fitRequest = fitRequest
         self.content = content()
     }
@@ -372,7 +495,7 @@ private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable 
     }
 
     func updateUIViewController(_ controller: CanvasController<Content>, context: Context) {
-        controller.update(content, viewport: viewport, fitRequest: fitRequest)
+        controller.update(content, viewport: viewport, resetKey: resetKey, fitRequest: fitRequest)
     }
 }
 
@@ -381,6 +504,7 @@ private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable 
     let host: UIHostingController<Content>
     private var viewport = CGSize.zero
     private var natural = CGSize.zero
+    private var resetKey = ""
     private var fitRequest = 0
 
     init(content: Content) {
@@ -407,13 +531,16 @@ private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable 
         scroll.addGestureRecognizer(tap)
     }
 
-    func update(_ content: Content, viewport: CGSize, fitRequest: Int) {
+    func update(_ content: Content, viewport: CGSize, resetKey: String, fitRequest: Int) {
         loadViewIfNeeded()
         host.rootView = content
-        let size = host.sizeThatFits(in: viewport)
-        if self.viewport != viewport || natural != size {
-            self.viewport = viewport
+        let size = host.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        let widthChanged = abs(self.viewport.width - viewport.width) > 0.5
+        let modeChanged = self.resetKey != resetKey
+        self.viewport = viewport
+        if widthChanged || modeChanged || natural != size {
             natural = size
+            self.resetKey = resetKey
             scroll.setZoomScale(1, animated: false)
             host.view.frame = CGRect(origin: .zero, size: size)
             scroll.contentSize = size
