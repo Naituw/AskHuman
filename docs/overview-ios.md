@@ -72,7 +72,7 @@ Agent / CLI ─► Daemon ── IosGateway（一个 actor）──► MQTT（TL
   | `AHMock` | `MockBackend`：演示数据与可编程故障，UI 测试和截图都跑在它上面 |
 
 - 新建任务的 Mac 在手动选择时即保存为这部手机的本地偏好，取消或重启 App 也保留；打开时优先入口指定的 Mac，否则恢复可用的已记忆 Mac，再临时回退第一台可用 Mac，回退不覆盖记忆（`AppStore+Agents.swift`；`ios-channel.md` §6.8）。
-- 新建任务的 `TaskComposer` 在点击「开始」时，将模型 / 强度按 Agent 存为这部手机的本地偏好，所有 Mac / 工作区共用；取消不更新。
+- 新建任务的 `TaskComposer` 在点击「开始」时，将模型 / 强度与权限选择（仅在 Mac 为 `ask` 模式且该 Agent 支持选择权限时）按 Agent 存为这部手机的本地偏好，所有 Mac / 工作区共用；取消不更新，未选过的 Agent 权限仍从空开始。
   打开表单或切换 Mac / Agent 时恢复，缺少已保存模型的 Mac 临时回默认并保留原偏好。完整约定见 `docs/specs/ios-task-model.md` M3。
 - Agent 消息对 Codex Desktop 走原生 `Operation::Send`（运行中补充／空闲时继续，继承线程设置）；其余走原有工作中 Hook 队列。
   Desktop 断开绝不回退队列；Gateway 后台发送并去重，成功只代表 App 接受。手机对不明结果保留消息 ID 与草稿，经用户检查原聊天后才能解除。见 `ios-channel.md` §6.7。

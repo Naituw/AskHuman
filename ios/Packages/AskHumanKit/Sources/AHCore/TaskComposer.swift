@@ -181,6 +181,12 @@ public final class TaskComposer {
         if let agentKind, restoredAgentKind != agentKind {
             modelId = defaults.string(forKey: Self.modelKey(agentKind))
             pickedEffortId = defaults.string(forKey: Self.effortKey(agentKind))
+            if agent(in: options)?.permissionSelectable == true {
+                permissionChoice = defaults.string(forKey: Self.permissionKey(agentKind))
+                    .flatMap(PermissionChoice.init(rawValue:))
+            } else {
+                permissionChoice = nil
+            }
             restoredAgentKind = agentKind
             preserveUnavailablePreference = false
         }
@@ -231,6 +237,9 @@ public final class TaskComposer {
     public func remember(options: TaskOptions, defaults: UserDefaults) {
         if let workspaceId { defaults.set(workspaceId, forKey: Self.workspaceKey(macId)) }
         if let agentKind { defaults.set(agentKind, forKey: Self.agentKey(macId)) }
+        if let agentKind, offersPermissionChoice(in: options), let permissionChoice {
+            defaults.set(permissionChoice.rawValue, forKey: Self.permissionKey(agentKind))
+        }
         guard let agentKind, offersModelChoice(in: options), !preserveUnavailablePreference,
               modelId == nil || model(in: options) != nil else { return }
         defaults.set(model(in: options)?.id, forKey: Self.modelKey(agentKind))
@@ -241,6 +250,7 @@ public final class TaskComposer {
     private static func agentKey(_ macId: String) -> String { "ah.task.agent." + macId }
     private static func modelKey(_ kind: String) -> String { "ah.task.model." + kind }
     private static func effortKey(_ kind: String) -> String { "ah.task.effort." + kind }
+    private static func permissionKey(_ kind: String) -> String { "ah.task.permission." + kind }
 
     /// A model or an effort the choices no longer offer is forgotten: what the form shows and what it
     /// sends always agree.

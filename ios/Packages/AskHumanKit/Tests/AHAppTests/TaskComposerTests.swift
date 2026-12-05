@@ -241,6 +241,55 @@ final class TaskComposerTests: XCTestCase {
         XCTAssertFalse(composer.canSubmit(options: choices))
     }
 
+    func testPermissionChoiceIsRememberedPerAgentAndUnselectedWhenUnset() {
+        let store = defaults()
+        let agents = [
+            AgentOption(kind: "claude", label: "Claude Code", ready: true, subtitle: "", permissionSelectable: true),
+            AgentOption(kind: "codex", label: "Codex", ready: true, subtitle: "", permissionSelectable: true),
+            AgentOption(kind: "pi", label: "Pi", ready: true, subtitle: "", permissionSelectable: false),
+        ]
+        let ws = [WorkspaceOption(id: "ws0", label: "Project", subtitle: "~/p", pinned: true)]
+        let ask = TaskOptions(enabled: true, permissionMode: "ask", workspaces: ws, agents: agents)
+        let fixed = TaskOptions(enabled: true, permissionMode: "agentDefault", workspaces: ws, agents: agents)
+        let first = TaskComposer(macId: "mac")
+        first.applyDefaults(options: ask, defaults: store)
+        XCTAssertEqual(first.agentKind, "claude")
+        XCTAssertNil(first.permissionChoice)
+
+        // Submitting saves Claude's choice across Macs; Codex stays unselected.
+        first.permissionChoice = .yolo
+        first.remember(options: ask, defaults: store)
+        first.selectAgent("codex")
+        first.applyDefaults(options: ask, defaults: store)
+        XCTAssertNil(first.permissionChoice)
+
+        // Picking without remembering does not persist.
+        first.permissionChoice = .standard
+        let reopened = TaskComposer(macId: "mac-2")
+        reopened.applyDefaults(options: ask, defaults: store)
+        XCTAssertEqual(reopened.agentKind, "claude")
+        XCTAssertEqual(reopened.permissionChoice, .yolo)
+        reopened.selectAgent("codex")
+        reopened.applyDefaults(options: ask, defaults: store)
+        XCTAssertNil(reopened.permissionChoice)
+
+        // Switching to Pi (non-selectable) clears active choice without clobbering Claude's memory.
+        reopened.selectAgent("pi")
+        reopened.applyDefaults(options: ask, defaults: store)
+        XCTAssertNil(reopened.permissionChoice)
+        reopened.remember(options: ask, defaults: store)
+
+        // Fixed permission mode does not overwrite the saved ask-mode preference.
+        reopened.selectAgent("claude")
+        reopened.applyDefaults(options: fixed, defaults: store)
+        reopened.remember(options: fixed, defaults: store)
+
+        let finalComposer = TaskComposer(macId: "mac")
+        finalComposer.applyDefaults(options: ask, defaults: store)
+        XCTAssertEqual(finalComposer.agentKind, "claude")
+        XCTAssertEqual(finalComposer.permissionChoice, .yolo)
+    }
+
     private func catalog(names: [String], status: String = "ok", truncated: Bool? = nil) -> TaskSkillsState {
         .ready(TaskSkills(reqId: "catalog", workspaceId: "ws0", agentKind: "claude", status: status,
             deliveryMode: .firstNativeRestGuided, truncated: truncated, skills: names.map { SkillOption(name: $0, scope: .user) }))
