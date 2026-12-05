@@ -3,57 +3,73 @@
 //! the failed result, and its ordinary turn/start can steer a different, newly active turn.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+#[cfg(unix)]
 use std::time::Duration;
 
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+#[cfg(unix)]
+use futures_util::{SinkExt, StreamExt};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
+#[cfg(unix)]
+use tokio::net::UnixStream;
+#[cfg(unix)]
+use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
+#[cfg(unix)]
+use tokio_tungstenite::WebSocketStream;
 
 use super::result::{Observation, TurnOutcome, TurnResult};
 
-const MAX_FRAME: u64 = 2 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+#[cfg(unix)]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+#[cfg(unix)]
+const RPC_URL: &str = "ws://localhost/rpc";
 
+#[cfg(unix)]
 struct Proxy {
-    _child: Child,
-    writer: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    stream: WebSocketStream<UnixStream>,
     next_id: u64,
 }
 
+#[cfg(unix)]
 impl Proxy {
-    async fn connect(program: &str, home: &Path) -> Result<Self, String> {
+    async fn connect(home: &Path) -> Result<Self, String> {
         let socket = home.join("app-server-control/app-server-control.sock");
         if !socket.exists() {
             return Err("Codex CLI shared server is unavailable".into());
         }
-        let mut command = Command::new(program);
-        command
-            .args(["app-server", "proxy", "--sock"])
-            .arg(socket)
-            .env("CODEX_HOME", home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
-        let mut proxy = Self {
-            writer: child.stdin.take().ok_or("missing Codex proxy input")?,
-            reader: BufReader::new(child.stdout.take().ok_or("missing Codex proxy output")?),
-            _child: child,
-            next_id: 0,
-        };
+        let mut ws_config = WebSocketConfig::default();
+        ws_config.max_message_size = Some(MAX_FRAME);
+        ws_config.max_frame_size = Some(MAX_FRAME);
+        let (stream, _) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            let io = UnixStream::connect(&socket)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(ws_config))
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| "Codex observer connection timed out".to_string())??;
+
+        let mut proxy = Self { stream, next_id: 0 };
         proxy
             .request(
                 "initialize",
                 json!({"clientInfo":{"name":"askhuman_observer","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),
             )
             .await?;
-        proxy
-            .writer
-            .write_all(b"{\"method\":\"initialized\"}\n")
-            .await
-            .map_err(|e| e.to_string())?;
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            proxy
+                .stream
+                .send(Message::Text("{\"method\":\"initialized\"}".into())),
+        )
+        .await
+        .map_err(|_| "Codex observer timed out".to_string())?
+        .map_err(|e| e.to_string())?;
         Ok(proxy)
     }
 
@@ -63,25 +79,39 @@ impl Proxy {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let mut frame = serde_json::to_vec(&json!({"id":id,"method":method,"params":params}))
+        let payload = serde_json::to_string(&json!({"id":id,"method":method,"params":params}))
             .map_err(|e| e.to_string())?;
-        frame.push(b'\n');
-        tokio::time::timeout(Duration::from_secs(4), async {
-            self.writer
-                .write_all(&frame)
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
+            self.stream
+                .send(Message::Text(payload.into()))
                 .await
                 .map_err(|e| e.to_string())?;
             loop {
-                let mut bytes = Vec::new();
-                // A line limit applies before allocation, including unsolicited notifications.
-                let read = tokio::io::AsyncReadExt::take(&mut self.reader, MAX_FRAME + 1)
-                    .read_until(b'\n', &mut bytes)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if read == 0 || read as u64 > MAX_FRAME {
-                    return Err("Codex proxy closed or exceeded its frame limit".into());
-                }
-                let response: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let message = match self.stream.next().await {
+                    Some(Ok(message)) => message,
+                    Some(Err(error)) => {
+                        return Err(format!("Codex observer stream error: {error}"))
+                    }
+                    None => return Err("Codex observer connection closed".into()),
+                };
+                let response: Value = match message {
+                    Message::Text(text) => {
+                        serde_json::from_str(&text).map_err(|e| e.to_string())?
+                    }
+                    Message::Binary(bytes) => {
+                        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
+                    }
+                    Message::Ping(payload) => {
+                        self.stream
+                            .send(Message::Pong(payload))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        continue;
+                    }
+                    Message::Pong(_) => continue,
+                    Message::Close(_) => return Err("Codex observer connection closed".into()),
+                    Message::Frame(_) => continue,
+                };
                 if response["id"] != id {
                     continue;
                 }
@@ -96,6 +126,11 @@ impl Proxy {
     }
 }
 
+#[cfg(not(unix))]
+#[derive(Default)]
+pub struct Observer;
+
+#[cfg(unix)]
 #[derive(Default)]
 pub struct Observer {
     proxy: Option<(PathBuf, Proxy)>,
@@ -103,38 +138,61 @@ pub struct Observer {
 
 impl Observer {
     pub fn close(&mut self) {
-        self.proxy = None;
+        #[cfg(unix)]
+        {
+            self.proxy = None;
+        }
     }
 
     pub async fn failed_turn(
         &mut self,
-        program: &str,
         home: &Path,
         session_id: &str,
         expected_turn: &str,
     ) -> Option<Observation> {
-        if self
-            .proxy
-            .as_ref()
-            .is_none_or(|(directory, _)| directory != home)
+        #[cfg(not(unix))]
         {
-            self.close();
-            self.proxy = Some((
-                home.to_path_buf(),
-                Proxy::connect(program, home).await.ok()?,
-            ));
+            let _ = (home, session_id, expected_turn);
+            None
         }
-        let proxy = &mut self.proxy.as_mut()?.1;
-        let result = async {
-            let metadata = proxy.request("thread/read", json!({"threadId":session_id,"includeTurns":false})).await?;
-            let turns = proxy.request("thread/turns/list", json!({"threadId":session_id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})).await?;
-            Ok::<_, String>(failure(&metadata["thread"], &turns["data"], session_id, expected_turn))
-        }.await;
-        match result {
-            Ok(observation) => observation,
-            Err(_) => {
+        #[cfg(unix)]
+        {
+            if self
+                .proxy
+                .as_ref()
+                .is_none_or(|(directory, _)| directory != home)
+            {
                 self.close();
-                None
+                self.proxy = Some((home.to_path_buf(), Proxy::connect(home).await.ok()?));
+            }
+            let proxy = &mut self.proxy.as_mut()?.1;
+            let result = async {
+                let metadata = proxy
+                    .request(
+                        "thread/read",
+                        json!({"threadId":session_id,"includeTurns":false}),
+                    )
+                    .await?;
+                let turns = proxy
+                    .request(
+                        "thread/turns/list",
+                        json!({"threadId":session_id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
+                    )
+                    .await?;
+                Ok::<_, String>(failure(
+                    &metadata["thread"],
+                    &turns["data"],
+                    session_id,
+                    expected_turn,
+                ))
+            }
+            .await;
+            match result {
+                Ok(observation) => observation,
+                Err(_) => {
+                    self.close();
+                    None
+                }
             }
         }
     }
@@ -178,37 +236,69 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_native_proxy_only_reads_the_existing_service_and_never_queues_a_prompt() {
-        use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(directory.path().join("app-server-control")).unwrap();
-        std::fs::write(
-            directory
-                .path()
-                .join("app-server-control/app-server-control.sock"),
-            "",
-        )
-        .unwrap();
-        let executable = directory.path().join("fake-codex");
-        std::fs::write(&executable,r#"#!/usr/bin/env python3
-import json, os, sys
-assert sys.argv[1:4] == ['app-server', 'proxy', '--sock']
-for line in sys.stdin:
-    request = json.loads(line)
-    method = request['method']
-    with open(os.path.join(os.environ['CODEX_HOME'], 'calls'), 'a') as log:
-        log.write(method + '\n')
-    if method == 'initialized': continue
-    assert method in ['initialize', 'thread/read', 'thread/turns/list']
-    if method == 'initialize': result = {'userAgent':'fake-codex/0.163.0'}
-    elif method == 'thread/read': result = {'thread':{'id':'s','status':{'type':'systemError'}}}
-    else: result = {'data':[{'id':'t','status':'failed','error':{'message':'selected model is at capacity'}}]}
-    print(json.dumps({'id':request['id'],'result':result}),flush=True)
-"#).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    async fn the_observer_connects_over_unix_websocket_and_never_queues_a_prompt() {
+        use std::sync::{Arc, Mutex};
+        use tokio::net::UnixListener;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let control = directory.path().join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&calls);
+
+        let server = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                let text = match message {
+                    Message::Text(text) => text,
+                    Message::Pong(_) => continue,
+                    Message::Close(_) => break,
+                    other => panic!("unexpected frame: {other:?}"),
+                };
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let method = request["method"].as_str().unwrap().to_string();
+                recorded.lock().unwrap().push(method.clone());
+                if method == "initialized" {
+                    continue;
+                }
+                assert!(matches!(
+                    method.as_str(),
+                    "initialize" | "thread/read" | "thread/turns/list"
+                ));
+                if method == "thread/read" {
+                    // Interleave an unsolicited notification and a ping before replying.
+                    ws.send(Message::Text(
+                        json!({"method":"thread/status/changed","params":{"threadId":"other"}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                    ws.send(Message::Ping(vec![1, 2, 3].into())).await.unwrap();
+                }
+                let result = match method.as_str() {
+                    "initialize" => json!({"userAgent":"fake-codex/0.174.0"}),
+                    "thread/read" => json!({"thread":{"id":"s","status":{"type":"systemError"}}}),
+                    "thread/turns/list" => {
+                        json!({"data":[{"id":"t","status":"failed","error":{"message":"selected model is at capacity"}}]})
+                    }
+                    _ => unreachable!(),
+                };
+                ws.send(Message::Text(
+                    json!({"id":request["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+
         let mut observer = Observer::default();
         let observation = observer
-            .failed_turn(executable.to_str().unwrap(), directory.path(), "s", "t")
+            .failed_turn(directory.path(), "s", "t")
             .await
             .unwrap();
         assert_eq!(observation.result.unwrap().outcome, TurnOutcome::Failed);
@@ -222,9 +312,10 @@ for line in sys.stdin:
             .await
             .is_err());
         observer.close();
-        let calls = std::fs::read_to_string(directory.path().join("calls")).unwrap();
+        server.await.unwrap();
+
         assert_eq!(
-            calls.lines().collect::<Vec<_>>(),
+            *calls.lock().unwrap(),
             vec![
                 "initialize",
                 "initialized",
@@ -232,6 +323,40 @@ for line in sys.stdin:
                 "thread/turns/list"
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_websocket_frames_fail_cleanly_and_reset_the_connection() {
+        use tokio::net::UnixListener;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let control = directory.path().join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+            let first = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let request: Value = serde_json::from_str(&first).unwrap();
+            let huge = "x".repeat(MAX_FRAME + 1024);
+            let _ = ws
+                .send(Message::Text(
+                    json!({"id":request["id"],"result":{"blob":huge}})
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+        });
+
+        let mut observer = Observer::default();
+        assert!(observer
+            .failed_turn(directory.path(), "s", "t")
+            .await
+            .is_none());
+        assert!(observer.proxy.is_none());
+        let _ = server.await;
     }
 
     #[test]
