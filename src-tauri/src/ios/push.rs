@@ -41,8 +41,8 @@ impl HttpPushClient {
         Self { http }
     }
 
-    fn endpoint(relay_url: &str) -> String {
-        format!("{}/v1/push", relay_url.trim().trim_end_matches('/'))
+    fn endpoint(relay_url: &str) -> Result<String, String> {
+        Ok(format!("{}/v1/push", validate_relay_url(relay_url)?))
     }
 
     async fn attempt(&self, url: &str, push: &RelayPush) -> Result<PushOutcome, String> {
@@ -135,20 +135,28 @@ pub async fn check_health(relay_url: &str) -> Result<RelayHealth, String> {
     })
 }
 
-/// `<relay>/v1/health`. The address must be HTTPS (plain HTTP only on loopback, for tests): the
-/// phone's opaque push handle travels in the clear otherwise.
-fn health_endpoint(relay_url: &str) -> Result<String, String> {
+/// Validates and normalizes a push relay base URL. The address must be HTTPS (plain HTTP is
+/// permitted on loopback only in test/debug builds) so the phone's opaque push handle never
+/// travels in the clear.
+pub(crate) fn validate_relay_url(relay_url: &str) -> Result<String, String> {
     let base = relay_url.trim().trim_end_matches('/');
     let url = reqwest::Url::parse(base)
         .map_err(|_| "the relay address is not a valid URL".to_string())?;
-    let loopback_http = url.scheme() == "http"
+    let loopback_http = cfg!(any(test, debug_assertions))
+        && url.scheme() == "http"
         && url
             .host_str()
             .is_some_and(super::transport::is_loopback_host);
     if url.scheme() != "https" && !loopback_http {
         return Err("the relay address must start with https://".to_string());
     }
-    Ok(format!("{base}/v1/health"))
+    Ok(base.to_string())
+}
+
+/// `<relay>/v1/health`. The address must be HTTPS (plain HTTP only on loopback, for tests): the
+/// phone's opaque push handle travels in the clear otherwise.
+fn health_endpoint(relay_url: &str) -> Result<String, String> {
+    Ok(format!("{}/v1/health", validate_relay_url(relay_url)?))
 }
 
 /// A request error with its causes (reqwest's own text stops at "error sending request") and
@@ -174,7 +182,10 @@ impl PushClient for HttpPushClient {
         if relay_url.trim().is_empty() {
             return PushOutcome::Failed("no relay configured".into());
         }
-        let url = Self::endpoint(relay_url);
+        let url = match Self::endpoint(relay_url) {
+            Ok(url) => url,
+            Err(error) => return PushOutcome::Failed(error),
+        };
         match self.attempt(&url, push).await {
             Ok(outcome) => outcome,
             Err(_) => {
@@ -193,15 +204,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn endpoint_normalizes_trailing_slashes() {
+    fn endpoint_normalizes_trailing_slashes_and_requires_https() {
         assert_eq!(
-            HttpPushClient::endpoint("https://relay.example.com/"),
+            HttpPushClient::endpoint("https://relay.example.com/").unwrap(),
             "https://relay.example.com/v1/push"
         );
         assert_eq!(
-            HttpPushClient::endpoint(" https://relay.example.com/release/ "),
+            HttpPushClient::endpoint(" https://relay.example.com/release/ ").unwrap(),
             "https://relay.example.com/release/v1/push"
         );
+        assert!(HttpPushClient::endpoint("http://relay.example.com").is_err());
+        assert!(HttpPushClient::endpoint("ftp://relay.example.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn send_rejects_plaintext_non_loopback_relay_url() {
+        let outcome = HttpPushClient::new()
+            .send("http://relay.example.com", &sample_push())
+            .await;
+        let PushOutcome::Failed(reason) = outcome else {
+            panic!("expected plaintext relay URL to be rejected, got {outcome:?}");
+        };
+        assert!(reason.contains("https://"), "{reason}");
     }
 
     /// Serves one canned HTTP answer on loopback and reports the request line it got.

@@ -223,7 +223,7 @@ impl DingTalkClient {
             "cardData": { "cardParamMap": card_param_map },
             "privateData": Value::Object(private),
             "openSpaceId": format!("dtv1.card//IM_ROBOT.{}", self.user_id),
-            "imRobotOpenSpaceModel": { "supportForward": true },
+            "imRobotOpenSpaceModel": { "supportForward": false },
             "imRobotOpenDeliverModel": { "spaceType": "IM_ROBOT", "robotCode": self.robot_code() },
             "callbackType": "STREAM",
             "userIdType": 1,

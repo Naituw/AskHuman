@@ -92,10 +92,26 @@ impl TelegramClient {
             return Err(TelegramError::InvalidChatId);
         }
         let chat_id: i64 = chat.parse().map_err(|_| TelegramError::InvalidChatId)?;
-        let base = api_base_url.trim();
+        // Reject group / supergroup / channel ids (<= 0): AskHuman only operates in 1:1 DMs.
+        if chat_id <= 0 {
+            return Err(TelegramError::InvalidChatId);
+        }
+        let base = api_base_url.trim().trim_end_matches('/');
         let api_base_url = if base.is_empty() {
             "https://api.telegram.org".to_string()
         } else {
+            let parsed = reqwest::Url::parse(base)
+                .map_err(|_| TelegramError::Network("invalid Telegram API base URL".into()))?;
+            let loopback_http = cfg!(any(test, debug_assertions))
+                && parsed.scheme() == "http"
+                && parsed
+                    .host_str()
+                    .is_some_and(crate::ios::transport::is_loopback_host);
+            if parsed.scheme() != "https" && !loopback_http {
+                return Err(TelegramError::Network(
+                    "Telegram API base URL must use https://".into(),
+                ));
+            }
             base.to_string()
         };
         let http = reqwest::Client::builder()
@@ -381,5 +397,23 @@ mod tests {
             .await
             .unwrap_err();
         assert_network_error_without_token(error, &base_url);
+    }
+
+    #[test]
+    fn telegram_client_rejects_group_chat_ids_and_plaintext_remote_base_urls() {
+        assert!(TelegramClient::new("tok".into(), "-100123456".into(), String::new()).is_err());
+        assert!(TelegramClient::new("tok".into(), "0".into(), String::new()).is_err());
+        assert!(TelegramClient::new(
+            "tok".into(),
+            "12345".into(),
+            "http://evil.example.com".into()
+        )
+        .is_err());
+        assert!(TelegramClient::new(
+            "tok".into(),
+            "12345".into(),
+            "https://api.telegram.org".into()
+        )
+        .is_ok());
     }
 }

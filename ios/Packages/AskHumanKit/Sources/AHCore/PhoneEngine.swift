@@ -106,6 +106,9 @@ public actor PhoneEngine: RemoteBackend {
     var announcedPhoneTraffic: [String: TrafficRecord] = [:]
     var pairingFlow: PairingFlow?
     /// Latest presence of every Mac device seen on this connection (also those not paired yet).
+    private static let presenceCacheMax = 512
+    private static let updateRecoveryTimeoutSecs: TimeInterval = 90
+    private let clientIdSuffix: String = Bytes.random(4).map { String(format: "%02x", $0) }.joined()
     var presenceCache: [String: Presence] = [:]
     /// Outcome of the last pairing, kept until the UI dismisses it.
     var terminalPairing: PairingState?
@@ -371,7 +374,7 @@ public actor PhoneEngine: RemoteBackend {
         let phoneId = vault.phoneId()
         let will = Presence(o: 0, t: clock.nowMs() / 1000, r: "phone", fg: 0)
         let params = BrokerConnectParams(
-            clientId: "ah-" + phoneId, username: active.username, password: active.password,
+            clientId: "ah-" + phoneId + "-" + clientIdSuffix, username: active.username, password: active.password,
             keepAliveSecs: Wire.keepaliveSecs, connectTimeout: 8,
             will: (try? AHJSON.encoder.encode(will)).map {
                 BrokerWill(topic: Wire.topicPresence(user: active.username, deviceId: phoneId), payload: $0)
@@ -557,13 +560,20 @@ public actor PhoneEngine: RemoteBackend {
 
     func onPresence(device: String, payload: Data) async {
         guard let presence = try? AHJSON.decoder.decode(Presence.self, from: payload), presence.r == "mac" else { return }
-        presenceCache[device] = presence
+        if presenceCache.count < Self.presenceCacheMax || presenceCache[device] != nil || macs[device] != nil {
+            presenceCache[device] = presence
+        }
         guard var mac = macs[device] else { return }
         let wasOnline = mac.online
         let wasUpdating = mac.recoveringUpdate
         let updateInProgress = presence.u == "updating" || presence.u == "recovering"
         if updateInProgress {
             mac.recoveringUpdate = true
+            if !wasUpdating {
+                after("update.timeout." + device, Self.updateRecoveryTimeoutSecs) { engine in
+                    await engine.updateRecoveryTimedOut(device)
+                }
+            }
             for item in outbox.values where item.macId == device { cancelTimer("ack." + item.clientMsgId) }
         }
         if presence.o != 1 {
@@ -588,6 +598,16 @@ public actor PhoneEngine: RemoteBackend {
         if wasUpdating && !updateInProgress && macs[device]?.sync == .synced {
             await requestResync(device, stream: "inbox")
         }
+    }
+
+    func updateRecoveryTimedOut(_ device: String) async {
+        guard var mac = macs[device], mac.recoveringUpdate else { return }
+        mac.recoveringUpdate = false
+        macs[device] = mac
+        if !mac.online {
+            failTransfers(for: device, with: .macOffline)
+        }
+        publish()
     }
 
     /// Opens a message from a paired Mac, in either wire format. Returns `nil` for anything that must be dropped

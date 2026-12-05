@@ -69,9 +69,13 @@ public enum Wire {
     public static let pairTicketSecs = 300
     public static let pairDoneTimeoutSecs = 120
     /// Replay window: messages whose `ts` differs from the receiver's clock by more are dropped.
-    public static let clockSkewMs: Int64 = 15 * 60 * 1000
-    public static let dedupWindowCount = 2048
-    public static let dedupWindowSecs = 600
+    public static let clockSkewMs: Int64 = 5 * 60 * 1000
+    public static let dedupWindowCount = 8192
+    /// Strictly larger than `2 * clockSkewMs` so an accepted message id cannot expire while still
+    /// inside the timestamp acceptance window.
+    public static let dedupWindowSecs = 12 * 60
+    /// Maximum age of an APNs push preview before it is rejected as stale (matches relay expiration).
+    public static let pushMaxAgeMs: Int64 = 60 * 60 * 1000
     public static let pushPreviewMaxChars = 120
 
     // MARK: topics

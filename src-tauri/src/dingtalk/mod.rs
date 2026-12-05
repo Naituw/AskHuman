@@ -24,13 +24,19 @@ pub mod watch;
 use std::fmt;
 
 /// DingTalk OpenAPI base (`https://api.dingtalk.com`). Overridable via `ASKHUMAN_DINGTALK_API_BASE`
-/// for tests/CI (the perf harness points it at a local mock IM); unset → the real endpoint, so
-/// production behaviour is unchanged. Covers token, Stream `connections/open` and card OpenAPI calls.
+/// ONLY for loopback test/perf mocks; non-loopback overrides are ignored so credentials cannot be
+/// redirected to an untrusted host.
 pub fn api_base() -> String {
     std::env::var("ASKHUMAN_DINGTALK_API_BASE")
         .ok()
         .map(|v| v.trim().trim_end_matches('/').to_string())
-        .filter(|v| !v.is_empty())
+        .filter(|v| {
+            !v.is_empty()
+                && reqwest::Url::parse(v).is_ok_and(|url| {
+                    url.host_str()
+                        .is_some_and(crate::ios::transport::is_loopback_host)
+                })
+        })
         .unwrap_or_else(|| "https://api.dingtalk.com".to_string())
 }
 

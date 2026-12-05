@@ -38,6 +38,9 @@ pub fn broker_id(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Maximum distinct device records tracked per `(broker, month)` to bound persisted state.
+pub const MAX_TRAFFIC_RECORDS_PER_MONTH: usize = 128;
+
 /// A record represents one device's cumulative counters, including when relayed by another peer.
 pub fn merge(
     records: &mut Vec<TrafficRecord>,
@@ -46,6 +49,10 @@ pub fn merge(
     month: &str,
 ) -> bool {
     let mut changed = false;
+    let mut month_count = records
+        .iter()
+        .filter(|saved| saved.broker == broker && saved.counters.month == month)
+        .count();
     for record in incoming {
         if record.broker != broker
             || record.counters.month != month
@@ -76,8 +83,9 @@ pub fn merge(
             };
             saved.uncertain |= record.uncertain;
             changed |= *saved != before;
-        } else {
+        } else if month_count < MAX_TRAFFIC_RECORDS_PER_MONTH {
             records.push(record.clone());
+            month_count += 1;
             changed = true;
         }
     }

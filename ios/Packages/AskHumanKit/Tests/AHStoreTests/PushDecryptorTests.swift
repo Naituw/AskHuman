@@ -15,17 +15,19 @@ final class PushDecryptorTests: XCTestCase {
         return vault
     }
 
-    private func plain(kind: String = "ask") -> PushPlain {
-        PushPlain(k: kind, rid: "req-1", mac: "Home", agent: "Claude Code", project: "relay", text: "Pick a database", ts: 1_700_000_000_000)
+    private let baseNow = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func plain(kind: String = "ask", ts: Int64 = 1_700_000_000_000) -> PushPlain {
+        PushPlain(k: kind, rid: "req-1", mac: "Home", agent: "Claude Code", project: "relay", text: "Pick a database", ts: ts)
     }
 
     /// The `userInfo` of a push as the relay builds it: `ah` holds `{f, k, n, c}` and no version
     /// (`relay/src/core.js` copies exactly those four fields), unless `withVersion` says otherwise.
     private func userInfo(
-        sealedWith key: Data, scope: EnvelopeScope = .push, sender: String? = nil, plain: PushPlain, withVersion: Bool = false
+        sealedWith key: Data, scope: EnvelopeScope = .push, sender: String? = nil, kid: Int = 1, plain: PushPlain, withVersion: Bool = false
     ) throws -> [AnyHashable: Any] {
         let body = try AHJSON.encoder.encode(plain)
-        let envelope = AHEnvelope.seal(key: key, scope: scope, sender: sender ?? macId, kid: 1, plaintext: body)
+        let envelope = AHEnvelope.seal(key: key, scope: scope, sender: sender ?? macId, kid: kid, plaintext: body)
         var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: AHEnvelope.encode(envelope)) as? [String: Any])
         if !withVersion { object["v"] = nil }
         return ["aps": ["alert": ["loc-key": "PUSH_ASK"]], "ah": object]
@@ -33,7 +35,7 @@ final class PushDecryptorTests: XCTestCase {
 
     func testDecryptsAPushFromAPairedMac() throws {
         let vault = try makeVault()
-        let result = PushDecryptor.decrypt(userInfo: try userInfo(sealedWith: key, plain: plain()), vault: vault)
+        let result = PushDecryptor.decrypt(userInfo: try userInfo(sealedWith: key, plain: plain()), vault: vault, now: baseNow)
         let push = try result.get()
         XCTAssertEqual(push.macId, macId)
         XCTAssertEqual(push.plain, plain())
@@ -42,7 +44,21 @@ final class PushDecryptorTests: XCTestCase {
 
     func testAnEnvelopeThatCarriesItsVersionIsAcceptedToo() throws {
         let info = try userInfo(sealedWith: key, plain: plain(), withVersion: true)
-        XCTAssertEqual(try PushDecryptor.decrypt(userInfo: info, vault: try makeVault()).get().plain, plain())
+        XCTAssertEqual(try PushDecryptor.decrypt(userInfo: info, vault: try makeVault(), now: baseNow).get().plain, plain())
+    }
+
+    func testStaleAndFuturePushesAreRejected() throws {
+        let vault = try makeVault()
+        let expired = try userInfo(sealedWith: key, plain: plain(ts: 1_700_000_000_000 - Wire.pushMaxAgeMs - 1_000))
+        XCTAssertEqual(PushDecryptor.decrypt(userInfo: expired, vault: vault, now: baseNow), .failure(.stale))
+
+        let future = try userInfo(sealedWith: key, plain: plain(ts: 1_700_000_000_000 + Wire.clockSkewMs + 1_000))
+        XCTAssertEqual(PushDecryptor.decrypt(userInfo: future, vault: vault, now: baseNow), .failure(.stale))
+    }
+
+    func testMismatchedKeyIdIsRejected() throws {
+        let info = try userInfo(sealedWith: key, kid: 2, plain: plain())
+        XCTAssertEqual(PushDecryptor.decrypt(userInfo: info, vault: try makeVault(), now: baseNow), .failure(.notAuthentic))
     }
 
     func testAVersionWeDoNotSpeakIsRefused() throws {

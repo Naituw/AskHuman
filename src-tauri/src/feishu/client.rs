@@ -44,6 +44,18 @@ impl FeishuClient {
             if b.is_empty() {
                 "https://open.feishu.cn".to_string()
             } else {
+                let parsed = reqwest::Url::parse(b)
+                    .map_err(|_| FeishuError::Network("invalid Feishu base URL".into()))?;
+                let loopback_http = cfg!(any(test, debug_assertions))
+                    && parsed.scheme() == "http"
+                    && parsed
+                        .host_str()
+                        .is_some_and(crate::ios::transport::is_loopback_host);
+                if parsed.scheme() != "https" && !loopback_http {
+                    return Err(FeishuError::Network(
+                        "Feishu base URL must use https://".into(),
+                    ));
+                }
                 b.to_string()
             }
         };
@@ -757,5 +769,13 @@ mod tests {
         assert!(requests[6]
             .to_ascii_lowercase()
             .contains("authorization: bearer download-fresh"));
+    }
+
+    #[test]
+    fn feishu_client_rejects_plaintext_non_loopback_base_url() {
+        assert!(FeishuClient::new(&config("http://open.feishu.cn")).is_err());
+        assert!(FeishuClient::new(&config("ftp://open.feishu.cn")).is_err());
+        assert!(FeishuClient::new(&config("https://open.feishu.cn")).is_ok());
+        assert!(FeishuClient::new(&config("")).is_ok());
     }
 }

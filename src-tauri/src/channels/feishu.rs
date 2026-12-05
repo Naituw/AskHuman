@@ -997,7 +997,7 @@ mod tests {
                     r#"_0","tag":"checker","text":{"content":"Continue","tag":"lark_md"}},{"elements":[{"behaviors":"#,
                     r#"[{"type":"callback","value":{"action":"submit"}}],"form_action_type":"submit","name":"submit""#,
                     r#","tag":"button","text":{"content":"Submit","tag":"plain_text"},"type":"primary"}],"name":"ans"#,
-                    r#"wer_form","tag":"form"}]},"config":{"update_multi":true},"schema":"2.0"}"#,
+                    r#"wer_form","tag":"form"}]},"config":{"enable_forward":false,"update_multi":true},"schema":"2.0"}"#,
                 ),
             ),
             (
@@ -1011,7 +1011,7 @@ mod tests {
                     r#"":false,"name":"opt_0","tag":"checker","text":{"content":"Received","tag":"lark_md"}},{"eleme"#,
                     r#"nts":[{"behaviors":[{"type":"callback","value":{"action":"submit"}}],"form_action_type":"subm"#,
                     r#"it","name":"submit","tag":"button","text":{"content":"Submit","tag":"plain_text"},"type":"pri"#,
-                    r#"mary"}],"name":"answer_form","tag":"form"}]},"config":{"update_multi":true},"schema":"2.0"}"#,
+                    r#"mary"}],"name":"answer_form","tag":"form"}]},"config":{"enable_forward":false,"update_multi":true},"schema":"2.0"}"#,
                 ),
             ),
         ] {

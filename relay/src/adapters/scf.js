@@ -159,18 +159,35 @@ function createServer({
 } = {}) {
   const cfg = core.parseConfig(env);
   const sign = cfg.apns ? core.makeJwtSigner(cfg.apns) : null;
-  const pushLimiter = new core.TokenBuckets({ capacity: 10, refillPerSec: 2 });
+  const pushLimiter = new core.TokenBuckets({ capacity: 10, refillPerSec: 2, maxKeys: 5000 });
+  // Also limit per APNs device token hash so minting fresh handles via /v1/register cannot bypass
+  // the per-handle limit for a target device.
+  const pushByToken = new core.TokenBuckets({ capacity: 10, refillPerSec: 2, maxKeys: 5000 });
+  const pushPerClient = new core.TokenBuckets({ capacity: 40, refillPerSec: 5, maxKeys: 5000 });
+  const pushGlobal = new core.TokenBuckets({ capacity: 200, refillPerSec: 20 });
   // Registration is limited per client address first, so one abuser cannot use up the budget of
   // everybody else, and then by a global backstop. Both are per-instance memory (each instance
   // counts on its own): a fairness measure, not a cost control.
   const registerPerClient = new core.TokenBuckets({ capacity: 30, refillPerSec: 0.5, maxKeys: 5000 });
   const registerGlobal = new core.TokenBuckets({ capacity: 200, refillPerSec: 10 });
 
-  async function handlePush(body) {
+  function clientBucketKey(req) {
+    return (
+      core.ipBucketKey(clientIpFromForwardedFor(req.headers['x-forwarded-for'], cfg.trustedHops)) ||
+      'unknown'
+    );
+  }
+
+  async function handlePush(body, client) {
     const nowMs = now();
     const nowSecs = Math.floor(nowMs / 1000);
+    if (!pushPerClient.allow(client, nowMs) || !pushGlobal.allow('all', nowMs)) {
+      throw new core.RelayError(429, 'rate_limited');
+    }
     const apnsReq = core.buildPush(body, cfg, nowSecs);
-    if (!pushLimiter.allow(apnsReq.rid, nowMs)) throw new core.RelayError(429, 'rate_limited');
+    if (!pushLimiter.allow(apnsReq.rid, nowMs) || !pushByToken.allow(apnsReq.tokenHash, nowMs)) {
+      throw new core.RelayError(429, 'rate_limited');
+    }
     const args = {
       env: apnsReq.env,
       path: apnsReq.path,
@@ -198,9 +215,7 @@ function createServer({
     }
     if (method === 'POST' && path === '/v1/register') {
       // A request whose address cannot be determined shares one small bucket ('unknown').
-      const client =
-        core.ipBucketKey(clientIpFromForwardedFor(req.headers['x-forwarded-for'], cfg.trustedHops)) ||
-        'unknown';
+      const client = clientBucketKey(req);
       const nowMs = now();
       if (!registerPerClient.allow(client, nowMs) || !registerGlobal.allow('all', nowMs)) {
         throw new core.RelayError(429, 'rate_limited');
@@ -209,7 +224,7 @@ function createServer({
       return { status: 200, body: result };
     }
     if (method === 'POST' && path === '/v1/push') {
-      return handlePush(await readJson(req));
+      return handlePush(await readJson(req), clientBucketKey(req));
     }
     throw new core.RelayError(404, 'not_found');
   }

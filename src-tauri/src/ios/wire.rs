@@ -63,9 +63,11 @@ pub const HANDLE_REFRESH_DAYS: i64 = 90;
 pub const PAIR_TICKET_SECS: i64 = 300;
 pub const PAIR_DONE_TIMEOUT_SECS: i64 = 120;
 /// Replay window: messages whose `ts` differs from the receiver's clock by more are dropped.
-pub const CLOCK_SKEW_MS: i64 = 15 * 60 * 1000;
-pub const DEDUP_WINDOW_COUNT: usize = 2048;
-pub const DEDUP_WINDOW_SECS: i64 = 600;
+pub const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+pub const DEDUP_WINDOW_COUNT: usize = 8192;
+/// Strictly larger than `2 * CLOCK_SKEW_MS` so an accepted message id cannot expire while still
+/// inside the timestamp acceptance window.
+pub const DEDUP_WINDOW_SECS: i64 = 12 * 60;
 pub const JOURNAL_MAX_ENTRIES: usize = 5000;
 pub const JOURNAL_MAX_AGE_DAYS: i64 = 30;
 pub const PUSH_PREVIEW_MAX_CHARS: usize = 120;

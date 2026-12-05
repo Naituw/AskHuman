@@ -50,9 +50,15 @@ public enum PushDecryptor {
         case unknownMac
         /// The ciphertext did not authenticate with the pairing key.
         case notAuthentic
+        /// The push timestamp is outside the accepted freshness window.
+        case stale
     }
 
-    public static func decrypt(userInfo: [AnyHashable: Any], vault: Vault) -> Result<DecryptedPush, Failure> {
+    public static func decrypt(
+        userInfo: [AnyHashable: Any],
+        vault: Vault,
+        now: Date = Date()
+    ) -> Result<DecryptedPush, Failure> {
         guard let object = userInfo["ah"] else { return .failure(.noPayload) }
         guard var fields = object as? [String: Any] else { return .failure(.malformed) }
         // The relay forwards the envelope as {f, k, n, c} (plan §4.8), without the version: a push is
@@ -63,10 +69,15 @@ public enum PushDecryptor {
               let envelope = try? AHEnvelope.parse(data)
         else { return .failure(.malformed) }
         guard let pairing = vault.pairing(macId: envelope.f) else { return .failure(.unknownMac) }
+        guard envelope.k == pairing.kid else { return .failure(.notAuthentic) }
         guard let plaintext = try? AHEnvelope.open(key: pairing.m2p, scope: .push, envelope: envelope) else {
             return .failure(.notAuthentic)
         }
         guard let plain = try? AHJSON.decoder.decode(PushPlain.self, from: plaintext) else { return .failure(.malformed) }
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        guard plain.ts <= nowMs + Wire.clockSkewMs, nowMs - plain.ts <= Wire.pushMaxAgeMs else {
+            return .failure(.stale)
+        }
         return .success(DecryptedPush(macId: pairing.macId, plain: plain))
     }
 }

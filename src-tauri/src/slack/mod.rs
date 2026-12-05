@@ -22,14 +22,20 @@ pub mod ws;
 
 use std::fmt;
 
-/// Slack Web API base (`https://slack.com/api`). Overridable via `ASKHUMAN_SLACK_API_BASE` for
-/// tests/CI (the perf harness points it at a local mock IM); unset → the real endpoint, so
-/// production behaviour is unchanged. Covers Web API calls and Socket Mode `apps.connections.open`.
+/// Slack Web API base (`https://slack.com/api`). Overridable via `ASKHUMAN_SLACK_API_BASE` ONLY
+/// for loopback test/perf mocks; non-loopback overrides are ignored so credentials cannot be
+/// redirected to an untrusted host.
 pub fn api_base() -> String {
     std::env::var("ASKHUMAN_SLACK_API_BASE")
         .ok()
         .map(|v| v.trim().trim_end_matches('/').to_string())
-        .filter(|v| !v.is_empty())
+        .filter(|v| {
+            !v.is_empty()
+                && reqwest::Url::parse(v).is_ok_and(|url| {
+                    url.host_str()
+                        .is_some_and(crate::ios::transport::is_loopback_host)
+                })
+        })
         .unwrap_or_else(|| "https://slack.com/api".to_string())
 }
 

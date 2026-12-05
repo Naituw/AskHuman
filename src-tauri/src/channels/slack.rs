@@ -935,9 +935,9 @@ fn event_user(event: &Value) -> &str {
 }
 
 /// Whether an interactive callback belongs to this question's own card: the card's message, the
-/// card's conversation and, once the user is known, the same user. A payload that carries no
-/// channel id gives no evidence against the conversation, which is how the card parsers report
-/// a callback Slack did not stamp with one.
+/// card's conversation and the configured owner user (fail closed when `user_id` is empty). A
+/// payload that carries no channel id gives no evidence against the conversation, which is how the
+/// card parsers report a callback Slack did not stamp with one.
 fn is_own_card(
     callback_ts: &str,
     callback_channel: &str,
@@ -948,7 +948,8 @@ fn is_own_card(
 ) -> bool {
     callback_ts == message_ts
         && (callback_channel.is_empty() || callback_channel == dm)
-        && (user_id.is_empty() || callback_user == user_id)
+        && !user_id.is_empty()
+        && callback_user == user_id
 }
 
 /// 取文件扩展名（无则空串）。
@@ -979,11 +980,11 @@ mod tests {
     }
 
     #[test]
-    fn own_card_accepts_what_the_payload_does_not_say() {
+    fn own_card_accepts_missing_channel_and_fails_closed_on_empty_user() {
         // Slack did not stamp the callback with a conversation: nothing speaks against it.
         assert!(is_own_card("1.1", "", "U1", "1.1", "D1", "U1"));
-        // The addressed user is not known yet: any sender on the right card counts.
-        assert!(is_own_card("1.1", "D1", "U2", "1.1", "D1", ""));
+        // An empty configured owner id must fail closed rather than accepting arbitrary users.
+        assert!(!is_own_card("1.1", "D1", "U2", "1.1", "D1", ""));
     }
 
     #[test]

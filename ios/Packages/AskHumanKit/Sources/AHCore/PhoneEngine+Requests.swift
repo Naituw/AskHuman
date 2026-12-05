@@ -17,7 +17,10 @@ extension PhoneEngine {
         mac.inboxRev = snapshot.rev
         mac.sync = .synced
         let recoveredUpdate = mac.recoveringUpdate && mac.presence?.u != "updating" && mac.presence?.u != "recovering"
-        if recoveredUpdate { mac.recoveringUpdate = false }
+        if recoveredUpdate {
+            mac.recoveringUpdate = false
+            cancelTimer("update.timeout." + macId)
+        }
         macs[macId] = mac
         let now = clock.now()
 
