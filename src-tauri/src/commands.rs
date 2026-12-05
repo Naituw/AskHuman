@@ -2738,6 +2738,44 @@ pub fn open_agent_console(
     Ok(())
 }
 
+/// Open (or focus) the Agents Console targeting a specific Mac host and optional session.
+#[tauri::command]
+pub async fn open_console_target(
+    app: AppHandle,
+    target_host: Option<String>,
+    session: Option<String>,
+) -> Result<(), String> {
+    let host = target_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned);
+    let session = session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let cfg = crate::config::AppConfig::load_without_secrets();
+    if app.try_state::<crate::app::gui_host::HostState>().is_some() {
+        crate::app::create_agents_window(&app, &cfg, session.as_deref(), host.as_deref(), false)
+            .map_err(|e| e.to_string())?;
+        if let Some(w) = app.get_webview_window("agents") {
+            let _ = w.set_focus();
+        }
+        crate::app::gui_host::recount_windows(&app);
+        return Ok(());
+    }
+    let target = crate::gui_host::TargetWindow {
+        kind: crate::gui_host::WindowKind::Agents,
+        target_host: host.unwrap_or_else(|| "local".to_owned()),
+        project: None,
+        todo: None,
+        session,
+    };
+    let _ = crate::gui_host::open_target(target).await;
+    Ok(())
+}
+
 /// 从弹窗导航栏打开独立历史窗口：路由到统一宿主（全局单窗），默认过滤到弹窗所属项目。
 #[tauri::command]
 pub fn open_history(

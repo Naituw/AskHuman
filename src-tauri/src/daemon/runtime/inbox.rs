@@ -817,16 +817,27 @@ pub(super) fn recycle_inbox(state: &Arc<ServerState>) {
     }
 }
 pub(super) fn focus_inbox_request(state: &Arc<ServerState>, id: &str) -> bool {
+    let resolved = if let Some(rest) = id.strip_prefix("remote-origin:") {
+        let Some((host, origin_id)) = rest.split_once(':') else {
+            return false;
+        };
+        let Some(entry) = state.registry.remote_by_origin(host, origin_id) else {
+            return false;
+        };
+        entry.request.ui_key.clone()
+    } else {
+        id.to_string()
+    };
     let mut host = state.popup_inbox.lock().unwrap();
-    if host.get(id).is_none() {
+    if host.get(&resolved).is_none() {
         return false;
     }
     if let Some(tx) = host.sender() {
         let _ = tx.send(ServerMsg::FocusPopup {
-            request_id: id.to_string(),
+            request_id: resolved,
         });
     } else {
-        host.request_focus(id);
+        host.request_focus(&resolved);
     }
     true
 }

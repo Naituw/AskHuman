@@ -57,7 +57,7 @@ fn group_for(command: &str) -> Group {
         || command.starts_with("fork_task_")
         || matches!(
             command,
-            "open_new_task" | "open_fork_task" | "project_key_of"
+            "open_new_task" | "open_fork_task" | "open_console_target" | "project_key_of"
         )
     {
         Group::Task
@@ -171,6 +171,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_show_window,
         crate::app::desktop_connection::desktop_v7_connect,
         crate::app::desktop_connection::desktop_v7_send,
+        crate::app::desktop_connection::desktop_v7_upload_files,
         crate::commands::open_target_window,
         crate::commands::submit_popup,
         crate::commands::away_end,
@@ -374,6 +375,7 @@ fn task(invoke: Invoke<Wry>) -> bool {
     let handler: fn(Invoke<Wry>) -> bool = tauri::generate_handler![
         crate::commands::open_new_task,
         crate::commands::open_fork_task,
+        crate::commands::open_console_target,
         crate::commands::new_task_init,
         crate::commands::new_task_projects,
         crate::commands::new_task_projects_refreshed,

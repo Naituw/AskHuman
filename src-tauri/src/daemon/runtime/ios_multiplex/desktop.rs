@@ -162,7 +162,14 @@ async fn desktop_op(
     } else {
         None
     };
-    if !matches!(op, DesktopOp::TargetAway { .. }) {
+    if !matches!(
+        op,
+        DesktopOp::TargetAway { .. }
+            | DesktopOp::ConsoleFocus {
+                agent_key: None,
+                ..
+            }
+    ) {
         let (target, _) = control_identity(&op);
         if target != "local"
             && !state
@@ -305,6 +312,13 @@ async fn desktop_op(
                         .await
                 }
                 ipc::InterjectOp::Clear => {
+                    state
+                        .remote
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .interject
+                        .insert((target_host.clone(), agent_key.clone()), op_id.clone());
                     g.remote_send(
                         &target_host,
                         &wire::InterjectClear {
@@ -372,9 +386,10 @@ async fn desktop_op(
             };
             {
                 let mut bridge = state.remote.inner.lock().unwrap();
-                if bridge
-                    .task
-                    .contains_key(&(target_host.clone(), key.clone()))
+                if matches!(operation, ipc::TaskOp::Create(_))
+                    && bridge
+                        .task
+                        .contains_key(&(target_host.clone(), key.clone()))
                 {
                     return Err("operation already pending".into());
                 }

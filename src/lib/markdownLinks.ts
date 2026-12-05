@@ -60,7 +60,11 @@ export function localFileTarget(link: MarkdownLink | null): string | null {
 }
 
 /** Always cancel link navigation, including unsupported or malformed destinations. */
-export function handleMarkdownLinkClick(event: MouseEvent, baseDirectory = ""): boolean {
+export function handleMarkdownLinkClick(
+  event: MouseEvent,
+  baseDirectory = "",
+  allowLocalFiles = true,
+): boolean {
   const element = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement;
   const anchor = element?.closest("a[href]");
   if (!anchor) return false;
@@ -68,6 +72,7 @@ export function handleMarkdownLinkClick(event: MouseEvent, baseDirectory = ""): 
   event.stopPropagation();
   const link = resolveMarkdownLink(anchor.getAttribute("href") ?? "", baseDirectory);
   if (link?.kind === "open") {
+    if (!allowLocalFiles && localFileTarget(link)) return true;
     void openPath(link.target).catch(() => {});
   } else if (link?.kind === "fragment") {
     const root = event.currentTarget;

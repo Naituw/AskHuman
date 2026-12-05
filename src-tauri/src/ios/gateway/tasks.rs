@@ -344,10 +344,26 @@ impl Actor {
                 if let Some(rt) = actor.rt.get_mut(&phone) {
                     rt.workspaces = Some(WorkspaceMap {
                         at: now,
-                        paths: choices.workspaces,
+                        paths: choices.workspaces.clone(),
                     });
                 }
-                actor.send(&phone, &choices.options);
+                if actor.mac_receiver(&phone).is_some() {
+                    let mut body = wire::Msg::to_value(&choices.options);
+                    if let Some(workspaces) =
+                        body.get_mut("workspaces").and_then(|v| v.as_array_mut())
+                    {
+                        for ws in workspaces {
+                            if let Some(id) = ws.get("id").and_then(|v| v.as_str()) {
+                                if let Some(path) = choices.workspaces.get(id) {
+                                    ws["path"] = serde_json::Value::String(path.clone());
+                                }
+                            }
+                        }
+                    }
+                    actor.send_value(&phone, t::TASK_OPTIONS, body);
+                } else {
+                    actor.send(&phone, &choices.options);
+                }
             },
         );
     }

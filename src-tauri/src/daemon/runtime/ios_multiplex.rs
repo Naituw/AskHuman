@@ -25,21 +25,28 @@ pub(super) async fn transcript_page(
         if record["kind"] != kind.as_str() {
             return Err("unknown agent".to_owned());
         }
-        let start = get
+        let cursor = get
             .cursor
             .as_deref()
             .map(str::parse::<usize>)
             .transpose()
-            .map_err(|_| "invalid cursor")?
-            .unwrap_or(0);
+            .map_err(|_| "invalid cursor")?;
         let limit = get.limit.unwrap_or(50).clamp(1, 200) as usize;
         let session = session.to_owned();
         tokio::task::spawn_blocking(move || {
             use crate::agents::transcript_full::{event_json, load_events};
             let doc = load_events(kind, &session)?;
-            let events = doc.events.get(start..).ok_or("stale cursor")?;
-            let next = (events.len() > limit).then(|| (start + limit).to_string());
-            Ok((events.iter().take(limit).map(event_json).collect(), next))
+            let end = match cursor {
+                Some(c) if c <= doc.events.len() => c,
+                Some(_) => return Err("stale cursor".to_owned()),
+                None => doc.events.len(),
+            };
+            let start = end.saturating_sub(limit);
+            let next = (start > 0).then(|| start.to_string());
+            Ok((
+                doc.events[start..end].iter().map(event_json).collect(),
+                next,
+            ))
         })
         .await
         .map_err(|e| e.to_string())?
