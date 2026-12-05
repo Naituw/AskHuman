@@ -50,32 +50,47 @@ struct HistoryDetailScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
+            let showsModelLine = compactModel != nil || isMaxMode
             HStack(spacing: 12) {
                 AgentBadge(agent: entry.request.agent, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     if let title = entry.sessionTitle {
                         Text(verbatim: title).font(.headline).lineLimit(2).accessibilityIdentifier("history-title")
-                        Text(verbatim: [entry.request.agent.label, entry.request.project.name, entry.macName].filter { !$0.isEmpty }.joined(separator: " · "))
+                        HStack(alignment: .center, spacing: 4) {
+                            Text(verbatim: [entry.request.agent.label, entry.request.project.name, entry.macName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if !showsModelLine {
+                                SessionInfoDisclosureButton(font: .footnote, accessibilityIdentifier: "history-session-info-button") {
+                                    showSessionInfo = true
+                                }
+                            }
+                        }
+                    } else {
+                        Text(entry.request.agent.label).font(.headline)
+                        HStack(alignment: .center, spacing: 4) {
+                            HStack(spacing: 5) {
+                                if !entry.request.project.name.isEmpty {
+                                    Image(systemName: "folder.fill").imageScale(.small)
+                                    Text(entry.request.project.name)
+                                    Text("·")
+                                }
+                                Image(systemName: "desktopcomputer").imageScale(.small)
+                                Text(entry.macName)
+                            }
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                    } else {
-                        Text(entry.request.agent.label).font(.headline)
-                        HStack(spacing: 5) {
-                            if !entry.request.project.name.isEmpty {
-                                Image(systemName: "folder.fill").imageScale(.small)
-                                Text(entry.request.project.name)
-                                Text("·")
+                            if !showsModelLine {
+                                SessionInfoDisclosureButton(font: .footnote, accessibilityIdentifier: "history-session-info-button") {
+                                    showSessionInfo = true
+                                }
                             }
-                            Image(systemName: "desktopcomputer").imageScale(.small)
-                            Text(entry.macName)
                         }
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                     }
-                    if compactModel != nil || isMaxMode {
-                        HStack(spacing: 6) {
+                    if showsModelLine {
+                        HStack(alignment: .center, spacing: 4) {
                             if let compactModel {
                                 Text(verbatim: compactModel)
                                     .font(.caption)
@@ -86,21 +101,13 @@ struct HistoryDetailScreen: View {
                             if isMaxMode {
                                 MaxModeBadge()
                             }
+                            SessionInfoDisclosureButton(font: .caption, accessibilityIdentifier: "history-session-info-button") {
+                                showSessionInfo = true
+                            }
                         }
                     }
                 }
-                Spacer(minLength: 4)
-                Button {
-                    showSessionInfo = true
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.tertiary)
-                        .padding(4)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Session Info")
-                .accessibilityIdentifier("history-session-info-button")
+                Spacer(minLength: 0)
             }
             .contentShape(.rect)
             .onTapGesture { showSessionInfo = true }

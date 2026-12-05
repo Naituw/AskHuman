@@ -59,6 +59,26 @@ struct MaxModeBadge: View {
     }
 }
 
+/// Subtle filled-circle chevron placed inline right beside header text to open SessionInfoSheet.
+struct SessionInfoDisclosureButton: View {
+    var font: Font = .caption
+    let accessibilityIdentifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.right.circle.fill")
+                .font(font)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Session Info")
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
 /// Half-sheet with full session metadata (model, effort, speed, Max mode, context usage, workspace
 /// path, session ID) and a jump link to the live Agent detail view when available.
 struct SessionInfoSheet: View {
