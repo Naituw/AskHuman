@@ -1319,9 +1319,18 @@ export interface CursorMaxConfig {
   plan: "auto" | "legacy" | "token-based";
 }
 
+export type AgentTaskTerminal = "system" | "rex";
+export type RexSessionMode = "by-workspace" | "shared" | "per-task";
+
+export interface AgentTaskTerminalStatus {
+  rexAvailable: boolean;
+}
+
 export interface AgentTasksConfig {
   enabled: boolean;
   permissionPrompt: AgentTaskPermission;
+  terminal?: AgentTaskTerminal;
+  rexSessionMode?: RexSessionMode;
   cursorMax: CursorMaxConfig;
 }
 

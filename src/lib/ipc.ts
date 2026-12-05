@@ -17,6 +17,7 @@ import type {
   AgentId,
   AgentKind,
   AgentTaskReadiness,
+  AgentTaskTerminalStatus,
   AgentTaskWorkspace,
   AgentMode,
   AgentModeStatus,
@@ -243,6 +244,8 @@ export const agentTaskReadiness = (opts?: { kind?: AgentKind; force?: boolean })
     "agent_task_readiness",
     opts ? { kind: opts.kind, force: opts.force } : undefined,
   );
+export const agentTaskTerminalStatus = () =>
+  invoke<AgentTaskTerminalStatus>("agent_task_terminal_status");
 export const agentTaskTestTerminal = () =>
   invoke<void>("agent_task_test_terminal");
 /** The plan Cursor's own local data reports (read-only, beside the Max plan setting). */

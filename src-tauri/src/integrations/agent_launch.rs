@@ -782,18 +782,39 @@ pub fn all_fork_readiness() -> Vec<ForkReadiness> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn terminal_available_for(terminal: crate::config::AgentTaskTerminal) -> bool {
+    match terminal {
+        crate::config::AgentTaskTerminal::System => [
+            "/System/Applications/Utilities/Terminal.app",
+            "/Applications/Utilities/Terminal.app",
+        ]
+        .into_iter()
+        .any(|path| Path::new(path).exists()),
+        crate::config::AgentTaskTerminal::Rex => crate::integrations::rex::is_available(),
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn terminal_available() -> bool {
-    [
-        "/System/Applications/Utilities/Terminal.app",
-        "/Applications/Utilities/Terminal.app",
-    ]
-    .into_iter()
-    .any(|path| Path::new(path).exists())
+    let terminal = crate::config::AppConfig::load_without_secrets()
+        .agent_tasks
+        .terminal;
+    terminal_available_for(terminal)
+}
+
+#[cfg(target_os = "windows")]
+pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
+    resolve_windows_terminal().is_some()
 }
 
 #[cfg(target_os = "windows")]
 pub fn terminal_available() -> bool {
     resolve_windows_terminal().is_some()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
+    false
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -804,6 +825,12 @@ pub fn terminal_available() -> bool {
 /// Open a harmless platform terminal self-check without resolving or starting an Agent binary.
 #[cfg(target_os = "macos")]
 pub fn test_terminal() -> Result<()> {
+    let terminal = crate::config::AppConfig::load_without_secrets()
+        .agent_tasks
+        .terminal;
+    if terminal == crate::config::AgentTaskTerminal::Rex {
+        return crate::integrations::rex::test_terminal();
+    }
     let script = r#"tell application "Terminal"
 activate
 do script "printf '\\nAskHuman Terminal test succeeded.\\n'"
@@ -1224,10 +1251,22 @@ pub(crate) fn create_development_record(
     Ok(record)
 }
 
-/// Open a new Terminal.app window for an existing launch record. This never starts an Agent in the
-/// current process; the one-time helper in the new terminal claims the record first.
+/// Open a new terminal window/tab for an existing launch record (Terminal.app or Rex on macOS).
+/// This never starts an Agent in the current process; the one-time helper in the new terminal
+/// claims the record first.
 #[cfg(target_os = "macos")]
 pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
+    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+        // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
+        // focus the new tab and bring Rex to the front.
+        let focus = record.source.channel == "gui";
+        return crate::integrations::rex::open_task_terminal(
+            record,
+            agent_tasks.rex_session_mode,
+            focus,
+        );
+    }
     let command = terminal_helper_command(&record.askhuman_executable, &record.id);
     // `do script <command>` can inject before a newly created login shell has finished enabling
     // job control. A long-running TUI may then be treated as a background job and receive SIGTTOU

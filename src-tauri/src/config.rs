@@ -643,6 +643,31 @@ impl AppConfig {
     }
 }
 
+/// Terminal application used for CLI Agent launches and popup "open in terminal" (macOS supports Rex).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentTaskTerminal {
+    /// Platform default terminal (Terminal.app on macOS, Windows Terminal on Windows).
+    #[default]
+    #[serde(alias = "terminal-app")]
+    System,
+    /// Rex terminal multiplexer (macOS).
+    Rex,
+}
+
+/// How AskHuman organizes Rex sessions and tabs (windows) when `terminal == Rex`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RexSessionMode {
+    /// Reuse one Rex session per canonical workspace directory and open a new tab per task.
+    #[default]
+    ByWorkspace,
+    /// Reuse a single dedicated "AskHuman" Rex session and open a new tab per task.
+    Shared,
+    /// Create a fresh Rex session for every task.
+    PerTask,
+}
+
 /// IM-created Agent task settings. The feature is opt-in because enabling it also requires the
 /// daemon to remain available while no local Agent is running.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,6 +675,10 @@ impl AppConfig {
 pub struct AgentTasksConfig {
     pub enabled: bool,
     pub permission_prompt: AgentTaskPermission,
+    /// Preferred terminal for CLI Agent launches and popup "open in terminal".
+    pub terminal: AgentTaskTerminal,
+    /// How Rex sessions and tabs are managed when `terminal == Rex`.
+    pub rex_session_mode: RexSessionMode,
     /// How Cursor's Max mode is treated when a Cursor task is started (docs/specs/cursor-max-control.md §6).
     pub cursor_max: CursorMaxConfig,
 }
@@ -659,6 +688,8 @@ impl Default for AgentTasksConfig {
         Self {
             enabled: false,
             permission_prompt: AgentTaskPermission::Ask,
+            terminal: AgentTaskTerminal::System,
+            rex_session_mode: RexSessionMode::ByWorkspace,
             cursor_max: CursorMaxConfig::default(),
         }
     }

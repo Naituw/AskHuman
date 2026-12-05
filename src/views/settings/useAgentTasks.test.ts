@@ -10,6 +10,7 @@ import { SETTINGS_ACTION_EVENT, SETTINGS_REVEAL_EVENT } from "./reveal";
 
 const ipc = vi.hoisted(() => ({
   agentTaskReadiness: vi.fn(),
+  agentTaskTerminalStatus: vi.fn(async () => ({ rexAvailable: true })),
   agentTaskTestTerminal: vi.fn(),
   agentTaskWorkspaceAdd: vi.fn(),
   agentTaskWorkspaceForget: vi.fn(),

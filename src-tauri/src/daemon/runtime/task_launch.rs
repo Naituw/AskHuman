@@ -50,7 +50,7 @@ pub(super) fn task_gate_now(config: &AppConfig) -> Result<(), TaskBlock> {
     task_gate(
         config.agent_tasks.enabled,
         keepalive_ready,
-        agent_launch::terminal_available(),
+        agent_launch::terminal_available_for(config.agent_tasks.terminal),
         crate::codex_desktop::available(&config.codex_desktop),
     )
 }
