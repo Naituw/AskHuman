@@ -21,10 +21,12 @@ const note = computed(() => {
   const group = ctx.pageLink?.onNotePage.value ? ctx.pageLink : null;
   const kind = group ? group.action.value : ctx.noteAction.value;
   const busy = group ? group.sending.value : ctx.submitting.value;
+  const label = kind === "unavailable" ? (group ? "popup.send" : "popup.note.received")
+    : group && kind === "received" ? "popup.note.receivedAll" : `popup.note.${kind}`;
   return {
     kind, busy, group,
-    label: busy ? t("popup.inbox.sending") : group && kind === "received" ? t("popup.note.receivedAll") : t(`popup.note.${kind}`),
-    disabled: group ? group.busy.value : ctx.submitting.value || ctx.picturesPending.value,
+    label: t(busy ? "popup.inbox.sending" : label),
+    disabled: group ? group.busy.value : ctx.submitting.value || ctx.picturesPending.value || kind === "unavailable",
     key: group?.keyOnFinish.value ? null : ctx.submitKeyLabel.value,
     send: group ? group.sendPage : ctx.submit,
     wakeOpen: group ? group.wakeOpen.value : ctx.showWakeConfirm.value,
@@ -65,10 +67,11 @@ const primary = computed(() => {
     : ctx.submitting.value || (ctx.isMulti.value ? ctx.picturesPending.value : !ctx.canSubmit.value);
   return { classes: directive ? "btn-primary qr-send" : "btn-primary", disabled,
     label: sendingLabel.value ?? (directive ? t(`popup.quickReply.send.${directive.kind}`) : t("popup.send")),
-    key: !ctx.mixedSend.value || mixedKeyShown.value ? ctx.submitKeyLabel.value : null, activate: ctx.submit, mode: directive?.kind };
+    key: !ctx.mixedSend.value || mixedKeyShown.value ? ctx.submitKeyLabel.value : null, activate: ctx.submit,
+    mode: directive?.kind, mixed: ctx.mixedSend.value };
 });
 
-function guardPress(read: () => { activate?: () => unknown; mode?: string }) {
+function guardPress(read: () => { activate?: () => unknown; mode?: string; mixed?: boolean }) {
   let pressed: ReturnType<typeof read> | undefined;
   return {
     mousedown() { pressed = read(); },
@@ -77,14 +80,18 @@ function guardPress(read: () => { activate?: () => unknown; mode?: string }) {
       const previous = pressed;
       pressed = undefined;
       // A pointer click can reach a retained button after its action changed. Keyboard and element.click() have no press.
-      if (event.detail > 0 && (previous?.activate !== current.activate || previous?.mode !== current.mode)) return;
+      if (event.detail > 0 && (previous?.activate !== current.activate || previous?.mode !== current.mode || previous?.mixed !== current.mixed)) return;
       current.activate?.();
     },
   };
 }
 
 const primaryPress = guardPress(() => primary.value);
-const submitPress = guardPress(() => ({ activate: question.value?.submit }));
+const submitPress = guardPress(() => ({ activate: question.value?.submit, mixed: question.value?.mixedSend.value }));
+const cancelPress = guardPress(() => ({
+  activate: question.value?.requestCancel ?? action.value?.requestConfirmClose,
+  mixed: question.value?.mixedSend.value,
+}));
 const setupActPress = guardPress(() => ({ activate: action.value?.setupHintAct }));
 const setupDismissPress = guardPress(() => ({ activate: action.value?.setupHintDismiss }));
 
@@ -122,8 +129,8 @@ function pressPrimary(event: MouseEvent) {
       <button v-if="!note" class="btn" type="button"
         :disabled="question?.mixedSend.value ? !question.canCancelMixedPage.value : action.submitting.value"
         :data-page-cancel-trigger="question?.mixedSend.value ? '' : undefined"
-        @mousedown.left="question?.mixedSend.value && $event.preventDefault()"
-        @click="question ? question.requestCancel() : action.requestConfirmClose()">
+        @mousedown.left="cancelPress.mousedown(); question?.mixedSend.value && $event.preventDefault()"
+        @click="cancelPress.click">
         {{ t("common.cancel") }} <kbd v-if="action.cancelKeyHint" class="sc">{{ cancelShortcut }}</kbd>
       </button>
       <PopupLaterButton :busy="question?.mixedPageSending.value" />
@@ -131,6 +138,9 @@ function pressPrimary(event: MouseEvent) {
       <QuickReplyMenu v-if="question" />
       <PageAnnotationChip v-if="note?.group || question?.mixedSend.value" />
       <AnnotationChip v-else-if="note || question" />
+      <button v-if="note?.kind === 'unavailable' && !note.group" class="btn" type="button" @click="action.clearUnavailableReply">
+        {{ t("popup.note.clear") }}
+      </button>
       <button v-if="question && navigation" class="btn" type="button"
         :disabled="question.submitting.value || !question.canGoPrev.value" @mousedown.prevent @click="question.goPrev">
         {{ t("popup.prev") }} <kbd v-if="question.canGoPrev.value" class="sc">{{ previousShortcut }}</kbd>

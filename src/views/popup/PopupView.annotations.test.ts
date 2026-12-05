@@ -421,6 +421,15 @@ describe("notes on the Agent's text", () => {
       expect(await receiver.acceptDrop(["/tmp/attachment.txt"], 0)).toMatchObject({ refused: true });
       await select("The migration");
       expect(fab(w).exists()).toBe(false);
+      expect(w.get<HTMLButtonElement>(".note-send").element.disabled).toBe(true);
+      press(document.body, { key: "Enter", ...PRIMARY });
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual([]);
+      expect(w.get(".popup-submission-error").text()).toContain(en.popup.note.unavailable);
+      expect(answerBox(w).element.value).toBe("Follow up");
+      const clear = w.findAll(".footer button").find(button => button.text() === en.popup.note.clear)!;
+      await clear.trigger("click");
+      expect(answerBox(w).element.value).toBe("");
       await w.get(".note-received").trigger("click");
       expect(calls("submit_popup")[0]).toMatchObject({
         submission: { answers: [{ selectedOptions: [ACK_OPTION], userInput: "", images: [], files: [] }] },

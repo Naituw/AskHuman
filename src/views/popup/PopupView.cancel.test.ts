@@ -143,6 +143,27 @@ describe("the Cancel button of a request in the merged window", () => {
     expect(a.close).not.toHaveBeenCalled();
   });
 
+  it.each(["confirm", "ask"])("lets bare Enter activate Cancel and Keep in an Enter-to-submit %s", async kind => {
+    interaction = id => ({ ...(kind === "confirm" ? permission(id) : ask(id)), popupSubmitKey: "enter" });
+    const { wrapper } = await mountRequest("keyboard");
+    if (kind === "ask") await wrapper.get("textarea").setValue("ready");
+    else await wrapper.get(".confirm-options [role=radio]").trigger("click");
+    function enter(button: HTMLButtonElement) {
+      button.focus();
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      expect(button.dispatchEvent(event)).toBe(true);
+      button.click(); // jsdom does not synthesize the native click.
+    }
+    enter(cancelButton(wrapper).element as HTMLButtonElement);
+    await flushPromises();
+    enter(wrapper.get<HTMLButtonElement>(".confirm-overlay button").element);
+    await flushPromises();
+    expect(wrapper.find(".confirm-overlay").exists()).toBe(false);
+    expect(calls("submit_confirm_action")).toEqual([]);
+    expect(calls("submit_popup")).toEqual([]);
+    expect(calls("cancel_popup")).toEqual([]);
+  });
+
   it("asks before discarding an answer, then still cancels only that request", async () => {
     const a = await mountRequest("a");
     await a.wrapper.find("textarea").setValue("unsent draft");

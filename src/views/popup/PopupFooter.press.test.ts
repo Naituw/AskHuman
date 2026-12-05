@@ -1,8 +1,10 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { computed, h, nextTick, ref, shallowRef } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
+import { useRequestPageInbox } from "./requestPageInbox.testkit";
+import { askToSend, noteToSend } from "./requestPageSend.testkit";
 import PopupFooter from "./PopupFooter.vue";
 import type { PopupContext, PopupMemberEntry } from "./context";
 
@@ -125,5 +127,36 @@ describe("press and release on a retained footer control", () => {
     mouse(button.element, "mouseup");
     mouse(button.element, "click");
     expect(next[invoke]).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a sequence-earlier note joins a pressed question footer", () => {
+  const rig = useRequestPageInbox(true);
+  it.each(["Send", "Cancel", "Submit"])("requires a new press on %s after promotion", async label => {
+    const q = askToSend("q", 2);
+    if (label === "Submit" && q.interaction.type === "ask") {
+      q.interaction.request.questions.push({ message: "Second question", predefinedOptions: [] });
+    }
+    await rig.mountInbox(q);
+    if (label === "Submit") await rig.pane("q").get('.q-card[data-q-index="1"]').trigger("mousedown");
+    await rig.pane("q").findAll("textarea")[0].setValue("ready to send");
+    const control = () => rig.pane("q").findAll<HTMLButtonElement>(".footer button").find(button => button.text().startsWith(label))!.element;
+    const button = control();
+    mouse(button, "mousedown");
+    await rig.arrive(noteToSend("n", 1));
+    expect(control()).toBe(button);
+    expect(button.disabled).toBe(false);
+    mouse(button, "mouseup");
+    mouse(button, "click");
+    await flushPromises();
+    expect(rig.invoke.mock.calls.filter(([name]) => name === "submit_popup" || name === "cancel_popup")).toEqual([]);
+    expect(rig.inbox.find(".page-cancel-dialog").exists()).toBe(false);
+    const press = mouse(button, "mousedown");
+    if (label === "Cancel") expect(press.defaultPrevented).toBe(true);
+    mouse(button, "mouseup");
+    mouse(button, "click");
+    await flushPromises();
+    if (label === "Cancel") expect(rig.inbox.find(".page-cancel-dialog").exists()).toBe(true);
+    else expect(rig.invoke.mock.calls.filter(([name]) => name === "submit_popup").map(([, args]) => args.requestId)).toEqual(["n", "q"]);
   });
 });

@@ -3,8 +3,8 @@ import type { Ref } from "vue";
 import type { PopupDirective } from "../../lib/types";
 import type { DiscardSummary } from "./mixedPageCancel";
 
-/** What sending a note does: acknowledge it, interject the reply into the running turn, or wake the Agent (agent-notes.md D6). */
-export type NoteAction = "received" | "interject" | "wake";
+/** How a note can be sent, or whether its draft is blocked until replies become available again. */
+export type NoteAction = "received" | "interject" | "wake" | "unavailable";
 
 /**
  * How one note's send ended (docs/specs/agent-note-groups.md H7): it went; the session needs waking first; the session can

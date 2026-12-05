@@ -584,6 +584,34 @@ describe("canceling a real mixed request page", () => {
     }
   });
 
+  it("counts unsubmitted to-do text in the sidebar and discard dialog, including after the add row closes", async () => {
+    const wire = host();
+    await seed();
+    await visible().get(".todo-entry").trigger("click");
+    const field = visible().get<HTMLTextAreaElement>(".todo-add-input");
+    await field.setValue("   ");
+    expect(rig.row("q").find("em").exists()).toBe(false);
+    await field.setValue("Follow up tomorrow");
+    keyboard(field.element, "Escape");
+    await flushPromises();
+    expect(rig.row("q").get("em").text()).toBe("Draft");
+    await clickCancel();
+    expect(losses()).toEqual([["selectedTodos", "1 to-do selection"]]);
+    expect(wire.calls).toEqual([]);
+    await keep();
+    await visible().get(".todo-entry").trigger("click");
+    expect(visible().get<HTMLTextAreaElement>(".todo-add-input").element.value).toBe("Follow up tomorrow");
+  });
+
+  it.each(["mute", "away"])("marks the row as drafted only while %s is armed", async kind => {
+    await seed();
+    await visible().get(".qr-trigger").trigger("click");
+    await visible().get(`[data-item="${kind}"]`).trigger("click");
+    expect(rig.row("q").get("em").text()).toBe("Draft");
+    await visible().get(".qr-bar-close").trigger("click");
+    expect(rig.row("q").find("em").exists()).toBe(false);
+  });
+
   it("counts the saved annotation and its unfinished edit only once", async () => {
     const wire = host();
     const q = ask();
