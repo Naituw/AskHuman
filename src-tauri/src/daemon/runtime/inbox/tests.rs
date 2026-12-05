@@ -496,8 +496,6 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         tray_subs: Default::default(),
         active_channel: Mutex::new(None),
         inbound_listeners: Default::default(),
-        warm_pool: Mutex::new(None),
-        warm_spawning: AtomicBool::new(false),
         watch: Default::default(),
         select: Default::default(),
         pending_launches: Default::default(),
@@ -612,6 +610,45 @@ async fn an_abandoned_request_is_cancelled_with_its_draft_kept_before_the_table_
     }
     assert_eq!(cancels, [true, false]);
     assert!(state.popup_inbox.lock().unwrap().requests().is_empty());
+}
+
+#[tokio::test]
+async fn legacy_independent_window_mode_dispatches_to_merged_popup_host() {
+    let state = state();
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.channels.popup.window_mode = crate::config::PopupWindowMode::Independent;
+        cfg.general.popup_prewarm = true;
+    }
+    assert!(warm_enabled(&state));
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    state
+        .popup_inbox
+        .lock()
+        .unwrap()
+        .connect(&lease.token, tx)
+        .unwrap();
+
+    let task = serde_json::from_value(serde_json::json!({
+        "message": { "text": "legacy independent dispatch" },
+        "questions": [{ "message": "answer", "predefinedOptions": ["ok"] }],
+        "isMarkdown": false, "source": "test", "lang": "en",
+        "recordHistory": false, "outputFormat": "json"
+    }))
+    .unwrap();
+    let (entry, _result) = state.registry.create(task, None);
+
+    assert!(dispatch_popup(&entry, &state, "", false));
+    assert_eq!(state.popup_inbox.lock().unwrap().requests().len(), 1);
+    let shown = rx
+        .try_recv()
+        .expect("merged popup host should receive Show");
+    match shown {
+        ServerMsg::Show(show) => assert_eq!(show.request_id, entry.request_id),
+        other => panic!("expected ServerMsg::Show, got {other:?}"),
+    }
 }
 
 #[tokio::test]

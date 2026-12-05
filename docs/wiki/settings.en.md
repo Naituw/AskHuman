@@ -22,11 +22,9 @@ See [iCloud todo sync](todo-sync.en.md) for requirements, setup, and limitations
 
 ## Answer windows
 
-Open Settings, then **General → Popup behavior → Question window mode**, the first option in that card. **Merged** is the default.
-Search for **merged**, **independent**, **window mode**, or **Sidebar** to jump directly to it.
-Requests from multiple agents appear in one window, grouped by project in the sidebar. Each request retains its own draft; the window hides after all requests finish.
+Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **General → Popup behavior → Popup prewarm**.
 
-Choose **Independent** to use one window per request. Changes apply to new requests. Open requests and their drafts stay in their current windows. Both modes use the Popup prewarm setting.
+The legacy **Independent** window mode has been retired in favor of the merged window. Users who previously configured independent mode see a one-time notice at the top of **General → Popup behavior** that can be dismissed with **Got it**.
 
 ## Reply history
 

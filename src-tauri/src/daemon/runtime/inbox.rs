@@ -691,9 +691,7 @@ fn recover(state: &Arc<ServerState>, generation: u64, cause: Cause) {
         return;
     }
     prune_inbox(state);
-    let prewarm = has_display()
-        && warm_mode_enabled(state, crate::config::PopupWindowMode::Merged)
-        && !state.draining.load(Ordering::SeqCst);
+    let prewarm = has_display() && warm_enabled(state) && !state.draining.load(Ordering::SeqCst);
     let recovery = {
         let mut host = state.popup_inbox.lock().unwrap();
         match cause {
@@ -727,12 +725,11 @@ fn recover(state: &Arc<ServerState>, generation: u64, cause: Cause) {
 /// surface that depends on a new host must not be committed to meanwhile: the request would wait
 /// for a host that is not coming (see [`dispatch_inbox_popup`]).
 pub(super) fn popup_launch_blocked(state: &Arc<ServerState>) -> bool {
-    merged_popup(state)
-        && state
-            .popup_inbox
-            .lock()
-            .unwrap()
-            .would_refuse(Instant::now())
+    state
+        .popup_inbox
+        .lock()
+        .unwrap()
+        .would_refuse(Instant::now())
 }
 
 /// Returns `false`, registering nothing, when hosts have been failing and none may be started
@@ -767,10 +764,7 @@ pub(super) fn dispatch_inbox_popup(entry: InteractionEntry, state: &Arc<ServerSt
     true
 }
 pub(super) fn prewarm_inbox(state: &Arc<ServerState>) {
-    if !warm_mode_enabled(state, crate::config::PopupWindowMode::Merged)
-        || !has_display()
-        || state.draining.load(Ordering::SeqCst)
-    {
+    if !warm_enabled(state) || !has_display() || state.draining.load(Ordering::SeqCst) {
         return;
     }
     // A refused launch (hosts have been failing) just leaves the host cold; a request that
@@ -955,8 +949,7 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                 generation: requested,
             } if requested == generation => {
                 prune_inbox(state);
-                let warm = warm_mode_enabled(state, crate::config::PopupWindowMode::Merged)
-                    && !state.draining.load(Ordering::SeqCst);
+                let warm = warm_enabled(state) && !state.draining.load(Ordering::SeqCst);
                 let (answered, keep_warm) = {
                     let mut host = state.popup_inbox.lock().unwrap();
                     let empty = host.requests().is_empty();

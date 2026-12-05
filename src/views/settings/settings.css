@@ -1916,3 +1916,25 @@
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
+
+/* One-time migration notice shown only to legacy windowMode="independent" configs. */
+.window-mode-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: 8px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.window-mode-notice-text {
+  flex: 1 1 auto;
+}
+.window-mode-notice .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}

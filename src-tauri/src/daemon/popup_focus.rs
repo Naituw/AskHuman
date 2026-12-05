@@ -42,6 +42,7 @@ struct PopupSurface {
     terminal: bool,
 }
 
+#[cfg(test)]
 impl PopupSurface {
     fn new(seq: u64) -> Self {
         Self {
@@ -86,7 +87,8 @@ impl PopupFocusArbiter {
         self.waiting.retain(|id| Some(id) != self.owner.as_ref());
     }
 
-    /// Reserve a popup slot before dispatching its helper.
+    /// Reserve a popup slot before dispatching its helper (test-only after Phase 1 sunset).
+    #[cfg(test)]
     pub fn reserve(&mut self, request_id: impl Into<String>, seq: u64) -> Vec<PopupEffect> {
         let request_id = request_id.into();
         if self.entries.contains_key(&request_id) {
@@ -312,6 +314,7 @@ impl PopupFocusArbiter {
         effects
     }
 
+    #[cfg(test)]
     fn insert_waiting_sorted(&mut self, request_id: String) {
         let seq = self
             .entries
