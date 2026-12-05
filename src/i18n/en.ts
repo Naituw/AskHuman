@@ -1646,6 +1646,8 @@ export default {
     untitled: "(untitled)",
     unknownProject: "Unknown project",
     focusTerminal: "Focus terminal",
+    rexRemoteControlRequired:
+      "Switched to Rex, but could not select the exact tab because Remote Control is off (turn it on in Rex Settings → General).",
     markIdle: "Mark idle",
     markIdleConfirm: "Mark this agent as idle?",
     confirmOk: "Mark idle",

@@ -856,12 +856,16 @@ export function usePopupCore(scope?: PopupScope) {
     () => agentConsoleSessionId.value.length > 0
   );
 
-  // 点击 agent badge：聚焦该 agent 所在终端的 tab（失败静默，仅日志）。
+  // 点击 agent badge：聚焦该 agent 所在终端的 tab（仅在需要用户操作时提示，其余静默记录日志）。
   async function onFocusAgentTerminal() {
     if (!agentFocusable.value) return;
     try {
       await focusAgentTerminal(agentPid.value, agentLaunchId.value);
     } catch (err) {
+      const msg = String(err);
+      if (msg.includes("rex_remote_control_required")) {
+        showDropNotice({ level: "warn", text: t("agents.rexRemoteControlRequired") });
+      }
       console.warn("focus agent terminal failed", err);
     }
   }
