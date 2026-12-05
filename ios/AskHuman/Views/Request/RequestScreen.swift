@@ -578,6 +578,13 @@ private struct LoadingRequest: View {
 struct RequestHeader: View {
     let item: InboxItem
     var showsDate = true
+    @State private var showSessionInfo = false
+
+    private var sessionInfo: RequestSessionInfo? { item.view?.sessionInfo }
+    private var compactModel: String? {
+        TaskTexts.compactModel(model: sessionInfo?.model, reasoning: sessionInfo?.reasoning)
+    }
+    private var isMaxMode: Bool { sessionInfo?.maxMode == true }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -609,13 +616,45 @@ struct RequestHeader: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
-                if showsDate {
-                    Text(item.createdAt, format: .dateTime.month().day().hour().minute())
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                if showsDate || compactModel != nil || isMaxMode {
+                    HStack(spacing: 6) {
+                        metaLine
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("request-meta")
+                        if isMaxMode {
+                            MaxModeBadge()
+                        }
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            Button {
+                showSessionInfo = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Session Info")
+            .accessibilityIdentifier("request-session-info-button")
+        }
+        .contentShape(.rect)
+        .onTapGesture { showSessionInfo = true }
+        .sheet(isPresented: $showSessionInfo) {
+            SessionInfoSheet(detail: SessionInfoDetail(item: item))
+        }
+    }
+
+    @ViewBuilder
+    private var metaLine: some View {
+        let dateText = showsDate ? item.createdAt.formatted(.dateTime.month().day().hour().minute()) : nil
+        let joined = [dateText, compactModel].compactMap { $0 }.joined(separator: " · ")
+        if !joined.isEmpty {
+            Text(verbatim: joined)
         }
     }
 }

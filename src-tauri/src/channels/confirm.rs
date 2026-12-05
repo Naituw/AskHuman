@@ -1013,8 +1013,19 @@ pub fn start_ios(
         );
         let mut view = crate::ios::views::confirm_view(&entry.request, &origin, entry.seq);
         if let Some(session) = &session {
-            view.session_title = session.title(crate::channels::ios::TITLE_WAIT).await;
+            let fallback_workspace = Some(origin.project_key().to_string());
+            let (title, session_info) = tokio::join!(
+                session.title(crate::channels::ios::TITLE_WAIT),
+                session.session_info(crate::channels::ios::TITLE_WAIT, fallback_workspace),
+            );
+            view.session_title = title;
             view.agent_key = Some(session.agent_key());
+            view.session_info = session_info;
+        } else {
+            view.session_info = crate::ios::views::session_info_view(
+                &crate::agents::session_info::SessionInfo::default(),
+                Some(origin.project_key()),
+            );
         }
         if !entry.mark_ready(channel, entry.request_id.clone()) {
             return;

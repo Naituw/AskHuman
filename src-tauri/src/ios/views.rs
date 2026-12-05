@@ -67,6 +67,91 @@ fn source_label(origin: &ConversationOrigin) -> String {
     }
 }
 
+/// Longest model / reasoning / workspace strings carried in `RequestView::session_info`.
+const SESSION_MODEL_MAX_CHARS: usize = 80;
+const SESSION_REASONING_MAX_CHARS: usize = 32;
+const SESSION_WORKSPACE_MAX_CHARS: usize = 512;
+
+fn clean_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(max_chars).collect())
+}
+
+fn looks_like_workspace_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with('/')
+        || trimmed.starts_with('~')
+        || trimmed.starts_with("\\\\")
+        || (trimmed.len() >= 3
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && matches!(trimmed.as_bytes()[2], b'/' | b'\\'))
+}
+
+/// Convert native [`crate::agents::session_info::SessionInfo`] into the additive iOS wire snapshot.
+/// Returns `None` when nothing useful is known so empty objects stay off the wire.
+pub fn session_info_view(
+    info: &crate::agents::session_info::SessionInfo,
+    fallback_workspace: Option<&str>,
+) -> Option<crate::ios::wire::RequestSessionInfo> {
+    let model = info
+        .model
+        .as_deref()
+        .and_then(|s| clean_single_line(s, SESSION_MODEL_MAX_CHARS));
+    let reasoning = info
+        .reasoning
+        .as_deref()
+        .and_then(|s| clean_single_line(s, SESSION_REASONING_MAX_CHARS));
+    let workspace = info
+        .workspace
+        .as_deref()
+        .or_else(|| fallback_workspace.filter(|s| looks_like_workspace_path(s)))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.chars()
+                .take(SESSION_WORKSPACE_MAX_CHARS)
+                .collect::<String>()
+        });
+    let context = info
+        .context
+        .as_ref()
+        .filter(|c| c.window_tokens > 0)
+        .map(|c| crate::ios::wire::ContextUsageView {
+            used_tokens: c.used_tokens,
+            window_tokens: c.window_tokens,
+            remaining_percent: c.remaining_percent.clamp(0.0, 100.0).round() as u8,
+            estimated: c.estimated,
+        });
+    let reported_at = info
+        .reported_at
+        .filter(|&secs| secs > 0)
+        .map(|secs| (secs as i64).saturating_mul(1000));
+    let view = crate::ios::wire::RequestSessionInfo {
+        model,
+        reasoning,
+        speed: info.speed,
+        max_mode: info.max_mode,
+        context,
+        workspace,
+        reported_at,
+    };
+    if view.model.is_none()
+        && view.reasoning.is_none()
+        && view.speed.is_none()
+        && view.max_mode.is_none()
+        && view.context.is_none()
+        && view.workspace.is_none()
+    {
+        None
+    } else {
+        Some(view)
+    }
+}
+
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -262,6 +347,7 @@ pub fn ask_view(
         project: project_ref(origin),
         session_title: None,
         agent_key: None,
+        session_info: None,
         source: source_label(origin),
         content_hash: String::new(),
         truncated: false,
@@ -360,6 +446,7 @@ pub fn confirm_view(
         project: project_ref(origin),
         session_title: None,
         agent_key: None,
+        session_info: None,
         source: source_label(origin),
         content_hash: String::new(),
         truncated: false,
@@ -826,5 +913,48 @@ mod tests {
         assert_eq!(mime_for("a.PNG"), "image/png");
         assert_eq!(mime_for("report.pdf"), "application/pdf");
         assert_eq!(mime_for("noext"), "application/octet-stream");
+    }
+
+    #[test]
+    fn session_info_view_omits_empty_snapshots_and_maps_all_fields() {
+        use crate::agents::model_catalog::TaskSpeed;
+        use crate::agents::session_info::{ContextUsage, SessionInfo};
+
+        assert_eq!(
+            session_info_view(&SessionInfo::default(), Some("HumanInLoop")),
+            None
+        );
+
+        let fallback_only =
+            session_info_view(&SessionInfo::default(), Some("/Users/a/repo")).unwrap();
+        assert_eq!(fallback_only.workspace.as_deref(), Some("/Users/a/repo"));
+        assert_eq!(fallback_only.model, None);
+
+        let info = SessionInfo {
+            workspace: Some("/Users/a/real".into()),
+            model: Some("  GPT-5.4\n  Pro ".into()),
+            reasoning: Some("high".into()),
+            speed: Some(TaskSpeed::Fast),
+            max_mode: Some(true),
+            context: Some(ContextUsage {
+                used_tokens: 56_000,
+                window_tokens: 200_000,
+                remaining_percent: 72.4,
+                estimated: true,
+            }),
+            reported_at: Some(1_700_000_000),
+        };
+        let mapped = session_info_view(&info, Some("/ignored")).unwrap();
+        assert_eq!(mapped.model.as_deref(), Some("GPT-5.4 Pro"));
+        assert_eq!(mapped.reasoning.as_deref(), Some("high"));
+        assert_eq!(mapped.speed, Some(TaskSpeed::Fast));
+        assert_eq!(mapped.max_mode, Some(true));
+        assert_eq!(mapped.workspace.as_deref(), Some("/Users/a/real"));
+        assert_eq!(mapped.reported_at, Some(1_700_000_000_000));
+        let ctx = mapped.context.unwrap();
+        assert_eq!(ctx.used_tokens, 56_000);
+        assert_eq!(ctx.window_tokens, 200_000);
+        assert_eq!(ctx.remaining_percent, 72);
+        assert!(ctx.estimated);
     }
 }

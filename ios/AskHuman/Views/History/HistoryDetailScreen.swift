@@ -14,6 +14,15 @@ struct HistoryDetailScreen: View {
     @State private var exchange: SessionExchange?
     /// The picture just tapped: it opens the viewer, or says why there is nothing to open.
     @State private var tapped: AssetRef?
+    @State private var showSessionInfo = false
+
+    private var compactModel: String? {
+        TaskTexts.compactModel(
+            model: entry.request.sessionInfo?.model,
+            reasoning: entry.request.sessionInfo?.reasoning
+        )
+    }
+    private var isMaxMode: Bool { entry.request.sessionInfo?.maxMode == true }
 
     var body: some View {
         ScrollView {
@@ -34,6 +43,9 @@ struct HistoryDetailScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: entry.id) { exchange = await store.historyExchange(for: entry) }
         .historyPictureOpening(macId: entry.macId, pictures: HistoryPictures(exchange).all, tapped: $tapped)
+        .sheet(isPresented: $showSessionInfo) {
+            SessionInfoSheet(detail: SessionInfoDetail(entry: entry))
+        }
     }
 
     private var header: some View {
@@ -62,8 +74,36 @@ struct HistoryDetailScreen: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     }
+                    if compactModel != nil || isMaxMode {
+                        HStack(spacing: 6) {
+                            if let compactModel {
+                                Text(verbatim: compactModel)
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .accessibilityIdentifier("history-model")
+                            }
+                            if isMaxMode {
+                                MaxModeBadge()
+                            }
+                        }
+                    }
                 }
+                Spacer(minLength: 4)
+                Button {
+                    showSessionInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Session Info")
+                .accessibilityIdentifier("history-session-info-button")
             }
+            .contentShape(.rect)
+            .onTapGesture { showSessionInfo = true }
             Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(entry.outcome.color)

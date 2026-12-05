@@ -73,4 +73,36 @@ enum TaskTexts {
         if let reasoning { parts.append(String(localized: "Effort: \(effort(reasoning))")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    /// Compact single-line model summary for message headers, e.g. "GPT-5.4 (High)".
+    static func compactModel(model: String?, reasoning: String?) -> String? {
+        let m = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let r = reasoning?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasModel = m.map { !$0.isEmpty } ?? false
+        let hasReasoning = r.map { !$0.isEmpty } ?? false
+        switch (hasModel, hasReasoning) {
+        case (true, true): return "\(m!) (\(effort(r!)))"
+        case (true, false): return m!
+        case (false, true): return effort(r!)
+        case (false, false): return nil
+        }
+    }
+
+    /// Format a token count concisely (`56.0k`, `1.2M`, `850`).
+    static func tokenCount(_ value: UInt64) -> String {
+        if value >= 1_000_000 {
+            return String(format: "%.1fM", Double(value) / 1_000_000)
+        }
+        if value >= 1_000 {
+            return String(format: "%.1fk", Double(value) / 1_000)
+        }
+        return "\(value)"
+    }
+
+    /// Extract the raw session id from an `agentKey` (`{kind}:{sessionId}`).
+    static func sessionId(from agentKey: String?) -> String? {
+        guard let agentKey, let colon = agentKey.firstIndex(of: ":") else { return nil }
+        let raw = agentKey[agentKey.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
 }

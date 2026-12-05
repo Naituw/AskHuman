@@ -101,4 +101,59 @@ final class TaskModelWireTests: XCTestCase {
         let options = try AHJSON.value(TaskOptions.self, from: body)
         XCTAssertEqual(options.agents.first?.models?.map(\.id), ["model-b"])
     }
+
+    func testRequestSessionInfoIsAdditiveAndRoundTrips() throws {
+        let legacyBody = try AHJSON.decoder.decode(JSONValue.self, from: Data("""
+        {
+            "id": "req-1",
+            "kind": "ask",
+            "createdAt": 1700000000000,
+            "agent": {"kind": "codex", "label": "Codex"},
+            "project": {"key": "k", "name": "proj"},
+            "source": "Codex",
+            "contentHash": "abc"
+        }
+        """.utf8))
+        let legacy = try AHJSON.value(RequestView.self, from: legacyBody)
+        XCTAssertNil(legacy.sessionInfo)
+
+        let fullBody = try AHJSON.decoder.decode(JSONValue.self, from: Data("""
+        {
+            "id": "req-2",
+            "kind": "ask",
+            "createdAt": 1700000000000,
+            "agent": {"kind": "antigravity", "label": "Antigravity"},
+            "project": {"key": "k", "name": "HumanInLoop"},
+            "agentKey": "antigravity:sess-42",
+            "sessionInfo": {
+                "model": "Gemini 4 Neon",
+                "reasoning": "high",
+                "speed": "fast",
+                "maxMode": true,
+                "context": {
+                    "usedTokens": 56000,
+                    "windowTokens": 200000,
+                    "remainingPercent": 72,
+                    "estimated": true
+                },
+                "workspace": "/Users/wutian/Developer/HumanInLoop",
+                "reportedAt": 1700000000000
+            },
+            "source": "Antigravity",
+            "contentHash": "def"
+        }
+        """.utf8))
+        let decoded = try AHJSON.value(RequestView.self, from: fullBody)
+        XCTAssertEqual(decoded.sessionInfo?.model, "Gemini 4 Neon")
+        XCTAssertEqual(decoded.sessionInfo?.reasoning, "high")
+        XCTAssertEqual(decoded.sessionInfo?.speed, .fast)
+        XCTAssertEqual(decoded.sessionInfo?.maxMode, true)
+        XCTAssertEqual(decoded.sessionInfo?.context?.remainingPercent, 72)
+        XCTAssertEqual(decoded.sessionInfo?.context?.estimated, true)
+        XCTAssertEqual(decoded.sessionInfo?.workspace, "/Users/wutian/Developer/HumanInLoop")
+
+        let reencoded = try AHJSON.tree(decoded)
+        let roundTripped = try AHJSON.value(RequestView.self, from: reencoded)
+        XCTAssertEqual(roundTripped, decoded)
+    }
 }

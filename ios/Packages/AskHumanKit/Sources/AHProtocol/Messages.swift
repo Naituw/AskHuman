@@ -523,6 +523,46 @@ public struct ConfirmView: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct ContextUsageView: Codable, Equatable, Hashable, Sendable {
+    public var usedTokens: UInt64
+    public var windowTokens: UInt64
+    /// Rounded percentage remaining (0..=100).
+    public var remainingPercent: Int
+    @OmitFalse public var estimated: Bool
+
+    public init(usedTokens: UInt64, windowTokens: UInt64, remainingPercent: Int, estimated: Bool = false) {
+        self.usedTokens = usedTokens
+        self.windowTokens = windowTokens
+        self.remainingPercent = remainingPercent
+        self.estimated = estimated
+    }
+}
+
+/// Snapshot of the asking session's metadata when the request went out. Additive: older Macs omit it.
+public struct RequestSessionInfo: Codable, Equatable, Hashable, Sendable {
+    public var model: String?
+    public var reasoning: String?
+    public var speed: TaskSpeed?
+    public var maxMode: Bool?
+    public var context: ContextUsageView?
+    public var workspace: String?
+    /// Unix milliseconds when this metadata was reported by the Agent, if known.
+    public var reportedAt: Int64?
+
+    public init(
+        model: String? = nil, reasoning: String? = nil, speed: TaskSpeed? = nil, maxMode: Bool? = nil,
+        context: ContextUsageView? = nil, workspace: String? = nil, reportedAt: Int64? = nil
+    ) {
+        self.model = model
+        self.reasoning = reasoning
+        self.speed = speed
+        self.maxMode = maxMode
+        self.context = context
+        self.workspace = workspace
+        self.reportedAt = reportedAt
+    }
+}
+
 public struct RequestView: Codable, Equatable, Hashable, Sendable {
     public var id: String
     /// Admission order on the originating Mac. Older Macs omit it.
@@ -539,6 +579,9 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
     /// The key (`{kind}:{sessionId}`, the same string as `AgentView.key`) of the Agent session that asks, when the
     /// Mac knows it is a real session; what `history.session.get` is asked with. Older Macs never send it.
     public var agentKey: String?
+    /// Metadata snapshot of the asking session (model, reasoning, speed, max mode, context, workspace).
+    /// Older Macs omit it.
+    public var sessionInfo: RequestSessionInfo?
     public var source: String
     public var contentHash: String
     @OmitFalse public var truncated: Bool
@@ -550,7 +593,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
 
     public init(
         id: String, kind: String, createdAt: Int64, sequence: UInt64? = nil, agent: AgentRef, project: ProjectRef, sessionTitle: String? = nil,
-        agentKey: String? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
+        agentKey: String? = nil, sessionInfo: RequestSessionInfo? = nil, source: String, contentHash: String, truncated: Bool = false, escalated: Bool = false,
         ask: AskView? = nil, confirm: ConfirmView? = nil
     ) {
         self.id = id
@@ -561,6 +604,7 @@ public struct RequestView: Codable, Equatable, Hashable, Sendable {
         self.project = project
         self.sessionTitle = sessionTitle
         self.agentKey = agentKey
+        self.sessionInfo = sessionInfo
         self.source = source
         self.contentHash = contentHash
         self.truncated = truncated
@@ -1182,7 +1226,7 @@ public struct TaskTodos: WireMessage {
     public var overflow: UInt64
 }
 
-public enum TaskSpeed: String, Codable, Equatable, Sendable {
+public enum TaskSpeed: String, Codable, Equatable, Hashable, Sendable {
     case standard, fast
 }
 
