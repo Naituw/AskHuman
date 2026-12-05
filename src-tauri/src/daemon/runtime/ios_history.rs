@@ -243,6 +243,7 @@ mod tests {
 
     fn entry(id: &str, at: i64) -> HistoryEntry {
         HistoryEntry {
+            winner_device: None,
             id: id.into(),
             timestamp_ms: at,
             project: "/work".into(),

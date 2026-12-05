@@ -107,6 +107,8 @@ pub struct TrayData {
     pub channel_issues: Vec<ipc::ChannelIssueInfo>,
     /// Away mode and per-session mute (icon moon badge, menu group, per-Agent toggles, capsule).
     pub away: Option<crate::daemon::away::AwaySnapshot>,
+    /// Paired remote Mac peers for the tray Macs submenu and cross-Mac actions.
+    pub mac_peers: Vec<ipc::TrayMacPeerInfo>,
 }
 
 impl TrayData {
@@ -805,11 +807,31 @@ fn menu_signature(
     dark_tray: bool,
     setup_pending: bool,
 ) -> String {
-    // 待答子菜单内容（id+预览）也入签名：列表/预览变化即触发 diff。
+    // 待答子菜单内容（id+预览+来源 Mac）也入签名：列表/预览/改名变化即触发 diff。
     let pending: String = data
         .pending_requests
         .iter()
-        .map(|p| format!("{}={}", p.id, p.preview))
+        .map(|p| {
+            format!(
+                "{}={}@{}:{}",
+                p.id,
+                p.preview,
+                p.host_id.as_deref().unwrap_or(""),
+                p.host_name.as_deref().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    // 关联 Mac 状态也入签名（含稳定 hostId、名称、在线态、暂停态与离开态）。
+    let macs: String = data
+        .mac_peers
+        .iter()
+        .map(|m| {
+            format!(
+                "{}:{}:{}:{}:{}",
+                m.host_id, m.name, m.online as u8, m.receive_paused as u8, m.away as u8
+            )
+        })
         .collect::<Vec<_>>()
         .join(";");
     // 渠道故障（R7）也入签名：渠道 / 文案 / 分钟级时间变化即触发 diff。
@@ -850,7 +872,7 @@ fn menu_signature(
         .map(|g| fmt_away_for(g.since_ms, lang))
         .unwrap_or_default();
     format!(
-        "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
         lang,
         up as u8,
         data.version,
@@ -879,6 +901,7 @@ fn menu_signature(
         dark_tray as u8,
         away,
         setup_pending as u8,
+        macs,
     )
 }
 
@@ -1202,6 +1225,94 @@ fn build_specs(
                 true,
             )),
         }
+        if !data.mac_peers.is_empty() {
+            let any_online_not_away =
+                !data.away_on() || data.mac_peers.iter().any(|m| m.online && !m.away);
+            let any_online_away =
+                data.away_on() || data.mac_peers.iter().any(|m| m.online && m.away);
+            if any_online_not_away {
+                nodes.push(Node::item(
+                    "away_all_start",
+                    i18n::tr(lang, "tray.awayAllStart").to_string(),
+                    true,
+                ));
+            }
+            if any_online_away {
+                nodes.push(Node::item(
+                    "away_all_end",
+                    i18n::tr(lang, "tray.awayAllEnd").to_string(),
+                    true,
+                ));
+            }
+            let online_count = data.mac_peers.iter().filter(|m| m.online).count();
+            let total_count = data.mac_peers.len();
+            let mut mac_children: Vec<Node> = data
+                .mac_peers
+                .iter()
+                .map(|m| {
+                    let label_key = if !m.online {
+                        "tray.macOffline"
+                    } else if m.receive_paused {
+                        "tray.macPaused"
+                    } else {
+                        "tray.macOnline"
+                    };
+                    let label = i18n::tr(lang, label_key).replace("{name}", &m.name);
+                    let (pause_key, pause_label) = if m.receive_paused {
+                        (
+                            format!("mac_pause:off:{}", m.host_id),
+                            i18n::tr(lang, "tray.macResumeReceiving"),
+                        )
+                    } else {
+                        (
+                            format!("mac_pause:on:{}", m.host_id),
+                            i18n::tr(lang, "tray.macPauseReceiving"),
+                        )
+                    };
+                    let (away_key, away_label) = if m.away {
+                        (
+                            format!("mac_away:end:{}", m.host_id),
+                            i18n::tr(lang, "tray.awayEnd"),
+                        )
+                    } else {
+                        (
+                            format!("mac_away:start:{}", m.host_id),
+                            i18n::tr(lang, "tray.awayStart"),
+                        )
+                    };
+                    Node::submenu(
+                        format!("mac_peer:{}", m.host_id),
+                        label,
+                        true,
+                        vec![
+                            Node::item(pause_key, pause_label.to_string(), true),
+                            Node::item(away_key, away_label.to_string(), m.online),
+                        ],
+                    )
+                })
+                .collect();
+            mac_children.push(Node::separator("sep.mac_peers_bulk"));
+            let any_unpaused = data.mac_peers.iter().any(|m| !m.receive_paused);
+            let any_paused = data.mac_peers.iter().any(|m| m.receive_paused);
+            mac_children.push(Node::item(
+                "mac_pause_all",
+                i18n::tr(lang, "tray.macPauseAll").to_string(),
+                any_unpaused,
+            ));
+            mac_children.push(Node::item(
+                "mac_resume_all",
+                i18n::tr(lang, "tray.macResumeAll").to_string(),
+                any_paused,
+            ));
+            nodes.push(Node::submenu(
+                "mac_peers_menu",
+                i18n::tr(lang, "tray.macsMenu")
+                    .replace("{online}", &online_count.to_string())
+                    .replace("{total}", &total_count.to_string()),
+                true,
+                mac_children,
+            ));
+        }
     }
 
     // —— 操作区 ——
@@ -1218,10 +1329,14 @@ fn build_specs(
                 .pending_requests
                 .iter()
                 .map(|p| {
-                    let label = if p.preview.is_empty() {
+                    let base = if p.preview.is_empty() {
                         i18n::tr(lang, "tray.pendingUntitled").to_string()
                     } else {
                         p.preview.clone()
+                    };
+                    let label = match p.host_name.as_deref().filter(|h| !h.is_empty()) {
+                        Some(host) => format!("[{host}] {base}"),
+                        None => base,
                     };
                     Node::item(format!("focus_req:{}", p.id), label, true)
                 })
@@ -1736,6 +1851,82 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         }
         return;
     }
+    if let Some(rest) = id.strip_prefix("mac_pause:") {
+        if let Some((mode, host_id)) = rest.split_once(':') {
+            let paused = match mode {
+                "on" => true,
+                "off" => false,
+                _ => return,
+            };
+            let known = app.try_state::<HostState>().is_some_and(|s| {
+                s.data
+                    .lock()
+                    .unwrap()
+                    .mac_peers
+                    .iter()
+                    .any(|m| m.host_id == host_id)
+            });
+            if known {
+                let host_id = host_id.to_string();
+                tauri::async_runtime::spawn(async move {
+                    let _ =
+                        crate::client::ios_op(ipc::IosOp::MacSetReceivePaused { host_id, paused })
+                            .await;
+                });
+            }
+        }
+        return;
+    }
+    if let Some(rest) = id.strip_prefix("mac_away:") {
+        if let Some((mode, host_id)) = rest.split_once(':') {
+            let op = match mode {
+                "start" => crate::daemon::away::AwayOp::Start { note: None },
+                "end" => crate::daemon::away::AwayOp::End,
+                _ => return,
+            };
+            let online = app.try_state::<HostState>().is_some_and(|s| {
+                s.data
+                    .lock()
+                    .unwrap()
+                    .mac_peers
+                    .iter()
+                    .any(|m| m.host_id == host_id && m.online)
+            });
+            if online {
+                let host_id = host_id.to_string();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::client::target_away_op(ipc::AwayScope::Host(host_id), op).await;
+                });
+            }
+        }
+        return;
+    }
+    if id == "mac_pause_all" || id == "mac_resume_all" {
+        let paused = id == "mac_pause_all";
+        let host_ids: Vec<String> = app
+            .try_state::<HostState>()
+            .map(|s| {
+                s.data
+                    .lock()
+                    .unwrap()
+                    .mac_peers
+                    .iter()
+                    .filter(|m| m.receive_paused != paused)
+                    .map(|m| m.host_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !host_ids.is_empty() {
+            tauri::async_runtime::spawn(async move {
+                for host_id in host_ids {
+                    let _ =
+                        crate::client::ios_op(ipc::IosOp::MacSetReceivePaused { host_id, paused })
+                            .await;
+                }
+            });
+        }
+        return;
+    }
     match id {
         "open_settings" => open_window(app, WindowKind::Settings, false, None, None, None, None),
         // The tray entry only exists while the Agent question is open, so it starts on that page.
@@ -1856,6 +2047,41 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                 let _ = crate::client::away_op(crate::daemon::away::AwayOp::End).await;
             });
         }
+        "away_all_start" | "away_all_end" => {
+            let op = if id == "away_all_start" {
+                crate::daemon::away::AwayOp::Start { note: None }
+            } else {
+                crate::daemon::away::AwayOp::End
+            };
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(results) =
+                    crate::client::target_away_op(ipc::AwayScope::AllOnline, op).await
+                {
+                    let issues: Vec<String> = results
+                        .iter()
+                        .filter_map(|(host, res)| match res {
+                            ipc::AwayResult::Applied(_) => None,
+                            ipc::AwayResult::Offline => Some(format!("{host}: offline")),
+                            ipc::AwayResult::Failed(e) => Some(format!("{host}: {e}")),
+                        })
+                        .collect();
+                    if !issues.is_empty() {
+                        use tauri_plugin_dialog::DialogExt;
+                        let lang = handle.state::<HostState>().lang();
+                        let prefix = match lang {
+                            Lang::Zh => "部分 Mac 未生效：",
+                            Lang::En => "Some Macs did not apply Away mode: ",
+                        };
+                        handle
+                            .dialog()
+                            .message(format!("{prefix}{}", issues.join(", ")))
+                            .title("AskHuman")
+                            .show(|_| {});
+                    }
+                }
+            });
+        }
         "start_daemon" => {
             tauri::async_runtime::spawn(async {
                 let _ = crate::client::ensure_running().await;
@@ -1922,10 +2148,11 @@ pub(crate) fn open_window(
             app,
             &cfg,
             target.as_ref().map(|t| t.session.as_str()),
+            None,
             pin_above_popup,
         ),
         WindowKind::Interject => match &target {
-            Some(t) => crate::app::create_interject_window(app, &cfg, t, pin_above_popup),
+            Some(t) => crate::app::create_interject_window(app, &cfg, t, None, pin_above_popup),
             None => return, // session 缺失：无法定位目标 agent，忽略。
         },
         // `param` 槽位在待办窗口语义下是「预选项目 key」（spec todo-whats-next D9）。
@@ -1938,6 +2165,7 @@ pub(crate) fn open_window(
             &cfg,
             param.as_deref(),
             todo.as_deref(),
+            None,
             pin_above_popup,
         ),
         WindowKind::ForkTask => match &target {
@@ -2185,6 +2413,75 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
     let mut reader = BufReader::new(r);
     while let Ok(Some(msg)) = ipc::read_msg::<_, HostMsg>(&mut reader).await {
         match msg {
+            HostMsg::OpenWindowV7(target) => {
+                if let Err(reason) = target.validate() {
+                    let _ = ipc::write_msg(&mut w, &HostMsg::OpenWindowRejectedV7 { reason }).await;
+                    return;
+                }
+                let app2 = app.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if app
+                    .run_on_main_thread(move || {
+                        let cfg = AppConfig::load_without_secrets();
+                        let host = Some(target.target_host.as_str());
+                        let result = match target.kind {
+                            WindowKind::Agents => crate::app::create_agents_window(
+                                &app2,
+                                &cfg,
+                                target.session.as_deref(),
+                                host,
+                                false,
+                            ),
+                            WindowKind::NewTask => crate::app::create_new_task_window(
+                                &app2,
+                                &cfg,
+                                target.project.as_deref(),
+                                target.todo.as_deref(),
+                                host,
+                                false,
+                            ),
+                            WindowKind::Interject => {
+                                let Some(session) = target.session else {
+                                    return;
+                                };
+                                crate::app::create_interject_window(
+                                    &app2,
+                                    &cfg,
+                                    &crate::gui_host::InterjectTarget {
+                                        session,
+                                        agent: None,
+                                        cwd: None,
+                                    },
+                                    host,
+                                    false,
+                                )
+                            }
+                            _ => return,
+                        };
+                        let _ = tx.send(result.is_ok());
+                    })
+                    .is_ok()
+                    && rx.await == Ok(true)
+                {
+                    let _ = ipc::write_msg(
+                        &mut w,
+                        &HostMsg::OpenWindowAcceptedV7 {
+                            protocol_version: ipc::PROTOCOL_VERSION,
+                        },
+                    )
+                    .await;
+                } else {
+                    let _ = ipc::write_msg(
+                        &mut w,
+                        &HostMsg::OpenWindowRejectedV7 {
+                            reason: crate::gui_host::TargetWindowError::OpenFailed,
+                        },
+                    )
+                    .await;
+                }
+                return;
+            }
+            HostMsg::OpenWindowRejectedV7 { .. } | HostMsg::OpenWindowAcceptedV7 { .. } => return,
             HostMsg::OpenWindow {
                 kind,
                 all,
@@ -2270,6 +2567,7 @@ fn start_status_subscription(app: AppHandle) {
                                 agents,
                                 channel_issues,
                                 away,
+                                mac_peers,
                             })) => {
                                 let persisted = crate::update::state::load();
                                 let (update_available, update_latest, pending) =
@@ -2296,6 +2594,7 @@ fn start_status_subscription(app: AppHandle) {
                                         agents,
                                         channel_issues,
                                         away,
+                                        mac_peers,
                                     };
                                 }
                                 refresh_on_main(&app);
@@ -3080,6 +3379,7 @@ mod tests {
     fn away_snapshot(since_ms: u64) -> crate::daemon::away::AwaySnapshot {
         crate::daemon::away::AwaySnapshot {
             global: Some(crate::daemon::away::GlobalView {
+                mute_all: false,
                 since_ms,
                 note: None,
                 replies: 0,
@@ -3546,5 +3846,118 @@ mod tests {
             false,
         );
         assert_ne!(sig_light, sig_dark);
+    }
+
+    #[test]
+    fn tray_mac_peers_use_stable_host_ids_across_rename_pause_and_offline() {
+        let base = TrayData {
+            active_requests: 1,
+            pending_requests: vec![ipc::PendingRequestInfo {
+                id: "remote/ui-1".into(),
+                preview: "deploy?".into(),
+                escalated: false,
+                agent_kind: Some("claude".into()),
+                agent_ask: false,
+                host_id: Some("mac-a".into()),
+                host_name: Some("Studio Mac".into()),
+            }],
+            mac_peers: vec![
+                ipc::TrayMacPeerInfo {
+                    host_id: "mac-a".into(),
+                    name: "Studio Mac".into(),
+                    online: true,
+                    receive_paused: false,
+                    away: false,
+                },
+                ipc::TrayMacPeerInfo {
+                    host_id: "mac-b".into(),
+                    name: "Laptop Mac".into(),
+                    online: false,
+                    receive_paused: true,
+                    away: false,
+                },
+            ],
+            ..TrayData::default()
+        };
+        let renamed = TrayData {
+            mac_peers: vec![
+                ipc::TrayMacPeerInfo {
+                    host_id: "mac-a".into(),
+                    name: "Home Studio".into(),
+                    online: true,
+                    receive_paused: true,
+                    away: true,
+                },
+                base.mac_peers[1].clone(),
+            ],
+            ..base.clone()
+        };
+
+        let sig_a = menu_signature(
+            true,
+            Lang::En,
+            &base,
+            &[],
+            false,
+            false,
+            &UpdateActionState::Idle,
+            false,
+            false,
+        );
+        let sig_b = menu_signature(
+            true,
+            Lang::En,
+            &renamed,
+            &[],
+            false,
+            false,
+            &UpdateActionState::Idle,
+            false,
+            false,
+        );
+        assert_ne!(sig_a, sig_b);
+
+        let nodes_a = menu_for(&base);
+        let nodes_b = menu_for(&renamed);
+        let find_sub = |nodes: &[Node], key: &str| {
+            nodes.iter().find_map(|n| match n {
+                Node::Submenu {
+                    key: k,
+                    text,
+                    children,
+                    ..
+                } if k == key => Some((text.clone(), children.clone())),
+                _ => None,
+            })
+        };
+        let (_, pending_items) = find_sub(&nodes_a, "st.pending_menu").expect("pending submenu");
+        assert!(matches!(
+            &pending_items[0],
+            Node::Item { key, text, enabled: true }
+                if key == "focus_req:remote/ui-1" && text == "[Studio Mac] deploy?"
+        ));
+
+        let (title_a, peers_a) = find_sub(&nodes_a, "mac_peers_menu").expect("macs submenu");
+        let (_, peers_b) = find_sub(&nodes_b, "mac_peers_menu").expect("macs submenu after rename");
+        assert!(title_a.contains("1/2"));
+        // Same stable host_id key before and after rename/pause/away!
+        let peer_a = find_sub(&peers_a, "mac_peer:mac-a").expect("mac-a before");
+        let peer_b = find_sub(&peers_b, "mac_peer:mac-a").expect("mac-a after");
+        assert!(peer_a.0.contains("Studio Mac"));
+        assert!(peer_b.0.contains("Home Studio"));
+        assert!(peer_b.0.contains("Paused"));
+        // Offline peer disables its per-Mac Away action.
+        let offline = find_sub(&peers_a, "mac_peer:mac-b").expect("mac-b offline");
+        assert!(matches!(
+            &offline.1[1],
+            Node::Item { key, enabled: false, .. } if key == "mac_away:start:mac-b"
+        ));
+        // Mixed Away state (mac-a away, local not away) offers BOTH start and end for all online Macs.
+        assert!(nodes_b
+            .iter()
+            .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_start")));
+        assert!(nodes_b
+            .iter()
+            .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_end")));
     }
 }

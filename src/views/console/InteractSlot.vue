@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { AgentKind, AgentRecord, ImageAttachment } from "../../lib/types";
+import { recordSelectionKey } from "../../lib/desktopV7";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
 import { useInterjectAttachments } from "../interject/useInterjectAttachments";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
@@ -23,15 +24,26 @@ const props = defineProps<{
   pendingCount: number;
   pendingAttachmentCount: number;
   newTaskSupported: boolean;
+  /** False when the remote Mac owning this session is offline (keeps draft, disables send). */
+  hostOnline?: boolean;
+  /** Optional externally-preserved draft text (e.g. unsent draft when switching sessions). */
+  savedDraft?: string;
+  /** Remote Mac interject handler that resolves only after Origin's interject.ack arrives. */
+  remoteSend?: (
+    text: string,
+    filePaths: string[],
+    pastedImages: ImageAttachment[],
+  ) => Promise<{ ok: boolean; error?: string }>;
 }>();
 
 const emit = defineEmits<{
   send: [text: string, filePaths: string[], pastedImages: ImageAttachment[]];
   revoke: [];
   newTask: [projectPath: string];
+  "update:draft": [key: string, text: string];
 }>();
 
-const draft = ref("");
+const draft = ref(props.savedDraft ?? "");
 const attachments = useInterjectAttachments();
 let unlistenDrop: UnlistenFn | null = null;
 const busy = ref(false);
@@ -47,11 +59,11 @@ function editable() { return !busy.value && !pending.value && !direct.value; }
 function paste(event: ClipboardEvent) { if (editable()) attachments.onPaste(event); }
 
 
-// 切换会话时清空草稿（简单直接；控制台一次只对一个会话说话）。
+// 切换会话时恢复对应会话的未发草稿（离线对端切换不丢草稿）。
 watch(
-  () => props.record.sessionId,
+  () => recordSelectionKey(props.record),
   () => {
-    draft.value = "";
+    draft.value = props.savedDraft ?? "";
     attachments.reset();
     pending.value = null;
     direct.value = null;
@@ -60,14 +72,40 @@ watch(
     receipt.value = "";
   }
 );
+watch(draft, (value) => {
+  emit("update:draft", recordSelectionKey(props.record), value);
+});
+
+function isRemote(): boolean {
+  return !!props.record.hostId && props.record.hostId !== "local";
+}
+
+function remoteInterjectAllowed(): boolean {
+  if (props.record.canInterject) {
+    return props.record.canInterject.ok ?? props.record.canInterject.allowed ?? false;
+  }
+  return props.record.state === "working" && props.record.kind !== "grok";
+}
 
 function canSend(): boolean {
+  if (isRemote()) {
+    if (props.hostOnline === false) return false;
+    return remoteInterjectAllowed();
+  }
   return (
     !!props.record.desktop || !!props.record.canMessage || !!direct.value ||
     (props.record.state === "working" && props.record.kind !== "grok")
   );
 }
 
+function showComposer(): boolean {
+  if (canSend()) return true;
+  return (
+    isRemote() &&
+    props.hostOnline === false &&
+    (draft.value.trim().length > 0 || remoteInterjectAllowed())
+  );
+}
 function placeholder(): string {
   if (props.record.desktop?.connected) return t("desktop.message");
   return t(props.record.canMessage || direct.value ? "console.messagePlaceholder" : "console.composerPlaceholder");
@@ -111,6 +149,36 @@ async function sendDirect(text: string): Promise<void> {
 async function send(): Promise<void> {
   const text = draft.value.trim();
   if (busy.value || attachments.busy.value || (!text && !attachments.hasAttachments.value) || !canSend()) return;
+  if (isRemote() && props.remoteSend) {
+    const key = recordSelectionKey(props.record);
+    busy.value = true;
+    error.value = "";
+    receipt.value = "";
+    try {
+      const result = await props.remoteSend(text, [...attachments.filePaths.value], [...attachments.pastedImages.value]);
+      if (recordSelectionKey(props.record) !== key) return;
+      if (result.ok) {
+        draft.value = "";
+        attachments.reset();
+        receipt.value = t("console.macs.interjectSent", { mac: props.record.hostName || props.record.hostId });
+      } else {
+        error.value = t("console.macs.interjectFailed", {
+          mac: props.record.hostName || props.record.hostId,
+          reason: result.error || "unknown error",
+        });
+      }
+    } catch (e) {
+      if (recordSelectionKey(props.record) === key) {
+        error.value = t("console.macs.interjectFailed", {
+          mac: props.record.hostName || props.record.hostId,
+          reason: String(e),
+        });
+      }
+    } finally {
+      busy.value = false;
+    }
+    return;
+  }
   if (direct.value?.unknown) return;
   if (props.record.canMessage || direct.value) {
     await sendDirect(direct.value?.text ?? text);
@@ -203,7 +271,10 @@ onBeforeUnmount(() => unlistenDrop?.());
 
 <template>
   <div class="interact">
-    <template v-if="canSend()">
+    <template v-if="showComposer()">
+      <p v-if="isRemote() && hostOnline === false" class="interact-hint" role="status" data-testid="remote-offline-hint">
+        {{ t("console.macs.offlineNoWrite", { mac: record.hostName || record.hostId }) }}
+      </p>
       <div v-if="!record.desktop?.connected && pendingCount > 0" class="ij-pending">
         <span class="pending-badge">{{ t("console.pendingCount", { n: pendingCount }) }}</span>
         <span v-if="pendingAttachmentCount" class="pending-attachments">
@@ -258,7 +329,7 @@ onBeforeUnmount(() => unlistenDrop?.());
             <button v-if="record.desktop?.canInterrupt && record.state === 'working'" class="btn" :disabled="busy" @click="stop">{{ t('desktop.stop') }}</button>
             <button
               class="btn primary send"
-              :disabled="(!draft.trim() && !attachments.hasAttachments.value) || attachments.busy.value || busy || direct?.unknown"
+              :disabled="!canSend() || (!draft.trim() && !attachments.hasAttachments.value) || attachments.busy.value || busy || direct?.unknown"
               @click="send"
             >
               {{ t("console.send") }} <span class="kbd">{{ submitBareEnter ? "↵" : submitShortcut }}</span>

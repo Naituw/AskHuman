@@ -11,7 +11,7 @@ import {
   iosPairQr,
   iosTest,
 } from "../../lib/ipc";
-import type { IosGatewayState, IosPhone, IosTestError } from "../../lib/types";
+import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosTestError } from "../../lib/types";
 import { useSettingsContext } from "./context";
 import { brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
 
@@ -88,6 +88,15 @@ export function useIosChannel() {
   const activePhones = computed<IosPhone[]>(() =>
     (state.value?.phones ?? []).filter((p) => p.state === "active"),
   );
+  const activeMacs = computed<IosMacPeer[]>(() =>
+    (state.value?.macPeers ?? []).filter((m) => m.state === "active"),
+  );
+  const activeMacInvites = computed<IosMacInvite[]>(() =>
+    (state.value?.macInvites ?? []).filter((i) => i.stage === "waiting" || i.stage === "requested" || i.stage === "approved"),
+  );
+  const activeMacJoins = computed<IosMacJoin[]>(() =>
+    (state.value?.macJoins ?? []).filter((j) => j.stage === "joining" || j.stage === "accepted" || j.stage === "rejected"),
+  );
 
   // ——— state polling ———
 
@@ -110,7 +119,8 @@ export function useIosChannel() {
   function schedule() {
     if (disposed) return;
     if (pollTimer) clearTimeout(pollTimer);
-    const delay = pairing.value ? PAIRING_POLL_MS : IDLE_POLL_MS;
+    const hasLiveMacPairing = activeMacInvites.value.length > 0 || activeMacJoins.value.length > 0;
+    const delay = pairing.value || hasLiveMacPairing ? PAIRING_POLL_MS : IDLE_POLL_MS;
     pollTimer = setTimeout(async () => {
       await refresh();
       schedule();
@@ -264,6 +274,138 @@ export function useIosChannel() {
     refreshSoon();
   }
 
+  // ——— Mac Multiplex pairing & peer management (daemon-owned; never cancelled on unmount) ———
+
+  const macInviteBusy = ref(false);
+  const macInviteCodes = ref<Record<string, string>>({});
+  const macInviteCopied = ref<string | null>(null);
+  const macJoinInput = ref("");
+  const macJoinBusy = ref(false);
+  const macNotice = ref<{ kind: "ok" | "error"; text: string } | null>(null);
+  const macRevokeTarget = ref<IosMacPeer | null>(null);
+  const macRenameTarget = ref<string | null>(null);
+  const macRenameText = ref("");
+
+  async function createMacInvite() {
+    macInviteBusy.value = true;
+    macNotice.value = null;
+    try {
+      const result = await iosOp({ op: "macInvite" });
+      if (result.kind !== "macInvitation") throw new Error("unexpected reply");
+      macInviteCodes.value = { ...macInviteCodes.value, [result.ticketId]: result.code };
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    } finally {
+      macInviteBusy.value = false;
+    }
+    refreshSoon();
+  }
+
+  async function copyMacInviteCode(ticketId: string) {
+    const code = macInviteCodes.value[ticketId];
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      macNotice.value = null;
+      macInviteCopied.value = ticketId;
+      setTimeout(() => {
+        if (macInviteCopied.value === ticketId) macInviteCopied.value = null;
+      }, 1500);
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+  }
+
+  async function cancelMacInvite(ticketId: string) {
+    macNotice.value = null;
+    try {
+      await iosOp({ op: "macInviteCancel", ticketId });
+      const next = { ...macInviteCodes.value };
+      delete next[ticketId];
+      macInviteCodes.value = next;
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  async function submitMacJoin() {
+    const code = macJoinInput.value.trim();
+    if (!code) return;
+    macJoinBusy.value = true;
+    macNotice.value = null;
+    try {
+      const result = await iosOp({ op: "macJoin", code });
+      if (result.kind !== "macJoinState") throw new Error("unexpected reply");
+      macJoinInput.value = "";
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    } finally {
+      macJoinBusy.value = false;
+    }
+    refreshSoon();
+  }
+
+  async function cancelMacJoin(ticketId: string) {
+    macNotice.value = null;
+    try {
+      await iosOp({ op: "macJoinCancel", ticketId });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  async function decideMacApproval(ticketId: string, claimId: string, allow: boolean) {
+    macNotice.value = null;
+    try {
+      await iosOp({ op: "macDecision", ticketId, claimId, allow });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  async function setMacReceivePaused(hostId: string, paused: boolean) {
+    macNotice.value = null;
+    try {
+      await iosOp({ op: "macSetReceivePaused", hostId, paused });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  function beginMacRename(peer: IosMacPeer) {
+    macRenameTarget.value = peer.hostId;
+    macRenameText.value = peer.alias || peer.name;
+  }
+
+  async function commitMacRename() {
+    const hostId = macRenameTarget.value;
+    const alias = macRenameText.value.trim();
+    macRenameTarget.value = null;
+    if (!hostId || !alias) return;
+    try {
+      await iosOp({ op: "macRename", hostId, alias });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
+  async function confirmMacRevoke() {
+    const target = macRevokeTarget.value;
+    macRevokeTarget.value = null;
+    if (!target) return;
+    try {
+      await iosOp({ op: "macRevoke", hostId: target.hostId });
+    } catch (e) {
+      macNotice.value = { kind: "error", text: String(e) };
+    }
+    refreshSoon();
+  }
+
   // ——— broker settings helpers ———
 
   const testing = ref(false);
@@ -361,9 +503,32 @@ export function useIosChannel() {
     relayMode,
     setRelayMode,
     state,
+    now,
     polls,
     refreshSoon,
     activePhones,
+    activeMacs,
+    activeMacInvites,
+    activeMacJoins,
+    macInviteBusy,
+    macInviteCodes,
+    macInviteCopied,
+    macJoinInput,
+    macJoinBusy,
+    macNotice,
+    macRevokeTarget,
+    macRenameTarget,
+    macRenameText,
+    createMacInvite,
+    copyMacInviteCode,
+    cancelMacInvite,
+    submitMacJoin,
+    cancelMacJoin,
+    decideMacApproval,
+    setMacReceivePaused,
+    beginMacRename,
+    commitMacRename,
+    confirmMacRevoke,
     pairing,
     pairBusy,
     pairNotice,

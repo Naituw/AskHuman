@@ -56,6 +56,40 @@ pub(super) fn agents_snapshot_for_console(state: &Arc<ServerState>) -> serde_jso
     snap
 }
 
+pub(super) fn console_state_v7(state: &Arc<ServerState>) -> ipc::DesktopEvent {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let connected = ios_gateway(state).is_some_and(|g| g.broker_connected());
+    let mut hosts = state.remote.hosts(connected);
+    hosts.insert(
+        0,
+        ipc::ConsoleHost {
+            host_id: "local".into(),
+            host_name: NAME.get_or_init(ios::computer_name).clone(),
+            online: true,
+            agents: agents_snapshot_for_console(state),
+            away: away_for_frame(state).map(|a| serde_json::json!(a)),
+            receive_paused: false,
+            broker_connected: connected,
+            epoch: Some(state.started_at.to_string()),
+            caps: Some(ios::desktop_caps()),
+            recent_projects: state
+                .registry
+                .in_flight_projects()
+                .into_iter()
+                .map(|key| {
+                    let name = crate::project::display_name(&key);
+                    crate::ios::wire::ProjectRef {
+                        key,
+                        name,
+                        repo: None,
+                    }
+                })
+                .collect(),
+        },
+    );
+    ipc::DesktopEvent::ConsoleState { hosts }
+}
+
 /// 向所有状态窗口推送一次 agent 全量快照（顺带剔除已断开的发送端）。
 /// agent 忙闲变化也影响菜单栏状态，故顺带刷新 TrayState。
 pub(super) fn broadcast_agents_state(state: &Arc<ServerState>) {
@@ -69,6 +103,7 @@ pub(super) fn broadcast_agents_state(state: &Arc<ServerState>) {
             subs.retain(|tx| tx.send(msg.clone()).is_ok());
         }
     }
+    ios_multiplex::RemoteBridge::publish_hosts(state);
     broadcast_tray_state(state);
 }
 
@@ -98,7 +133,7 @@ pub(super) async fn handle_agents_sub(mut reader: Reader, w: Writer, state: &Arc
     loop {
         match ipc::read_msg::<_, ClientMsg>(&mut reader).await {
             Ok(Some(ClientMsg::AgentsFocus { session_id })) => {
-                set_gui_focus(state, &tx, session_id);
+                set_gui_focus(state, &tx, session_id, None);
                 // 引擎即醒：焦点帧首拍立即推（last_sig 为空必然与新帧不同）。
                 state.watch.notify.notify_one();
             }
@@ -120,10 +155,11 @@ pub(super) async fn handle_agents_sub(mut reader: Reader, w: Writer, state: &Arc
 
 /// 更新某订阅者的焦点会话（None＝取消）。同一订阅者重设焦点就地替换并重置签名
 /// （切换会话后首帧必推）。
-fn set_gui_focus(
+pub(super) fn set_gui_focus(
     state: &Arc<ServerState>,
     tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>,
     session_id: Option<String>,
+    desktop: Option<(String, u64)>,
 ) {
     let Ok(mut focus) = state.gui_focus.lock() else {
         return;
@@ -131,6 +167,7 @@ fn set_gui_focus(
     focus.retain(|f| !f.tx.same_channel(tx));
     if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
         focus.push(GuiFocusEntry {
+            desktop,
             tx: tx.clone(),
             session_id: sid,
             last_sig: String::new(),
@@ -164,13 +201,52 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             .session_mode(&crate::daemon::away::sid_key(&a.session_id))
             .map(|mode| mode.as_str().to_string());
     }
+    let mut pending_requests = state.registry.pending_infos();
+    let mut remote_held = 0usize;
+    let mut mirrors = state.registry.mirrors();
+    mirrors.sort_by_key(|e| e.sequence);
+    for entry in mirrors {
+        if !entry.held.load(Ordering::SeqCst) {
+            continue;
+        }
+        remote_held += 1;
+        let mirror = entry.mirror.lock().unwrap();
+        let preview = if !mirror.summary.preview.trim().is_empty() {
+            mirror.summary.preview.trim().to_string()
+        } else {
+            mirror
+                .summary
+                .session_title
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        pending_requests.push(ipc::PendingRequestInfo {
+            id: entry.request.ui_key.clone(),
+            preview,
+            escalated: mirror.summary.escalated,
+            agent_kind: (!mirror.summary.agent.kind.is_empty())
+                .then(|| mirror.summary.agent.kind.clone()),
+            agent_ask: false,
+            host_id: Some(entry.request.target_host.clone()),
+            host_name: Some(mirror.host_name.clone()),
+        });
+    }
+    let mut mac_peers = state.remote.tray_peers();
+    mac_peers.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.host_id.cmp(&b.host_id))
+    });
     ServerMsg::TrayState {
         running: true,
         version: version(),
         uptime_secs: now_secs().saturating_sub(state.started_at),
         // Cards the daemon holds for the user are not waited for by a drain, but they are pending
         // questions all the same: the icon and the list below show them.
-        active_requests: state.registry.in_flight_count(),
+        active_requests: state.registry.in_flight_count() + remote_held,
         im_connections: active_im_connections(state),
         draining: state.draining.load(Ordering::SeqCst),
         agents_working: state.agents.working_count(),
@@ -178,10 +254,11 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
         update_available: u.available,
         update_latest: u.latest_version,
         pending: u.pending,
-        pending_requests: state.registry.pending_infos(),
+        pending_requests,
         agents,
         channel_issues: channel_issue_infos(),
         away: (!away_picture.is_empty()).then_some(away_picture),
+        mac_peers,
     }
 }
 

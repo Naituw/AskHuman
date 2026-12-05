@@ -337,3 +337,12 @@ Agent 展示完整原生标题、Session ID 及可靠的模型 / 上下文；项
 - **到达时的页脚**：留言页转为提问页时，页脚、主操作按钮和该按钮的标签文本节点都保持原节点。WebKit 在侧栏更新与页脚替换发生于同一轮时会把读到底部的位置夹到临时的滚动范围；Chromium 没有复现这个跳动，`popup-request-page-verify-reading.mjs` 断言这三个节点在等待和就绪时保持同一 DOM 身份，覆盖只看像素位移会漏掉的回归。桌面在按下和松开时比较按钮的动作，两次动作不一样就不执行，键盘仍可照常触发；`popup-request-page-verify-footer-press.mjs` 用真实鼠标事件检查提问到达和撤回两个方向，也检查动作没变时点按仍生效。
 - **主机与页声明**：Rust 侧不动。打开或重组页时，`useInboxPresentation.ts` 的声明账本先给留言逐个 `popupInboxActivate`（各自重算回复模式），最后 `popupInboxActivate(代表, 页上全部成员)`；`popup_inbox.rs::activate_page` 认页上全部成员都是「当前」（H17，`page` 不限 kind，各自的附件预览才开得起来），只有代表是 async 留言时才向 Daemon 发 `PopupFocused`。同一份 `(访问键, 代表, 有序待答 ID)` 只声明一次，换代表不能写成 `select(新 ID)`。
 - **键盘、读屏与窄窗**：页上有留言卡且提问就绪时，内容区的第一个元素是 `QuestionSkipLink.vue`（「跳到提问」/ "Go to question"）：静息时用 `clip-path` 藏起、不占版面，Tab 到它才显示，Enter 或空格把焦点交给答题处（自由回答的文本框、严格选择题的 `role="region"` 题卡、分步当前一步），已写的草稿与选区不动。窄窗时页脚放不下就折行、靠右对齐（`popup.css` 的 `.popup-main .footer:not(.note-footer)`；留言页脚 `note-footer` 仍是一行，`≤ 400 px` 的紧凑布局与带附注芯片的页脚原有的折行规则不变）：真实弹窗主栏最窄 420 px（`popup_size::MIN_WIDTH`），英文多问题页脚在这个宽度下是两行。
+
+## 多 Mac 统一作答与远端只读附件（Mac Multiplex）
+
+规格见 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) §7.1。多 Mac 互联开启后，其它已配对且未暂停接收的 Mac 发来的提问、权限确认、Stop 确认、Agent 留言与离开汇报，直接进入同一个合并作答窗口：
+
+- **身份与分组**：Daemon 为远端镜像分配不透明 UI 键（`remote/<uuid>`）并映射 `(hostId, originRequestId)`；侧栏按 `(hostId, originProjectKey)` 分组并标出 Mac 名称徽标，存在远端条目时顶部提供纯视觉 Mac 筛选条（收起小窗时自动绕过，不因隐藏条目误关窗）。会话页键隔离在 `(hostId, originProjectKey, agentKind, nativeSessionId)`（`agentKey` 按首个冒号拆分，兼容含冒号会话 ID），页内按 Origin 的 `(originSequence, originRequestId)` 排序。
+- **权限 / Stop 与待办**：权限确认与 Stop 确认在共享页框顶部醒目提示「此操作将在『目标 Mac』上执行」，提交选项携带 Origin 下发的原始 `wireIndex`。远端请求待办由 Origin 权威托管（`popup_remote_todos_get` / `popup_remote_todo_op`，新增按草稿复用 `clientMsgId` 幂等）；提交答案只传 `todoIds` 与用户输入，由 Origin 统一并入与出队，防止双拼。
+- **终态、取消与草稿**：前端按 `thisDesktopWon` 判定本端胜出动画（不再硬编码 `winner === "popup"`）；跨 Mac「全部取消」在共享串行队列外并发派发、逐机汇报失败且不阻塞本机操作；唤醒快照（`fromSnapshot`）合并提醒且不误展开已收起的小窗；仅在 Origin 明确回报 `cancelReason == "caller_disconnected"` 时保留远端草稿。
+- **远端只读附件与路径安全**：远端条目禁用所有本机文件系统操作（打开原文件、访达定位、本地拖出、聚焦终端、Git Diff）；点选附件预览时由 `app/popup_remote.rs` 先完成远端分块拉取（不占用 2 槽本地读盘信号量），落入 `0700`/`0600` 私有只读临时目录后交由现有预览面板与 Quick Look，并在切页、终态、空闲、退出与 `Drop` 时自动清理。远端 Markdown（弹窗、Watch 与 Transcript）经 `MarkdownContent.vue` 的 `remote` 隔离，严格禁止本地图片读取与本机文件路径链接打开。

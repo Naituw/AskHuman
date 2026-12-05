@@ -473,6 +473,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         draining: AtomicBool::new(true),
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
+        remote: Default::default(),
         registry: RequestRegistry::new(),
         recovery: None,
         popup_announcement: Default::default(),
@@ -646,6 +647,10 @@ async fn legacy_independent_window_mode_dispatches_to_merged_popup_host() {
 
     assert!(dispatch_popup(&entry, &state, "", false));
     assert_eq!(state.popup_inbox.lock().unwrap().requests().len(), 1);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerMsg::PopupHostAccepted { .. })
+    ));
     let shown = rx
         .try_recv()
         .expect("merged popup host should receive Show");
@@ -1663,4 +1668,159 @@ mod adopted_hosts {
         drop(held);
         reaped(&inherited, pid).await;
     }
+}
+
+#[tokio::test]
+async fn v7_accepts_before_replay_and_keeps_an_unknown_remote_submission_recoverable() {
+    let state = state();
+    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let (r, mut w) = tokio::io::split(client);
+    let mut reader = ipc::MessageReader::new(tokio::io::BufReader::new(r));
+    let (r, w2) = tokio::io::split(server);
+    let request = ipc::PopupRef {
+        ui_key: "remote/retained".into(),
+        target_host: "offline".into(),
+        origin_request_id: "held".into(),
+    };
+    let known = (vec![], vec![request.clone()]);
+    let task = tokio::spawn(async move {
+        handle_popup_host_version(
+            lease.token,
+            None,
+            known,
+            7,
+            tokio::io::BufReader::new(r),
+            w2,
+            &state,
+        )
+        .await;
+    });
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupHostAccepted {
+            protocol_version: 7,
+            ..
+        }
+    ));
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupSubmissionAck {
+            winner: None,
+            error: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::UpdateState { .. }
+    ));
+    let op=ipc::DesktopOp::PopupAnswer{request,submission:serde_json::from_value(serde_json::json!({"requestId":"held","clientMsgId":"queued","action":"cancel","answers":[]})).unwrap()};
+    ipc::write_msg(&mut w, &ClientMsg::DesktopV7(Box::new(op)))
+        .await
+        .unwrap();
+    assert!(
+        matches!(next(&mut reader).await,ServerMsg::DesktopV7(e) if matches!(e.as_ref(),ipc::DesktopEvent::PopupSubmissionAck{winner:None,this_desktop_won:false,status,client_msg_id,..} if status=="retry" && client_msg_id=="queued"))
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
+    let state = state();
+    let (ask, _) = request(&state);
+    let saved = crate::daemon::popup_inbox::SavedHost {
+        lease: Lease {
+            generation: 7,
+            token: "adopted".into(),
+        },
+        pid: std::process::id(),
+        birth: None,
+    };
+    *state.popup_inbox.lock().unwrap() = Host::restore(saved);
+    let remote = ipc::PopupRef {
+        ui_key: "remote/form".into(),
+        target_host: "office".into(),
+        origin_request_id: "original".into(),
+    };
+    let summary=serde_json::from_value(serde_json::json!({"id":"original","kind":"ask","project":{"name":"project","key":"/project"},"agent":{"kind":"claude","label":"Claude"},"createdAt":3,"preview":"question","contentHash":"hash","size":10})).unwrap();
+    let entry = state
+        .registry
+        .insert_mirror(crate::daemon::request::Mirror {
+            request: remote.clone(),
+            sequence: 12,
+            host_name: "Office".into(),
+            summary,
+            view: None,
+            from_snapshot: false,
+            draft_binding: None,
+        });
+    entry.held.store(true, Ordering::SeqCst);
+    assert!(dispatch_inbox_popup(
+        InteractionEntry::Remote(entry.clone()),
+        &state
+    ));
+    assert!(state
+        .popup_inbox
+        .lock()
+        .unwrap()
+        .get(&remote.ui_key)
+        .is_none());
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let (r, mut w) = tokio::io::split(client);
+    let mut reader = ipc::MessageReader::new(tokio::io::BufReader::new(r));
+    let (r, w2) = tokio::io::split(server);
+    let known = vec![ask.request_id.clone()];
+    let cloned = state.clone();
+    let task = tokio::spawn(async move {
+        handle_popup_host_supported(
+            "adopted".into(),
+            None,
+            known,
+            tokio::io::BufReader::new(r),
+            w2,
+            &cloned,
+        )
+        .await;
+    });
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupHostAccepted {
+            protocol_version: 6,
+            ..
+        }
+    ));
+    assert!(matches!(next(&mut reader).await,ServerMsg::Show(s) if s.request_id==ask.request_id));
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::UpdateState { .. }
+    ));
+    cancel_as_caller_disconnect(&state, &ask);
+    prune_inbox(&state);
+    assert!(
+        matches!(next(&mut reader).await, ServerMsg::Cancel { request_id, .. } if request_id == ask.request_id)
+    );
+    // This test observes the retirement boundary without launching a real replacement process.
+    state.config.lock().unwrap().channels.popup.enabled = false;
+    ipc::write_msg(&mut w, &ClientMsg::PopupHostIdle { generation: 7 })
+        .await
+        .unwrap();
+    loop {
+        match next(&mut reader).await {
+            ServerMsg::PopupHostIdleAck {
+                keep_warm: false, ..
+            } => break,
+            ServerMsg::Cancel { request_id, .. } if request_id == ask.request_id => continue,
+            unexpected => panic!("unexpected frame on v6 host: {unexpected:?}"),
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(entry.held.load(Ordering::SeqCst));
+    assert!(state
+        .registry
+        .remote_by_origin("office", "original")
+        .is_some());
 }

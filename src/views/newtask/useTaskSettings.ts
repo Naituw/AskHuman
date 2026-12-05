@@ -2,11 +2,20 @@ import { computed, ref, watch, type Ref } from "vue";
 import { newTaskOptions } from "../../lib/ipc";
 import type { AgentKind, NewTaskOptions } from "../../lib/types";
 
-const preferenceKey = (kind: string) => `askhuman.task.model-choice.${kind}`;
+const preferenceKey = (kind: string, hostId?: string) =>
+  hostId && hostId !== "local"
+    ? `askhuman.task.model-choice.${hostId}.${kind}`
+    : `askhuman.task.model-choice.${kind}`;
 interface Preference { model: string | null; effort: string | null }
 
+export interface RemoteTaskSettingsSource {
+  isRemote: Ref<boolean>;
+  hostId: Ref<string>;
+  options: Ref<NewTaskOptions | null>;
+}
+
 /** Desktop equivalent of iOS TaskComposer's model preferences and per-form speed / Max choices. */
-export function useTaskSettings(kind: Ref<AgentKind | null>) {
+export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTaskSettingsSource) {
   const options = ref<NewTaskOptions | null>(null);
   const loading = ref(false);
   const failed = ref(false);
@@ -49,7 +58,9 @@ export function useTaskSettings(kind: Ref<AgentKind | null>) {
     needsRestore = false;
     preserveUnavailablePreference = false;
     try {
-      const saved = JSON.parse(localStorage.getItem(preferenceKey(kind.value)) ?? "null") as Preference | null;
+      const saved = JSON.parse(
+        localStorage.getItem(preferenceKey(kind.value, remote?.hostId.value)) ?? "null",
+      ) as Preference | null;
       modelId.value = typeof saved?.model === "string" ? saved.model : null;
       effortId.value = typeof saved?.effort === "string" ? saved.effort : null;
     } catch { modelId.value = null; effortId.value = null; }
@@ -58,17 +69,27 @@ export function useTaskSettings(kind: Ref<AgentKind | null>) {
   async function reload() {
     const current = ++sequence;
     const agent = kind.value;
-    if (!agent) { options.value = null; loading.value = false; return; }
+    if (!agent) { options.value = null; loading.value = false; failed.value = false; return; }
+    if (remote?.isRemote.value) {
+      loading.value = false;
+      failed.value = false;
+      options.value = remote.options.value;
+      if (options.value) {
+        restore();
+        prune();
+      }
+      return;
+    }
     loading.value = true;
     failed.value = false;
     try {
       const result = await newTaskOptions(agent);
-      if (sequence !== current) return;
+      if (sequence !== current || remote?.isRemote.value) return;
       options.value = result;
       restore();
       prune();
     } catch {
-      if (sequence !== current) return;
+      if (sequence !== current || remote?.isRemote.value) return;
       failed.value = true;
     } finally {
       if (sequence === current) loading.value = false;
@@ -95,7 +116,7 @@ export function useTaskSettings(kind: Ref<AgentKind | null>) {
   function remember() {
     if (!kind.value || !offersModels.value || preserveUnavailablePreference) return;
     try {
-      localStorage.setItem(preferenceKey(kind.value), JSON.stringify({
+      localStorage.setItem(preferenceKey(kind.value, remote?.hostId.value), JSON.stringify({
         model: model.value?.id ?? null,
         effort: effortChoices.value.includes(effortId.value ?? "") ? effortId.value : null,
       }));
@@ -118,6 +139,14 @@ export function useTaskSettings(kind: Ref<AgentKind | null>) {
     resetTask();
     void reload();
   }, { flush: "sync" });
+
+  if (remote) {
+    watch([remote.isRemote, remote.hostId, remote.options], () => {
+      options.value = null;
+      resetTask();
+      void reload();
+    }, { flush: "sync" });
+  }
 
   return { options, loading, failed, modelId, effortId, model, effortChoices, defaultEffort,
     offersModels, speedControl, supportsFast, fast, fastWasReset, speed, maxControl,

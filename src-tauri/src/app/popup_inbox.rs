@@ -38,6 +38,8 @@ struct PendingDraft {
 struct Terminal {
     request_id: String,
     winner: String,
+    this_desktop_won: bool,
+    cancel_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     completion: Option<CompletionFeedback>,
     /// The page should read what this card held and hand it back (`popup_inbox_draft`) before the
@@ -89,7 +91,18 @@ impl Inner {
     /// `keep_draft`: the caller went away, so what the card held is to be kept. Only a card that
     /// names its question (`draft_key`: an Ask, not a permission card) can have a draft; it is
     /// remembered as pending until `settle_draft` or until `DRAFT_SETTLE` has passed.
+    #[cfg(test)]
     fn finish_with(&mut self, id: &str, winner: &str, keep_draft: bool) -> Option<Terminal> {
+        self.finish_decision(id, winner, winner == "popup", keep_draft, None)
+    }
+    fn finish_decision(
+        &mut self,
+        id: &str,
+        winner: &str,
+        this_desktop_won: bool,
+        keep_draft: bool,
+        cancel_reason: Option<String>,
+    ) -> Option<Terminal> {
         if !self.terminal.insert(id.to_owned()) {
             return None;
         }
@@ -113,7 +126,7 @@ impl Inner {
         let completion = submission
             .as_ref()
             .and_then(|submission| submission.completion)
-            .filter(|_| winner == "popup");
+            .filter(|_| this_desktop_won);
         if let Some(reply) = submission.and_then(|submission| submission.reply) {
             let _ = reply.send(Ok(()));
         }
@@ -130,6 +143,8 @@ impl Inner {
         Some(Terminal {
             request_id: id.to_owned(),
             winner: winner.to_owned(),
+            this_desktop_won,
+            cancel_reason,
             completion,
             keep_draft,
         })
@@ -161,7 +176,14 @@ impl Inner {
         }
     }
 }
+type RemoteAssetCache = HashMap<(String, usize, Option<String>), std::path::PathBuf>;
+
 pub struct Inbox {
+    pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
+    pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) todo_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) remote_assets: Mutex<RemoteAssetCache>,
+    pub(super) remote_asset_root: std::path::PathBuf,
     recoverable: bool,
     inner: Mutex<Inner>,
     tx: UnboundedSender<ClientMsg>,
@@ -169,6 +191,11 @@ pub struct Inbox {
     recovered: bool,
     /// Woken when a draft stops being kept, for whoever waits on `drafts_kept`.
     draft_change: Notify,
+}
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.remote_asset_root);
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,7 +208,18 @@ pub struct Snapshot {
 }
 impl Inbox {
     pub fn new(tx: UnboundedSender<ClientMsg>, generation: u64, recovered: bool) -> Self {
+        static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let remote_asset_root = std::env::temp_dir().join(format!(
+            "askhuman-remote-preview-{}-{seq}",
+            std::process::id()
+        ));
         Self {
+            upload_events: tokio::sync::broadcast::channel(32).0,
+            asset_events: tokio::sync::broadcast::channel(32).0,
+            todo_events: tokio::sync::broadcast::channel(32).0,
+            remote_assets: Mutex::new(HashMap::new()),
+            remote_asset_root,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
             tx,
@@ -220,6 +258,54 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub(super) fn commit_remote_asset(
+        &self,
+        id: &str,
+        key: (String, usize, Option<String>),
+        path: std::path::PathBuf,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        let active_or_page = state.active.as_deref() == Some(id) || state.page.contains(id);
+        if !state.requests.contains_key(id) || (state.active.is_some() && !active_or_page) {
+            return false;
+        }
+        self.remote_assets.lock().unwrap().insert(key, path);
+        true
+    }
+    pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        let remote = match owner {
+            Some(id) => inner
+                .requests
+                .get(id)
+                .ok_or("popup owner is no longer pending")?
+                .remote_ref()
+                .is_some(),
+            None => match inner.active.as_deref() {
+                Some(active_id) => {
+                    inner
+                        .requests
+                        .get(active_id)
+                        .is_none_or(|show| show.remote_ref().is_some())
+                        || inner.page.iter().any(|member| {
+                            inner
+                                .requests
+                                .get(member)
+                                .is_some_and(|show| show.remote_ref().is_some())
+                        })
+                }
+                None => inner
+                    .requests
+                    .values()
+                    .any(|show| show.remote_ref().is_some()),
+            },
+        };
+        if remote {
+            Err("remote popup cannot access receiver-local files".into())
+        } else {
+            Ok(())
+        }
+    }
     pub fn launch_id(&self, id: &str) -> Option<String> {
         self.inner.lock().unwrap().launch_ids.get(id).cloned()
     }
@@ -237,6 +323,10 @@ impl Inbox {
     pub fn activate(&self, id: &str) -> Result<(), String> {
         self.activate_page(id, &[])
     }
+    #[cfg(test)]
+    pub(super) fn insert_for_test(&self, show: ShowPayload) {
+        self.inner.lock().unwrap().insert(show);
+    }
     /// Makes `id` the active request. `page` names the other requests shown on the same page: they
     /// are active with it until another request is activated. A request that is no longer pending
     /// cannot share the page.
@@ -246,6 +336,7 @@ impl Inbox {
             .requests
             .get(id)
             .ok_or("popup request is no longer pending")?;
+        let remote = show.remote_ref();
         let note = show.interaction.ask().is_some_and(|ask| ask.r#async);
         state.page = page
             .iter()
@@ -254,7 +345,12 @@ impl Inbox {
             .collect();
         state.active = Some(id.to_string());
         drop(state);
-        if note {
+        self.retain_remote_assets_for(id, page);
+        if let Some(request) = remote {
+            self.send(ClientMsg::DesktopV7(Box::new(
+                crate::ipc::DesktopOp::PopupSeen { request },
+            )))?;
+        } else if note {
             self.send(ClientMsg::PopupFocused {
                 request_id: id.to_string(),
             })?;
@@ -276,6 +372,7 @@ impl Inbox {
         state.presented = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
+        self.clear_all_remote_assets();
         if let Some(window) = app.get_webview_window("popup") {
             if let Err(error) = window.hide() {
                 crate::daemon::lifecycle::log_runtime_event("popup_host", "idle_hide_failed", None);
@@ -321,6 +418,7 @@ impl Inbox {
         message: ClientMsg,
         completion: Option<CompletionFeedback>,
     ) -> Result<(), String> {
+        let message = self.address_submission(id, message).await?;
         let (reply, result) = oneshot::channel();
         {
             let mut state = self.inner.lock().unwrap();
@@ -366,11 +464,25 @@ impl Inbox {
         }
     }
     fn finish(&self, app: &AppHandle, id: String, winner: String, keep_draft: bool) {
+        self.finish_decision(app, id, winner.clone(), winner == "popup", keep_draft, None)
+    }
+    fn finish_decision(
+        &self,
+        app: &AppHandle,
+        id: String,
+        winner: String,
+        this_desktop_won: bool,
+        keep_draft: bool,
+        cancel_reason: Option<String>,
+    ) {
         let mut state = self.inner.lock().unwrap();
-        let Some(terminal) = state.finish_with(&id, &winner, keep_draft) else {
+        let Some(terminal) =
+            state.finish_decision(&id, &winner, this_desktop_won, keep_draft, cancel_reason)
+        else {
             return;
         };
         drop(state);
+        self.clear_remote_assets_for(&id);
         // The files the card's text linked to were only ever addressable while it was open.
         if let Some(linked) = app.try_state::<super::linked_files::LinkedFiles>() {
             linked.forget(&id);
@@ -417,6 +529,7 @@ impl Inbox {
     /// End the host process. A draft still being kept holds it for at most `DRAFT_SETTLE`;
     /// with none, it ends at once, as it always did (spec `popup-draft-on-cancel` D5).
     fn exit(&self, app: &AppHandle) {
+        self.clear_all_remote_assets();
         let busy = self
             .inner
             .lock()
@@ -475,12 +588,123 @@ impl Inbox {
                     );
                 }
             }
+            ServerMsg::DesktopV7(event) => match *event {
+                crate::ipc::DesktopEvent::PopupSubmissionAck {
+                    request,
+                    status,
+                    this_desktop_won,
+                    winner,
+                    error,
+                    ..
+                } => {
+                    if matches!(status.as_str(), "accepted" | "lost" | "expired") {
+                        self.finish_decision(
+                            app,
+                            request.ui_key,
+                            winner.unwrap_or_else(|| {
+                                if this_desktop_won {
+                                    "popup".into()
+                                } else {
+                                    "remote".into()
+                                }
+                            }),
+                            this_desktop_won,
+                            false,
+                            None,
+                        );
+                    } else if matches!(status.as_str(), "invalid" | "retry") {
+                        self.inner
+                            .lock()
+                            .unwrap()
+                            .reject(&request.ui_key, error.unwrap_or_else(|| status.clone()));
+                    }
+                }
+                crate::ipc::DesktopEvent::Cancel {
+                    request,
+                    winner,
+                    this_desktop_won,
+                    keep_draft,
+                    cancel_reason,
+                    ..
+                } => self.finish_decision(
+                    app,
+                    request.ui_key,
+                    winner.unwrap_or_else(|| {
+                        if this_desktop_won {
+                            "popup".into()
+                        } else {
+                            "remote".into()
+                        }
+                    }),
+                    this_desktop_won,
+                    keep_draft,
+                    cancel_reason,
+                ),
+                crate::ipc::DesktopEvent::PopupBodyState {
+                    request,
+                    generation,
+                    status,
+                    view,
+                    error,
+                } => {
+                    let status_str = match status {
+                        crate::ipc::BodyStatus::Loading => "loading",
+                        crate::ipc::BodyStatus::Ready => "ready",
+                        crate::ipc::BodyStatus::Failed => "failed",
+                    };
+                    let updated_show = {
+                        let mut state = self.inner.lock().unwrap();
+                        if let Some(show) = state.requests.get_mut(&request.ui_key) {
+                            if let Some(crate::ipc::PopupOrigin::Remote(origin)) =
+                                show.origin.as_mut()
+                            {
+                                origin.body_state = status_str.into();
+                                if let Some(v) = view.as_ref() {
+                                    if origin.view.is_none() {
+                                        origin.view = Some((**v).clone());
+                                    }
+                                }
+                            }
+                            Some(show.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    let _ = app.emit(
+                        "popup-body-state",
+                        serde_json::json!({
+                            "requestId": request.ui_key,
+                            "generation": generation,
+                            "status": status_str,
+                            "error": error,
+                            "show": updated_show,
+                        }),
+                    );
+                }
+                event @ crate::ipc::DesktopEvent::PopupAssetResult { .. } => {
+                    let _ = self.asset_events.send(event);
+                }
+                event @ crate::ipc::DesktopEvent::PopupTodoResult { .. } => {
+                    let _ = self.todo_events.send(event);
+                }
+                crate::ipc::DesktopEvent::UploadResult { host_id, body } => {
+                    if let Ok(ack) = serde_json::from_value(body) {
+                        let _ = self.upload_events.send((host_id, ack));
+                    }
+                }
+                other => {
+                    let _ = app.emit("desktop-event", other);
+                }
+            },
             ServerMsg::PopupSubmissionAck {
                 request_id,
                 winner,
                 error,
             } => {
                 if let Some(error) = error {
+                    if request_id.starts_with("remote/") {
+                        return;
+                    }
                     self.inner.lock().unwrap().reject(&request_id, error);
                 } else {
                     self.finish(

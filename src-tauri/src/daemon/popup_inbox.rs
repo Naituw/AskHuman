@@ -1,6 +1,6 @@
 //! Generation-scoped ownership of the instance's shared Popup Host.
 use crate::ipc::ServerMsg;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -62,6 +62,8 @@ enum Owned {
 
 pub struct Host<T> {
     phase: Phase,
+    desktop_protocol: u32,
+    legacy_forms: Option<HashSet<String>>,
     generation: u64,
     requests: BTreeMap<String, Assignment<T>>,
     failures: VecDeque<Instant>,
@@ -84,6 +86,8 @@ impl<T> Default for Host<T> {
     fn default() -> Self {
         Self {
             phase: Phase::Absent,
+            desktop_protocol: 0,
+            legacy_forms: None,
             generation: 0,
             requests: BTreeMap::new(),
             failures: VecDeque::new(),
@@ -178,6 +182,7 @@ impl<T: Clone> Host<T> {
         self.recovery_pid = None;
         self.recovery_birth = None;
         self.adopted = false;
+        self.legacy_forms = None;
         self.owned_child = Some(Owned::Spawned(Default::default()));
         Some(lease)
     }
@@ -263,7 +268,24 @@ impl<T: Clone> Host<T> {
         true
     }
 
+    #[cfg(test)]
     pub fn connect(&mut self, token: &str, tx: UnboundedSender<ServerMsg>) -> Option<(u64, bool)> {
+        self.connect_protocol(token, tx, 6)
+    }
+    pub fn v7_sender(&self) -> Option<UnboundedSender<ServerMsg>> {
+        if self.desktop_protocol == crate::ipc::PROTOCOL_VERSION {
+            self.sender()
+        } else {
+            None
+        }
+    }
+
+    pub fn connect_protocol(
+        &mut self,
+        token: &str,
+        tx: UnboundedSender<ServerMsg>,
+        protocol: u32,
+    ) -> Option<(u64, bool)> {
         let Phase::Starting(lease) = &self.phase else {
             return None;
         };
@@ -274,7 +296,9 @@ impl<T: Clone> Host<T> {
         let generation = lease.generation;
         // Queue authentication before publishing the sender. Concurrent assignments must never
         // put Show ahead of the handshake expected by the host's bootstrap reader.
+        self.desktop_protocol = protocol;
         let _ = tx.send(ServerMsg::PopupHostAccepted {
+            protocol_version: protocol,
             generation,
             recovered: self.recovered,
         });
@@ -291,6 +315,10 @@ impl<T: Clone> Host<T> {
         }
     }
 
+    pub fn restore_generation(&mut self, generation: u64) {
+        self.generation = self.generation.max(generation);
+    }
+
     pub fn generation(&self) -> Option<u64> {
         match &self.phase {
             Phase::Absent => None,
@@ -298,12 +326,34 @@ impl<T: Clone> Host<T> {
         }
     }
 
+    /// An adopted v6 process can finish only the local forms it brought to the handshake.
+    pub fn restrict_legacy_forms(&mut self, ids: &HashSet<String>) {
+        self.legacy_forms = Some(
+            ids.iter()
+                .filter(|id| !id.starts_with("remote/"))
+                .cloned()
+                .collect(),
+        );
+    }
+    pub fn visible(&self, id: &str) -> bool {
+        self.legacy_forms
+            .as_ref()
+            .is_none_or(|ids| ids.contains(id))
+    }
     pub fn get(&self, id: &str) -> Option<T> {
-        self.requests.get(id).map(|request| request.value.clone())
+        self.requests
+            .get(id)
+            .filter(|_| self.visible(id))
+            .map(|request| request.value.clone())
     }
 
     pub fn requests(&self) -> Vec<Assignment<T>> {
-        let mut requests: Vec<_> = self.requests.values().cloned().collect();
+        let mut requests: Vec<_> = self
+            .requests
+            .values()
+            .filter(|r| self.visible(&r.id))
+            .cloned()
+            .collect();
         requests.sort_by(|a, b| a.sequence.cmp(&b.sequence).then_with(|| a.id.cmp(&b.id)));
         requests
     }
@@ -323,12 +373,14 @@ impl<T: Clone> Host<T> {
     /// An idle host may retire only after every daemon-side assignment has ended. A request
     /// arriving before this check keeps the same host; one arriving afterwards starts a new lease.
     pub fn retire_idle(&mut self, generation: u64) -> bool {
-        if self.generation() != Some(generation) || !self.requests.is_empty() {
+        if self.generation() != Some(generation) || self.requests.keys().any(|id| self.visible(id))
+        {
             return false;
         }
         self.abandon_owned();
         self.phase = Phase::Absent;
         self.recovered = false;
+        self.legacy_forms = None;
         self.failures.clear();
         true
     }
@@ -644,6 +696,23 @@ mod tests {
             pid: std::process::id(),
             birth: Some("born".into()),
         })
+    }
+
+    #[test]
+    fn adopted_legacy_host_only_owns_local_forms_from_its_handshake() {
+        let mut host = restored(7);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        host.connect_protocol("saved", tx, 6).unwrap();
+        host.restrict_legacy_forms(&HashSet::from(["existing".into(), "remote/new".into()]));
+        for id in ["existing", "new-local", "remote/new"] {
+            host.enqueue(id.into(), 1, ());
+        }
+        assert_eq!(host.requests().len(), 1);
+        assert!(host.get("new-local").is_none());
+        assert!(!host.retire_idle(7));
+        host.remove("existing");
+        assert!(host.retire_idle(7));
+        assert_eq!(host.requests().len(), 2);
     }
 
     /// Counts how often the means of ending an inherited host process is used.

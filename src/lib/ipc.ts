@@ -124,7 +124,43 @@ export const submitPopup = (submission: PopupSubmission, requestId?: string, wak
   invoke<void>("submit_popup", { submission, requestId, ...(wake ? { wake } : {}) });
 
 /** Turn global away mode off (the escalation banner and the quick-reply menu; docs/specs/special-replies.md D21). */
-export const awayEnd = () => invoke<void>("away_end");
+export const awayEnd = (hostId?: string) =>
+  hostId ? invoke<void>("away_end", { hostId }) : invoke<void>("away_end");
+
+export interface RemoteTodoItem {
+  id: string;
+  text: string;
+  createdAtMs: number;
+  agent?: string | null;
+  auto?: boolean;
+  att?: number;
+}
+export interface RemoteTodoList {
+  id: string;
+  found: boolean;
+  rev: number;
+  name: string;
+  canAuto: boolean;
+  pending: RemoteTodoItem[];
+  pendingTotal?: number;
+}
+export interface RemoteTodoAck {
+  clientMsgId: string;
+  status: string;
+  reason?: string | null;
+  todoId?: string | null;
+  list?: RemoteTodoList | null;
+}
+export const popupRemoteSeen = (requestId: string) =>
+  invoke<void>("popup_remote_seen", { requestId });
+export const popupRemoteRetryBody = (requestId: string, generation: number) =>
+  invoke<void>("popup_remote_retry_body", { requestId, generation });
+export const popupRemoteTodosGet = (requestId: string) =>
+  invoke<RemoteTodoList>("popup_remote_todos_get", { requestId });
+export const popupRemoteTodoOp = (
+  requestId: string,
+  payload: { op: string; todoId?: string; text?: string; auto?: boolean; order?: string[]; clientMsgId?: string },
+) => invoke<RemoteTodoAck>("popup_remote_todo_op", { requestId, ...payload });
 
 /** Any away-mode operation (console banner and per-session menu, desktop capsule); answers with the state afterwards. */
 export const awayApply = (op: AwayOp) => invoke<AwaySnapshot>("away_apply", { op });
@@ -159,7 +195,7 @@ export const confirmPopupReady = (requestId?: string) => invoke<void>("confirm_p
 
 export const cancelPopup = (requestId?: string) => invoke<void>("cancel_popup", { requestId });
 
-export const openPath = (path: string) => invoke<void>("open_path", { path });
+export const openPath = (path: string, requestId?: string) => invoke<void>("open_path", { path, requestId });
 
 /**
  * Register the file a text links to with its owner (the request id in a Popup, `history:<entry id>` in History).
@@ -184,17 +220,17 @@ export const popupDropLog = async (entry: DropLogEntry): Promise<void> => {
 };
 
 export const localImageCreateScope = () => invoke<string>("local_image_create_scope");
-export const localImagePrepare = (scope: string, path: string) =>
-  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path });
+export const localImagePrepare = (scope: string, path: string, requestId?: string) =>
+  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId });
 export const localImageReleaseScope = (scope: string) => invoke<void>("local_image_release_scope", { scope });
 export const localImageReleaseAsset = (scope: string, token: string) => invoke<void>("local_image_release_asset", { scope, token });
 
-export const fileIconDataUrl = (path: string) =>
-  invoke<string>("file_icon_data_url", { path });
+export const fileIconDataUrl = (path: string, requestId?: string) =>
+  invoke<string>("file_icon_data_url", { path, requestId });
 
 /** Per path, in the order given: false only when the file is no longer there (a path that cannot be examined stays true). */
-export const attachmentsExist = (paths: string[]) =>
-  invoke<boolean[]>("attachments_exist", { paths });
+export const attachmentsExist = (paths: string[], requestId?: string) =>
+  invoke<boolean[]>("attachments_exist", { paths, requestId });
 
 export const showAttachmentMenu = (path: string) =>
   invoke<void>("show_attachment_menu", { path });
@@ -350,6 +386,13 @@ export const agentsFocus = (sessionId: string | null) =>
 /** 「去回答」（C7）：请求 daemon 聚焦对应请求的弹窗（托盘同款链路）。 */
 export const focusRequest = (requestId: string) =>
   invoke<void>("focus_request", { requestId });
+
+/** Open (or focus) the Agents Console window targeting a host and optional session. */
+export const openConsoleTarget = (targetHost?: string | null, session?: string | null) =>
+  invoke<void>("open_console_target", {
+    targetHost: targetHost ?? null,
+    session: session ?? null,
+  });
 
 /** 控制台输入框发消息（C3 追加语义，同 IM /msg）。 */
 export const interjectAppend = (

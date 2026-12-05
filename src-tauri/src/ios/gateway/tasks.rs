@@ -9,7 +9,7 @@ use std::future::Future;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::hostapi::{InterjectResult, StagedFile, TaskLaunch};
+use super::hostapi::{InterjectResult, QueueEdit, StagedFile, TaskLaunch};
 use super::{Actor, Cmd};
 use crate::agents::model_catalog::{valid_effort, valid_model_id};
 use crate::agents::skill_catalog::MAX_SKILLS_PER_TASK;
@@ -147,7 +147,20 @@ impl Actor {
     }
 
     pub(super) fn on_interject_send(&mut self, phone_id: &str, send: wire::InterjectSend) {
-        let hash = body_hash(&interject_identity(&send));
+        self.interject_send_mode(phone_id, send, None);
+    }
+
+    pub(super) fn interject_send_mode(
+        &mut self,
+        phone_id: &str,
+        send: wire::InterjectSend,
+        mode: Option<QueueEdit>,
+    ) {
+        let mut identity = interject_identity(&send);
+        if let Some(mode) = mode {
+            identity["queueEdit"] = json!(mode);
+        }
+        let hash = body_hash(&identity);
         if let Some(lookup) =
             self.replay_or_start(phone_id, &send.client_msg_id, t::INTERJECT_SEND, &hash)
         {
@@ -180,6 +193,14 @@ impl Actor {
         let message = send.clone();
         self.spawn_then(
             async move {
+                if let Some(mode) = mode {
+                    return host.edit_remote_interject(
+                        mode,
+                        &message.agent_key,
+                        message.text.trim(),
+                        files,
+                    );
+                }
                 host.interject(
                     &destination,
                     &message.client_msg_id,
@@ -323,10 +344,26 @@ impl Actor {
                 if let Some(rt) = actor.rt.get_mut(&phone) {
                     rt.workspaces = Some(WorkspaceMap {
                         at: now,
-                        paths: choices.workspaces,
+                        paths: choices.workspaces.clone(),
                     });
                 }
-                actor.send(&phone, &choices.options);
+                if actor.mac_receiver(&phone).is_some() {
+                    let mut body = wire::Msg::to_value(&choices.options);
+                    if let Some(workspaces) =
+                        body.get_mut("workspaces").and_then(|v| v.as_array_mut())
+                    {
+                        for ws in workspaces {
+                            if let Some(id) = ws.get("id").and_then(|v| v.as_str()) {
+                                if let Some(path) = choices.workspaces.get(id) {
+                                    ws["path"] = serde_json::Value::String(path.clone());
+                                }
+                            }
+                        }
+                    }
+                    actor.send_value(&phone, t::TASK_OPTIONS, body);
+                } else {
+                    actor.send(&phone, &choices.options);
+                }
             },
         );
     }

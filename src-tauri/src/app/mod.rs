@@ -4,6 +4,7 @@ pub mod attachment_owner;
 pub mod away_capsule;
 pub mod confirm_coordinator;
 pub mod coordinator;
+pub(crate) mod desktop_connection;
 pub mod gui_host;
 mod invoke;
 pub mod linked_files;
@@ -20,6 +21,7 @@ pub mod popup_preview;
 pub mod popup_preview_actions;
 pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
+mod popup_remote;
 mod popup_size;
 pub(crate) mod popup_title;
 pub mod popup_transition;
@@ -702,6 +704,7 @@ pub fn run_popup_host(token: String) -> ! {
             Some(ServerMsg::PopupHostAccepted {
                 generation,
                 recovered,
+                protocol_version: ipc::PROTOCOL_VERSION,
             }) => Ok((reader, writer, generation, recovered, supported)),
             _ => Err(std::io::Error::other(
                 "popup host was not accepted by daemon",
@@ -1406,7 +1409,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 }
                 View::Agents => {
                     let config = AppConfig::load_without_secrets();
-                    create_agents_window(app, &config, None, false)?;
+                    create_agents_window(app, &config, None,None, false)?;
                     // 订阅不在此处启动：daemon 一连上就推一帧立即快照，若现在就连，emit 会早于
                     // 前端注册 `agents-updated` 监听（Tauri 事件不缓存）而丢首帧，窗口空等到下一次
                     // 周期推送（15s 内随机）。改由前端挂载、监听就绪后经 `agents_start_subscription`
@@ -2327,6 +2330,7 @@ pub(crate) fn create_agents_window<R, M>(
     manager: &M,
     config: &AppConfig,
     session: Option<&str>,
+    target_host: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<()>
 where
@@ -2337,9 +2341,12 @@ where
     if let Some(w) = manager.get_webview_window("agents") {
         let _ = w.set_always_on_top(pin_above_popup);
         let _ = w.set_focus();
-        if let Some(sid) = session {
+        if session.is_some() || target_host.is_some() {
             use tauri::Emitter;
-            let _ = w.emit("agents-goto", serde_json::json!({ "session": sid }));
+            let _ = w.emit(
+                "agents-goto",
+                serde_json::json!({ "session": session,"targetHost":target_host }),
+            );
         }
         return Ok(());
     }
@@ -2349,6 +2356,10 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     let mut url = String::from("index.html?view=agents");
+    if let Some(host) = target_host {
+        url.push_str("&targetHost=");
+        url.push_str(&urlencode(host));
+    }
     if let Some(sid) = session {
         url.push_str("&session=");
         url.push_str(&urlencode(sid));
@@ -2486,6 +2497,7 @@ pub(crate) fn create_new_task_window<R, M>(
     config: &AppConfig,
     project_override: Option<&str>,
     todo_override: Option<&str>,
+    target_host: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<()>
 where
@@ -2495,13 +2507,14 @@ where
     if let Some(w) = manager.get_webview_window("newtask") {
         let _ = w.set_focus();
         // 已开窗时带新预选打开 → 通知前端整体重置到新预选（与待办窗口 goto-project 同模式）。
-        if project_override.is_some() || todo_override.is_some() {
+        if project_override.is_some() || todo_override.is_some() || target_host.is_some() {
             use tauri::Emitter;
             let _ = w.emit(
                 "newtask-goto",
                 serde_json::json!({
                     "project": project_override,
                     "todo": todo_override,
+                    "targetHost":target_host,
                 }),
             );
         }
@@ -2511,6 +2524,10 @@ where
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
     let mut url = String::from("index.html?view=newtask");
+    if let Some(host) = target_host {
+        url.push_str("&targetHost=");
+        url.push_str(&urlencode(host));
+    }
     if let Some(key) = project_override {
         url.push_str("&project=");
         url.push_str(&urlencode(key));
@@ -2598,13 +2615,17 @@ pub(crate) fn create_interject_window<R, M>(
     manager: &M,
     config: &AppConfig,
     target: &crate::gui_host::InterjectTarget,
+    target_host: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<()>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    let label = crate::gui_host::interject_label(&target.session);
+    let label = crate::gui_host::interject_label(&target_host.map_or_else(
+        || target.session.clone(),
+        |h| format!("{h}/{}", target.session),
+    ));
     if let Some(w) = manager.get_webview_window(&label) {
         let _ = w.set_focus();
         return Ok(());
@@ -2614,6 +2635,10 @@ where
     let window_bg = background_for(resolved_theme(config));
     let mut url = String::from("index.html?view=interject&session=");
     url.push_str(&urlencode(&target.session));
+    if let Some(host) = target_host {
+        url.push_str("&targetHost=");
+        url.push_str(&urlencode(host));
+    }
     if let Some(agent) = target.agent.as_deref() {
         url.push_str("&kind=");
         url.push_str(&urlencode(agent));

@@ -6,6 +6,7 @@ import { nextTick, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { consoleTranscript } from "../../lib/ipc";
+import type { RemoteTranscriptPage } from "../../lib/desktopV7";
 import type { TranscriptEventJson } from "../../lib/types";
 
 const { t } = useI18n();
@@ -13,6 +14,9 @@ const { t } = useI18n();
 const props = defineProps<{
   kind: string;
   sessionId: string;
+  hostId?: string;
+  agentKey?: string;
+  fetchRemote?: (cursor: string | null, generation: number) => Promise<RemoteTranscriptPage>;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
@@ -22,10 +26,12 @@ const events = ref<TranscriptEventJson[]>([]);
 const start = ref(0);
 const total = ref(0);
 const truncatedHead = ref(false);
+const remoteCursor = ref<string | null>(null);
 const loading = ref(false);
 const error = ref("");
 const root = ref<HTMLElement | null>(null);
 const stickToBottom = ref(true);
+let loadGeneration = 0;
 
 // 长 message 折叠：按事件绝对下标记录展开态。
 const expanded = ref<Set<number>>(new Set());
@@ -42,43 +48,81 @@ function toggleExpand(key: number): void {
 }
 
 async function loadLatest(): Promise<void> {
+  const gen = ++loadGeneration;
   loading.value = true;
   error.value = "";
+  remoteCursor.value = null;
   try {
-    const page = await consoleTranscript(props.kind, props.sessionId, null);
-    events.value = page.events;
-    start.value = page.start;
-    total.value = page.total;
-    truncatedHead.value = page.truncatedHead;
+    if (props.hostId && props.hostId !== "local" && props.fetchRemote) {
+      const page = await props.fetchRemote(null, gen);
+      if (gen !== loadGeneration) return;
+      if (page.error) {
+        error.value = page.error;
+        events.value = [];
+        total.value = 0;
+        return;
+      }
+      events.value = page.events;
+      start.value = 0;
+      total.value = page.events.length;
+      truncatedHead.value = false;
+      remoteCursor.value = page.nextCursor ?? null;
+    } else {
+      const page = await consoleTranscript(props.kind, props.sessionId, null);
+      if (gen !== loadGeneration) return;
+      events.value = page.events;
+      start.value = page.start;
+      total.value = page.total;
+      truncatedHead.value = page.truncatedHead;
+    }
     await nextTick();
     if (root.value) root.value.scrollTop = root.value.scrollHeight; // 进入即定位到最新
     stickToBottom.value = true;
   } catch (err) {
-    error.value = String(err);
+    if (gen === loadGeneration) error.value = String(err);
   } finally {
-    loading.value = false;
+    if (gen === loadGeneration) loading.value = false;
   }
 }
 
 async function loadOlder(): Promise<void> {
-  if (loading.value || start.value === 0) return;
+  const isRemote = !!(props.hostId && props.hostId !== "local" && props.fetchRemote);
+  if (loading.value) return;
+  if (!isRemote && start.value === 0) return;
+  if (isRemote && !remoteCursor.value) return;
+  const gen = loadGeneration;
   loading.value = true;
   const el = root.value;
   const prevHeight = el?.scrollHeight ?? 0;
   const prevTop = el?.scrollTop ?? 0;
   try {
-    const page = await consoleTranscript(props.kind, props.sessionId, start.value);
-    events.value = [...page.events, ...events.value];
-    start.value = page.start;
-    total.value = page.total;
-    truncatedHead.value = page.truncatedHead;
-    await nextTick();
-    // 锚定：新内容插入顶部后，视野停在原内容处。
-    if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+    if (isRemote && props.fetchRemote) {
+      const page = await props.fetchRemote(remoteCursor.value, gen);
+      if (gen !== loadGeneration) return;
+      if (page.error) {
+        error.value = page.error;
+        return;
+      }
+      events.value = [...page.events, ...events.value];
+      total.value = events.value.length;
+      remoteCursor.value = page.nextCursor ?? null;
+      await nextTick();
+      if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+    } else {
+      const page = await consoleTranscript(props.kind, props.sessionId, start.value);
+      if (gen !== loadGeneration) return;
+      events.value = [...page.events, ...events.value];
+      start.value = page.start;
+      total.value = page.total;
+      truncatedHead.value = page.truncatedHead;
+      await nextTick();
+      // 锚定：新内容插入顶部后，视野停在原内容处。
+      if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+    }
   } catch (err) {
-    error.value = String(err);
+    if (gen === loadGeneration) error.value = String(err);
   } finally {
-    loading.value = false;
+    if (gen === loadGeneration) loading.value = false;
   }
 }
 
@@ -122,7 +166,7 @@ function onMarkdownUpdated(event: Event): void {
 }
 
 onMounted(loadLatest);
-watch(() => props.sessionId, loadLatest);
+watch(() => [props.hostId ?? "local", props.sessionId, props.agentKey ?? ""], loadLatest);
 </script>
 
 <template>
@@ -148,6 +192,9 @@ watch(() => props.sessionId, loadLatest);
       <button v-if="start > 0" class="load-btn" :disabled="loading" @click="loadOlder">
         {{ t("console.tx.loadOlder", { n: Math.min(200, start), r: start }) }}
       </button>
+      <button v-else-if="remoteCursor" class="load-btn" :disabled="loading" @click="loadOlder">
+        {{ t("console.tx.loadOlder", { n: 50, r: 50 }) }}
+      </button>
       <span v-else-if="truncatedHead" class="tx-begin">{{ t("console.tx.truncated") }}</span>
       <span v-else-if="!loading && events.length" class="tx-begin">{{ t("console.tx.begin") }}</span>
       <span v-if="loading" class="tx-begin">{{ t("console.tx.loading") }}</span>
@@ -167,6 +214,7 @@ watch(() => props.sessionId, loadLatest);
           v-else-if="e.type === 'assistant'"
           class="tx-assistant"
           :source="e.text"
+          :remote="!!hostId && hostId !== 'local'"
           lazy-mermaid
         />
 
@@ -184,6 +232,7 @@ watch(() => props.sessionId, loadLatest);
               class="ask-md"
               :class="{ clamped: isLongAsk(e.message) && !expanded.has(start + i) }"
               :source="e.message"
+              :remote="!!hostId && hostId !== 'local'"
               lazy-mermaid
             />
             <button v-if="isLongAsk(e.message)" class="ask-expand" @click="toggleExpand(start + i)">

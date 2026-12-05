@@ -1,6 +1,14 @@
 // Inbox rows group pending requests by session without changing their individual request identities.
 import type { PopupInboxRequest } from "../../lib/types";
-import { compareInboxPosition, compareInboxRequests, inboxKind, isAwayReport } from "./inboxQueue";
+import {
+  compareInboxPosition,
+  compareSessionRequests,
+  displayProjectName,
+  inboxKind,
+  isAwayReport,
+  originHostKey,
+  originHostName,
+} from "./inboxQueue";
 
 export interface HeldPage {
   visitKey: string;
@@ -19,6 +27,9 @@ export interface PageRow {
   rowKey: string;
   sessionKey: string | null;
   project: string;
+  hostId: string | null;
+  hostName: string | null;
+  displayProject: string | null;
   firstId: string;
   sortSequence: number;
   sortId: string;
@@ -41,6 +52,9 @@ export interface PageRow {
 
 export interface ProjectRows {
   path: string;
+  hostId: string | null;
+  hostName: string | null;
+  displayProject: string | null;
   requestCount: number;
   rows: readonly PageRow[];
 }
@@ -53,8 +67,9 @@ export interface PageProjection {
 
 function sessionKeyFor(request: PopupInboxRequest, kind: ReturnType<typeof inboxKind>): string | null {
   if (kind !== "note" && kind !== "ask") return null;
+  const host = originHostKey(request);
   const project = request.project.trim(), agent = request.agentKind?.trim(), session = request.agentSessionId?.trim();
-  return project && agent && session ? JSON.stringify([project, agent, session]) : null;
+  return project && agent && session ? JSON.stringify([host, project, agent, session]) : null;
 }
 
 export function groupPages(
@@ -63,8 +78,8 @@ export function groupPages(
   held: HeldPage | null,
   marks: PageMarks,
 ): PageProjection {
-  const projects = new Map<string, { path: string; requestCount: number; rows: PageRow[] }>(
-    projectOrder.map(path => [path, { path, requestCount: 0, rows: [] }]),
+  const projects = new Map<string, { path: string; hostId: string | null; hostName: string | null; displayProject: string | null; requestCount: number; rows: PageRow[] }>(
+    projectOrder.map(path => [path, { path, hostId: null, hostName: null, displayProject: null, requestCount: 0, rows: [] }]),
   );
   const sessions = new Map<string, { notes: PopupInboxRequest[]; asks: PopupInboxRequest[] }>();
   const byMember = new Map<string, PageRow>();
@@ -81,16 +96,25 @@ export function groupPages(
     const hasDraft = memberIds.some(id => marks.drafts.has(id));
     let sessionTitle = "";
     for (let i = members.length - 1; i >= 0 && !sessionTitle; i--) sessionTitle = members[i].agentSessionTitle?.trim() || "";
+    const hostId = first.origin?.kind === "remote" ? first.origin.hostId : null;
+    const hostName = originHostName(first);
+    const displayProject = displayProjectName(first);
     const row: PageRow = {
       rowKey: JSON.stringify([ask ? "ask" : notes.length ? "notes" : "request", representative.requestId]),
-      sessionKey, project: first.project, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
+      sessionKey, project: first.project, hostId, hostName, displayProject, firstId: first.requestId, sortSequence: first.sequence, sortId: first.requestId,
       memberIds, noteIds, askId: ask?.requestId ?? null, representativeId: representative.requestId,
       faceId: face.requestId, face, faceTime: face.createdAtMs, sessionTitle, noteCount: noteIds.length,
       reportCount: notes.filter(isAwayReport).length,
       unread: memberIds.some(id => !marks.visited.has(id)), hasDraft, allLater: memberIds.every(id => marks.secondary.has(id)),
       canAcknowledgeAll: ask === null && noteIds.length > 1 && !hasDraft,
     };
-    projects.get(row.project)!.rows.push(row);
+    const group = projects.get(row.project)!;
+    if (row.project && hostId && !group.hostId) {
+      group.hostId = hostId;
+      group.hostName = hostName;
+      group.displayProject = displayProject;
+    }
+    group.rows.push(row);
     byRowKey.set(row.rowKey, row);
     for (const id of memberIds) byMember.set(id, row);
   }
@@ -109,7 +133,7 @@ export function groupPages(
   }
 
   for (const [key, { notes, asks }] of sessions) {
-    notes.sort(compareInboxRequests);
+    notes.sort(compareSessionRequests);
     const addNotes = (members: PopupInboxRequest[]) => {
       if (members.length) addRow(key, members, members, null);
     };
@@ -125,7 +149,7 @@ export function groupPages(
     }
     if (asks.length === 1) {
       const [ask] = asks;
-      const boundary = notes.findIndex(note => compareInboxRequests(note, ask) >= 0);
+      const boundary = notes.findIndex(note => compareSessionRequests(note, ask) >= 0);
       const older = boundary < 0 ? notes : notes.slice(0, boundary);
       addRow(key, [...older, ask], older, ask);
       if (boundary >= 0) addNotes(notes.slice(boundary));

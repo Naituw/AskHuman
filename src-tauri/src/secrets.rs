@@ -31,6 +31,16 @@ pub fn ios_pairing_account(phone_id: &str) -> String {
     format!("ios.pairing.{phone_id}")
 }
 
+pub fn ios_mesh_peer_account(id: &str) -> String {
+    format!("ios.mesh.peer.{id}")
+}
+pub fn ios_mesh_host_account(id: &str) -> String {
+    format!("ios.mesh.host.{id}")
+}
+pub fn ios_mesh_ticket_account(id: &str) -> String {
+    format!("ios.mesh.ticket.{id}")
+}
+
 /// The secret store could not be reached (e.g. no Secret Service on a headless Linux box).
 /// Callers treat this as "use the plaintext config fallback".
 #[derive(Debug, Clone, Copy)]
@@ -69,9 +79,13 @@ pub fn get(account: &str) -> Result<Option<String>, Unavailable> {
     }
 }
 
+pub(crate) fn writes_disabled() -> bool {
+    disabled() || crate::development::routing::legacy_system()
+}
+
 /// Create or overwrite a secret.
 pub fn set(account: &str, value: &str) -> Result<(), Unavailable> {
-    if disabled() || crate::development::routing::legacy_system() {
+    if writes_disabled() {
         return Err(Unavailable);
     }
     entry(account)?.set_password(value).map_err(|_| Unavailable)
@@ -79,7 +93,7 @@ pub fn set(account: &str, value: &str) -> Result<(), Unavailable> {
 
 /// Delete a secret. A missing entry counts as success.
 pub fn delete(account: &str) -> Result<(), Unavailable> {
-    if disabled() || crate::development::routing::legacy_system() {
+    if writes_disabled() {
         return Err(Unavailable);
     }
     match entry(account)?.delete_credential() {

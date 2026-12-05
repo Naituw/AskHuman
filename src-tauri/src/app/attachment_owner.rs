@@ -19,6 +19,45 @@ use crate::attachment_preview::{
 use crate::models::FileAttachment;
 use tauri::{AppHandle, Manager, Window};
 
+pub fn allow_local_files(app: &AppHandle, label: &str, owner: Option<&str>) -> Result<(), String> {
+    if label == POPUP {
+        if let Some(inbox) = app.try_state::<super::popup_inbox::Inbox>() {
+            return inbox.allow_local_files(owner);
+        }
+    }
+    Ok(())
+}
+
+pub fn is_remote(window: &Window, owner_id: &str) -> bool {
+    window.label() == POPUP
+        && window
+            .app_handle()
+            .try_state::<super::popup_inbox::Inbox>()
+            .and_then(|inbox| inbox.request(owner_id).ok())
+            .is_some_and(|show| show.remote_ref().is_some())
+}
+
+/// One attachment for read-only preview (text/image/Quick Look). Remote popup owners resolve to
+/// their cached private temporary file rather than ever probing a receiver-local path.
+pub fn preview_file(
+    window: &Window,
+    owner_id: &str,
+    index: usize,
+    require_presented: bool,
+) -> Result<FileAttachment, String> {
+    if is_remote(window, owner_id) {
+        let inbox = window
+            .app_handle()
+            .try_state::<super::popup_inbox::Inbox>()
+            .ok_or_else(unavailable)?;
+        if require_presented && !inbox.active(owner_id) {
+            return Err("Popup request is not active".into());
+        }
+        return inbox.cached_remote_preview_file(owner_id, index);
+    }
+    file(window, owner_id, index, require_presented)
+}
+
 pub const POPUP: &str = "popup";
 pub const HISTORY: &str = "history";
 
@@ -48,6 +87,7 @@ fn attachments(
     owner_id: &str,
     require_presented: bool,
 ) -> Result<Vec<FileAttachment>, String> {
+    allow_local_files(window.app_handle(), window.label(), Some(owner_id))?;
     match window.label() {
         POPUP => super::popup_preview::assigned_request(window, owner_id, require_presented)
             .map(|request| request.message.files),

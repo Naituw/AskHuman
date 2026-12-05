@@ -20,6 +20,7 @@ enum Terminal {
     Final(ConfirmResult),
     Fallback(ConfirmFallbackReason),
     Cancelled,
+    DaemonStopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum ConfirmTerminalKind {
     Decision(ConfirmResult),
     Fallback(ConfirmFallbackReason),
     Cancelled,
+    DaemonStopped,
 }
 
 /// Two-phase commit hook run for the winning submission only, before the terminal gate is
@@ -41,6 +43,7 @@ pub struct ConfirmCoordinator {
     tx: UnboundedSender<ConfirmOutcome>,
     finalizer: Option<ConfirmFinalizer>,
     /// Serializes submissions so the finalizer runs at most once, for the winner only.
+    pub(crate) mac_winner: std::sync::atomic::AtomicBool,
     submit_lock: Mutex<()>,
     recovery: Mutex<Option<Arc<crate::daemon::recovery::RequestContext>>>,
 }
@@ -60,6 +63,7 @@ impl ConfirmCoordinator {
             terminal: FirstTerminalGate::new(),
             tx,
             finalizer,
+            mac_winner: Default::default(),
             submit_lock: Mutex::new(()),
             recovery: Mutex::new(None),
         })
@@ -82,6 +86,10 @@ impl ConfirmCoordinator {
         let Some(decision) = saved.and_then(|saved| saved.decision) else {
             return Ok(false);
         };
+        self.mac_winner.store(
+            decision["macWinner"] == true,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         let result: ConfirmResult = serde_json::from_value(decision["confirm"].clone())?;
         if !self.terminal.try_set(Terminal::Final(result.clone())) {
             return Ok(false);
@@ -133,7 +141,7 @@ impl ConfirmCoordinator {
                 .store
                 .decide_with_receipt(
                     &context.id,
-                    &serde_json::json!({"confirm": result}),
+                    &serde_json::json!({"confirm": result,"macWinner":receipt.is_some_and(|r|r.phone_id.starts_with("mac:"))}),
                     receipt,
                 )
                 .map_err(|_| "unable to save this response; please retry".to_string())?;
@@ -144,6 +152,10 @@ impl ConfirmCoordinator {
         if !self.terminal.try_set(Terminal::Final(result.clone())) {
             return Ok(false);
         }
+        self.mac_winner.store(
+            receipt.is_some_and(|r| r.phone_id.starts_with("mac:")),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         let _ = self.tx.send(ConfirmOutcome::Final(result));
         Ok(true)
     }
@@ -178,6 +190,11 @@ impl ConfirmCoordinator {
         self.terminal.try_set(Terminal::Cancelled)
     }
 
+    pub fn daemon_stopped(&self) -> bool {
+        let _submission = self.submit_lock.lock().unwrap();
+        self.terminal.try_set(Terminal::DaemonStopped)
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.terminal.is_set()
     }
@@ -193,6 +210,7 @@ impl ConfirmCoordinator {
         self.terminal.with(|terminal| match terminal {
             Some(Terminal::Final(result)) => Some(ConfirmTerminalKind::Decision(result.clone())),
             Some(Terminal::Fallback(reason)) => Some(ConfirmTerminalKind::Fallback(*reason)),
+            Some(Terminal::DaemonStopped) => Some(ConfirmTerminalKind::DaemonStopped),
             Some(Terminal::Cancelled) => Some(ConfirmTerminalKind::Cancelled),
             None => None,
         })

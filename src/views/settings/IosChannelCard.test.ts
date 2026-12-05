@@ -186,7 +186,7 @@ describe("IosChannelCard", () => {
       expect(wrapper.find('[data-testid="ios-ready"]').exists()).toBe(false);
       expect(byId(wrapper, "ios-start").text()).toBe("Start setup");
       expect(byId(wrapper, "ios-agent").text()).toBe("Set up with an Agent");
-      expect(wrapper.get(".card-title").text()).toBe("iOS App");
+      expect(wrapper.get(".card-title").text()).toBe("Multi-Device Interconnect (iOS & Mac)");
       wrapper.unmount();
     });
 

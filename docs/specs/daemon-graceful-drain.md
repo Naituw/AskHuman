@@ -178,3 +178,7 @@ Antigravity 新建任务新增 `ClientMsg::AntigravityDesktop` / `ServerMsg::Ant
 - 旧 Daemon 收到新 sidecar 的第一帧会解码失败并关闭连接；sidecar 按上限为 10 秒的退避重连，等 Daemon 换新后即可连上。
 
 不改排空、在途草稿与首答胜出的语义。
+
+## 11. 协议号 6 → 7 的升级过渡
+
+v7 按来源 Mac 寻址。接管 v6 Popup Host 时仅让它完成原有本机表单，空闲后换新。支持 desktopProtocol 7 和 multiplexCheckpoint 1 的后继从 schema v5 的 metadata 恢复镜像、草稿绑定与在途提交。向旧版本让位要同时等本机调用、远端表单和未确认提交排空。显式 stop 仅在本机分离镜像，来源 Mac 的请求继续等待。

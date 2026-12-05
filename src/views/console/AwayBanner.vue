@@ -14,6 +14,8 @@ const props = defineProps<{
   waiting: number;
   /** Clock the duration is told against (the console's 1 s ticker). */
   nowMs: number;
+  /** Optional mixed cross-Mac result note (applied / offline / failed hosts). */
+  mixedNote?: string;
 }>();
 
 const emit = defineEmits<{
@@ -43,7 +45,7 @@ const description = computed(() => {
   <div class="away-banner" role="status" data-testid="away-banner">
     <svg class="away-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
     <span class="away-banner-title">{{ t("console.away.bannerTitle") }}</span>
-    <span class="away-banner-desc">{{ description }}</span>
+    <span class="away-banner-desc">{{ description }}<template v-if="mixedNote"> · {{ mixedNote }}</template></span>
     <span class="away-banner-spacer" />
     <button class="away-banner-btn" type="button" data-testid="away-banner-record" @click="emit('viewRecord')">
       {{ t("console.away.viewRecord") }}
