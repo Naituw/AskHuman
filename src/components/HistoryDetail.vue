@@ -351,7 +351,10 @@ const thumbs = images.urls;
 
     <!-- Source meta: agent family / session / custom source name / workspace -->
     <div v-if="hasMeta" class="meta-row">
-      <span v-if="isNote" class="meta-chip note-chip">{{ t("history.note") }}</span>
+      <span v-if="isNote" class="meta-chip note-chip" :data-away-report="entry.awayReport || undefined">
+        <svg v-if="entry.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+        {{ t(entry.awayReport ? "popup.note.awayCardTag" : "history.note") }}
+      </span>
       <span v-if="agentLabel" class="meta-chip">{{ agentLabel }}</span>
       <span
         v-if="sessionLabel"

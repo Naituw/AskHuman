@@ -1604,6 +1604,9 @@ pub struct SessionExchange {
     /// (empty, one option "Received") that a phone without notes shows.
     #[serde(default, skip_serializing_if = "is_false")]
     pub r#async: bool,
+    /// The note was an Agent's away report.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub away_report: bool,
     /// What the user wrote back to the note; absent when it was only received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_reply: Option<SessionNoteReply>,
@@ -2476,6 +2479,7 @@ mod tests {
             }],
             notes: 0,
             r#async: false,
+            away_report: false,
             note_reply: None,
         }
     }
@@ -2571,6 +2575,7 @@ mod tests {
             }],
             notes: 0,
             r#async: false,
+            away_report: false,
             note_reply: None,
         };
         assert_eq!(

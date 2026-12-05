@@ -132,6 +132,9 @@ pub struct HistoryEntry {
     /// A non-blocking note that the user has handled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// The note was an Agent's away report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away_report: bool,
     /// Acknowledgements carry no reply. Replies retain their original delivery route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_reply: Option<NoteReply>,
@@ -772,8 +775,26 @@ mod tests {
             annotations: Vec::new(),
             draft: None,
             r#async: false,
+            away_report: false,
             note_reply: None,
         }
+    }
+
+    #[test]
+    fn away_report_history_field_is_additive() {
+        let legacy =
+            serde_json::json!({"id": "old", "timestampMs": 1, "action": "send", "async": true});
+        let mut note: HistoryEntry = serde_json::from_value(legacy).unwrap();
+        assert!(note.r#async);
+        assert!(!note.away_report);
+        let ordinary = serde_json::to_value(&note).unwrap();
+        assert!(ordinary.get("awayReport").is_none());
+
+        note.away_report = true;
+        let marked = serde_json::to_value(&note).unwrap();
+        assert_eq!(marked["awayReport"], true);
+        let read: HistoryEntry = serde_json::from_value(marked).unwrap();
+        assert!(read.away_report);
     }
 
     #[test]

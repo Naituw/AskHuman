@@ -79,6 +79,7 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             .collect(),
         notes: entry.annotations.len() as u64,
         r#async: entry.r#async,
+        away_report: entry.away_report,
         note_reply: entry.note_reply.as_ref().map(|reply| SessionNoteReply {
             delivery: reply.delivery,
             text: clip(&reply.text, HISTORY_INPUT_MAX_CHARS),
@@ -302,6 +303,7 @@ mod tests {
             annotations: Vec::new(),
             draft: None,
             r#async: false,
+            away_report: false,
             note_reply: None,
         }
     }
@@ -359,6 +361,23 @@ mod tests {
         ] {
             assert!(!json.contains(leaked), "{leaked} is on the wire");
         }
+    }
+
+    #[test]
+    fn away_report_exchange_keeps_only_the_mark_of_a_report() {
+        let mut note = entry();
+        note.r#async = true;
+        let ordinary = serde_json::to_value(exchange_of(&note)).unwrap();
+        assert_eq!(ordinary["async"], true);
+        assert!(ordinary.get("awayReport").is_none());
+        let read: SessionExchange = serde_json::from_value(ordinary).unwrap();
+        assert!(!read.away_report);
+
+        note.away_report = true;
+        let marked = serde_json::to_value(exchange_of(&note)).unwrap();
+        assert_eq!(marked["awayReport"], true);
+        let read: SessionExchange = serde_json::from_value(marked).unwrap();
+        assert!(read.away_report);
     }
 
     #[test]

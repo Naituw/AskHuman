@@ -165,6 +165,7 @@ fn auto_reply_history_entry(
         annotations: Vec::new(),
         draft: None,
         r#async: task.r#async,
+        away_report: false,
         note_reply: None,
     }
 }

@@ -129,6 +129,7 @@ function haystackOf(e: HistoryEntry): string {
   // A note is found by its own word, and by what the user wrote back to it.
   if (e.async) {
     parts.push(t("history.note"));
+    if (e.awayReport) parts.push(t("popup.note.awayCardTag"));
     const reply = e.noteReply;
     if (reply) {
       parts.push(t(`history.noteRoute.${reply.delivery}`));
@@ -1047,7 +1048,10 @@ onBeforeUnmount(() => {
             <div class="entry-top">
               <span class="badge" :class="e.action">{{ channelName(e.channel) }}</span>
               <span v-if="agentLabelOf(e)" class="agent-badge">{{ agentLabelOf(e) }}</span>
-              <span v-if="e.async" class="note-badge">{{ t("history.note") }}</span>
+              <span v-if="e.async" class="note-badge" :data-away-report="e.awayReport || undefined">
+                <svg v-if="e.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+                {{ t(e.awayReport ? "popup.note.awayCardTag" : "history.note") }}
+              </span>
               <span
                 v-if="draftOf(e)"
                 class="draft-badge"
@@ -1591,6 +1595,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   margin-bottom: 4px;
 }
+.entry-top:has(> .note-badge[data-away-report]) { flex-wrap: wrap; }
 .badge {
   display: inline-flex;
   align-items: center;
@@ -1631,6 +1636,8 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--note) 16%, transparent);
   color: var(--note-ink);
 }
+.note-badge[data-away-report] { gap: 4px; }
+.note-badge svg { width: 11px; height: 11px; }
 /* An abandoned ask that kept what the user had typed (docs/specs/popup-draft-on-cancel.md D8); dimmer once a new
    question has taken it. */
 .draft-badge {
