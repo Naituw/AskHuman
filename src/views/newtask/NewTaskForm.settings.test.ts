@@ -4,14 +4,14 @@ import NewTaskForm from "./NewTaskForm.vue";
 import { i18n } from "../../i18n";
 import type { NewTaskOptions } from "../../lib/types";
 
-const api = vi.hoisted(() => ({ launch: vi.fn(), options: vi.fn() }));
+const api = vi.hoisted(() => ({ launch: vi.fn(), options: vi.fn(), init: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () => ["codex", "claude", "pi"].map(kind => ({ kind, label: kind, ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true }))),
   codexLaunchStatus: vi.fn(async () => ({ preference: "desktop", target: "desktop", desktopAvailable: true, terminalAvailable: false, integrated: true })),
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),
-  newTaskInit: vi.fn(async () => ({ popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" })),
+  newTaskInit: api.init,
   newTaskOptions: api.options, newTaskLaunch: api.launch,
   newTaskSkills: vi.fn(async () => ({ skills: [], deliveryMode: "nativeMulti", truncated: false })),
   newTaskProjects: vi.fn(async () => []), newTaskProjectsRefreshed: vi.fn(async () => []),
@@ -28,6 +28,7 @@ function options(): NewTaskOptions {
 let wrapper: VueWrapper;
 beforeEach(() => {
   localStorage.clear(); api.launch.mockReset().mockResolvedValue(undefined);
+  api.init.mockReset().mockResolvedValue({ popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" });
   api.options.mockReset().mockResolvedValue(options()); i18n.global.locale.value = "en";
 });
 afterEach(() => wrapper?.unmount());
@@ -106,4 +107,41 @@ it("keeps another Agent's unresolved create receipt when a different task succee
   await wrapper.findAll(".nt-agent")[1].trigger("click"); await flushPromises();
   api.launch.mockResolvedValue(undefined); await start();
   expect(localStorage.getItem("codex-desktop-pending-create")).toBe(receipt);
+});
+
+it("remembers permission choice per Agent under ask mode and leaves never-chosen Agents unselected", async () => {
+  api.init.mockResolvedValue({ popupSubmitKey: "cmdEnter", permissionPrompt: "ask" });
+  await form();
+  const submit = () => wrapper.get(".nt-btn-launch");
+  expect(submit().attributes("disabled")).toBeDefined();
+
+  // Pick YOLO for Codex and submit (even a failed start saves the choice).
+  const choices = () => wrapper.findAll(".nt-choice:not(.nt-fast)");
+  await choices()[1].trigger("click");
+  api.launch.mockRejectedValueOnce(new Error("network"));
+  await start();
+  expect(localStorage.getItem("askhuman.task.permission.codex")).toBe("yolo");
+
+  // Switching to Claude (never submitted) leaves permission unselected.
+  await wrapper.findAll(".nt-agent")[1].trigger("click");
+  await flushPromises();
+  expect(submit().attributes("disabled")).toBeDefined();
+
+  // Pick Agent default for Claude without submitting, then switch away: not persisted.
+  await choices()[0].trigger("click");
+  await wrapper.findAll(".nt-agent")[0].trigger("click");
+  await flushPromises();
+  expect(localStorage.getItem("askhuman.task.permission.claude")).toBeNull();
+  // Codex restores YOLO and can submit immediately.
+  expect(submit().attributes("disabled")).toBeUndefined();
+  api.launch.mockResolvedValueOnce(undefined);
+  await start();
+  expect(api.launch.mock.calls[api.launch.mock.calls.length - 1][0]).toMatchObject({ kind: "codex", permission: "yolo" });
+
+  // Reopening under fixed mode keeps the saved ask-mode preference intact.
+  api.init.mockResolvedValue({ popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" });
+  wrapper.unmount();
+  await form();
+  await start();
+  expect(localStorage.getItem("askhuman.task.permission.codex")).toBe("yolo");
 });

@@ -258,11 +258,28 @@ async function openIssue(
 }
 
 // ===== 权限（G6）=====
-/** ask 模式下的用户选择（不预选，IM D19 同语义）；固定模式下忽略。 */
+/** Per-Agent permission choice under `permissionPrompt === "ask"`; unselected until submitted once. */
+const permissionPreferenceKey = (kind: AgentKind) => `askhuman.task.permission.${kind}`;
 const permissionChoice = ref<"agent-default" | "yolo" | null>(null);
 /** The Agents AskHuman has no permission choice for: Pi has no permission mode (the backend's `permission_choice`). */
 const NO_PERMISSION_CHOICE: readonly AgentKind[] = ["pi"];
 const noPermissionChoice = computed(() => !!selectedKind.value && NO_PERMISSION_CHOICE.includes(selectedKind.value));
+function readSavedPermission(kind: AgentKind | null): "agent-default" | "yolo" | null {
+  if (!kind || NO_PERMISSION_CHOICE.includes(kind)) return null;
+  try {
+    const saved = localStorage.getItem(permissionPreferenceKey(kind));
+    return saved === "agent-default" || saved === "yolo" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+function rememberPermission(kind: AgentKind, choice: "agent-default" | "yolo" | null): void {
+  if (permissionPrompt.value !== "ask" || NO_PERMISSION_CHOICE.includes(kind)) return;
+  if (choice !== "agent-default" && choice !== "yolo") return;
+  try {
+    localStorage.setItem(permissionPreferenceKey(kind), choice);
+  } catch { /* Preferences are optional. */ }
+}
 const effectivePermission = computed<"agent-default" | "yolo" | null>(() => {
   if (noPermissionChoice.value) return "agent-default";
   if (permissionPrompt.value === "agent-default") return "agent-default";
@@ -279,7 +296,10 @@ const {
   selectModel, selectEffort, setFast, remember: rememberChoices, resetTask: resetTaskChoices,
 } = useTaskSettings(selectedKind);
 const modelSearch = ref("");
-watch(selectedKind, () => { modelSearch.value = ""; });
+watch(selectedKind, (next) => {
+  modelSearch.value = "";
+  permissionChoice.value = readSavedPermission(next);
+});
 const filteredModels = computed(() => {
   const all = taskOptions.value?.models ?? [];
   const needle = modelSearch.value.trim().toLowerCase();
@@ -451,6 +471,7 @@ async function launch(): Promise<void> {
   launchError.value = "";
   try {
     rememberChoices();
+    rememberPermission(selectedKind.value, permissionChoice.value);
     try { localStorage.setItem(LAST_AGENT_KEY, selectedKind.value); } catch { /* Preferences are optional. */ }
     const pending = readPendingCreate();
     if (pending) {
@@ -529,6 +550,7 @@ async function applyPreselect(
   dismissSkillPicker();
   dismissedSlashQuery = null;
   resetTaskChoices();
+  permissionChoice.value = readSavedPermission(selectedKind.value);
   await loadTodosFor(selectedProject.value);
 }
 
