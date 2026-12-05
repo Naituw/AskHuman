@@ -458,6 +458,22 @@ export interface NewTaskOptions {
   maxControl: boolean;
 }
 
+export type SkillScope = "project" | "user" | "plugin" | "builtin";
+export type SkillDeliveryMode = "nativeMulti" | "firstNativeRestGuided" | "guidedAll";
+
+export interface TaskSkillItem {
+  name: string;
+  displayName?: string | null;
+  description?: string | null;
+  scope: SkillScope;
+}
+
+export interface TaskSkillsResult {
+  skills: TaskSkillItem[];
+  deliveryMode: SkillDeliveryMode;
+  truncated: boolean;
+}
+
 export interface TaskModelDefault {
   label?: string | null;
   efforts: string[];
