@@ -143,15 +143,12 @@ pub(super) async fn watch_codex_cli(state: Arc<ServerState>) {
             .collect();
         if candidates.is_empty() {
             observer.close();
-        } else if let Some(program) =
-            crate::integrations::agent_launch::readiness(AgentKind::Codex).executable
-        {
+        } else {
             for (sid, turn) in candidates {
                 let home = crate::development::session::for_native(AgentKind::Codex, &sid)
                     .map(|profile| profile.directory)
                     .unwrap_or_else(crate::paths::codex_dir);
-                if let Some(observation) = observer.failed_turn(&program, &home, &sid, &turn).await
-                {
+                if let Some(observation) = observer.failed_turn(&home, &sid, &turn).await {
                     apply(
                         &state,
                         AgentKind::Codex,
