@@ -223,6 +223,41 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
     </template>
     <template #notices>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
+        <div
+          v-if="facePage.remoteActionWarning.value"
+          class="remote-action-banner"
+          data-testid="remote-action-banner"
+          role="note"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="14" rx="2" />
+            <path d="M8 20h8" />
+          </svg>
+          <span>{{ t("popup.remote.executeOnMac", { mac: facePage.remoteHostName.value }) }}</span>
+        </div>
+        <div
+          v-if="facePage.isRemote.value && facePage.remoteBodyState.value !== 'ready'"
+          class="remote-body-banner"
+          :class="{ failed: facePage.remoteBodyState.value === 'failed' }"
+          data-testid="remote-body-banner"
+          :role="facePage.remoteBodyState.value === 'failed' ? 'alert' : 'status'"
+        >
+          <span>
+            {{
+              facePage.remoteBodyState.value === "failed"
+                ? t("popup.remote.bodyFailed", { mac: facePage.remoteHostName.value, error: facePage.remoteBodyError.value || "" })
+                : t("popup.remote.bodyLoading", { mac: facePage.remoteHostName.value })
+            }}
+          </span>
+          <button
+            v-if="facePage.remoteBodyState.value === 'failed'"
+            type="button"
+            class="remote-body-retry"
+            @click="facePage.retryRemoteBody()"
+          >
+            {{ t("popup.remote.retryLoad") }}
+          </button>
+        </div>
         <!-- A question that came through away mode says why, with a one-click way out (spec D21). -->
         <EscalatedNotice v-if="!facePage.isConfirm.value" />
         <!-- A question that came up with what an abandoned ask of the same question was holding says so (docs/specs/popup-draft-on-cancel.md D7). -->

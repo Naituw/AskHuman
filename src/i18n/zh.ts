@@ -106,6 +106,17 @@ export default {
       closeTitle: "如何处理等待回答的请求？", continue: "继续回答", cancelCurrent: "取消当前请求", cancelAll: "取消全部待答请求", cancelOne: "取消此请求",
       newExcluded: "刚到达的 {n} 条请求不在本次取消范围内。", draftsLost: "将丢弃 {n} 份未提交草稿", separator: "；",
       consequence: { ask: "{n} 个提问将取消", permission: "{n} 个权限申请将拒绝", stop: "{n} 个任务将允许结束", note: "{n} 条留言将标为已读" },
+      allMacs: "全部",
+      thisMac: "本机",
+      filterByMac: "按 Mac 筛选",
+      cancelPartialHost: "部分请求取消失败（{details}）",
+    },
+    remote: {
+      executeOnMac: "此操作将在 {mac} 上执行",
+      bodyLoading: "正在从 {mac} 加载完整请求内容…",
+      bodyFailed: "无法从 {mac} 加载完整请求内容：{error}",
+      retryLoad: "重试",
+      readOnlyAttachment: "来自 {mac} 的只读预览",
     },
     note: {
       tag: "留言 · 无需回复",

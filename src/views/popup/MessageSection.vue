@@ -14,6 +14,7 @@ const { t } = useI18n();
 const ctx = usePopupContext();
 const {
   request,
+  isRemote,
   isNote,
   isAwayReport,
   showDescription,
@@ -112,8 +113,8 @@ const {
           :data-attachment-index="i"
           :class="{ selected: selectedFile === i, missing: missing.has(file.path) }"
           tabindex="0"
-          draggable="true"
-          :title="file.path"
+          :draggable="!isRemote"
+          :title="isRemote ? file.name : file.path"
           @click="selectFile(i, $event)"
           @dragstart="onAttachmentDragStart(file, $event)"
           @contextmenu="onAttachmentContextMenu(file, i, $event)"

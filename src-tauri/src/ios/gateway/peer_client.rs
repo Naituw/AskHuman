@@ -981,7 +981,7 @@ impl Actor {
             s.held = current;
             s.bodies.retain(|key, _| s.held.contains(key));
             for item in snap.items.iter().take(MAX_PENDING_PER_PEER) {
-                if !self.host.on_remote_upsert(id, item) {
+                if !self.host.on_remote_upsert(id, item, true) {
                     s.held.remove(&item.id);
                     continue;
                 }
@@ -1047,7 +1047,7 @@ impl Actor {
                     )
                 });
             s.unresolved_held.remove(&request.id);
-            if !self.host.on_remote_upsert(id, &summary) {
+            if !self.host.on_remote_upsert(id, &summary, false) {
                 s.held.remove(&request.id);
                 return;
             }

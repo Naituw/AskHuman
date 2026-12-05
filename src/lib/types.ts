@@ -592,9 +592,40 @@ export type PopupAnimation = "none" | "document" | "alert";
 
 export type WindowEffect = "glass" | "blur" | "solid";
 
+export interface RemoteAttachmentRef {
+  assetId: string;
+  name: string;
+  size: number;
+  mime: string;
+  isImage: boolean;
+  thumb?: string | null;
+  tooLarge?: boolean;
+  gone?: boolean;
+  preview?: boolean;
+  sha256?: string | null;
+}
+
+export interface RemoteOrigin {
+  kind: "remote";
+  hostId: string;
+  hostName: string;
+  originRequestId: string;
+  originProjectKey: string;
+  displayProject: string;
+  originSequence?: number | null;
+  agentKey?: string | null;
+  popupKind: string;
+  bodyState: "loading" | "ready" | "failed" | string;
+  fromSnapshot?: boolean;
+  draftFingerprint?: string;
+  attachments?: RemoteAttachmentRef[];
+}
+
+export type PopupOrigin = { kind: "local" } | RemoteOrigin;
+
 /** Daemon-owned navigation metadata; forms pull their own request by ID. */
 export interface PopupInboxRequest {
-  origin?: { kind: "local" } | { kind: "remote"; bodyState: string };
+  origin?: PopupOrigin;
   callerCwd?: string | null;
   requestId: string;
   sequence: number;
@@ -658,6 +689,8 @@ export interface PopupInit {
   warm?: boolean;
   /** 提问创建时刻（epoch 毫秒）：弹窗据此显示相对时间（几秒/分钟/小时前），超过一天显示绝对时间。0=未知。 */
   createdAtMs?: number;
+  origin?: PopupOrigin;
+  kind?: "ask" | "permission" | "stop";
 }
 
 export interface QuestionAnswer {

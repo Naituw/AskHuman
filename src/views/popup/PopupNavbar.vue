@@ -16,6 +16,8 @@ defineProps<{ grouped: boolean }>();
 const { t } = useI18n();
 const {
   request,
+  isRemote,
+  remoteHostName,
   scrolled,
   agentInline,
   headerPrefix,
@@ -79,7 +81,15 @@ usePopupWindowTitle(sessionTitle, popupActive);
     <span class="brand" :class="{ inline: agentInline }">
       <span class="brand-dot"></span>
       <span class="brand-title">{{ headerPrefix }}</span>
-      <SourcePopover v-if="agentLabel" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :session-id="agentSessionId" :session-title="agentSessionTitle">
+      <span
+        v-if="remoteHostName"
+        class="brand-chip brand-mac"
+        data-testid="popup-mac-badge"
+        :title="remoteHostName"
+      >
+        <span class="chip-text">{{ remoteHostName }}</span>
+      </span>
+      <SourcePopover v-if="agentLabel && !isRemote" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :session-id="agentSessionId" :session-title="agentSessionTitle">
       <component
         :is="agentFocusable ? 'button' : 'span'"
         v-if="agentLabel"
@@ -108,7 +118,13 @@ usePopupWindowTitle(sessionTitle, popupActive);
         </svg>
       </component>
       </SourcePopover>
-      <SourcePopover v-if="projectName" kind="project" :request-id="popupRequestId" :active="popupActive" :label="projectName" :project="projectPath" :caller-cwd="callerCwd">
+      <span
+        v-else-if="agentLabel"
+        class="brand-chip brand-agent"
+      >
+        <span class="chip-text">{{ agentLabel }}</span>
+      </span>
+      <SourcePopover v-if="projectName && !isRemote" kind="project" :request-id="popupRequestId" :active="popupActive" :label="projectName" :project="projectPath" :caller-cwd="callerCwd">
       <button
         v-if="projectName"
         type="button"
@@ -128,6 +144,13 @@ usePopupWindowTitle(sessionTitle, popupActive);
         </svg>
       </button>
       </SourcePopover>
+      <span
+        v-else-if="projectName"
+        class="brand-chip brand-workspace"
+        :title="projectName"
+      >
+        <span class="chip-text">{{ projectName }}</span>
+      </span>
       <span v-if="headerSuffix" class="brand-title brand-suffix">{{
         headerSuffix
       }}</span>
@@ -243,6 +266,7 @@ usePopupWindowTitle(sessionTitle, popupActive);
           </svg>
         </button>
         <button
+          v-if="!isRemote"
           class="nav-btn"
           type="button"
           :title="t('popup.nav.todos')"

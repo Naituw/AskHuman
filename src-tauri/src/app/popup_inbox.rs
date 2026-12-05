@@ -176,8 +176,14 @@ impl Inner {
         }
     }
 }
+type RemoteAssetCache = HashMap<(String, usize, Option<String>), std::path::PathBuf>;
+
 pub struct Inbox {
     pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
+    pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) todo_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) remote_assets: Mutex<RemoteAssetCache>,
+    pub(super) remote_asset_root: std::path::PathBuf,
     recoverable: bool,
     inner: Mutex<Inner>,
     tx: UnboundedSender<ClientMsg>,
@@ -185,6 +191,11 @@ pub struct Inbox {
     recovered: bool,
     /// Woken when a draft stops being kept, for whoever waits on `drafts_kept`.
     draft_change: Notify,
+}
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.remote_asset_root);
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,8 +208,18 @@ pub struct Snapshot {
 }
 impl Inbox {
     pub fn new(tx: UnboundedSender<ClientMsg>, generation: u64, recovered: bool) -> Self {
+        static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let remote_asset_root = std::env::temp_dir().join(format!(
+            "askhuman-remote-preview-{}-{seq}",
+            std::process::id()
+        ));
         Self {
             upload_events: tokio::sync::broadcast::channel(32).0,
+            asset_events: tokio::sync::broadcast::channel(32).0,
+            todo_events: tokio::sync::broadcast::channel(32).0,
+            remote_assets: Mutex::new(HashMap::new()),
+            remote_asset_root,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
             tx,
@@ -237,6 +258,20 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub(super) fn commit_remote_asset(
+        &self,
+        id: &str,
+        key: (String, usize, Option<String>),
+        path: std::path::PathBuf,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        let active_or_page = state.active.as_deref() == Some(id) || state.page.contains(id);
+        if !state.requests.contains_key(id) || (state.active.is_some() && !active_or_page) {
+            return false;
+        }
+        self.remote_assets.lock().unwrap().insert(key, path);
+        true
+    }
     pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let remote = match owner {
@@ -246,10 +281,24 @@ impl Inbox {
                 .ok_or("popup owner is no longer pending")?
                 .remote_ref()
                 .is_some(),
-            None => inner
-                .requests
-                .values()
-                .any(|show| show.remote_ref().is_some()),
+            None => match inner.active.as_deref() {
+                Some(active_id) => {
+                    inner
+                        .requests
+                        .get(active_id)
+                        .is_none_or(|show| show.remote_ref().is_some())
+                        || inner.page.iter().any(|member| {
+                            inner
+                                .requests
+                                .get(member)
+                                .is_some_and(|show| show.remote_ref().is_some())
+                        })
+                }
+                None => inner
+                    .requests
+                    .values()
+                    .any(|show| show.remote_ref().is_some()),
+            },
         };
         if remote {
             Err("remote popup cannot access receiver-local files".into())
@@ -274,6 +323,10 @@ impl Inbox {
     pub fn activate(&self, id: &str) -> Result<(), String> {
         self.activate_page(id, &[])
     }
+    #[cfg(test)]
+    pub(super) fn insert_for_test(&self, show: ShowPayload) {
+        self.inner.lock().unwrap().insert(show);
+    }
     /// Makes `id` the active request. `page` names the other requests shown on the same page: they
     /// are active with it until another request is activated. A request that is no longer pending
     /// cannot share the page.
@@ -292,6 +345,7 @@ impl Inbox {
             .collect();
         state.active = Some(id.to_string());
         drop(state);
+        self.retain_remote_assets_for(id, page);
         if let Some(request) = remote {
             self.send(ClientMsg::DesktopV7(Box::new(
                 crate::ipc::DesktopOp::PopupSeen { request },
@@ -318,6 +372,7 @@ impl Inbox {
         state.presented = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
+        self.clear_all_remote_assets();
         if let Some(window) = app.get_webview_window("popup") {
             if let Err(error) = window.hide() {
                 crate::daemon::lifecycle::log_runtime_event("popup_host", "idle_hide_failed", None);
@@ -427,6 +482,7 @@ impl Inbox {
             return;
         };
         drop(state);
+        self.clear_remote_assets_for(&id);
         // The files the card's text linked to were only ever addressable while it was open.
         if let Some(linked) = app.try_state::<super::linked_files::LinkedFiles>() {
             linked.forget(&id);
@@ -473,6 +529,7 @@ impl Inbox {
     /// End the host process. A draft still being kept holds it for at most `DRAFT_SETTLE`;
     /// with none, it ends at once, as it always did (spec `popup-draft-on-cancel` D5).
     fn exit(&self, app: &AppHandle) {
+        self.clear_all_remote_assets();
         let busy = self
             .inner
             .lock()
@@ -555,7 +612,7 @@ impl Inbox {
                             false,
                             None,
                         );
-                    } else if status == "invalid" {
+                    } else if matches!(status.as_str(), "invalid" | "retry") {
                         self.inner
                             .lock()
                             .unwrap()
@@ -583,6 +640,53 @@ impl Inbox {
                     keep_draft,
                     cancel_reason,
                 ),
+                crate::ipc::DesktopEvent::PopupBodyState {
+                    request,
+                    generation,
+                    status,
+                    view,
+                    error,
+                } => {
+                    let status_str = match status {
+                        crate::ipc::BodyStatus::Loading => "loading",
+                        crate::ipc::BodyStatus::Ready => "ready",
+                        crate::ipc::BodyStatus::Failed => "failed",
+                    };
+                    let updated_show = {
+                        let mut state = self.inner.lock().unwrap();
+                        if let Some(show) = state.requests.get_mut(&request.ui_key) {
+                            if let Some(crate::ipc::PopupOrigin::Remote(origin)) =
+                                show.origin.as_mut()
+                            {
+                                origin.body_state = status_str.into();
+                                if let Some(v) = view.as_ref() {
+                                    if origin.view.is_none() {
+                                        origin.view = Some((**v).clone());
+                                    }
+                                }
+                            }
+                            Some(show.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    let _ = app.emit(
+                        "popup-body-state",
+                        serde_json::json!({
+                            "requestId": request.ui_key,
+                            "generation": generation,
+                            "status": status_str,
+                            "error": error,
+                            "show": updated_show,
+                        }),
+                    );
+                }
+                event @ crate::ipc::DesktopEvent::PopupAssetResult { .. } => {
+                    let _ = self.asset_events.send(event);
+                }
+                event @ crate::ipc::DesktopEvent::PopupTodoResult { .. } => {
+                    let _ = self.todo_events.send(event);
+                }
                 crate::ipc::DesktopEvent::UploadResult { host_id, body } => {
                     if let Ok(ack) = serde_json::from_value(body) {
                         let _ = self.upload_events.send((host_id, ack));

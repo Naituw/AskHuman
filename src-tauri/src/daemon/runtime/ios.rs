@@ -72,10 +72,15 @@ impl Host for DaemonHost {
             .map(|s| s.remote.held_ids(&s.registry, origin))
             .unwrap_or_default()
     }
-    fn on_remote_upsert(&self, origin: &str, summary: &wire::RequestSummary) -> bool {
+    fn on_remote_upsert(
+        &self,
+        origin: &str,
+        summary: &wire::RequestSummary,
+        from_snapshot: bool,
+    ) -> bool {
         self.state
             .upgrade()
-            .is_some_and(|s| Bridge::upsert(&s, origin, summary))
+            .is_some_and(|s| Bridge::upsert(&s, origin, summary, from_snapshot))
     }
     fn on_remote_hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
         if let Some(s) = self.state.upgrade() {

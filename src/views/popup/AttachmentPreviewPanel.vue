@@ -20,9 +20,10 @@ const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
 const { t } = useI18n();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
+  popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
   activeBlock, blockMode, isInlineBlockPreview, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu } = useAttachmentPanelContext();
+const isRemoteAttachment = computed(() => !!remote?.value);
 const nativeBody = ref<HTMLElement | null>(null);
 const { nativeFailed, syncNativePreview } = useNativeAttachmentPreview({
   requestId: ownerId, index: previewIndex, element: nativeBody, dispatch: dispatchNativePreview,
@@ -43,7 +44,7 @@ const blockModeLabel = computed(() => {
     case "mermaid": return t(blockMode.value ? "common.mermaid.showDiagram" : "common.mermaid.showSource");
   }
 });
-const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value);
+const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && !isRemoteAttachment.value);
 const blockCopyLabel = ref("");
 let copyTimer: ReturnType<typeof setTimeout>;
 watch(activeBlock, () => { blockCopyLabel.value = ""; clearTimeout(copyTimer); });
@@ -105,15 +106,17 @@ function markdownClick(event: MouseEvent) {
     try { id = decodeURIComponent(href.slice(1)); } catch { return; }
     const target = body.value?.querySelector(`[id="${CSS.escape(id)}"]`); target?.scrollIntoView();
   } else if (/^(https?:\/\/|mailto:)/i.test(href)) { void openPath(href).catch(() => {}); }
-  else { const path = localLinkPath(anchor); if (path) activateLink(path, event, true); }
+  else if (!isRemoteAttachment.value) { const path = localLinkPath(anchor); if (path) activateLink(path, event, true); }
 }
 // A link to a local file in the Markdown file on show carries what the author wrote; a relative one is relative to that file.
 function localLinkPath(anchor: Element): string | null {
+  if (isRemoteAttachment.value) return null;
   const destination = anchor.getAttribute("data-local-link"), file = previewFile.value;
   if (activeBlock.value) return anchor.getAttribute("data-local-file");
   return destination && file ? localFileTarget(resolveMarkdownLink(destination, directoryOf(file.path))) : null;
 }
 function markdownContextMenu(event: MouseEvent) {
+  if (isRemoteAttachment.value) return;
   const anchor = (event.target as Element)?.closest?.("a[data-local-link], a[data-local-file]");
   const path = anchor ? localLinkPath(anchor) : null;
   if (!path) return;
@@ -151,7 +154,7 @@ function markdownContextMenu(event: MouseEvent) {
       </div>
     </header>
     <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true"
-      :open-original="previewFile ? () => openFile(previewFile!) : undefined" />
+      :open-original="!isRemoteAttachment && previewFile ? () => openFile(previewFile!) : undefined" />
     <p v-if="fileActions && previewActionError" class="attachment-preview-notice" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     <p v-if="fileActions && browserActionError && browserErrorIndex === previewIndex" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${browserActionError}`) }} <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.openOriginal') }}</button></p>
     <template v-if="activeBlock">
@@ -165,15 +168,15 @@ function markdownContextMenu(event: MouseEvent) {
     <div v-else-if="previewLoading" class="attachment-preview-status" role="status" data-tauri-drag-region>{{ t('common.loading') }}</div>
     <div v-else-if="reason" class="attachment-preview-status" role="status" data-tauri-drag-region>
       <strong>{{ previewName || t('popup.replyImage') }}</strong><p>{{ t(`popup.preview.${reason}`) }}</p>
-      <div v-if="!isReplyPreview" class="attachment-preview-file-actions" data-tauri-drag-region>
+      <div v-if="!isReplyPreview && !isRemoteAttachment" class="attachment-preview-file-actions" data-tauri-drag-region>
         <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.open') }}</button>
         <button type="button" @click="reveal()">{{ t(`popup.preview.reveal.${desktopPlatform}`) }}</button>
       </div>
       <p v-if="actionError" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     </div>
     <AttachmentImagePreview v-else-if="previewContent?.kind === 'image' && currentReadingState" :key="previewKey"
-      v-bind="previewContent" :name="previewName || t('popup.replyImage')" :state="currentReadingState.image" :draggable="!isReplyPreview"
-      @drag="previewFile && onAttachmentDragStart(previewFile, $event)" @error="imageFailed = true" />
+      v-bind="previewContent" :name="previewName || t('popup.replyImage')" :state="currentReadingState.image" :draggable="!isReplyPreview && !isRemoteAttachment"
+      @drag="!isRemoteAttachment && previewFile && onAttachmentDragStart(previewFile, $event)" @error="imageFailed = true" />
     <template v-else-if="previewContent?.kind === 'native'">
       <p v-if="previewContent.imageCount" class="attachment-preview-notice">{{ t('popup.preview.multipleImages', { n: previewContent.imageCount }) }}</p>
       <div ref="nativeBody" class="attachment-preview-body attachment-preview-native" :aria-label="t('popup.preview.system')"></div>
