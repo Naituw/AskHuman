@@ -74,7 +74,8 @@ struct SessionRequestPage: View {
                     .background(RequestReadingAnchor(name: "request-top"))
                     .background(RequestScrollPosition(
                         id: visit.id, store: store, ready: layout.pending.isEmpty,
-                        intent: history?.thread.intent ?? 0, members: ids
+                        intent: history?.thread.intent ?? 0, members: ids,
+                        onUserScrollAway: { tracker.clearAnchor() }
                     ))
                     .transformPreference(ReadingKey.self) { $0.layout = layout }
                     .requestRoom(history)
@@ -97,7 +98,17 @@ struct SessionRequestPage: View {
         .coordinateSpace(name: FrameReader.space)
         .onPreferenceChange(ReadingKey.self) { reading in
             guard reading.layout == layout else { return }
-            tracker.update(reading, composer: composer, ready: layout.pending.isEmpty)
+            tracker.update(reading, owner: owner.id, composer: composer, ready: layout.pending.isEmpty)
+        }
+        .onChange(of: composer.editSerial) { _, _ in
+            if let q = composer.lastEditedQuestion {
+                tracker.setAnchor(owner: owner.id, question: q)
+            }
+        }
+        .onChange(of: focused) { _, active in
+            if let active {
+                tracker.setAnchor(owner: active.requestID, question: active.subquestion)
+            }
         }
         .environment(\.requestScrollCommands, scrollCommands)
         .onChange(of: ids, initial: true) { _, _ in store.bindProjectPicker(for: visit.id) }
@@ -488,28 +499,45 @@ struct SessionRequestPage: View {
         }
     }
 
-    /// "Next". A person who is typing is in the question that has the keyboard, so it leads to the question
-    /// after that one, whatever the screen shows (F12); when that is a plain-text question the keyboard moves
-    /// to it and stays up (F13). Otherwise it leads to the first question whose bottom is not on screen yet:
-    /// all of it when it fits (as the popup's "next" does), else its top, and on the next press its bottom.
-    /// Nothing that was seen or answered before matters, only where the screen is now.
+    /// "Next" (spec `ios-answer-flow.md` F1–F7, F12–F13).
+    ///
+    /// Uses the unified current-question anchor (keyboard focus, last edited question, or last
+    /// "Next" landing) so it strictly advances past what the user just worked on and aligns each
+    /// target to the top below the navigation bar. Only falls back to viewport position when no
+    /// anchor is active (fresh open or after deliberate manual scrolling).
     private func next(_ composer: AnswerComposer, owner: String) {
         // A second press while the keyboard is still being taken away would work out the same step twice.
         guard !tracker.advancing else { return }
         scrollCommands.userMoved()
         tracker.advancing = true
         let typing = focus(for: owner).wrappedValue
+        let startAnchor = typing ?? tracker.anchor(for: owner)
         Task {
             defer { tracker.advancing = false }
             if let typing, typing + 1 < composer.questionCount, composer.isTextOnly(typing + 1),
                carryTheKeyboard(to: typing + 1, owner: owner) {
+                tracker.setAnchor(owner: owner, question: typing + 1)
                 return
             }
             await putTheKeyboardAway()
             guard let viewport = tracker.viewport() else { return }
-            let target = typing.flatMap { QuestionNavigator.next(after: $0, in: viewport, count: composer.questionCount) }
-                ?? QuestionNavigator.next(in: viewport, count: composer.questionCount)
+            let target: QuestionNavigator.Target?
+            if let startAnchor {
+                target = QuestionNavigator.next(
+                    after: startAnchor,
+                    in: viewport,
+                    count: composer.questionCount,
+                    hasReachedEnd: composer.hasReachedEnd
+                )
+            } else {
+                target = QuestionNavigator.next(
+                    in: viewport,
+                    count: composer.questionCount,
+                    hasReachedEnd: composer.hasReachedEnd
+                )
+            }
             guard let target else { return }
+            tracker.setAnchor(owner: owner, question: target.question)
             go(to: target, owner: owner)
         }
     }
@@ -535,6 +563,7 @@ struct SessionRequestPage: View {
         Task {
             await putTheKeyboardAway()
             guard let question = composer.firstWithoutSelection else { return }
+            tracker.setAnchor(owner: owner, question: question)
             if let viewport = tracker.viewport(), let target = QuestionNavigator.reveal(question, in: viewport) {
                 go(to: target, owner: owner)
             } else {
@@ -545,7 +574,7 @@ struct SessionRequestPage: View {
 
     private func go(to target: QuestionNavigator.Target, owner: String) {
         if target.anchor != .stay { scrollCommands.go(to: target, owner: owner) }
-        landing.flash(target.question)
+        if target.flash { landing.flash(target.question) }
     }
 
     /// The keyboard covers the question that is being led to, and its going changes the room there is: let

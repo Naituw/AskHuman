@@ -553,4 +553,38 @@ final class AnswerComposerTests: XCTestCase {
         XCTAssertTrue(form.items(uploads: [:], fillingWith: "   ").isEmpty)
         XCTAssertTrue(form.items(uploads: [:], fillingWith: nil).isEmpty)
     }
+
+    func testEditsTrackLastEditedQuestionWithoutBackgroundSyncStealingFocus() throws {
+        let form = composer(ask([question("1", "a", "b"), question("2", "c")]))
+        XCTAssertNil(form.lastEditedQuestion)
+        XCTAssertEqual(form.editSerial, 0)
+
+        form.toggle(question: 0, option: 0)
+        XCTAssertEqual(form.lastEditedQuestion, 0)
+        XCTAssertEqual(form.editSerial, 1)
+
+        // Setting the exact same text is a no-op and must not bump editSerial.
+        form.setText("", question: 1)
+        XCTAssertEqual(form.editSerial, 1)
+
+        form.setText("note", question: 1)
+        XCTAssertEqual(form.lastEditedQuestion, 1)
+        XCTAssertEqual(form.editSerial, 2)
+
+        let att = try form.addAttachment(name: "a.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
+        XCTAssertEqual(form.lastEditedQuestion, 0)
+        XCTAssertEqual(form.editSerial, 3)
+
+        form.removeAttachment(id: att.id, question: 0)
+        XCTAssertEqual(form.lastEditedQuestion, 0)
+        XCTAssertEqual(form.editSerial, 4)
+
+        form.setTodoIds(["t1", "t2"])
+        XCTAssertEqual(form.lastEditedQuestion, 1, "picked todos belong to the last question")
+        XCTAssertEqual(form.editSerial, 5)
+
+        // Background Mac cleanup (`keepTodos`) must not move the navigation anchor.
+        form.keepTodos(in: ["t1"])
+        XCTAssertEqual(form.editSerial, 5)
+    }
 }

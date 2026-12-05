@@ -86,7 +86,10 @@ final class ReadingTracker {
     @ObservationIgnored private var live = false
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var composer: AnswerComposer?
+    @ObservationIgnored private var ownerID: String?
     @ObservationIgnored private var questionCount = 0
+    /// Current question anchor for "Next", scoped by request ID (spec `ios-answer-flow.md` F1).
+    @ObservationIgnored private var currentAnchor: (owner: String, question: Int)?
 
     /// A "Next" is under way and has not led anywhere yet, so that a second press does not start another.
     @ObservationIgnored var advancing = false
@@ -101,16 +104,42 @@ final class ReadingTracker {
         markSeen()
     }
 
+    /// Records the question the user just interacted with or landed on via "Next".
+    func setAnchor(owner: String, question: Int) {
+        currentAnchor = (owner, question)
+        refreshMoreBelow()
+    }
+
+    /// Clears the navigation anchor when the user deliberately scrolls away.
+    func clearAnchor() {
+        guard currentAnchor != nil else { return }
+        currentAnchor = nil
+        refreshMoreBelow()
+    }
+
+    func anchor(for owner: String) -> Int? {
+        guard let currentAnchor, currentAnchor.owner == owner else { return nil }
+        return currentAnchor.question
+    }
+
     /// A sample carries the membership of the layout that produced its frames, and `ready` says that every
     /// web body in it has been laid out: until then the cards below it look like they are on screen while it is
     /// one line tall, and nothing is counted.
-    func update(_ reading: Reading, composer: AnswerComposer, ready: Bool) {
+    func update(_ reading: Reading, owner: String, composer: AnswerComposer, ready: Bool) {
         latest = reading
+        self.ownerID = owner
         self.composer = composer
         self.ready = ready
         questionCount = composer.questionCount
         markSeen()
-        let more = viewport().flatMap { QuestionNavigator.next(in: $0, count: questionCount) } != nil
+        refreshMoreBelow()
+    }
+
+    private func refreshMoreBelow() {
+        let activeAnchor = ownerID.flatMap { anchor(for: $0) }
+        let more = viewport().map {
+            QuestionNavigator.hasMoreBelow(in: $0, count: questionCount, anchor: activeAnchor)
+        } ?? false
         if more != moreBelow { moreBelow = more }
     }
 
@@ -137,11 +166,12 @@ final class ReadingTracker {
         }
     }
 
-    /// A question counts as seen once its bottom is above the bottom bar, whether it is still on
-    /// screen or already scrolled past (spec `multi-question-vertical.md` V1).
+    /// A question counts as seen once its bottom is within `bottomTolerance` of the bottom bar,
+    /// whether it is still on screen or already scrolled past (spec `multi-question-vertical.md` V1,
+    /// `ios-answer-flow.md` F5).
     private func markSeen() {
         guard live, ready, let composer, let visible = latest.visible else { return }
-        for (index, frame) in latest.cards where frame.maxY <= visible.maxY + 1 {
+        for (index, frame) in latest.cards where frame.maxY <= visible.maxY + QuestionNavigator.bottomTolerance {
             composer.markSeen(index)
         }
     }

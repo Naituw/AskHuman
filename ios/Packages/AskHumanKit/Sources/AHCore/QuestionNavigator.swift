@@ -1,33 +1,41 @@
 import CoreGraphics
 
-/// Where the "Next" button of a form of several questions leads, worked out from what is on screen.
+/// Where the "Next" button of a multi-question form leads (spec `ios-answer-flow.md` F1–F7, F12–F13).
 ///
-/// The Mac popup moves a "current question" pointer one step down and brings that question into view
-/// (spec `multi-question-vertical.md` N1–N4). On the phone the pointer is implicit: it is where the
-/// screen is. The target is the first question whose bottom is not on screen yet, which is the one
-/// after the last question the person has reached, however far down they went before and whatever was
-/// seen or answered on the way. (An earlier version led to "the first question not read yet", which
-/// jumped over the questions that were looked at but not answered once the person had scrolled back.)
-///
-/// One thing sets the pointer by hand, as it does in the popup (H4: typing in a question makes it the
-/// current one): the keyboard. A person who is typing is in the question that has it, and "Next" goes
-/// to the one after, whatever the screen shows (`next(after:in:count:margin:)`).
+/// The model keeps one unified rule:
+/// - **When the user has a current question anchor** (from toggling an option, typing or focusing a
+///   text field—even after dismissing the keyboard—adding/removing an attachment, picking a todo,
+///   or landing via a prior "Next" tap), "Next" strictly advances to `anchor + 1` and aligns its
+///   top below the navigation bar. It never bounces back to the question just worked on.
+/// - **When there is no anchor** (fresh open, or after the user deliberately scrolled away), "Next"
+///   skips cards whose top is already at/above the reading zone (`minY <= top + topLeadIn`) or
+///   whose bottom is already comfortably on screen (`maxY <= bottom + bottomTolerance`), and leads
+///   to the first card after them, top-aligned.
+/// - **One tap, one question**: tall cards are no longer split into a two-step top-then-bottom
+///   scroll that flashes the same card twice. The sole bottom-scroll exception is an unanswered
+///   tall *last* question whose bottom has not been seen yet (`!hasReachedEnd`): tapping "Next"
+///   scrolls to its bottom without re-flashing it so "Send" unlocks instead of leaving a dead
+///   button.
 public enum QuestionNavigator {
     /// Which edge of the visible area the question is lined up with.
     public enum Anchor: Equatable, Sendable {
         case top
         case bottom
-        /// The question is all on screen already: nothing scrolls, it is only pointed at.
+        /// The question is already cleanly positioned at the top and fully visible: only flash it.
         case stay
     }
 
     public struct Target: Equatable, Sendable {
         public let question: Int
         public let anchor: Anchor
+        /// Whether the landing card should flash. `false` only when revealing the bottom of a tall
+        /// last question that the user is already reading (to unlock "Send").
+        public let flash: Bool
 
-        public init(question: Int, anchor: Anchor) {
+        public init(question: Int, anchor: Anchor, flash: Bool = true) {
             self.question = question
             self.anchor = anchor
+            self.flash = flash
         }
     }
 
@@ -37,7 +45,7 @@ public enum QuestionNavigator {
         public var cards: [Int: CGRect]
         /// Where the visible area starts (below the navigation bar).
         public var top: CGFloat
-        /// Where the visible area ends (above the bottom bar).
+        /// Where the visible area ends (above the bottom bar / keyboard).
         public var bottom: CGFloat
 
         public init(cards: [Int: CGRect], top: CGFloat, bottom: CGFloat) {
@@ -49,65 +57,83 @@ public enum QuestionNavigator {
         public var height: CGFloat { bottom - top }
     }
 
-    /// Slack for the rounding of layout numbers.
-    private static let tolerance: CGFloat = 1
+    /// Breathing gap below the navigation bar when aligning a question card to the top.
+    public static let topPadding: CGFloat = 12
+    /// Slack for layout rounding, bottom card padding, and the floating glass bar's soft edge.
+    /// Shared with `ReadingTracker.markSeen` so "seen" and "more below" never disagree by a few points.
+    public static let bottomTolerance: CGFloat = 16
+    /// A card whose top is already at or above `viewport.top + topLeadIn` is already the active
+    /// reading card, so "Next" moves past it even when the card is taller than the screen.
+    private static let topLeadIn: CGFloat = 24
+    /// Tolerance around `viewport.top + topPadding` to treat a card as already top-aligned.
+    private static let alignedTolerance: CGFloat = 8
 
-    /// The target of "Next": the first question whose bottom is below the visible area, or `nil` when
-    /// every question has been reached (or there is nothing to go through).
-    ///
-    /// A question that fits on screen is lined up with the bottom edge, so that all of it shows. One
-    /// taller than the screen is shown from its top first; once its top is at the edge, the next press
-    /// shows its bottom, and only then does "Next" move on.
-    public static func next(in viewport: Viewport, count: Int, margin: CGFloat = 16) -> Target? {
+    /// The target of "Next" when no interaction anchor is active (fresh open or after manual scroll).
+    public static func next(in viewport: Viewport, count: Int, hasReachedEnd: Bool = true) -> Target? {
         guard count > 1 else { return nil }
         for question in 0..<count {
             guard let frame = viewport.cards[question] else { continue }
-            if frame.maxY <= viewport.bottom + tolerance { continue }
-            return lead(to: question, frame, in: viewport, margin: margin)
+            if frame.minY <= viewport.top + topLeadIn { continue }
+            if frame.maxY <= viewport.bottom + bottomTolerance { continue }
+            return Target(question: question, anchor: .top)
+        }
+        if !hasReachedEnd,
+           let last = viewport.cards[count - 1],
+           last.maxY > viewport.bottom + bottomTolerance {
+            return Target(question: count - 1, anchor: .bottom, flash: false)
         }
         return nil
     }
 
-    /// The target of "Next" for a person typing in `question`: the question after it, wherever it is.
+    /// The target of "Next" when the user's current question anchor is known (e.g. option tapped,
+    /// text typed or focused, attachment changed, or previous "Next" landing).
     ///
-    /// The position cannot say where a person is while the keyboard hides half the screen, and the card
-    /// typed in reaches down to the bar, a point or two below its edge. The keyboard can: it is in
-    /// `question`. The target is brought into view as `next(in:count:margin:)` does (all of it when it
-    /// fits, a taller one from its top and then from its bottom); one that is all on screen is not
-    /// scrolled, only pointed at (`Anchor.stay`), as the popup's "next" does. `nil` when `question` is
-    /// the last one, or the place of the one after it is not known.
-    public static func next(after question: Int, in viewport: Viewport, count: Int, margin: CGFloat = 16) -> Target? {
+    /// Always advances strictly past `question` (never bounces back to `question`), except when
+    /// `question` is an unanswered tall last question whose bottom still blocks "Send".
+    public static func next(
+        after question: Int,
+        in viewport: Viewport,
+        count: Int,
+        hasReachedEnd: Bool = true
+    ) -> Target? {
+        guard count > 1, (0..<count).contains(question) else { return nil }
         let target = question + 1
-        guard count > 1, (0..<count).contains(question), target < count, let frame = viewport.cards[target] else { return nil }
-        let belowTheTop = frame.minY >= viewport.top - tolerance
-        let aboveTheBottom = frame.maxY <= viewport.bottom + tolerance
-        if belowTheTop, aboveTheBottom { return Target(question: target, anchor: .stay) }
-        // Its bottom is on screen and its top is cut off: show it from the top.
-        if aboveTheBottom { return Target(question: target, anchor: .top) }
-        return lead(to: target, frame, in: viewport, margin: margin)
+        if target < count {
+            guard let frame = viewport.cards[target] else { return nil }
+            let alreadyTopAligned = abs(frame.minY - (viewport.top + topPadding)) <= alignedTolerance
+            let bottomVisible = frame.maxY <= viewport.bottom + bottomTolerance
+            return Target(question: target, anchor: alreadyTopAligned && bottomVisible ? .stay : .top)
+        }
+        if !hasReachedEnd,
+           let last = viewport.cards[question],
+           last.maxY > viewport.bottom + bottomTolerance {
+            return Target(question: question, anchor: .bottom, flash: false)
+        }
+        return nil
     }
 
-    /// How to bring a question whose bottom is below the visible area into view: all of it, lined up
-    /// with the bottom, when it fits; else its top, and once the top is at the edge its bottom.
-    private static func lead(to question: Int, _ frame: CGRect, in viewport: Viewport, margin: CGFloat) -> Target {
-        if fits(frame, in: viewport, margin: margin) { return Target(question: question, anchor: .bottom) }
-        return Target(question: question, anchor: frame.minY > viewport.top + tolerance ? .top : .bottom)
-    }
-
-    /// How to bring a given question into view (to point at it, as the hint of a select-only form
-    /// does), or `nil` when all of it is on screen already or it is not known where it is.
+    /// Whether the secondary "Next" (⌄) button beside "Send" should be shown.
     ///
-    /// A question above the screen is shown from its top; one below it from its bottom when it fits.
-    public static func reveal(_ question: Int, in viewport: Viewport, margin: CGFloat = 16) -> Target? {
-        guard let frame = viewport.cards[question] else { return nil }
-        let onScreen = frame.minY >= viewport.top - tolerance && frame.maxY <= viewport.bottom + tolerance
-        if onScreen { return nil }
-        if frame.minY < viewport.top - tolerance { return Target(question: question, anchor: .top) }
-        return Target(question: question, anchor: fits(frame, in: viewport, margin: margin) ? .bottom : .top)
+    /// True only when the anchor is not already on the last question AND at least one subsequent
+    /// question extends below the visible area.
+    public static func hasMoreBelow(in viewport: Viewport, count: Int, anchor: Int?) -> Bool {
+        guard count > 1 else { return false }
+        if let anchor {
+            guard (0..<count).contains(anchor), anchor < count - 1 else { return false }
+            return ((anchor + 1)..<count).contains { index in
+                guard let frame = viewport.cards[index] else { return false }
+                return frame.maxY > viewport.bottom + bottomTolerance
+            }
+        }
+        return next(in: viewport, count: count, hasReachedEnd: true) != nil
     }
 
-    /// Whether the whole question fits in the visible area, with a gap below it.
-    private static func fits(_ frame: CGRect, in viewport: Viewport, margin: CGFloat) -> Bool {
-        frame.height <= viewport.height - margin
+    /// How to bring a given question into view (e.g. the select-only "Every question needs a
+    /// selection" hint), or `nil` when all of it is already visible on screen.
+    public static func reveal(_ question: Int, in viewport: Viewport) -> Target? {
+        guard let frame = viewport.cards[question] else { return nil }
+        let onScreen = frame.minY >= viewport.top - 1 && frame.maxY <= viewport.bottom + bottomTolerance
+        if onScreen { return nil }
+        return Target(question: question, anchor: .top)
     }
 }

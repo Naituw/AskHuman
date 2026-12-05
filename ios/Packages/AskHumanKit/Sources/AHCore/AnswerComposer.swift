@@ -32,6 +32,11 @@ public final class AnswerComposer {
     /// UIKit's live marked range is part of the open reply, even before its text reaches the draft.
     public var replyHasMarkedText = false
     public var isSending = false
+    /// Most recently edited question (option toggled, text changed, attachment added/removed, or
+    /// todo picked) and a monotonic counter so repeated edits on the same question still refresh
+    /// the navigation anchor after scrolling away.
+    public private(set) var lastEditedQuestion: Int?
+    public private(set) var editSerial = 0
     private var attachmentPreparations: Set<UUID> = []
     private var preparationStates: [Int: AttachmentPreparationState] = [:]
     public var isPreparingAttachments: Bool { !attachmentPreparations.isEmpty }
@@ -216,6 +221,7 @@ public final class AnswerComposer {
             else if let end = queueEndOption, option != end { selected.removeAll { $0 == end } }
         }
         answers[question].selected = selected
+        noteEdit(question: question)
         changed()
     }
 
@@ -225,6 +231,10 @@ public final class AnswerComposer {
 
     /// Replaces picked todos in queue order. Picking a task clears the end choice of a live queue (What's next, Stop).
     public func setTodoIds(_ ids: [String]) {
+        applyTodoIds(ids, recordEdit: true)
+    }
+
+    private func applyTodoIds(_ ids: [String], recordEdit: Bool) {
         guard !selectOnly else { return }
         let ids = Array(ids.prefix(ask.listsTodoQueue && single ? 1 : Wire.maxPickedTodos))
         guard ids != todoIds else { return }
@@ -233,12 +243,15 @@ public final class AnswerComposer {
             if single { answers[0].selected = [] }
             else if let end = queueEndOption { answers[0].selected.removeAll { $0 == end } }
         }
+        if recordEdit, questionCount > 0 {
+            noteEdit(question: ask.listsTodoQueue ? 0 : questionCount - 1)
+        }
         changed()
     }
 
     /// Lets go of the picked todos that are no longer in the queue (somebody finished or removed them).
     public func keepTodos(in available: Set<String>) {
-        setTodoIds(todoIds.filter(available.contains))
+        applyTodoIds(todoIds.filter(available.contains), recordEdit: false)
     }
 
     /// A live queue (What's next, Stop) with the whole queue listed: the options the question carries for queue
@@ -260,6 +273,7 @@ public final class AnswerComposer {
     public func setText(_ text: String, question: Int) {
         guard answers.indices.contains(question), !selectOnly, answers[question].text != text else { return }
         answers[question].text = String(text.prefix(Wire.maxAnswerTextChars))
+        noteEdit(question: question)
         changed()
     }
 
@@ -286,6 +300,7 @@ public final class AnswerComposer {
         let name = AttachmentNames.unique(name, among: answers.flatMap { $0.attachments.map(\.name) })
         let attachment = DraftAttachment(id: id, name: name, mime: mime, size: data.count, isImage: isImage, localName: localName)
         answers[question].attachments.append(attachment)
+        noteEdit(question: question)
         changed()
         return attachment
     }
@@ -295,7 +310,14 @@ public final class AnswerComposer {
               let at = answers[question].attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = answers[question].attachments.remove(at: at)
         try? FileManager.default.removeItem(at: url(of: removed))
+        noteEdit(question: question)
         changed()
+    }
+
+    private func noteEdit(question: Int) {
+        guard answers.indices.contains(question) else { return }
+        lastEditedQuestion = question
+        editSerial += 1
     }
 
     public func url(of attachment: DraftAttachment) -> URL {
