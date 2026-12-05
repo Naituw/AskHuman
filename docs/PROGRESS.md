@@ -3,6 +3,21 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
+## 待调研后实施：新版 Codex Desktop（`ChatGPT.app >= 26.1117.31558`）免 `ipc.sock` 创建任务（[#33](https://github.com/Naituw/AskHuman/issues/33) 方案 A）
+
+2026-12-05 查明 `ChatGPT.app` 从 `26.1117.31558` 起移除了 `IpcRouterManager`（`~/.codex/ipc/ipc.sock`，上游见 `openai/codex#64378`、`#63037`）；已先合入轻止血修复 `bd440335`（探测无旧 IPC 时报 `appIpcUnavailable` 自动回退 CLI，新建前做 IPC 预检杜绝空线程；另在 `b7a22181` 修好 `agents/codex_cli.rs` 的 Unix WebSocket 帧格式）。
+
+针对「不改 `CODEX_CLI_PATH`、不改 `app.asar` 仍给 Codex Desktop 创建任务」，已通过源码排查并在本机 `ChatGPT.app 26.1120.50957` 上用 `gpt-6-luna` 完成 1 条真实会话的最小实证（`01a2455f-685a-7812-9f42-4b1edde2ed9a`），确认**方案 A 通路成立**：
+- 流程：临时 stdio `app-server` 调 `thread/start(ephemeral:false)` → `thread/name/set`（强制落盘空线程）→ `thread/settings/update`（写入 model / effort / serviceTier / YOLO / collaborationMode）→ **关闭创建进程释放线程** → 独立未加载该线程的进程调 `thread/queue/add(threadId, clientUserMessageId, input)` → `open -a ChatGPT.app codex://threads/<id>`（走普通可见 UI 路由，不走无头 `threads/wake`）。
+- 实证结果：入队后、打开前 0 回合；打开深链后 +1.09s 由 Desktop 自身 `app-server` 立刻触发 `turn_trigger: "queue"`，+9.66s 完成；rollout 具备完整 `<app-context>`（Desktop 一等会话），`model=gpt-6-luna`、`effort=low`、`service_tier=priority`(Fast)、`approval_policy=never`、`sandbox_policy=danger-full-access` 与 `client_id` 全部原样保留，且 AskHuman 自己的 `~/.codex/hooks.json` 生命周期 Hook 自动捕获会话状态与回合完成。
+
+用户 2026-12-05 定案：先记在 `PROGRESS.md`，后续按方案 A 实施；**动手实现前先逐项调研清楚以下问题**：
+- [ ] **标题策略**：`thread/name/set` 落盘时写什么初始标题（临时摘要 vs 明确标题），以及重试续接时如何保证不覆盖用户手动改名；确认队列启动是否永远不触发桌面自动标题。
+- [ ] **队列回执、关联与边界**：区分 `queued` / `started` / `completed` 回执，基于 rollout 的 `client_id` 做精确确认与防重发；验证 `ChatGPT.app` 未运行时的**冷启动**打开耗时与可靠性，以及冷启动单导航槽下连续批量建任务的冲突处理。
+- [ ] **非 YOLO 默认权限与审批协同**：实测默认权限（非 YOLO）下走方案 A 创建的任务，验证 ChatGPT.app 桌面审批弹窗与 AskHuman `PermissionRequest` Hook 的实际触发与共存表现。
+- [ ] **附件**：实测本地图片 `localImage` 经 `thread/queue/add` 快照投递，以及非图片文件路径在默认权限与 YOLO 下的可读性。
+- [ ] **旧版兼容与能力路由**：当 `ipc.sock` 仍存在（旧版或上游恢复）时如何选择通路；无 `ipc.sock` 时，是否顺带用 `thread/queue/add` 支持桌面会话的「空闲续聊」，以及如何确保运行中会话不因旧 `is_desktop_session` 判定被误拦成 `desktopDisconnected`（从而正常使用现有 `PreToolUse` Hook 插话）。
+
 ## 待验收：留言（Agent 发来的、不阻塞的消息，`--async`）——已随 v0.18.3 作为实验开关（默认关闭）发布，一部分真实环境没验
 
 2026-11-28 用户提出让 Agent 能发一条不需要回答的「留言」：弹窗与手机上画成「无需回复」的卡，点「已收到」收起（关掉弹窗窗口也算已读），有疑问就在卡里回复，回复作为插话送到 Agent（Agent 在工作 → 下次调用工具前；卡在别的请求上 → 并进那个请求的答案；已空闲且有续聊通道 → 确认后「唤醒」）；Cursor 的待阅汇报并入。经 8 轮问答定稿：需求 [`docs/specs/agent-notes.md`](specs/agent-notes.md)，计划 [`docs/plans/agent-notes.md`](plans/agent-notes.md)，界面稿 `docs/assets/agent-notes/`，浏览器原型 `src/prototype/`（见 `docs/development.md`）。
