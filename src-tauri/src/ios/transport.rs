@@ -1022,4 +1022,344 @@ mod tests {
         );
         drop(tx);
     }
+
+    #[tokio::test]
+    #[ignore]
+    async fn real_retained_pairing_topics() {
+        use rumqttc::{AsyncClient, Event, Incoming, Packet, QoS, SubscribeReasonCode};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let real_from =
+            std::env::var("AH_E2E_REAL_FROM").expect("set AH_E2E_REAL_FROM to configured home");
+        let bin = std::env::var("AH_E2E_BIN").expect("set AH_E2E_BIN to AskHuman binary");
+
+        let mut cmd = std::process::Command::new(&bin);
+        if real_from == "system" {
+            cmd.args(["--instance", "system", "channel", "ios", "export"])
+                .env_remove("ASKHUMAN_HOME");
+        } else {
+            cmd.args(["channel", "ios", "export"])
+                .env("ASKHUMAN_HOME", &real_from);
+        }
+        let output = cmd.output().expect("run AskHuman channel ios export");
+        assert!(
+            output.status.success(),
+            "export failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exported = String::from_utf8(output.stdout).expect("utf8 export");
+        let conn = crate::ios::connstr::Connection::decode(exported.trim())
+            .expect("decode exported ahconn1 connection string");
+        drop(exported);
+
+        async fn connect_raw(
+            conn: &crate::ios::connstr::Connection,
+            via: Via,
+            client_id: String,
+        ) -> (AsyncClient, rumqttc::EventLoop, bool) {
+            let params = ConnectParams {
+                host: conn.host.clone(),
+                tls_port: conn.port,
+                wss_port: conn.ws_port,
+                username: conn.username.clone(),
+                password: conn.password.clone(),
+                client_id,
+                will: Will {
+                    topic: format!("ah/{}/p/probe-will", conn.username),
+                    payload: Vec::new(),
+                    retain: false,
+                },
+                prefer: None,
+                insecure_local: false,
+            };
+            let opts = build_options(&params, via);
+            let (client, mut el) = AsyncClient::new(opts, 128);
+            let session_present = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    match el.poll().await {
+                        Ok(Event::Incoming(Packet::ConnAck(ack))) => {
+                            assert_eq!(ack.code, rumqttc::ConnectReturnCode::Success);
+                            return ack.session_present;
+                        }
+                        Ok(_) => {}
+                        Err(e) => panic!("connect_raw({via:?}) failed: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("CONNACK timeout");
+            (client, el, session_present)
+        }
+
+        async fn publish_wait(
+            client: &AsyncClient,
+            el: &mut rumqttc::EventLoop,
+            topic: &str,
+            payload: Vec<u8>,
+            retain: bool,
+        ) {
+            client
+                .publish(topic, QoS::AtLeastOnce, retain, payload)
+                .await
+                .expect("enqueue publish");
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    match el.poll().await {
+                        Ok(Event::Incoming(Packet::PubAck(_))) => return,
+                        Ok(_) => {}
+                        Err(e) => panic!("publish_wait failed: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("PUBACK timeout");
+        }
+
+        async fn subscribe_wait(
+            client: &AsyncClient,
+            el: &mut rumqttc::EventLoop,
+            filter: &str,
+            collected: &mut Vec<(String, Vec<u8>, bool)>,
+        ) {
+            client
+                .subscribe(filter, QoS::AtLeastOnce)
+                .await
+                .expect("enqueue subscribe");
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    match el.poll().await {
+                        Ok(Event::Incoming(Packet::SubAck(ack))) => {
+                            assert!(
+                                ack.return_codes
+                                    .iter()
+                                    .all(|c| !matches!(c, SubscribeReasonCode::Failure)),
+                                "SUBACK failure for {filter}: {:?}",
+                                ack.return_codes
+                            );
+                            return;
+                        }
+                        Ok(Event::Incoming(Incoming::Publish(p))) => {
+                            collected.push((p.topic, p.payload.to_vec(), p.retain));
+                        }
+                        Ok(_) => {}
+                        Err(e) => panic!("subscribe_wait failed: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("SUBACK timeout");
+        }
+
+        async fn collect_until(
+            el: &mut rumqttc::EventLoop,
+            collected: &mut Vec<(String, Vec<u8>, bool)>,
+            window: Duration,
+            done: impl Fn(&[(String, Vec<u8>, bool)]) -> bool,
+        ) {
+            let deadline = tokio::time::Instant::now() + window;
+            while !done(collected) {
+                let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+                    break;
+                };
+                match tokio::time::timeout(rem, el.poll()).await {
+                    Ok(Ok(Event::Incoming(Incoming::Publish(p)))) => {
+                        collected.push((p.topic, p.payload.to_vec(), p.retain));
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => panic!("collect_until poll error: {e}"),
+                    Err(_) => break,
+                }
+            }
+        }
+
+        for via in [Via::Tls, Via::Wss] {
+            let started = std::time::Instant::now();
+            let nonce = crate::ios::crypto::b64u(&crate::ios::crypto::random_bytes::<6>());
+            let ticket = format!("probe-{nonce}");
+            let base = format!("ah/{}/p/{ticket}", conn.username);
+            let mut created_leaves: BTreeSet<String> = BTreeSet::new();
+
+            let req_a = format!("{base}/req/claimA");
+            let req_b = format!("{base}/req/claimB");
+            let res_a = format!("{base}/res/claimA");
+            let done_a = format!("{base}/done/claimA");
+
+            // 1. Offline-reader retained writes + overwrite.
+            let (w_client, mut w_el, sp_w) =
+                connect_raw(&conn, via, format!("ah-probe-w-{nonce}")).await;
+            assert!(!sp_w, "clean session expected");
+            for (t, v) in [
+                (&req_a, b"v1".to_vec()),
+                (&req_b, b"b".to_vec()),
+                (&req_a, b"v2".to_vec()),
+                (&res_a, b"accept".to_vec()),
+                (&done_a, b"done".to_vec()),
+            ] {
+                created_leaves.insert(t.clone());
+                publish_wait(&w_client, &mut w_el, t, v, true).await;
+            }
+            let _ = w_client.disconnect().await;
+
+            // 2. Late clean reader subscribes with single wildcard filter p/{ticket}/+/+.
+            let r_id = format!("ah-probe-r-{nonce}");
+            let (r_client, mut r_el, sp_r1) = connect_raw(&conn, via, r_id.clone()).await;
+            assert!(!sp_r1, "clean session expected");
+            let mut got = Vec::new();
+            subscribe_wait(&r_client, &mut r_el, &format!("{base}/+/+"), &mut got).await;
+            let expected: BTreeMap<String, Vec<u8>> = [
+                (req_a.clone(), b"v2".to_vec()),
+                (req_b.clone(), b"b".to_vec()),
+                (res_a.clone(), b"accept".to_vec()),
+                (done_a.clone(), b"done".to_vec()),
+            ]
+            .into_iter()
+            .collect();
+            collect_until(&mut r_el, &mut got, Duration::from_secs(5), |items| {
+                let seen: BTreeMap<_, _> = items
+                    .iter()
+                    .filter(|(_, _, r)| *r)
+                    .map(|(t, p, _)| (t.clone(), p.clone()))
+                    .collect();
+                seen == expected
+            })
+            .await;
+            let seen_retained: BTreeMap<_, _> = got
+                .iter()
+                .filter(|(_, _, r)| *r)
+                .map(|(t, p, _)| (t.clone(), p.clone()))
+                .collect();
+            assert_eq!(
+                seen_retained, expected,
+                "{via:?}: single-filter replay mismatch"
+            );
+
+            // 3. Delete req_a with zero-byte retained publish while subscribed, verify live empty + fresh absence.
+            let mut live_empty = Vec::new();
+            publish_wait(&r_client, &mut r_el, &req_a, Vec::new(), true).await;
+            collect_until(
+                &mut r_el,
+                &mut live_empty,
+                Duration::from_secs(2),
+                |items| items.iter().any(|(t, p, _)| t == &req_a && p.is_empty()),
+            )
+            .await;
+            let _ = r_client.disconnect().await;
+
+            let (r2_client, mut r2_el, sp_r2) = connect_raw(&conn, via, r_id.clone()).await;
+            assert!(
+                !sp_r2,
+                "clean session reconnect must have sessionPresent=false"
+            );
+            let mut got2 = Vec::new();
+            subscribe_wait(&r2_client, &mut r2_el, &format!("{base}/+/+"), &mut got2).await;
+            let expected2: BTreeMap<String, Vec<u8>> = [
+                (req_b.clone(), b"b".to_vec()),
+                (res_a.clone(), b"accept".to_vec()),
+                (done_a.clone(), b"done".to_vec()),
+            ]
+            .into_iter()
+            .collect();
+            collect_until(&mut r2_el, &mut got2, Duration::from_secs(3), |items| {
+                let seen: BTreeMap<_, _> = items
+                    .iter()
+                    .filter(|(_, _, r)| *r)
+                    .map(|(t, p, _)| (t.clone(), p.clone()))
+                    .collect();
+                seen == expected2
+            })
+            .await;
+            let seen2: BTreeMap<_, _> = got2
+                .iter()
+                .filter(|(_, _, r)| *r)
+                .map(|(t, p, _)| (t.clone(), p.clone()))
+                .collect();
+            assert_eq!(
+                seen2, expected2,
+                "{via:?}: cleared leaf reappeared or sibling lost"
+            );
+            let _ = r2_client.disconnect().await;
+
+            // 4. Capacity lower bound: 24 leaves (8 claims x 3 phases) + 16 KiB pairing envelope.
+            let (c_client, mut c_el, _) =
+                connect_raw(&conn, via, format!("ah-probe-c-{nonce}")).await;
+            let mut cap_expected: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            for i in 0..8 {
+                for phase in ["req", "res", "done"] {
+                    let leaf = format!("{base}/{phase}/cap{i}");
+                    let val = format!("payload-{phase}-{i}").into_bytes();
+                    created_leaves.insert(leaf.clone());
+                    cap_expected.insert(leaf.clone(), val.clone());
+                    publish_wait(&c_client, &mut c_el, &leaf, val, true).await;
+                }
+            }
+            let big_leaf = format!("{base}/req/big16k");
+            let big_payload = vec![0x5Au8; 16 * 1024];
+            created_leaves.insert(big_leaf.clone());
+            cap_expected.insert(big_leaf.clone(), big_payload.clone());
+            publish_wait(&c_client, &mut c_el, &big_leaf, big_payload.clone(), true).await;
+            let _ = c_client.disconnect().await;
+
+            let (v_client, mut v_el, _) =
+                connect_raw(&conn, via, format!("ah-probe-v-{nonce}")).await;
+            let mut cap_got = Vec::new();
+            subscribe_wait(&v_client, &mut v_el, &format!("{base}/+/+"), &mut cap_got).await;
+            collect_until(&mut v_el, &mut cap_got, Duration::from_secs(6), |items| {
+                let seen: BTreeMap<_, _> = items
+                    .iter()
+                    .filter(|(_, _, r)| *r)
+                    .map(|(t, p, _)| (t.clone(), p.clone()))
+                    .collect();
+                cap_expected.iter().all(|(k, v)| seen.get(k) == Some(v))
+            })
+            .await;
+            let cap_seen: BTreeMap<_, _> = cap_got
+                .iter()
+                .filter(|(_, _, r)| *r)
+                .map(|(t, p, _)| (t.clone(), p.clone()))
+                .collect();
+            for (k, v) in &cap_expected {
+                assert_eq!(
+                    cap_seen.get(k),
+                    Some(v),
+                    "{via:?}: capacity leaf mismatch for {k}"
+                );
+            }
+
+            // 5. Guaranteed cleanup: tombstone every created leaf and verify empty subtree.
+            for leaf in &created_leaves {
+                publish_wait(&v_client, &mut v_el, leaf, Vec::new(), true).await;
+            }
+            let _ = v_client.disconnect().await;
+
+            let (z_client, mut z_el, _) =
+                connect_raw(&conn, via, format!("ah-probe-z-{nonce}")).await;
+            let mut leftovers = Vec::new();
+            subscribe_wait(&z_client, &mut z_el, &format!("{base}/+/+"), &mut leftovers).await;
+            let ctrl_topic = format!("{base}/req/ctrl");
+            publish_wait(&z_client, &mut z_el, &ctrl_topic, b"ok".to_vec(), false).await;
+            collect_until(&mut z_el, &mut leftovers, Duration::from_secs(2), |items| {
+                items
+                    .iter()
+                    .any(|(t, p, r)| t == &ctrl_topic && p == b"ok" && !*r)
+            })
+            .await;
+            let retained_leftovers: Vec<_> = leftovers
+                .iter()
+                .filter(|(_, p, r)| *r && !p.is_empty())
+                .map(|(t, _, _)| t.clone())
+                .collect();
+            let _ = z_client.disconnect().await;
+            assert!(
+                retained_leftovers.is_empty(),
+                "{via:?}: retained leftovers after cleanup: {retained_leftovers:?}"
+            );
+
+            eprintln!(
+                "real_retained_pairing_topics PASS via={via:?} leaves_verified={} big_bytes={} elapsed_ms={}",
+                cap_expected.len(),
+                big_payload.len(),
+                started.elapsed().as_millis()
+            );
+        }
+    }
 }
