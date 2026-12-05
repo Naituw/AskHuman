@@ -1,5 +1,7 @@
 # 需求：Mac 互通（弹窗网）
 
+> **⚠️ 已被取代（2026-12-05）**：本文为早期「弹窗网」方案，已被更完整的 **Mac Multiplex（多 Mac 桌面互联与中控）** 架构规格取代，请以 [`docs/specs/mac-multiplex.md`](mac-multiplex.md) 与实现计划 [`docs/plans/mac-multiplex.md`](../plans/mac-multiplex.md) 为准。
+
 > 状态：2026-10-27 起草，**同日评审通过**（结论见 §14、§17）；**等并行需求 `ios-alert-timing` 合并后开工**
 > 关联计划：`docs/plans/mac-mesh.md`（决策编号 M1–M12 均指本文 §3）
 > 前置资料：`docs/specs/ios-channel.md`（Gateway、线协议、配对、端到端加密、流量与成本口径）、`docs/plans/ios-channel.md` §3（线协议 v1）、`docs/plans/im-channel-activation.md`（渠道自动激活）、`docs/specs/popup-request-inbox.md` 与 `docs/specs/popup-inbox-collapse.md`（合并作答窗口、稍后答）

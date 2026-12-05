@@ -53,3 +53,16 @@ While a Mac cannot be reached, "Send" on a request page is dimmed (nothing is qu
 - Live watching only works while the app is in the foreground and stops in the background.
 - Codex Desktop chats accept additions while running and new messages while idle, including images and files, with the chat's existing settings; Desktop must stay connected on the Mac. Success means the app accepted the message, not that the model read it, and it cannot be withdrawn. If delivery is uncertain, inspect the original chat before choosing **I checked the original chat** (this prompt needs an updated phone app). Codex has no "failed" state, so there is no "failed" push for it.
 - Withdrawing a queued message gives back the text only, not the attachments you had picked.
+
+## Linking Multiple Macs (Multi-Device Interconnect: iOS & Mac)
+
+When two or more Macs (for example, your home Mac and work Mac) share the **same MQTT broker account**, you can link them directly under **Settings → Channels → Multi-Device Interconnect (iOS & Mac)** — even with zero iPhones paired:
+
+1. **Create a 24h invite**: On Mac A, click **Create 24h Invite** (or run `AskHuman channel ios mac invite`) and share the one-time `ahmac1.…` code with Mac B. Invites are owned by the background daemon and stay valid even if you close Settings.
+2. **Join and verify the 6-digit code**: On Mac B, paste the invite code under **Join another Mac** (or run `AskHuman channel ios mac join -`, which reads the code without echoing it). Both Macs derive the same 6-digit check code.
+3. **Approve**: On Mac A (in Settings, on the local approval popup, on your paired iPhone, or via `AskHuman channel ios mac approve <id>`), verify the 6-digit check code and approve the link.
+4. **Daily workflow**:
+   - **Unified Popup Inbox**: Questions, Permission/Stop confirmations, Agent Notes, and Away Reports from linked Macs appear in the same inbox with Mac badges, read-only attachment preview, and remote project todos.
+   - **Agents Console & New Task**: The Console defaults to **All Macs**, with live Watch, paginated remote transcripts, Interject, New Task (loading the target Mac's workspaces, models, and Skills), and cross-Mac Away/Mute.
+   - **Pause Remote Popups**: Pause or resume passive popups per Mac (or for all Macs) from Settings, the menu-bar tray **Macs** submenu, or `AskHuman channel ios mac pause <name>` while keeping active Console control available.
+   - **Presence-aware phone push suppression**: While you are actively using any linked, non-paused Mac that received the request, Origin holds off redundant iPhone push notifications and resumes normal push timing once you step away or pause.
