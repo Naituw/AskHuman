@@ -5,6 +5,11 @@ import AHCore
 /// UIKit entry points SwiftUI has no equivalent for: the APNs token callbacks and the notification
 /// center delegate (taps, and foreground presentation).
 final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard WideBlockOrientation.isCompactPhone(window) else { return .all }
+        return WideBlockOrientation.allowsLandscape ? .allButUpsideDown : .portrait
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
@@ -53,5 +58,44 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             ? NotificationHint(title: content.title, subtitle: content.subtitle, body: content.body)
             : nil
         AppEnvironment.current?.store.openNotification(macId: mac, rid: rid, kind: kind, hint: hint)
+    }
+}
+
+/// The app has one scene. Only the phone reader changes its orientation policy.
+@MainActor
+enum WideBlockOrientation {
+    private(set) static var allowsLandscape = false
+
+    private static var scene: UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.keyWindow != nil }
+    }
+
+    static func isCompactPhone(_ window: UIWindow?) -> Bool {
+        let traits = window?.traitCollection
+        return UIDevice.current.userInterfaceIdiom == .phone &&
+            !(traits?.horizontalSizeClass == .regular && traits?.verticalSizeClass == .regular)
+    }
+
+    static func setReaderOpen(_ open: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        allowsLandscape = open
+        guard let scene else { return }
+        updateControllers(in: scene)
+        if isCompactPhone(scene.keyWindow) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: open ? .allButUpsideDown : .portrait))
+        }
+    }
+
+    static func rotate() {
+        guard let scene, isCompactPhone(scene.keyWindow) else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: scene.effectiveGeometry.interfaceOrientation.isLandscape ? .portrait : .landscape))
+    }
+
+    private static func updateControllers(in scene: UIWindowScene) {
+        var controller = scene.keyWindow?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
     }
 }

@@ -66,6 +66,7 @@ struct WebMarkdownView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(WideBlockPresentation())
     }
 
     private func settle() {

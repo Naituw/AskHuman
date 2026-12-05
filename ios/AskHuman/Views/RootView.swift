@@ -12,6 +12,7 @@ struct RootView: View {
     let leftoverPairings: Int
     @State private var presentation = TabPresentation()
     @State private var links = LinkPresenter()
+    @State private var wideBlocks = WideBlockPresenter()
     @State private var askAboutLeftovers: Bool
     @State private var arrivalFullscreenFixture = false
     @State private var showedArrivalFixture = false
@@ -33,8 +34,11 @@ struct RootView: View {
     @ViewBuilder
     var body: some View {
         @Bindable var presentation = presentation
+        @Bindable var wideBlocks = wideBlocks
         tabsWithBanner
         .environment(links)
+        .environment(wideBlocks)
+        .fullScreenCover(item: $wideBlocks.item) { WideBlockViewer(item: $0) }
         .background { rootBackground }
         #if DEBUG
         .overlay(alignment: .topLeading) {
@@ -131,6 +135,7 @@ struct RootView: View {
                     .environment(store)
                     .environment(push)
                     .environment(links)
+                    .environment(wideBlocks)
                     .environment(\.launchOptions, launch)
             } overlay: {
                 rootBanner.environment(store)

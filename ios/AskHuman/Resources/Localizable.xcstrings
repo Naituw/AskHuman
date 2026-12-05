@@ -771,6 +771,26 @@
         }
       }
     },
+    "%lld × %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 列 × %lld 行"
+          }
+        }
+      }
+    },
+    "%lld%% left" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剩余 %lld%%"
+          }
+        }
+      }
+    },
     "%lld." : {
       "shouldTranslate" : false
     },
@@ -1700,6 +1720,16 @@
         }
       }
     },
+    "Card" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "卡片"
+          }
+        }
+      }
+    },
     "Change the filter to see the others." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1866,6 +1896,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 秒后关闭"
+          }
+        }
+      }
+    },
+    "Code" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码"
           }
         }
       }
@@ -2040,6 +2080,26 @@
         }
       }
     },
+    "Context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下文"
+          }
+        }
+      }
+    },
+    "Copied" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制"
+          }
+        }
+      }
+    },
     "Copy" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2066,6 +2126,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制诊断信息"
+          }
+        }
+      }
+    },
+    "Copy table" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制表格"
           }
         }
       }
@@ -2286,6 +2356,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已复制诊断信息"
+          }
+        }
+      }
+    },
+    "Diagram" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图表"
           }
         }
       }
@@ -2610,6 +2690,16 @@
         }
       }
     },
+    "Estimated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "估算"
+          }
+        }
+      }
+    },
     "Every %lld GB" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2720,6 +2810,16 @@
         }
       }
     },
+    "Fast" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速"
+          }
+        }
+      }
+    },
     "Fast is quicker, but uses more of your allowance. It starts off for each new task." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2816,6 +2916,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "即将完成"
+          }
+        }
+      }
+    },
+    "Fit to width" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适应宽度"
           }
         }
       }
@@ -3336,6 +3446,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最高"
+          }
+        }
+      }
+    },
+    "Max Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Max 模式"
           }
         }
       }
@@ -4829,6 +4949,16 @@
         }
       }
     },
+    "Reasoning" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推理强度"
+          }
+        }
+      }
+    },
     "Received" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5029,6 +5159,16 @@
         }
       }
     },
+    "Reported %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上报于 %@"
+          }
+        }
+      }
+    },
     "Request unavailable" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5095,6 +5235,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试取消"
+          }
+        }
+      }
+    },
+    "Rotate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旋转"
           }
         }
       }
@@ -5389,6 +5539,26 @@
         }
       }
     },
+    "Session ID" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话 ID"
+          }
+        }
+      }
+    },
+    "Session Info" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话信息"
+          }
+        }
+      }
+    },
     "Session ended" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5525,6 +5695,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "来源"
+          }
+        }
+      }
+    },
+    "Speed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "速度"
+          }
+        }
+      }
+    },
+    "Standard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标准"
           }
         }
       }
@@ -5725,6 +5915,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在同步…"
+          }
+        }
+      }
+    },
+    "Table" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表格"
           }
         }
       }
@@ -7237,6 +7437,16 @@
         }
       }
     },
+    "View Live Agent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 Agent 实时状态"
+          }
+        }
+      }
+    },
     "Waiting for Apple" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7463,6 +7673,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "工作目录"
+          }
+        }
+      }
+    },
+    "Wrap" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "换行"
           }
         }
       }
@@ -7706,6 +7926,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不到 1 分钟"
+          }
+        }
+      }
+    },
+    "mermaid.source" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Source"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "源码"
           }
         }
       }

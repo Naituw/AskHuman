@@ -20,6 +20,7 @@ struct WebPage: UIViewRepresentable {
     let onLink: (URL) -> Void
     /// The text was laid out for the first time.
     let onSettled: () -> Void
+    @Environment(\.expandMarkdownBlock) var onExpand
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
     /// The notes the page draws, and the passage a note is being written on (read by `WebMarkdownView`, so that a
@@ -29,7 +30,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "failed", "log", "selection", "noteTap", "notes",
+        "ready", "height", "rendered", "copy", "expand", "failed", "log", "selection", "noteTap", "notes",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -153,7 +154,7 @@ struct WebPage: UIViewRepresentable {
             if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize { return }
             drawn = (page.text, page.typeSize)
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit)})"
             // (Not the async variant: it traps when the script's result is `undefined`, as `render`'s is.)
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 if let error { self?.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -208,7 +209,7 @@ struct WebPage: UIViewRepresentable {
                     if animated { try? await Task.sleep(for: .milliseconds(450)) }
                 }
             }
-            webView.evaluateJavaScript(NotesPage.flash(id), completionHandler: nil)
+            _ = try? await webView.evaluateJavaScript(NotesPage.flash(id))
         }
 
         /// Where a note's passage starts, in points below the top of the page; `nil` when the page has no such passage.
@@ -267,6 +268,10 @@ struct WebPage: UIViewRepresentable {
                 report(body, settled: true)
             case "copy":
                 copy(body)
+            case "expand":
+                if let page, let item = WideBlockItem(message: body, limit: Self.copyLimit, pageText: page.text) {
+                    page.onExpand(item)
+                }
             case "failed":
                 fail("the page said so: \(body)")
             case "log":
@@ -378,6 +383,12 @@ enum WebStrings {
     static var words: String {
         let words: [String: String] = [
             "copy": String(localized: "Copy"),
+            "wrap": String(localized: "Wrap"),
+            "card": String(localized: "Card"),
+            "table": String(localized: "Table"),
+            "expand": String(localized: "Expand"),
+            "code": String(localized: "Code"),
+            "tableSize": String(localized: "%lld × %lld"),
             "showSource": String(localized: "Show Mermaid source"),
             "showDiagram": String(localized: "Show diagram"),
             "drawing": String(localized: "Rendering diagram…"),

@@ -49,8 +49,8 @@ PLURAL_EN = {
     ),
 }
 
-# This label is also used for traffic statistics, where Chinese uses a different verb.
-EN = {"note.received": "Received"}
+# Context-specific keys whose English label is shared with other controls.
+EN = {"note.received": "Received", "mermaid.source": "Source"}
 
 ZH = {
     "%lld questions will be cancelled.": "将取消 %lld 个提问。",
@@ -441,6 +441,16 @@ ZH = {
     "Forget all pairings?": "忘记所有配对？",
     # Markdown
     "Copy": "复制",
+    "Wrap": "换行",
+    "Card": "卡片",
+    "Table": "表格",
+    "Code": "代码",
+    "%lld × %lld": "%lld 列 × %lld 行",
+    "Diagram": "图表",
+    "mermaid.source": "源码",
+    "Fit to width": "适应宽度",
+    "Rotate": "旋转",
+    "Copy table": "复制表格",
     "Copy code": "复制代码",
     # Web Markdown (the words the page shows, same as the Mac popup's diagram notes)
     "Show Mermaid source": "查看 Mermaid 源码",

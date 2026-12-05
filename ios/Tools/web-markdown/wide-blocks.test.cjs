@@ -1,0 +1,228 @@
+// Run with node --test ios/Tools/web-markdown/wide-blocks.test.cjs after installing the repo's JS dependencies.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('jsdom');
+
+function page(t) {
+  const dir = path.resolve(__dirname, '../../AskHuman/Resources/WebMarkdown');
+  const dom = new JSDOM('<div id="content"></div>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const style = window.document.createElement('style');
+  style.textContent = fs.readFileSync(path.join(dir, 'style.css'), 'utf8');
+  window.document.head.appendChild(style);
+  const messages = [];
+  window.webkit = { messageHandlers: new Proxy({}, {
+    get: (_, name) => ({ postMessage: body => messages.push({ name, body }) })
+  }) };
+  const observers = [];
+  window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
+    observe(el) { this.targets.push(el); }
+    disconnect() { this.targets = []; }
+  };
+  for (const file of ['markdown-it.min.js', 'render.js', 'annotations.js', 'notes.js']) {
+    window.eval(fs.readFileSync(path.join(dir, file), 'utf8'));
+  }
+  const root = window.document.getElementById('content');
+  let width = 200;
+  // jsdom has no layout engine. Supply only the dimensions the renderer normally reads from WebKit.
+  Object.defineProperties(window.HTMLElement.prototype, {
+    clientWidth: { get() { return width; } },
+    scrollWidth: { get() {
+      if (this.matches('pre')) {
+        if (!root.matches('.measure-unwrapped') && this.parentElement.matches('.is-wrapped')) return width;
+        return this.textContent.trimEnd().length * 8;
+      }
+      return this.matches('.table-scroll') ? this.firstElementChild.tHead.rows[0].cells.length * 80 : width;
+    } }
+  });
+  window.HTMLTableCellElement.prototype.getBoundingClientRect = () => ({ width: 56 });
+  return { window, messages, root,
+    render: (source, blockLimit) => window.AH.render(source, { blockLimit, strings: { tableSize: '%lld 列 × %lld 行' } }),
+    resize(newWidth) {
+      width = newWidth;
+      observers.forEach(ro => ro.callback(ro.targets.map(target => ({ target, contentRect: { width } }))));
+    }
+  };
+}
+
+test('measures unwrapped code, preserves the mode on resize, and sends the original text', t => {
+  const { root, render, resize, messages } = page(t);
+  const long = 'A line of prose that wraps on a narrow phone.';
+  render(['```TeXt linenos', long, '```', '```swift', 'let a = 1', '```'].join('\n'));
+  const [prose, code] = root.querySelectorAll('.code-block');
+  assert.equal(prose.dataset.lang, 'text');
+  assert.equal(prose.dataset.defaultWrap, 'true');
+  assert.ok(prose.matches('.has-bar.is-wrapped'));
+  assert.equal(code.dataset.defaultWrap, 'false');
+  assert.ok(!code.matches('.has-bar'));
+  assert.ok(code.querySelector('.code-copy'));
+  const toggle = prose.querySelector('[aria-label="Wrap"]');
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  const pre = prose.querySelector('pre');
+  assert.ok(pre.matches('.fade-right'));
+  pre.scrollLeft = pre.scrollWidth - pre.clientWidth;
+  pre.dispatchEvent(new pre.ownerDocument.defaultView.Event('scroll'));
+  assert.ok(pre.matches('.fade-left:not(.fade-right)'));
+  prose.querySelector('[aria-label="Expand"]').click();
+  assert.equal(messages.at(-1).body.text, long + '\n');
+  assert.equal(messages.at(-1).body.wrapped, false);
+  resize(600);
+  assert.ok(!prose.matches('.has-bar'));
+  resize(200);
+  assert.ok(prose.matches('.has-bar:not(.is-wrapped)'));
+});
+
+test('card view and controls preserve text offsets, highlights and the original Markdown', t => {
+  const { root, render, resize, messages, window } = page(t);
+  const table = '| First | B | C |\n| --- | :---: | ---: |\n| `a\\|b` | **find me** | [site](https://example.org) |';
+  render(table);
+  const block = root.querySelector('.table-block');
+  assert.ok(block.matches('.has-bar.has-sticky-col:not(.is-card)'));
+  assert.equal(block.dataset.rows, '1');
+  assert.equal(block.dataset.cols, '3');
+  assert.equal(block.querySelector('.blk-bar span').textContent, '3 列 × 1 行');
+  const text = window.AHAnnotations.textOf(root);
+  assert.ok(!text.includes('列') && !text.includes('Expand'));
+  const cell = block.querySelector('td[data-col-label="B"]');
+  const start = text.indexOf('find me');
+  window.AH.setNotes([{ id: 1, quote: 'find me', start, end: start + 7 }]);
+  const mark = cell.querySelector('mark');
+  assert.ok(mark);
+  block.querySelector('[aria-label="Card"]').click();
+  assert.ok(block.matches('.is-card.has-bar:not(.has-sticky-col)'));
+  assert.equal(window.AHAnnotations.textOf(root), text);
+  assert.equal(cell.querySelector('mark'), mark);
+  resize(500);
+  assert.ok(block.matches('.has-bar'));
+  block.querySelector('[aria-label="Expand"]').click();
+  const payload = messages.at(-1).body;
+  assert.equal(payload.cardView, true);
+  assert.equal(payload.text, table);
+  assert.ok(!payload.html.includes('<mark'));
+  assert.ok(!payload.html.includes('data-col-label'));
+  block.querySelector('[aria-label="Copy"]').click();
+  assert.equal(messages.at(-1).body, table);
+  block.querySelector('[aria-label="Table"]').click();
+  assert.ok(!block.matches('.has-bar'));
+});
+
+test('uses the smart-wrap rules for fences and indented blocks', t => {
+  const { root, render } = page(t);
+  function wraps(lang, lines) {
+    render('```' + lang + '\n' + lines + '\n```');
+    return root.firstElementChild.dataset.defaultWrap === 'true';
+  }
+  for (const lang of ['', 'TEXT info', 'txt', 'plain', 'plaintext', 'markdown', 'md', 'log', 'output', 'prompt', 'quote', 'note', 'doc']) {
+    assert.ok(wraps(lang, 'ordinary prose'));
+  }
+  for (const text of ['╿', '└── src', '+---+\n+===+', '| a |\n| b |', 'X   a\nxxx   b\nxxxxx   c', 'NAME   AGE\na      123\nlong   4']) {
+    assert.ok(!wraps('text', text));
+  }
+  for (const text of ['+---+', '+---+\n| value |', '  a\n  b\n  c', 'a   b   c   d', 'a   b\naaaaaaaa   b\naaaaaaaaaaaaa   b']) {
+    assert.ok(wraps('', text));
+  }
+  assert.ok(!wraps('text', 'ID                 x\n服务名称           y\n后台任务部署名称   z'));
+  assert.ok(!wraps('text', 'ＩＤ               x\n서비스명           y\n后台任务部署名称   z'));
+  assert.ok(wraps('text', 'ID         x\n服务名称       y\n后台任务部署名称    z'));
+  assert.ok(!wraps('swift', 'ordinary prose'));
+  render('    indented plain text');
+  assert.ok(root.firstElementChild.matches('.is-wrapped[data-lang=""]'));
+});
+
+test('expands a rendered diagram with its original source, SVG and natural geometry', async t => {
+  const { root, render, messages, window } = page(t);
+  const svg = '<svg viewBox="0 0 800 120"><text>Result</text></svg>';
+  window.mermaid = { initialize() {}, render: async () => ({ svg }) };
+  render('```mermaid\nflowchart LR\nA-->B\n```');
+  window.document.querySelector('script[src="mermaid.min.js"]').onload();
+  await new Promise(resolve => setImmediate(resolve));
+  const block = root.querySelector('.mermaid-rendered');
+  block.querySelector('[aria-label="Show Mermaid source"]').click();
+  assert.ok(block.matches('.show-source'));
+  block.querySelector('[aria-label="Expand"]').click();
+  const payload = messages.at(-1).body;
+  assert.equal(payload.kind, 'mermaid');
+  assert.equal(payload.text, 'flowchart LR\nA-->B\n');
+  assert.equal(payload.svg, svg);
+  assert.equal(payload.width, 800);
+  assert.equal(payload.height, 120);
+});
+
+test('large tables expand within budget and preserve every row', t => {
+  const { root, render, messages, window } = page(t);
+  const table = ['| ' + 'H'.repeat(4200) + ' | B | C |', '| --- | --- | --- |',
+    ...Array.from({ length: 260 }, (_, i) => '| ' + i + ' | y | z |')].join('\n');
+  function expand(limit) {
+    render(table, limit);
+    root.querySelector('[aria-label="Card"]').click();
+    root.querySelector('[aria-label="Expand"]').click();
+    return messages.at(-1).body;
+  }
+  const rich = expand(1000000);
+  const cardStyle = window.getComputedStyle(root.querySelector('.table-block'));
+  assert.equal(cardStyle.maxHeight, '3600px');
+  assert.equal(cardStyle.overflowY, 'auto');
+  assert.equal(rich.rows, 260);
+  assert.equal(rich.text, table);
+  assert.ok(rich.html.includes('<table>') && !rich.html.includes('data-col-label'));
+  assert.ok(rich.html.length + rich.text.length + rich.title.length < 1000000);
+  const markdown = expand(table.length + rich.title.length);
+  assert.equal(markdown.cardView, true);
+  assert.equal(markdown.text, table);
+  assert.equal(markdown.html, undefined);
+  const reference = expand(table.length - 1);
+  assert.deepEqual(Array.from(reference.lines), [0, 262]);
+  assert.equal(reference.text, undefined);
+  assert.equal(reference.html, undefined);
+});
+
+test('header-only tables offer expand and copy, and keep their headings visible', t => {
+  const { root, render, messages } = page(t);
+  render('| A | B | C |\n| --- | --- | --- |');
+  assert.ok(root.querySelector('.table-block.has-bar:not(.is-card)'));
+  assert.equal(root.querySelector('[aria-label="Card"]'), null);
+  root.querySelector('[aria-label="Expand"]').click();
+  assert.equal(messages.at(-1).body.rows, 0);
+  assert.equal(messages.at(-1).body.cardView, false);
+  assert.ok(root.querySelector('[aria-label="Copy"]'));
+});
+
+test('a failed Mermaid draw gets the same overflow tools and resize behavior as source code', async t => {
+  const { root, render, messages, resize, window } = page(t);
+  window.mermaid = { initialize() {}, render: async () => { throw Error('invalid diagram'); } };
+  const source = 'invalid source text long enough to overflow the viewport';
+  render('```mermaid\n' + source + '\n```');
+  window.document.querySelector('script[src="mermaid.min.js"]').onload();
+  await new Promise(resolve => setImmediate(resolve));
+  const block = root.querySelector('.mermaid-error.has-bar');
+  assert.ok(block);
+  block.querySelector('[aria-label="Wrap"]').click();
+  block.querySelector('[aria-label="Expand"]').click();
+  assert.equal(messages.at(-1).body.kind, 'code');
+  assert.equal(messages.at(-1).body.wrapped, true);
+  assert.equal(messages.at(-1).body.text, source + '\n');
+  block.querySelector('.blk-bar [aria-label="Copy"]').click();
+  assert.equal(messages.at(-1).body, source + '\n');
+  resize(800);
+  assert.ok(!block.matches('.has-bar'));
+});
+
+test('a fitting Mermaid diagram offers Expand without the wide toolbar', async t => {
+  const { root, render, window, resize } = page(t);
+  window.mermaid = { initialize() {}, render: async () => ({ svg: '<svg viewBox="0 0 120 100"></svg>' }) };
+  render('```mermaid\ngraph LR; A-->B\n```');
+  window.document.querySelector('script[src="mermaid.min.js"]').onload();
+  await new Promise(resolve => setImmediate(resolve));
+  const block = root.querySelector('.mermaid-rendered');
+  assert.ok(!block.matches('.has-bar'));
+  assert.equal(window.getComputedStyle(block.querySelector('.blk-bar')).display, 'flex');
+  assert.equal(window.getComputedStyle(block.querySelector('.blk-bar span')).display, 'none');
+  assert.ok(block.querySelector('[aria-label="Expand"]'));
+  resize(80);
+  assert.ok(block.matches('.has-bar'));
+});
