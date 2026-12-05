@@ -228,9 +228,9 @@ const ZH: Words = Words {
     rules: "\
 ## 规则
 
-1. 用户只做只有人能做的事，其余由你来做。只有人能做的：在服务商登录（验证码、条款、付款）；沿用另一台 Mac 的设置时，在那台 Mac 上复制连接串；在手机上装 App、粘贴配对码、输入确认码；点测试问题的「收到」。有浏览器或电脑操作工具时，控制台里的操作（建部署、用户和访问规则，复制主机和 token）也由你来做。
+1. 用户只做只有人能做的事，其余由你来做。只有人能做的：在服务商登录（验证码、条款、付款）；无 SSH 时沿用另一台 Mac 的设置，在那台 Mac 上复制连接串（有 SSH 时可直接通过管道导入）；在手机上装 App、粘贴配对码、输入确认码；点测试问题的「收到」。有浏览器或电脑操作工具时，控制台里的操作（建部署、用户和访问规则，复制主机和 token）也由你来做。
 2. 第一次提问就把用户要做的几件事一次说清（包括配对后手机上会弹出一条测试问题，点「收到」）。之后，你能决定的（Mac 名称、端口、是否保活、配对方式）不要问，能用命令查到的（连接状态、配对结果）也不要问；创建账号、保存密码本来就是配置，不用再征求同意。
-3. Broker 密码由你生成并保存，flespi 的 token 同理：用 `--password-stdin` 传入（见第 1 步），不要写进文件，回复用户时不要重复它。连接串里也有 Broker 密码，同样只经管道送进命令，不要显示或复述。Mac 邀请码（`ahmac1.…`）同样是秘密：只经标准输入传入 `AskHuman channel ios mac join -` 或剪贴板中转，不要写进命令参数、文件或聊天回复。
+3. Broker 密码由你生成并保存，flespi 的 token 同理：用 `--password-stdin` 传入（见第 1 步），不要写进文件，回复用户时不要重复它。连接串里也有 Broker 密码，同样只经管道送进命令，不要显示或复述。Mac 邀请码（`ahmac1.…`）同样是秘密：`AskHuman channel ios mac invite` 会把提示打到 `stderr`，`stdout` 只输出纯邀请码——务必直接接管道（`| ssh …` 或 `| pbcopy`），**切勿**不接管道直接运行 `mac invite` 或 `mac invite --json` 把活体密钥暴露到输出上下文，也不要写进命令参数、文件或聊天回复。
 4. 在控制台里只新增，不修改、不删除已有的部署、用户和访问规则。遇到付款、充值、提高消费限额或绑定银行卡的页面，停下来问用户，不要点。
 5. 用户选 EMQX 之前，先把「服务商」一节里 EMQX 的提示原样转告。
 6. 没有浏览器或电脑操作工具时，由用户操作控制台：你生成用户名和密码，把密码放进剪贴板（`printf '%s' '<密码>' | pbcopy`），一步一步告诉用户点哪里、粘贴什么，让用户把主机回给你。
@@ -270,21 +270,40 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 3. 用户答复后，运行 `AskHuman channel ios status --json`：`pairing.stage` 应为 `pending`（还不是就隔几秒再查），`pairing.sas` 是 Mac 这边的确认码。数字相同（忽略空格）就运行 `AskHuman channel ios allow`；不同就运行 `AskHuman channel ios deny`，再从第 1 行重来。
 4. 运行 `AskHuman channel ios devices` 核对：出现一台状态为 `active` 的设备。然后清掉剪贴板：`printf '' | pbcopy`。",
     ],
-    test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。",
+    test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。若用户此次只需要关联另一台 Mac，跳过此步，直接看「关联另一台 Mac」。",
     pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在「iOS App」卡片上点「配对新手机」（`AskHuman --settings` 打开设置），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
     keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在「iOS App」卡片里开启「保持这台 Mac 随时可连」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
     mac_section: "\
 ## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
 
-两台 Mac 无需安装 iPhone App，也不要求同时在线（支持 24 小时内交替上线异步完成配对）。前提：两台 Mac 连接到**同一个 Broker 账号**。
+两台 Mac 无需安装 iPhone App，也不要求同时在线（支持 24 小时内交替上线异步完成配对）。前提：两台 Mac 连接到**同一个 Broker 账号**（两端运行 `AskHuman channel ios status --json` 核对 `brokerHost` 和 `brokerUsername` 一致即可）。
 
-1. 如果另一台 Mac 还没连上同一个 Broker：请用户从已配置好的 Mac 复制连接串（设置 →「多设备互联」→「连接设置」→「复制连接串」，或 `AskHuman channel ios export | pbcopy`），再到另一台 Mac 执行 `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios`（若有 SSH 权限，也可直接通过管道导入；导入后清空剪贴板 `printf '' | pbcopy`）。
-2. 在邀请方 Mac 运行 `AskHuman channel ios mac invite --json`（或 `AskHuman channel ios mac invite`）：生成 24 小时有效的一次性 `ahmac1.…` 邀请码。邀请码不要写进命令参数、文件或聊天回复。
-3. 在加入方 Mac 通过标准输入传入邀请码：`AskHuman channel ios mac join -`（经管道或剪贴板传入），记录输出的 **6 位安全码**。
-4. 回到邀请方 Mac 轮询 `AskHuman channel ios mac status --json`：待 `invites[].stage` 变为 `requested` 后，核对 `claims.<claimId>.sas` 与加入方 6 位安全码完全一致。
-   - 一致时：由用户在 iPhone / 本机批准卡片上点「批准」，或直接运行 `AskHuman channel ios mac approve <claimId>`；
-   - 不一致时：运行 `AskHuman channel ios mac approve <claimId> --deny`。
-5. 两端运行 `AskHuman channel ios devices` 核对：均出现类型为 `mac`、状态为 `active`、在线为 `yes` 的对端记录，然后清空剪贴板 `printf '' | pbcopy`。",
+开始前先确认两件事：你能否通过 SSH 访问另一台 Mac，以及本机是邀请方还是加入方。
+
+### 1. 确保两台 Mac 连在同一个 Broker 账号
+- 若另一台 Mac 尚未配置相同 Broker：
+  - **有 SSH**：直接管道同步 `AskHuman channel ios export | ssh <host> '~/.local/bin/AskHuman channel ios import - && ~/.local/bin/AskHuman channel enable ios'`（macOS 非交互 SSH 的 `$PATH` 常不含 `~/.local/bin`，建议写完整路径）。
+  - **无 SSH**：请用户在已配置好的 Mac 复制连接串（设置 →「多设备互联」→「连接设置」→「复制连接串」，或 `AskHuman channel ios export | pbcopy`），再到另一台 Mac 执行 `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios`（导入后清空剪贴板 `printf '' | pbcopy`）。
+
+### 2. 传递 24h 一次性邀请码（零秘密落地）
+`AskHuman channel ios mac invite` 会把票据编号（如 `pxbdd2sm`）打到 `stderr`，`stdout` **仅输出纯 `ahmac1.…` 邀请码**。切勿不接管道直接运行 `mac invite` 或 `mac invite --json`。
+- **路径 A（有 SSH，全程自动、不碰剪贴板）**：
+  `AskHuman channel ios mac invite | ssh <host> '~/.local/bin/AskHuman channel ios mac join -'`
+  从远端输出中记下 **6 位安全码**（输出为 `832 063` 形式，比对时忽略空格）。
+- **路径 B（无 SSH，同 Apple ID 有通用剪贴板）**：
+  在邀请方 Mac 运行 `AskHuman channel ios mac invite | pbcopy`（纯邀请码直入剪贴板，不进对话上下文）；用 AskHuman 请用户在另一台 Mac 打开设置 →「多设备互联」→「加入另一台 Mac」粘贴（或跑 `pbpaste | AskHuman channel ios mac join -`），并把出现的 **6 位安全码**填回回答里（或直接在手机/弹窗点批准）。
+- **路径 C（无 SSH，不同 Apple ID 无通用剪贴板）**：
+  请用户在邀请方 Mac 设置页点「生成 Mac 邀请码」复制，经 AirDrop 或备忘录等私密方式带到另一台 Mac 的剪贴板（切勿发进聊天框），再在另一台 Mac 设置页粘贴或由该机 Agent 执行 `pbpaste | AskHuman channel ios mac join -` 读出 **6 位安全码**。
+
+### 3. 核对 6 位安全码并批准
+1. 在邀请方 Mac 每 2 秒轮询一次 `AskHuman channel ios mac status --json`（两台均在线时一般 30 秒内就绪），用刚才 `stderr` 里的票据前缀找到对应条目，待 `stage` 变为 `requested` 后读取 `claims.<claimId>.sas`。
+2. 核对两台 Mac 的 6 位安全码（忽略空格）完全一致：
+   - **有 SSH**：你直接比对两端输出一致后运行 `AskHuman channel ios mac approve <claimId>`；
+   - **无 SSH**：必须先收到用户回传的另一台 Mac 6 位安全码并确认一致，才运行 `AskHuman channel ios mac approve <claimId>`（用户也可直接在 iPhone / 本机批准卡片上点击批准）；
+   - **不一致**：运行 `AskHuman channel ios mac approve <claimId> --deny`。
+
+### 4. 核对完成与清理
+两端运行 `AskHuman channel ios devices` 核对：均出现类型为 `mac`、状态为 `active`、在线为 `yes` 的对端记录。**仅当刚才经剪贴板中转过连接串或邀请码时**，执行 `printf '' | pbcopy` 清空剪贴板（走 SSH 管道时不要清用户剪贴板）。",
     providers: "\
 ## 服务商
 
@@ -346,9 +365,9 @@ You are helping the user set up AskHuman's Multi-Device Interconnect: iPhone onl
     rules: "\
 ## Rules
 
-1. The user only does what only a person can; you do the rest. Only a person can: sign in to the provider (verification codes, terms, payment); when reusing another Mac's settings, copy the connection string on that Mac; install the app on the phone, paste the pairing code and type the check code; tap \"Received\" on the test question. With a browser or computer-use tool, the work in the console (creating the deployment, users and access rules, copying the host and token) is yours too.
+1. The user only does what only a person can; you do the rest. Only a person can: sign in to the provider (verification codes, terms, payment); when reusing another Mac's settings without SSH, copy the connection string on that Mac (with SSH, pipe it directly); install the app on the phone, paste the pairing code and type the check code; tap \"Received\" on the test question. With a browser or computer-use tool, the work in the console (creating the deployment, users and access rules, copying the host and token) is yours too.
 2. In your first question, tell the user in one go what they will have to do (including that a test question will pop up on the phone after pairing, to tap \"Received\"). After that, do not ask about what you can decide (Mac name, ports, keep-alive, how to pair) or look up with a command (connection state, pairing result); creating the account and saving the password are the setup itself, so do not ask for permission again.
-3. You generate and save the broker password; a flespi token is the same: pass it with `--password-stdin` (see step 1), do not write it to a file, and do not repeat it when you reply to the user. A connection string contains the broker password too: only pipe it into the command, and do not show or repeat it. A Mac invite code (`ahmac1.…`) is also a secret: only pipe it via stdin into `AskHuman channel ios mac join -` or move it via clipboard; never put it in command arguments, files, or chat replies.
+3. You generate and save the broker password; a flespi token is the same: pass it with `--password-stdin` (see step 1), do not write it to a file, and do not repeat it when you reply to the user. A connection string contains the broker password too: only pipe it into the command, and do not show or repeat it. A Mac invite code (`ahmac1.…`) is also a secret: `AskHuman channel ios mac invite` writes its banner to `stderr` and only the raw invite code to `stdout` — always pipe it directly (`| ssh …` or `| pbcopy`), **never** run `mac invite` or `mac invite --json` unpiped into tool output, and never put it in command arguments, files, or chat replies.
 4. In a console, only add: do not change or delete existing deployments, users or access rules. On a page about payment, top-ups, raising a spending limit or adding a bank card, stop and ask the user; do not click.
 5. Before the user chooses EMQX, relay EMQX's note from the \"Providers\" section verbatim.
 6. Without a browser or computer-use tool, the user works in the console: you generate the username and password, put the password on the clipboard (`printf '%s' '<password>' | pbcopy`), tell the user where to click and what to paste, one step at a time, and have them give you the host.
@@ -388,21 +407,40 @@ Start once the user has installed the app (the pairing code is valid for 5 minut
 3. When they answer, run `AskHuman channel ios status --json`: `pairing.stage` should be `pending` (if not, check again in a few seconds), and `pairing.sas` is the Mac's check code. If the digits are the same (ignore spaces), run `AskHuman channel ios allow`; if not, run `AskHuman channel ios deny` and start again from line 1.
 4. Check with `AskHuman channel ios devices`: a device with state `active` appears. Then clear the clipboard: `printf '' | pbcopy`.",
     ],
-    test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it.",
+    test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it. If the user only wants to link another Mac, skip this step and go straight to \"Link another Mac\".",
     pair_fallback: "Without a shared clipboard (not macOS, or the phone and the Mac use different Apple IDs): ask the user to click \"Pair a new phone\" in the \"iOS App\" card (`AskHuman --settings` opens the settings), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
     keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" in the \"iOS App\" card keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
     mac_section: "\
 ## Link another Mac (Mac-only or alongside an iPhone)
 
-No iPhone app is required to link Macs, and the two Macs do not need to be online at the same time (async pairing finishes within 24 hours). Requirement: both Macs must connect to the **same broker account**.
+No iPhone app is required to link Macs, and the two Macs do not need to be online at the same time (async pairing finishes within 24 hours). Requirement: both Macs must connect to the **same broker account** (check `brokerHost` and `brokerUsername` in `AskHuman channel ios status --json` on both Macs).
 
-1. If the other Mac is not on the same broker yet: ask the user to copy the connection string from the configured Mac (Settings → Multi-Device Interconnect → Connection → Copy connection string, or `AskHuman channel ios export | pbcopy`), then on the other Mac run `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios` (with SSH access, pipe it directly; clear the clipboard afterward with `printf '' | pbcopy`).
-2. On the inviting Mac, run `AskHuman channel ios mac invite --json` (or `AskHuman channel ios mac invite`): creates a 24h one-time `ahmac1.…` invite code. Never put the code in command arguments, files, or chat replies.
-3. On the joining Mac, pipe the invite code over stdin: `AskHuman channel ios mac join -`, and note the printed **6-digit SAS**.
-4. Back on the inviting Mac, poll `AskHuman channel ios mac status --json`: once `invites[].stage` is `requested`, verify `claims.<claimId>.sas` matches the joining Mac's 6-digit SAS.
-   - Match: the user taps Approve on their iPhone or Mac approval card, or you run `AskHuman channel ios mac approve <claimId>`;
-   - Mismatch: run `AskHuman channel ios mac approve <claimId> --deny`.
-5. On both Macs, verify with `AskHuman channel ios devices`: each shows the peer with type `mac`, state `active`, and online `yes`; then clear the clipboard with `printf '' | pbcopy`.",
+Before starting, confirm whether you have SSH access to the other Mac and whether this Mac is inviting or joining.
+
+### 1. Ensure both Macs share the same broker account
+- If the other Mac is not on the same broker yet:
+  - **With SSH**: pipe directly: `AskHuman channel ios export | ssh <host> '~/.local/bin/AskHuman channel ios import - && ~/.local/bin/AskHuman channel enable ios'` (non-interactive macOS SSH shells often omit `~/.local/bin` from `$PATH`, so use the full path).
+  - **Without SSH**: ask the user to copy the connection string from the configured Mac (Settings → Multi-Device Interconnect → Connection → Copy connection string, or `AskHuman channel ios export | pbcopy`), then on the other Mac run `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios` (clear the clipboard afterward with `printf '' | pbcopy`).
+
+### 2. Transfer the 24h one-time invite code (zero-leak)
+`AskHuman channel ios mac invite` prints the short ticket id (e.g. `pxbdd2sm`) to `stderr` and **only the raw `ahmac1.…` code to `stdout`**. Never run `mac invite` or `mac invite --json` unpiped.
+- **Path A (with SSH — fully automated, never touches clipboard)**:
+  `AskHuman channel ios mac invite | ssh <host> '~/.local/bin/AskHuman channel ios mac join -'`
+  Record the **6-digit SAS** printed by the remote Mac (formatted like `832 063`; ignore spaces when comparing).
+- **Path B (no SSH, same Apple ID with Universal Clipboard)**:
+  On the inviting Mac run `AskHuman channel ios mac invite | pbcopy` (puts only the raw code on the clipboard, out of chat context); ask the user via AskHuman to open Settings → Multi-Device Interconnect → Join another Mac on the other Mac and paste (or run `pbpaste | AskHuman channel ios mac join -`), then type back the **6-digit SAS** shown there (or tap Approve directly on their iPhone / Mac popup).
+- **Path C (no SSH, different Apple IDs / no Universal Clipboard)**:
+  Ask the user to click \"Create Mac invite\" in Settings on the inviting Mac and transfer it privately (e.g. AirDrop or Notes, never in chat) to the other Mac's clipboard, then paste it in Settings or have that Mac's Agent run `pbpaste | AskHuman channel ios mac join -` and read back the **6-digit SAS**.
+
+### 3. Verify the 6-digit SAS and approve
+1. On the inviting Mac, poll `AskHuman channel ios mac status --json` every 2 s (typically ready within 30 s when both Macs are online). Match the ticket prefix printed on `stderr` until `stage` is `requested`, then read `claims.<claimId>.sas`.
+2. Confirm the 6-digit SAS matches on both Macs (ignore spaces):
+   - **With SSH**: verify both outputs match and run `AskHuman channel ios mac approve <claimId>`;
+   - **Without SSH**: run `AskHuman channel ios mac approve <claimId>` only after the user replies with the matching 6-digit SAS from the other Mac (or the user taps Approve on their iPhone / Mac approval card);
+   - **Mismatch**: run `AskHuman channel ios mac approve <claimId> --deny`.
+
+### 4. Verify and clean up
+On both Macs, verify with `AskHuman channel ios devices` that each shows the peer with type `mac`, state `active`, and online `yes`. Clear the clipboard with `printf '' | pbcopy` **only if the clipboard was used** (do not wipe the user's clipboard when using SSH pipes).",
     providers: "\
 ## Providers
 
@@ -512,9 +550,9 @@ const AGENT_RUNS: [Command; 15] = [
         "只发给手机的提问；最多等 120 秒",
     ),
     cmd(
-        "AskHuman channel ios mac invite [--json]",
-        "creates a 24h one-time ahmac1. invite secret; do not echo it",
-        "生成 24h 一次性 ahmac1. 邀请码（秘密）；不要复述",
+        "AskHuman channel ios mac invite",
+        "prints ticket id to stderr and raw ahmac1. invite secret to stdout; always pipe to ssh or pbcopy",
+        "stderr 输出票据号、stdout 仅输出纯 ahmac1. 邀请码；务必接管道到 ssh 或 pbcopy",
     ),
     cmd(
         "AskHuman channel ios mac join -",
@@ -544,8 +582,8 @@ const ON_REQUEST: [Command; 9] = [
     cmd("AskHuman channel ios revoke <device>", "", ""),
     cmd(
         "AskHuman channel ios export",
-        "the connection string contains the password; for taking the settings to another Mac",
-        "连接串包含密码；用于把设置带到另一台 Mac",
+        "the connection string contains the password; pipe to another Mac or run when the user asks",
+        "连接串包含密码；同步设置到另一台 Mac 时经管道传输，或仅在用户要求时运行",
     ),
     cmd("AskHuman channel ios mac invite-cancel <ticketId>", "", ""),
     cmd("AskHuman channel ios mac join-cancel <ticketId>", "", ""),
@@ -1729,8 +1767,11 @@ mod tests {
                 .contains("mac approve")
         );
         assert!(section(&zh, "## 故障对照").contains("contested"));
-        assert!(section(&zh, "## 命令").contains("AskHuman channel ios mac invite [--json]"));
+        assert!(section(&zh, "## 命令").contains("AskHuman channel ios mac invite"));
         assert!(section(&zh, "## 命令").contains("AskHuman channel ios mac pause <mac>"));
+        assert!(
+            section(&zh, "## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）").contains("brokerHost")
+        );
 
         let en = render(&s, Lang::En);
         assert!(section(&en, "## Current state")
@@ -1743,7 +1784,11 @@ mod tests {
             section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
                 .contains("mac approve")
         );
+        assert!(
+            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+                .contains("brokerHost")
+        );
         assert!(section(&en, "## Troubleshooting").contains("contested"));
-        assert!(section(&en, "## Commands").contains("AskHuman channel ios mac invite [--json]"));
+        assert!(section(&en, "## Commands").contains("AskHuman channel ios mac invite"));
     }
 }
