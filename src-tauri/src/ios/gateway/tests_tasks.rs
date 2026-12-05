@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::testkit::*;
 use super::*;
+use crate::agents::skill_catalog::SkillScope;
 use crate::ios::wire::{self, t, TodoOption};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -354,6 +355,7 @@ async fn uploads_for_unknown_agents_are_refused() {
 fn create(id: &str, text: &str) -> wire::TaskCreate {
     wire::TaskCreate {
         files: Vec::new(),
+        skills: Vec::new(),
         speed: None,
         allow_max: false,
         client_msg_id: id.into(),
@@ -427,6 +429,141 @@ async fn todos_are_only_offered_for_workspaces_from_the_options() {
         .await;
     let todos: wire::TaskTodos = phone.recv_body(t::TASK_TODOS).await;
     assert!(todos.todos.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn skill_requests_echo_the_selection_and_only_use_live_workspace_ids() {
+    let (fx, mut phone) = with_agent().await;
+    let skill = wire::SkillOption {
+        name: "review".into(),
+        display_name: Some("Review changes".into()),
+        description: None,
+        scope: SkillScope::Project,
+    };
+    *fx.host.task_skills_reply.lock().unwrap() = TaskSkillsReply {
+        status: "ok".into(),
+        delivery_mode: wire::SkillDeliveryMode::FirstNativeRestGuided,
+        truncated: true,
+        skills: vec![skill.clone()],
+    };
+    let mut get = wire::TaskSkillsGet {
+        req_id: "skills-1".into(),
+        workspace_id: "ws1".into(),
+        agent_kind: "claude".into(),
+        force_reload: None,
+    };
+    phone.send(&get).await;
+    let expired: wire::TaskSkills = phone.recv_body(t::TASK_SKILLS).await;
+    assert_eq!(
+        expired,
+        wire::TaskSkills {
+            req_id: get.req_id.clone(),
+            workspace_id: get.workspace_id.clone(),
+            agent_kind: get.agent_kind.clone(),
+            status: "workspaceExpired".into(),
+            delivery_mode: wire::SkillDeliveryMode::NativeMulti,
+            truncated: None,
+            skills: Vec::new(),
+        }
+    );
+    assert!(fx.host.task_skills_calls.lock().unwrap().is_empty());
+
+    load_options(&mut phone).await;
+    for reload in [None, Some(true)] {
+        get.force_reload = reload;
+        phone.send(&get).await;
+        let reply: wire::TaskSkills = phone.recv_body(t::TASK_SKILLS).await;
+        assert_eq!(
+            reply,
+            wire::TaskSkills {
+                status: "ok".into(),
+                delivery_mode: wire::SkillDeliveryMode::FirstNativeRestGuided,
+                truncated: Some(true),
+                skills: vec![skill.clone()],
+                ..expired.clone()
+            }
+        );
+    }
+    assert_eq!(
+        *fx.host.task_skills_calls.lock().unwrap(),
+        [
+            ("/tmp/proj".into(), "claude".into(), false),
+            ("/tmp/proj".into(), "claude".into(), true),
+        ]
+    );
+
+    tokio::time::advance(Duration::from_secs(30 * 60 + 1)).await;
+    phone.send(&get).await;
+    let reply: wire::TaskSkills = phone.recv_body(t::TASK_SKILLS).await;
+    assert_eq!(reply, expired);
+    assert_eq!(fx.host.task_skills_calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skill_only_task_replays_but_reordering_its_skills_conflicts() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    let mut task = create("skill-only", "  ");
+    task.skills = vec!["review".into(), "test".into()];
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    let launched = status(&mut phone).await;
+    assert_eq!(launched.stage, "launched");
+
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await, launched);
+    {
+        let launches = fx.host.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].text.is_empty());
+        assert_eq!(launches[0].skills, task.skills);
+    }
+    task.skills.reverse();
+    phone.send(&task).await;
+    let failed = status(&mut phone).await;
+    assert_eq!(failed.stage, "failed");
+    assert_eq!(failed.reason.as_deref(), Some("conflict"));
+    assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_skill_names_are_refused_before_launch() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    let invalid = [
+        vec!["review".into(); 9],
+        vec![String::new()],
+        vec!["界".repeat(129)],
+        vec!["review\0".into()],
+        vec!["review\n".into()],
+    ];
+    for (i, skills) in invalid.into_iter().enumerate() {
+        let mut task = create(&format!("invalid-skill-{i}"), "build it");
+        task.skills = skills;
+        phone.send(&task).await;
+        let failed = status(&mut phone).await;
+        assert_eq!(failed.stage, "failed");
+        assert_eq!(failed.reason.as_deref(), Some("invalid"));
+    }
+    assert!(fx.host.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skill_unavailable_rejection_replays_without_starting_again() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    *fx.host.task_result.lock().unwrap() = Err("skillUnavailable".into());
+    let mut task = create("missing-skill", "");
+    task.skills = vec!["gone".into()];
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    let rejected = status(&mut phone).await;
+    assert_eq!(rejected.stage, "failed");
+    assert_eq!(rejected.reason.as_deref(), Some("skillUnavailable"));
+
+    phone.send(&task).await;
+    assert_eq!(status(&mut phone).await, rejected);
+    assert_eq!(fx.host.launches.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

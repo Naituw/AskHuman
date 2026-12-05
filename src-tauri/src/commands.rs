@@ -3136,6 +3136,26 @@ pub fn project_key_of(dir: String) -> String {
     crate::project::detect_from(std::path::Path::new(&dir))
 }
 
+#[tauri::command]
+pub async fn new_task_skills(
+    workspace: String,
+    kind: String,
+    force_reload: Option<bool>,
+) -> Result<crate::agents::skill_catalog::TaskSkillsResult, String> {
+    let kind = crate::agents::AgentKind::parse(&kind).ok_or("unknown agent kind")?;
+    tokio::task::spawn_blocking(move || {
+        let route = crate::codex_desktop::resolve_launch(kind, None, None)?;
+        crate::agents::skill_catalog::list_task_skills(
+            kind,
+            route,
+            std::path::Path::new(&workspace),
+            force_reload.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Start a task through the same private LaunchRecord and platform-terminal bridge used by IM.
 /// `task` 由前端拼装（选待办时 = 待办原文快照 + 空行 + 补充）；`todo_project`/`todo_id` 非空时
 /// Terminal 成功打开后 best-effort 出队（G7）。成功后 best-effort 把活跃槽切到 popup（G11）。
@@ -3155,16 +3175,21 @@ pub async fn new_task_launch(
     effort: Option<String>,
     speed: Option<crate::agents::model_catalog::TaskSpeed>,
     allow_max: Option<bool>,
+    skills: Option<Vec<String>>,
 ) -> Result<(), String> {
+    use crate::agents::skill_catalog::{
+        compose_task_prompt, compose_terminal_task, derive_clean_title, resolve_selected_skills,
+    };
+    use crate::integrations::agent_launch;
+
     let parsed_kind = crate::agents::AgentKind::parse(&kind).ok_or("unknown agent kind")?;
     let permission_mode = match permission.as_str() {
         "agent-default" => crate::integrations::agent_launch::LaunchPermission::AgentDefault,
         "yolo" => crate::integrations::agent_launch::LaunchPermission::Yolo,
         _ => return Err("permission choice is required".to_string()),
     };
-    if task.contains('\0') {
-        return Err("Task must not contain NUL characters".to_string());
-    }
+    let skills = skills.unwrap_or_default();
+    agent_launch::validate_task_body(&task, !skills.is_empty())?;
     let allow_max = allow_max.unwrap_or(false);
     if parsed_kind != crate::agents::AgentKind::Cursor && allow_max {
         return Err("Only Cursor tasks take a Max choice".to_string());
@@ -3180,8 +3205,13 @@ pub async fn new_task_launch(
     };
     wanted.check_for(parsed_kind)?;
     let op_id = operation_id.clone();
-    let resolved = tokio::task::spawn_blocking(move || {
-        crate::codex_desktop::resolve_launch(parsed_kind, op_id.as_deref(), launch_target)
+    let cwd = workspace.clone();
+    let (resolved, skills) = tokio::task::spawn_blocking(move || {
+        let route =
+            crate::codex_desktop::resolve_launch(parsed_kind, op_id.as_deref(), launch_target)?;
+        let skills =
+            resolve_selected_skills(parsed_kind, route, std::path::Path::new(&cwd), &skills)?;
+        Ok::<_, String>((route, skills))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -3212,6 +3242,7 @@ pub async fn new_task_launch(
         if !delivery.warnings.is_empty() {
             return Err(delivery.warnings.join("\n"));
         }
+        let title = derive_clean_title(&task, &skills);
         if parsed_kind == crate::agents::AgentKind::Cursor {
             // The form already refuses a model that needs Max; this is the same check in the
             // words of the user's language, before the daemon is asked.
@@ -3230,7 +3261,10 @@ pub async fn new_task_launch(
             }
             crate::client::cursor_desktop(crate::cursor_desktop::Operation::Create {
                 cwd: workspace,
-                text: crate::integrations::agent_launch::task_with_attachments(
+                text: compose_task_prompt(
+                    parsed_kind,
+                    resolved,
+                    &skills,
                     &task,
                     &delivery.files,
                     &[],
@@ -3239,7 +3273,7 @@ pub async fn new_task_launch(
                 id,
                 model: choice.model,
                 allow_max,
-                title: None,
+                title,
                 dry_run: false,
             })
             .await?;
@@ -3249,7 +3283,10 @@ pub async fn new_task_launch(
             crate::client::antigravity_desktop(crate::antigravity_desktop::Operation::Create(
                 crate::antigravity_desktop::CreateRequest {
                     cwd: workspace,
-                    text: crate::integrations::agent_launch::task_with_attachments(
+                    text: compose_task_prompt(
+                        parsed_kind,
+                        resolved,
+                        &skills,
                         &task,
                         &delivery.files,
                         &[],
@@ -3257,7 +3294,7 @@ pub async fn new_task_launch(
                     permission,
                     id,
                     model: choice.model,
-                    title: None,
+                    title,
                     dry_run: false,
                 },
             ))
@@ -3265,13 +3302,14 @@ pub async fn new_task_launch(
         } else {
             crate::client::codex_desktop(crate::codex_desktop::Operation::Create {
                 cwd: workspace,
-                text: task,
+                text: compose_task_prompt(parsed_kind, resolved, &skills, &task, &[], &[]),
                 files: delivery.files,
                 permission,
                 id,
                 model: choice.model,
                 effort: choice.effort,
                 speed: choice.speed,
+                skills: skills.iter().map(Into::into).collect(),
             })
             .await?;
         }
@@ -3281,12 +3319,12 @@ pub async fn new_task_launch(
         tokio::spawn(crate::client::activate_popup_slot());
         return Ok(());
     }
-    let kind = crate::agents::AgentKind::parse(&kind).ok_or("unknown agent kind")?;
+    let kind = parsed_kind;
     let permission = permission_mode;
     // create_record 内部含 login-shell readiness 复检（≤2s 阻塞探测），放 blocking 线程。
     let recheck = tokio::task::spawn_blocking(move || {
         let delivery_request_id = uuid::Uuid::new_v4().to_string();
-        let delivery =
+        let mut delivery =
             if let (Some(project), Some(id)) = (todo_project.as_deref(), todo_id.as_deref()) {
                 crate::todos::prepare_delivery_consistent(
                     project,
@@ -3301,12 +3339,13 @@ pub async fn new_task_launch(
             channel: "gui".to_string(),
             target: String::new(),
         };
-        let record = match crate::integrations::agent_launch::create_record_with_options(
+        let prompt = compose_terminal_task(kind, &skills, task, &mut delivery);
+        let record = match agent_launch::create_record_with_options(
             source,
             std::path::Path::new(&workspace),
             kind,
             permission,
-            &task,
+            &prompt,
             &delivery.files,
             &delivery.warnings,
             &choice,
@@ -6135,6 +6174,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
         };
         let err = launch("nope", "yolo", "task").await.unwrap_err();
@@ -6144,6 +6184,45 @@ mod tests {
         assert!(err.contains("permission"));
         let err = launch("claude", "yolo", "bad\0task").await.unwrap_err();
         assert!(err.contains("NUL"));
+    }
+
+    #[tokio::test]
+    async fn new_task_launch_validates_body_and_skill_names_before_launch() {
+        let fixture = tempfile::tempdir().unwrap();
+        let launch = |task: String, skills: Option<Vec<String>>| {
+            new_task_launch(
+                fixture
+                    .path()
+                    .join("missing")
+                    .to_string_lossy()
+                    .into_owned(),
+                "claude".into(),
+                "agent-default".into(),
+                task,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                skills,
+            )
+        };
+        assert_eq!(
+            launch("".into(), None).await,
+            Err("Task must not be empty".into())
+        );
+        assert_eq!(
+            launch("👋".repeat(3001), Some(vec!["review".into()])).await,
+            Err("Task exceeds 3000 characters".into())
+        );
+        assert_eq!(
+            launch("".into(), Some(vec!["review".into()])).await,
+            Err("skillUnavailable".into())
+        );
     }
 
     fn title_request(

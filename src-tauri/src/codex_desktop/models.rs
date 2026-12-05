@@ -1,11 +1,11 @@
-//! What `codex app-server` says about the models it offers (`model/list`).
+//! Read-only model and skill catalogs from `codex app-server`.
 //!
 //! Read-only: the server is started, initialised, asked for its model pages and closed. No thread
 //! is created and no prompt is sent. The catalog only shapes what an iOS phone may pick for a new
 //! task (docs/specs/ios-task-model.md).
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc;
@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 const MAX_PAGES: usize = 20;
 /// Most raw entries read.
 const MAX_ENTRIES: usize = 2000;
+const MAX_LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The visible models of the Codex at `executable`, run with `home` as its data directory, all
 /// pages in order. `timeout` bounds the whole exchange, start-up included.
@@ -27,17 +28,37 @@ pub fn list_models(
     timeout: Duration,
 ) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + timeout;
-    let mut server = AppServer::start(executable, home)?;
-    server.request(
-        "initialize",
-        json!({
-            "clientInfo": {"name": "askhuman", "title": "AskHuman", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true},
-        }),
+    let mut server = AppServer::connect(executable, home, deadline)?;
+    read_entries(&mut server, deadline)
+}
+
+/// Lists the skills Codex resolved for this workspace without opening a thread.
+pub fn list_skills(
+    executable: &Path,
+    home: &Path,
+    cwd: &Path,
+    force_reload: bool,
+    timeout: Duration,
+) -> Result<Vec<Value>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut server = AppServer::connect(executable, home, deadline)?;
+    let result = server.request(
+        "skills/list",
+        json!({"cwds": [cwd], "forceReload": force_reload}),
         deadline,
     )?;
-    server.send(&json!({"method": "initialized"}))?;
-    read_entries(&mut server, deadline)
+    result["data"]
+        .as_array()
+        .and_then(|entries| {
+            entries.iter().find(|entry| {
+                entry["cwd"]
+                    .as_str()
+                    .is_some_and(|path| Path::new(path) == cwd)
+            })
+        })
+        .and_then(|entry| entry["skills"].as_array())
+        .cloned()
+        .ok_or_else(|| "Codex did not return a skill catalog for the workspace".into())
 }
 
 fn read_entries(server: &mut AppServer, deadline: Instant) -> Result<Vec<Value>, String> {
@@ -76,9 +97,7 @@ pub fn validate_task_speed(
         return Ok(());
     };
     let deadline = Instant::now() + timeout;
-    let mut server = AppServer::start(executable, home)?;
-    server.request("initialize", json!({"clientInfo":{"name":"askhuman","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}), deadline)?;
-    server.send(&json!({"method":"initialized"}))?;
+    let mut server = AppServer::connect(executable, home, deadline)?;
     let config = server.request(
         "config/read",
         json!({"cwd":cwd,"includeLayers":false}),
@@ -105,11 +124,25 @@ pub fn validate_task_speed(
 struct AppServer {
     child: Child,
     stdin: Option<ChildStdin>,
-    messages: mpsc::Receiver<Value>,
+    messages: mpsc::Receiver<Result<Value, String>>,
     next_id: u64,
 }
 
 impl AppServer {
+    fn connect(executable: &Path, home: &Path, deadline: Instant) -> Result<Self, String> {
+        let mut server = Self::start(executable, home)?;
+        server.request(
+            "initialize",
+            json!({
+                "clientInfo": {"name": "askhuman", "title": "AskHuman", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true},
+            }),
+            deadline,
+        )?;
+        server.send(&json!({"method": "initialized"}))?;
+        Ok(server)
+    }
+
     fn start(executable: &Path, home: &Path) -> Result<Self, String> {
         let executable = executable
             .to_str()
@@ -131,13 +164,34 @@ impl AppServer {
             let _ = child.wait();
             return Err("codex app-server has no stdio".into());
         };
-        let (sender, messages) = mpsc::channel();
+        let (sender, messages) = mpsc::sync_channel(8);
         // Not joined: it ends when the server's stdout closes, and a stray process that keeps it
         // open must not hold anything up.
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    if sender.send(value).is_err() {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut reader)
+                    .take(MAX_LINE_BYTES + 1)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) => break,
+                    Ok(n) if n as u64 > MAX_LINE_BYTES => {
+                        let _ = sender.send(Err(
+                            "codex app-server response exceeds the line limit".into(),
+                        ));
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let _ =
+                            sender.send(Err(format!("Could not read codex app-server: {error}")));
+                        break;
+                    }
+                }
+                if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+                    if sender.send(Ok(value)).is_err() {
                         break;
                     }
                 }
@@ -165,11 +219,14 @@ impl AppServer {
         let id = self.next_id;
         self.send(&json!({"id": id, "method": method, "params": params}))?;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let timeout_error = || format!("codex app-server did not answer {method} in time");
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(timeout_error)?;
             let message = self
                 .messages
                 .recv_timeout(left)
-                .map_err(|_| format!("codex app-server did not answer {method} in time"))?;
+                .map_err(|_| timeout_error())??;
             if message.get("method").is_some() || message["id"].as_u64() != Some(id) {
                 continue;
             }
@@ -248,6 +305,18 @@ for line in sys.stdin:
         # A notification and a request of the server's own, whose id collides with ours.
         print(json.dumps({'method': 'remoteControl/status/changed', 'params': {}}), flush=True)
         print(json.dumps({'id': req['id'], 'method': 'item/tool/requestUserInput', 'params': {}}), flush=True)
+    if method == 'skills/list':
+        cwd = req['params']['cwds'][0]
+        if FAULT == 'oversize':
+            sys.stdout.write('x' * (4 * 1024 * 1024 + 1))
+            sys.stdout.flush()
+            continue
+        result = {'data': [
+            {'cwd': cwd + '/different', 'skills': [{'name': 'different'}]},
+            {'cwd': cwd, 'skills': [{'name': 'review', 'enabled': True}]},
+        ]}
+        print(json.dumps({'id': req['id'], 'result': result}), flush=True)
+        continue
     if method == 'config/read':
         print(json.dumps({'id': req['id'], 'result': {'config': {'features': {'fast_mode': FAULT != 'speed-disabled'}}}}), flush=True)
         continue
@@ -443,6 +512,34 @@ for line in sys.stdin:
         );
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn skill_listing_uses_exact_workspace_and_only_sends_read_only_requests() {
+        let (dir, executable) = fake_codex("skills");
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let skills = list_skills(&executable, home.path(), cwd.path(), true, TIMEOUT).unwrap();
+        assert_eq!(skills, vec![json!({"name": "review", "enabled": true})]);
+        let calls = trace(&dir);
+        let methods: Vec<_> = calls
+            .iter()
+            .skip(1)
+            .filter_map(|v| v["method"].as_str())
+            .collect();
+        assert_eq!(methods, ["initialize", "initialized", "skills/list"]);
+        assert_eq!(
+            calls[3]["params"],
+            json!({"cwds": [cwd.path()], "forceReload": true})
+        );
+    }
+
+    #[test]
+    fn an_unterminated_oversized_response_is_rejected() {
+        let (_dir, executable) = fake_codex("oversize");
+        let home = tempfile::tempdir().unwrap();
+        let error = list_skills(&executable, home.path(), home.path(), false, TIMEOUT).unwrap_err();
+        assert!(error.contains("line limit"), "{error}");
     }
 
     #[test]

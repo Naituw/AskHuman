@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::hostapi::{InterjectResult, StagedFile, TaskLaunch};
 use super::{Actor, Cmd};
 use crate::agents::model_catalog::{valid_effort, valid_model_id};
+use crate::agents::skill_catalog::MAX_SKILLS_PER_TASK;
 use crate::ios::store::JournalLookup;
 use crate::ios::wire::{self, t};
 
@@ -21,6 +22,8 @@ const WORKSPACES_TTL_MS: i64 = 30 * 60 * 1000;
 const TASK_MATCH_TIMEOUT_MS: i64 = 60_000;
 const MAX_TASK_CHARS: usize = 3000;
 const MAX_INTERJECT_CHARS: usize = 20_000;
+const MAX_SKILL_NAME_CHARS: usize = 128;
+const TASK_SKILLS_BYTES: usize = 64 * 1024;
 
 /// Workspace ids a phone may name in `task.create`.
 pub(crate) struct WorkspaceMap {
@@ -41,9 +44,8 @@ pub(super) fn body_hash(value: &serde_json::Value) -> String {
 }
 
 /// What makes two `task.create` messages the same task: the journal replays the answer to a
-/// repeat and calls anything else under the same id a conflict. A model and an effort count only
-/// when one was picked, so a task that names neither keeps the identity it always had (a phone
-/// that retries across a Mac update must not be told it conflicts with itself).
+/// repeat and calls anything else under the same id a conflict. Optional choices only count when
+/// they were picked so older tasks keep their identity across a Mac update.
 fn task_identity(create: &wire::TaskCreate) -> serde_json::Value {
     let mut identity = json!({
         "workspaceId": create.workspace_id,
@@ -54,6 +56,9 @@ fn task_identity(create: &wire::TaskCreate) -> serde_json::Value {
     });
     if !create.files.is_empty() {
         identity["files"] = json!(create.files);
+    }
+    if !create.skills.is_empty() {
+        identity["skills"] = json!(create.skills);
     }
     if let Some(speed) = create.speed {
         identity["speed"] = json!(speed);
@@ -72,6 +77,36 @@ fn task_identity(create: &wire::TaskCreate) -> serde_json::Value {
 
 fn interject_identity(send: &wire::InterjectSend) -> serde_json::Value {
     json!({"agentKey": send.agent_key, "text": send.text, "files": send.files})
+}
+
+/// Fit the whole JSON body, including the echoed request fields and JSON-escaped catalog text.
+fn fit_task_skills(mut reply: wire::TaskSkills) -> Option<wire::TaskSkills> {
+    if serde_json::to_vec(&reply)
+        .expect("task skills serialize")
+        .len()
+        <= TASK_SKILLS_BYTES
+    {
+        return Some(reply);
+    }
+    let skills = std::mem::take(&mut reply.skills);
+    reply.truncated = Some(true);
+    let mut bytes = serde_json::to_vec(&reply)
+        .expect("task skills serialize")
+        .len();
+    if bytes > TASK_SKILLS_BYTES {
+        return None;
+    }
+    for skill in skills {
+        bytes += serde_json::to_vec(&skill)
+            .expect("skill option serializes")
+            .len()
+            + usize::from(!reply.skills.is_empty());
+        if bytes > TASK_SKILLS_BYTES {
+            break;
+        }
+        reply.skills.push(skill);
+    }
+    Some(reply)
 }
 
 impl Actor {
@@ -349,6 +384,56 @@ impl Actor {
         );
     }
 
+    pub(super) fn on_task_skills_get(
+        &mut self,
+        phone_id: &str,
+        reference: String,
+        req: wire::TaskSkillsGet,
+    ) {
+        let path = self.workspace_path(phone_id, &req.workspace_id);
+        let mut reply = wire::TaskSkills {
+            req_id: req.req_id,
+            workspace_id: req.workspace_id,
+            agent_kind: req.agent_kind,
+            status: "workspaceExpired".into(),
+            delivery_mode: wire::SkillDeliveryMode::NativeMulti,
+            truncated: None,
+            skills: Vec::new(),
+        };
+        let Some(path) = path else {
+            self.send_task_skills(phone_id, &reference, fit_task_skills(reply));
+            return;
+        };
+        let host = self.host.clone();
+        let phone = phone_id.to_string();
+        self.spawn_then(
+            async move {
+                let choices = host
+                    .task_skills(&path, &reply.agent_kind, req.force_reload.unwrap_or(false))
+                    .await;
+                reply.truncated = (choices.status == "ok").then_some(choices.truncated);
+                reply.status = choices.status;
+                reply.delivery_mode = choices.delivery_mode;
+                reply.skills = choices.skills;
+                fit_task_skills(reply)
+            },
+            move |actor, reply| actor.send_task_skills(&phone, &reference, reply),
+        );
+    }
+
+    fn send_task_skills(
+        &mut self,
+        phone_id: &str,
+        reference: &str,
+        reply: Option<wire::TaskSkills>,
+    ) {
+        if let Some(reply) = reply {
+            self.send(phone_id, &reply);
+        } else {
+            self.send_error(phone_id, reference, "bad_request", None);
+        }
+    }
+
     fn task_status(
         &mut self,
         phone_id: &str,
@@ -368,7 +453,12 @@ impl Actor {
 
     /// The task did not start: tell the phone and make the journal replay that outcome.
     fn task_failed(&mut self, phone_id: &str, client_msg_id: &str, reason: &str) {
-        let status = self.task_status(phone_id, client_msg_id, "failed", Some(reason));
+        let status = self.task_status(
+            phone_id,
+            client_msg_id,
+            "failed",
+            (!reason.is_empty()).then_some(reason),
+        );
         self.finish_journal(client_msg_id, t::TASK_STATUS, &status);
     }
 
@@ -404,6 +494,12 @@ impl Actor {
             // could not be one is refused here, before anything else looks at it.
             || create.model.as_deref().is_some_and(|m| !valid_model_id(m))
             || create.effort.as_deref().is_some_and(|e| !valid_effort(e))
+            || create.skills.len() > MAX_SKILLS_PER_TASK
+            || create.skills.iter().any(|name| {
+                name.is_empty()
+                    || name.chars().count() > MAX_SKILL_NAME_CHARS
+                    || name.chars().any(char::is_control)
+            })
         {
             return self.task_failed(phone_id, &id, "invalid");
         }
@@ -411,7 +507,7 @@ impl Actor {
         if text.contains('\0') || text.chars().count() > MAX_TASK_CHARS {
             return self.task_failed(phone_id, &id, "invalid");
         }
-        if text.is_empty() && create.todo_id.is_none() {
+        if text.is_empty() && create.todo_id.is_none() && create.skills.is_empty() {
             return self.task_failed(phone_id, &id, "empty");
         }
         let files = match self.take_task_uploads(phone_id, &id, &create.files) {
@@ -440,6 +536,7 @@ impl Actor {
             permission: create.permission,
             todo_id: create.todo_id,
             text,
+            skills: create.skills,
             model: create.model,
             effort: create.effort,
         };
@@ -526,10 +623,12 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::skill_catalog::SkillScope;
 
     fn plain() -> wire::TaskCreate {
         wire::TaskCreate {
             files: Vec::new(),
+            skills: Vec::new(),
             speed: None,
             allow_max: false,
             client_msg_id: "n1".into(),
@@ -580,6 +679,36 @@ mod tests {
             ..plain()
         };
         assert_eq!(task_identity(&again), task_identity(&plain()));
+    }
+
+    #[test]
+    fn a_skill_reply_keeps_the_ordered_prefix_that_fits_the_json_budget() {
+        let skills: Vec<_> = (0..200)
+            .map(|index| wire::SkillOption {
+                name: format!("skill-{index}"),
+                display_name: Some("🧰\"\\".repeat(80)),
+                description: Some("界".repeat(160)),
+                scope: SkillScope::Project,
+            })
+            .collect();
+        let reply = fit_task_skills(wire::TaskSkills {
+            req_id: "req".into(),
+            workspace_id: "workspace".into(),
+            agent_kind: "claude".into(),
+            status: "ok".into(),
+            delivery_mode: wire::SkillDeliveryMode::FirstNativeRestGuided,
+            truncated: Some(false),
+            skills: skills.clone(),
+        })
+        .unwrap();
+        assert_eq!(reply.truncated, Some(true));
+        assert!(!reply.skills.is_empty());
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= TASK_SKILLS_BYTES);
+        let count = reply.skills.len();
+        assert_eq!(reply.skills, skills[..count]);
+        let mut too_big = reply;
+        too_big.skills.push(skills[count].clone());
+        assert!(serde_json::to_vec(&too_big).unwrap().len() > TASK_SKILLS_BYTES);
     }
 
     #[test]

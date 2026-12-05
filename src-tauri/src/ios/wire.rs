@@ -11,6 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::agents::skill_catalog::{SkillDeliveryMode, TaskSkillItem as SkillOption};
+
 // ---------------------------------------------------------------- constants
 
 pub const PROTO: u32 = 1;
@@ -189,6 +191,8 @@ pub mod t {
     pub const TASK_OPTIONS: &str = "task.options";
     pub const TASK_TODOS_GET: &str = "task.todos.get";
     pub const TASK_TODOS: &str = "task.todos";
+    pub const TASK_SKILLS_GET: &str = "task.skills.get";
+    pub const TASK_SKILLS: &str = "task.skills";
     pub const TASK_CREATE: &str = "task.create";
     pub const TASK_STATUS: &str = "task.status";
     pub const SLOT_TAKE: &str = "slot.take";
@@ -268,6 +272,8 @@ pub struct Caps {
     #[serde(default, skip_serializing_if = "is_false")]
     pub live_update: bool,
     pub new_task: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_skills: bool,
     pub interject: bool,
     pub watch: bool,
     /// The Mac serves `todo.*` (docs/specs/ios-todos.md I7). Older Macs do not send it.
@@ -1207,9 +1213,37 @@ msg!(TaskTodos, t::TASK_TODOS);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TaskSkillsGet {
+    pub req_id: String,
+    pub workspace_id: String,
+    pub agent_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_reload: Option<bool>,
+}
+msg!(TaskSkillsGet, t::TASK_SKILLS_GET);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSkills {
+    pub req_id: String,
+    pub workspace_id: String,
+    pub agent_kind: String,
+    /// `ok`, `workspaceExpired` or `failed`.
+    pub status: String,
+    pub delivery_mode: SkillDeliveryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    pub skills: Vec<SkillOption>,
+}
+msg!(TaskSkills, t::TASK_SKILLS);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskCreate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<crate::agents::model_catalog::TaskSpeed>,
     /// Cursor only: allow Max mode for this task. Absent (an older phone) = not allowed.
@@ -1973,6 +2007,8 @@ registry!(
     TaskOptions,
     TaskTodosGet,
     TaskTodos,
+    TaskSkillsGet,
+    TaskSkills,
     TaskCreate,
     TaskStatus,
     SlotTake,
@@ -2221,6 +2257,7 @@ mod tests {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: false,
             interject: true,
             watch: true,
             todos: true,
@@ -2332,6 +2369,7 @@ mod tests {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: false,
             interject: true,
             watch: true,
             todos: true,
@@ -2487,6 +2525,7 @@ mod tests {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: false,
             interject: true,
             watch: true,
             todos: true,
@@ -2737,6 +2776,7 @@ mod tests {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: false,
             interject: true,
             watch: true,
             todos: true,
@@ -2883,6 +2923,7 @@ mod tests {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: false,
             interject: true,
             watch: true,
             todos: true,

@@ -1541,6 +1541,7 @@ async fn start_task_input_form(
             permission,
             target: payload.target,
             task,
+            skills: Vec::new(),
             todo: todo.map(|todo| (todo_project, todo)),
             // IM `/new` has no model choice yet.
             choice: crate::agents::model_catalog::ModelChoice::default(),

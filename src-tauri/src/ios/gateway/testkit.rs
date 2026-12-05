@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::requests::{AskSink, ConfirmSink};
 use super::{
     FrameData, GatewayDeps, Host, InterjectResult, IosGateway, StagedFile, TaskChoices, TaskLaunch,
-    TodoApplied, TodoChoices, TodoPick,
+    TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
 };
 use crate::config::IosChannelConfig;
 use crate::ios::crypto::{self, KeyPair, PairContext};
@@ -64,6 +64,8 @@ pub struct TestHost {
     pub cleared: Mutex<Vec<String>>,
     pub choices: Mutex<TaskChoices>,
     pub todos: Mutex<TodoChoices>,
+    pub task_skills_reply: Mutex<TaskSkillsReply>,
+    pub task_skills_calls: Mutex<Vec<(String, String, bool)>>,
     /// The scripted todo screen: what `todo_projects` and `todo_list` answer, and what
     /// `todo_apply` does (`None` = succeeds with the scripted list of the project).
     pub todo_projects_reply: Mutex<wire::TodoProjects>,
@@ -215,6 +217,8 @@ impl TestHost {
             cleared: Mutex::new(Vec::new()),
             choices: Mutex::new(sample_choices()),
             todos: Mutex::new(TodoChoices::default()),
+            task_skills_reply: Mutex::new(TaskSkillsReply::failed()),
+            task_skills_calls: Mutex::new(Vec::new()),
             todo_projects_reply: Mutex::new(wire::TodoProjects::empty()),
             todo_lists: Mutex::new(HashMap::new()),
             todo_apply_result: Mutex::new(None),
@@ -342,6 +346,7 @@ impl Host for TestHost {
             traffic_sync: false,
             live_update: false,
             new_task: true,
+            task_skills: true,
             interject: true,
             watch: true,
             todos: true,
@@ -472,6 +477,20 @@ impl Host for TestHost {
 
     async fn task_todos(&self, _workspace: &str) -> TodoChoices {
         self.todos.lock().unwrap().clone()
+    }
+
+    async fn task_skills(
+        &self,
+        workspace: &str,
+        agent_kind: &str,
+        force_reload: bool,
+    ) -> TaskSkillsReply {
+        self.task_skills_calls.lock().unwrap().push((
+            workspace.to_string(),
+            agent_kind.to_string(),
+            force_reload,
+        ));
+        self.task_skills_reply.lock().unwrap().clone()
     }
 
     async fn task_create(&self, launch: TaskLaunch) -> Result<(), String> {

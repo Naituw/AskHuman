@@ -10,7 +10,7 @@ use super::*;
 use crate::config::IosChannelConfig;
 use crate::ios::gateway::{
     AwayView, FrameData, GatewayDeps, Host, InterjectResult, IosGateway, StagedFile, TaskChoices,
-    TaskLaunch, TodoApplied, TodoChoices, TodoPick,
+    TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
 };
 use crate::ios::push::HttpPushClient;
 use crate::ios::store::Store;
@@ -164,6 +164,7 @@ impl Host for DaemonHost {
             traffic_sync: false,
             live_update: true,
             new_task: true,
+            task_skills: true,
             interject: true,
             watch: true,
             todos: true,
@@ -256,6 +257,15 @@ impl Host for DaemonHost {
         tokio::task::spawn_blocking(move || ios_tasks::todos(&workspace))
             .await
             .unwrap_or_default()
+    }
+
+    async fn task_skills(
+        &self,
+        workspace: &str,
+        agent_kind: &str,
+        force_reload: bool,
+    ) -> TaskSkillsReply {
+        ios_tasks::skills(workspace, agent_kind, force_reload).await
     }
 
     async fn task_create(&self, launch: TaskLaunch) -> Result<(), String> {

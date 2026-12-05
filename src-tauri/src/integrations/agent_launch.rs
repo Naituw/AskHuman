@@ -28,7 +28,8 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RECORD_TTL_SECS: u64 = 5 * 60;
-const MAX_TASK_CHARS: usize = 3000;
+pub(crate) const MAX_TASK_CHARS: usize = 3000;
+pub(crate) const MAX_LAUNCH_PROMPT_CHARS: usize = 16000;
 /// How long the user's interactive login shell may take to answer one `command -v`. It sources the
 /// whole rc (nvm, conda, completions, endpoint-security scans), which on a cold or busy machine
 /// routinely takes more than two seconds; a short limit turned those slow starts into a false
@@ -310,6 +311,13 @@ fn binary_probe_test_harness() -> &'static BinaryProbeTestHarness {
 
 pub fn readiness(kind: AgentKind) -> AgentReadiness {
     readiness_with(kind, false)
+}
+
+pub(crate) fn catalog_executable(kind: AgentKind) -> Option<String> {
+    binary_probe(kind, false)
+        .lookup
+        .executable()
+        .map(str::to_owned)
 }
 
 /// Whether a new task can be started on this family by some route: the CLI in a terminal or,
@@ -983,6 +991,19 @@ pub fn create_record_with_options(
     )
 }
 
+pub(crate) fn validate_task_body(body: &str, has_skills: bool) -> Result<(), String> {
+    if !has_skills && body.trim().is_empty() {
+        return Err("Task must not be empty".into());
+    }
+    if body.contains('\0') {
+        return Err("Task must not contain NUL characters".into());
+    }
+    if body.chars().count() > MAX_TASK_CHARS {
+        return Err(format!("Task exceeds {MAX_TASK_CHARS} characters"));
+    }
+    Ok(())
+}
+
 pub fn create_fork_record(
     source: LaunchSource,
     cwd: &Path,
@@ -1073,8 +1094,12 @@ fn create_record_internal(
     if task.is_empty() {
         return Err(anyhow!("task must not be empty"));
     }
-    if task.chars().count() > MAX_TASK_CHARS {
-        return Err(anyhow!("task exceeds {MAX_TASK_CHARS} characters"));
+    let limit = match launch_mode {
+        LaunchMode::New => MAX_LAUNCH_PROMPT_CHARS,
+        LaunchMode::Fork { .. } => MAX_TASK_CHARS,
+    };
+    if task.chars().count() > limit {
+        return Err(anyhow!("task exceeds {limit} characters"));
     }
     if files.len() > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO {
         return Err(anyhow!("too many task attachments"));
@@ -1908,6 +1933,21 @@ pub(crate) fn login_shell_command(executable: &str, args: &[&str]) -> Command {
 /// Only the previously resolved executable and fixed listing arguments reach the shell. `exec`
 /// makes the Agent the process that is waited for and killed, not a shell around it.
 pub fn run_listing(executable: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let bytes = capture_listing(login_shell_command(executable, args), timeout, false)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+pub(crate) fn run_json_listing(
+    command: Command,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let bytes = capture_listing(command, timeout, true)
+        .ok_or("Catalog command failed, timed out, or exceeded the output limit")?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid catalog output: {error}"))
+}
+
+fn capture_listing(mut command: Command, timeout: Duration, stdout_only: bool) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -1918,47 +1958,61 @@ pub fn run_listing(executable: &str, args: &[&str], timeout: Duration) -> Option
     }
 
     impl Drained {
-        fn start(mut pipe: impl Read + Send + 'static) -> Self {
+        fn start(mut pipe: impl Read + Send + 'static, limit: usize) -> Self {
             let kept = Arc::new(Mutex::new(Vec::new()));
             let (closed_tx, closed) = mpsc::channel();
             let sink = kept.clone();
             std::thread::spawn(move || {
                 let mut chunk = [0u8; 8192];
-                loop {
+                let complete = loop {
                     match pipe.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break true,
+                        Err(_) => break false,
                         Ok(read) => {
                             // Keep reading past the cap: a full pipe would stall the command.
                             let mut kept = sink.lock().unwrap();
-                            let room = LISTING_MAX_BYTES.saturating_sub(kept.len());
+                            let room = limit.saturating_sub(kept.len());
                             kept.extend_from_slice(&chunk[..read.min(room)]);
                         }
                     }
+                };
+                if complete {
+                    let _ = closed_tx.send(());
                 }
-                let _ = closed_tx.send(());
             });
             Self { kept, closed }
         }
 
         /// Whatever arrived, after giving the pipe `grace` to close.
-        fn collect(self, grace: Duration) -> Vec<u8> {
-            let _ = self.closed.recv_timeout(grace);
-            std::mem::take(&mut *self.kept.lock().unwrap())
+        fn collect(self, grace: Duration) -> (Vec<u8>, bool) {
+            let closed = self.closed.recv_timeout(grace).is_ok();
+            (std::mem::take(&mut *self.kept.lock().unwrap()), closed)
         }
     }
 
-    let mut child = login_shell_command(executable, args)
+    let started = std::time::Instant::now();
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(if stdout_only {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .spawn()
         .ok()?;
-    let stdout = Drained::start(child.stdout.take()?);
-    let stderr = Drained::start(child.stderr.take()?);
-    let started = std::time::Instant::now();
+    let stdout = Drained::start(
+        child.stdout.take()?,
+        LISTING_MAX_BYTES + usize::from(stdout_only),
+    );
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| Drained::start(pipe, LISTING_MAX_BYTES));
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if !stdout_only || status.success() => break,
+            Ok(Some(_)) => return None,
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -1969,29 +2023,41 @@ pub fn run_listing(executable: &str, args: &[&str], timeout: Duration) -> Option
             }
         }
     }
+    if stdout_only {
+        let (bytes, closed) = stdout.collect(timeout.saturating_sub(started.elapsed()));
+        return (closed && bytes.len() <= LISTING_MAX_BYTES).then_some(bytes);
+    }
     // A background process the command left behind may hold a pipe open: wait a moment for the
     // pipes to close, then take what has arrived.
     let grace = Duration::from_millis(500);
-    let mut bytes = stdout.collect(grace);
-    bytes.extend(stderr.collect(grace));
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    (!text.trim().is_empty()).then_some(text)
+    let (mut bytes, _) = stdout.collect(grace);
+    if let Some(stderr) = stderr {
+        bytes.extend(stderr.collect(grace).0);
+    }
+    Some(bytes)
 }
 
 pub fn task_with_attachments(task: &str, files: &[String], warnings: &[String]) -> String {
+    task_with_attachment_separator(task, files, warnings, "\n\n")
+}
+
+pub(crate) fn task_with_attachment_separator(
+    task: &str,
+    files: &[String],
+    warnings: &[String],
+    separator: &str,
+) -> String {
     let mut output = task.to_string();
-    let available: Vec<&String> = files
+    let (available, missing): (Vec<_>, Vec<_>) = files
         .iter()
-        .filter(|path| Path::new(path.as_str()).is_file())
-        .collect();
+        .partition(|path| Path::new(path.as_str()).is_file());
     let mut runtime_warnings = warnings.to_vec();
-    for path in files {
-        if !Path::new(path).is_file() {
-            runtime_warnings.push(format!("Attachment became unavailable: {path}"));
-        }
+    for path in missing {
+        runtime_warnings.push(format!("Attachment became unavailable: {path}"));
     }
     if !available.is_empty() {
-        output.push_str("\n\nAttachments (local file paths):\n");
+        output.push_str(separator);
+        output.push_str("Attachments (local file paths):\n");
         for path in available {
             let quoted = serde_json::to_string(path).unwrap_or_else(|_| format!("\"{path}\""));
             output.push_str("- ");
@@ -2001,7 +2067,11 @@ pub fn task_with_attachments(task: &str, files: &[String], warnings: &[String]) 
         output.push_str("Open and use these files as inputs for this task.");
     }
     if let Some(block) = crate::todo_attachments::warning_block(&runtime_warnings) {
-        output.push_str("\n\n");
+        output.push_str(if output.len() == task.len() {
+            separator
+        } else {
+            "\n\n"
+        });
         output.push_str(&block);
     }
     output
@@ -3352,7 +3422,7 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("must not be empty"));
 
-        let over = "a".repeat(MAX_TASK_CHARS + 1);
+        let over = "a".repeat(MAX_LAUNCH_PROMPT_CHARS + 1);
         let err = create_record(
             source(),
             cwd,
@@ -3365,7 +3435,7 @@ mod tests {
 
         // Exactly at the limit passes length validation: with a nonexistent cwd the
         // next check (workspace resolution) fails instead, with no record written.
-        let exact = "a".repeat(MAX_TASK_CHARS);
+        let exact = "a".repeat(MAX_LAUNCH_PROMPT_CHARS);
         let err = create_record(
             source(),
             cwd,
@@ -3488,6 +3558,56 @@ mod tests {
             speed: choice.speed,
             allow_max: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_skill_attachment_prompt_survives_record_validation_and_argv_assembly() {
+        use crate::agents::skill_catalog::{
+            compose_terminal_task, SkillEntry, SkillOrigin, SkillScope,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Pi, &ModelChoice::default());
+        let file = dir.path().join("attachment.md");
+        fs::write(&file, "Attachment").unwrap();
+        let skill = SkillEntry {
+            name: "check".into(),
+            invoke_name: "check".into(),
+            display_name: None,
+            description: None,
+            scope: SkillScope::Project,
+            origin: SkillOrigin::SkillMd,
+            path: dir.path().join("SKILL.md"),
+        };
+        let mut delivery = crate::todo_attachments::TodoDelivery {
+            files: vec![file.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+
+        record.task = compose_terminal_task(AgentKind::Pi, &[skill], String::new(), &mut delivery);
+        assert!(delivery.files.is_empty());
+        record.task_sha256 = sha256(record.task.as_bytes());
+        record.payload_sha256 = payload_sha256(
+            &record.task,
+            &delivery.files,
+            &delivery.warnings,
+            &record.launch_mode,
+            &record.choice(),
+            None,
+        );
+        validate_claim(&record, &record.id).unwrap();
+        let command = assemble_command(&record, None).unwrap();
+        assert_eq!(
+            command.get_args().last(),
+            Some(std::ffi::OsStr::new(&record.task))
+        );
+        assert!(record.task.starts_with("/skill:check Attachments"));
+        record.task.push_str("modified");
+        assert!(validate_claim(&record, &record.id)
+            .unwrap_err()
+            .to_string()
+            .contains("task hash"));
     }
 
     #[cfg(unix)]
