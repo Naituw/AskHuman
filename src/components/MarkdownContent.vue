@@ -32,10 +32,12 @@ const props = withDefaults(
     baseDirectory?: string;
     enableMermaid?: boolean;
     lazyMermaid?: boolean;
+    remote?: boolean;
   }>(),
   {
     enableMermaid: true,
     lazyMermaid: false,
+    remote: false,
   },
 );
 
@@ -56,10 +58,11 @@ const labels = computed(() => ({
   copyLabel: t("common.copyCode"),
   copiedLabel: t("common.copied"),
 }));
+const isRemote = computed(() => props.remote || !!panel?.remote?.value);
 const html = computed(() => renderMarkdown(props.source, {
   ...labels.value,
-  localImages: true,
-  baseDirectory: props.baseDirectory,
+  localImages: !isRemote.value,
+  baseDirectory: isRemote.value ? undefined : props.baseDirectory,
 }));
 
 function rootHeight(): number {
@@ -77,7 +80,7 @@ function announceUpdate(heightDelta = 0): void {
 }
 
 function hydrateImages(element: HTMLElement, token: number): void {
-  if (panel?.remote?.value) return;
+  if (isRemote.value) return;
   const reads = new Map<string, ReturnType<typeof localImagePrepare>>();
   let scope: Promise<string> | null = null;
   let released = false;
@@ -164,7 +167,7 @@ function openLocalImage(event: MouseEvent | KeyboardEvent): boolean {
   if (!path) return false;
   event.preventDefault();
   event.stopPropagation();
-  if (panel?.remote?.value) return true;
+  if (isRemote.value) return true;
   void openPath(path).catch(() => {});
   return true;
 }
@@ -185,7 +188,7 @@ function localLinkAt(event: Event): string | null {
  * §3.2). An image comes first, since it may sit inside a link.
  */
 function activateLocal(event: Event, activation: LinkActivation, path: string | null): boolean {
-  if (!panel || !path) return false;
+  if (!panel || !path || isRemote.value) return false;
   event.preventDefault();
   event.stopPropagation();
   panel.activateLink(path, activation);
@@ -200,7 +203,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 }
 
 function onRootContextmenu(event: MouseEvent): void {
-  const path = panel ? localImageAt(event) ?? localLinkAt(event) : null;
+  const path = panel && !isRemote.value ? localImageAt(event) ?? localLinkAt(event) : null;
   if (!panel || !path) return;
   event.preventDefault();
   panel.showLinkMenu(path);
@@ -506,7 +509,7 @@ function onRootClick(event: MouseEvent): void {
   if (activateLocal(event, event, localImageAt(event) ?? localLinkAt(event))) return;
   if (openLocalImage(event)) return;
   if (handleCodeCopyClick(event)) return;
-  handleMarkdownLinkClick(event, props.baseDirectory);
+  handleMarkdownLinkClick(event, isRemote.value ? "" : props.baseDirectory, !isRemote.value);
 }
 
 onMounted(() => {

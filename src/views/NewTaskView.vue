@@ -8,7 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { applyTheme } from "../lib/theme";
 import { applyLanguage } from "../i18n";
-import { newTaskInit } from "../lib/ipc";
+import { newTaskInit, openConsoleTarget } from "../lib/ipc";
 import type { ThemeMode } from "../lib/types";
 import NewTaskForm from "./newtask/NewTaskForm.vue";
 
@@ -18,8 +18,18 @@ const form = ref<InstanceType<typeof NewTaskForm> | null>(null);
 const params = new URLSearchParams(window.location.search);
 const initialProject = params.get("project");
 const initialTodo = params.get("todo");
+const initialHost = params.get("targetHost");
 
-async function onLaunched(): Promise<void> {
+async function onLaunched(targetHost?: string, agentKey?: string | null): Promise<void> {
+  if (targetHost && targetHost !== "local") {
+    const idx = agentKey ? agentKey.indexOf(":") : -1;
+    const session = agentKey ? (idx >= 0 ? agentKey.slice(idx + 1) : agentKey) : null;
+    try {
+      await openConsoleTarget(targetHost, session);
+    } catch (err) {
+      console.warn("open remote console failed", err);
+    }
+  }
   // Success: Terminal is open and attention has moved there → auto-close (G10).
   // Best-effort: a close failure must not surface as a launch error.
   try {
@@ -48,10 +58,14 @@ onMounted(async () => {
     }
   );
   // 窗口已开时带新预选再次打开（待办行入口）→ 整体重置到新预选。
-  unlistenGoto = await listen<{ project?: string | null; todo?: string | null }>(
+  unlistenGoto = await listen<{ project?: string | null; todo?: string | null; targetHost?: string | null }>(
     "newtask-goto",
     async (e) => {
-      await form.value?.applyPreselect(e.payload.project ?? null, e.payload.todo ?? null);
+      await form.value?.applyPreselect(
+        e.payload.project ?? null,
+        e.payload.todo ?? null,
+        e.payload.targetHost ?? null,
+      );
     }
   );
 });
@@ -71,6 +85,7 @@ onBeforeUnmount(() => {
       ref="form"
       :initial-project="initialProject"
       :initial-todo="initialTodo"
+      :initial-host="initialHost"
       @launched="onLaunched"
     />
   </div>

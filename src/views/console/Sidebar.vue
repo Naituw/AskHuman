@@ -3,6 +3,7 @@
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
+import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import StatusInd from "./StatusInd.vue";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 
@@ -21,11 +22,15 @@ const props = defineProps<{
   nowMs: number;
   /** Sessions that were set on their own to away or "stop using AskHuman", by session id (glyph at the row's end). */
   awayModes?: Record<string, "away" | "mute">;
+  /** Paired remote Mac hosts (for rendering offline/disconnected status banners in multi-Mac view). */
+  remoteHosts?: readonly ConsoleHost[];
+  /** Whether Mac badges should be shown on groups (true in multi-Mac aggregate view). */
+  showHostHeaders?: boolean;
 }>();
 
 const emit = defineEmits<{
-  select: [sessionId: string];
-  plus: [projectPath: string];
+  select: [sessionKey: string];
+  plus: [projectPath: string, hostId?: string];
   /** 点击项目头待办徽标：打开该项目的待办窗口（待办是项目级的）。 */
   todos: [projectPath: string];
 }>();
@@ -107,7 +112,13 @@ function forkParentLabel(a: AgentRecord): string {
 
 <template>
   <aside class="sidebar">
-    <section v-for="g in groups" :key="g.key" class="group">
+    <section
+      v-for="g in groups"
+      :key="g.key"
+      class="group"
+      :class="{ 'group-offline': g.online === false }"
+      :data-host-id="g.hostId || 'local'"
+    >
       <div class="proj-head">
         <button class="proj-toggle" @click="toggleCollapse(g.key)">
           <svg class="chevron" :class="{ closed: collapsed.has(g.key) }" viewBox="0 0 12 12">
@@ -115,11 +126,17 @@ function forkParentLabel(a: AgentRecord): string {
               stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <span class="proj-name" :title="g.path || undefined">{{ g.label }}</span>
+          <span
+            v-if="showHostHeaders && g.hostName"
+            class="host-pill"
+            :data-host-status="g.hostStatus || 'online'"
+            :title="g.hostStatus === 'paused' ? t('console.macs.receivePaused') : g.hostStatus === 'offline' ? t('console.macs.offline') : g.hostStatus === 'disconnected' ? t('console.macs.brokerDisconnected') : g.hostName"
+          >{{ g.hostName }}</span>
           <span v-if="workingCount(g)" class="badge badge-working">{{ workingCount(g) }}</span>
           <!-- 待办徽标：钉在组头行内（working 徽标之后），独立可点（打开该项目待办窗口）。
                嵌套在 toggle 按钮内故用 span + click.stop（避免非法嵌套 button）。 -->
           <span
-            v-if="g.key !== UNKNOWN_PROJECT_KEY && todoCount(g)"
+            v-if="(!g.hostId || g.hostId === 'local') && g.key !== UNKNOWN_PROJECT_KEY && todoCount(g)"
             class="badge badge-todo"
             role="button"
             :title="t('agents.openTodos')"
@@ -128,11 +145,11 @@ function forkParentLabel(a: AgentRecord): string {
           >☑{{ todoCount(g) }}</span>
         </button>
         <button
-          v-if="newTaskSupported && g.path"
+          v-if="newTaskSupported && g.path && g.online !== false"
           class="plus-btn"
           :title="t('console.newTask')"
           :aria-label="t('console.newTask')"
-          @click="emit('plus', g.path)"
+          @click="emit('plus', g.path, g.hostId)"
         >
           <svg viewBox="0 0 12 12"><path d="M6 2v8M2 6h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
         </button>
@@ -140,10 +157,10 @@ function forkParentLabel(a: AgentRecord): string {
       <ul v-show="visibleItems(g).length || !collapsed.has(g.key)" class="sess-list">
         <li
           v-for="a in visibleItems(g)"
-          :key="a.sessionId"
+          :key="recordSelectionKey(a)"
           class="sess"
-          :class="{ selected: a.sessionId === selectedId, ended: a.state === 'ended' }"
-          @click="emit('select', a.sessionId)"
+          :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
+          @click="emit('select', recordSelectionKey(a))"
         >
           <StatusInd :state="indState(a)" />
           <span class="sess-main">
@@ -159,14 +176,14 @@ function forkParentLabel(a: AgentRecord): string {
           </span>
           <!-- Only sessions that were set on their own carry a glyph (spec special-replies D25). -->
           <span
-            v-if="awayModes?.[a.sessionId]"
+            v-if="awayModes?.[recordSelectionKey(a)]"
             class="away-glyph"
-            :class="awayModes[a.sessionId]"
-            :title="awayModes[a.sessionId] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
-            :aria-label="awayModes[a.sessionId] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
-            :data-glyph="awayModes[a.sessionId]"
+            :class="awayModes[recordSelectionKey(a)]"
+            :title="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
+            :aria-label="awayModes[recordSelectionKey(a)] === 'away' ? t('console.away.glyphAway') : t('console.away.glyphMute')"
+            :data-glyph="awayModes[recordSelectionKey(a)]"
           >
-            <svg v-if="awayModes[a.sessionId] === 'away'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+            <svg v-if="awayModes[recordSelectionKey(a)] === 'away'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5" /><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /><path d="m2 2 20 20" /></svg>
           </span>
         </li>
@@ -217,6 +234,27 @@ function forkParentLabel(a: AgentRecord): string {
 }
 .group {
   margin-bottom: 10px;
+}
+.group-offline {
+  opacity: 0.65;
+}
+.host-pill {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.host-pill[data-host-status="offline"],
+.host-pill[data-host-status="disconnected"] {
+  background: color-mix(in srgb, var(--text-tertiary) 18%, transparent);
+  color: var(--text-secondary);
+}
+.host-pill[data-host-status="paused"] {
+  background: color-mix(in srgb, var(--accent-orange, #ff9f0a) 15%, transparent);
+  color: color-mix(in srgb, var(--accent-orange, #ff9f0a) 85%, var(--text-primary));
 }
 .group.recent {
   margin-top: 18px;

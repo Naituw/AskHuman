@@ -89,9 +89,6 @@ impl TargetWindow {
         }
         match self.kind {
             WindowKind::Agents => Ok(()),
-            WindowKind::Interject | WindowKind::NewTask if self.target_host != "local" => {
-                Err(TargetWindowError::RemoteComposerUnavailable)
-            }
             WindowKind::Interject if self.session.is_none() => {
                 Err(TargetWindowError::InvalidTarget)
             }

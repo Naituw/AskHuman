@@ -133,11 +133,13 @@ async fn transcript_pages_are_read_from_the_registered_origin_transcript() {
     let first = h.read_transcript_page(get(None)).await;
     assert_eq!(first.error, None);
     assert_eq!(first.events.len(), 2);
+    assert!(first.events[0].to_string().contains("second"));
+    assert!(first.events[1].to_string().contains("third"));
     let second = h
         .read_transcript_page(get(Some(first.next_cursor.unwrap())))
         .await;
     assert_eq!(second.events.len(), 1);
-    assert!(second.events[0].to_string().contains("third"));
+    assert!(second.events[0].to_string().contains("first"));
     assert_eq!(second.next_cursor, None);
     assert!(h
         .read_transcript_page(get(Some("bad".into())))

@@ -4,13 +4,18 @@ import type { AgentRecord } from "../../lib/types";
 
 export type ConsoleFilter = "all" | "working" | "idle";
 
-/** 边栏分组（R3 通用 key 分组）：项目组 key=cwd 路径；未知项目组用固定 key。 */
+/** 边栏分组（R3 通用 key 分组）：项目组 key=cwd 路径（远端带 hostId 前缀）；未知项目组用固定 key。 */
 export interface ProjectGroup {
   key: string;
   label: string;
   /** 项目路径（「＋」新建任务用；未知项目组为空串）。 */
   path: string;
   items: AgentRecord[];
+  /** Multi-Mac host identity (`"local"` or remote hostId). Absent = local. */
+  hostId?: string;
+  hostName?: string;
+  online?: boolean;
+  hostStatus?: "online" | "paused" | "offline" | "disconnected";
 }
 
 export const UNKNOWN_PROJECT_KEY = "__unknown__";

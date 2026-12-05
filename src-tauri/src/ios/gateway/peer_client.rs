@@ -553,6 +553,19 @@ impl Actor {
             return result;
         }
         let now = self.now();
+        if ty == t::WATCH_CLOSE {
+            if let Some(s) = self.host_sessions.get_mut(id) {
+                body["generation"] = s.generation.into();
+                if s.watch.as_deref() == body["agentKey"].as_str() {
+                    s.watch = None;
+                }
+                if s.ready() {
+                    let nonce = s.nonce.clone();
+                    let _ = self.uplink(id, &nonce, ty, body, None);
+                }
+            }
+            return Ok(());
+        }
         let s = self
             .host_sessions
             .get_mut(id)
@@ -567,11 +580,6 @@ impl Actor {
             s.watch = body["agentKey"].as_str().map(str::to_owned);
             s.watch_seq = 0;
             body["generation"] = s.generation.into();
-        } else if ty == t::WATCH_CLOSE {
-            body["generation"] = s.generation.into();
-            if s.watch.as_deref() == body["agentKey"].as_str() {
-                s.watch = None;
-            }
         } else if ty == t::ASSET_GET {
             let get: wire::AssetGet =
                 serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;

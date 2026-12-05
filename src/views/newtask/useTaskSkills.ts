@@ -10,7 +10,14 @@ interface SkillChip {
   skill?: TaskSkillItem;
 }
 
-export function useTaskSkills(workspace: Ref<string>, kind: Ref<AgentKind | null>) {
+export function useTaskSkills(
+  workspace: Ref<string>,
+  kind: Ref<AgentKind | null>,
+  options?: {
+    hostId?: Ref<string>;
+    fetchRemote?: (workspace: string, kind: AgentKind, forceReload?: boolean) => Promise<TaskSkillsResult>;
+  },
+) {
   const result = ref<TaskSkillsResult | null>(null);
   const loading = ref(false);
   const failed = ref(false);
@@ -30,13 +37,17 @@ export function useTaskSkills(workspace: Ref<string>, kind: Ref<AgentKind | null
     const current = ++sequence;
     const agent = kind.value;
     const path = workspace.value;
+    const host = options?.hostId?.value ?? "local";
     result.value = null;
     failed.value = false;
     loading.value = !!path && !!agent;
     if (!path || !agent) return;
 
     try {
-      const response = await newTaskSkills(path, agent, forceReload);
+      const response =
+        host !== "local" && options?.fetchRemote
+          ? await options.fetchRemote(path, agent, forceReload)
+          : await newTaskSkills(path, agent, forceReload);
       if (current === sequence) result.value = response;
     } catch {
       if (current === sequence) failed.value = true;
@@ -59,7 +70,11 @@ export function useTaskSkills(workspace: Ref<string>, kind: Ref<AgentKind | null
     selectedSkills.value = [];
   }
 
-  watch([workspace, kind], () => void reload(), { immediate: true, flush: "sync" });
+  if (options?.hostId) {
+    watch([options.hostId, workspace, kind], () => void reload(), { immediate: true, flush: "sync" });
+  } else {
+    watch([workspace, kind], () => void reload(), { immediate: true, flush: "sync" });
+  }
 
   return {
     catalog, loading, failed, deliveryMode, truncated, selectedSkills, chipItems, hasUnavailable,

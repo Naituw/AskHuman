@@ -387,6 +387,13 @@ export const agentsFocus = (sessionId: string | null) =>
 export const focusRequest = (requestId: string) =>
   invoke<void>("focus_request", { requestId });
 
+/** Open (or focus) the Agents Console window targeting a host and optional session. */
+export const openConsoleTarget = (targetHost?: string | null, session?: string | null) =>
+  invoke<void>("open_console_target", {
+    targetHost: targetHost ?? null,
+    session: session ?? null,
+  });
+
 /** 控制台输入框发消息（C3 追加语义，同 IM /msg）。 */
 export const interjectAppend = (
   sessionId: string,

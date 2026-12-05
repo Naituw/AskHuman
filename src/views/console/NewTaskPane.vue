@@ -3,6 +3,7 @@
 // 表单主体复用共享 NewTaskForm；启动成功 emit launched（父级切回详情并自动选中新会话）。
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import type { ConsoleHost } from "../../lib/desktopV7";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
 const { t } = useI18n();
@@ -10,12 +11,21 @@ const { t } = useI18n();
 const props = defineProps<{
   /** 目标项目路径（锁定）。 */
   project: string;
+  /** Target Mac host ID (`"local"` or paired remote host ID). */
+  hostId?: string;
+  /** Available hosts for the target Mac switcher. */
+  hosts?: readonly ConsoleHost[];
 }>();
 
 const emit = defineEmits<{
-  launched: [];
+  launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null];
   close: [];
 }>();
+
+const hostLabel = computed(() => {
+  if (!props.hostId || props.hostId === "local") return "";
+  return props.hosts?.find((h) => h.hostId === props.hostId)?.hostName || props.hostId;
+});
 
 const projectName = computed(() => {
   const parts = props.project.replace(/\/+$/, "").split("/");
@@ -27,13 +37,20 @@ const projectName = computed(() => {
   <div class="ntp">
     <div class="ntp-head">
       <span class="ntp-title">{{ t("newTask.title") }}</span>
+      <span v-if="hostLabel" class="ntp-proj ntp-host">{{ hostLabel }}</span>
       <span class="ntp-proj" :title="project">{{ projectName }}</span>
       <span class="spacer" />
       <button class="icon-btn" :title="t('agents.confirmCancel')" @click="emit('close')">
         <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </div>
-    <NewTaskForm :key="project" :lock-project="project" @launched="emit('launched')" />
+    <NewTaskForm
+      :key="`${hostId || 'local'}::${project}`"
+      :lock-project="project"
+      :initial-host="hostId"
+      :hosts="hosts"
+      @launched="(targetHost, agentKey, launchOpId) => emit('launched', targetHost, agentKey, launchOpId)"
+    />
   </div>
 </template>
 

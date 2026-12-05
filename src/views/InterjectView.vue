@@ -7,6 +7,12 @@ import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { applyLanguage } from "../i18n";
 import { interjectCancel, interjectInit, interjectSubmit } from "../lib/ipc";
+import {
+  connectDesktopV7,
+  desktopV7UploadFiles,
+  type DesktopV7Client,
+} from "../lib/desktopV7";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AgentKind, ThemeMode } from "../lib/types";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
 import { useInterjectAttachments } from "./interject/useInterjectAttachments";
@@ -15,11 +21,19 @@ const { t } = useI18n();
 const cancelShortcut = primaryShortcutLabel("w");
 const submitShortcut = primaryShortcutLabel("enter");
 
-// 目标 agent 信息由 Rust 侧经窗口 URL 注入：?view=interject&session=...&kind=...&project=...
+// 目标 agent 信息由 Rust 侧经窗口 URL 注入：?view=interject&session=...&kind=...&project=...&targetHost=...
 const params = new URLSearchParams(window.location.search);
 const session = params.get("session") ?? "";
 const kind = params.get("kind") ?? "";
 const project = params.get("project") ?? "";
+const targetHost = params.get("targetHost") || "local";
+const isRemote = targetHost !== "local";
+const remoteAgentKey = kind ? `${kind}:${session}` : session;
+const submitError = ref("");
+let v7Client: DesktopV7Client | null = null;
+let v7Off: (() => void) | null = null;
+const remoteWaiters = new Map<string, (res: { ok: boolean; error?: string; body?: Record<string, unknown> }) => void>();
+let pendingRemoteRetry: { sig: string; opId: string; files: string[] } | null = null;
 
 const text = ref("");
 // 打开时已有待送达条数（>0 时提示「提交将整体覆盖」）。
@@ -45,6 +59,70 @@ const canSend = computed(
 async function send(): Promise<void> {
   if (!canSend.value) return;
   sending.value = true;
+  submitError.value = "";
+  if (isRemote) {
+    try {
+      if (!v7Client) throw new Error("Remote host connection unavailable");
+      const trimmed = text.value.trim();
+      const hasContent = trimmed.length > 0 || attachments.hasAttachments.value;
+      const sig = JSON.stringify({
+        trimmed,
+        paths: attachments.filePaths.value,
+        images: attachments.pastedImages.value.map((img) => `${img.filename ?? ""}:${img.data.length}`),
+        clear: !hasContent,
+        replace: hasContent && pendingEntries.value > 0 && !attachments.hasAttachments.value,
+      });
+      const files =
+        pendingRemoteRetry && pendingRemoteRetry.sig === sig
+          ? pendingRemoteRetry.files
+          : hasContent && (attachments.filePaths.value.length || attachments.pastedImages.value.length)
+          ? await desktopV7UploadFiles(
+              targetHost,
+              { agentKey: remoteAgentKey },
+              attachments.filePaths.value,
+              attachments.pastedImages.value,
+            )
+          : [];
+      const opId =
+        pendingRemoteRetry && pendingRemoteRetry.sig === sig
+          ? pendingRemoteRetry.opId
+          : crypto.randomUUID();
+      pendingRemoteRetry = { sig, opId, files };
+      const operation = !hasContent
+        ? { kind: "clear" }
+        : pendingEntries.value > 0 && files.length === 0
+        ? { kind: "replace", text: trimmed }
+        : { kind: "send", text: trimmed, files };
+      const res = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          remoteWaiters.delete(opId);
+          reject(new Error("Interject timed out"));
+        }, 15_000);
+        remoteWaiters.set(opId, (r) => {
+          window.clearTimeout(timer);
+          resolve(r);
+        });
+        v7Client!
+          .send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation })
+          .catch((err) => {
+            window.clearTimeout(timer);
+            remoteWaiters.delete(opId);
+            reject(err);
+          });
+      });
+      pendingRemoteRetry = null;
+      if (!res.ok) {
+        submitError.value = res.error || "Remote interject rejected";
+        sending.value = false;
+        return;
+      }
+      await getCurrentWebviewWindow().close().catch(() => {});
+    } catch (err) {
+      submitError.value = String(err);
+      sending.value = false;
+    }
+    return;
+  }
   try {
     await interjectSubmit(
       session,
@@ -60,6 +138,10 @@ async function send(): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
+  if (isRemote) {
+    await getCurrentWebviewWindow().close().catch(() => {});
+    return;
+  }
   try {
     await interjectCancel(session);
   } catch (err) {
@@ -84,15 +166,60 @@ let unlistenSettings: UnlistenFn | null = null;
 let unlistenDragDrop: UnlistenFn | null = null;
 
 onMounted(async () => {
-  try {
-    const init = await interjectInit(session);
-    applyTheme(init.theme);
-    applyLanguage(init.lang);
-    text.value = init.text;
-    pendingEntries.value = init.entries;
-    attachments.reset(init.attachments);
-  } catch {
-    /* daemon 不可达：保持空预填，提交时后端兜底重试 */
+  if (isRemote) {
+    const client = await connectDesktopV7();
+    if (client) {
+      v7Client = client;
+      v7Off = client.onEvent((ev) => {
+        if (ev.event === "interjectResult" && ev.hostId === targetHost) {
+          const w = remoteWaiters.get(ev.opId);
+          if (w) {
+            remoteWaiters.delete(ev.opId);
+            const status = typeof ev.body.status === "string" ? ev.body.status : "ok";
+            const ok = status === "queued" || status === "delivered" || status === "ok";
+            w({ ok, error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status, body: ev.body });
+          }
+        } else if (ev.event === "operationError" && ev.hostId === targetHost) {
+          const w = remoteWaiters.get(ev.opId);
+          if (w) {
+            remoteWaiters.delete(ev.opId);
+            w({ ok: false, error: ev.error });
+          }
+        }
+      });
+      const opId = crypto.randomUUID();
+      try {
+        const res = await new Promise<{ ok: boolean; body?: Record<string, unknown> }>((resolve, reject) => {
+          const timer = window.setTimeout(() => { remoteWaiters.delete(opId); reject(new Error("timeout")); }, 10_000);
+          remoteWaiters.set(opId, (r) => { window.clearTimeout(timer); resolve(r); });
+          client.send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation: { kind: "query" } })
+            .catch((e) => { window.clearTimeout(timer); remoteWaiters.delete(opId); reject(e); });
+        });
+        if (res.body) {
+          const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string }>) : [];
+          pendingEntries.value =
+            typeof res.body.pending === "number"
+              ? res.body.pending
+              : typeof res.body.count === "number"
+              ? res.body.count
+              : items.length;
+          text.value = typeof res.body.text === "string" ? res.body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
+        }
+      } catch {
+        /* Remote query failed; leave composer empty */
+      }
+    }
+  } else {
+    try {
+      const init = await interjectInit(session);
+      applyTheme(init.theme);
+      applyLanguage(init.lang);
+      text.value = init.text;
+      pendingEntries.value = init.entries;
+      attachments.reset(init.attachments);
+    } catch {
+      /* daemon 不可达：保持空预填，提交时后端兜底重试 */
+    }
   }
   // 设置变更实时生效（主题/语言与设置窗口同宿主进程广播）。
   unlistenSettings = await listen<{ theme?: ThemeMode; language?: string }>(
@@ -119,6 +246,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   unlistenSettings?.();
   unlistenDragDrop?.();
+  v7Off?.();
+  v7Client?.close();
+  v7Client = null;
 });
 </script>
 
@@ -126,11 +256,13 @@ onBeforeUnmount(() => {
   <div class="interject" @keydown="onKeydown" @paste="attachments.onPaste">
     <header class="ij-header" data-tauri-drag-region>
       <span class="ij-title" data-tauri-drag-region>{{ t("interject.title") }}</span>
+      <span v-if="isRemote" class="kind-badge" data-testid="interject-target-host">{{ targetHost }}</span>
       <span v-if="kind" class="kind-badge">{{ kindLabel(kind) }}</span>
       <span v-if="project" class="ij-project" :title="project">{{ project }}</span>
     </header>
 
     <div class="ij-body">
+      <p v-if="submitError" class="attachment-error" role="alert">{{ submitError }}</p>
       <p class="ij-hint">{{ t("interject.hint") }}</p>
       <div class="answer-composer ij-composer">
         <div class="input-wrap">

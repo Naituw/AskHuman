@@ -11,6 +11,7 @@ const { t } = useI18n();
 const props = defineProps<{
   /** 当前帧（尚未收到首帧时为 null → 加载占位）。 */
   frame: AgentDetailFrame | null;
+  remote?: boolean;
 }>();
 
 const todosOpen = ref(true);
@@ -46,7 +47,7 @@ const todoSummary = computed(() => {
       <span class="act-heading" :title="clockTime(frame.latestText?.at ?? frame.at)">{{ t("console.observation.heading") }}</span>
       <slot name="heading-actions" />
     </div>
-    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" />
+    <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" />
     <p v-if="!frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">{{ t("console.noActivity") }}</p>
 
     <div v-if="frame.steps.length" class="steps">

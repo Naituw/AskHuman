@@ -44,6 +44,19 @@ import InteractSlot from "./console/InteractSlot.vue";
 import NewTaskPane from "./console/NewTaskPane.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import AwayMenu from "./console/AwayMenu.vue";
+import {
+  connectDesktopV7,
+  desktopV7UploadFiles,
+  extractRemoteAgents,
+  recordSelectionKey,
+  sessionSelectionKey,
+  watchFrameToDetail,
+  type AwayResult,
+  type ConsoleHost,
+  type DesktopV7Client,
+  type DesktopV7Event,
+  type RemoteTranscriptPage,
+} from "../lib/desktopV7";
 import { emptyAway, glyphModes, ownMode, sidKey } from "./console/away";
 import {
   anchor,
@@ -59,6 +72,39 @@ const { t } = useI18n();
 
 // ===== 数据 =====
 const agents = ref<AgentRecord[]>([]);
+const remoteHosts = ref<ConsoleHost[]>([]);
+const localHostName = ref("");
+const hostFilter = ref<string>("all");
+const hasRemoteHosts = computed(() => remoteHosts.value.length > 0);
+const allHosts = computed<ConsoleHost[]>(() => {
+  if (!hasRemoteHosts.value) return [];
+  return [
+    {
+      hostId: "local",
+      hostName: localHostName.value || t("console.macs.thisMac"),
+      online: true,
+      receivePaused: false,
+      brokerConnected: remoteHosts.value.some((h) => h.brokerConnected),
+      recentProjects: [],
+      agents: [],
+    },
+    ...remoteHosts.value,
+  ];
+});
+const remoteAgents = computed<AgentRecord[]>(() =>
+  remoteHosts.value.flatMap((h) => extractRemoteAgents(h)),
+);
+const allAgents = computed<AgentRecord[]>(() => [...agents.value, ...remoteAgents.value]);
+const hostById = computed(() => {
+  const map = new Map<string, ConsoleHost>();
+  for (const h of remoteHosts.value) map.set(h.hostId, h);
+  return map;
+});
+function hostStatusOf(host: ConsoleHost): "online" | "paused" | "offline" | "disconnected" {
+  if (!host.brokerConnected) return "disconnected";
+  if (!host.online) return "offline";
+  return host.receivePaused ? "paused" : "online";
+}
 // 是否已收到首帧快照（在此之前显示 Loading，而非"暂无 Agent"，避免误导）。
 const loaded = ref(false);
 // 每秒重算一次相对时间与累计时长（与数据推送解耦）。
@@ -66,26 +112,150 @@ const nowMs = ref(Date.now());
 const newTaskSupported = ref(false);
 const submitBareEnter = ref(false);
 
+// Desktop IPC v7 control stream (multi-Mac Console, Watch, Transcript, Interject, Away).
+let v7Client: DesktopV7Client | null = null;
+let v7Off: (() => void) | null = null;
+let v7ReconnectTimer: number | null = null;
+let v7ReconnectAttempt = 0;
+let unmounted = false;
+let focusGeneration = 0;
+const transcriptWaiters = new Map<string, (page: RemoteTranscriptPage) => void>();
+const interjectWaiters = new Map<string, (result: { ok: boolean; error?: string; body?: Record<string, unknown> }) => void>();
+const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
+const draftsByKey = ref<Record<string, string>>({});
+let pendingRemoteSend: { key: string; sig: string; opId: string; files: string[] } | null = null;
+
+function onDraftChange(key: string, text: string): void {
+  if (!text) {
+    if (key in draftsByKey.value) {
+      const next = { ...draftsByKey.value };
+      delete next[key];
+      draftsByKey.value = next;
+    }
+  } else if (draftsByKey.value[key] !== text) {
+    draftsByKey.value = { ...draftsByKey.value, [key]: text };
+  }
+}
+
 // ===== Away mode (docs/specs/special-replies.md D25) =====
 // The picture arrives with every snapshot frame (`away-updated`); the cached value covers the time
 // before the first frame.
 const away = ref<AwaySnapshot>(emptyAway());
 const awayGlyphs = computed(() => glyphModes(away.value));
-const selOwnMode = computed(() => (sel.value ? ownMode(away.value, sel.value.sessionId) : null));
+const selOwnMode = computed(() => (sel.value && !isRemoteSel.value ? ownMode(away.value, sel.value.sessionId) : null));
+const crossAwayScope = ref<string>("allOnline");
+const crossAwayBusy = ref(false);
+const crossAwayNote = ref("");
+const crossAwayMenuOpen = ref(false);
+let awayMutationGen = 0;
+let lastGlobalAwayScope: string | null = null;
+
+function anyRemoteHostAway(): boolean {
+  return remoteHosts.value.some((h) => {
+    if (!h.away || typeof h.away !== "object") return false;
+    const raw = h.away as Record<string, unknown>;
+    return raw.on === true || raw.global != null;
+  });
+}
+
+function formatAwayResults(results: Record<string, AwayResult>): string {
+  const applied: string[] = [];
+  const offline: string[] = [];
+  const failed: string[] = [];
+  const labelFor = (id: string) =>
+    id === "local" ? t("console.macs.thisMac") : hostById.value.get(id)?.hostName || id;
+  for (const [id, res] of Object.entries(results)) {
+    if (res.status === "applied") applied.push(labelFor(id));
+    else if (res.status === "offline") offline.push(labelFor(id));
+    else failed.push(`${labelFor(id)} (${res.state})`);
+  }
+  const parts: string[] = [];
+  if (applied.length) parts.push(t("console.away.mixedApplied", { applied: applied.join(", ") }));
+  if (offline.length) parts.push(t("console.away.mixedOffline", { offline: offline.join(", ") }));
+  if (failed.length) parts.push(t("console.away.mixedFailed", { failed: failed.join(", ") }));
+  return parts.join(" · ");
+}
+
+async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: string): Promise<void> {
+  crossAwayMenuOpen.value = false;
+  const scopeId = scopeOverride ?? crossAwayScope.value;
+  if (!v7Client) {
+    if (mode === "off") await onAwayEnd();
+    else {
+      try {
+        away.value = await awayApply({ op: "setGlobal", mode, note: null });
+      } catch (err) {
+        console.warn("away apply failed", err);
+      }
+    }
+    return;
+  }
+  const gen = ++awayMutationGen;
+  if (mode !== "off") lastGlobalAwayScope = scopeId;
+  else if (scopeId === "allOnline" || scopeId === "local") lastGlobalAwayScope = null;
+  const opId = crypto.randomUUID();
+  const scope =
+    scopeId === "local"
+      ? { kind: "local" }
+      : scopeId === "allOnline"
+      ? { kind: "allOnline" }
+      : { kind: "host", id: scopeId };
+  const operation =
+    mode === "off" ? { op: "end" } : { op: "setGlobal", mode, note: null };
+  crossAwayBusy.value = true;
+  try {
+    const results = await new Promise<Record<string, AwayResult>>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        awayWaiters.delete(opId);
+        reject(new Error("away operation timed out"));
+      }, 15_000);
+      awayWaiters.set(opId, (res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      });
+      v7Client!
+        .send({ op: "targetAway", scope, opId, operation })
+        .catch((err) => {
+          window.clearTimeout(timer);
+          awayWaiters.delete(opId);
+          reject(err);
+        });
+    });
+    if (gen !== awayMutationGen) return;
+    crossAwayNote.value = formatAwayResults(results);
+    const localRes = results.local;
+    if (localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
+      away.value = localRes.state as AwaySnapshot;
+    }
+  } catch (err) {
+    if (gen === awayMutationGen) crossAwayNote.value = String(err);
+  } finally {
+    if (gen === awayMutationGen) crossAwayBusy.value = false;
+  }
+}
 
 async function onAwaySet(setting: AwaySessionSetting): Promise<void> {
   const a = sel.value;
   if (!a) return;
+  const gen = ++awayMutationGen;
   try {
-    away.value = await awayApply({ op: "session", sessionKey: sidKey(a.sessionId), setting });
+    const next = await awayApply({ op: "session", sessionKey: sidKey(a.sessionId), setting });
+    if (gen === awayMutationGen) away.value = next;
   } catch (err) {
     console.warn("away set failed", err);
   }
 }
 
 async function onAwayEnd(): Promise<void> {
+  if (v7Client && (lastGlobalAwayScope === "allOnline" || anyRemoteHostAway())) {
+    await applyCrossMacAway("off", "allOnline");
+    return;
+  }
+  const gen = ++awayMutationGen;
+  lastGlobalAwayScope = null;
   try {
-    away.value = await awayApply({ op: "end" });
+    const next = await awayApply({ op: "end" });
+    if (gen === awayMutationGen) away.value = next;
   } catch (err) {
     console.warn("away end failed", err);
   }
@@ -107,31 +277,63 @@ function passFilter(a: AgentRecord): boolean {
 
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
-  const map = new Map<string, AgentRecord[]>();
-  for (const a of agents.value) {
-    if (!passFilter(a)) continue;
-    const key = a.cwd || UNKNOWN_PROJECT_KEY;
-    const arr = map.get(key) ?? [];
-    arr.push(a);
-    map.set(key, arr);
+  const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
+  const source = allAgents.value.filter((a) => {
+    const h = a.hostId ?? "local";
+    if (hostFilter.value !== "all" && h !== hostFilter.value) return false;
+    return passFilter(a);
+  });
+  for (const a of source) {
+    const hostId = a.hostId ?? "local";
+    const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
+    const groupKey = hostId === "local" ? rawKey : `${hostId}::${rawKey}`;
+    let entry = map.get(groupKey);
+    if (!entry) {
+      const remoteHost = hostId === "local" ? undefined : hostById.value.get(hostId);
+      entry = {
+        group: {
+          key: groupKey,
+          label:
+            rawKey === UNKNOWN_PROJECT_KEY
+              ? t("agents.unknownProject")
+              : a.projectName || basename(rawKey),
+          path: rawKey === UNKNOWN_PROJECT_KEY ? "" : rawKey,
+          items: [],
+          hostId,
+          hostName:
+            hostId === "local"
+              ? hasRemoteHosts.value
+                ? t("console.macs.thisMac")
+                : undefined
+              : remoteHost?.hostName || a.hostName || hostId,
+          online: hostId === "local" ? true : remoteHost?.online ?? false,
+          hostStatus: hostId === "local" ? "online" : remoteHost ? hostStatusOf(remoteHost) : "offline",
+        },
+        items: [],
+      };
+      map.set(groupKey, entry);
+    }
+    entry.items.push(a);
   }
   const result: ProjectGroup[] = [];
-  for (const [key, items] of map) {
+  for (const { group, items } of map.values()) {
     items.sort((x, y) => {
       const w = stateWeight(x) - stateWeight(y);
       return w !== 0 ? w : anchor(y) - anchor(x);
     });
-    result.push({
-      key,
-      label: key === UNKNOWN_PROJECT_KEY ? t("agents.unknownProject") : basename(key),
-      path: key === UNKNOWN_PROJECT_KEY ? "" : key,
-      items,
-    });
+    group.items = items;
+    result.push(group);
   }
-  // 组按组内最近活动倒序；未知项目组沉底。
+  // Group by Mac (local first, then remote hosts in order) and within each Mac by most recent activity; unknown projects last.
   result.sort((x, y) => {
-    const xu = x.key === UNKNOWN_PROJECT_KEY;
-    const yu = y.key === UNKNOWN_PROJECT_KEY;
+    const xLocal = !x.hostId || x.hostId === "local";
+    const yLocal = !y.hostId || y.hostId === "local";
+    if (xLocal !== yLocal) return xLocal ? -1 : 1;
+    if ((x.hostId ?? "local") !== (y.hostId ?? "local")) {
+      return (x.hostName ?? x.hostId ?? "").localeCompare(y.hostName ?? y.hostId ?? "");
+    }
+    const xu = x.path === "";
+    const yu = y.path === "";
     if (xu !== yu) return xu ? 1 : -1;
     return anchor(y.items[0]) - anchor(x.items[0]);
   });
@@ -141,6 +343,7 @@ const groups = computed<ProjectGroup[]>(() => {
 // 「最近项目」（C5）：workspace 索引里不在会话分组中的项目。
 const recentAll = ref<{ path: string; label: string }[]>([]);
 const recent = computed(() => {
+  if (hostFilter.value !== "all" && hostFilter.value !== "local") return [];
   const used = new Set(agents.value.map((a) => a.cwd).filter(Boolean) as string[]);
   return recentAll.value.filter((p) => !used.has(p.path)).slice(0, 8);
 });
@@ -172,8 +375,15 @@ async function loadSidebarExtras(): Promise<void> {
 // ===== 选中与焦点订阅（C8）=====
 const selectedId = ref<string | null>(null);
 const sel = computed<AgentRecord | null>(
-  () => agents.value.find((a) => a.sessionId === selectedId.value) ?? null
+  () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
+const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+const selHost = computed<ConsoleHost | null>(() =>
+  sel.value?.hostId && sel.value.hostId !== "local"
+    ? hostById.value.get(sel.value.hostId) ?? null
+    : null
+);
+const selHostOnline = computed(() => (isRemoteSel.value ? selHost.value?.online ?? false : true));
 const frame = ref<AgentDetailFrame | null>(null);
 // 收到当前帧的时刻（累计时长本地走秒的基准）。
 const frameAtMs = ref(0);
@@ -193,15 +403,64 @@ function selectSession(id: string): void {
   viewMode.value = "latest";
 }
 
-watch(selectedId, (id) => {
+let activeRemoteFocus: { hostId: string; agentKey: string; generation: number } | null = null;
+watch(selectedId, (key) => {
   frame.value = null;
-  agentsFocus(id).catch(() => {});
+  const gen = ++focusGeneration;
+  if (activeRemoteFocus && v7Client) {
+    v7Client
+      .send({
+        op: "consoleFocus",
+        targetHost: activeRemoteFocus.hostId,
+        agentKey: null,
+        generation: gen,
+      })
+      .catch(() => {});
+    activeRemoteFocus = null;
+  }
+  const current = key ? allAgents.value.find((a) => recordSelectionKey(a) === key) ?? null : null;
+  if (current?.hostId && current.hostId !== "local") {
+    agentsFocus(null).catch(() => {});
+    const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
+    activeRemoteFocus = { hostId: current.hostId, agentKey, generation: gen };
+    if (v7Client && hostById.value.get(current.hostId)?.online) {
+      v7Client
+        .send({
+          op: "consoleFocus",
+          targetHost: current.hostId,
+          agentKey,
+          generation: gen,
+        })
+        .catch(() => {});
+    }
+  } else {
+    agentsFocus(current?.sessionId ?? null).catch(() => {});
+  }
+  void refreshPending();
+});
+
+watch(selHostOnline, (online, wasOnline) => {
+  if (!online || wasOnline || !isRemoteSel.value || !sel.value || !v7Client) return;
+  const current = sel.value;
+  const hostId = current.hostId!;
+  const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
+  const gen = ++focusGeneration;
+  frame.value = null;
+  activeRemoteFocus = { hostId, agentKey, generation: gen };
+  v7Client
+    .send({
+      op: "consoleFocus",
+      targetHost: hostId,
+      agentKey,
+      generation: gen,
+    })
+    .catch(() => {});
   void refreshPending();
 });
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
 const flatVisible = computed<string[]>(() =>
-  groups.value.flatMap((g) => g.items.map((a) => a.sessionId))
+  groups.value.flatMap((g) => g.items.map((a) => recordSelectionKey(a)))
 );
 
 function navigate(delta: number): void {
@@ -327,8 +586,12 @@ async function doForceIdle(a: AgentRecord): Promise<void> {
 // 「去回答」（C7）：聚焦对应提问弹窗。
 async function onGoAnswer(a: AgentRecord): Promise<void> {
   if (!a.waitingRequestId) return;
+  const target =
+    a.hostId && a.hostId !== "local"
+      ? `remote-origin:${a.hostId}:${a.waitingRequestId}`
+      : a.waitingRequestId;
   try {
-    await focusRequest(a.waitingRequestId);
+    await focusRequest(target);
   } catch (err) {
     console.warn("focus request failed", err);
   }
@@ -340,16 +603,64 @@ const pendingCount = ref(0);
 const pendingAttachmentCount = ref(0);
 
 async function refreshPending(): Promise<void> {
-  const id = selectedId.value;
-  if (!id) {
+  const current = sel.value;
+  const key = selectedId.value;
+  if (!key || !current) {
     pendingText.value = "";
     pendingCount.value = 0;
     pendingAttachmentCount.value = 0;
     return;
   }
+  if (current.hostId && current.hostId !== "local") {
+    pendingText.value = "";
+    pendingCount.value = 0;
+    pendingAttachmentCount.value = 0;
+    if (!v7Client || !hostById.value.get(current.hostId)?.online) return;
+    const opId = crypto.randomUUID();
+    const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
+    try {
+      const res = await new Promise<{ ok: boolean; body?: Record<string, unknown> }>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          interjectWaiters.delete(opId);
+          reject(new Error("timeout"));
+        }, 10_000);
+        interjectWaiters.set(opId, (r) => {
+          window.clearTimeout(timer);
+          resolve(r);
+        });
+        v7Client!
+          .send({
+            op: "consoleInterject",
+            targetHost: current.hostId,
+            agentKey,
+            opId,
+            operation: { kind: "query" },
+          })
+          .catch((err) => {
+            window.clearTimeout(timer);
+            interjectWaiters.delete(opId);
+            reject(err);
+          });
+      });
+      if (selectedId.value === key && res.body) {
+        const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string; attachments?: number }>) : [];
+        pendingCount.value =
+          typeof res.body.pending === "number"
+            ? res.body.pending
+            : typeof res.body.count === "number"
+            ? res.body.count
+            : items.length;
+        pendingText.value = typeof res.body.text === "string" ? res.body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
+        pendingAttachmentCount.value = items.reduce((sum, i) => sum + (i.attachments ?? 0), 0);
+      }
+    } catch {
+      /* Remote unreachable; keep empty */
+    }
+    return;
+  }
   try {
-    const pending = await interjectPeek(id);
-    if (selectedId.value === id) {
+    const pending = await interjectPeek(current.sessionId);
+    if (selectedId.value === key) {
       pendingText.value = pending.text;
       pendingCount.value = pending.entries;
       pendingAttachmentCount.value = pending.attachments.length;
@@ -357,6 +668,100 @@ async function refreshPending(): Promise<void> {
   } catch {
     /* daemon 不可达：保持现状 */
   }
+}
+
+async function fetchRemoteTranscript(cursor: string | null, generation: number): Promise<RemoteTranscriptPage> {
+  const current = sel.value;
+  if (!current || !current.hostId || current.hostId === "local" || !v7Client) {
+    return { agentKey: "", opId: "", events: [], error: "Remote host unavailable" };
+  }
+  const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
+  const opId = crypto.randomUUID();
+  return await new Promise<RemoteTranscriptPage>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      transcriptWaiters.delete(opId);
+      reject(new Error("Transcript request timed out"));
+    }, 15_000);
+    transcriptWaiters.set(opId, (page) => {
+      window.clearTimeout(timer);
+      resolve(page);
+    });
+    v7Client!
+      .send({
+        op: "transcriptGet",
+        targetHost: current.hostId,
+        generation,
+        agentKey,
+        opId,
+        cursor,
+        limit: 50,
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        transcriptWaiters.delete(opId);
+        reject(err);
+      });
+  });
+}
+
+async function onRemoteSend(
+  text: string,
+  filePaths: string[],
+  pastedImages: ImageAttachment[],
+): Promise<{ ok: boolean; error?: string }> {
+  const a = sel.value;
+  if (!a || !a.hostId || a.hostId === "local" || !v7Client) {
+    return { ok: false, error: "Remote host unavailable" };
+  }
+  const key = recordSelectionKey(a);
+  const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
+  const sig = JSON.stringify({
+    text,
+    filePaths,
+    images: pastedImages.map((img) => `${img.filename ?? ""}:${img.data.length}`),
+  });
+  let files: string[];
+  let opId: string;
+  if (pendingRemoteSend && pendingRemoteSend.key === key && pendingRemoteSend.sig === sig) {
+    files = pendingRemoteSend.files;
+    opId = pendingRemoteSend.opId;
+  } else {
+    files =
+      filePaths.length || pastedImages.length
+        ? await desktopV7UploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
+        : [];
+    opId = crypto.randomUUID();
+    pendingRemoteSend = { key, sig, opId, files };
+  }
+  const result = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      interjectWaiters.delete(opId);
+      reject(new Error("Interject acknowledgement timed out"));
+    }, 15_000);
+    interjectWaiters.set(opId, (r) => {
+      window.clearTimeout(timer);
+      resolve(r);
+    });
+    v7Client!
+      .send({
+        op: "consoleInterject",
+        targetHost: a.hostId,
+        agentKey,
+        opId,
+        operation: { kind: "append", text, files },
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        interjectWaiters.delete(opId);
+        reject(err);
+      });
+  });
+  pendingRemoteSend = null;
+  if (result.ok) {
+    onDraftChange(key, "");
+    window.setTimeout(() => void refreshPending(), 200);
+  }
+  return result;
 }
 
 // 快照里选中会话的 pendingInterject 变化 → 重新取气泡内容。
@@ -386,6 +791,23 @@ async function onSend(
 async function onRevoke(): Promise<void> {
   const a = sel.value;
   if (!a) return;
+  if (a.hostId && a.hostId !== "local" && v7Client) {
+    const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
+    const opId = crypto.randomUUID();
+    try {
+      await v7Client.send({
+        op: "consoleInterject",
+        targetHost: a.hostId,
+        agentKey,
+        opId,
+        operation: { kind: "clear" },
+      });
+    } catch (err) {
+      console.warn("remote interject revoke failed", err);
+    }
+    window.setTimeout(() => void refreshPending(), 200);
+    return;
+  }
   try {
     await interjectClear(a.sessionId);
   } catch (err) {
@@ -398,17 +820,26 @@ async function onRevoke(): Promise<void> {
 /** 右栏面板：会话详情 / 内嵌新建任务表单。 */
 const paneMode = ref<"detail" | "newtask">("detail");
 const ntProject = ref("");
-/** 启动成功后 best-effort 自动选中新会话：按 cwd + 启动时间（±180s 内最新）匹配。 */
-let pendingLaunch: { path: string; sinceSecs: number } | null = null;
+const ntHost = ref<string>("local");
+/** 启动成功后 best-effort 自动选中新会话：按 host + (agentKey | cwd + 启动时间) 匹配。 */
+let pendingLaunch: { hostId: string; path: string; agentKey?: string | null; opId?: string | null; sinceSecs: number } | null = null;
 
-function onPlus(projectPath: string): void {
+function onPlus(projectPath: string, hostId?: string): void {
   ntProject.value = projectPath;
+  ntHost.value = hostId || "local";
   paneMode.value = "newtask";
 }
 
-function onLaunched(): void {
-  pendingLaunch = { path: ntProject.value, sinceSecs: Math.floor(Date.now() / 1000) };
+function onLaunched(targetHost?: string, agentKey?: string | null, launchOpId?: string | null): void {
+  pendingLaunch = {
+    hostId: targetHost || ntHost.value || "local",
+    path: ntProject.value,
+    agentKey: agentKey ?? null,
+    opId: launchOpId ?? null,
+    sinceSecs: Math.floor(Date.now() / 1000),
+  };
   paneMode.value = "detail";
+  trySelectLaunched();
 }
 
 /** 快照更新时消费 pendingLaunch：命中即选中新会话并清除。 */
@@ -420,8 +851,25 @@ function trySelectLaunched(): void {
     pendingLaunch = null;
     return;
   }
-  const candidates = agents.value.filter(
+  if (p.agentKey) {
+    const exact = allAgents.value.find(
+      (a) =>
+        (a.hostId ?? "local") === p.hostId &&
+        (a.agentKey === p.agentKey || `${a.kind}:${a.sessionId}` === p.agentKey),
+    );
+    if (exact) {
+      pendingLaunch = null;
+      selectSession(recordSelectionKey(exact));
+    }
+    // Wait for the exact agentKey rather than selecting an unrelated session in the same project.
+    return;
+  }
+  if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
+    return;
+  }
+  const candidates = allAgents.value.filter(
     (a) =>
+      (a.hostId ?? "local") === p.hostId &&
       a.startedAt >= p.sinceSecs - 5 &&
       !!a.cwd &&
       (a.cwd === p.path || a.cwd.startsWith(`${p.path}/`))
@@ -429,13 +877,13 @@ function trySelectLaunched(): void {
   if (candidates.length === 0) return;
   candidates.sort((x, y) => y.startedAt - x.startedAt);
   pendingLaunch = null;
-  selectSession(candidates[0].sessionId);
+  selectSession(recordSelectionKey(candidates[0]));
 }
 
 // ===== 生命周期 =====
 const isLoading = computed(() => !loaded.value);
 const isEmpty = computed(
-  () => agents.value.length === 0 && recent.value.length === 0
+  () => allAgents.value.length === 0 && recent.value.length === 0 && remoteHosts.value.length === 0
 );
 
 let unlistenAgents: UnlistenFn | null = null;
@@ -445,10 +893,175 @@ let unlistenSettings: UnlistenFn | null = null;
 let unlistenGoto: UnlistenFn | null = null;
 let ticker: number | undefined;
 // URL 预选（open_agents(session) 寻址，R4）：首帧快照到达后生效。
-let pendingSelect: string | null = null;
+let pendingSelect: { session: string; targetHost?: string | null } | null = null;
+
+function handleDesktopV7Event(ev: DesktopV7Event): void {
+  switch (ev.event) {
+    case "consoleState": {
+      const local = ev.hosts.find((h) => h.hostId === "local");
+      if (local?.hostName) localHostName.value = local.hostName;
+      remoteHosts.value = ev.hosts.filter((h) => h.hostId !== "local");
+      loaded.value = true;
+      if (hostFilter.value !== "all" && hostFilter.value !== "local" && !remoteHosts.value.some((h) => h.hostId === hostFilter.value)) {
+        hostFilter.value = "all";
+      }
+      trySelectLaunched();
+      if (pendingSelect) {
+        const key = sessionSelectionKey(pendingSelect.targetHost ?? "local", pendingSelect.session);
+        if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
+          selectSession(key);
+          pendingSelect = null;
+        }
+      } else if (!selectedId.value && allAgents.value.length > 0) {
+        const sorted = [...allAgents.value].sort(
+          (x, y) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x),
+        );
+        selectSession(recordSelectionKey(sorted[0]));
+      }
+      break;
+    }
+    case "consoleDetail": {
+      if (
+        !activeRemoteFocus ||
+        ev.hostId !== activeRemoteFocus.hostId ||
+        ev.agentKey !== activeRemoteFocus.agentKey ||
+        ev.generation !== activeRemoteFocus.generation
+      ) {
+        return;
+      }
+      const current = sel.value;
+      if (!current || (current.hostId ?? "local") !== ev.hostId) return;
+      if (!ev.closed) {
+        frame.value = watchFrameToDetail(current, ev.frame);
+        frameAtMs.value = Date.now();
+      }
+      break;
+    }
+    case "transcriptPage": {
+      const waiter = transcriptWaiters.get(ev.opId);
+      if (waiter) {
+        transcriptWaiters.delete(ev.opId);
+        waiter(ev);
+      }
+      break;
+    }
+    case "interjectResult": {
+      const waiter = interjectWaiters.get(ev.opId);
+      if (waiter) {
+        interjectWaiters.delete(ev.opId);
+        const status = typeof ev.body.status === "string" ? ev.body.status : "ok";
+        const ok = status === "queued" || status === "delivered" || status === "ok";
+        waiter({
+          ok,
+          error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status,
+          body: ev.body,
+        });
+      }
+      break;
+    }
+    case "targetAwayResult": {
+      const waiter = awayWaiters.get(ev.opId);
+      if (waiter) {
+        awayWaiters.delete(ev.opId);
+        waiter(ev.resultsByHost);
+      }
+      break;
+    }
+    case "targetTaskResult": {
+      if (
+        pendingLaunch &&
+        ev.hostId === pendingLaunch.hostId &&
+        pendingLaunch.opId &&
+        ev.body.clientMsgId === pendingLaunch.opId &&
+        typeof ev.body.agentKey === "string" &&
+        ev.body.agentKey
+      ) {
+        pendingLaunch.agentKey = ev.body.agentKey;
+        trySelectLaunched();
+      }
+      break;
+    }
+    case "operationError": {
+      if (ev.hostId === "__daemon__" && ev.opId === "__disconnected__") {
+        v7Off?.();
+        v7Off = null;
+        v7Client?.close();
+        v7Client = null;
+        remoteHosts.value = remoteHosts.value.map((h) => ({ ...h, online: false, brokerConnected: false }));
+        scheduleV7Reconnect();
+        return;
+      }
+      const tw = transcriptWaiters.get(ev.opId);
+      if (tw) {
+        transcriptWaiters.delete(ev.opId);
+        tw({ agentKey: "", opId: ev.opId, events: [], error: ev.error });
+      }
+      const iw = interjectWaiters.get(ev.opId);
+      if (iw) {
+        interjectWaiters.delete(ev.opId);
+        iw({ ok: false, error: ev.error });
+      }
+      const aw = awayWaiters.get(ev.opId);
+      if (aw) {
+        awayWaiters.delete(ev.opId);
+        aw({ [ev.hostId]: { status: "failed", state: ev.error } });
+      }
+      break;
+    }
+  }
+}
+
+async function connectV7(): Promise<void> {
+  if (unmounted) return;
+  if (v7ReconnectTimer !== null) {
+    window.clearTimeout(v7ReconnectTimer);
+    v7ReconnectTimer = null;
+  }
+  const client = await connectDesktopV7();
+  if (unmounted) {
+    client?.close();
+    return;
+  }
+  if (!client) {
+    scheduleV7Reconnect();
+    return;
+  }
+  v7ReconnectAttempt = 0;
+  v7Off?.();
+  v7Client?.close();
+  v7Client = client;
+  v7Off = client.onEvent(handleDesktopV7Event);
+  client.send({ op: "consoleSubscribeV7" }).catch(() => {});
+  if (activeRemoteFocus) {
+    const gen = ++focusGeneration;
+    activeRemoteFocus.generation = gen;
+    client
+      .send({
+        op: "consoleFocus",
+        targetHost: activeRemoteFocus.hostId,
+        agentKey: activeRemoteFocus.agentKey,
+        generation: gen,
+      })
+      .catch(() => {});
+  }
+}
+
+function scheduleV7Reconnect(): void {
+  if (unmounted || v7ReconnectTimer !== null) return;
+  const delay = Math.min(5000, 1000 * Math.pow(2, v7ReconnectAttempt));
+  v7ReconnectAttempt = Math.min(v7ReconnectAttempt + 1, 3);
+  v7ReconnectTimer = window.setTimeout(() => {
+    v7ReconnectTimer = null;
+    void connectV7();
+  }, delay);
+}
 
 onMounted(async () => {
-  pendingSelect = new URLSearchParams(window.location.search).get("session");
+  const params = new URLSearchParams(window.location.search);
+  const urlSession = params.get("session");
+  const urlHost = params.get("targetHost");
+  if (urlSession) pendingSelect = { session: urlSession, targetHost: urlHost };
+  if (urlHost && urlHost !== "local") hostFilter.value = urlHost;
 
   // 先注册监听，再触发后端订阅：daemon 一连上就推首帧立即快照，监听必须先就绪才不丢帧。
   unlistenAgents = await listen<AgentRecord[]>("agents-updated", (e) => {
@@ -456,14 +1069,17 @@ onMounted(async () => {
     loaded.value = true;
     trySelectLaunched();
     // 预选（URL / goto 事件）或默认选中最近活动的会话。
-    if (pendingSelect && agents.value.some((a) => a.sessionId === pendingSelect)) {
-      selectSession(pendingSelect);
-      pendingSelect = null;
-    } else if (!selectedId.value && agents.value.length > 0) {
-      const sorted = [...agents.value].sort(
+    if (pendingSelect) {
+      const key = sessionSelectionKey(pendingSelect.targetHost ?? "local", pendingSelect.session);
+      if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
+        selectSession(key);
+        pendingSelect = null;
+      }
+    } else if (!selectedId.value && allAgents.value.length > 0) {
+      const sorted = [...allAgents.value].sort(
         (x, y) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x)
       );
-      selectSession(sorted[0].sessionId);
+      selectSession(recordSelectionKey(sorted[0]));
     }
   });
   unlistenAway = await listen<AwaySnapshot>("away-updated", (e) => {
@@ -475,7 +1091,7 @@ onMounted(async () => {
     })
     .catch(() => {});
   unlistenDetail = await listen<AgentDetailFrame>("agent-detail", (e) => {
-    if (e.payload?.sessionId === selectedId.value) {
+    if (!isRemoteSel.value && e.payload?.sessionId === sel.value?.sessionId) {
       frame.value = e.payload;
       frameAtMs.value = Date.now();
       // C16：帧含「编辑/写入」步 → 触发 diff 状态条刷新（2s 前沿节流）。
@@ -488,13 +1104,16 @@ onMounted(async () => {
       }
     }
   });
-  unlistenGoto = await listen<{ session?: string | null }>("agents-goto", (e) => {
+  unlistenGoto = await listen<{ session?: string | null; targetHost?: string | null }>("agents-goto", (e) => {
     const session = e.payload?.session;
+    const targetHost = e.payload?.targetHost;
+    if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
     if (!session) return;
-    if (agents.value.some((a) => a.sessionId === session)) {
-      selectSession(session);
+    const key = sessionSelectionKey(targetHost ?? "local", session);
+    if (allAgents.value.some((a) => recordSelectionKey(a) === key)) {
+      selectSession(key);
     } else {
-      pendingSelect = session;
+      pendingSelect = { session, targetHost };
     }
   });
   try {
@@ -519,6 +1138,7 @@ onMounted(async () => {
   } catch {
     /* 订阅启动失败：窗口停留在 Loading，由后端重连逻辑兜底 */
   }
+  await connectV7();
   void loadSidebarExtras();
   window.addEventListener("keydown", onKeydown);
   ticker = window.setInterval(() => {
@@ -527,11 +1147,19 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  if (v7ReconnectTimer !== null) {
+    window.clearTimeout(v7ReconnectTimer);
+    v7ReconnectTimer = null;
+  }
   unlistenAgents?.();
   unlistenAway?.();
   unlistenDetail?.();
   unlistenSettings?.();
   unlistenGoto?.();
+  v7Off?.();
+  v7Client?.close();
+  v7Client = null;
   window.removeEventListener("keydown", onKeydown);
   if (ticker) window.clearInterval(ticker);
   agentsFocus(null).catch(() => {});
@@ -555,7 +1183,69 @@ onBeforeUnmount(() => {
           {{ t(`console.filter.${f}`) }}
         </button>
       </div>
+      <div v-if="hasRemoteHosts" class="seg host-seg" role="tablist" data-testid="console-host-filter">
+        <button
+          class="seg-btn"
+          :class="{ active: hostFilter === 'all' }"
+          role="tab"
+          :aria-selected="hostFilter === 'all'"
+          data-host-tab="all"
+          @click="hostFilter = 'all'"
+        >
+          {{ t("console.macs.all") }}
+        </button>
+        <button
+          class="seg-btn"
+          :class="{ active: hostFilter === 'local' }"
+          role="tab"
+          :aria-selected="hostFilter === 'local'"
+          data-host-tab="local"
+          @click="hostFilter = 'local'"
+        >
+          {{ t("console.macs.thisMac") }}
+        </button>
+        <button
+          v-for="host in remoteHosts"
+          :key="host.hostId"
+          class="seg-btn host-tab"
+          :class="{ active: hostFilter === host.hostId }"
+          role="tab"
+          :aria-selected="hostFilter === host.hostId"
+          :data-host-tab="host.hostId"
+          :data-host-status="hostStatusOf(host)"
+          :title="hostStatusOf(host) === 'paused' ? t('console.macs.receivePaused') : hostStatusOf(host) === 'offline' ? t('console.macs.offline') : hostStatusOf(host) === 'disconnected' ? t('console.macs.brokerDisconnected') : host.hostName"
+          @click="hostFilter = host.hostId"
+        >
+          <span class="host-dot" :data-host-status="hostStatusOf(host)" />
+          {{ host.hostName || host.hostId }}
+        </button>
+      </div>
       <span class="spacer" data-tauri-drag-region />
+      <div v-if="hasRemoteHosts" class="cross-away-wrap">
+        <button
+          type="button"
+          class="cross-away-btn"
+          data-testid="cross-away-trigger"
+          :disabled="crossAwayBusy"
+          @click="crossAwayMenuOpen = !crossAwayMenuOpen"
+        >
+          {{ t("console.away.scopeLabel") }}
+        </button>
+        <div v-if="crossAwayMenuOpen" class="cross-away-pop" data-testid="cross-away-menu">
+          <select v-model="crossAwayScope" class="cross-away-select" data-testid="cross-away-scope">
+            <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
+            <option value="local">{{ t("console.away.scopeLocal") }}</option>
+            <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
+              {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
+            </option>
+          </select>
+          <div class="cross-away-actions">
+            <button type="button" data-away-action="away" @click="applyCrossMacAway('away')">{{ t("console.away.modeAway") }}</button>
+            <button type="button" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
+            <button type="button" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
+          </div>
+        </div>
+      </div>
     </header>
 
     <div v-if="isLoading" class="empty">
@@ -574,9 +1264,14 @@ onBeforeUnmount(() => {
       :global="away.global"
       :waiting="away.escalatedWaiting"
       :now-ms="nowMs"
+      :mixed-note="crossAwayNote"
       @view-record="onAwayRecord"
       @end="onAwayEnd"
     />
+    <div v-else-if="crossAwayNote" class="remote-status-bar" role="status" data-testid="cross-away-note">
+      <span>{{ crossAwayNote }}</span>
+      <button type="button" class="icon-btn" @click="crossAwayNote = ''">×</button>
+    </div>
     <div class="con-body">
       <Sidebar
         :groups="groups"
@@ -586,6 +1281,8 @@ onBeforeUnmount(() => {
         :todo-counts="todoCounts"
         :now-ms="nowMs"
         :away-modes="awayGlyphs"
+        :remote-hosts="remoteHosts"
+        :show-host-headers="hasRemoteHosts"
         @select="selectSession"
         @plus="onPlus"
         @todos="onOpenTodosPath"
@@ -595,17 +1292,20 @@ onBeforeUnmount(() => {
         <NewTaskPane
           v-if="paneMode === 'newtask'"
           :project="ntProject"
+          :host-id="ntHost"
+          :hosts="allHosts"
           @launched="onLaunched"
           @close="paneMode = 'detail'"
         />
         <template v-else-if="sel">
           <div class="dt-head">
             <div class="dt-title-row">
+              <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac">{{ sel.hostName }}</span>
               <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
               <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>
               <span class="spacer" />
               <button
-                v-if="sel.forkReady"
+                v-if="!isRemoteSel && sel.forkReady"
                 class="icon-btn"
                 :title="t('agents.fork')"
                 :aria-label="t('agents.fork')"
@@ -614,7 +1314,7 @@ onBeforeUnmount(() => {
                 <svg viewBox="0 0 16 16"><path d="M4 3 V6.2 C4 8 5.5 9 7.2 9 H9.5 M8 4 L11 7 L8 10 M4 6.5 V13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <button
-                v-if="canFocusTerminal(sel)"
+                v-if="!isRemoteSel && canFocusTerminal(sel)"
                 class="icon-btn"
                 :title="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
                 :aria-label="t(sel.desktop ? 'desktop.openSession' : 'agents.focusTerminal')"
@@ -623,7 +1323,7 @@ onBeforeUnmount(() => {
                 <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4 6 L6.5 8 L4 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 10.2 H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
               </button>
               <button
-                v-if="sel.cwd"
+                v-if="!isRemoteSel && sel.cwd"
                 class="icon-btn"
                 :title="t('agents.openTodos')"
                 :aria-label="t('agents.openTodos')"
@@ -632,7 +1332,7 @@ onBeforeUnmount(() => {
                 <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.6 6 L6 7.4 L8.2 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.8 6.6 H11.6 M4.8 10.4 H11.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
               </button>
               <button
-                v-if="!sel.desktop && sel.state === 'working'"
+                v-if="!isRemoteSel && !sel.desktop && sel.state === 'working'"
                 class="icon-btn warn"
                 :title="t('agents.markIdle')"
                 :aria-label="t('agents.markIdle')"
@@ -651,13 +1351,16 @@ onBeforeUnmount(() => {
                 · {{ t("agents.forkedFrom", { id: forkParentLabel(sel) }) }}
               </span>
               <AwayMenu
-                v-if="sel.state !== 'ended'"
+                v-if="!isRemoteSel && sel.state !== 'ended'"
                 :own="selOwnMode"
                 :global-on="!!away.global"
                 @set="onAwaySet"
               />
               <span class="spacer" />
-              <span v-if="sel.cwd" class="dt-path" :title="sel.cwd">{{ sel.cwd }}</span>
+              <span v-if="sel.cwd" class="dt-path" :title="sel.cwd">{{ sel.projectName || sel.cwd }}</span>
+            </div>
+            <div v-if="isRemoteSel && !selHostOnline" class="remote-status-bar" role="status" data-testid="remote-host-offline-banner">
+              {{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}
             </div>
             <div v-if="confirmIdle && sel.state === 'working'" class="idle-confirm">
               <span>{{ t("agents.markIdleConfirm") }}</span>
@@ -686,7 +1389,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="viewMode === 'latest'" class="dt-body">
-            <WatchPane :frame="frame">
+            <WatchPane :frame="frame" :remote="isRemoteSel">
               <template #heading-actions>
                 <button class="tx-open" @click="viewMode = 'transcript'">
                   <svg viewBox="0 0 14 14"><path d="M2.5 3.5 H11.5 M2.5 7 H11.5 M2.5 10.5 H8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
@@ -699,21 +1402,28 @@ onBeforeUnmount(() => {
             v-else
             :kind="sel.kind"
             :session-id="sel.sessionId"
+            :host-id="sel.hostId"
+            :agent-key="sel.agentKey"
+            :fetch-remote="isRemoteSel ? fetchRemoteTranscript : undefined"
             @close="viewMode = 'latest'"
           />
 
-          <DiffBar v-if="sel.cwd" :project="sel.cwd" :edit-tick="editTick" />
+          <DiffBar v-if="sel.cwd && !isRemoteSel" :project="sel.cwd" :edit-tick="editTick" />
 
-          <InteractSlot :key="sel.sessionId"
+          <InteractSlot :key="recordSelectionKey(sel)"
             :record="sel"
             :submit-bare-enter="submitBareEnter"
             :pending-text="pendingText"
             :pending-count="pendingCount"
             :pending-attachment-count="pendingAttachmentCount"
             :new-task-supported="newTaskSupported"
+            :host-online="selHostOnline"
+            :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
+            :remote-send="isRemoteSel ? onRemoteSend : undefined"
             @send="onSend"
             @revoke="onRevoke"
-            @new-task="onPlus"
+            @new-task="(path) => onPlus(path, sel?.hostId)"
+            @update:draft="onDraftChange"
           />
         </template>
 
@@ -728,6 +1438,19 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .interact-error { margin: 8px 16px; color: var(--danger, #d70015); font-size: 12px; }
+.host-seg { margin-left: 6px; }
+.host-tab { display: inline-flex; align-items: center; gap: 5px; }
+.host-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; }
+.host-dot[data-host-status="paused"] { background: #ff9f0a; }
+.host-dot[data-host-status="offline"], .host-dot[data-host-status="disconnected"] { background: var(--text-tertiary); }
+.mac-badge { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.remote-status-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; font-size: 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-tertiary) 10%, transparent); border-bottom: var(--hairline) solid var(--border); }
+.cross-away-wrap { position: relative; }
+.cross-away-btn { font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text-primary); cursor: pointer; }
+.cross-away-pop { position: absolute; right: 0; top: 30px; z-index: 40; width: 220px; padding: 10px; border-radius: 10px; background: var(--surface-overlay, var(--bg)); border: 1px solid var(--border); box-shadow: 0 8px 24px #0003; display: flex; flex-direction: column; gap: 8px; }
+.cross-away-select { width: 100%; font-size: 12px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text-primary); }
+.cross-away-actions { display: flex; gap: 6px; }
+.cross-away-actions button { flex: 1; font-size: 11px; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--text-primary); cursor: pointer; }
 .console {
   display: flex;
   flex-direction: column;

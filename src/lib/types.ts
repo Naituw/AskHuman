@@ -126,6 +126,7 @@ export interface CapsuleInit {
 export type AwayOp =
   | { op: "state" }
   | { op: "start"; note?: string | null }
+  | { op: "setGlobal"; mode: "off" | "away" | "mute"; note?: string | null }
   | { op: "end" }
   | { op: "session"; sessionKey: string; setting: AwaySessionSetting; note?: string | null };
 
@@ -940,6 +941,15 @@ export interface AgentRecord {
   activeElapsedSecs?: number | null;
   /** The daemon has an available native message channel for this idle or ended session. */
   canMessage?: boolean;
+  /** Multi-Mac host identity (`"local"` or paired remote Mac host ID). Absent = local. */
+  hostId?: string;
+  hostName?: string;
+  /** Authoritative wire agent key (`"{kind}:{sessionId}"`) for remote Watch/Transcript/Interject. */
+  agentKey?: string;
+  /** Remote interject capability reported by Origin. */
+  canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
+  /** Display project name from remote Origin (may differ from local basename). */
+  projectName?: string;
 }
 
 // ===== Agent 控制台（spec gui-agent-console）=====

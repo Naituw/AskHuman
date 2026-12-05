@@ -23,10 +23,21 @@ import {
 import type {
   AgentKind,
   AgentTaskReadiness,
+  NewTaskOptions,
   NewTaskProject,
   PopupSubmitKey,
+  TaskSkillsResult,
   TodoEntry,
 } from "../../lib/types";
+import {
+  connectDesktopV7,
+  type ConsoleHost,
+  type DesktopV7Client,
+  type RemoteTaskOptions,
+  type RemoteTaskSkills,
+  type RemoteTaskStatus,
+  type RemoteTaskTodos,
+} from "../../lib/desktopV7";
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
@@ -46,9 +57,71 @@ const props = defineProps<{
   /** 初始预选（窗口版 URL 参数）；挂载时应用。 */
   initialProject?: string | null;
   initialTodo?: string | null;
+  /** Initial target Mac host ID (`"local"` or paired remote Mac host ID). */
+  initialHost?: string | null;
+  /** Optional host list supplied by AgentsView; standalone window loads via desktopV7. */
+  hosts?: readonly ConsoleHost[];
 }>();
 
-const emit = defineEmits<{ launched: [] }>();
+const emit = defineEmits<{
+  launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null];
+}>();
+
+// ===== Multi-Mac target host =====
+const targetHost = ref<string>(props.initialHost || "local");
+const isRemoteHost = computed(() => targetHost.value !== "local");
+const discoveredHosts = ref<ConsoleHost[]>([]);
+const availableHosts = computed<ConsoleHost[]>(() => {
+  const list = props.hosts?.length ? [...props.hosts] : discoveredHosts.value;
+  return list.length > 1 ? list : [];
+});
+const currentRemoteHost = computed<ConsoleHost | null>(() =>
+  isRemoteHost.value
+    ? availableHosts.value.find((h) => h.hostId === targetHost.value) ??
+      discoveredHosts.value.find((h) => h.hostId === targetHost.value) ??
+      null
+    : null,
+);
+const remoteHostOnline = computed(() => !isRemoteHost.value || (currentRemoteHost.value?.online ?? true));
+const remoteOptions = ref<RemoteTaskOptions | null>(null);
+const remoteOptionsLoading = ref(false);
+const remoteOptionsError = ref("");
+const remoteLockedUnmatched = ref(false);
+let localPermissionPrompt = "ask";
+let hostGeneration = 0;
+let v7Client: DesktopV7Client | null = null;
+let v7Off: (() => void) | null = null;
+const taskWaiters = new Map<string, (res: { ok: boolean; body?: Record<string, unknown>; error?: string }) => void>();
+
+function sendRemoteTaskOp(
+  operation: Record<string, unknown>,
+  gen: number,
+  timeoutMs = 20_000,
+): Promise<Record<string, unknown>> {
+  const host = targetHost.value;
+  if (!v7Client || host === "local") {
+    return Promise.reject(new Error("Remote host connection unavailable"));
+  }
+  const opId = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      taskWaiters.delete(opId);
+      reject(new Error("Remote task request timed out"));
+    }, timeoutMs);
+    taskWaiters.set(opId, (res) => {
+      window.clearTimeout(timer);
+      if (res.ok && res.body) resolve(res.body);
+      else reject(new Error(res.error || "Remote task operation failed"));
+    });
+    v7Client!
+      .send({ op: "targetTask", targetHost: host, opId, generation: gen, operation })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        taskWaiters.delete(opId);
+        reject(err);
+      });
+  });
+}
 
 // ===== init =====
 const popupSubmitKey = ref<PopupSubmitKey>("cmdEnter");
@@ -121,13 +194,56 @@ let todoToPreselect: string | null = null;
 
 async function loadTodosFor(path: string): Promise<void> {
   const current = ++todoSequence;
+  const gen = hostGeneration;
   if (!path) return;
+
+  if (isRemoteHost.value) {
+    try {
+      const res = (await sendRemoteTaskOp(
+        { kind: "todos", body: { workspaceId: path } },
+        gen,
+      )) as unknown as RemoteTaskTodos;
+      if (current !== todoSequence || gen !== hostGeneration) return;
+      projectKey.value = path;
+      const entries: TodoEntry[] = (res.todos ?? []).map((item) => ({
+        id: item.id,
+        text: item.text,
+        createdAtMs: 0,
+        auto: item.auto,
+        attachments: item.attachments
+          ? Array.from({ length: item.attachments }, (_, idx) => ({
+              id: `${item.id}-${idx}`,
+              name: "",
+              path: "",
+              sourcePath: "",
+              storage: "managed" as const,
+              size: 0,
+              isImage: false,
+              available: false,
+            }))
+          : undefined,
+      }));
+      todos.value = entries;
+      if (todoToPreselect) {
+        const entry = entries.find((item) => item.id === todoToPreselect);
+        todoToPreselect = null;
+        if (entry) selectTodo(entry);
+      } else {
+        todoMissing.value = !!selectedTodo.value && !entries.some((item) => item.id === selectedTodo.value?.id);
+      }
+    } catch (err) {
+      if (current !== todoSequence || gen !== hostGeneration) return;
+      console.warn("remote new-task todos load failed", err);
+      todos.value = [];
+    }
+    return;
+  }
 
   try {
     const key = await projectKeyOf(path);
-    if (current !== todoSequence) return;
+    if (current !== todoSequence || gen !== hostGeneration) return;
     const entries = key ? await todosList(key) : [];
-    if (current !== todoSequence) return;
+    if (current !== todoSequence || gen !== hostGeneration) return;
     projectKey.value = key;
     todos.value = entries;
     if (todoToPreselect) {
@@ -138,7 +254,7 @@ async function loadTodosFor(path: string): Promise<void> {
       todoMissing.value = !!selectedTodo.value && !entries.some((item) => item.id === selectedTodo.value?.id);
     }
   } catch (err) {
-    if (current !== todoSequence) return;
+    if (current !== todoSequence || gen !== hostGeneration) return;
     console.warn("new-task todos load failed", err);
     todos.value = [];
   }
@@ -174,6 +290,8 @@ function selectTodo(entry: TodoEntry): void {
 const readiness = ref<AgentTaskReadiness[] | null>(null);
 const selectedKind = ref<AgentKind | null>(null);
 const LAST_AGENT_KEY = "askhuman.task.last-agent";
+const lastAgentStorageKey = () =>
+  isRemoteHost.value ? `${LAST_AGENT_KEY}.${targetHost.value}` : LAST_AGENT_KEY;
 const desktop = ref<CodexLaunchStatus | null>(null);
 /** Where a new Cursor task would run; `null` while unknown, which leaves Cursor judged by its own readiness. */
 const cursorLaunch = ref<CursorLaunchStatus | null>(null);
@@ -181,6 +299,7 @@ const cursorLaunch = ref<CursorLaunchStatus | null>(null);
 const antigravityLaunch = ref<AntigravityLaunchStatus | null>(null);
 const operationId = ref<string>(crypto.randomUUID());
 function agentAvailable(item: AgentTaskReadiness): boolean {
+  if (isRemoteHost.value) return item.ready;
   if (item.kind === "codex") return !!desktop.value?.target;
   if (item.kind === "cursor" && cursorLaunch.value) return !!cursorLaunch.value.target;
   if (item.kind === "antigravity" && antigravityLaunch.value) return !!antigravityLaunch.value.target;
@@ -208,7 +327,106 @@ const launchableReadiness = computed(
 );
 const targetReady = computed(() => !!launchableReadiness.value?.find(r => r.kind === selectedKind.value && agentAvailable(r)));
 
+async function loadRemoteHostOptions(): Promise<void> {
+  const gen = hostGeneration;
+  remoteOptionsLoading.value = true;
+  remoteOptionsError.value = "";
+  remoteLockedUnmatched.value = false;
+  try {
+    const opts = (await sendRemoteTaskOp({ kind: "options" }, gen)) as unknown as RemoteTaskOptions;
+    if (gen !== hostGeneration) return;
+    remoteOptions.value = opts;
+    permissionPrompt.value =
+      opts.permissionMode === "yolo"
+        ? "yolo"
+        : opts.permissionMode === "agentDefault"
+        ? "agent-default"
+        : "ask";
+    const mapped: NewTaskProject[] = (opts.workspaces ?? []).map((w) => ({
+      path: w.id,
+      label: w.label,
+      pinned: !!w.pinned,
+      source: "workspace",
+    }));
+    if (!locked.value) {
+      applyProjects(mapped);
+    } else if (props.lockProject) {
+      const matched = (opts.workspaces ?? []).find(
+        (w) => w.id === props.lockProject || w.path === props.lockProject,
+      );
+      if (matched) {
+        selectedProject.value = matched.id;
+      } else {
+        // Locked remote path is not in Origin's active workspace list: let the user pick a valid workspace instead of sending a raw path.
+        remoteLockedUnmatched.value = true;
+        selectedProject.value = "";
+        applyProjects(mapped);
+      }
+    }
+    const list: AgentTaskReadiness[] = (opts.agents ?? []).map((a) => ({
+      kind: a.kind,
+      label: a.label,
+      command: a.kind,
+      executable: null,
+      version: null,
+      binaryReady: a.ready,
+      lifecycleReady: a.ready,
+      integrationReady: a.ready,
+      integrationMode: "remote",
+      launchSupported: true,
+      ready: a.ready,
+      missing: a.ready ? [] : ["binary"],
+      diagnostics: a.reason ? [a.reason] : [],
+    }));
+    readiness.value = list;
+    const available = list.filter((item) => item.ready);
+    let lastAgent: string | null = null;
+    try { lastAgent = localStorage.getItem(lastAgentStorageKey()); } catch { /* optional */ }
+    selectedKind.value = (available.find((item) => item.kind === lastAgent) ?? available[0])?.kind ?? null;
+    permissionChoice.value = readSavedPermission(selectedKind.value);
+    if (selectedProject.value) {
+      await loadTodosFor(selectedProject.value);
+    }
+  } catch (err) {
+    if (gen !== hostGeneration) return;
+    remoteOptionsError.value = String(err);
+    readiness.value = [];
+  } finally {
+    if (gen === hostGeneration) remoteOptionsLoading.value = false;
+  }
+}
+
+async function onTargetHostChange(): Promise<void> {
+  hostGeneration += 1;
+  // Preserve inputText across target Mac switches; reset target-specific catalogs & receipts.
+  selectManual();
+  projects.value = [];
+  selectedProject.value = props.lockProject ?? "";
+  projectKey.value = "";
+  todos.value = [];
+  readiness.value = null;
+  selectedKind.value = null;
+  remoteOptions.value = null;
+  remoteOptionsError.value = "";
+  remoteLockedUnmatched.value = false;
+  permissionPrompt.value = localPermissionPrompt;
+  launchError.value = "";
+  clearSkills();
+  dismissSkillPicker();
+  operationId.value = crypto.randomUUID();
+  if (isRemoteHost.value) {
+    await loadRemoteHostOptions();
+  } else {
+    try {
+      if (!locked.value) applyProjects(await newTaskProjects());
+      await loadTodosFor(selectedProject.value);
+    } catch { /* ignore */ }
+    void loadReadiness();
+  }
+}
+
 async function loadReadiness(): Promise<void> {
+  if (isRemoteHost.value) return;
   try {
     const [list, status, cursor, antigravity] = await Promise.all([
       agentTaskReadiness(),
@@ -216,6 +434,7 @@ async function loadReadiness(): Promise<void> {
       cursorLaunchStatus(true).catch(() => null),
       antigravityLaunchStatus(true).catch(() => null),
     ]);
+    if (isRemoteHost.value) return;
     desktop.value = status;
     cursorLaunch.value = cursor;
     antigravityLaunch.value = antigravity;
@@ -226,7 +445,7 @@ async function loadReadiness(): Promise<void> {
       return;
     }
     let lastAgent: string | null = null;
-    try { lastAgent = localStorage.getItem(LAST_AGENT_KEY); } catch { /* Preferences are optional. */ }
+    try { lastAgent = localStorage.getItem(lastAgentStorageKey()); } catch { /* Preferences are optional. */ }
     selectedKind.value = (available.find((item) => item.kind === lastAgent) ?? available[0])?.kind ?? null;
   } catch (err) {
     console.warn("new-task readiness failed", err);
@@ -258,8 +477,11 @@ async function openIssue(
 }
 
 // ===== 权限（G6）=====
-/** Per-Agent permission choice under `permissionPrompt === "ask"`; unselected until submitted once. */
-const permissionPreferenceKey = (kind: AgentKind) => `askhuman.task.permission.${kind}`;
+/** Per-Agent permission choice under `permissionPrompt === "ask"`; isolated per target Mac host. */
+const permissionPreferenceKey = (kind: AgentKind) =>
+  isRemoteHost.value
+    ? `askhuman.task.permission.${targetHost.value}.${kind}`
+    : `askhuman.task.permission.${kind}`;
 const permissionChoice = ref<"agent-default" | "yolo" | null>(null);
 /** The Agents AskHuman has no permission choice for: Pi has no permission mode (the backend's `permission_choice`). */
 const NO_PERMISSION_CHOICE: readonly AgentKind[] = ["pi"];
@@ -287,6 +509,34 @@ const effectivePermission = computed<"agent-default" | "yolo" | null>(() => {
   return permissionChoice.value;
 });
 
+const remoteAgentTaskOptions = computed<NewTaskOptions | null>(() => {
+  if (!isRemoteHost.value || !selectedKind.value || !remoteOptions.value) return null;
+  const agent = remoteOptions.value.agents.find((a) => a.kind === selectedKind.value);
+  if (!agent) return null;
+  const def = agent.defaultModel && typeof agent.defaultModel === "object" ? agent.defaultModel : null;
+  return {
+    listed: (agent.models?.length ?? 0) > 0,
+    default: {
+      label: def?.label ?? (typeof agent.defaultModel === "string" ? agent.defaultModel : undefined),
+      efforts: def?.efforts ?? [],
+      defaultEffort: def?.defaultEffort ?? agent.defaultEffort ?? undefined,
+      fastSupported: def?.fastSupported,
+      maxRequired: def?.maxRequired ?? undefined,
+    },
+    models: (agent.models ?? []).map((m) => ({
+      id: m.id,
+      label: m.label,
+      note: m.note ?? undefined,
+      efforts: m.efforts ?? [],
+      defaultEffort: m.defaultEffort ?? undefined,
+      fastSupported: m.fastSupported ?? m.supportsFast,
+      maxRequired: m.maxRequired ?? undefined,
+    })),
+    speedControl: agent.speedControl ?? agent.supportsFast ?? false,
+    maxControl: agent.maxControl ?? false,
+  };
+});
+
 // Model preferences and per-task Fast / Max settings follow the iOS composer rules.
 const {
   options: taskOptions, loading: optionsLoading, failed: optionsFailed,
@@ -294,7 +544,11 @@ const {
   speedControl, supportsFast, fast, fastWasReset, speed, maxControl,
   maxRequired, maxBlocked, allowMax, reload: loadTaskOptions,
   selectModel, selectEffort, setFast, remember: rememberChoices, resetTask: resetTaskChoices,
-} = useTaskSettings(selectedKind);
+} = useTaskSettings(selectedKind, {
+  isRemote: isRemoteHost,
+  hostId: targetHost,
+  options: remoteAgentTaskOptions,
+});
 const modelSearch = ref("");
 watch(selectedKind, (next) => {
   modelSearch.value = "";
@@ -327,10 +581,37 @@ function effortLabel(id: string): string {
   return te(key) ? t(key) : id;
 }
 
+async function fetchRemoteSkills(
+  workspaceId: string,
+  agentKind: AgentKind,
+  forceReload?: boolean,
+): Promise<TaskSkillsResult> {
+  const gen = hostGeneration;
+  const reqId = crypto.randomUUID();
+  const res = (await sendRemoteTaskOp(
+    {
+      kind: "skills",
+      body: { reqId, workspaceId, agentKind, ...(forceReload ? { forceReload: true } : {}) },
+    },
+    gen,
+  )) as unknown as RemoteTaskSkills;
+  if (res.status !== "ok") {
+    throw new Error(res.reason || res.status);
+  }
+  return {
+    deliveryMode: res.deliveryMode,
+    skills: res.skills ?? [],
+    truncated: !!res.truncated,
+  };
+}
+
 const {
   catalog, loading: skillsLoading, failed: skillsFailed, deliveryMode, truncated,
   selectedSkills, chipItems, hasUnavailable, addSkill, removeSkill, clearSkills, reload: reloadSkills,
-} = useTaskSkills(selectedProject, selectedKind);
+} = useTaskSkills(selectedProject, selectedKind, {
+  hostId: targetHost,
+  fetchRemote: fetchRemoteSkills,
+});
 const skillListId = useId();
 const taskInput = ref<HTMLTextAreaElement>();
 const skillButton = ref<HTMLButtonElement>();
@@ -447,8 +728,24 @@ function readPendingCreate(): { storageKey: string; key: string; submittedSpeed:
 }
 const pendingCreate = computed(() => { pendingVersion.value; return readPendingCreate(); });
 
-const canLaunch = computed(
-  () =>
+const canLaunch = computed(() => {
+  if (isRemoteHost.value) {
+    return (
+      !launching.value &&
+      remoteHostOnline.value &&
+      !remoteOptionsLoading.value &&
+      !remoteOptionsError.value &&
+      targetReady.value &&
+      !!selectedProject.value &&
+      !!selectedKind.value &&
+      !!effectivePermission.value &&
+      (finalTask.value.length > 0 || selectedSkills.value.length > 0) &&
+      !tooLong.value &&
+      !hasUnavailable.value &&
+      !maxBlocked.value
+    );
+  }
+  return (
     !launching.value && !optionsLoading.value && !optionsFailed.value && targetReady.value &&
     !!selectedProject.value &&
     !!selectedKind.value &&
@@ -457,7 +754,8 @@ const canLaunch = computed(
     !tooLong.value &&
     !hasUnavailable.value &&
     !maxBlocked.value
-);
+  );
+});
 
 // ===== 启动 =====
 const launching = ref(false);
@@ -469,42 +767,81 @@ async function launch(): Promise<void> {
   }
   launching.value = true;
   launchError.value = "";
+  let launchedAgentKey: string | null = null;
+  let launchedOpId: string | null = null;
+  const launchedHost = targetHost.value;
   try {
-    rememberChoices();
-    rememberPermission(selectedKind.value, permissionChoice.value);
-    try { localStorage.setItem(LAST_AGENT_KEY, selectedKind.value); } catch { /* Preferences are optional. */ }
-    const pending = readPendingCreate();
-    if (pending) {
-      operationId.value = pending.id ?? crypto.randomUUID();
-      localStorage.setItem(pending.storageKey, JSON.stringify({ key: pending.key, id: operationId.value }));
+    if (isRemoteHost.value) {
+      rememberChoices();
+      rememberPermission(selectedKind.value, permissionChoice.value);
+      try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* optional */ }
+      const gen = hostGeneration;
+      const submittedOpId = operationId.value;
+      const status = (await sendRemoteTaskOp(
+        {
+          kind: "create",
+          body: {
+            clientMsgId: submittedOpId,
+            workspaceId: selectedProject.value,
+            agentKind: selectedKind.value,
+            permission: effectivePermission.value === "yolo" ? "yolo" : "default",
+            ...(selectedTodo.value ? { todoId: selectedTodo.value.id } : {}),
+            text: selectedTodo.value ? inputText.value.trim() : finalTask.value,
+            ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
+            ...(pickedModel.value?.id ? { model: pickedModel.value.id } : {}),
+            ...(effortId.value ? { effort: effortId.value } : {}),
+            ...(speed.value ? { speed: speed.value } : {}),
+            ...(maxControl.value && allowMax.value ? { allowMax: true } : {}),
+          },
+        },
+        gen,
+        30_000,
+      )) as unknown as RemoteTaskStatus;
+      if (status.stage === "failed") {
+        operationId.value = crypto.randomUUID();
+        throw new Error(status.reason || status.stage);
+      }
+      launchedAgentKey = status.agentKey ?? null;
+      launchedOpId = submittedOpId;
+      operationId.value = crypto.randomUUID();
+      resetTaskChoices();
+    } else {
+      rememberChoices();
+      rememberPermission(selectedKind.value, permissionChoice.value);
+      try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* Preferences are optional. */ }
+      const pending = readPendingCreate();
+      if (pending) {
+        operationId.value = pending.id ?? crypto.randomUUID();
+        localStorage.setItem(pending.storageKey, JSON.stringify({ key: pending.key, id: operationId.value }));
+        pendingVersion.value++;
+      }
+      await newTaskLaunch({
+        operationId: operationId.value,
+        workspace: selectedProject.value,
+        kind: selectedKind.value,
+        permission: effectivePermission.value,
+        task: finalTask.value,
+        ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
+        todoProject: selectedTodo.value?.project ?? null,
+        todoId: selectedTodo.value?.id ?? null,
+        todoAttachments:
+          selectedTodo.value?.attachments.map((attachment) => ({
+            id: attachment.id,
+            name: attachment.name,
+            path: attachment.path,
+            sourcePath: attachment.sourcePath,
+            storage: attachment.storage,
+          })) ?? [],
+        model: pickedModel.value?.id ?? null,
+        effort: effortId.value,
+        speed: pending ? pending.submittedSpeed : speed.value,
+        allowMax: maxControl.value ? allowMax.value : undefined,
+      });
+      if (pending) localStorage.removeItem(pending.storageKey);
       pendingVersion.value++;
+      operationId.value=crypto.randomUUID();
+      resetTaskChoices();
     }
-    await newTaskLaunch({
-      operationId: operationId.value,
-      workspace: selectedProject.value,
-      kind: selectedKind.value,
-      permission: effectivePermission.value,
-      task: finalTask.value,
-      ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
-      todoProject: selectedTodo.value?.project ?? null,
-      todoId: selectedTodo.value?.id ?? null,
-      todoAttachments:
-        selectedTodo.value?.attachments.map((attachment) => ({
-          id: attachment.id,
-          name: attachment.name,
-          path: attachment.path,
-          sourcePath: attachment.sourcePath,
-          storage: attachment.storage,
-        })) ?? [],
-      model: pickedModel.value?.id ?? null,
-      effort: effortId.value,
-      speed: pending ? pending.submittedSpeed : speed.value,
-      allowMax: maxControl.value ? allowMax.value : undefined,
-    });
-    if (pending) localStorage.removeItem(pending.storageKey);
-    pendingVersion.value++;
-    operationId.value=crypto.randomUUID();
-    resetTaskChoices();
   } catch (err) {
     const reason = String(err).replace(/^Error: /, "");
     const key = `newTask.optionErrors.${reason}`;
@@ -514,7 +851,7 @@ async function launch(): Promise<void> {
     launching.value = false;
   }
   // 成功收尾由宿主决定（窗口版关窗 / 控制台版选中新会话）。
-  emit("launched");
+  emit("launched", launchedHost, launchedAgentKey, launchedOpId);
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
@@ -534,8 +871,14 @@ function onInputKeydown(e: KeyboardEvent): void {
 // ===== 预选与重置（窗口版 goto 事件经 defineExpose 调用）=====
 async function applyPreselect(
   project: string | null,
-  todoId: string | null
+  todoId: string | null,
+  hostId?: string | null,
 ): Promise<void> {
+  const nextHost = hostId || "local";
+  if (nextHost !== targetHost.value) {
+    targetHost.value = nextHost;
+    await onTargetHostChange();
+  }
   if (project) {
     selectedProject.value = project;
     applyProjects(projects.value.slice());
@@ -575,6 +918,7 @@ onMounted(async () => {
   try {
     const init = await newTaskInit();
     applyPopupSubmitKey(init.popupSubmitKey);
+    localPermissionPrompt = init.permissionPrompt;
     permissionPrompt.value = init.permissionPrompt;
   } catch {
     /* 读取失败：保持兜底默认 */
@@ -594,29 +938,74 @@ onMounted(async () => {
     }
   );
   // todos.json 被任意进程改写 → 重载所选项目待办；选中待办被删时保留快照并提示（IM D31）。
-  unlistenTodos = await listen("todos-updated", () => void loadTodosFor(selectedProject.value));
+  unlistenTodos = await listen("todos-updated", () => {
+    if (!isRemoteHost.value) void loadTodosFor(selectedProject.value);
+  });
 
-  // 首屏：本地项目列表 + 所选项目待办（瞬时）；Agent 就绪与冷扫描合并放后台。
-  // 锁定项目（控制台内嵌）不加载候选下拉。
+  const client = await connectDesktopV7();
+  if (client) {
+    v7Client = client;
+    v7Off = client.onEvent((ev) => {
+      if (ev.event === "consoleState") {
+        discoveredHosts.value = ev.hosts;
+      } else if (ev.event === "targetTaskResult") {
+        if (ev.generation !== hostGeneration) return;
+        const waiter = taskWaiters.get(ev.opId);
+        if (!waiter) return;
+        // Wait for terminal task.status stage (or brief match window after launched without agentKey).
+        const stage = typeof ev.body.stage === "string" ? ev.body.stage : null;
+        if (stage === "accepted" || stage === "launching") return;
+        if (stage === "launched" && !ev.body.agentKey) {
+          // Launched on Origin; wait briefly for matching watching/unmatched event carrying agentKey.
+          window.setTimeout(() => {
+            const still = taskWaiters.get(ev.opId);
+            if (still) {
+              taskWaiters.delete(ev.opId);
+              still({ ok: true, body: ev.body });
+            }
+          }, 2500);
+          return;
+        }
+        taskWaiters.delete(ev.opId);
+        waiter({ ok: true, body: ev.body });
+      } else if (ev.event === "operationError") {
+        const waiter = taskWaiters.get(ev.opId);
+        if (waiter) {
+          taskWaiters.delete(ev.opId);
+          waiter({ ok: false, error: ev.error });
+        }
+      }
+    });
+    client.send({ op: "consoleSubscribeV7" }).catch(() => {});
+  }
+
+  // 首屏：本地或远端项目列表 + 所选项目待办。
   try {
-    if (!locked.value) {
-      applyProjects(await newTaskProjects());
+    if (isRemoteHost.value) {
+      await loadRemoteHostOptions();
+    } else {
+      if (!locked.value) {
+        applyProjects(await newTaskProjects());
+      }
+      await applyPreselect(null, props.initialTodo ?? null);
     }
-    await applyPreselect(null, props.initialTodo ?? null);
   } catch (err) {
     console.warn("new-task init load failed", err);
   } finally {
     loaded.value = true;
   }
-  void loadReadiness();
-  if (!locked.value) {
-    void (async () => {
-      try {
-        applyProjects(await newTaskProjectsRefreshed());
-      } catch (err) {
-        console.warn("new-task projects refresh failed", err);
-      }
-    })();
+  if (!isRemoteHost.value) {
+    void loadReadiness();
+    if (!locked.value) {
+      void (async () => {
+        try {
+          const refreshed = await newTaskProjectsRefreshed();
+          if (!isRemoteHost.value) applyProjects(refreshed);
+        } catch (err) {
+          console.warn("new-task projects refresh failed", err);
+        }
+      })();
+    }
   }
 });
 
@@ -624,6 +1013,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
   unlistenSettings?.();
   unlistenTodos?.();
+  v7Off?.();
+  v7Client?.close();
+  v7Client = null;
 });
 </script>
 
@@ -634,16 +1026,55 @@ onBeforeUnmount(() => {
         <span class="nt-spinner" />
       </div>
 
-      <div v-else-if="!locked && !projects.length" class="nt-empty">
-        <p class="nt-empty-title">{{ t("newTask.noProjects") }}</p>
-        <p class="nt-empty-hint">{{ t("newTask.noProjectsHint") }}</p>
-      </div>
-
       <template v-else>
+        <!-- Multi-Mac target selector (shown only when paired remote Macs exist and host isn't locked) -->
+        <section v-if="availableHosts.length > 1 && !locked" class="nt-section">
+          <label class="nt-label" for="nt-target-host">{{ t("newTask.targetMac") }}</label>
+          <select
+            id="nt-target-host"
+            v-model="targetHost"
+            class="nt-select"
+            data-testid="nt-target-host"
+            :disabled="launching"
+            @change="onTargetHostChange"
+          >
+            <option v-for="h in availableHosts" :key="h.hostId" :value="h.hostId">
+              {{ h.hostId === "local" ? t("console.macs.thisMac") : (h.hostName || h.hostId) }}{{ h.online ? "" : ` (${t("console.macs.offline")})` }}
+            </option>
+          </select>
+          <p v-if="isRemoteHost && !remoteHostOnline" class="nt-error" role="alert">
+            {{ t("newTask.targetMacOffline", { mac: currentRemoteHost?.hostName || targetHost }) }}
+          </p>
+          <p v-else-if="remoteOptionsLoading" class="nt-hint" role="status">
+            {{ t("newTask.loadingTarget", { mac: currentRemoteHost?.hostName || targetHost }) }}
+          </p>
+          <p v-else-if="remoteOptionsError" class="nt-error" role="alert">
+            {{ t("newTask.targetLoadFailed", { mac: currentRemoteHost?.hostName || targetHost, error: remoteOptionsError }) }}
+          </p>
+        </section>
+
+        <section v-if="isRemoteHost && locked && (!remoteHostOnline || remoteOptionsLoading || remoteOptionsError)" class="nt-section">
+          <p v-if="!remoteHostOnline" class="nt-error" role="alert">
+            {{ t("newTask.targetMacOffline", { mac: currentRemoteHost?.hostName || targetHost }) }}
+          </p>
+          <p v-else-if="remoteOptionsLoading" class="nt-hint" role="status">
+            {{ t("newTask.loadingTarget", { mac: currentRemoteHost?.hostName || targetHost }) }}
+          </p>
+          <p v-else-if="remoteOptionsError" class="nt-error" role="alert">
+            {{ t("newTask.targetLoadFailed", { mac: currentRemoteHost?.hostName || targetHost, error: remoteOptionsError }) }}
+          </p>
+        </section>
+
+        <div v-if="!locked && !projects.length && !remoteOptionsLoading" class="nt-empty">
+          <p class="nt-empty-title">{{ t("newTask.noProjects") }}</p>
+          <p class="nt-empty-hint">{{ t("newTask.noProjectsHint") }}</p>
+        </div>
+
+        <template v-else-if="locked || projects.length">
         <!-- 项目 -->
         <section class="nt-section">
           <label class="nt-label" for="nt-project">{{ t("newTask.projectLabel") }}</label>
-          <p v-if="locked" class="nt-locked-project" :title="lockProject ?? ''">
+          <p v-if="locked && !remoteLockedUnmatched" class="nt-locked-project" :title="lockProject ?? ''">
             {{ lockedLabel }}
             <span class="nt-locked-path">{{ lockProject }}</span>
           </p>
@@ -956,6 +1387,7 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
+        </template>
       </template>
     </div>
 
