@@ -173,14 +173,16 @@ struct WideBlockViewer: View {
         }
     }
 
-    private var hasFitButton: Bool {
-        if case .mermaid(_, _, let svg, _, _) = item.content { return !source && svg != nil }
+    private var isMermaidWithSVG: Bool {
+        if case .mermaid(_, _, let svg, _, _) = item.content { return svg != nil }
         return false
     }
 
     var body: some View {
         NavigationStack {
-            Group {
+            // Concrete container keeps .toolbar and .safeAreaInset identity stable when switching modes
+            // (a transparent Group distributes them onto each if/else branch and recreates UISegmentedControl mid-animation).
+            ZStack {
                 if isVerticalCardTable {
                     cardTableBody
                 } else {
@@ -204,8 +206,9 @@ struct WideBlockViewer: View {
                     modeToolbarItem
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if hasFitButton {
+                    if isMermaidWithSVG {
                         Button { fitRequest += 1 } label: { Label("Fit to width", systemImage: "arrow.left.and.right") }
+                            .disabled(source)
                     }
                     if compactPhone {
                         Button { WideBlockOrientation.rotate() } label: { Label("Rotate", systemImage: "rotate.right") }
