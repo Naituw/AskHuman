@@ -301,7 +301,7 @@ impl Actor {
     /// Re-reads the list when somebody could use it and sends what changed to the phones that
     /// look at it.
     pub(super) fn tick_agents(&mut self, now: i64) {
-        let live = self.live_phones();
+        let live = self.live_recipients();
         let following = self
             .store
             .state
@@ -815,6 +815,10 @@ impl Actor {
                     waiting.push(notice);
                     continue;
                 }
+            }
+            if self.active_mac(None, now, after) {
+                waiting.push(notice);
+                continue;
             }
             if !self.can_push(&notice.phone_id, now) {
                 // The push registration vanished while the result waited: nothing can reach the

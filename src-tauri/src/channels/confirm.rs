@@ -221,7 +221,7 @@ fn final_status(entry: &ConfirmEntry, lang: Lang) -> String {
             Lang::Zh => "请求已失效".to_string(),
             Lang::En => "Request is no longer available".to_string(),
         },
-        Some(ConfirmTerminalKind::Cancelled) => match lang {
+        Some(ConfirmTerminalKind::Cancelled | ConfirmTerminalKind::DaemonStopped) => match lang {
             Lang::Zh => "请求已取消".to_string(),
             Lang::En => "Request cancelled".to_string(),
         },
@@ -1030,11 +1030,16 @@ pub fn start_ios(
         if !entry.mark_ready(channel, entry.request_id.clone()) {
             return;
         }
+        let sink = Arc::new(IosConfirmSink {
+            entry: entry.clone(),
+        });
         gateway.deliver(DeliverRequest {
             view,
-            sink: Sink::Confirm(Arc::new(IosConfirmSink {
-                entry: entry.clone(),
-            })),
+            sink: if entry.approval_phone_only {
+                Sink::PairingApproval(sink)
+            } else {
+                Sink::Confirm(sink)
+            },
             ask: None,
             deadline_ms: Some(entry.request.expires_at_ms as i64),
             assets: Vec::new(),
@@ -1062,9 +1067,15 @@ pub fn start_ios(
             Some(ConfirmTerminalKind::Fallback(ConfirmFallbackReason::Expired)) => {
                 Resolution::Expired
             }
-            Some(ConfirmTerminalKind::Fallback(_))
-            | Some(ConfirmTerminalKind::Cancelled)
-            | None => Resolution::Cancelled(String::new()),
+            Some(ConfirmTerminalKind::Cancelled) => Resolution::Abandoned {
+                by: String::new(),
+                reason: "caller_disconnected",
+            },
+            Some(ConfirmTerminalKind::DaemonStopped) => Resolution::Abandoned {
+                by: String::new(),
+                reason: "daemon_stop",
+            },
+            Some(ConfirmTerminalKind::Fallback(_)) | None => Resolution::Cancelled(String::new()),
         };
         gateway
             .resolve_and_wait(&entry.request_id, resolution)

@@ -45,6 +45,8 @@ pub struct TestHost {
     pub pending_ios: Mutex<Vec<String>>,
     start: tokio::time::Instant,
     name: String,
+    pub remote: Mutex<Vec<(String, String, Value)>>,
+    pub muted: AtomicBool,
     pub mac_requests: Mutex<Vec<super::MacPairingRequest>>,
     pub traces: Mutex<Vec<String>>,
     pub slot: Mutex<SlotInfo>,
@@ -202,6 +204,8 @@ impl TestHost {
     pub fn at(name: &str, start: tokio::time::Instant) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            remote: Default::default(),
+            muted: AtomicBool::new(false),
             mac_requests: Mutex::default(),
             traces: Mutex::default(),
             recovery: Mutex::new(None),
@@ -259,6 +263,21 @@ impl TestHost {
     }
 
     /// How long the Mac must be idle before a request the phone has not looked at is pushed.
+    pub fn remote_event(&self, origin: &str, ty: &str, body: Value) {
+        self.remote
+            .lock()
+            .unwrap()
+            .push((origin.to_owned(), ty.to_owned(), body));
+    }
+    pub fn remote_values(&self, ty: &str) -> Vec<Value> {
+        self.remote
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t, _)| t == ty)
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    }
     pub fn set_alert_after(&self, secs: u64) {
         self.alert_after.store(secs, Ordering::SeqCst);
     }
@@ -328,6 +347,90 @@ impl TestHost {
 impl Host for TestHost {
     fn on_mac_pairing_request(&self, request: &super::MacPairingRequest) {
         self.mac_requests.lock().unwrap().push(request.clone());
+    }
+    fn on_remote_snapshot(&self, id: &str, s: &wire::InboxSnapshot) {
+        self.remote_event(id, "snapshot", s.to_value());
+    }
+    fn on_remote_body_ready(&self, id: &str, v: &wire::RequestView) {
+        self.remote_event(id, "body", serde_json::json!(v));
+    }
+    fn on_remote_resolved(&self, id: &str, v: &wire::ResolvedOutcome) {
+        self.remote_event(id, "outcome", serde_json::json!(v));
+    }
+    fn on_remote_connection(&self, id: &str, online: bool) {
+        self.remote_event(id, "online", online.into());
+    }
+    fn on_remote_away(&self, id: &str, state: &wire::AwayState) {
+        self.remote_event(id, wire::t::AWAY_STATE, state.to_value());
+    }
+    fn mute_all(&self) -> bool {
+        self.muted.load(Ordering::SeqCst)
+    }
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+        if let Some(mute) = set.mute_all {
+            self.muted.store(mute, Ordering::SeqCst);
+        }
+        self.away_apply(&if set.on {
+            crate::daemon::away::AwayOp::Start {
+                note: set.note.clone(),
+            }
+        } else {
+            crate::daemon::away::AwayOp::End
+        })
+    }
+    async fn read_transcript_page(
+        &self,
+        get: super::mx::TranscriptGet,
+    ) -> super::mx::TranscriptPage {
+        super::mx::TranscriptPage {
+            agent_key: get.agent_key,
+            op_id: get.op_id,
+            events: vec![serde_json::json!({"cursor":get.cursor})],
+            next_cursor: Some("next".into()),
+            error: None,
+        }
+    }
+    fn on_remote_transcript(&self, id: &str, page: &super::mx::TranscriptPage) {
+        self.remote_event(id, super::mx::TranscriptPage::TYPE, page.to_value());
+    }
+    fn on_remote_error(&self, id: &str, op: &str, reason: &str) {
+        self.remote_event(id, "error", serde_json::json!({"op":op,"reason":reason}));
+    }
+    fn on_remote_asset_ready(
+        &self,
+        id: &str,
+        asset: &str,
+        requested: Option<&str>,
+        actual: Option<&str>,
+        bytes: &[u8],
+    ) {
+        let mut body =
+            serde_json::json!({"id":asset,"sha256":crate::ios::crypto::sha256_hex(bytes)});
+        if let Some(v) = requested {
+            body["requested"] = v.into();
+        }
+        if let Some(v) = actual {
+            body["actual"] = v.into();
+        }
+        self.remote_event(id, "asset", body);
+    }
+    fn on_remote_watch(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
+    }
+    fn on_remote_task_result(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
+    }
+    fn on_remote_interject(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
+    }
+    fn on_remote_upload(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
+    }
+    fn on_remote_todos(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
+    }
+    fn on_remote_submit_ack(&self, r: super::RemoteReply<'_>) {
+        self.remote_event(r.origin, r.message_type, r.body.clone());
     }
     fn capture_trace(&self, message: &str) {
         self.traces.lock().unwrap().push(message.into());
@@ -864,6 +967,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         setup_probe: false,
     };
     let view = RequestView {
+        popup_kind: None,
         id: id.to_string(),
         kind: "ask".into(),
         sequence: None,
@@ -885,6 +989,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         truncated: false,
         escalated: false,
         ask: Some(AskView {
+            quick_reply: None,
             is_markdown: true,
             message: wire::MessageView {
                 text: ask.message.text.clone(),
@@ -923,6 +1028,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
 
 pub fn sample_confirm(id: &str, expires_at: i64) -> RequestView {
     RequestView {
+        popup_kind: None,
         id: id.to_string(),
         kind: "confirm".into(),
         sequence: None,
@@ -1529,6 +1635,11 @@ impl TestPhone {
         // A handshake starts from "the Mac does not take binary", whatever the last one said.
         self.mac_binary = false;
         self.send(&wire::Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
             traffic_usage: false,
             traffic_sync: false,
             nonce: nonce.clone(),

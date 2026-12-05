@@ -6,6 +6,11 @@ use std::time::Duration;
 /// A hello of a phone that takes part in the usage ledger.
 fn traffic_hello() -> wire::Hello {
     wire::Hello {
+        device_kind: None,
+        receive_paused: false,
+        mac_request_deflate: false,
+        mac_full_view: false,
+        held_request_ids: Vec::new(),
         traffic_usage: true,
         traffic_sync: false,
         nonce: crypto::new_msg_id(),
@@ -37,6 +42,11 @@ async fn a_capable_phone_merges_owners_and_keeps_the_ledger_after_revocation_and
     phone.set_presence(true, true).await;
     phone
         .send(&wire::Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
             traffic_usage: true,
             traffic_sync: false,
             nonce: "traffic-test".into(),

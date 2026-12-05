@@ -71,7 +71,7 @@ fn mac_message_catalog_round_trips() {
     .unwrap();
     assert_eq!(
         f.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        MULTIPLEX_PAIR_TYPES.iter().copied().collect()
+        MULTIPLEX_TYPES.iter().copied().collect()
     );
     fn check<M: Msg + serde::de::DeserializeOwned>(f: &serde_json::Map<String, Value>) {
         let body = &f[M::TYPE];
@@ -86,6 +86,13 @@ fn mac_message_catalog_round_trips() {
     check::<PeerAccept>(&f);
     check::<PeerReject>(&f);
     check::<PeerDone>(&f);
+    check::<PeerActivity>(&f);
+    check::<RequestBodyGet>(&f);
+    check::<RequestBodyChunk>(&f);
+    check::<TranscriptGet>(&f);
+    check::<TranscriptPage>(&f);
+    check::<RequestOutcomeGet>(&f);
+    check::<RequestOutcomeReply>(&f);
 }
 
 #[test]

@@ -52,10 +52,100 @@ impl Msg for PeerDone {
     const TYPE: &'static str = "peer.done";
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerActivity {
+    pub active: bool,
+    pub idle_secs: u64,
+    pub seq: u64,
+}
+impl Msg for PeerActivity {
+    const TYPE: &'static str = "peer.activity";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestBodyGet {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chunks: Option<u32>,
+}
+impl Msg for RequestBodyGet {
+    const TYPE: &'static str = "request.body.get";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestBodyChunk {
+    pub id: String,
+    pub offset: u32,
+    pub total_bytes: u32,
+    pub sha256: String,
+}
+impl Msg for RequestBodyChunk {
+    const TYPE: &'static str = "request.body.chunk";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptGet {
+    pub agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    pub op_id: String,
+}
+impl Msg for TranscriptGet {
+    const TYPE: &'static str = "transcript.get";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptPage {
+    pub agent_key: String,
+    pub op_id: String,
+    pub events: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+impl Msg for TranscriptPage {
+    const TYPE: &'static str = "transcript.page";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOutcomeGet {
+    pub ids: Vec<String>,
+}
+impl Msg for RequestOutcomeGet {
+    const TYPE: &'static str = "request.outcome.get";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOutcomeReply {
+    pub outcomes: Vec<crate::ios::wire::ResolvedOutcome>,
+}
+impl Msg for RequestOutcomeReply {
+    const TYPE: &'static str = "request.outcome";
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
-pub const MULTIPLEX_PAIR_TYPES: &[&str] = &[
+pub const MULTIPLEX_TYPES: &[&str] = &[
     PeerRequest::TYPE,
     PeerAccept::TYPE,
     PeerReject::TYPE,
     PeerDone::TYPE,
+    PeerActivity::TYPE,
+    RequestBodyGet::TYPE,
+    RequestBodyChunk::TYPE,
+    TranscriptGet::TYPE,
+    TranscriptPage::TYPE,
+    RequestOutcomeGet::TYPE,
+    RequestOutcomeReply::TYPE,
 ];

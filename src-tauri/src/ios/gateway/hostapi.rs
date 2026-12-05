@@ -252,3 +252,12 @@ pub struct MacPairingRequest {
     pub sas: String,
     pub expires_at_ms: i64,
 }
+
+/// One correlated response from a remote Mac. The wire type distinguishes operations within
+/// a family (for example, task options from task launch status).
+#[allow(dead_code)] // Consumed by the daemon bridge.
+pub struct RemoteReply<'a> {
+    pub origin: &'a str,
+    pub message_type: &'a str,
+    pub body: &'a serde_json::Value,
+}

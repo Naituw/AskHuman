@@ -11,9 +11,13 @@ mod history;
 mod hostapi;
 mod mac_pairing;
 mod pairing;
+mod peer_client;
+mod peer_host;
 pub mod requests;
 mod support;
 mod tasks;
+#[cfg(test)]
+mod test_multiplex;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
@@ -33,6 +37,8 @@ mod tests_history;
 #[cfg(test)]
 mod tests_multiplex_p1;
 #[cfg(test)]
+mod tests_multiplex_p2;
+#[cfg(test)]
 mod tests_preview;
 #[cfg(test)]
 mod tests_reduction;
@@ -47,6 +53,7 @@ mod tests_traffic;
 mod todos;
 mod traffic;
 mod watch;
+use super::multiplex::{presence::MacReceiver, wire as mx};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +80,8 @@ use crate::daemon::away::{AwayOp, SessionSetting};
 use assets::Uploads;
 pub use hostapi::{
     AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, MacPairingRequest,
-    StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
+    RemoteReply, StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices,
+    TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -92,6 +100,60 @@ pub trait Host: Send + Sync + 'static {
     fn capture_trace(&self, _message: &str) {}
 
     fn on_mac_pairing_request(&self, _request: &MacPairingRequest) {}
+
+    fn remote_held_ids(&self, _origin: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn on_remote_snapshot(&self, _origin: &str, _snapshot: &wire::InboxSnapshot) {}
+    fn on_remote_upsert(&self, _origin: &str, _summary: &wire::RequestSummary) {}
+    fn on_remote_body_ready(&self, _origin: &str, _view: &wire::RequestView) {}
+    fn on_remote_resolved(&self, _origin: &str, _outcome: &wire::ResolvedOutcome) {}
+    fn on_remote_submit_ack(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_agents(&self, _origin: &str, _agents: &[AgentView]) {}
+    fn on_remote_watch(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_transcript(&self, _origin: &str, _page: &mx::TranscriptPage) {}
+    fn on_remote_away(&self, _origin: &str, _state: &wire::AwayState) {}
+    fn on_remote_task_result(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_todos(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_interject(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_upload(&self, _reply: RemoteReply<'_>) {}
+    fn on_remote_asset_ready(
+        &self,
+        _origin: &str,
+        _id: &str,
+        _requested_variant: Option<&str>,
+        _variant: Option<&str>,
+        _bytes: &[u8],
+    ) {
+    }
+    fn on_remote_error(&self, _origin: &str, _operation: &str, _reason: &str) {}
+    fn on_remote_connection(&self, _origin: &str, _online: bool) {}
+    fn on_remote_unpaired(&self, _origin: &str) {}
+
+    async fn read_transcript_page(&self, get: mx::TranscriptGet) -> mx::TranscriptPage {
+        mx::TranscriptPage {
+            agent_key: get.agent_key,
+            op_id: get.op_id,
+            events: Vec::new(),
+            next_cursor: None,
+            error: Some("unsupported".into()),
+        }
+    }
+    fn mute_all(&self) -> bool {
+        false
+    }
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+        if set.mute_all.is_some() {
+            return false;
+        }
+        self.away_apply(&if set.on {
+            AwayOp::Start {
+                note: set.note.clone(),
+            }
+        } else {
+            AwayOp::End
+        })
+    }
 
     fn update_status(&self) -> Option<String> {
         None
@@ -362,6 +424,7 @@ pub struct SharedStatus {
     connected: AtomicBool,
     has_active_phone: AtomicBool,
     has_mac_work: AtomicBool,
+    has_paired_mac: AtomicBool,
     live_watch: std::sync::atomic::AtomicUsize,
 }
 
@@ -469,14 +532,17 @@ impl IosGateway {
     // Production code does not call this; tests wait on the combined readiness.
     #[allow(dead_code)]
     pub fn is_ready(&self) -> bool {
-        self.status.connected.load(Ordering::Relaxed)
-            && self.status.has_active_phone.load(Ordering::Relaxed)
+        self.status.connected.load(Ordering::Relaxed) && self.has_content_peer()
     }
 
     /// At least one phone is paired: requests have somewhere to go (even if the broker is down,
     /// the push path may still work).
     pub fn has_active_phone(&self) -> bool {
         self.status.has_active_phone.load(Ordering::Relaxed)
+    }
+
+    pub fn has_content_peer(&self) -> bool {
+        self.has_active_phone() || self.status.has_paired_mac.load(Ordering::Relaxed)
     }
 
     pub fn has_active_peers_or_pending_pairing(&self) -> bool {
@@ -655,6 +721,7 @@ impl IosGateway {
 /// Runtime view of a stored phone.
 #[derive(Default)]
 pub(crate) struct PhoneRt {
+    pub mac_receiver: Option<MacReceiver>,
     pub online: bool,
     pub foreground: bool,
     pub presence_ts: i64,
@@ -753,6 +820,7 @@ pub(crate) struct Actor {
     /// Snapshots go to online phones shortly after (re)connecting, once presence has arrived.
     pub sync_at: Option<i64>,
 
+    host_sessions: HashMap<String, peer_client::HostSession>,
     pub rt: HashMap<String, PhoneRt>,
     /// Latest presence of every phone device seen on this broker connection, paired or not. A
     /// retained presence message arrives once, when subscribing, which is usually long before the
@@ -778,6 +846,8 @@ pub(crate) struct Actor {
     pub last_slot: Option<SlotInfo>,
     /// Last away picture announced to the phones (`None` until the first tick).
     pub last_away: Option<AwayView>,
+    last_mute_all: Option<bool>,
+    mac_away_rev: u64,
 
     pub dirty: bool,
     pub last_flush_ms: i64,
@@ -895,6 +965,7 @@ impl Actor {
             last_error: None,
             failed_subscriptions: BTreeMap::new(),
             sync_at: None,
+            host_sessions: HashMap::new(),
             rt: HashMap::new(),
             presence_cache: HashMap::new(),
             pairing: None,
@@ -908,6 +979,8 @@ impl Actor {
             todos: todos::TodoLive::default(),
             last_slot: None,
             last_away: None,
+            last_mute_all: None,
+            mac_away_rev: 0,
             dirty: false,
             last_flush_ms: now,
             traffic_storage_issue: false,
@@ -938,6 +1011,8 @@ impl Actor {
             actor.store.remove_phone(&id);
             actor.rt.remove(&id);
         }
+        let result = actor.store.expire_outcomes(now);
+        actor.report_mac_error(result);
         actor.store.journal_prune(now);
         if let Err(error) = actor.load_recovery() {
             eprintln!("askhuman: waiting to recover mobile delivery: {error}");
@@ -960,6 +1035,9 @@ impl Actor {
         self.status
             .has_active_phone
             .store(self.store.state.has_active_phone(), Ordering::Relaxed);
+        self.status
+            .has_paired_mac
+            .store(self.has_mac_target(), Ordering::Relaxed);
         self.status.has_mac_work.store(
             self.store.mesh.has_paired_macs() || self.store.mesh.has_pending_mac_pairing(),
             Ordering::Relaxed,
@@ -1058,7 +1136,11 @@ impl Actor {
                     .send(self.update_mac(&id, |p| p.alias = (!alias.is_empty()).then_some(alias)));
             }
             Cmd::MacSetReceivePaused(id, paused, reply) => {
-                let _ = reply.send(self.update_mac(&id, |p| p.receive_paused = paused));
+                let result = self.update_mac(&id, |p| p.receive_paused = paused);
+                if result.is_ok() {
+                    self.update_receive_mode(&id);
+                }
+                let _ = reply.send(result);
             }
             Cmd::PairStart(reply) => {
                 let result = self.pair_start().await;
@@ -1263,8 +1345,15 @@ impl Actor {
         for rt in self.rt.values_mut() {
             rt.online = false;
             rt.foreground = false;
-            rt.watches.clear();
+            if let Some(m) = &mut rt.mac_receiver {
+                m.activity = None;
+                m.confirmed.clear();
+                m.synced = false;
+            } else {
+                rt.watches.clear();
+            }
         }
+        self.disconnect_macs();
         self.presence_cache.clear();
         self.sync_at = None;
         self.refresh_status();
@@ -1326,7 +1415,7 @@ impl Actor {
     }
 
     fn on_presence(&mut self, device: &str, payload: &[u8]) {
-        if device == self.mac_id {
+        if device == self.mac_id || device.starts_with("mac:") {
             return;
         }
         let Ok(presence) = serde_json::from_slice::<Presence>(payload) else {
@@ -1338,6 +1427,10 @@ impl Actor {
             }) {
                 self.outbox.send_durable(&p.packet);
             }
+        }
+        if presence.r == "mac" {
+            self.mac_presence(device, presence);
+            return;
         }
         if presence.r != "phone" {
             return;
@@ -1641,12 +1734,32 @@ impl Actor {
         body: Value,
         part: Option<AssetPart>,
     ) -> bool {
-        let Some(keys) = self.store.keys(phone_id).cloned() else {
+        let Some((device_id, keys)) = self.downlink_keys(phone_id) else {
             return false;
         };
         // The list streams go compressed to a phone that said it opens them (docs/specs/ios-traffic-reduction.md §3.3).
-        let compress = wire::is_compressible(msg_type)
+        let mut body = body;
+        let mut compress = wire::is_compressible(msg_type)
             && self.rt.get(phone_id).is_some_and(|rt| rt.compression);
+        if let Some(receiver) = self.mac_receiver(phone_id) {
+            body["macSession"] = Value::String(receiver.nonce.clone());
+            if matches!(
+                msg_type,
+                t::INBOX_SNAPSHOT | t::REQUEST_NEW | t::REQUEST_FULL
+            ) {
+                body["receiveRev"] = receiver.receive_rev.into();
+            }
+            if msg_type == t::AWAY_STATE {
+                body["muteAll"] = self.host.mute_all().into();
+                body["rev"] = self.mac_away_rev.into();
+            }
+            if matches!(msg_type, t::WATCH_FRAME | t::WATCH_CLOSED) {
+                body["generation"] = receiver.watch_generation.into();
+            }
+            if matches!(msg_type, t::REQUEST_NEW | t::REQUEST_FULL) {
+                compress = receiver.deflate;
+            }
+        }
         let format = if self.phone_takes_binary(phone_id) {
             Format::Binary
         } else {
@@ -1654,7 +1767,7 @@ impl Actor {
         };
         let now = self.now();
         let plain = Plain::new(msg_type, body, now);
-        let topic = wire::topic_down(&self.user, phone_id);
+        let topic = wire::topic_down(&self.user, &device_id);
         let bytes = envelope::seal_plain_as(
             &keys.m2p,
             Scope::Topic(&topic),
@@ -1690,12 +1803,16 @@ impl Actor {
         if !self.phone_takes_binary(phone_id) {
             return false;
         }
-        let Some(keys) = self.store.keys(phone_id).cloned() else {
+        let Some((device_id, keys)) = self.downlink_keys(phone_id) else {
             return false;
         };
         let now = self.now();
+        let mut head = head;
+        if let Some(receiver) = self.mac_receiver(phone_id) {
+            head["macSession"] = Value::String(receiver.nonce.clone());
+        }
         let head = Plain::new(msg_type, head, now);
-        let topic = wire::topic_down(&self.user, phone_id);
+        let topic = wire::topic_down(&self.user, &device_id);
         let Some(frame) = envelope::seal_blob(
             &keys.m2p,
             Scope::Topic(&topic),
@@ -1757,6 +1874,19 @@ impl Actor {
                     .is_some_and(|rt| rt.online && rt.foreground && rt.hello_at.is_some())
             })
             .map(|p| p.phone_id.clone())
+            .collect()
+    }
+
+    /// Active phone sessions and all synced Macs, including Macs with passive receiving paused.
+    fn live_recipients(&self) -> Vec<String> {
+        self.live_phones()
+            .into_iter()
+            .chain(
+                self.rt
+                    .iter()
+                    .filter(|(_, rt)| rt.mac_receiver.as_ref().is_some_and(|m| m.synced))
+                    .map(|(id, _)| id.clone()),
+            )
             .collect()
     }
 
@@ -1844,6 +1974,10 @@ impl Actor {
 
     /// Sends the state of one stream; with `only_changed`, only when the phone was not already sent exactly this.
     fn sync_stream(&mut self, phone_id: &str, stream: &str, only_changed: bool) {
+        if stream == "inbox" && self.mac_receiver(phone_id).is_some() {
+            self.send_mac_snapshot(phone_id);
+            return;
+        }
         match stream {
             "inbox" => {
                 if !self.inbox_ready() {
@@ -1981,6 +2115,7 @@ impl Actor {
         }
         self.tick_pairing(now).await;
         self.expire_mac_pairings().await;
+        self.tick_mac_clients(now);
         self.tick_requests(now);
         self.prune_uploads(now);
         self.tick_slot();
@@ -2025,6 +2160,8 @@ impl Actor {
         }
         if now - self.last_prune_ms >= 3_600_000 {
             self.last_prune_ms = now;
+            let result = self.store.expire_outcomes(now);
+            self.report_mac_error(result);
             self.store.journal_prune(now);
             self.sweep_upload_files();
         }
@@ -2056,14 +2193,27 @@ impl Actor {
         let Some(view) = self.host.away() else {
             return;
         };
-        let previous = self.last_away.replace(view.clone());
-        if previous.is_none_or(|previous| previous == view) {
+        let away_changed = self
+            .last_away
+            .replace(view.clone())
+            .is_some_and(|old| old != view);
+        let mute = self.host.mute_all();
+        let mute_changed = self
+            .last_mute_all
+            .replace(mute)
+            .is_some_and(|old| old != mute);
+        if !away_changed && !mute_changed {
             return;
         }
-        self.revs.away += 1;
+        self.mac_away_rev += 1;
+        if away_changed {
+            self.revs.away += 1;
+        }
         let state = away_state(self.revs.away, view);
-        for phone_id in self.live_phones() {
-            self.send(&phone_id, &state);
+        for key in self.live_recipients() {
+            if away_changed || self.mac_receiver(&key).is_some() {
+                self.send(&key, &state);
+            }
         }
     }
 
@@ -2146,6 +2296,7 @@ impl Actor {
 /// The wire form of the away picture.
 fn away_state(rev: u64, view: AwayView) -> wire::AwayState {
     wire::AwayState {
+        mute_all: None,
         rev,
         global: view.global,
         sessions: view.sessions,

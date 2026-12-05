@@ -405,6 +405,16 @@ msg!(PairDone, t::PAIR_DONE);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub receive_paused: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mac_request_deflate: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mac_full_view: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_request_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub traffic_usage: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -566,6 +576,8 @@ pub struct MessageView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_reply: Option<bool>,
     pub is_markdown: bool,
     pub message: MessageView,
     pub questions: Vec<QuestionView>,
@@ -698,6 +710,8 @@ pub struct RequestSessionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup_kind: Option<String>,
     pub id: String,
     /// Registry order on the originating Mac. Older peers omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -739,6 +753,8 @@ pub struct RequestView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup_kind: Option<String>,
     pub id: String,
     pub kind: String,
     pub project: ProjectRef,
@@ -756,12 +772,27 @@ pub struct RequestSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InboxSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_outcomes: Vec<ResolvedOutcome>,
     pub epoch: String,
     pub rev: u64,
     pub items: Vec<RequestSummary>,
 }
 msg!(InboxSnapshot, t::INBOX_SNAPSHOT);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedOutcome {
+    pub id: String,
+    pub how: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
+    pub resolved_at_ms: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestNew {
@@ -802,6 +833,8 @@ msg!(RequestSeen, t::REQUEST_SEEN);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestResolved {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
     pub rev: u64,
     pub request_id: String,
     /// `answered`, `cancelled`, `expired` or `answeredElsewhere`.
@@ -1329,6 +1362,8 @@ pub struct AwaySession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwayState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute_all: Option<bool>,
     pub rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global: Option<AwayGlobal>,
@@ -1344,6 +1379,8 @@ msg!(AwayState, t::AWAY_STATE);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwaySet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute_all: Option<bool>,
     pub client_msg_id: String,
     pub on: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2189,6 +2226,11 @@ mod tests {
     #[test]
     fn the_lean_watch_bit_of_a_hello_is_additive_in_both_directions() {
         let hello = |lean_watch: bool| Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
             traffic_usage: false,
             traffic_sync: false,
             nonce: "n".into(),
@@ -2225,6 +2267,11 @@ mod tests {
     #[test]
     fn the_traffic_reduction_bits_are_additive_in_both_directions() {
         let hello = |lean_agents: bool, compression: bool| Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
             traffic_usage: false,
             traffic_sync: false,
             nonce: "n".into(),

@@ -282,7 +282,18 @@ impl Actor {
             next.publications.push(p.clone());
         }
         next.retained_until.retain(|_, topics| !topics.is_empty());
+        let retired: Vec<_> = self
+            .store
+            .mesh
+            .peers
+            .keys()
+            .filter(|id| !next.peers.contains_key(*id))
+            .cloned()
+            .collect();
         self.store.save_mesh(next)?;
+        for id in retired {
+            self.forget_mac_session(&id);
+        }
         self.refresh_status();
         if self.connected {
             for topic in before.iter().filter(|t| !after.contains(t)) {
@@ -577,6 +588,8 @@ impl Actor {
         let keys = self.pair_keys(ticket, &claim.mac_id, &public, true)?;
         next.pending_unpairs.remove(&claim.mac_id);
         self.store.put_mesh_keys(&claim.mac_id, &keys, true)?;
+        self.forget_mac_session(&claim.mac_id);
+        next.peer_outbox.retain(|_, op| op.host_id != claim.mac_id);
         next.peers.insert(
             claim.mac_id.clone(),
             peer(
@@ -614,6 +627,9 @@ impl Actor {
         next.pending_unpairs.remove(&join.inviter_mac_id);
         self.store
             .put_mesh_keys(&join.inviter_mac_id, &keys, false)?;
+        self.forget_mac_session(&join.inviter_mac_id);
+        next.peer_outbox
+            .retain(|_, op| op.host_id != join.inviter_mac_id);
         next.peers.insert(
             join.inviter_mac_id.clone(),
             peer(
@@ -942,17 +958,31 @@ impl Actor {
             return false;
         }
         let opened = if down {
-            self.store
-                .mesh_host_keys(id)
-                .and_then(|k| envelope::open_downlink(&k.m2p, topic, &frame, false).ok())
+            self.store.mesh_host_keys(id).and_then(|k| {
+                envelope::open_downlink(&k.m2p, topic, &frame, self.host_sessions.contains_key(id))
+                    .ok()
+            })
         } else {
             self.store
                 .mesh_peer_keys(id)
                 .filter(|_| !frame.compressed)
                 .and_then(|k| envelope::open_message(&k.p2m, Scope::Topic(topic), &frame).ok())
         };
-        let Some(Opened::Message(plain)) = opened else {
-            return false;
+        let (plain, blob) = match opened {
+            Some(Opened::Message(plain)) => (plain, None),
+            Some(Opened::Blob { head, bytes })
+                if head.b.get("data").is_none()
+                    && (if down {
+                        head.t == wire::t::ASSET_CHUNK
+                            || head.t == super::mx::RequestBodyChunk::TYPE
+                    } else {
+                        head.t == wire::t::UPLOAD_CHUNK
+                    }) =>
+            {
+                (head, Some(bytes))
+            }
+            Some(_) => return true,
+            None => return false,
         };
         let is_unpair = plain.t == wire::t::UNPAIR || (down && plain.t == wire::t::UNPAIRED);
         let now = self.now();
@@ -972,7 +1002,7 @@ impl Actor {
                 self.report_mac_error(result);
             } else if !down
                 && plain.t == wire::t::HELLO
-                && serde_json::from_value::<wire::Hello>(plain.b).is_ok()
+                && serde_json::from_value::<wire::Hello>(plain.b.clone()).is_ok()
             {
                 let pending = self
                     .store
@@ -987,6 +1017,13 @@ impl Actor {
                 if let Some((ticket, claim)) = pending {
                     let result = self.confirm_invite(&ticket, &claim).await;
                     self.report_mac_error(result);
+                }
+            }
+            if !is_unpair && self.active_pair(id) {
+                if down {
+                    self.receive_peer_message(id, plain, blob);
+                } else {
+                    self.dispatch_mac(id, plain, blob, payload.len()).await;
                 }
             }
         }
@@ -1038,6 +1075,7 @@ fn peer(
         last_seen_at_ms: now,
         sas_verified_at_ms: Some(now),
         receive_paused: false,
+        last_enqueue_seq: 0,
     }
 }
 
