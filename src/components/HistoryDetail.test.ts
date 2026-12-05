@@ -183,6 +183,25 @@ describe("HistoryDetail", () => {
       wrapper.unmount();
     });
 
+    it.each([
+      ["en", "Away report", "Note", "Woke the Agent", "Handled via Popup"],
+      ["zh", "离开汇报", "留言", "唤醒", "由 弹窗 处理"],
+    ] as const)("marks the away report chip and preserves its reply route in %s", (locale, reportLabel, noteLabel, route, status) => {
+      i18n.global.locale.value = locale;
+      const { wrapper: report } = mountDetail({ ...replied(), awayReport: true });
+      const { wrapper: ordinary } = mountDetail(received());
+      const reportChip = report.get(".note-chip");
+      expect(reportChip.text()).toBe(reportLabel);
+      expect(reportChip.attributes("data-away-report")).toBe("true");
+      expect(reportChip.get("svg").attributes("aria-hidden")).toBe("true");
+      expect(report.get(".status-text").text()).toBe(status);
+      expect(report.get(".note-route").text()).toBe(route);
+      const noteChip = ordinary.get(".note-chip");
+      expect(noteChip.text()).toBe(noteLabel);
+      expect(noteChip.attributes("data-away-report")).toBeUndefined();
+      expect(noteChip.find("svg").exists()).toBe(false);
+    });
+
     it("keeps an ordinary entry without the tag", () => {
       const { wrapper } = mountDetail(baseEntry({ id: "plain", questions: [{ message: "Go ahead?", predefinedOptions: [] }] }));
       expect(wrapper.find(".note-chip").exists()).toBe(false);

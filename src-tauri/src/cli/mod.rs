@@ -887,6 +887,7 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
                 annotations: Vec::new(),
                 draft: None,
                 r#async: false,
+                away_report: false,
                 note_reply: None,
             },
             limit,

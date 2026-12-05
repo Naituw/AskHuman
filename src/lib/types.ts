@@ -748,6 +748,8 @@ export interface HistoryEntry {
   draft?: HistoryDraft | null;
   /** A note the Agent did not wait on (docs/specs/agent-notes.md N3); absent on every other entry. */
   async?: boolean;
+  /** The note was an Agent's away report. */
+  awayReport?: boolean;
   /** What the user wrote back to a note, with the route it took; absent when the note was only received. */
   noteReply?: NoteReply | null;
 }

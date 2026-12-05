@@ -736,6 +736,7 @@ impl Coordinator {
             annotations: result.annotations.clone(),
             draft: None,
             r#async: request.r#async,
+            away_report: request.away_report,
             note_reply,
         }
     }
@@ -1232,6 +1233,19 @@ mod tests {
         let cancelled =
             coordinator.history_entry(&request, &ChannelResult::cancel("popup"), &[], 2, None);
         assert!(cancelled.annotations.is_empty());
+    }
+
+    #[test]
+    fn away_report_reaches_history_from_its_request() {
+        let coordinator = coordinator();
+        let mut request = coordinator.inner.lock().unwrap().request.clone();
+        request.r#async = true;
+        let result = answer_with_notes(ChannelAction::Send, Vec::new());
+        let ordinary = coordinator.history_entry(&request, &result, &[], 1, None);
+        assert!(!ordinary.away_report);
+        request.away_report = true;
+        let report = coordinator.history_entry(&request, &result, &[], 1, None);
+        assert!(report.away_report);
     }
 
     #[test]

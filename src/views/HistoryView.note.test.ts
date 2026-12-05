@@ -37,6 +37,8 @@ function entryOf(id: string, text: string, over: Partial<HistoryEntry> = {}): Hi
   };
 }
 
+const awayReport = () => entryOf("away", "Release checks passed", { async: true, awayReport: true });
+
 let wrapper: VueWrapper | undefined;
 async function mountHistory() {
   wrapper = mount(HistoryView, { attachTo: document.body, global: { plugins: [i18n] } });
@@ -73,6 +75,41 @@ describe("HistoryView notes", () => {
     await search.setValue("note");
     await flushPromises();
     expect(view.findAll(".entry").map(row => row.find(".entry-summary").text())).toEqual(["Pairing report"]);
+  });
+
+  it.each([
+    ["en", "Away report", "Note"],
+    ["zh", "离开汇报", "留言"],
+  ] as const)("shows the report badge only on the away entry in %s", async (locale, reportLabel, noteLabel) => {
+    mocks.entries.unshift(awayReport());
+    const view = await mountHistory();
+    i18n.global.locale.value = locale;
+    await view.vm.$nextTick();
+    const [report, note, ask] = view.findAll(".entry");
+    const reportBadge = report.get(".note-badge");
+    expect(reportBadge.text()).toBe(reportLabel);
+    expect(reportBadge.attributes("data-away-report")).toBe("true");
+    expect(reportBadge.get("svg").attributes("aria-hidden")).toBe("true");
+    const noteBadge = note.get(".note-badge");
+    expect(noteBadge.text()).toBe(noteLabel);
+    expect(noteBadge.attributes("data-away-report")).toBeUndefined();
+    expect(noteBadge.find("svg").exists()).toBe(false);
+    expect(ask.find(".note-badge").exists()).toBe(false);
+  });
+
+  it.each([
+    ["en", "Away report", "Note"],
+    ["zh", "离开汇报", "留言"],
+  ] as const)("finds an away report by the report and note terms in %s", async (locale, reportLabel, noteLabel) => {
+    mocks.entries.unshift(awayReport());
+    const view = await mountHistory();
+    i18n.global.locale.value = locale;
+    const search = view.get("input.search-input");
+    const summaries = () => view.findAll(".entry-summary").map(row => row.text());
+    await search.setValue(reportLabel);
+    expect(summaries()).toEqual(["Release checks passed"]);
+    await search.setValue(noteLabel);
+    expect(summaries()).toEqual(["Release checks passed", "Pairing report"]);
   });
 
   it("titles an attachment-only note with its first filename", async () => {

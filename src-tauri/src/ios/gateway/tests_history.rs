@@ -58,6 +58,7 @@ fn exchange(
         qs,
         notes: 0,
         r#async: false,
+        away_report: false,
         note_reply: None,
     }
 }
