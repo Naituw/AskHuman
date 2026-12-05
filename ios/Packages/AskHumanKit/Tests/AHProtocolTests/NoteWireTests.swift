@@ -37,6 +37,16 @@ final class NoteWireTests: XCTestCase {
         }
     }
 
+    func testOnlyMarkedNotesEncodeTheAwayReportBit() throws {
+        let note = legacyAsk.dropLast() + #","async":true"#
+        for (field, marked) in [("", false), (#","awayReport":true"#, true)] {
+            let ask = try AHJSON.decoder.decode(AskView.self, from: Data((note + field + "}").utf8))
+            XCTAssertTrue(ask.isNote)
+            XCTAssertEqual(ask.awayReport, marked)
+            XCTAssertEqual(try AHJSON.tree(ask)["awayReport"], marked ? .bool(true) : nil)
+        }
+    }
+
     func testWakeIsOnlyEncodedWhenConfirmed() throws {
         var submit = try AHJSON.decoder.decode(
             AnswerSubmit.self, from: Data(#"{"clientMsgId":"c","requestId":"r","action":"send","answers":[]}"#.utf8)

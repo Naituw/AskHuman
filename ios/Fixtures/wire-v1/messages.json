@@ -37,6 +37,13 @@
     {"type": "inbox.snapshot", "name": "escalated", "body": {"epoch": "0123456789abcdef", "rev": 13, "items": [
       {"id": "req3", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "createdAt": 1792900002000, "preview": "Blocked: the migration needs a decision.", "contentHash": "sha256-esc", "size": 321, "escalated": true}
     ]}},
+    {"type": "request.full", "name": "away-report", "body": {"request": {
+      "id": "req-report", "kind": "ask", "createdAt": 1792900000000, "agent": {"kind": "cursor", "label": "Cursor"},
+      "project": {"key": "p1", "name": "HumanInLoop"}, "agentKey": "cursor:session", "source": "cursor", "contentHash": "report",
+      "ask": {"isMarkdown": true, "message": {"text": "The timeout review is complete.", "files": []},
+        "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}],
+        "selectOnly": true, "single": true, "async": true, "replyMode": "wake", "awayReport": true}
+    }}},
     {"type": "request.full", "name": "page-order-z-first", "body": {"request": {"id": "z-first", "kind": "ask", "createdAt": 300, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "z-first", "ask": {"isMarkdown": true, "message": {"text": "z-first", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 0}}},
     {"type": "request.full", "name": "page-order-question", "body": {"request": {"id": "question", "kind": "ask", "createdAt": 100, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "question", "ask": {"isMarkdown": true, "message": {"text": "question", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true}, "sequence": 2}}},
     {"type": "request.full", "name": "page-order-a-late", "body": {"request": {"id": "a-late", "kind": "ask", "createdAt": 100, "agent": {"kind": "codex", "label": "Codex"}, "project": {"key": "project", "name": "Project"}, "agentKey": "codex:session", "source": "mcp", "contentHash": "a-late", "ask": {"isMarkdown": true, "message": {"text": "a-late", "files": []}, "questions": [{"text": "", "options": [{"text": "Received", "recommended": false}]}], "selectOnly": false, "single": true, "async": true}, "sequence": 3}}},

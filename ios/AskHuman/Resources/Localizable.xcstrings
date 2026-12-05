@@ -874,6 +874,34 @@
         }
       }
     },
+    "+%lld away reports" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "+%lld away report"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "+%lld away reports"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+%lld 离开汇报"
+          }
+        }
+      }
+    },
     "+%lld notes" : {
       "localizations" : {
         "en" : {
@@ -1518,6 +1546,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "离开模式开启中"
+          }
+        }
+      }
+    },
+    "Away report" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开汇报"
+          }
+        }
+      }
+    },
+    "Away report · no reply needed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开汇报 · 无需回复"
+          }
+        }
+      }
+    },
+    "Away reports ×%lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开汇报 ×%lld"
           }
         }
       }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AHCore
+import AHProtocol
 
 enum NoteAppearance {
     static let ink = Color(uiColor: UIColor { traits in
@@ -8,6 +9,28 @@ enum NoteAppearance {
             ? UIColor(red: 0.53, green: 0.83, blue: 0.90, alpha: 1)
             : UIColor(red: 0.08, green: 0.39, blue: 0.46, alpha: 1)
     })
+}
+
+enum AwayAppearance {
+    static let ink = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0xf7/255, green: 0xc2/255, blue: 0x7a/255, alpha: 1)
+            : UIColor(red: 0xb3/255, green: 0x62/255, blue: 0x0a/255, alpha: 1)
+    })
+    static let tint = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0xf2/255, green: 0xa7/255, blue: 0x4a/255, alpha: 1)
+            : UIColor(red: 0xe8/255, green: 0x91/255, blue: 0x2d/255, alpha: 1)
+    })
+}
+
+extension AskView {
+    var noteLabel: LocalizedStringKey { awayReport ? "Away report" : "Note" }
+    var noteMessageLabel: LocalizedStringKey { awayReport ? "Away report · no reply needed" : "Note · no reply needed" }
+    var noteSymbol: String { awayReport ? "moon" : "envelope" }
+    var noteInk: Color { awayReport ? AwayAppearance.ink : NoteAppearance.ink }
+    var noteTint: Color { awayReport ? AwayAppearance.tint : .teal }
+    var noteChipFill: Color? { awayReport ? AwayAppearance.tint : nil }
 }
 
 struct NoteActionBar: View {

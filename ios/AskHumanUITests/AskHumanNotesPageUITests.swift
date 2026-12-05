@@ -94,6 +94,91 @@ final class AskHumanNotesPageUITests: XCTestCase {
         XCTAssertTrue(element("inbox-row-req-migration").exists)
     }
 
+    private var reportLanguage: String { ProcessInfo.processInfo.environment["AH_UI_LANG"] ?? "en" }
+    private var chineseReports: Bool { reportLanguage == "zh-Hans" }
+
+    private func launchReportScene(_ scene: String) {
+        app.launchArguments = [
+            "-AHMock", "YES", "-AHScenario", "notesPage", "-AHAwayReportScene", scene,
+            "-AHLatency", "0.05", "-AHWebMarkdown", "NO", "-AHAutoAdvance", "NO",
+            "-AppleLanguages", "(\(reportLanguage))", "-AppleLocale", chineseReports ? "zh_CN" : "en_US"
+        ]
+        app.launch()
+    }
+
+    private func captureReport(_ name: String) throws {
+        if let folder = ProcessInfo.processInfo.environment["AH_UI_SHOTS"] {
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
+        }
+    }
+
+    func testAwayReportHasAMoonChipInTheGroup() throws {
+        launchReportScene("group")
+        XCTAssertTrue(inboxGroup.waitForExistence(timeout: 10))
+        inboxGroup.tap()
+        let time = card("card-time", 3)
+        XCTAssertTrue(time.waitForExistence(timeout: 5))
+        if !time.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        let chip = app.staticTexts[chineseReports ? "离开汇报" : "Away report"]
+        XCTAssertTrue(chip.isHittable, "The report has its own visible card heading")
+        try captureReport("group")
+    }
+
+    func testSingleAwayReportLabelsTheRowAndTheMessage() throws {
+        launchReportScene("single")
+        let row = element("inbox-row-req-note-group-3")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let flag = row.label
+        row.tap()
+        let chip = app.staticTexts[chineseReports ? "离开汇报 · 无需回复" : "Away report · no reply needed"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "The single report explains that no reply is needed")
+        XCTAssertTrue(flag.contains(chineseReports ? "离开汇报" : "Away report"), flag)
+        try captureReport("single")
+    }
+
+    /// VoiceOver combines this row's children. Check both visible inks on the same line as well as the spoken label.
+    private func assertReportPrecedesNotes(in row: XCUIElement) throws {
+        let image = try XCTUnwrap(row.screenshot().image.cgImage)
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<image.height {
+            var foundReport = false
+            for x in 0..<image.width {
+                let offset = y * bitmap.bytesPerRow + x * 4
+                let r = Int(bytes[offset]), g = Int(bytes[offset + 1]), b = Int(bytes[offset + 2])
+                func near(_ red: Int, _ green: Int, _ blue: Int) -> Bool {
+                    abs(r - red) <= 4 && abs(g - green) <= 4 && abs(b - blue) <= 4
+                }
+                if near(179, 98, 10) || near(247, 194, 122) { foundReport = true }
+                if foundReport && (near(20, 99, 117) || near(135, 212, 230)) { return }
+            }
+        }
+        XCTFail("Expected an amber report tag to the left of a teal note tag")
+    }
+
+    func testAwayReportAndNotesHaveSeparateFoldedRowTags() throws {
+        launchReportScene("group")
+        XCTAssertTrue(inboxGroup.waitForExistence(timeout: 10))
+        let spokenTags = chineseReports ? "离开汇报 留言 ×2:" : "Away report Notes ×2:"
+        XCTAssertEqual(inboxGroup.label.components(separatedBy: spokenTags).count, 2, inboxGroup.label)
+        try assertReportPrecedesNotes(in: inboxGroup)
+        try captureReport("folded")
+    }
+
+    func testAwayReportAndNotesHaveSeparateMixedRowTags() throws {
+        launchReportScene("mixed")
+        XCTAssertTrue(inboxGroup.waitForExistence(timeout: 10))
+        let spokenTags = chineseReports ? "+1 离开汇报 +2 留言:" : "+1 away report +2 notes:"
+        XCTAssertEqual(inboxGroup.label.components(separatedBy: spokenTags).count, 2, inboxGroup.label)
+        XCTAssertTrue(inboxGroup.label.contains("Should I apply the retry change?"), inboxGroup.label)
+        try assertReportPrecedesNotes(in: inboxGroup)
+        try captureReport("mixed")
+    }
+
     func testInboxRowShowsTheNewestPreviewUnreadDotAndOpensTheNewestSlot() throws {
         launch(inbox: true)
         XCTAssertTrue(inboxGroup.label.contains("3 notes"))

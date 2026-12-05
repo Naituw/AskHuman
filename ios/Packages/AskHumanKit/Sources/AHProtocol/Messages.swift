@@ -394,19 +394,20 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
     /// ignores it and shows the question as it was made.
     @OmitFalse public var todoQueue: Bool
     @OmitFalse public var isNote: Bool
+    @OmitFalse public var awayReport: Bool
     /// The Mac's current reply mode, sent only for notes.
     public var replyMode: String?
 
     private enum CodingKeys: String, CodingKey {
         case isMarkdown, message, questions, selectOnly, single, whatsNext, quickReplies, annotatable, todoQueue
         case isNote = "async"
-        case replyMode
+        case replyMode, awayReport
     }
 
     public init(
         isMarkdown: Bool, message: MessageView, questions: [QuestionView], selectOnly: Bool, single: Bool,
         whatsNext: Bool = false, quickReplies: [String] = [], annotatable: Bool = false, todoQueue: Bool = false,
-        isNote: Bool = false, replyMode: String? = nil
+        isNote: Bool = false, replyMode: String? = nil, awayReport: Bool = false
     ) {
         self.isMarkdown = isMarkdown
         self.message = message
@@ -418,6 +419,7 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
         self.annotatable = annotatable
         self.todoQueue = todoQueue
         self.isNote = isNote
+        self.awayReport = awayReport
         self.replyMode = replyMode
     }
 

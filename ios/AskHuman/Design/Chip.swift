@@ -7,17 +7,21 @@ struct Chip: View {
     var systemImage: String?
     var tint: Color = .secondary
 
-    init(text: LocalizedStringKey, systemImage: String? = nil, tint: Color = .secondary) {
+    var fill: Color?
+
+    init(text: LocalizedStringKey, systemImage: String? = nil, tint: Color = .secondary, fill: Color? = nil) {
         label = Text(text)
         self.systemImage = systemImage
         self.tint = tint
+        self.fill = fill
     }
 
     /// A label that is shown exactly as given (not looked up, not read as Markdown).
-    init(verbatim: String, systemImage: String? = nil, tint: Color = .secondary) {
+    init(verbatim: String, systemImage: String? = nil, tint: Color = .secondary, fill: Color? = nil) {
         label = Text(verbatim: verbatim)
         self.systemImage = systemImage
         self.tint = tint
+        self.fill = fill
     }
 
     var body: some View {
@@ -36,7 +40,7 @@ struct Chip: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 6)
         .padding(.vertical, 2.5)
-        .background(tint.opacity(0.12), in: Capsule())
+        .background((fill ?? tint).opacity(0.12), in: Capsule())
     }
 }
 
