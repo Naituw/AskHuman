@@ -575,6 +575,20 @@ describe("a request page at work", () => {
       expect(sends()[0].submission.annotations).toBeUndefined();
       expect(sends()[2].submission.annotations).toBeUndefined();
     });
+
+    it("releases the find shortcut when the only annotated card leaves the open list", async () => {
+      await mountInbox();
+      await annotate("n2", "regression tests", "was it tested?");
+      shown().querySelector<HTMLButtonElement>(".an-chip")!.click();
+      await flushPromises();
+      expect(shown().querySelector(".an-list")).not.toBeNull();
+      await emitEnd("n2");
+      expect(cards()).toEqual(["n1", "n3"]);
+      expect(shown().querySelector(".an-list")).toBeNull();
+      press(document.body, { key: "f", ...PRIMARY });
+      await flushPromises();
+      expect(shown().querySelector(".popup-find-input")).not.toBeNull();
+    });
   });
 
   describe("sending the page (P3)", () => {
@@ -691,6 +705,26 @@ describe("a request page at work", () => {
       expect(calls("popup_inbox_idle")).toHaveLength(1);
     });
 
+    it("stops a retry on an unavailable drafted note until its reply is explicitly removed", async () => {
+      await mountInbox();
+      await type("n2", "please keep this");
+      await finish("n2");
+      turnedAway.set("n2", "unavailable");
+      await sendPage();
+      await landed("n1");
+      turnedAway.clear();
+      expect(footerText()).toContain(en.popup.send);
+      expect(footerText()).not.toContain(en.popup.note.receivedAll);
+      await sendPage();
+      expect(sent()).toEqual(["n1", "n2=please keep this"]);
+      expect(box("n2").value).toBe("please keep this");
+      expect(reply("n2").querySelector(".ng-error")?.textContent).toContain(en.popup.note.unavailable);
+      reply("n2").querySelector<HTMLButtonElement>(`[aria-label="${en.popup.note.clear}"]`)!.click();
+      await flushPromises();
+      await sendPage();
+      expect(sent()).toEqual(["n1", "n2=please keep this", "n2", "n3"]);
+    });
+
     it("asks once whether to wake, for the whole page, and wakes only the notes that need it", async () => {
       wakeMode("n2");
       await mountInbox();
@@ -723,6 +757,7 @@ describe("a request page at work", () => {
       expect(wakeDialog()).not.toBeNull();
       await landed("n1");
       expect(cards()).toEqual(["n2", "n3"]);
+      expect(wakeDialog()).not.toBeNull();
       turnedAway.clear();
       wakeDialog()!.querySelector<HTMLButtonElement>(".btn-primary")!.click();
       await flushPromises();

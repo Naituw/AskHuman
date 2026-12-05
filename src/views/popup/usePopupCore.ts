@@ -2063,7 +2063,7 @@ export function usePopupCore(scope?: PopupScope) {
   function confirmWake() {
     if (!showWakeConfirm.value) return;
     dismissWakeConfirm();
-    if (noteAction.value !== "received") return submitWith(undefined, true);
+    if (noteAction.value !== "received") return submitWith(undefined, noteAction.value === "wake");
   }
 
   /** How the host words a request that has been answered or taken back already (`popup_inbox.rs`). */
@@ -2073,6 +2073,10 @@ export function usePopupCore(scope?: PopupScope) {
     mixed?: { kind: "note" } | { kind: "ask"; intent: SendIntent }): Promise<SubmitResult> {
     if (submitting.value || !canSubmit.value) return "skipped";
     scope?.clearBatchError?.();
+    if (noteReplyDisabled.value && hasAnyContent.value) {
+      submissionError.value = noteUnavailable;
+      return "unavailable";
+    }
     submitting.value = true;
     if (!mixed) scope?.sending?.();
     submissionError.value = null;
@@ -2082,7 +2086,7 @@ export function usePopupCore(scope?: PopupScope) {
       // A note still being typed goes out with the answer rather than being lost (Send was clicked, not Enter).
       annotations.commitAnnotationDraft();
       const notes = annotations.annotationPayload();
-      const acknowledge = mixed?.kind === "note" ? !hasAnyContent.value : isNote.value && noteAction.value === "received";
+      const acknowledge = isNote.value && !hasAnyContent.value;
       const submission = acknowledge
         ? noteAcknowledgement(request.value!)
         : {
@@ -2428,6 +2432,7 @@ export function usePopupCore(scope?: PopupScope) {
   const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
     (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
   const discardReady = ref(false);
+  const hasTodoDraft = computed(() => !!todoActions.todoDraft.value.trim());
   const discardSummary = computed<DiscardSummary>(() => {
     const { answers, selectedTodos } = discardedSelections(questions.value, inputByQ.value, chosenByQ.value, todoChosenIds.value);
     const editor = annotations.annotationEditor.value;
@@ -2437,12 +2442,13 @@ export function usePopupCore(scope?: PopupScope) {
       annotations: annotations.annotationNotes.value.length + (editor?.id === null && editor.draft.trim() ? 1 : 0),
       images: imagesByQ.value.reduce((count, images) => count + images.length, 0),
       files: replyFilesByQ.value.reduce((count, files) => count + files.length, 0),
-      selectedTodos,
+      selectedTodos: selectedTodos + Number(hasTodoDraft.value),
       armedDirectives: quickReply.quickReplyDirective.value ? 1 : 0,
     };
   });
   const noteAction = computed(() => {
-    if (noteReplyDisabled.value || !hasAnyContent.value) return "received";
+    if (!hasAnyContent.value) return "received";
+    if (noteReplyDisabled.value) return "unavailable";
     return noteReplyMode.value === "wake" ? "wake" : "interject";
   });
   // A note's reply is its one question's answer: words, a picture or a file. (A note on a passage is content, but not a reply.)
@@ -2454,6 +2460,11 @@ export function usePopupCore(scope?: PopupScope) {
     imagesByQ.value[0] = [];
     replyFilesByQ.value[0] = [];
     nextTick(() => autoGrow(0));
+  }
+  function clearUnavailableReply() {
+    clearNoteReply();
+    annotations.resetAnnotations();
+    submissionError.value = null;
   }
   function focusNoteReply() {
     focusQuestionAction(0);
@@ -2480,6 +2491,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (off) { dismissWakeConfirm(); speech.stopListening(); }
   });
   watch(acceptsInput, active => { if (!active) dismissWakeConfirm(); });
+  watch(noteOnGroupPage, grouped => { if (grouped) dismissWakeConfirm(); });
   watch(pageCancelCovered, covered => { if (covered) speech.stopListening(); });
   // What an abandoned ask of the same session and question left (docs/specs/popup-draft-on-cancel.md D6/D7); it fills
   // only what is still empty, so it never takes anything the user has typed since the card came up.
@@ -2663,7 +2675,7 @@ export function usePopupCore(scope?: PopupScope) {
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
     if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-        && (e.target as Element | null)?.closest?.(".markdown-body button")) return;
+        && (e.target as Element | null)?.closest?.(".markdown-body button, .footer button, .confirm-overlay button")) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -3244,8 +3256,8 @@ export function usePopupCore(scope?: PopupScope) {
     speech.disposeSpeech();
   });
 
-  const hasDraft = computed(() => hasAnyContent.value || !!confirmComment.value.trim()
-    || (isConfirm.value && confirmChoiceIndex.value !== initialConfirmChoice.value));
+  const hasDraft = computed(() => hasAnyContent.value || hasTodoDraft.value || !!quickReply.quickReplyDirective.value
+    || !!confirmComment.value.trim() || (isConfirm.value && confirmChoiceIndex.value !== initialConfirmChoice.value));
   if (scope) watch(hasDraft, value => scope.draft(scope.requestId, value), { immediate: true });
   if (scope?.completion) watch(scope.completion, value => {
     if (value) { submissionError.value = null; submitting.value = true; speech.stopListening(); }
@@ -3346,7 +3358,7 @@ export function usePopupCore(scope?: PopupScope) {
     pageCancelCovered,
     pageCancelError: computed(() => scope?.pageCancelError?.value),
     submissionError: computed(() => scope?.batchError?.value
-      ?? (submissionError.value === noteUnavailable ? t("popup.note.unavailable") : submissionError.value)),
+      ?? (submissionError.value === noteUnavailable || noteAction.value === "unavailable" ? t("popup.note.unavailable") : submissionError.value)),
     hasDraft,
     // Native preview uses the same submit policy and temporarily yields to root overlays.
     submitWithBareEnter,
@@ -3427,6 +3439,7 @@ export function usePopupCore(scope?: PopupScope) {
     hasAnyContent,
     noteReplyFilled,
     clearNoteReply,
+    clearUnavailableReply,
     focusNoteReply,
     suppressInitialComposerFocus,
     onGroupPage,

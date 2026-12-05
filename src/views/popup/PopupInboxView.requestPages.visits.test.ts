@@ -842,7 +842,7 @@ describe("request page visits", () => {
     await type("q1", "a note that requires wake", "n1");
     const group = pane("q1").getComponent(PopupRegions).props("members")[0].scope!.group!;
     group.sendPage();
-    expect(group.wakeOpen.value).toBe(true);
+    expect(group.wakeOpen.value).toBe(false);
     await field.setValue("question reply");
     field.element.focus();
     shortcut("Enter", field.element);
@@ -853,6 +853,48 @@ describe("request page visits", () => {
       ["submit_popup", { requestId: "n1", submission: reply("a note that requires wake") }],
       ["submit_popup", { requestId: "q1", submission: reply("question reply") }],
     ]);
+  });
+
+  it.each(["new note", "departing note", "question", "tray focus"])("revokes wake consent on %s", async change => {
+    const sleeping = note("n1", 1);
+    if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
+    sleeping.interaction.request.replyMode = "wake";
+    await mountInbox(sleeping, note("n2", 2), note("n3", 3),
+      note("b1", 5, { agentSessionId: "other" }), note("b2", 6, { agentSessionId: "other" }));
+    await type("n1", "sleeping agent", "n1");
+    await pane("n1").get(".note-send").trigger("click");
+    const group = pane("n1").getComponent(PopupRegions).props("members")[0].scope!.group!;
+    expect(group.wakeOpen.value).toBe(true);
+    if (change === "new note") await arrive(note("n4", 4));
+    if (change === "departing note") await end("n2");
+    if (change === "question") await arrive(ask("q", 4));
+    if (change === "tray focus") {
+      rig.events.get("popup-inbox-focus")!({ payload: "b1" });
+      await flushPromises();
+      expect(row("b1").attributes("aria-current")).toBe("true");
+      expect(group.wakeOpen.value).toBe(false);
+      rig.events.get("popup-inbox-focus")!({ payload: "n1" });
+      await flushPromises();
+    }
+    expect(group.wakeOpen.value).toBe(false);
+    expect(rig.inbox.find(".note-wake-confirm").exists()).toBe(false);
+    group.confirmWake();
+    expect(invoke.mock.calls.filter(([command]) => command === "submit_popup")).toEqual([]);
+  });
+
+  it("releases a singleton note's wake confirmation when a question takes over its footer", async () => {
+    const sleeping = note("n1", 1);
+    if (sleeping.interaction.type !== "ask") throw new Error("Expected a note fixture");
+    sleeping.interaction.request.replyMode = "wake";
+    await mountInbox(sleeping);
+    await type("n1", "keep this reply");
+    await pane("n1").get(".note-send").trigger("click");
+    const ctx = pane("n1").getComponent(PopupRegions).props("members")[0].contexts.ctx;
+    expect(ctx.nativePreviewBlocked.value).toBe(true);
+    await arrive(ask("q", 2));
+    expect(ctx.nativePreviewBlocked.value).toBe(false);
+    ctx.confirmWake();
+    expect(invoke.mock.calls.filter(([command]) => command === "submit_popup")).toEqual([]);
   });
 
   function mockQuestionDock() {

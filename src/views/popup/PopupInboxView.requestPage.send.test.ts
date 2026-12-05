@@ -106,6 +106,67 @@ describe("mixed page sends from the real footer", () => {
   const openPresets = () => pane("q").get(".qr-trigger").trigger("click");
   const preset = (index = 0) => pane("q").get<HTMLButtonElement>(`[data-item="preset-${index}"]`);
 
+  it("requires fresh consent when a later reply changes to wake during a notes-only send", async () => {
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), noteToSend("n3", 3));
+    await pane("n1").get('[data-note-reply="n2"] [data-reply-primary]').trigger("mousedown");
+    await pane("n1").get('[data-note-reply="n2"] textarea').setValue("reply two");
+    await pane("n1").get(".note-send").trigger("click");
+    rig.events.get("agent-resolved")!({ payload: { requestId: "n2", replyMode: "wake" } });
+    await host.settle("n1");
+    expect(host.calls[1].args).not.toHaveProperty("wake");
+    await host.settle("n2", "needsWake");
+    expect(host.ids()).toEqual(["n1", "n2"]);
+    await pane("n1").get(".note-wake-confirm .btn-primary").trigger("click");
+    expect(host.calls[2].args).toEqual({ ...host.calls[1].args, wake: true });
+    await host.terminal("n1", "popup", "sent");
+    await host.settle("n2");
+    expect(host.calls[3]).toEqual(received(4, "n3"));
+    await host.settle("n3");
+    await host.terminal("n2", "popup", "sent");
+    await host.terminal("n3", "popup", "sent");
+    expect(invoke.mock.calls.filter(([command]) => command === "popup_inbox_idle")).toHaveLength(1);
+  });
+
+  it("releases a notes-only batch when a later note is still reading a picture", async () => {
+    const read = gate();
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation((name, ...args) => name === "popup_drop_read_image"
+      ? read.promise.then(() => pic) : original(name, ...args));
+    const host = holdSubmissions(rig);
+    await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2), noteToSend("n3", 3));
+    await pane("n1").get(".note-send").trigger("click");
+    await pane("n1").get('[data-note-reply="n2"] [data-reply-primary]').trigger("mousedown");
+    await dropOnReply(pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea').element, "/tmp/image.png");
+    await host.settle("n1");
+    expect(host.ids()).toEqual(["n1"]);
+    await host.terminal("n1", "popup", "sent");
+    read.release();
+    await flushPromises();
+    await pane("n2").get(".note-send").trigger("click");
+    expect(host.ids()).toEqual(["n1", "n2"]);
+  });
+
+  it("sends only the surviving confirmed notes when another note arrives mid-batch", async () => {
+    const host = holdSubmissions(rig);
+    const first = noteToSend("n1", 1);
+    form(first).replyMode = "wake";
+    await rig.mountInbox(first, noteToSend("n2", 2), noteToSend("n3", 3));
+    await pane("n1").get('[data-note-reply="n1"] [data-reply-primary]').trigger("mousedown");
+    await pane("n1").get('[data-note-reply="n1"] textarea').setValue("wake up");
+    await pane("n1").get(".note-send").trigger("click");
+    await pane("n1").get(".note-wake-confirm .btn-primary").trigger("click");
+    expect(host.calls[0].args.wake).toBe(true);
+    await arrive(noteToSend("n4", 4));
+    await host.terminal("n2", "agent");
+    await host.settle("n1");
+    await host.settle("n3");
+    await host.terminal("n1", "popup", "sent");
+    await host.terminal("n3", "popup", "sent");
+    expect(host.ids()).toEqual(["n1", "n3"]);
+    expect(rows()).toEqual(["n4"]);
+  });
+
   async function annotate(id: string, text: string) {
     const member = `[data-note-member="${id}"]`;
     const body = pane("q").get(`${member}[data-annotation-root], ${member} [data-annotation-root]`).element;
@@ -1244,12 +1305,14 @@ describe("mixed page sends from the real footer", () => {
     expect(pane("q").get(".ng-error").text()).toContain(mode === "off" ? "cannot receive a reply" : "requires waking");
     expect(pane("q").find(".note-wake-confirm").exists()).toBe(false);
     await send();
-    expect(host.ids()).toEqual(["n1", "n2", "n2"]);
-    await host.settle("n2", failure);
-    expect(host.calls.slice(1).map(call => call.args)).toEqual([
-      { requestId: "n2", submission: { answers: [answer("keep my reply")], directive: undefined } },
-      { requestId: "n2", submission: { answers: [answer("keep my reply")], directive: undefined } },
-    ]);
+    if (mode === "off") {
+      expect(host.ids()).toEqual(["n1", "n2"]);
+    } else {
+      expect(host.ids()).toEqual(["n1", "n2", "n2"]);
+      expect(host.calls[2].args).toEqual(host.calls[1].args);
+      await host.settle("n2", failure);
+    }
+    expect(host.calls[1].args).toEqual({ requestId: "n2", submission: { answers: [answer("keep my reply")], directive: undefined } });
     expect(pane("q").get(".ng-error").text()).toContain(mode === "off" ? "cannot receive a reply" : "requires waking");
     expect(pane("q").find(".note-wake-confirm").exists()).toBe(false);
     expect(pane("q").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea').element.value).toBe("keep my reply");

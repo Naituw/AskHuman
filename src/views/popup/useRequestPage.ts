@@ -155,7 +155,7 @@ export function useRequestPage(deps: {
     for (const { port } of portsOf()) {
       const own = port.state.action.value;
       if (own === "wake") return "wake";
-      if (own === "interject") result = "interject";
+      if (own === "interject" || result === "received") result = own;
     }
     return result;
   });
@@ -175,8 +175,19 @@ export function useRequestPage(deps: {
     return port.state.replyFilled.value && port.state.focusedReplyActivity.value !== null ? id : null;
   });
   // ---- Sending the page (H6–H9) ----
-  /** One question for the whole page: it needs waking. */
-  const wakeOpen = ref(false);
+  // Request IDs identify the visit and its membership, including notes whose cores are still loading.
+  const wakePageKey = computed(() => page.value && !mixedPage.value
+    ? JSON.stringify([page.value.noteIds, members.value]) : null);
+  const wakeTarget = ref<{ ids: readonly string[]; seenIds: readonly string[] } | null>(null);
+  const wakeOpen = computed(() => wakeTarget.value !== null);
+  watch(wakePageKey, () => {
+    const target = wakeTarget.value;
+    if (!target) return;
+    const current = page.value && !mixedPage.value ? page.value.noteIds : [];
+    const stillValid = target.ids.every(id => current.includes(id))
+      && current.every(id => target.seenIds.includes(id));
+    if (!stillValid) dismissWake();
+  });
   const running = ref(false);
   function cancellationMembers(id: string) {
     const row = page.value;
@@ -209,24 +220,39 @@ export function useRequestPage(deps: {
    * page with what they hold, those before it are not taken back, and sending again carries on from there (H7). A note that
    * was handled elsewhere meanwhile is not a failure: it leaves by itself and the rest go on.
    */
-  async function sendAll(wake = false) {
-    if (running.value || busy.value) return;
-    const ids = members.value.filter(id => !deps.ended?.(id));
+  async function sendAll(wake = false, frozenIds?: readonly string[]) {
+    const pageKey = wakePageKey.value;
+    if (running.value || wakeOpen.value || (!frozenIds && busy.value) || pageKey === null) return;
+    const seenIds = [...page.value!.noteIds];
+    const ids = members.value.filter(id => !deps.ended?.(id) && (!frozenIds || frozenIds.includes(id)));
     if (!ids.length) return;
-    if (!wake && action.value === "wake") { wakeOpen.value = true; return; }
-    wakeOpen.value = false;
+    if (!wake && action.value === "wake") {
+      wakeTarget.value = { ids, seenIds };
+      return;
+    }
     running.value = true;
-    deps.beginSend(ids);
+    // A resumed batch still holds previously sent cards until their terminal events arrive.
+    deps.beginSend(frozenIds ? members.value.filter(id => ids.includes(id) || sent.value.has(id)) : ids);
     let outcome: "all" | "stopped" = "all";
     try {
-      for (const id of ids) {
+      for (const [index, id] of ids.entries()) {
         const port = notePort(id);
-        if (deps.ended?.(id) || !port) continue;
-        const result = await port.submit(port.state.action.value === "wake");
-        if (result === "sent" || result === "ended" || result === "skipped") continue;
+        if (!deps.pending(id)) continue;
+        if (!port || (frozenIds && (mixedPage.value || !members.value.includes(id)))) {
+          outcome = "stopped";
+          break;
+        }
+        const result = await port.submit(wake && port.state.action.value === "wake");
+        if (result === "sent" || result === "ended") continue;
         outcome = "stopped";
         // The session's state changed under the page: the one question is asked again, for the notes still to go.
-        if (result === "needsWake") wakeOpen.value = true;
+        if (result === "needsWake") {
+          const remaining = ids.slice(index);
+          const current = page.value && !mixedPage.value ? page.value.noteIds : [];
+          if (remaining.every(item => current.includes(item)) && current.every(item => seenIds.includes(item))) {
+            wakeTarget.value = { ids: remaining, seenIds };
+          }
+        }
         break;
       }
     } finally {
@@ -246,12 +272,16 @@ export function useRequestPage(deps: {
     if (!finishReplyForSend()) sendPage();
   }
   function dismissWake() {
-    wakeOpen.value = false;
+    wakeTarget.value = null;
   }
   function confirmWake() {
-    if (!wakeOpen.value) return;
-    wakeOpen.value = false;
-    void sendAll(true);
+    const target = wakeTarget.value;
+    dismissWake();
+    const current = page.value && !mixedPage.value ? page.value.noteIds : [];
+    if (target && target.ids.every(id => current.includes(id) && deps.pending(id))
+      && current.every(id => target.seenIds.includes(id))) {
+      void sendAll(true, target.ids);
+    }
   }
 
   // ---- The page's list of notes on passages (H10) ----
@@ -264,6 +294,7 @@ export function useRequestPage(deps: {
   }));
   const noteCount = computed(() => annotationGroups.value.reduce((sum, group) => sum + group.notes.length, 0));
   const noteRows = computed(() => annotationGroups.value.flatMap(group => group.notes.map(note => ({ id: group.id, note: note.id }))));
+  watch(noteCount, count => { if (count === 0) closeList(false); });
 
   function closeList(restore = true) {
     if (!listOpen.value) return;
