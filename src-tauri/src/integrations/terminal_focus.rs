@@ -33,10 +33,10 @@ pub fn focus_agent_terminal(pid: Option<u32>, launch_id: Option<&str>) -> Result
     {
         let _ = launch_id;
         let pid = pid.ok_or_else(|| "focus terminal: agent pid is unavailable".to_string())?;
-        let dev = tty_device(pid)?;
         match crate::agents::detect::terminal_kind(pid) {
-            Some("apple-terminal") => run_focus_script(&apple_terminal_script(&dev)),
-            Some("iterm2") => run_focus_script(&iterm2_script(&dev)),
+            Some("apple-terminal") => run_focus_script(&apple_terminal_script(&tty_device(pid)?)),
+            Some("iterm2") => run_focus_script(&iterm2_script(&tty_device(pid)?)),
+            Some("rex") => focus_rex_terminal(pid),
             other => Err(format!(
                 "focus terminal: unsupported terminal {}",
                 other.unwrap_or("unknown")
@@ -466,6 +466,251 @@ fn run_focus_script(script: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+const REX_BUNDLE_ID: &str = "com.superlogical.rex";
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RexBlockLocation {
+    session_id: String,
+    window_id: Option<String>,
+    owner: Option<String>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_rex_block_inspect(raw: &[u8]) -> Result<RexBlockLocation, String> {
+    let value: serde_json::Value = serde_json::from_slice(raw)
+        .map_err(|e| format!("focus terminal: invalid rex block inspect JSON: {e}"))?;
+    let session_id = value
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "focus terminal: rex block inspect returned no session_id".to_string())?
+        .to_string();
+    let block = value.get("block");
+    let window_id = block
+        .and_then(|b| b.get("window_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let owner = block
+        .and_then(|b| b.get("owner"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    Ok(RexBlockLocation {
+        session_id,
+        window_id,
+        owner,
+    })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let clients = value.get("clients")?.as_array()?;
+    let mut local_apps: Vec<(&str, bool)> = Vec::new();
+    for client in clients {
+        if client.get("connection_state").and_then(|v| v.as_str()) != Some("connected") {
+            continue;
+        }
+        let Some(info) = client.get("info") else {
+            continue;
+        };
+        if info.get("kind").and_then(|v| v.as_str()) != Some("app")
+            || info.get("platform").and_then(|v| v.as_str()) != Some("macos")
+        {
+            continue;
+        }
+        if client
+            .get("principal")
+            .and_then(|p| p.get("transport"))
+            .and_then(|v| v.as_str())
+            != Some("unix")
+        {
+            continue;
+        }
+        let Some(client_id) = client
+            .get("client_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        let has_session = client
+            .get("session_ids")
+            .and_then(|v| v.as_array())
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session_id)));
+        local_apps.push((client_id, has_session));
+    }
+    if let Some(owner_id) = owner {
+        if let Some((id, _)) = local_apps.iter().find(|(id, _)| *id == owner_id) {
+            return Some((*id).to_string());
+        }
+    }
+    if let Some((id, _)) = local_apps.iter().find(|(_, has_session)| *has_session) {
+        return Some((*id).to_string());
+    }
+    local_apps.first().map(|(id, _)| (*id).to_string())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_rex_binary(
+    bin_dir: Option<&str>,
+    home_dir: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    if let Some(dir) = bin_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = std::path::Path::new(dir).join("rex");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Some(home) = home_dir {
+        let candidate = home.join(
+            "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+        );
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("rex")
+}
+
+#[cfg(target_os = "macos")]
+fn rex_command(rex_bin: &std::path::Path, server: Option<&str>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(rex_bin);
+    cmd.arg("--autostart=false");
+    if let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["-S", server]);
+    }
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn run_rex_command(mut cmd: std::process::Command, action: &str) -> Result<Vec<u8>, String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("focus terminal: rex {action} failed to launch: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("focus terminal: rex {action} failed: {stderr}"));
+    }
+    Ok(out.stdout)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn rex_only_session_matches(raw: &[u8], session_id: &str) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let Some(sessions) = value.get("sessions").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    sessions.len() == 1
+        && sessions[0].get("session_id").and_then(|v| v.as_str()) == Some(session_id)
+}
+
+#[cfg(target_os = "macos")]
+fn rex_show_session_script(session_id: &str) -> String {
+    let bare_id = session_id.strip_prefix("session:").unwrap_or(session_id);
+    let escaped_full = session_id.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped_bare = bare_id.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        r#"tell application id "{REX_BUNDLE_ID}"
+    set targetId to "{escaped_full}"
+    set bareId to "{escaped_bare}"
+    set didShow to false
+    repeat with s in sessions
+        if (remote of s is false) and ((id of s) is targetId or (id of s) is bareId or (id of s) ends with targetId or (id of s) ends with bareId) then
+            show s
+            set didShow to true
+            exit repeat
+        end if
+    end repeat
+    return didShow
+end tell"#
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn activate_rex_app() -> Result<(), String> {
+    let status = std::process::Command::new("open")
+        .args(["-b", REX_BUNDLE_ID])
+        .status()
+        .map_err(|e| format!("focus terminal: failed to activate Rex: {e}"))?;
+    if !status.success() {
+        return Err("focus terminal: open failed to activate Rex".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn focus_rex_terminal(pid: u32) -> Result<(), String> {
+    let env = crate::agents::detect::find_process_env_with(pid, "REX_BLOCK")
+        .ok_or_else(|| format!("focus terminal: REX_BLOCK is unavailable for process {pid}"))?;
+    let block_id = env
+        .get("REX_BLOCK")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("focus terminal: REX_BLOCK is empty for process {pid}"))?;
+    let server = env.get("REX_SERVER").map(String::as_str);
+    let rex_bin = resolve_rex_binary(
+        env.get("REX_BIN_DIR").map(String::as_str),
+        dirs::home_dir().as_deref(),
+    );
+
+    let mut inspect = rex_command(&rex_bin, server);
+    inspect.args(["block", "inspect", "-s", block_id, block_id, "--json"]);
+    let inspect_out = run_rex_command(inspect, "block inspect")?;
+    let location = parse_rex_block_inspect(&inspect_out)?;
+
+    let mut focus = rex_command(&rex_bin, server);
+    focus.args(["block", "focus", "-s", &location.session_id, block_id]);
+    run_rex_command(focus, "block focus")?;
+
+    let mut clients = rex_command(&rex_bin, server);
+    clients.args(["client", "ls", "--json"]);
+    let clients_out = run_rex_command(clients, "client ls")?;
+    let client_id = select_rex_macos_client(
+        &clients_out,
+        &location.session_id,
+        location.owner.as_deref(),
+    )
+    .ok_or_else(|| "focus terminal: no local Rex app client is connected".to_string())?;
+
+    let mut select = rex_command(&rex_bin, server);
+    select.args([
+        "-C",
+        &client_id,
+        "do",
+        "session.select",
+        &format!("session_id={}", location.session_id),
+    ]);
+    if let Some(window_id) = location.window_id.as_deref() {
+        select.arg(format!("window_id={window_id}"));
+    }
+    if run_rex_command(select, "session.select").is_ok() {
+        return activate_rex_app();
+    }
+
+    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected.
+    // When this is the only session on the server, `block focus` already selected the tab and pane
+    // and activating Rex.app needs no Automation permission. Otherwise use Rex's AppleScript `show`.
+    let mut ls = rex_command(&rex_bin, server);
+    ls.args(["ls", "--json"]);
+    if let Ok(ls_out) = run_rex_command(ls, "ls") {
+        if rex_only_session_matches(&ls_out, &location.session_id) {
+            return activate_rex_app();
+        }
+    }
+
+    run_focus_script(&rex_show_session_script(&location.session_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,5 +809,130 @@ mod tests {
         assert_eq!(script.matches("exit repeat").count(), 3);
         assert_eq!(script.matches("if didFocus then exit repeat").count(), 2);
         assert!(script.contains("if didFocus then activate"));
+    }
+
+    #[test]
+    fn parse_rex_block_inspect_extracts_session_window_and_owner() {
+        let raw = br#"{
+            "session_id": "session:s1",
+            "block": {
+                "block_id": "block:b1",
+                "window_id": "window:w1",
+                "owner": "client:c1"
+            }
+        }"#;
+        assert_eq!(
+            parse_rex_block_inspect(raw).unwrap(),
+            RexBlockLocation {
+                session_id: "session:s1".into(),
+                window_id: Some("window:w1".into()),
+                owner: Some("client:c1".into()),
+            }
+        );
+        assert!(parse_rex_block_inspect(br#"{"block":{}}"#).is_err());
+    }
+
+    #[test]
+    fn select_rex_macos_client_prefers_owner_then_session_member_over_other_clients() {
+        let raw = br#"{
+            "clients": [
+                {
+                    "client_id": "client:cli",
+                    "connection_state": "connected",
+                    "info": { "kind": "cli", "platform": "macos" },
+                    "principal": { "transport": "unix" },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:remote-app",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "macos" },
+                    "principal": { "transport": "tcp" },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:other-local",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "macos" },
+                    "principal": { "transport": "unix" },
+                    "session_ids": ["session:s2"]
+                },
+                {
+                    "client_id": "client:session-local",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "macos" },
+                    "principal": { "transport": "unix" },
+                    "session_ids": ["session:s1"]
+                },
+                {
+                    "client_id": "client:owner-local",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "platform": "macos" },
+                    "principal": { "transport": "unix" },
+                    "session_ids": []
+                }
+            ]
+        }"#;
+        assert_eq!(
+            select_rex_macos_client(raw, "session:s1", Some("client:owner-local")).as_deref(),
+            Some("client:owner-local")
+        );
+        assert_eq!(
+            select_rex_macos_client(raw, "session:s1", Some("client:missing")).as_deref(),
+            Some("client:session-local")
+        );
+        assert_eq!(
+            select_rex_macos_client(raw, "session:s3", None).as_deref(),
+            Some("client:other-local")
+        );
+    }
+
+    #[test]
+    fn resolve_rex_binary_prefers_env_bin_dir_then_default_install_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_bin = dir.path().join("env-bin");
+        std::fs::create_dir_all(&env_bin).unwrap();
+        let env_rex = env_bin.join("rex");
+        std::fs::write(&env_rex, b"").unwrap();
+
+        let home = dir.path().join("home");
+        let default_rex = home.join(
+            "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+        );
+        std::fs::create_dir_all(default_rex.parent().unwrap()).unwrap();
+        std::fs::write(&default_rex, b"").unwrap();
+
+        assert_eq!(
+            resolve_rex_binary(Some(env_bin.to_str().unwrap()), Some(&home)),
+            env_rex
+        );
+        assert_eq!(resolve_rex_binary(None, Some(&home)), default_rex);
+        assert_eq!(
+            resolve_rex_binary(None, Some(dir.path())),
+            std::path::PathBuf::from("rex")
+        );
+    }
+
+    #[test]
+    fn rex_only_session_matches_requires_exact_single_session() {
+        let one = br#"{"sessions":[{"session_id":"session:s1","label":"a"}]}"#;
+        let two = br#"{"sessions":[{"session_id":"session:s1"},{"session_id":"session:s2"}]}"#;
+        assert!(rex_only_session_matches(one, "session:s1"));
+        assert!(!rex_only_session_matches(one, "session:s2"));
+        assert!(!rex_only_session_matches(two, "session:s1"));
+        assert!(!rex_only_session_matches(b"{}", "session:s1"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rex_show_session_script_matches_local_session_by_full_or_bare_id() {
+        let script = rex_show_session_script("session:01a2444f-d9a4-7937-8f02-e39a6686a8a2");
+        assert!(script.contains(r#"tell application id "com.superlogical.rex""#));
+        assert!(
+            script.contains(r#"set targetId to "session:01a2444f-d9a4-7937-8f02-e39a6686a8a2""#)
+        );
+        assert!(script.contains(r#"set bareId to "01a2444f-d9a4-7937-8f02-e39a6686a8a2""#));
+        assert!(script.contains("remote of s is false"));
+        assert!(script.contains("show s"));
     }
 }

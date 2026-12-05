@@ -504,9 +504,9 @@ fn split_windows_command_line(line: &str) -> Vec<String> {
     args
 }
 
-/// Exact `argv` of a process on macOS (`KERN_PROCARGS2`), without spawning `ps`.
+/// Raw `KERN_PROCARGS2` buffer for a process on macOS, without spawning `ps`.
 #[cfg(target_os = "macos")]
-fn process_argv(pid: u32) -> Option<Vec<String>> {
+fn procargs2_raw(pid: u32) -> Option<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size: libc::size_t = 0;
     // SAFETY: `mib` has three valid entries; a null buffer asks the kernel for the needed size.
@@ -539,13 +539,57 @@ fn process_argv(pid: u32) -> Option<Vec<String>> {
         return None;
     }
     buffer.truncate(size);
-    parse_procargs2(&buffer)
+    Some(buffer)
+}
+
+/// Exact `argv` of a process on macOS (`KERN_PROCARGS2`), without spawning `ps`.
+#[cfg(target_os = "macos")]
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    parse_procargs2(&procargs2_raw(pid)?)
+}
+
+/// Environment variables of a process on macOS (`KERN_PROCARGS2`), without spawning `ps`.
+#[cfg(target_os = "macos")]
+pub fn process_env(pid: u32) -> Option<HashMap<String, String>> {
+    parse_procargs2_env(&procargs2_raw(pid)?)
+}
+
+/// Read a process's environment on macOS, falling back to its ancestors below the terminal server
+/// when the target process cleared its own environment.
+#[cfg(target_os = "macos")]
+pub fn find_process_env_with(pid: u32, required_key: &str) -> Option<HashMap<String, String>> {
+    if let Some(env) = process_env(pid) {
+        if env.get(required_key).is_some_and(|v| !v.trim().is_empty()) {
+            return Some(env);
+        }
+    }
+    for entry in process_chain(pid).into_iter().skip(1) {
+        if terminal_of_entry(&entry).is_some() {
+            break;
+        }
+        if let Some(env) = process_env(entry.pid) {
+            if env.get(required_key).is_some_and(|v| !v.trim().is_empty()) {
+                return Some(env);
+            }
+        }
+    }
+    None
 }
 
 /// Layout of `KERN_PROCARGS2`: native-endian `argc`, the executable path, NUL padding, then `argc`
 /// NUL-terminated arguments followed by the environment.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
+    parse_procargs2_parts(buffer).map(|(args, _)| args)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_procargs2_env(buffer: &[u8]) -> Option<HashMap<String, String>> {
+    parse_procargs2_parts(buffer).map(|(_, env)| env)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_procargs2_parts(buffer: &[u8]) -> Option<(Vec<String>, HashMap<String, String>)> {
     let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
     let argc = usize::try_from(argc).ok()?;
     let mut position = 4;
@@ -564,7 +608,24 @@ fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
         args.push(String::from_utf8_lossy(&buffer[start..position]).into_owned());
         position += 1;
     }
-    Some(args)
+    let mut env = HashMap::new();
+    while position < buffer.len() {
+        if buffer[position] == 0 {
+            break;
+        }
+        let start = position;
+        while position < buffer.len() && buffer[position] != 0 {
+            position += 1;
+        }
+        let entry = String::from_utf8_lossy(&buffer[start..position]);
+        if let Some((key, value)) = entry.split_once('=') {
+            env.insert(key.to_string(), value.to_string());
+        }
+        if position < buffer.len() {
+            position += 1;
+        }
+    }
+    Some((args, env))
 }
 
 /// Exact `argv` of a process on Linux (`/proc/<pid>/cmdline`, NUL separated).
@@ -647,6 +708,13 @@ fn terminal_of_entry(e: &ProcEntry) -> Option<&'static str> {
     if s.contains("iterm.app/") || s.contains("iterm2") {
         return Some("iterm2");
     }
+    if s.contains("rex server.app/")
+        || s.contains("com.superlogical.rex/")
+        || s.contains("rex.app/")
+        || is_rex_server_command(&e.command)
+    {
+        return Some("rex");
+    }
     if s.contains("windowsterminal.exe") || s.contains("windows terminal") {
         return Some("windows-terminal");
     }
@@ -672,6 +740,17 @@ fn terminal_of_entry(e: &ProcEntry) -> Option<&'static str> {
         return Some("vscode");
     }
     None
+}
+
+fn is_rex_server_command(command: &str) -> bool {
+    let mut parts = command.split_whitespace();
+    let Some(argv0) = parts.next() else {
+        return false;
+    };
+    basename(argv0).eq_ignore_ascii_case("rex")
+        && parts
+            .next()
+            .is_some_and(|sub| sub.eq_ignore_ascii_case("server"))
 }
 
 /// 进程是否存活（`kill(pid, 0)`：Ok / EPERM 视为存活，ESRCH 为已死）。
@@ -1598,6 +1677,61 @@ mod tests {
         assert!(!env.contains_key(NOT_UNICODE));
         assert_eq!(env.get(CHILD).map(String::as_str), Some("1"));
         println!("env snapshot child ok");
+    }
+
+    #[test]
+    fn terminal_of_entry_detects_rex_without_false_positives() {
+        let rex_bundle = ProcEntry {
+            pid: 16871,
+            ppid: 1,
+            comm: "/Users/wutian/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex".into(),
+            command: "/Users/wutian/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex server run".into(),
+        };
+        assert_eq!(terminal_of_entry(&rex_bundle), Some("rex"));
+
+        let standalone = ProcEntry {
+            pid: 200,
+            ppid: 1,
+            comm: "rex".into(),
+            command: "/opt/homebrew/bin/rex server run".into(),
+        };
+        assert_eq!(terminal_of_entry(&standalone), Some("rex"));
+
+        let unrelated = ProcEntry {
+            pid: 201,
+            ppid: 1,
+            comm: "firefox".into(),
+            command: "/Applications/Firefox.app/Contents/MacOS/firefox --regex foo".into(),
+        };
+        assert_eq!(terminal_of_entry(&unrelated), None);
+    }
+
+    #[test]
+    fn parse_procargs2_extracts_environment_entries_and_stops_at_empty_separator() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2i32.to_ne_bytes());
+        buf.extend_from_slice(b"/usr/local/bin/agy\0\0\0");
+        buf.extend_from_slice(b"agy\0--flag\0");
+        buf.extend_from_slice(b"REX_BLOCK=block:abc\0REX_SERVER=unix:///tmp/rex.sock\0PLAIN\0\0");
+        buf.extend_from_slice(b"executable_path=/ignored\0");
+
+        let env = parse_procargs2_env(&buf).expect("env parses");
+        assert_eq!(env.get("REX_BLOCK").map(String::as_str), Some("block:abc"));
+        assert_eq!(
+            env.get("REX_SERVER").map(String::as_str),
+            Some("unix:///tmp/rex.sock")
+        );
+        assert!(!env.contains_key("PLAIN"));
+        assert!(!env.contains_key("executable_path"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_env_reads_own_environment() {
+        let env = process_env(std::process::id()).expect("own env is readable");
+        if let Ok(home) = std::env::var("HOME") {
+            assert_eq!(env.get("HOME").map(String::as_str), Some(home.as_str()));
+        }
     }
 }
 
