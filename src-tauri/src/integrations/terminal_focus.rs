@@ -469,7 +469,7 @@ fn run_focus_script(script: &str) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 const REX_BUNDLE_ID: &str = "com.superlogical.rex";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const REX_REMOTE_CONTROL_REQUIRED: &str = "rex_remote_control_required";
+pub(crate) const REX_REMOTE_CONTROL_REQUIRED: &str = "rex_remote_control_required";
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_rex_remote_control_disabled_error(err: &str) -> bool {
@@ -669,6 +669,7 @@ pub(crate) fn focus_rex_session(
     session_id: &str,
     window_id: Option<&str>,
     owner: Option<&str>,
+    require_exact_tab: bool,
 ) -> Result<(), String> {
     let mut remote_control_disabled = false;
     let mut clients = rex_command(rex_bin, server);
@@ -695,24 +696,11 @@ pub(crate) fn focus_rex_session(
         }
     }
 
-    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected
-    // (or Rex.app may not be open yet). Still bring Rex to the front on the target session via
-    // activation or AppleScript `show`, then surface an actionable hint if switching tabs inside a
-    // multi-tab session was blocked by Remote Control being off.
-    let mut activated = false;
-    let mut ls = rex_command(rex_bin, server);
-    ls.args(["ls", "--json"]);
-    if let Ok(ls_out) = run_rex_command(ls, "ls") {
-        if rex_only_session_matches(&ls_out, session_id) {
-            activate_rex_app()?;
-            activated = true;
-        }
-    }
-    if !activated && run_focus_script(&rex_show_session_script(session_id)).is_err() {
-        activate_rex_app()?;
-    }
-
-    if remote_control_disabled && window_id.is_some() {
+    // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected.
+    // When focusing a specific tab inside a multi-tab session, do NOT jump Rex.app to the front on
+    // the wrong tab (which would also bury AskHuman's error banner behind Rex); return the typed
+    // error immediately so the caller displays the hint in place.
+    if require_exact_tab && remote_control_disabled && window_id.is_some() {
         let mut windows = rex_command(rex_bin, server);
         windows.args(["window", "ls", "-s", session_id, "--json"]);
         let multi_tab = run_rex_command(windows, "window ls")
@@ -724,7 +712,19 @@ pub(crate) fn focus_rex_session(
         }
     }
 
-    Ok(())
+    // Single-tab session or best-effort activation after creating a tab: bringing Rex to the
+    // session via activation or AppleScript `show` is sufficient.
+    let mut ls = rex_command(rex_bin, server);
+    ls.args(["ls", "--json"]);
+    if let Ok(ls_out) = run_rex_command(ls, "ls") {
+        if rex_only_session_matches(&ls_out, session_id) {
+            return activate_rex_app();
+        }
+    }
+    if run_focus_script(&rex_show_session_script(session_id)).is_ok() {
+        return Ok(());
+    }
+    activate_rex_app()
 }
 
 #[cfg(target_os = "macos")]
@@ -757,6 +757,7 @@ fn focus_rex_terminal(pid: u32) -> Result<(), String> {
         &location.session_id,
         location.window_id.as_deref(),
         location.owner.as_deref(),
+        true,
     )
 }
 

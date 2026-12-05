@@ -1575,6 +1575,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "这个 Agent 已不在工作中或暂时不可用，未发送消息。",
         ),
         "tray.agentFocusTerminal" => pick(lang, "Focus Terminal", "聚焦终端"),
+        "tray.rexRemoteControlRequired" => pick(
+            lang,
+            "Could not switch to the exact Rex tab because Remote Control is off. Turn on Remote Control in Rex Settings -> General.",
+            "无法切换到 Rex 的指定标签页：请在 Rex 设置 → General 中开启「Remote Control」。",
+        ),
         // Agent 子菜单「添加待办」：打开待办窗口并预选该 agent 的项目、聚焦新增输入框。
         "tray.agentAddTodo" => pick(lang, "Add Todo…", "添加待办…"),
         "tray.agentAskNow" => pick(lang, "Ask Me Now", "要求提问"),

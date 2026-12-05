@@ -1714,11 +1714,24 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                 .map(|a| (a.pid, a.launch_id.clone()))
         });
         if let Some((pid, launch_id)) = focus {
+            let handle = app.clone();
             std::thread::spawn(move || {
-                let _ = crate::integrations::terminal_focus::focus_agent_terminal(
+                if let Err(err) = crate::integrations::terminal_focus::focus_agent_terminal(
                     pid,
                     launch_id.as_deref(),
-                );
+                ) {
+                    if err
+                        .contains(crate::integrations::terminal_focus::REX_REMOTE_CONTROL_REQUIRED)
+                    {
+                        use tauri_plugin_dialog::DialogExt;
+                        let lang = handle.state::<HostState>().lang();
+                        handle
+                            .dialog()
+                            .message(i18n::tr(lang, "tray.rexRemoteControlRequired"))
+                            .title("AskHuman")
+                            .show(|_| {});
+                    }
+                }
             });
         }
         return;
