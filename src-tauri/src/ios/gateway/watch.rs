@@ -120,11 +120,11 @@ pub(super) fn fit_frame(mut frame: Value) -> Value {
 }
 
 impl Actor {
-    /// Views that currently stream to a phone in the foreground (keeps an idle daemon alive).
+    /// Foreground phone and connected Mac views keep the idle daemon alive.
     pub(super) fn live_watch_total(&self) -> usize {
         self.rt
             .values()
-            .filter(|rt| rt.online && rt.foreground)
+            .filter(|rt| rt.online && (rt.foreground || rt.mac_receiver.is_some()))
             .map(|rt| rt.watches.len())
             .sum()
     }
@@ -181,7 +181,7 @@ impl Actor {
         if self.live_watch_total() == 0 {
             return;
         }
-        for phone_id in self.live_phones() {
+        for phone_id in self.live_recipients() {
             let due: Vec<String> = self
                 .rt
                 .get(&phone_id)

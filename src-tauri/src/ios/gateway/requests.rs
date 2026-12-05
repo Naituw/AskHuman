@@ -66,6 +66,9 @@ pub trait AskSink: Send + Sync + 'static {
 
 /// The confirmation side of a request.
 pub trait ConfirmSink: Send + Sync + 'static {
+    fn pairing_claim(&self) -> Option<&super::MacPairingRequest> {
+        None
+    }
     fn operation(&self) -> Result<Option<crate::daemon::recovery::Operation>, ()> {
         Ok(None)
     }
@@ -91,26 +94,28 @@ pub trait ConfirmSink: Send + Sync + 'static {
 pub enum Sink {
     Ask(Arc<dyn AskSink>),
     Confirm(Arc<dyn ConfirmSink>),
+    /// Only a paired phone may receive or decide this confirmation.
+    PairingApproval(Arc<dyn ConfirmSink>),
 }
 
 impl Sink {
     fn operation(&self) -> Result<Option<crate::daemon::recovery::Operation>, ()> {
         match self {
             Self::Ask(sink) => sink.operation(),
-            Self::Confirm(sink) => sink.operation(),
+            Self::Confirm(sink) | Self::PairingApproval(sink) => sink.operation(),
         }
     }
     fn winner(&self) -> Option<String> {
         match self {
             Sink::Ask(s) => s.winner(),
-            Sink::Confirm(s) => s.winner(),
+            Sink::Confirm(s) | Sink::PairingApproval(s) => s.winner(),
         }
     }
 
     fn surface_lost(&self, reason: &str) {
         match self {
             Sink::Ask(s) => s.surface_lost(reason),
-            Sink::Confirm(s) => s.surface_lost(reason),
+            Sink::Confirm(s) | Sink::PairingApproval(s) => s.surface_lost(reason),
         }
     }
 }
@@ -126,26 +131,40 @@ pub struct DeliverRequest {
     pub assets: Vec<AssetSource>,
 }
 
+impl DeliverRequest {
+    pub fn approval_phone_only(&self) -> bool {
+        matches!(self.sink, Sink::PairingApproval(_))
+    }
+}
+
 /// How a request ended, as far as the phones are concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     /// The iOS channel answered it, without knowing which phone did.
     Answered,
-    /// A specific phone answered it (its id): that phone is told "answered", the others
-    /// "answered elsewhere" with its name.
-    AnsweredByPhone(String),
+    /// The authenticated recipient that submitted the winning decision.
+    AnsweredByDevice(String),
+    UserCancelledBy(String),
     /// Another channel answered it (display name of that channel).
     AnsweredElsewhere(String),
     Cancelled(String),
+    Abandoned {
+        by: String,
+        reason: &'static str,
+    },
     Expired,
 }
 
 impl Resolution {
-    fn wire(&self) -> (&'static str, Option<String>) {
+    pub(super) fn wire(&self) -> (&'static str, Option<String>) {
         match self {
-            Resolution::Answered | Resolution::AnsweredByPhone(_) => ("answered", None),
+            Resolution::Answered
+            | Resolution::AnsweredByDevice(_)
+            | Resolution::UserCancelledBy(_) => ("answered", None),
             Resolution::AnsweredElsewhere(by) => ("answeredElsewhere", Some(by.clone())),
-            Resolution::Cancelled(by) => ("cancelled", Some(by.clone())),
+            Resolution::Cancelled(by) | Resolution::Abandoned { by, .. } => {
+                ("cancelled", Some(by.clone()))
+            }
             Resolution::Expired => ("expired", None),
         }
     }
@@ -162,6 +181,9 @@ pub(crate) struct PhoneDelivery {
 }
 
 pub(crate) struct Pending {
+    receipt_deadline: i64,
+    pub approval_phone_only: bool,
+    pub mac_view: crate::ios::multiplex::view::DeferredMacView,
     pub view: RequestView,
     pub summary: RequestSummary,
     pub sink: Sink,
@@ -203,9 +225,10 @@ impl Requests {
     }
 
     /// A downloadable file of any pending request.
-    pub fn find_asset(&self, asset_id: &str) -> Option<&AssetSource> {
+    pub fn find_asset(&self, asset_id: &str, mac: bool) -> Option<&AssetSource> {
         self.pending
             .iter()
+            .filter(|p| !mac || !p.approval_phone_only)
             .flat_map(|p| p.assets.iter())
             .find(|a| a.asset_id == asset_id)
     }
@@ -369,8 +392,9 @@ fn light_view(view: &RequestView) -> RequestView {
     light
 }
 
-fn summarize(view: &RequestView, size: u64) -> RequestSummary {
+pub(super) fn summarize(view: &RequestView, size: u64) -> RequestSummary {
     RequestSummary {
+        popup_kind: view.popup_kind.clone(),
         id: view.id.clone(),
         kind: view.kind.clone(),
         project: view.project.clone(),
@@ -507,6 +531,7 @@ struct PreparedAnswer {
 impl Actor {
     pub(crate) fn inbox_snapshot(&self) -> wire::InboxSnapshot {
         wire::InboxSnapshot {
+            resolved_outcomes: Vec::new(),
             epoch: self.epoch.clone(),
             rev: self.revs.inbox,
             items: self
@@ -519,9 +544,11 @@ impl Actor {
     }
 
     pub(super) fn is_live(&self, phone_id: &str) -> bool {
-        self.rt
-            .get(phone_id)
-            .is_some_and(|rt| rt.online && rt.foreground && rt.hello_at.is_some())
+        self.rt.get(phone_id).is_some_and(|rt| {
+            rt.online
+                && rt.hello_at.is_some()
+                && (rt.foreground || rt.mac_receiver.as_ref().is_some_and(|m| m.synced))
+        })
     }
 
     /// Mode is live presentation metadata and never enters the stored content hash.
@@ -551,12 +578,19 @@ impl Actor {
             .active_phones()
             .map(|p| p.phone_id.clone())
             .collect();
-        if targets.is_empty() {
+        let approval_phone_only = req.approval_phone_only();
+        if targets.is_empty() && (approval_phone_only || !self.has_mac_target()) {
             req.sink.surface_lost("no paired phone");
             return;
         }
 
         let mut view = req.view;
+        let mut original = self.with_note_reply_mode(view.clone());
+        if let (Some(ask), Some(display)) = (&req.ask, &mut original.ask) {
+            display.quick_reply = Some(ask.quick_reply);
+        }
+        let mac_view = crate::ios::multiplex::view::MacView::defer(original);
+        view.popup_kind = None;
         view.content_hash = String::new();
         let (view, json) = fit_view(view);
         let view = RequestView {
@@ -567,6 +601,9 @@ impl Actor {
         self.revs.inbox += 1;
 
         let mut pending = Pending {
+            receipt_deadline: now + PUSH_FALLBACK_SECS as i64 * 1000,
+            approval_phone_only,
+            mac_view,
             view,
             summary,
             sink: req.sink,
@@ -615,7 +652,11 @@ impl Actor {
         if !reached && !self.connected {
             pending.unreachable_since = Some(now);
         }
+        let request_id = pending.view.id.clone();
         self.requests.pending.push(pending);
+        if !approval_phone_only {
+            self.deliver_mac_request(&request_id);
+        }
         // With the Mac already idle for long enough (or no waiting configured) the push goes
         // out right here.
         self.flush_due_notifications(now);
@@ -634,7 +675,7 @@ impl Actor {
     /// still notifies. Cheap while nothing waits: the system clock is read only for a waiting
     /// request.
     pub(super) fn flush_due_notifications(&mut self, now: i64) {
-        let mut waiting: Vec<(String, String, bool)> = Vec::new();
+        let mut waiting = Vec::new();
         for pending in &self.requests.pending {
             if matches!(&pending.sink, Sink::Ask(sink) if sink.quiet_feedback()) {
                 continue;
@@ -642,20 +683,27 @@ impl Actor {
             for (phone_id, delivery) in &pending.phones {
                 if !delivery.seen
                     && !delivery.pushed
-                    && !self.is_looking(phone_id)
+                    && (pending.approval_phone_only || !self.is_looking(phone_id))
                     && self.can_push(phone_id, now)
                 {
                     // The development relay and a setup check (the iOS card's test question,
                     // whose point is to prove the push) notify at once, not after the idle wait.
-                    let immediate = pending.ask.as_ref().is_some_and(|ask| {
-                        ask.setup_probe
-                            || ask
-                                .message
-                                .development
-                                .as_ref()
-                                .is_some_and(|info| info.relay)
-                    }) || matches!(&pending.sink, Sink::Confirm(sink) if sink.immediate_notification());
-                    waiting.push((phone_id.clone(), pending.view.id.clone(), immediate));
+                    let immediate = pending.approval_phone_only
+                        || pending.ask.as_ref().is_some_and(|ask| {
+                            ask.setup_probe
+                                || ask
+                                    .message
+                                    .development
+                                    .as_ref()
+                                    .is_some_and(|info| info.relay)
+                        })
+                        || matches!(&pending.sink, Sink::Confirm(sink) if sink.immediate_notification());
+                    waiting.push((
+                        phone_id.clone(),
+                        pending.view.id.clone(),
+                        immediate,
+                        pending.receipt_deadline,
+                    ));
                 }
             }
         }
@@ -664,8 +712,17 @@ impl Actor {
         }
         let after = self.host.alert_after_secs();
         let delayed = after > 0 && self.host.mac_idle_secs().is_some_and(|idle| idle < after);
-        for (phone_id, request_id, immediate) in waiting {
-            if delayed && !immediate {
+        for (phone_id, request_id, immediate, receipt_deadline) in waiting {
+            // Give a reserved delivery the same bounded receipt window as foreground delivery.
+            let awaiting_dispatch = now < receipt_deadline
+                && self
+                    .rt
+                    .values()
+                    .filter_map(|rt| rt.mac_receiver.as_ref())
+                    .any(|m| m.active(None, now, after) && m.reserved.contains(&request_id));
+            if !immediate
+                && (delayed || awaiting_dispatch || self.active_mac(Some(&request_id), now, after))
+            {
                 continue;
             }
             let Some(view) = self.requests.find(&request_id).map(|p| p.view.clone()) else {
@@ -861,6 +918,7 @@ impl Actor {
             self.send(
                 phone_id,
                 &wire::RequestResolved {
+                    cancel_reason: None,
                     rev: self.revs.inbox,
                     request_id: request_id.to_string(),
                     how,
@@ -972,6 +1030,13 @@ impl Actor {
             return;
         }
         let receipt = crate::daemon::recovery::Receipt {
+            winner_device: phone_id
+                .strip_prefix("mac:")
+                .and_then(|id| self.store.mesh.peers.get(id))
+                .map(|p| crate::history::WinnerDevice {
+                    kind: "mac".into(),
+                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
+                }),
             phone_id: phone_id.to_string(),
             client_msg_id: submit.client_msg_id.clone(),
             hash,
@@ -1045,12 +1110,16 @@ impl Actor {
         if status == "accepted" {
             self.resolve(
                 &submit.request_id,
-                Resolution::AnsweredByPhone(phone_id.to_string()),
+                if submit.action == "cancel" {
+                    Resolution::UserCancelledBy(phone_id.to_string())
+                } else {
+                    Resolution::AnsweredByDevice(phone_id.to_string())
+                },
             );
         }
     }
 
-    pub(super) fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
+    pub(super) async fn on_confirm_decide(&mut self, phone_id: &str, decide: ConfirmDecide) {
         if !self.inbox_ready() {
             return;
         }
@@ -1086,6 +1155,13 @@ impl Actor {
             return;
         }
         let receipt = crate::daemon::recovery::Receipt {
+            winner_device: phone_id
+                .strip_prefix("mac:")
+                .and_then(|id| self.store.mesh.peers.get(id))
+                .map(|p| crate::history::WinnerDevice {
+                    kind: "mac".into(),
+                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
+                }),
             phone_id: phone_id.to_string(),
             client_msg_id: decide.client_msg_id.clone(),
             hash,
@@ -1101,7 +1177,7 @@ impl Actor {
             },
             at_ms: self.now(),
         };
-        let (status, reason) = self.try_decide(&decide, &receipt);
+        let (status, reason) = self.try_decide(&decide, &receipt).await;
         if status == "retry" {
             return;
         }
@@ -1116,7 +1192,7 @@ impl Actor {
         if status == "accepted" {
             self.resolve(
                 &decide.request_id,
-                Resolution::AnsweredByPhone(phone_id.to_string()),
+                Resolution::AnsweredByDevice(phone_id.to_string()),
             );
         }
     }
@@ -1196,7 +1272,7 @@ impl Actor {
         }
     }
 
-    fn send_ack(
+    pub(super) fn send_ack(
         &mut self,
         phone_id: &str,
         confirm: bool,
@@ -1441,7 +1517,7 @@ impl Actor {
         Ok(answers)
     }
 
-    fn try_decide(
+    async fn try_decide(
         &mut self,
         decide: &ConfirmDecide,
         receipt: &crate::daemon::recovery::Receipt,
@@ -1449,7 +1525,9 @@ impl Actor {
         let Some(pending) = self.requests.find(&decide.request_id) else {
             return self.closed_status(&decide.request_id);
         };
-        let (Sink::Confirm(sink), Some(confirm)) = (&pending.sink, &pending.view.confirm) else {
+        let (Sink::Confirm(sink) | Sink::PairingApproval(sink), Some(confirm)) =
+            (&pending.sink, &pending.view.confirm)
+        else {
             return ("invalid", Some("not a confirmation".into()));
         };
         let index = if decide.dismiss {
@@ -1475,7 +1553,23 @@ impl Actor {
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         let sink = sink.clone();
-        match sink.decide_identified(index, comment, receipt) {
+        let pairing = sink.pairing_claim().cloned();
+        if let Some(claim) = &pairing {
+            // Pairing cards have exactly the Allow and Deny wire choices.
+            let allow = confirm
+                .choices
+                .first()
+                .is_some_and(|c| c.wire_index == index);
+            if let Err(reason) = self.decide(&claim.ticket_id, &claim.claim_id, allow).await {
+                return ("invalid", Some(reason));
+            }
+        }
+        let decision = sink.decide_identified(index, comment, receipt);
+        if let Some(claim) = pairing {
+            self.host
+                .on_mac_pairing_ended(&claim.ticket_id, &claim.claim_id);
+        }
+        match decision {
             Ok(true) => ("accepted", None),
             Ok(false) => match sink.winner() {
                 Some(winner) => ("lost", Some(winner)),
@@ -1505,9 +1599,12 @@ impl Actor {
         let now = self.now();
         let (how, by) = resolution.wire();
         let winner = match &resolution {
-            Resolution::AnsweredByPhone(phone_id) => Some(phone_id.clone()),
+            Resolution::AnsweredByDevice(phone_id) | Resolution::UserCancelledBy(phone_id) => {
+                Some(phone_id.clone())
+            }
             _ => None,
         };
+        self.record_mac_resolution(&pending, &resolution, winner.as_deref(), now);
         self.revs.inbox += 1;
         self.requests
             .remember(request_id, how, by.clone(), winner.clone(), now);
@@ -1525,6 +1622,7 @@ impl Actor {
                 self.send(
                     &phone_id,
                     &wire::RequestResolved {
+                        cancel_reason: None,
                         rev: self.revs.inbox,
                         request_id: request_id.to_string(),
                         how: how.clone(),
@@ -1544,9 +1642,23 @@ impl Actor {
         }
     }
 
+    pub(super) fn winner_name(&self, winner: &str) -> String {
+        winner
+            .strip_prefix("mac:")
+            .and_then(|id| self.store.mesh.peers.get(id))
+            .map(|p| p.alias.as_ref().unwrap_or(&p.name).clone())
+            .or_else(|| {
+                self.store
+                    .state
+                    .phone(winner)
+                    .map(|p| p.display_name().to_string())
+            })
+            .unwrap_or_else(|| "iOS".to_string())
+    }
+
     /// What one phone is told about how a request ended: a phone that lost to another phone hears
     /// "answered elsewhere" with the winner's name instead of a plain "answered".
-    fn resolution_for(
+    pub(super) fn resolution_for(
         &self,
         phone_id: &str,
         how: &str,
@@ -1554,12 +1666,7 @@ impl Actor {
         winner: Option<&str>,
     ) -> (String, Option<String>) {
         if let Some(winner) = winner.filter(|w| *w != phone_id) {
-            let name = self
-                .store
-                .state
-                .phone(winner)
-                .map(|p| p.display_name().to_string())
-                .unwrap_or_else(|| "iOS".to_string());
+            let name = self.winner_name(winner);
             return ("answeredElsewhere".to_string(), Some(name));
         }
         (how.to_string(), by.clone())
@@ -1623,11 +1730,15 @@ impl Actor {
             }
         }
         for (phone_id, request_id) in due {
+            if self.active_mac(Some(&request_id), now, self.host.alert_after_secs()) {
+                continue;
+            }
             let Some(view) = self.requests.find(&request_id).map(|p| p.view.clone()) else {
                 continue;
             };
-            // Without a push path there is nothing more to try; do not retry every tick either way.
-            self.push_request(&phone_id, &view, now);
+            if !self.push_request(&phone_id, &view, now) {
+                continue;
+            }
             if let Some(delivery) = self
                 .requests
                 .find_mut(&request_id)

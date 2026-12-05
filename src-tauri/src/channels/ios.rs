@@ -20,6 +20,7 @@ pub struct IosChannel {
     request_id: String,
     sequence: u64,
     quiet_feedback: bool,
+    stop: bool,
     /// The Agent session that asks, for the title the phone shows.
     session: Option<SessionRef>,
     /// Set by `start`; shared with the finalization task spawned by `interrupt`.
@@ -29,6 +30,11 @@ pub struct IosChannel {
 }
 
 impl IosChannel {
+    pub fn with_stop_kind(mut self, stop: bool) -> Self {
+        self.stop = stop;
+        self
+    }
+
     pub fn with_quiet_feedback(mut self, quiet: bool) -> Self {
         self.quiet_feedback = quiet;
         self
@@ -40,6 +46,7 @@ impl IosChannel {
             request_id: request_id.to_string(),
             sequence,
             quiet_feedback: false,
+            stop: false,
             session: None,
             sink: Arc::new(OnceLock::new()),
             interrupted: Arc::new(AtomicBool::new(false)),
@@ -201,6 +208,7 @@ impl Channel for IosChannel {
         let request = Arc::new(request.clone());
         let quiet_feedback = self.quiet_feedback;
         let sequence = self.sequence;
+        let stop = self.stop;
         let origin = origin.clone();
         let interrupted = self.interrupted.clone();
         let session = self.session.clone();
@@ -252,6 +260,9 @@ impl Channel for IosChannel {
                 sink.surface_lost(CHANNEL_ID, "failed to prepare the request");
                 return;
             };
+            if stop {
+                built.view.popup_kind = Some("stop".into());
+            }
             built.view.session_title = title;
             built.view.agent_key = session.as_ref().map(SessionRef::agent_key);
             built.view.session_info = session_info;
@@ -277,6 +288,28 @@ impl Channel for IosChannel {
             Interruption::AnsweredBy(name) => Resolution::AnsweredElsewhere(name.clone()),
             Interruption::Cancelled(name) => Resolution::Cancelled(name.clone()),
         };
+        self.finish_delivery(resolution);
+    }
+
+    fn interrupt_abandoned(&self, reason: &Interruption) {
+        if let Interruption::Cancelled(by) = reason {
+            let reason = if by.is_empty() {
+                "daemon_stop"
+            } else {
+                "caller_disconnected"
+            };
+            self.finish_delivery(Resolution::Abandoned {
+                by: by.clone(),
+                reason,
+            });
+        } else {
+            self.interrupt(reason);
+        }
+    }
+}
+
+impl IosChannel {
+    fn finish_delivery(&self, resolution: Resolution) {
         self.interrupted.store(true, Ordering::SeqCst);
         let gateway = self.gateway.clone();
         let request_id = self.request_id.clone();

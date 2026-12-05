@@ -8,6 +8,7 @@ pub mod lifecycle;
 pub mod popup_focus;
 pub mod popup_inbox;
 pub mod recovery;
+mod remote_entry;
 pub mod request;
 pub mod restart_guard;
 pub mod spawn;

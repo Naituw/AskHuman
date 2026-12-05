@@ -351,6 +351,9 @@ where
     loop {
         match ipc::read_msg::<_, ServerMsg>(reader).await {
             Ok(Some(ServerMsg::HelloAck(ack))) => {
+                if op.mac_management() && ack.protocol_version != ipc::PROTOCOL_VERSION {
+                    return Err("desktop protocol mismatch".into());
+                }
                 if ack.status == HelloStatus::Ok {
                     break;
                 }
@@ -436,6 +439,63 @@ pub async fn away_op(
     loop {
         match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
             Ok(Some(ServerMsg::Away { snapshot })) => return Ok(snapshot),
+            Ok(Some(ServerMsg::Error { message })) => return Err(message),
+            Ok(Some(_)) => continue,
+            _ => return Err("daemon connection lost".to_string()),
+        }
+    }
+}
+
+/// Apply an away-mode operation across a negotiated v7 target scope (`Local`, `Host`, `AllOnline`).
+pub async fn target_away_op(
+    scope: ipc::AwayScope,
+    operation: crate::daemon::away::AwayOp,
+) -> Result<std::collections::BTreeMap<String, ipc::AwayResult>, String> {
+    ensure_running().await.map_err(|e| e.to_string())?;
+    let (mut reader, mut writer) = connect_split().await.map_err(|e| e.to_string())?;
+    ipc::write_msg(
+        &mut writer,
+        &ClientMsg::DesktopHello {
+            protocol_version: ipc::PROTOCOL_VERSION,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    loop {
+        match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
+            Ok(Some(ServerMsg::HelloAck(ack))) => {
+                if ack.status == HelloStatus::Ok && ack.protocol_version == ipc::PROTOCOL_VERSION {
+                    break;
+                }
+                return Err("the daemon requires a different desktop protocol".to_string());
+            }
+            Ok(Some(_)) => continue,
+            _ => return Err("daemon connection lost".to_string()),
+        }
+    }
+    let op_id = uuid::Uuid::new_v4().to_string();
+    ipc::write_msg(
+        &mut writer,
+        &ClientMsg::DesktopV7(Box::new(ipc::DesktopOp::TargetAway {
+            scope,
+            op_id: op_id.clone(),
+            operation,
+        })),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    loop {
+        match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
+            Ok(Some(ServerMsg::DesktopV7(event))) => match *event {
+                ipc::DesktopEvent::TargetAwayResult {
+                    op_id: id,
+                    results_by_host,
+                } if id == op_id => return Ok(results_by_host),
+                ipc::DesktopEvent::OperationError {
+                    op_id: id, error, ..
+                } if id == op_id => return Err(error),
+                _ => continue,
+            },
             Ok(Some(ServerMsg::Error { message })) => return Err(message),
             Ok(Some(_)) => continue,
             _ => return Err("daemon connection lost".to_string()),

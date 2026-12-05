@@ -51,6 +51,7 @@ mod inherited;
 mod ios;
 mod ios_agents;
 mod ios_history;
+mod ios_multiplex;
 mod ios_tasks;
 mod ios_todos;
 mod live_update;
@@ -324,6 +325,7 @@ struct ServerState {
     closing: AtomicBool,
     /// 活动请求登记表。
     registry: Arc<RequestRegistry>,
+    remote: ios_multiplex::RemoteBridge,
     recovery: Option<Arc<live_update::Runtime>>,
     popup_announcement: Arc<live_update::PopupAnnouncement>,
     /// Cross-process popup focus owner and background cascade order.
@@ -393,6 +395,7 @@ struct ServerState {
 
 /// 一条控制台焦点订阅（`tx` 即该 agents 订阅者的发送端；同一订阅者重设焦点就地更新）。
 struct GuiFocusEntry {
+    desktop: Option<(String, u64)>,
     tx: tokio::sync::mpsc::UnboundedSender<ServerMsg>,
     session_id: String,
     /// 上一帧签名（内容不变不推）。
@@ -433,6 +436,7 @@ fn test_state(directory: &std::path::Path) -> Arc<ServerState> {
         draining: AtomicBool::new(true),
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
+        remote: ios_multiplex::RemoteBridge::new(directory.to_owned()),
         registry: RequestRegistry::new(),
         recovery: None,
         popup_announcement: Default::default(),
@@ -1026,7 +1030,7 @@ fn check_pending_update(state: &Arc<ServerState>) {
             restart_guard::record(restart_guard::Yield {
                 at_ms: now_ms(),
                 trigger: restart_guard::Trigger::Disk,
-                drained: state.registry.active_count() > 0,
+                drained: !replacement_drain_ready(state),
                 daemon_pid: std::process::id(),
                 daemon_version: version(),
                 from: state.startup_fp,
@@ -1159,6 +1163,7 @@ async fn serve(
         draining: AtomicBool::new(false),
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
+        remote: Default::default(),
         registry,
         recovery,
         popup_announcement: Default::default(),
@@ -1321,7 +1326,7 @@ async fn serve(
                 // agent 时才计空闲。空闲 agent 不保活；版本更新 drain 由 begin_drain 独立处理、不受此影响。
                 // 另：有活跃 /watch 订阅时不退（卡片要持续就地刷新；订阅随 agent 结束而消亡，有界）。
                 if state.active.load(Ordering::SeqCst) == 0
-                    && state.registry.active_count() == 0
+                    && replacement_drain_ready(&state)
                     && state.agents.working_count() == 0
                     && !has_agent_subs(&state)
                     && !state
@@ -1332,7 +1337,7 @@ async fn serve(
                         .iter()
                         .any(|s| !s.rewatchable)
                     // A phone watching an Agent live is the same kind of subscription.
-                    && ios_gateway(&state).is_none_or(|gateway| gateway.live_watch_count() == 0)
+                    && ios_gateway(&state).is_none_or(|gateway| gateway.live_watch_count() == 0 && !gateway.has_active_peers_or_pending_pairing())
                 {
                     let idle = state
                         .last_active
@@ -1522,6 +1527,9 @@ async fn serve(
                     begin_drain(&state);
                     continue;
                 }
+                if *state.exit_intent.lock().unwrap()!=super::handoff::Intent::Stop && !state.recovery.as_ref().is_some_and(|r|r.committed.load(Ordering::SeqCst)) && !replacement_drain_ready(&state) {
+                    begin_drain(&state);continue;
+                }
                 #[cfg(windows)]
                 if *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary
                     && !state.recovery.as_ref().is_some_and(|runtime| runtime.committed.load(Ordering::SeqCst)) {
@@ -1569,6 +1577,14 @@ async fn serve(
         && *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary;
     if !handing_off {
         if let Some(runtime) = &state.recovery {
+            if let Err(error) = runtime
+                .store
+                .set_metadata("multiplex_checkpoint", &Option::<()>::None)
+            {
+                log(&format!(
+                    "cannot discard shutdown multiplex checkpoint: {error}"
+                ));
+            }
             if let Err(error) = runtime.cancel_pending() {
                 log(&format!("cannot retain shutdown cancellations: {error}"));
             }
@@ -1718,6 +1734,8 @@ enum Control {
     SubmitConfirm(Box<ConfirmTask>),
     Gui(String),
     PopupHost(String),
+    PopupHostV7(String),
+    Desktop(Box<ipc::DesktopOp>),
     /// 方案6 预热弹窗握手：接管连接，入热池待命、等领用。
     GuiWarm,
     /// 状态窗口订阅：接管连接，持续推送 agent 快照。
@@ -1883,6 +1901,19 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         Control::Submit(task) => handle_submit(*task, reader, w, &state).await,
         Control::SubmitConfirm(task) => handle_submit_confirm(*task, reader, w, &state).await,
         Control::Gui(token) => handle_gui(token, reader, w, &state).await,
+        Control::Desktop(op) => ios_multiplex::desktop_connection(&state, *op, reader, w).await,
+        Control::PopupHostV7(token) => {
+            inbox::handle_popup_host_version(
+                token,
+                None,
+                Default::default(),
+                ipc::PROTOCOL_VERSION,
+                reader,
+                w,
+                &state,
+            )
+            .await
+        }
         Control::PopupHost(token) => handle_popup_host(token, reader, w, &state).await,
         Control::GuiWarm => handle_gui_warm(reader, w, &state).await,
         Control::AgentsSub => handle_agents_sub(reader, w, &state).await,
@@ -1909,6 +1940,7 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
 
 /// 控制阶段：处理 Hello / Status / Stop（即时应答）；遇到 Submit / GuiHello 返回以便接管连接。
 async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerState>) -> Control {
+    let mut negotiated_v7 = false;
     loop {
         let msg: Option<ClientMsg> = match ipc::read_msg(reader).await {
             Ok(m) => m,
@@ -1925,6 +1957,26 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
             return Control::Closed;
         }
         match msg {
+            ClientMsg::DesktopHello { protocol_version } => {
+                negotiated_v7 = protocol_version == ipc::PROTOCOL_VERSION;
+                let _ = ipc::write_msg(
+                    w,
+                    &ServerMsg::HelloAck(HelloAck {
+                        protocol_version: ipc::PROTOCOL_VERSION,
+                        daemon_version: version(),
+                        status: HelloStatus::Ok,
+                        reason: None,
+                        agent_lifecycle_version: 1,
+                    }),
+                )
+                .await;
+            }
+            ClientMsg::PopupHostHelloV7 { token } => return Control::PopupHostV7(token),
+            ClientMsg::DesktopV7(op) if negotiated_v7 => return Control::Desktop(op),
+            ClientMsg::DesktopV7(_) => return Control::Closed,
+            ClientMsg::Ios { ref op } if op.mac_management() && !negotiated_v7 => {
+                return Control::Closed
+            }
             ClientMsg::Recover { version, operation } => {
                 return Control::Recover { version, operation }
             }
@@ -2040,7 +2092,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     && !protocol_differs
                     && state.recovery.is_some();
                 let draining =
-                    stale && auto_restart && !live_update && state.registry.active_count() > 0;
+                    stale && auto_restart && !live_update && !replacement_drain_ready(state);
                 let restarting = stale && auto_restart && !live_update && !draining;
                 let ack = HelloAck {
                     agent_lifecycle_version: 1,
@@ -2059,6 +2111,8 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         None
                     },
                 };
+                negotiated_v7 = hello.protocol_version == ipc::PROTOCOL_VERSION
+                    && ack.status == HelloStatus::Ok;
                 let _ = ipc::write_msg(w, &ServerMsg::HelloAck(ack)).await;
                 // Say who made the daemon give way: with several AskHuman copies installed the
                 // client's version, path and pid are the only way to tell them apart afterwards.
@@ -2692,8 +2746,24 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
 }
 
 /// 进入排空状态（幂等）：首次置位时 spawn 看门狗，在途请求全部完结后触发退出。
+fn replacement_drain_ready(state: &ServerState) -> bool {
+    state.registry.active_count() == 0
+        && !state.remote.busy(&state.registry)
+        && ios_gateway(state).map_or_else(
+            || {
+                crate::ios::multiplex::store::load(&state.remote.store_dir)
+                    .is_ok_and(|m| m.peer_outbox.is_empty())
+            },
+            |g| !g.has_pending_outbound(),
+        )
+}
+
 fn request_exit(state: &ServerState, next: super::handoff::Intent) {
-    state.exit_intent.lock().unwrap().request(next);
+    let mut intent = state.exit_intent.lock().unwrap();
+    intent.request(next);
+    if *intent == super::handoff::Intent::Stop {
+        ios_multiplex::RemoteBridge::detach_for_stop(state);
+    }
 }
 
 fn begin_drain(state: &Arc<ServerState>) {
@@ -2708,7 +2778,10 @@ fn begin_drain(state: &Arc<ServerState>) {
     let state = state.clone();
     tokio::spawn(async move {
         loop {
-            if state.registry.active_count() == 0 {
+            if replacement_drain_ready(&state)
+                || (*state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
+                    && state.registry.active_count() == 0)
+            {
                 log(&format!(
                     "drain complete; shutting down ({} failure card(s) left to the successor; {} saved)",
                     state.registry.held_count(),
@@ -2976,7 +3049,7 @@ async fn handle_submit_confirm_recoverable(
         entry.start_delivery("popup");
     }
     for channel in &im_candidates {
-        entry.start_delivery(*channel);
+        entry.declare_delivery(*channel);
     }
     if !remote && !popup_enabled && im_candidates.is_empty() {
         entry
@@ -2984,16 +3057,41 @@ async fn handle_submit_confirm_recoverable(
             .fallback(ConfirmFallbackReason::NoAvailableChannel);
     }
 
-    if popup_enabled {
-        if dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false) {
-            spawn_confirm_popup_watchdog(entry.clone());
-        } else if entry.mark_failed("popup", "failed to spawn popup helper") {
-            entry
-                .coordinator
-                .fallback(ConfirmFallbackReason::NoAvailableChannel);
-        }
+    if popup_enabled
+        && !dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false)
+        && entry.mark_failed("popup", "failed to spawn popup helper")
+    {
+        entry
+            .coordinator
+            .fallback(ConfirmFallbackReason::NoAvailableChannel);
     }
-    attach_confirm_im_channels(&entry, state, &config, &im_candidates).await;
+    if !popup_enabled
+        && config.channels.auto_activation
+        && im_candidates.contains(&"ios")
+        && im_candidates.len() > 1
+    {
+        attach_confirm_im_channels(&entry, state, &config, &["ios"]).await;
+        let desktop_candidates = confirm_im_candidates(&entry, state, &config, true);
+        let selected =
+            if desktop_candidates.len() == 1 && mac_admitted(state, &entry.request_id).await {
+                desktop_candidates
+            } else {
+                im_candidates.clone()
+            };
+        let mut remaining = Vec::new();
+        for &id in &im_candidates {
+            if id != "ios" {
+                if selected.contains(&id) {
+                    remaining.push(id);
+                } else {
+                    entry.mark_starting_failed(id, "remote desktop admitted this request");
+                }
+            }
+        }
+        attach_confirm_im_channels(&entry, state, &config, &remaining).await;
+    } else {
+        attach_confirm_im_channels(&entry, state, &config, &im_candidates).await;
+    }
     for channel in &im_candidates {
         mark_watch_disturbed(state, channel);
     }
@@ -3043,7 +3141,11 @@ async fn handle_submit_confirm_recoverable(
     if config.channels.auto_activation && !entry.development.as_ref().is_some_and(|info| info.relay)
     {
         if let Some(winner) = entry.coordinator.winner_channel_id() {
-            set_active_channel(state, &winner).await;
+            if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
+                inbound::activate_slot(state, "popup", false).await;
+            } else {
+                set_active_channel(state, &winner).await;
+            }
         }
     }
     entry.mark_deliveries_terminal();
@@ -3734,7 +3836,11 @@ async fn finish_request_bookkeeping(
             .is_some_and(|info| info.relay)
     {
         if let Some(winner) = entry.coordinator.winner_channel_id() {
-            set_active_channel(state, &winner).await;
+            if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
+                inbound::activate_slot(state, "popup", false).await;
+            } else {
+                set_active_channel(state, &winner).await;
+            }
         }
     }
     update_popup_focus(state, |focus| focus.terminal(request_id));
@@ -3856,6 +3962,7 @@ async fn handle_gui(token: String, reader: Reader, w: Writer, state: &Arc<Server
         }
     });
     match entry {
+        InteractionEntry::Remote(_) => unreachable!("only owned requests have helper tokens"),
         InteractionEntry::Ask(entry) => serve_gui(entry, reader, gui_tx, writer, state).await,
         InteractionEntry::Confirm(entry) => {
             serve_confirm_gui(entry, reader, gui_tx, writer, state).await
@@ -4668,6 +4775,13 @@ fn with_ios(mut candidates: Vec<&'static str>, ios_deliverable: bool) -> Vec<&'s
 
 /// 按需发送的统一候选规则：优先活跃槽 ∪ watch；若 Popup 不可用且交集为空，
 /// 兜底所有可用 IM，保证不会因失效活跃槽造成零投递。
+async fn mac_admitted(state: &ServerState, request_id: &str) -> bool {
+    match ios_gateway(state) {
+        Some(g) => g.wait_for_mac_admission(request_id).await,
+        None => false,
+    }
+}
+
 fn select_im_delivery_candidates(
     auto_activation: bool,
     available: &[&'static str],
@@ -4756,6 +4870,13 @@ async fn attach_im_channels(
         None => Vec::new(),
     };
     let available = available_im_channels(&config);
+    let popup_available = popup_available
+        || (only.is_none()
+            && config.channels.auto_activation
+            && !available.is_empty()
+            && select_im_delivery_candidates(true, &available, active.as_deref(), &watching, true)
+                .is_empty()
+            && mac_admitted(state, &entry.request_id).await);
     let mut candidates = match only {
         // A request scoped to one channel (the setup wizard's round-trip check) goes there and
         // nowhere else: neither the active slot nor iOS adds anything.
@@ -4969,6 +5090,11 @@ fn confirm_im_candidates(
     config: &AppConfig,
     popup_available: bool,
 ) -> Vec<&'static str> {
+    if entry.pairing.is_some() {
+        return ios_gateway(state)
+            .filter(|g| g.has_active_phone())
+            .map_or_else(Vec::new, |_| vec!["ios"]);
+    }
     let active = state.active_channel.lock().unwrap().clone();
     let watching: Vec<String> = state
         .watch
@@ -5010,6 +5136,7 @@ async fn attach_confirm_im_channels(
         .filter(|channel| **channel == "ios")
         .chain(candidates.iter().filter(|channel| **channel != "ios"))
     {
+        entry.start_delivery(*channel);
         match *channel {
             "feishu" => match ensure_fs_router(state, &config.channels.feishu).await {
                 Some(router) => crate::channels::confirm::start_feishu(

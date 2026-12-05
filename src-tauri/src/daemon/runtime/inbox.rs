@@ -29,6 +29,7 @@ pub(super) fn context(
     entry: &InteractionEntry,
 ) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
     match entry {
+        InteractionEntry::Remote(_) => None,
         InteractionEntry::Ask(entry) => entry.request().recovery.clone(),
         InteractionEntry::Confirm(entry) => entry.coordinator.recovery(),
     }
@@ -128,6 +129,7 @@ pub(super) async fn reconnect_popup(
             }
         });
         match entry {
+            InteractionEntry::Remote(_) => unreachable!("independent leases are local"),
             InteractionEntry::Ask(entry) => serve_gui(entry, reader, tx, write_task, state).await,
             InteractionEntry::Confirm(entry) => {
                 serve_confirm_gui(entry, reader, tx, write_task, state).await
@@ -170,6 +172,7 @@ pub(super) async fn reconnect_popup(
             }
         });
         match entry {
+            InteractionEntry::Remote(_) => unreachable!("independent leases are local"),
             InteractionEntry::Ask(entry) => serve_gui(entry, reader, tx, write_task, state).await,
             InteractionEntry::Confirm(entry) => {
                 serve_confirm_gui(entry, reader, tx, write_task, state).await
@@ -285,12 +288,14 @@ async fn reap_popup_host(
 
 fn terminal(entry: &InteractionEntry) -> bool {
     match entry {
+        InteractionEntry::Remote(_) => false,
         InteractionEntry::Ask(entry) => entry.coordinator.is_finalizing(),
         InteractionEntry::Confirm(entry) => entry.coordinator.is_terminal(),
     }
 }
 fn connect_entry(entry: &InteractionEntry, tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>) {
     match entry {
+        InteractionEntry::Remote(_) => {}
         InteractionEntry::Ask(entry) => {
             entry.gui_connected.store(true, Ordering::SeqCst);
             *entry.gui.lock().unwrap() = Some(tx.clone());
@@ -306,6 +311,7 @@ pub(super) fn detach_entry(
     tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>,
 ) -> bool {
     let (slot, connected) = match entry {
+        InteractionEntry::Remote(_) => return false,
         InteractionEntry::Ask(entry) => (&entry.gui, &entry.gui_connected),
         InteractionEntry::Confirm(entry) => (&entry.gui, &entry.gui_connected),
     };
@@ -329,7 +335,12 @@ pub(super) fn show_entry(
         return;
     }
     connect_entry(entry, tx);
-    let mut show = entry.show().clone();
+    let mut show = entry.show();
+    if let InteractionEntry::Remote(remote) = entry {
+        remote.held.store(true, Ordering::SeqCst);
+        let _ = tx.send(ServerMsg::Show(show));
+        return;
+    }
     show.sequence = entry.seq();
     if let InteractionEntry::Ask(entry) = entry {
         if let crate::models::InteractionRequest::Ask(ask) = &mut show.interaction {
@@ -352,7 +363,11 @@ pub(super) fn show_entry(
     if let Some((kind, session_id)) = &identity {
         show.agent_session_title = state.agents.cached_session_title(*kind, session_id);
     }
-    let _ = tx.send(ServerMsg::Show(show));
+    if tx.send(ServerMsg::Show(show)).is_ok() {
+        if let InteractionEntry::Confirm(entry) = entry {
+            spawn_confirm_popup_watchdog(entry.clone());
+        }
+    }
     refresh_session_title(entry, tx, state);
 }
 
@@ -456,13 +471,14 @@ pub(super) fn refresh_session_title(
         });
     }
 }
-fn prune_inbox(state: &Arc<ServerState>) {
+pub(super) fn prune_inbox(state: &Arc<ServerState>) {
     let mut host = state.popup_inbox.lock().unwrap();
     let tx = host.sender();
     for request in host.requests() {
         if terminal(&request.value) {
             if let Some(tx) = &tx {
                 let winner = match &request.value {
+                    InteractionEntry::Remote(_) => continue,
                     InteractionEntry::Ask(entry) => entry.coordinator.winner_channel_id(),
                     InteractionEntry::Confirm(entry) => entry.coordinator.winner_channel_id(),
                 }
@@ -480,6 +496,7 @@ fn prune_inbox(state: &Arc<ServerState>) {
 }
 pub(super) fn fail_surface(entry: &InteractionEntry) {
     match entry {
+        InteractionEntry::Remote(e) => e.held.store(false, Ordering::SeqCst),
         InteractionEntry::Ask(entry) => {
             entry
                 .coordinator
@@ -717,7 +734,12 @@ fn recover(state: &Arc<ServerState>, generation: u64, cause: Cause) {
                 fail_surface(&request.value);
             }
         }
-        Recovery::Stale | Recovery::Idle => {}
+        Recovery::Idle => {
+            for mirror in state.registry.mirrors() {
+                ios_multiplex::RemoteBridge::present(state, mirror);
+            }
+        }
+        Recovery::Stale => {}
     }
 }
 
@@ -742,13 +764,27 @@ pub(super) fn dispatch_inbox_popup(entry: InteractionEntry, state: &Arc<ServerSt
         if host.get(entry.request_id()).is_none() && host.would_refuse(now) {
             return false;
         }
+        if matches!(entry, InteractionEntry::Remote(_))
+            && host.adopted()
+            && host.v7_sender().is_none()
+        {
+            return true;
+        }
         let added = host.enqueue(entry.request_id().to_string(), entry.seq(), entry.clone());
         let launch = if added {
             host.launch(now)
         } else {
             Launch::Running
         };
-        (host.sender(), launch, added)
+        (
+            if matches!(entry, InteractionEntry::Remote(_)) {
+                host.v7_sender()
+            } else {
+                host.sender().filter(|_| host.visible(entry.request_id()))
+            },
+            launch,
+            added,
+        )
     };
     if !added {
         return true;
@@ -781,16 +817,27 @@ pub(super) fn recycle_inbox(state: &Arc<ServerState>) {
     }
 }
 pub(super) fn focus_inbox_request(state: &Arc<ServerState>, id: &str) -> bool {
+    let resolved = if let Some(rest) = id.strip_prefix("remote-origin:") {
+        let Some((host, origin_id)) = rest.split_once(':') else {
+            return false;
+        };
+        let Some(entry) = state.registry.remote_by_origin(host, origin_id) else {
+            return false;
+        };
+        entry.request.ui_key.clone()
+    } else {
+        id.to_string()
+    };
     let mut host = state.popup_inbox.lock().unwrap();
-    if host.get(id).is_none() {
+    if host.get(&resolved).is_none() {
         return false;
     }
     if let Some(tx) = host.sender() {
         let _ = tx.send(ServerMsg::FocusPopup {
-            request_id: id.to_string(),
+            request_id: resolved,
         });
     } else {
-        host.request_focus(id);
+        host.request_focus(&resolved);
     }
     true
 }
@@ -818,7 +865,26 @@ pub(super) async fn handle_popup_host_supported<R, W>(
     R: tokio::io::AsyncBufRead + Unpin + Send,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let known_ids: HashSet<String> = known_ids.into_iter().collect();
+    handle_popup_host_version(token, pid, (known_ids, vec![]), 6, reader, writer, state).await
+}
+
+pub(super) async fn handle_popup_host_version<R, W>(
+    token: String,
+    pid: Option<u32>,
+    known: (Vec<String>, Vec<ipc::PopupRef>),
+    protocol: u32,
+    reader: R,
+    writer: W,
+    state: &Arc<ServerState>,
+) where
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (ids, refs) = known;
+    let known_ids: HashSet<String> = ids
+        .into_iter()
+        .chain(refs.iter().map(|r| r.ui_key.clone()))
+        .collect();
     while state
         .recovery
         .as_ref()
@@ -833,11 +899,14 @@ pub(super) async fn handle_popup_host_supported<R, W>(
     // independent requests provide liveness, including while the host is recovering.
     state.active.fetch_sub(1, Ordering::SeqCst);
     let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
-    let accepted = state
-        .popup_inbox
-        .lock()
-        .unwrap()
-        .connect(&token, tx.clone());
+    let accepted = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        let accepted = host.connect_protocol(&token, tx.clone(), protocol);
+        if accepted.is_some() && host.adopted() && protocol == 6 {
+            host.restrict_legacy_forms(&known_ids);
+        }
+        accepted
+    };
     let Some((generation, recovered)) = accepted else {
         state.active.fetch_add(1, Ordering::SeqCst);
         log("rejected unreserved popup host connection");
@@ -875,6 +944,7 @@ pub(super) async fn handle_popup_host_supported<R, W>(
         }
         writer_failed.notify_one();
     });
+    ios_multiplex::RemoteBridge::reconcile(state, refs).await;
     for id in &known_ids {
         if state.popup_inbox.lock().unwrap().get(id).is_some() {
             continue;
@@ -904,12 +974,38 @@ pub(super) async fn handle_popup_host_supported<R, W>(
         }
     }
     prune_inbox(state);
+    if protocol == ipc::PROTOCOL_VERSION {
+        let entries = state.registry.mirrors();
+        let mut host = state.popup_inbox.lock().unwrap();
+        for e in entries
+            .into_iter()
+            .filter(|e| e.held.load(Ordering::SeqCst))
+        {
+            host.enqueue(
+                e.request.ui_key.clone(),
+                e.sequence,
+                InteractionEntry::Remote(e),
+            );
+        }
+    }
     let requests = state.popup_inbox.lock().unwrap().requests();
     for request in requests {
+        if protocol != ipc::PROTOCOL_VERSION && matches!(request.value, InteractionEntry::Remote(_))
+        {
+            continue;
+        }
         show_entry(&request.value, &tx, state);
     }
     for id in &known_ids {
         if state.popup_inbox.lock().unwrap().get(id).is_none() {
+            if id.starts_with("remote/") {
+                let _ = tx.send(ServerMsg::PopupSubmissionAck {
+                    request_id: id.clone(),
+                    winner: None,
+                    error: Some("waiting for Origin reconciliation".into()),
+                });
+                continue;
+            }
             let winner =
                 super::live_update::saved_winner(state, id).unwrap_or_else(|| "system".into());
             let _ = tx.send(ServerMsg::PopupSubmissionAck {
@@ -945,6 +1041,40 @@ pub(super) async fn handle_popup_host_supported<R, W>(
             _ = terminals.tick() => { prune_inbox(state); continue; },
         };
         match message {
+            ClientMsg::DesktopV7(op)
+                if protocol == ipc::PROTOCOL_VERSION && op.request().is_some() =>
+            {
+                if let Err(reason) = ios_multiplex::popup_op(state, &op).await {
+                    let request = op.request().unwrap().clone();
+                    let msg = if let Some(id) = op.submission_id() {
+                        let retry = state
+                            .registry
+                            .remote_by_origin(&request.target_host, &request.origin_request_id)
+                            .is_none()
+                            || reason == "daemon is updating"
+                            || reason == "gateway unavailable";
+                        ipc::DesktopEvent::PopupSubmissionAck {
+                            request,
+                            client_msg_id: id.into(),
+                            status: if retry {
+                                "retry".into()
+                            } else {
+                                "invalid".into()
+                            },
+                            this_desktop_won: false,
+                            winner: None,
+                            error: Some(reason),
+                        }
+                    } else {
+                        ipc::DesktopEvent::OperationError {
+                            host_id: request.target_host,
+                            op_id: request.ui_key,
+                            error: reason,
+                        }
+                    };
+                    let _ = tx.send(ServerMsg::DesktopV7(Box::new(msg)));
+                }
+            }
             ClientMsg::PopupHostIdle {
                 generation: requested,
             } if requested == generation => {
@@ -1067,6 +1197,9 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                         None,
                         Some("question answer does not match this request".into()),
                     ),
+                    None if request_id.starts_with("remote/") => {
+                        (None, Some("waiting for Origin reconciliation".into()))
+                    }
                     None => (Some("system".into()), None),
                 };
                 let _ = tx.send(ServerMsg::PopupSubmissionAck {
@@ -1091,10 +1224,45 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                 }
                 let (winner, error) = match entry {
                     Some(InteractionEntry::Confirm(entry)) if entry.is_ready("popup") => {
-                        match entry
-                            .coordinator
-                            .submit_wire(choice_index, comment, "popup")
-                        {
+                        let decision = if let Some(claim) = &entry.pairing {
+                            match (
+                                ios_gateway(state),
+                                entry.request.resolve_submission(
+                                    choice_index,
+                                    comment.clone(),
+                                    "popup",
+                                ),
+                            ) {
+                                (Some(g), Ok(result)) => {
+                                    let coordinator = entry.coordinator.clone();
+                                    g.decide_approval_card(
+                                        &claim.ticket_id,
+                                        &claim.claim_id,
+                                        result.action_id == "allow",
+                                        move || {
+                                            if coordinator.submit_wire(
+                                                choice_index,
+                                                comment,
+                                                "popup",
+                                            )? {
+                                                Ok(())
+                                            } else {
+                                                Err("pairing approval closed".into())
+                                            }
+                                        },
+                                    )
+                                    .await
+                                    .map(|()| true)
+                                }
+                                (None, _) => Err("gateway unavailable".into()),
+                                (_, Err(e)) => Err(e),
+                            }
+                        } else {
+                            entry
+                                .coordinator
+                                .submit_wire(choice_index, comment, "popup")
+                        };
+                        match decision {
                             Ok(false)
                                 if entry.coordinator.recovery().is_some()
                                     && entry.coordinator.winner_channel_id().is_none() =>
@@ -1128,6 +1296,9 @@ pub(super) async fn handle_popup_host_supported<R, W>(
                         None,
                         Some("confirmation answer does not match this request".into()),
                     ),
+                    None if request_id.starts_with("remote/") => {
+                        (None, Some("waiting for Origin reconciliation".into()))
+                    }
                     None => (Some("system".into()), None),
                 };
                 let _ = tx.send(ServerMsg::PopupSubmissionAck {
@@ -1165,7 +1336,19 @@ pub(super) async fn handle_popup_host_supported<R, W>(
         let _ = write_task.await;
         // A host retired while warm mode is on was a kept one (see the idle report above): the
         // next one comes from this image. Cold mode and draining start none.
-        prewarm_inbox(state);
+        prune_inbox(state);
+        let launch = {
+            let mut host = state.popup_inbox.lock().unwrap();
+            (!host.requests().is_empty()).then(|| host.launch(Instant::now()))
+        };
+        if let Some(Launch::Started(lease)) = launch {
+            spawn_inbox_host(lease, state);
+        } else {
+            prewarm_inbox(state);
+        }
+        for mirror in state.registry.mirrors() {
+            ios_multiplex::RemoteBridge::present(state, mirror);
+        }
     } else if !state
         .recovery
         .as_ref()

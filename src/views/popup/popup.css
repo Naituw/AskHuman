@@ -88,6 +88,51 @@
   width: 100%;
   min-width: 0;
 }
+.brand-mac {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  color: var(--accent);
+}
+.remote-action-banner,
+.remote-body-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-bottom: var(--hairline) solid var(--border);
+}
+.remote-action-banner {
+  background: color-mix(in srgb, var(--accent-orange, #ff9500) 12%, transparent);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.remote-action-banner svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent-orange, #ff9500);
+}
+.remote-body-banner {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-secondary);
+}
+.remote-body-banner.failed {
+  background: color-mix(in srgb, #e04036 10%, transparent);
+  color: color-mix(in srgb, #e04036 78%, var(--text-primary));
+}
+.remote-body-retry {
+  margin-left: auto;
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
 .confirm-request-title {
   margin: 0;
   font-size: 16px;

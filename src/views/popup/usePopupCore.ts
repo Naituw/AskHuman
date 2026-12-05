@@ -31,6 +31,8 @@ import {
   popupSetupHintDismiss,
   openSetup,
   todosList,
+  popupRemoteRetryBody,
+  popupRemoteTodosGet,
 } from "../../lib/ipc";
 import { isFocusableTerminal } from "../../lib/terminals";
 import {
@@ -53,6 +55,7 @@ import type {
   DropLogTarget,
   FileAttachment,
   ImageAttachment,
+  RemoteOrigin,
   NoteReplyMode,
   PopupInit,
   PushedAgent,
@@ -152,6 +155,7 @@ export interface DropReceiver {
 /** The resolved question and whether the controller is aiming at the card itself. */
 export interface DropAim { question: number; card: boolean }
 export interface PopupScope {
+  remote?: Readonly<Ref<boolean>>;
   layout?: Readonly<Ref<InboxLayout | null>>;
   pin?: Ref<boolean | null>;
   /**
@@ -826,6 +830,29 @@ export function usePopupCore(scope?: PopupScope) {
 
   const pinned = ref(false);
   const sourceName = ref("the Loop");
+  // Remote Mac origin state (null for local Mac requests).
+  const remoteOrigin = ref<RemoteOrigin | null>(null);
+  const popupKind = ref<"ask" | "permission" | "stop">("ask");
+  const isRemote = computed(() => remoteOrigin.value !== null || !!scope?.remote?.value);
+  const remoteHostId = computed(() => remoteOrigin.value?.hostId ?? "");
+  const remoteHostName = computed(() => remoteOrigin.value?.hostName || remoteOrigin.value?.hostId || "");
+  const remoteBodyState = ref<"loading" | "ready" | "failed">("ready");
+  const remoteBodyError = ref<string | null>(null);
+  let remoteBodyGeneration = 0;
+  const remoteBodyReady = computed(() => !isRemote.value || remoteBodyState.value === "ready");
+  const remoteActionWarning = computed(
+    () => isRemote.value && (isConfirm.value || popupKind.value === "stop" || remoteOrigin.value?.popupKind === "stop" || remoteOrigin.value?.popupKind === "permission"),
+  );
+  function retryRemoteBody() {
+    const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
+    if (!id || !isRemote.value) return;
+    remoteBodyState.value = "loading";
+    remoteBodyError.value = null;
+    popupRemoteRetryBody(id, ++remoteBodyGeneration).catch((err) => {
+      remoteBodyState.value = "failed";
+      remoteBodyError.value = String(err);
+    });
+  }
   // 来源 workspace：名称用于标题区展示，完整路径用于 hover 提示。空则隐藏该元素。
   const projectName = ref("");
   const projectPath = ref("");
@@ -849,11 +876,12 @@ export function usePopupCore(scope?: PopupScope) {
   // macOS uses a pid/TTY; Windows uses a daemon-registered launch UUID.
   const agentFocusable = computed(
     () =>
+      !isRemote.value &&
       (!!agentPid.value || !!agentLaunchId.value) &&
       isFocusableTerminal(agentTerminal.value)
   );
   const agentConsoleAvailable = computed(
-    () => agentConsoleSessionId.value.length > 0
+    () => !isRemote.value && agentConsoleSessionId.value.length > 0
   );
 
   // 点击 agent badge：聚焦该 agent 所在终端的 tab（仅在需要用户操作时提示，其余静默记录日志）。
@@ -879,9 +907,9 @@ export function usePopupCore(scope?: PopupScope) {
 
   // 点击 workspace badge：在文件管理器打开该目录。
   async function onOpenWorkspace() {
-    if (!projectPath.value) return;
+    if (isRemote.value || !projectPath.value) return;
     try {
-      await openPath(projectPath.value);
+      await openPath(projectPath.value, scope?.requestId);
     } catch (err) {
       console.warn("open workspace failed", err);
     }
@@ -1048,12 +1076,38 @@ export function usePopupCore(scope?: PopupScope) {
     if (!projectPath.value || !request.value) return;
     const generation = ++todoLoadGeneration;
     try {
-      const latest = await todosList(projectPath.value);
-      if (generation !== todoLoadGeneration) return;
+      let latest: TodoEntry[];
+      if (isRemote.value) {
+        const reqId = scope?.requestId ?? request.value.id;
+        if (!reqId || !remoteBodyReady.value) return;
+        const remoteList = await popupRemoteTodosGet(reqId);
+        if (generation !== todoLoadGeneration) return;
+        latest = (remoteList.pending ?? []).map((item) => ({
+          id: item.id,
+          text: item.text,
+          createdAtMs: item.createdAtMs,
+          auto: item.auto ?? false,
+          attachments: item.att
+            ? Array.from({ length: item.att }, (_, idx) => ({
+                id: `${item.id}-${idx}`,
+                name: "",
+                path: "",
+                sourcePath: "",
+                storage: "managed" as const,
+                size: 0,
+                isImage: false,
+                available: false,
+              }))
+            : undefined,
+        }));
+      } else {
+        latest = await todosList(projectPath.value);
+        if (generation !== todoLoadGeneration) return;
+      }
       applyTodos(latest);
       todosLoaded.value = true;
     } catch {
-      /* 旧后端无此命令：待办区保持空 */
+      /* 旧后端无此命令或远端暂不可达：待办区保持空 */
     }
   }
 
@@ -1207,6 +1261,7 @@ export function usePopupCore(scope?: PopupScope) {
   // An armed directive is itself a reply ("I'm away", "stop using AskHuman"): it may go out with the
   // questions left unanswered, also in strict-choice mode.
   const canSubmit = computed(() => {
+    if (!remoteBodyReady.value) return false;
     if (picturesPending.value) return false;
     if (armedDirective.value) return true;
     if (!selectOnly.value) return true;
@@ -1312,7 +1367,7 @@ export function usePopupCore(scope?: PopupScope) {
   );
 
   // ===== 子域接线：附件 / 自更新 =====
-  const attach = useAttachments({ attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
+  const attach = useAttachments({ remote: isRemote, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
     replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null });
   const update = useUpdateState({ codeCopyLabels });
 
@@ -1329,6 +1384,7 @@ export function usePopupCore(scope?: PopupScope) {
   // 方案6 预热弹窗：daemon 领用时 emit 的唤醒事件，前端据此 pull 请求并渲染。
   let unlistenShow: UnlistenFn | null = null;
   let unlistenNativePreview: UnlistenFn | null = null;
+  let unlistenBodyState: UnlistenFn | null = null;
 
   function triggerFlash() {
     // 重启动画：先关再于下一帧开，确保连续点击也能重新触发。
@@ -1388,6 +1444,7 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   function openTodosWindow() {
+    if (isRemote.value) return;
     openTodos(projectPath.value || null).catch(() => {});
   }
 
@@ -1973,16 +2030,19 @@ export function usePopupCore(scope?: PopupScope) {
               chosenByQ.value[i] ?? [],
               todos.value,
               t("popup.todos.optionPrefix"),
-            )
+            ).filter((todo) => !todo.id.startsWith("wire:"))
           : [];
       if (whatsNextTodos.length) {
         const todoOptions = new Set(whatsNextTodos.map((todo) => todo.optionText));
         answer.selectedOptions = answer.selectedOptions.filter(
           (text) => !todoOptions.has(text),
         );
-        answer.userInput = [...whatsNextTodos.map((todo) => todo.text), answer.userInput.trim()]
-          .filter((text) => text.trim())
-          .join("\n\n");
+        // Origin's gateway merges picked todo text from todoIds; avoid double-merging on remote submissions.
+        if (!isRemote.value) {
+          answer.userInput = [...whatsNextTodos.map((todo) => todo.text), answer.userInput.trim()]
+            .filter((text) => text.trim())
+            .join("\n\n");
+        }
         answer.todoIds = whatsNextTodos.map((todo) => todo.id);
         answer.todoSelections = whatsNextTodos.map((todo) => ({ id: todo.id, attachments: todo.attachments }));
       }
@@ -1993,14 +2053,16 @@ export function usePopupCore(scope?: PopupScope) {
         todoChipsEnabled.value &&
         selectedTodos.value.length
       ) {
-        answer.userInput = [
-          answer.userInput,
-          ...selectedTodos.value.map((td) =>
-            t("popup.todos.mergeLine", { text: td.text })
-          ),
-        ]
-          .filter((s) => s.trim())
-          .join("\n\n");
+        if (!isRemote.value) {
+          answer.userInput = [
+            answer.userInput,
+            ...selectedTodos.value.map((td) =>
+              t("popup.todos.mergeLine", { text: td.text })
+            ),
+          ]
+            .filter((s) => s.trim())
+            .join("\n\n");
+        }
         answer.todoIds = selectedTodos.value.map((td) => td.id);
         answer.todoSelections = selectedTodos.value.map((td) => ({
           id: td.id,
@@ -2131,7 +2193,7 @@ export function usePopupCore(scope?: PopupScope) {
       selectedConfirmChoice.value?.id === confirmInput.value.visibleWhenActionId
   );
   const confirmCanSubmit = computed(
-    () => confirmChoiceIndex.value !== null && !submitting.value
+    () => confirmChoiceIndex.value !== null && !submitting.value && remoteBodyReady.value
   );
   const confirmDetailHtml = computed(() =>
     confirmRequest.value?.detail.bodyMd
@@ -2364,6 +2426,7 @@ export function usePopupCore(scope?: PopupScope) {
       matchShortcut(e, speech.speechShortcut.value),
     insertNewline: insertNewlineInFocusedTextarea,
     submitting,
+    remoteRequestId: computed(() => (isRemote.value ? (scope?.requestId ?? request.value?.id ?? null) : null)),
   });
 
   // ===== Quick-reply menu in the footer (docs/specs/special-replies.md D19–D21) =====
@@ -2371,6 +2434,7 @@ export function usePopupCore(scope?: PopupScope) {
     request,
     isConfirm,
     armed: armedDirective,
+    hostId: remoteHostId,
     findActive: () => find.value.findActive.value,
     speechTaken: (e) =>
       speech.speechSupported.value &&
@@ -2843,6 +2907,13 @@ export function usePopupCore(scope?: PopupScope) {
     pinned.value = scope?.pin?.value ?? init.alwaysOnTop;
     if (scope?.pin && scope.pin.value === null) scope.pin.value = pinned.value;
     sourceName.value = init.sourceName;
+    remoteOrigin.value = init.origin?.kind === "remote" ? init.origin : null;
+    popupKind.value = init.kind ?? (interaction.type === "confirm" ? "permission" : "ask");
+    remoteBodyState.value =
+      init.origin?.kind === "remote" && (init.origin.bodyState === "loading" || init.origin.bodyState === "failed")
+        ? init.origin.bodyState
+        : "ready";
+    remoteBodyError.value = null;
     projectName.value = init.projectName;
     projectPath.value = init.project;
     callerCwd.value = init.callerCwd ?? "";
@@ -3040,9 +3111,21 @@ export function usePopupCore(scope?: PopupScope) {
     if (disposed) return;
     // Any process may update todos.json while the question stays open. The popup host watches
     // the file and emits this event to refresh the ordinary todo section or whats-next options.
-    unlistenTodos = await listen("todos-updated", () => {
-      void loadTodos();
-    });
+    if (!isRemote.value) {
+      unlistenTodos = await listen("todos-updated", () => {
+        void loadTodos();
+      });
+    } else {
+      unlistenBodyState = await listen<{ requestId: string; status: "loading" | "ready" | "failed"; error?: string | null }>(
+        "popup-body-state",
+        ({ payload }) => {
+          const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
+          if (disposed || !id || payload.requestId !== id) return;
+          remoteBodyState.value = payload.status;
+          remoteBodyError.value = payload.error ?? null;
+        },
+      );
+    }
     void loadTodos();
     await attach.initAttachmentPreviewListeners();
     unlistenNativePreview = await listen<{ requestId: string; index: number; key: string; metaKey: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; selection?: string }>("popup-preview-native-key", event => {
@@ -3243,6 +3326,7 @@ export function usePopupCore(scope?: PopupScope) {
     unlistenTodos?.();
     unlistenShow?.();
     unlistenNativePreview?.();
+    unlistenBodyState?.();
     if (timeTicker) window.clearInterval(timeTicker);
     if (flashTimer) window.clearTimeout(flashTimer);
     if (copiedTimer) window.clearTimeout(copiedTimer);
@@ -3451,6 +3535,14 @@ export function usePopupCore(scope?: PopupScope) {
     dockedComposerQ,
     returnComposerHome,
     // Message / 头部
+    isRemote,
+    remoteHostId,
+    remoteHostName,
+    remoteBodyState,
+    remoteBodyError,
+    remoteBodyReady,
+    remoteActionWarning,
+    retryRemoteBody,
     messageText,
     showDescription,
     questionAsMessage,

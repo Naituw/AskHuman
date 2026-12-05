@@ -34,7 +34,7 @@
 | MX4 | 提问内容同步 | **复用压缩轻视图直推（无摘要占位卡）**：为 Mac 对端定义无损、无原附件字节的视图，经 Mac 协商的 DEFLATE 压缩后在**解压体 `≤ 512 KiB` 且压缩后 `≤ 128 KiB`** 时直接随 `request.new` 完整下发，点开即看即答、天然支持会话页与附注定位；超限或重连快照自动经有界分块传输（不经 `fit_view` 截断）补齐完整正文；所有原附件按需经 `asset.get` 拉取。现有手机路径字节级不变 |
 | MX5 | 弹窗行为 | **所有在线、未暂停接收的 Mac 统一正常弹窗**（与本机弹窗体验一致，就像切到 IM 渠道时本机仍会弹窗一样）；不做「主控 Mac 接管」；休眠唤醒后的批量快照合并为一次到达提醒 |
 | MX6 | 与 IM 活跃槽联动 | 对端 Mac 属于桌面投递面，不受 `channels.autoActivation` 与活跃槽限制；在任意已配对 Mac 上作答，提问方（若开启自动激活）把活跃槽置回 `popup` 使 IM 静默；提问方本地无弹窗但存在在线接收对端时，不触发「全发 IM」兜底 |
-| MX7 | 在席感知与手机推送抑制 | 推送始终仅由**原始提问方 Mac** 发起。Mac 之间经**两两加密通道**同步 `peer.activity`（绝不在明文 Broker presence 里暴露键鼠活动）。当提问方 `alertAfterSecs > 0` 时，针对**某一道具体请求**，只要存在**任意一台**同时满足「已配对 + 在线且同步完成 + 未暂停接收本机 + **实际接纳了该条请求**（未因待答上限丢弃）+ 新鲜键鼠空闲 `< alertAfterSecs`」的对端 Mac，提问方就暂缓对该题的普通手机推送；当所有此类 Mac 与本机均空闲满 `D`（或对端断开/暂停/超时）后，照常由提问方推手机；`alertAfterSecs == 0` 仍立即推；无合格对端时既有手机 3 秒无 ACK 兜底与 Follow 逻辑完全不变；配对批准卡始终立即推 |
+| MX7 | 在席感知与手机推送抑制 | 推送始终仅由**原始提问方 Mac** 发起。Mac 之间经**两两加密通道**同步 `peer.activity`（绝不在明文 Broker presence 里暴露键鼠活动）。当提问方 `alertAfterSecs > 0` 时，针对**某一道具体请求**，只要存在**任意一台**同时满足「已配对 + 在线且同步完成 + 未暂停接收本机 + **实际接纳了该条请求并回传 `request.ack`**（未因待答上限丢弃）+ 新鲜键鼠空闲 `< alertAfterSecs`」的对端 Mac，提问方就暂缓对该题的普通手机推送；当所有此类 Mac 与本机均空闲满 `D`（或对端断开/暂停/超时）后，照常由提问方推手机；`alertAfterSecs == 0` 仍立即推；无合格对端时既有手机 3 秒无 ACK 兜底与 Follow 逻辑完全不变；配对批准卡始终立即推 |
 | MX8 | 「暂停接收」作用域 | 在 Mac B 上对 Mac A（或全部远端 Mac）点「暂停接收」，**仅暂停被动弹窗推送与对 Mac A 的手机在席抑制**；用户在 Mac B 主动打开 Agents 控制台、实时 Watch、插话、新建任务或操作离开模式时，仍可直接操作 Mac A（彻底断开请撤销配对或关闭互联） |
 | MX9 | 渠道管理与切换入口 | 将现有「iOS App」渠道升级为统一的**「多设备互联（iOS & Mac）」**设置卡片（保留原锚点 `channel-ios`、`#start` 路由、手机设置清单与 `AskHuman channel ios --agent-guide`），设备列表分「手机」「Mac」两栏；**托盘菜单**直接展示各台 Mac 在线/离线状态，支持一键暂停/恢复单台或全部远端 Mac 的被动接收，以及跨 Mac 开关离开模式 |
 | MX10 | 桌面多 Mac UI 组织 | **Popup 统一作答窗口**：混排、按「Mac + 项目」分组、行带 Mac 标签、侧栏支持按 Mac 筛选；权限/Stop 确认顶部共享通知条高亮「此操作将在『X』上执行」。**Agents 控制台**：默认「全部 Mac」聚合视图（边栏 `Mac → 项目 → 会话`）+ 顶部 Mac 筛选/切换器；**新建任务**：顶部可选目标 Mac，动态加载该 Mac 的工作区 / Agent / 模型 / Skills；**离开模式**：支持单台或全部 Mac 切换 |
@@ -119,22 +119,22 @@ ahmac1.<base64url(JSON)>
 
 与手机配对（内存中短命 5 分钟票据、关设置页即取消）不同，Mac 邀请是 **Daemon 持有的持久化状态机**（24 小时 TTL，关闭设置窗口或重启 Daemon 均不丢，且挂起邀请/加入期间保持 Gateway 启动与 Daemon 保活）。为同时满足「离线竞争检测」与「双方严格交替上下线也能完成确认」，按 `(ticket_id, phase, claimant_id)` 拆分保留消息子话题：
 
-1. **生成邀请（H）**：H 生成 `ticket_id`、临时密钥对与 `ts`，持久化 `InviteRecord(Waiting)` 并订阅通配子话题 `ah/{user}/p/{ticket_id}/req/+` 与 `ah/{user}/p/{ticket_id}/done/+`；打印/展示 `ahmac1.…` 邀请码（不写日志、CLI 支持 stdin 读入不留 shell 历史）。
-2. **发起加入（O）**：O 本地校验版本、未过期、且 `bf` 一致，持久化 `JoinRecord(Joining)`，算出双向密钥与 6 位 SAS 展示给用户，订阅 `ah/{user}/p/{ticket_id}/res/{O}`，并向 `ah/{user}/p/{ticket_id}/req/{O}` 发布**保留消息** `peer.request`（`kid = KID_TICKET`）。不同加入者各自占独立 `/req/{claimantId}`，互不覆盖。若 H 离线，O 明确显示「对方目前离线，上线后将收到请求」。
+1. **生成邀请（H）**：H 生成 `ticket_id`、临时密钥对与 `ts`，持久化 `InviteRecord(Waiting)` 并订阅单条通配过滤器 `ah/{user}/p/{ticket_id}/+/+`（单机并发未决邀请上限 `MAX_ACTIVE_INVITES = 4`，连同 `u/{self}`、`d/{self}`、`s/+` 与至多 1 条手机配对票据共 `≤ 8` 条订阅，安全落在 EMQX Serverless 单连接 10 订阅限额内）；打印/展示 `ahmac1.…` 邀请码（不写日志、CLI 支持 stdin 读入不留 shell 历史）。
+2. **发起加入（O）**：O 本地校验版本、未过期、且 `bf` 一致，持久化 `JoinRecord(Joining)`，算出双向密钥、6 位 SAS 与确定性尝试标识 `claim_id = base64url(SHA-256("ah1-claim" 00 claimant_mac_id 00 claimant_ek)[0..8])`（跨重试与重启复用），订阅 `ah/{user}/p/{ticket_id}/res/{claim_id}`，并向 `ah/{user}/p/{ticket_id}/req/{claim_id}` 发布**保留消息** `peer.request`（`kid = KID_TICKET`）。不同加入者或同一 Mac 换新临时公钥的尝试各自占独立叶子，互不覆盖，接收方严格校检叶子与认证正文中 `(claimant_mac_id, claimant_ek)` 绑定一致。若 H 离线，O 明确显示「对方目前离线，上线后将收到请求」。
 3. **竞争保护与批准卡（H）**：
-   - H 收到首个 `peer.request` 后锁定 `(claimant_mac_id, claimant_ek)`；若同一 `ticket_id` 下出现任意第二个不同 `(claimant_mac_id, claimant_ek)`（即使 H 离线期间两方先后发布也能完整收齐），立即标 `Contested`、作废该邀请并向所有请求者的 `/res/{claimantId}` 发布 `peer.reject{reason:"contested"}`。
+   - H 收到首个 `peer.request` 后锁定 `(claim_id, claimant_mac_id, claimant_ek)`；若同一 `ticket_id` 下出现任意第二个不同 `claim_id`（即使 H 离线期间同 Mac 或不同 Mac 先后发布也能完整收齐），立即标 `Contested`、作废该邀请并向所有请求者的 `/res/{claim_id}` 发布 `peer.reject{reason:"contested"}`。
    - H 通过专用、受 `RequestRegistry` 管理的**多面批准卡构造器**创建一张带稳定 ID（绑定 `ticket_id`）和 `ConfirmCoordinator` 的批准卡，声明候选面为 **H 本机弹窗 + H 所有已配对手机**：
      - 标题「批准新 Mac 加入」，正文含新 Mac 名称、6 位 SAS 与风险说明（「允许后它可回答你的提问、审批权限并远程操作你的 Agent」），选项「允许 / 拒绝」；
      - **受众隔离**：对手机的快照、增量、`request.get`、`confirm.decide` 均严格强制**仅限手机（`state.json` 的 `phones`）**，第三方已配对 Mac 既看不到也不能审批此卡；
      - **立即推送**：在手机通知过滤之前应用显式批准卡策略，每部可推手机立即发一条推送（不等 Mac 空闲 `D`）；
      - H 本机或任一已配对手机率先表决，其余面自动撤销（无头且无手机时可在设置页或 CLI 批准）。
 4. **回执与激活（H ↔ O，兼容严格交替上线）**：
-   - 批准后 H 写入 `PendingConfirm` 状态的对端记录，在 `ah/{user}/p/{ticket_id}/res/{O}` 发布**保留消息** `peer.accept`；拒绝则发 `peer.reject{reason:"denied"}`。
-   - O 收到 `peer.accept` 后落盘双向密钥并激活记录，在 `ah/{user}/p/{ticket_id}/done/{O}` 发布**经新通道密钥加密的保留消息** `peer.done`（同时发空载荷清除自己的 `/req/{O}`），并立即进入正常 `hello` 同步——即使此时 H 离线，H 下次上线仍能收到 `/done/{O}`。
-   - H 收到合法加密 `peer.done`（或首次有效 `hello`）后激活记录，发空载荷清除 `/res/{O}` 与 `/done/{O}` 并在本地留存已终结 `ticket_id` 防重放。
-   - **配对话题时间戳窗口**：`p/{ticket_id}/#` 允许 `ts ∈ [ticket_created - 15m, min(ticket_expires, now) + 15m]`，以容纳跨小时异步保留消息；正常通道严格保持 ±15 分钟防重放窗口。
+   - 批准后 H 写入 `PendingConfirm` 状态的对端记录，在 `ah/{user}/p/{ticket_id}/res/{claim_id}` 发布**保留消息** `peer.accept`；拒绝则发 `peer.reject{reason:"denied"}`。两种回执均使用与对应加入者协商出的 `inviter_host_m2p`（`KID_PAIR`）加密，只有请求使用共享票据密钥。
+   - O 收到 `peer.accept` 后落盘双向密钥并激活记录，在 `ah/{user}/p/{ticket_id}/done/{claim_id}` 发布**经新通道密钥加密的保留消息** `peer.done`（同时发空载荷清除自己的 `/req/{claim_id}`），并立即进入正常 `hello` 同步——即使此时 H 离线，H 下次上线仍能收到 `/done/{claim_id}`。
+   - H 收到合法加密 `peer.done`（或首次有效 `hello`）后激活记录，发空载荷清除 `/res/{claim_id}` 与 `/done/{claim_id}` 并在本地留存已终结 `ticket_id` 防重放。
+   - **配对话题时间戳窗口**：`p/{ticket_id}/+/+` 允许 `ts ∈ [ticket_created - 15m, min(ticket_expires, now) + 15m]`，以容纳跨小时异步保留消息；正常通道严格保持 ±15 分钟防重放窗口；收到空载荷保留清理帧时在信封解码前直接按清理消费。
 5. **撤销与解除**：
-   - 任一方撤销某对端时，删除双方向记录、密钥、发件箱与该对端全部本地镜像，并向对方发送 `unpair`；对方收到后清理两侧状态。解除只影响这一对 Mac，不影响其他已配对 Mac。
+   - 任一方撤销某对端时，删除双方向记录、密钥、发件箱与该对端全部本地镜像，并向对方发送 `unpair`；对方收到后清理两侧状态。本地先持久撤销信任；通知所需密钥不可用时仍完成本地撤销并记录错误。成功封装的通知按原 Broker 与账号保存最多 24 小时（每机最多 32 条），对端在线时重发。对于这种显式携带期限的 Mac 解除通知，接收方按该期限校验；重新批准配对会换用新的一组双向密钥。解除只影响这一对 Mac，不影响其他已配对 Mac。
    - 对端上限 `MAX_MAC_PEERS = 8`；每台远端 Mac 待答条目上限 `MAX_PENDING_PER_PEER = 30`（超出丢弃并记状态告警）。
 
 ---
@@ -149,7 +149,7 @@ ahmac1.<base64url(JSON)>
 
 ### 5.2 话题与帧解析
 
-- 不新增 MQTT 话题族：每台 Mac 同时订阅 `ah/{user}/u/{self}`（Host 入站）、`ah/{user}/d/{self}`（Peer Client 入站）、`ah/{user}/s/+`（Presence 扇出）与各活跃邀请的 `ah/{user}/p/{ticketId}`。
+- 不新增 MQTT 话题族：每台 Mac 同时订阅 `ah/{user}/u/{self}`（Host 入站）、`ah/{user}/d/{self}`（Peer Client 入站）、`ah/{user}/s/+`（Presence 扇出）与各活跃邀请/加入的 §4.3 过滤器（邀请方 `ah/{user}/p/{ticketId}/+/+`，加入方 `ah/{user}/p/{ticketId}/res/{claimId}`）。
 - **帧解析分离**：Host 入站沿用既有上行解析；Peer Client 下行接入通用帧解析（支持协商后的 DEFLATE 解压与 `asset.chunk` 二进制 blob 帧）；Broker 断线重连后一次性恢复双订阅与所有活跃 `p/{ticketId}` 订阅。
 
 ### 5.3 关键增量清单
@@ -160,11 +160,17 @@ ahmac1.<base64url(JSON)>
 | 握手能力 | `Hello` 增可选 `deviceKind?: "mac"`, `receivePaused?: bool`, `macRequestDeflate?: bool`, `macFullView?: bool`, `heldRequestIds?: string[]` | 仅当对端声明 `deviceKind == "mac"` 且协商对应能力时启用 Mac 专属协议；`heldRequestIds` 供重连对账时请求 Origin 补发离线期间已终结条目的确切结果原因 |
 | 在席活动 | 新增 Mac 专用消息 `peer.activity`（走加密 `u/{origin}`）：`{ active: bool, idleSecs: u64, seq: u64 }` | **绝不**放在明文 `Presence`（`s/+`）里；仅在「活跃 ↔ 空闲」状态变化、恢复接收以及活跃期间每 60s 心跳时发送，接收方本地随时间递增 `idleSecs`，超过 90s 无心跳/断线/暂停/epoch 变化即自动失效 |
 | 无损 Mac 视图与分块正文 | 面向声明 `macFullView` 的 Mac 对端，从原始未截断请求构造**无损无原附件字节的 Mac 视图**（保留完整正文、全部问题与选项、注释/附注与快捷回复标记、留言/离开汇报标记、合法 `sequence`、`agentKey`、权限过滤后的原始 `wireIndex`、新增可选 `popupKind?: "ask" \| "confirm" \| "stop" \| "note"`）。**同时满足解压体 `≤ 512 KiB`（`MAX_PLAIN_BYTES`）且 DEFLATE 压缩后 `≤ 128 KiB`** 时随 `request.new` 直推；任一条件超出则下发元信息，由接收方自动经 Mac 专用有界分块传输 `request.body.get` / `request.body.chunk`（复用二进制 blob 帧，不走 `fit_view` 截断）补齐完整正文 | 避免 `light_view()` 清空问题、`fit_view()` 截断破坏附注锚点，以及高压缩比大文本突破 512 KiB 解压上限 |
-| 配对握手 | `peer.request` / `peer.accept` / `peer.reject` / `peer.done`（走 `p/{ticketId}/{req\|res\|done}/{claimantId}`） | 独立子话题支持离线竞争检测与严格交替上下线，不影响手机 `pair.*` |
+| 配对握手 | `peer.request` / `peer.accept` / `peer.reject` / `peer.done`（走 `p/{ticketId}/{req\|res\|done}/{claimId}`，邀请方单过滤器 `p/{ticketId}/+/+`） | 独立尝试叶子支持离线同/异 Mac 竞争检测与严格交替上下线，受控在 10 订阅限额内，不影响手机 `pair.*` |
 | 远端完整 Transcript | 新增 Mac 专用分页请求/响应 `transcript.get` / `transcript.page`（按 `(agentKey, cursor, limit)` 分页） | 现有 `history.session.get` 返回的是 AskHuman 问答往来，桌面 `TranscriptPane` 查看远端会话完整文字记录需要独立分页入口 |
 | 全局静音（含未来会话） | `AwayOp` 与 `away.set` 增可选 `muteAll?: bool`（或 `mode: "off" \| "away" \| "mute"`），向旧手机继续投影兼容的 `away.state` | 现有 `away.set` 只管全局 Away、`away.session.set` 管单会话 Mute；为满足「跨 Mac 全局静音且覆盖后续新会话」在 Origin 侧补齐 |
 | 取消原因与持久结果查回 | `request.resolved` 增可选 `cancelReason?: "caller_disconnected" \| "user_cancelled" \| "daemon_stop"`；Origin 持久化最近终态结果环（如 500 条 / 7 天），重连快照对 `hello.heldRequestIds` 中已缺席的请求附带 `resolvedOutcomes`（或按 `request.outcome.get` 查回） | 即使接收方休眠错过实时 `request.resolved` 甚至 Origin 重启，重连后仍能准确区分调用方断连（保留草稿）与人工取消/抢答（清空草稿） |
 | 暂停与 Watch 解耦 | 提问方 `watch.rs` 对 `kind = mac` 的存活判定改为「在线 + 已 hello」，**不要求** `fg == 1` 且不受 `receivePaused` 阻断 | 满足 MX8：暂停被动弹窗后，用户仍可在 Agents 控制台主动开启 Watch |
+
+Mac 握手在加密的 `hello` 中携带双方的 `peerEpoch` 和 `originEpoch`。后续上下行携带本次握手的 `macSession`（hello nonce），使旧连接上滞留的帧无法进入新会话。Origin 本地 MQTT 短暂断连会清空在席样本和收件回执，保留对端会话。Origin 遇到失效会话时在认证下行返回 `hello_required`。连续三次握手无应答后，客户端冷却 30 秒再发起握手。暂停和恢复接收使用同一 nonce 的 `hello`，由 `receiveRev` 区分接收状态，已有控制台订阅和传输继续。每次切换 Watch，客户端递增 `generation`，Origin 在帧与关闭消息中回传该值。
+
+正文的两个内联上限均按序列化后的 `RequestView` 计算。Mac 解码器另为消息 ID、revision 和 nonce 保留最多 1 KiB 的封装开销。分块的 `offset` 按字节计，每块携带完整正文的 `totalBytes` 和 `sha256`。接收方从已连续收齐的偏移量续传，验证总长度与哈希后才向本地提交视图。每条分块正文最多 10 MiB，所有 Origin 的在途正文按声明总长度共同预留 32 MiB。附件传输以附件 ID 和所请求的 variant 区分，Mac 回包的 `requestedVariant` 与实际返回的 `variant` 分别表示请求和结果。
+
+缺席但未收到终态的请求会保留在独立的对账集合中，直到查得结果或超过 7 天。持久发件箱按 Origin 的入队序号逐条重发，包括 `todo.op`。上一条收到对应终态回执后才发送下一条。
 
 ---
 
@@ -174,7 +180,7 @@ ahmac1.<base64url(JSON)>
 
 1. **普通请求（提问 / 权限 / Stop / 留言 / 离开汇报）**：
    - 并行投递给本机弹窗 + 所有已配对手机 + 所有「在线 + 已同步 + `!receivePaused`」的已配对 Mac + 按现有 `select_im_delivery_candidates` 选出的 IM。
-   - **IM 无头兜底修正（逐请求准入）**：当本机无弹窗时，仅当存在至少一台「已同步完成 + `!receivePaused` + **该条请求未因待答上限（30 条）被丢弃**」的对端 Mac 实际接纳了该条请求，才视为存在可用桌面出口而不触发「全发 IM」兜底；仍在同步中或已满额的对端不阻塞兜底。
+   - **IM 无头兜底修正（逐请求准入）**：当本机无弹窗时，仅当存在至少一台「已同步完成 + `!receivePaused` + **该条请求未因待答上限（30 条）被丢弃**」的对端 Mac 已回传该条请求的 `request.ack`，且在席样本新鲜、有效空闲时长小于当前阈值，才视为存在可用桌面出口而不触发「全发 IM」兜底；仍在同步中或已满额的对端不阻塞兜底。
 2. **首答胜出与活跃槽联动（关键细节）**：
    - 对端 Mac 提交答案/确认时，Origin `Coordinator::try_submit` 保留 Gateway 渠道标识（如 `ios`），**绝不**在入口处冒充 `source_channel_id = "popup"`——否则 Origin 本机的弹窗会被误判为赢家而不被取消关闭！
    - 终态结果附带已认证的赢家设备类型 `winner_device_kind = mac` 与来源名称（对端 Mac 名称，写进回复历史与回执）。
@@ -191,7 +197,7 @@ Origin Mac 计算是否对一部手机发送推送（**不覆盖**配对批准�
   1. 已配对且状态 `Active`；
   2. 当前在线且已完成 `hello` 同步（同一 `epoch`）；
   3. `!receivePaused`（即确实会弹出本机请求）；
-  4. **该对端实际接纳了请求 `R` 用于展示**（未因 `MAX_PENDING_PER_PEER = 30` 丢弃）；
+  4. **该对端实际接纳了请求 `R` 用于展示并回传 `request.ack`**。首次下发只预留 30 个待答名额中的一个。等待在席对端收件的初始窗口最多 3 秒，窗口结束后只有已确认收件的对端能继续抑制推送；
   5. 最近收到的加密 `peer.activity` 未过期（≤ 90 秒），且经本地时钟外推后的空闲时长 `effective_idle < D`。
 - **普通待通知队列**：只要 Origin 本机空闲 `< D` **或** `ActivePeers(R)` 非空，即认为「人正在一台能看到该请求的电脑前」，暂缓推送手机；当最后一个合格对端变为 `idle ≥ D`、暂停接收、断线或过期时，立刻重新评估并按既有一题一推规则补发推送。
 - **3 秒无 ACK 兜底与 Follow 提醒**：**仅当** `ActivePeers(R)`（或对 Follow 为存在活跃且未暂停的已同步对端）**非空**时才施加对端在席抑制；当没有任何合格远端 Mac 时，完全不引入 Origin 本机键鼠空闲去压制前台手机的 3 秒无 ACK 兜底，确保纯手机用户零回归。

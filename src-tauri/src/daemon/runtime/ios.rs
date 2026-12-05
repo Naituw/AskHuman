@@ -55,6 +55,9 @@ pub(super) struct IosSlot {
 }
 
 /// What the gateway asks the daemon about.
+use super::ios_multiplex::RemoteBridge as Bridge;
+use crate::ios::gateway::RemoteReply;
+
 struct DaemonHost {
     state: Weak<ServerState>,
     computer_name: String,
@@ -63,6 +66,171 @@ struct DaemonHost {
 
 #[async_trait::async_trait]
 impl Host for DaemonHost {
+    fn remote_held_ids(&self, origin: &str) -> Vec<String> {
+        self.state
+            .upgrade()
+            .map(|s| s.remote.held_ids(&s.registry, origin))
+            .unwrap_or_default()
+    }
+    fn on_remote_upsert(
+        &self,
+        origin: &str,
+        summary: &wire::RequestSummary,
+        from_snapshot: bool,
+    ) -> bool {
+        self.state
+            .upgrade()
+            .is_some_and(|s| Bridge::upsert(&s, origin, summary, from_snapshot))
+    }
+    fn on_remote_hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
+        if let Some(s) = self.state.upgrade() {
+            s.remote.hello(peer, ack);
+        }
+    }
+    fn draft_binding(&self, id: &str) -> Option<crate::history::DraftKey> {
+        self.state
+            .upgrade()?
+            .registry
+            .ask(id)?
+            .show
+            .draft_key
+            .clone()
+    }
+    fn on_remote_draft_binding(&self, host: &str, id: &str, mut binding: crate::history::DraftKey) {
+        if let Some(e) = self
+            .state
+            .upgrade()
+            .and_then(|s| s.registry.remote_by_origin(host, id))
+        {
+            binding.session_key = binding
+                .session_key
+                .map(|session| format!("remote/{host}/{session}"));
+            e.mirror.lock().unwrap().draft_binding = Some(binding);
+        }
+    }
+    fn on_remote_body_ready(&self, origin: &str, view: &wire::RequestView) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::body(&state, origin, view);
+        }
+    }
+    fn on_remote_resolved(&self, origin: &str, outcome: &wire::ResolvedOutcome) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::resolved(&state, origin, outcome);
+        }
+    }
+    fn on_remote_agents(&self, origin: &str, agents: &[wire::AgentView]) {
+        if let Some(state) = self.state.upgrade() {
+            state.remote.agents(origin, agents);
+            broadcast_agents_state(&state);
+        }
+    }
+    fn on_remote_watch(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_transcript(
+        &self,
+        origin: &str,
+        page: &crate::ios::multiplex::wire::TranscriptPage,
+    ) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::transcript(&state, origin, page);
+        }
+    }
+    fn on_remote_away(&self, origin: &str, snapshot: &wire::AwayState) {
+        if let Some(state) = self.state.upgrade() {
+            state.remote.away(origin, snapshot);
+            Bridge::publish_hosts(&state);
+        }
+    }
+    fn on_remote_asset_ready(
+        &self,
+        origin: &str,
+        id: &str,
+        requested_variant: Option<&str>,
+        variant: Option<&str>,
+        bytes: &[u8],
+    ) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::asset(&state, origin, id, requested_variant, variant, bytes);
+        }
+    }
+    fn on_remote_connection(&self, origin: &str, online: bool) {
+        if let Some(state) = self.state.upgrade() {
+            state.remote.connection(origin, online);
+            Bridge::publish_hosts(&state);
+        }
+    }
+    fn on_remote_unpaired(&self, origin: &str) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::unpaired(&state, origin);
+        }
+    }
+    fn on_remote_error(&self, origin: &str, op: &str, reason: &str) {
+        if let Some(state) = self.state.upgrade() {
+            super::ios_multiplex::error(&state, origin, op, reason);
+        }
+    }
+    fn on_remote_submit_ack(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_task_result(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_todos(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_interject(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_upload(&self, reply: RemoteReply<'_>) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::reply(&state, reply);
+        }
+    }
+    fn on_mac_pairing_request(&self, request: &crate::ios::gateway::MacPairingRequest) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        match state
+            .registry
+            .pairing_approval(request, &state.config_snapshot().general.language)
+        {
+            Ok(Some(card)) => {
+                tokio::spawn(async move {
+                    super::ios_multiplex::pairing_card(&state, card).await;
+                });
+            }
+            Ok(None) => {}
+            Err(e) => log(&format!("pairing approval: {e}")),
+        }
+    }
+    fn on_mac_pairing_ended(&self, ticket: &str, claim: &str) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        for e in state.registry.in_flight_confirm_entries() {
+            if e.pairing
+                .as_ref()
+                .is_some_and(|p| p.ticket_id == ticket && p.claim_id == claim)
+            {
+                e.coordinator.cancel();
+                e.cancel.notify_waiters();
+                super::inbox::prune_inbox(&state);
+                state.registry.remove_confirm(&e.request_id);
+            }
+        }
+    }
+
     fn update_status(&self) -> Option<String> {
         let state = self.state.upgrade()?;
         if *state.exit_intent.lock().unwrap() == super::super::handoff::Intent::Stop {
@@ -159,25 +327,7 @@ impl Host for DaemonHost {
     }
 
     fn caps(&self) -> Caps {
-        Caps {
-            traffic_usage: true,
-            traffic_sync: false,
-            live_update: true,
-            new_task: true,
-            task_skills: true,
-            interject: true,
-            watch: true,
-            todos: true,
-            answer_todos: true,
-            away: true,
-            annotations: true,
-            session_history: true,
-            history_pictures: true,
-            lean_agents: true,
-            binary: true,
-            asset_preview: true,
-            notes: true,
-        }
+        desktop_caps()
     }
 
     fn note_reply_mode(&self, request_id: &str) -> Option<crate::models::ReplyMode> {
@@ -230,6 +380,19 @@ impl Host for DaemonHost {
             }
             None => InterjectResult::rejected("unavailable"),
         }
+    }
+
+    fn edit_remote_interject(
+        &self,
+        mode: crate::ios::gateway::QueueEdit,
+        key: &str,
+        text: &str,
+        files: Vec<StagedFile>,
+    ) -> InterjectResult {
+        let Some(state) = self.state.upgrade() else {
+            return InterjectResult::rejected("unavailable");
+        };
+        ios_agents::edit_queue(&state, mode, key, text, files)
     }
 
     fn interject_clear(&self, agent_key: &str) -> bool {
@@ -378,12 +541,61 @@ impl Host for DaemonHost {
         )))
     }
 
+    fn mute_all(&self) -> bool {
+        self.state
+            .upgrade()
+            .is_some_and(|s| s.away.snapshot().global.is_some_and(|g| g.mute_all))
+    }
+
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+        use crate::daemon::away::{AwayOp, GlobalMode};
+        self.away_apply(&AwayOp::SetGlobal {
+            mode: if set.mute_all == Some(true) {
+                GlobalMode::Mute
+            } else if set.on {
+                GlobalMode::Away
+            } else {
+                GlobalMode::Off
+            },
+            note: set.note.clone(),
+        })
+    }
+
+    async fn read_transcript_page(
+        &self,
+        get: crate::ios::multiplex::wire::TranscriptGet,
+    ) -> crate::ios::multiplex::wire::TranscriptPage {
+        super::ios_multiplex::transcript_page(self.state.upgrade().as_deref(), get).await
+    }
+
     fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
         super::away_ops::apply_away_op(&state, op);
         true
+    }
+}
+
+pub(super) fn desktop_caps() -> Caps {
+    Caps {
+        traffic_usage: true,
+        traffic_sync: false,
+        live_update: true,
+        new_task: true,
+        task_skills: true,
+        interject: true,
+        watch: true,
+        todos: true,
+        answer_todos: true,
+        away: true,
+        annotations: true,
+        session_history: true,
+        history_pictures: true,
+        lean_agents: true,
+        binary: true,
+        asset_preview: true,
+        notes: true,
     }
 }
 
@@ -399,7 +611,7 @@ fn slot_info(active: bool) -> SlotInfo {
 }
 
 /// Name this computer goes by in the Finder / Settings, for the phone's device list.
-fn computer_name() -> String {
+pub(super) fn computer_name() -> String {
     #[cfg(target_os = "macos")]
     {
         for args in [
@@ -431,7 +643,7 @@ fn computer_name() -> String {
 }
 
 fn build_gateway(state: &Arc<ServerState>, cfg: &IosChannelConfig) -> Arc<IosGateway> {
-    let store = Store::open(crate::paths::ios_dir());
+    let store = Store::open(state.remote.store_dir.clone());
     let mac_id = store.state.mac_id.clone();
     let user = cfg.username.trim().to_string();
     let will = Will {
@@ -486,7 +698,7 @@ pub(super) fn ios_gateway(state: &ServerState) -> Option<Arc<IosGateway>> {
 /// attaching to a request.
 pub(super) fn ios_can_deliver(state: &ServerState, config: &AppConfig) -> bool {
     crate::app::is_ios_active(config)
-        && ios_gateway(state).is_some_and(|gateway| gateway.has_active_phone())
+        && ios_gateway(state).is_some_and(|gateway| gateway.has_content_peer())
 }
 
 /// Idempotently brings the gateway in line with the current configuration: starts it when the
@@ -510,7 +722,7 @@ async fn reconcile_ios_gateway(
         return None;
     }
 
-    let (current, retired, config) = {
+    let (current, replaced, config) = {
         // One (re)build at a time, and never while anything that has to answer promptly can be
         // waiting for it: building opens the store and spawns the transport and a subprocess, and
         // readers of the slot (`ios_gateway`, Status, the handoff) do not take this gate.
@@ -526,38 +738,61 @@ async fn reconcile_ios_gateway(
         // it saw, so the last caller always reconciles against the newest one.
         let config = state.config_snapshot();
         let wanted = crate::app::is_ios_active(&config).then(|| ConnKey::of(&config.channels.ios));
-        let (current, retired) = match wanted {
+        if let Some(running) = attempt
+            .current()
+            .filter(|running| Some(&running.key) == wanted.as_ref())
+        {
+            return Some(running.gateway.clone());
+        }
+        let old = attempt.clear();
+        let replaced = old.is_some();
+        if let Some(old) = old {
+            old.gateway.retire().await;
+        }
+        if leaving() {
+            return None;
+        }
+        let current = match wanted {
             Some(key) => {
-                if let Some(running) = attempt.current().filter(|running| running.key == key) {
-                    return Some(running.gateway.clone());
-                }
                 let gateway = build(state, &config.channels.ios);
                 let slot = Arc::new(IosSlot {
                     gateway: gateway.clone(),
                     key,
                 });
                 match attempt.install(&slot, leaving) {
-                    Installed::Shared { replaced } => (Some(gateway), replaced),
+                    Installed::Shared { replaced } => {
+                        debug_assert!(
+                            replaced.is_none(),
+                            "the previous gateway retired under the connect gate"
+                        );
+                        Some(gateway)
+                    }
                     // The daemon started leaving, or the slot was emptied for good, while this was
                     // being built: nobody will use it. The gate is still held, so a handoff waits
                     // for the gateway to be gone before the process is replaced.
                     Installed::Private | Installed::Suspended => {
                         gateway.retire().await;
-                        (None, None)
+                        None
                     }
                 }
             }
-            None => (None, attempt.clear()),
+            None => None,
         };
-        (current, retired, config)
+        (current, replaced, config)
     };
-    let replaced = retired.is_some();
-    if let Some(old) = retired {
-        old.gateway.retire().await;
-    }
     match &current {
-        Some(_) => log("iOS gateway started"),
-        None if replaced => log("iOS gateway stopped"),
+        Some(gw) => {
+            log("iOS gateway started");
+            if let Some(gs) = gw.state().await {
+                state.remote.seed_peers(&gs.mac_peers);
+                super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            }
+        }
+        None if replaced => {
+            log("iOS gateway stopped");
+            state.remote.clear_hosts();
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+        }
         None => {}
     }
     // Requests the retired gateway handed back are delivered again by the new one.
@@ -584,13 +819,15 @@ pub(super) async fn handle_ios_op(
     state: &Arc<ServerState>,
     op: ipc::IosOp,
 ) -> Result<ipc::IosResult, String> {
-    if matches!(
-        &op,
-        ipc::IosOp::PairStart
-            | ipc::IosOp::PairDecision { .. }
-            | ipc::IosOp::Revoke { .. }
-            | ipc::IosOp::Rename { .. }
-    ) {
+    if op.mac_management()
+        || matches!(
+            &op,
+            ipc::IosOp::PairStart
+                | ipc::IosOp::PairDecision { .. }
+                | ipc::IosOp::Revoke { .. }
+                | ipc::IosOp::Rename { .. }
+        )
+    {
         crate::development::routing::require_config_writes()?;
     }
     let gateway = ensure_ios_gateway(state).await;
@@ -606,6 +843,51 @@ pub(super) async fn handle_ios_op(
         "the iOS channel is not enabled or its connection settings are incomplete".to_string()
     })?;
     match op {
+        ipc::IosOp::MacInvite => {
+            let invite = gateway.mac_invite_start().await?;
+            Ok(ipc::IosResult::MacInvitation {
+                code: invite.encode(),
+                ticket_id: invite.t,
+                expires_at_ms: invite.x * 1000,
+            })
+        }
+        ipc::IosOp::MacJoin { code } => Ok(ipc::IosResult::MacJoinState {
+            join: gateway.mac_join(&code).await?,
+        }),
+        ipc::IosOp::MacInviteCancel { ticket_id } => {
+            gateway.mac_invite_cancel(&ticket_id).await?;
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::MacJoinCancel { ticket_id } => {
+            gateway.mac_join_cancel(&ticket_id).await?;
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::MacDecision {
+            ticket_id,
+            claim_id,
+            allow,
+        } => {
+            gateway.mac_decide(&ticket_id, &claim_id, allow).await?;
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::MacSetReceivePaused { host_id, paused } => {
+            gateway.mac_set_receive_paused(&host_id, paused).await?;
+            state.remote.set_paused(&host_id, paused);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::MacRename { host_id, alias } => {
+            gateway.mac_rename(&host_id, &alias).await?;
+            state.remote.set_name(&host_id, &alias);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            Ok(ipc::IosResult::Done { found: true })
+        }
+        ipc::IosOp::MacRevoke { host_id } => {
+            gateway.mac_revoke(&host_id).await?;
+            state.remote.remove_host(&host_id);
+            super::ios_multiplex::RemoteBridge::publish_hosts(state);
+            Ok(ipc::IosResult::Done { found: true })
+        }
         ipc::IosOp::State => unreachable!("handled above"),
         ipc::IosOp::PairStart => {
             let info = gateway.pair_start().await?;
@@ -647,6 +929,7 @@ pub(super) fn ios_channel_for(
     Some(Arc::new(
         crate::channels::ios::IosChannel::new(gateway, &entry.request_id, entry.seq)
             .with_session(session)
+            .with_stop_kind(entry.show.kind == crate::ipc::PopupRequestKind::Stop)
             .with_quiet_feedback(entry.quiet_feedback),
     ))
 }
@@ -667,6 +950,10 @@ pub(super) fn ios_session_ref(
         codex: state.config.lock().unwrap().codex_desktop.clone(),
     })
 }
+
+#[cfg(test)]
+#[path = "ios_p3_tests.rs"]
+mod p3_tests;
 
 #[cfg(test)]
 mod tests {
@@ -839,6 +1126,7 @@ mod tests {
             reason: None,
         };
         let receipt = Receipt {
+            winner_device: None,
             phone_id: "phone".into(),
             client_msg_id: ack.client_msg_id.clone(),
             hash: "answer-hash".into(),
@@ -898,6 +1186,68 @@ mod tests {
     /// would stop it, which is also an answer: the assertions below expect it to be gone.)
     async fn is_retired(gateway: &IosGateway) -> bool {
         gateway.suspend().await.is_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replacement_opens_trust_after_a_queued_revocation_commits() {
+        use crate::ios::{
+            gateway::{
+                testkit::{test_config, TestHost},
+                GatewayDeps,
+            },
+            store::Store,
+        };
+        let host = Fixture::new().await;
+        let remote = Fixture::build(
+            tempfile::tempdir().unwrap(),
+            host.broker.clone(),
+            TestHost::new(),
+        )
+        .await;
+        let code = host.gateway.mac_invite_start().await.unwrap();
+        let join = remote.gateway.mac_join(&code.encode()).await.unwrap();
+        host.settle().await;
+        host.gateway
+            .mac_decide(&code.t, &join.claim_id, true)
+            .await
+            .unwrap();
+        host.settle().await;
+        let path = host.dir.path();
+        assert!(Store::open_with(path.into(), false)
+            .mesh
+            .peers
+            .contains_key(&remote.mac_id));
+        let state = super::super::test_state(path);
+        configure(&state, true, "broker-a");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(host.gateway.clone()))
+            .await
+            .unwrap();
+        configure(&state, true, "broker-b");
+        let replace = reconcile_ios_gateway(&state, |_, _| {
+            let store = Store::open_with(path.into(), false);
+            assert!(
+                store.mesh.peers.is_empty(),
+                "successor opened a stale snapshot"
+            );
+            let (transport, events) =
+                host.broker
+                    .connect(&format!("mac-{}", host.mac_id), None, None);
+            Arc::new(IosGateway::start(GatewayDeps {
+                store,
+                cfg: test_config(),
+                host: host.host.clone(),
+                pusher: host.pusher.clone(),
+                transport,
+                events,
+            }))
+        });
+        let (revoked, successor) =
+            tokio::join!(biased; host.gateway.mac_revoke(&remote.mac_id), replace);
+        revoked.unwrap();
+        let successor = successor.unwrap();
+        successor.mac_invite_start().await.unwrap();
+        assert!(Store::open_with(path.into(), false).mesh.peers.is_empty());
+        assert!(successor.state().await.unwrap().mac_peers.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

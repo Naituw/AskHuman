@@ -61,10 +61,54 @@ pub struct HistoryOpenRequest {
     pub target: Option<HistoryOpenTarget>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetWindow {
+    pub kind: WindowKind,
+    pub target_host: String,
+    pub session: Option<String>,
+    pub project: Option<String>,
+    pub todo: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetWindowError {
+    #[error("this desktop cannot open a remote task or interject composer")]
+    RemoteComposerUnavailable,
+    #[error("invalid target window")]
+    InvalidTarget,
+    #[error("could not open the target window")]
+    OpenFailed,
+}
+
+impl TargetWindow {
+    pub fn validate(&self) -> Result<(), TargetWindowError> {
+        if self.target_host.is_empty() {
+            return Err(TargetWindowError::InvalidTarget);
+        }
+        match self.kind {
+            WindowKind::Agents => Ok(()),
+            WindowKind::Interject if self.session.is_none() => {
+                Err(TargetWindowError::InvalidTarget)
+            }
+            WindowKind::Interject | WindowKind::NewTask => Ok(()),
+            _ => Err(TargetWindowError::InvalidTarget),
+        }
+    }
+}
+
 /// CLI / 弹窗 → 宿主 的消息。
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HostMsg {
+    OpenWindowV7(TargetWindow),
+    OpenWindowRejectedV7 {
+        reason: TargetWindowError,
+    },
+    OpenWindowAcceptedV7 {
+        protocol_version: u32,
+    },
     /// 打开（或聚焦已存在的）指定窗口。`all` 仅历史窗口使用（默认展示全部项目）；
     /// `project` 按窗口类型复用：历史窗口=调用方项目 key（空串=未知项目，宿主里的历史窗口
     /// 默认过滤到该项目而非宿主自身 cwd）；设置窗口=初始定位 tab（如 "channel"）。
@@ -112,8 +156,8 @@ pub fn interject_label(session_id: &str) -> String {
     format!("interject-{:016x}", h.finish())
 }
 
-pub use platform_impl::shutdown_if_running;
 pub use platform_impl::{bind, host_open, host_open_history, spawn_detached, spawn_detached_from};
+pub use platform_impl::{open_target, shutdown_if_running};
 
 mod platform_impl {
     use super::{HistoryOpenTarget, HostMsg, InterjectTarget, WindowKind};
@@ -279,23 +323,44 @@ mod platform_impl {
         todo: Option<String>,
         history_target: Option<HistoryOpenTarget>,
     ) -> std::io::Result<()> {
-        // 1. 宿主已在 → 直接发送。
+        let stream = connect_or_start().await?;
+        send_open(stream, kind, all, project, target, todo, history_target).await
+    }
+
+    async fn connect_or_start() -> std::io::Result<transport::Stream> {
         if let Ok(stream) = connect().await {
-            return send_open(stream, kind, all, project, target, todo, history_target).await;
+            return Ok(stream);
         }
-        // 2. 宿主不在 → 拉起后轮询重连（最多约 6 秒，覆盖 Tauri 进程启动 + socket 就绪）。
         spawn_detached()?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(6) {
             tokio::time::sleep(Duration::from_millis(80)).await;
             if let Ok(stream) = connect().await {
-                return send_open(stream, kind, all, project, target, todo, history_target).await;
+                return Ok(stream);
             }
         }
         Err(Error::new(
             ErrorKind::TimedOut,
             "gui-host did not become ready in time",
         ))
+    }
+
+    pub async fn open_target(target: super::TargetWindow) -> std::io::Result<()> {
+        let stream = connect_or_start().await?;
+        let (r, mut w) = stream.into_split();
+        ipc::write_msg(&mut w, &HostMsg::OpenWindowV7(target)).await?;
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            ipc::read_msg::<_, HostMsg>(&mut BufReader::new(r)),
+        )
+        .await
+        {
+            Ok(Ok(Some(HostMsg::OpenWindowAcceptedV7 {
+                protocol_version: ipc::PROTOCOL_VERSION,
+            }))) => Ok(()),
+            Ok(Ok(Some(HostMsg::OpenWindowRejectedV7 { reason }))) => Err(Error::other(reason)),
+            _ => Err(Error::other("GUI host did not accept the targeted window")),
+        }
     }
 
     async fn send_open(

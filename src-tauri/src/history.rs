@@ -83,10 +83,19 @@ impl HistoryDraft {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WinnerDevice {
+    pub kind: String,
+    pub name: String,
+}
+
 /// One recorded reply (one per request: the winning terminal result).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner_device: Option<WinnerDevice>,
     pub id: String,
     pub timestamp_ms: i64,
     #[serde(default)]
@@ -759,6 +768,7 @@ mod tests {
 
     fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
+            winner_device: None,
             id: id.to_string(),
             timestamp_ms: ts,
             project: project.to_string(),

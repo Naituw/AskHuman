@@ -1,0 +1,1307 @@
+//! Peer role. All revisions, body fetches, acknowledgements and Watch generations belong to
+//! one Origin on the gateway's existing MQTT connection.
+
+use super::*;
+use crate::ios::multiplex::presence::{ACTIVE_HEARTBEAT_MS, MAX_PENDING_PER_PEER};
+use crate::ios::wire::{RequestView, ASSET_CHUNK_BYTES};
+use std::collections::BTreeSet;
+
+const RETRY_MS: i64 = 5_000;
+const HELLO_COOLDOWN_MS: i64 = 30_000;
+pub(super) const MAX_MAC_BODY_BYTES: usize = 10 * 1024 * 1024;
+pub(super) const BODY_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+const SUBMISSION_TIMEOUT_MS: i64 = 30_000;
+
+#[derive(Default)]
+struct Fetch {
+    bytes: Vec<u8>,
+    sha256: Option<String>,
+    total: Option<usize>,
+    requested_at: i64,
+}
+
+#[derive(Default)]
+pub(super) struct HostSession {
+    pub online: bool,
+    nonce: String,
+    epoch: Option<String>,
+    attempts: u8,
+    last_hello: i64,
+    acked: bool,
+    inbox_rev: Option<u64>,
+    agents_rev: Option<u64>,
+    away_rev: Option<u64>,
+    agents: BTreeMap<String, AgentView>,
+    pending_at_origin: BTreeSet<String>,
+    held: BTreeSet<String>,
+    // IDs missing from the pending snapshot, with the time they first disappeared.
+    unresolved_held: BTreeMap<String, i64>,
+    last_outcome_query: Option<i64>,
+    receive_rev: u64,
+    synced_receive_rev: Option<u64>,
+    bodies: HashMap<String, Fetch>,
+    assets: HashMap<(String, Option<String>), Fetch>,
+    activity: Option<(bool, i64)>,
+    seq: u64,
+    alert_after: u64,
+    watch: Option<String>,
+    generation: u64,
+    watch_seq: u64,
+    desktop_generation: Option<u64>,
+    last_submit: HashMap<String, i64>,
+    dedup: Dedup,
+}
+
+impl HostSession {
+    fn reset(&mut self) {
+        self.nonce = crypto::new_msg_id();
+        self.attempts = 0;
+        self.synced_receive_rev = None;
+        self.acked = false;
+        self.inbox_rev = None;
+        self.pending_at_origin.clear();
+        self.agents_rev = None;
+        self.away_rev = None;
+        self.activity = None;
+        self.bodies.clear();
+        self.assets.clear();
+        self.watch_seq = 0;
+        self.last_submit.clear();
+    }
+    pub(super) fn ready(&self) -> bool {
+        self.online && self.acked && self.inbox_rev.is_some()
+    }
+}
+
+fn durable(ty: &str) -> bool {
+    matches!(
+        ty,
+        t::ANSWER_SUBMIT
+            | t::CONFIRM_DECIDE
+            | t::INTERJECT_SEND
+            | t::TASK_CREATE
+            | t::AWAY_SET
+            | t::TODO_OP
+    )
+}
+
+impl IosGateway {
+    /// Send a typed command to its Origin. Submissions persist before this method returns.
+    #[allow(dead_code)]
+    pub async fn remote_send<M: Msg>(&self, origin: &str, message: &M) -> Result<(), String> {
+        self.remote_command(origin, M::TYPE, message.to_value())
+            .await
+    }
+
+    pub async fn remote_watch(
+        &self,
+        origin: &str,
+        key: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        self.remote_command(
+            origin,
+            t::WATCH_OPEN,
+            serde_json::json!({"agentKey":key,"desktopGeneration":generation}),
+        )
+        .await
+    }
+
+    pub async fn remote_queue_edit(
+        &self,
+        origin: &str,
+        mode: QueueEdit,
+        send: wire::InterjectSend,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!(send);
+        body["queueEdit"] = serde_json::json!(mode);
+        self.remote_command(origin, t::INTERJECT_SEND, body).await
+    }
+
+    async fn remote_command(
+        &self,
+        origin: &str,
+        ty: &'static str,
+        body: Value,
+    ) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        let origin = origin.to_owned();
+        self.cmd
+            .send(Cmd::Run(Box::new(move |a| {
+                let _ = tx.send(a.client_command(&origin, ty, body));
+            })))
+            .map_err(|_| "gateway stopped")?;
+        rx.await.map_err(|_| "gateway stopped")?
+    }
+
+    #[allow(dead_code)]
+    pub async fn remote_upload_chunk(
+        &self,
+        origin: &str,
+        upload_id: &str,
+        index: u64,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let origin = origin.to_owned();
+        let head = serde_json::json!({"uploadId":upload_id,"index":index});
+        let (tx, rx) = oneshot::channel();
+        self.cmd
+            .send(Cmd::Run(Box::new(move |a| {
+                let sent = a
+                    .host_sessions
+                    .get(&origin)
+                    .filter(|s| s.ready())
+                    .is_some_and(|s| {
+                        a.uplink(&origin, &s.nonce, t::UPLOAD_CHUNK, head, Some(&bytes))
+                    });
+                let _ = tx.send(sent);
+            })))
+            .map_err(|_| "gateway stopped")?;
+        if rx.await.unwrap_or(false) {
+            Ok(())
+        } else {
+            Err("upload chunk could not be sent".into())
+        }
+    }
+
+    pub async fn wait_for_mac_admission(&self, id: &str) -> bool {
+        if !self.status.has_paired_mac.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut changed = self.status.admission.subscribe();
+        tokio::time::timeout(Duration::from_secs(wire::PUSH_FALLBACK_SECS), async {
+            loop {
+                if self.has_admitted_mac_peer(id).await {
+                    return true;
+                }
+                let (tx, rx) = oneshot::channel();
+                let request = id.to_owned();
+                if self
+                    .cmd
+                    .send(Cmd::Run(Box::new(move |a| {
+                        let delivered = a.requests.find(&request).is_some();
+                        let possible = a.connected
+                            && a.rt
+                                .values()
+                                .filter_map(|rt| rt.mac_receiver.as_ref())
+                                .any(|m| {
+                                    m.active(None, a.now(), a.host.alert_after_secs())
+                                        && (m.reserved.contains(&request)
+                                            || (!delivered
+                                                && m.reserved.len() < MAX_PENDING_PER_PEER))
+                                });
+                        let _ = tx.send(possible);
+                    })))
+                    .is_err()
+                    || !rx.await.unwrap_or(false)
+                    || changed.changed().await.is_err()
+                {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub async fn has_admitted_mac_peer(&self, request_id: &str) -> bool {
+        let id = request_id.to_owned();
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            let _ = tx.send(a.active_mac(Some(&id), a.now(), a.host.alert_after_secs()));
+        })));
+        rx.await.unwrap_or(false)
+    }
+
+    #[allow(dead_code)]
+    pub async fn winner_device_kind(&self, request_id: &str) -> Option<String> {
+        let id = request_id.to_owned();
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            let _ = tx.send(
+                a.store
+                    .mesh
+                    .outcomes
+                    .get(&id)
+                    .and_then(|o| o.winner_device_kind.clone()),
+            );
+        })));
+        rx.await.ok().flatten()
+    }
+}
+
+impl Actor {
+    fn uplink(
+        &self,
+        id: &str,
+        nonce: &str,
+        ty: &str,
+        mut body: Value,
+        blob: Option<&[u8]>,
+    ) -> bool {
+        if !self.connected || !self.active_pair(id) {
+            return false;
+        }
+        let Some(keys) = self.store.mesh_host_keys(id) else {
+            return false;
+        };
+        let topic = wire::topic_up(&self.user, id);
+        let scope = Scope::Topic(&topic);
+        if ty != t::HELLO {
+            body["macSession"] = nonce.into();
+        }
+        let plain = Plain::new(ty, body, self.now());
+        let packet = if let Some(bytes) = blob {
+            let Some(frame) =
+                envelope::seal_blob(&keys.p2m, scope, &self.mac_id, keys.kid, &plain, bytes)
+            else {
+                return false;
+            };
+            frame
+        } else {
+            envelope::seal_plain_as(
+                &keys.p2m,
+                scope,
+                &self.mac_id,
+                keys.kid,
+                &plain,
+                false,
+                if ty == t::HELLO {
+                    Format::Json
+                } else {
+                    Format::Binary
+                },
+            )
+        };
+        if packet.len() > wire::MAX_ENVELOPE_BYTES {
+            return false;
+        }
+        self.outbox.send(topic, packet, false);
+        true
+    }
+
+    pub(super) fn update_receive_mode(&mut self, id: &str) {
+        if let Some(s) = self.host_sessions.get_mut(id) {
+            s.receive_rev += 1;
+            s.activity = None;
+            s.attempts = 0;
+        }
+    }
+
+    pub(super) fn forget_mac_session(&mut self, id: &str) {
+        self.rt.remove(&peer_host::recipient(id));
+        self.drop_phone_uploads(&peer_host::recipient(id));
+        if self.host_sessions.remove(id).is_some() {
+            self.host.on_remote_unpaired(id);
+        }
+    }
+
+    pub(super) fn disconnect_macs(&mut self) {
+        for (id, s) in &mut self.host_sessions {
+            if s.online {
+                self.host.on_remote_connection(id, false);
+            }
+            s.online = false;
+            s.synced_receive_rev = None;
+            s.inbox_rev = None;
+            s.acked = false;
+            s.attempts = 0;
+            s.activity = None;
+        }
+    }
+
+    pub(super) fn mac_presence(&mut self, id: &str, presence: Presence) {
+        let key = peer_host::recipient(id);
+        if self.presence_cache.contains_key(&key)
+            || self.presence_cache.len() < PRESENCE_CACHE_MAX
+            || self.active_pair(id)
+        {
+            self.presence_cache.insert(key.clone(), presence.clone());
+        }
+        if !self.active_pair(id) {
+            return;
+        }
+        let s = self
+            .host_sessions
+            .entry(id.into())
+            .or_insert_with(|| HostSession {
+                held: self.host.remote_held_ids(id).into_iter().collect(),
+                ..Default::default()
+            });
+        let online = presence.o == 1;
+        if !online || s.epoch != presence.e {
+            if !online || s.epoch.is_some() {
+                self.rt.remove(&key);
+            }
+            s.reset();
+            s.epoch = presence.e;
+        } else if let Some(rt) = self.rt.get_mut(&key) {
+            rt.online = true;
+        }
+        if !online && s.online {
+            self.host.on_remote_connection(id, false);
+        }
+        s.online = online;
+    }
+
+    pub(super) fn tick_mac_clients(&mut self, now: i64) {
+        let ids: Vec<_> = self
+            .store
+            .mesh
+            .peers
+            .keys()
+            .filter(|id| self.active_pair(id))
+            .cloned()
+            .collect();
+        let removed: Vec<_> = self
+            .host_sessions
+            .keys()
+            .filter(|id| !ids.contains(id))
+            .cloned()
+            .collect();
+        for id in removed {
+            self.forget_mac_session(&id);
+        }
+        for id in ids {
+            if !self.host_sessions.contains_key(&id) {
+                let mut s = HostSession::default();
+                s.held.extend(self.host.remote_held_ids(&id));
+                self.host_sessions.insert(id.clone(), s);
+                if let Some(p) = self.presence_cache.get(&peer_host::recipient(&id)).cloned() {
+                    self.mac_presence(&id, p);
+                }
+            }
+            let mut s = self.host_sessions.remove(&id).unwrap();
+            self.tick_client(&id, &mut s, now);
+            self.host_sessions.insert(id, s);
+        }
+        self.tick_mac_receivers();
+    }
+
+    fn tick_client(&mut self, id: &str, s: &mut HostSession, now: i64) {
+        let paused = self.store.mesh.peers[id].receive_paused;
+        s.unresolved_held
+            .retain(|_, at| now.saturating_sub(*at) < mesh::OUTCOME_TTL_DAYS * 86_400_000);
+        self.tick_hello(id, s, now, paused);
+        if s.ready() && s.synced_receive_rev == Some(s.receive_rev) && !paused {
+            let idle = self.host.mac_idle_secs();
+            let active = idle.is_some_and(|secs| secs < s.alert_after);
+            if s.activity.is_none_or(|(old, at)| {
+                old != active || (active && now - at >= ACTIVE_HEARTBEAT_MS)
+            }) {
+                s.seq += 1;
+                let mut sample = mx::PeerActivity {
+                    active,
+                    idle_secs: idle.unwrap_or(u64::MAX),
+                    seq: s.seq,
+                }
+                .to_value();
+                sample["receiveRev"] = s.receive_rev.into();
+                self.uplink(id, &s.nonce, mx::PeerActivity::TYPE, sample, None);
+                s.activity = Some((active, now));
+            }
+        }
+        if s.ready() {
+            self.query_unresolved(id, s, now);
+            for (request, fetch) in &mut s.bodies {
+                if now - fetch.requested_at >= RETRY_MS {
+                    self.fetch_body(id, &s.nonce, request, fetch);
+                }
+            }
+            for (asset, fetch) in &mut s.assets {
+                if now - fetch.requested_at >= RETRY_MS {
+                    self.fetch_asset(id, &s.nonce, asset, fetch);
+                }
+            }
+        }
+        self.tick_submissions(id, s, now);
+    }
+
+    fn tick_hello(&self, id: &str, s: &mut HostSession, now: i64, paused: bool) {
+        let handshake_due = s.online && (!s.ready() || s.synced_receive_rev != Some(s.receive_rev));
+        if handshake_due && s.attempts > 3 && now - s.last_hello >= HELLO_COOLDOWN_MS {
+            s.attempts = 0;
+            if !s.ready() {
+                s.reset();
+            }
+        }
+        if handshake_due && s.attempts < 3 && (s.attempts == 0 || now - s.last_hello >= RETRY_MS) {
+            let hello = wire::Hello {
+                device_kind: Some("mac".into()),
+                receive_paused: paused,
+                mac_request_deflate: true,
+                mac_full_view: true,
+                held_request_ids: s
+                    .held
+                    .iter()
+                    .chain(s.unresolved_held.keys())
+                    .map(String::as_str)
+                    .chain(
+                        self.store
+                            .mesh
+                            .peer_outbox
+                            .values()
+                            .filter(|op| op.host_id == id)
+                            .filter_map(|op| op.body["requestId"].as_str()),
+                    )
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                nonce: s.nonce.clone(),
+                proto: PROTO,
+                app_ver: env!("CARGO_PKG_VERSION").into(),
+                device_name: self.mac_name(),
+                traffic_usage: false,
+                traffic_sync: false,
+                lifecycle_results: false,
+                lean_watch: false,
+                lean_agents: false,
+                compression: true,
+                binary: true,
+            };
+            let mut body = hello.to_value();
+            body["receiveRev"] = s.receive_rev.into();
+            body["peerEpoch"] = self.epoch.clone().into();
+            body["originEpoch"] = s.epoch.clone().into();
+            self.uplink(id, &s.nonce, t::HELLO, body, None);
+            s.attempts += 1;
+            s.last_hello = now;
+        }
+        if handshake_due && s.attempts == 3 && now - s.last_hello >= RETRY_MS {
+            self.host.on_remote_error(id, &s.nonce, "hello_timeout");
+            s.last_hello = now;
+            s.attempts += 1;
+        }
+    }
+
+    fn tick_submissions(&mut self, id: &str, s: &mut HostSession, now: i64) {
+        let mut expired = Vec::new();
+        let mut queued: Vec<_> = self
+            .store
+            .mesh
+            .peer_outbox
+            .iter()
+            .filter(|(_, item)| item.host_id == id)
+            .collect();
+        queued.sort_by_key(|(_, item)| item.enqueue_seq);
+        for (position, (op, item)) in queued.into_iter().enumerate() {
+            if !item.timeout_reported && now - item.created_at_ms >= SUBMISSION_TIMEOUT_MS {
+                expired.push(op.clone());
+            }
+            if position == 0
+                && s.ready()
+                && (!matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
+                    || item.body["requestId"]
+                        .as_str()
+                        .is_none_or(|req| !s.unresolved_held.contains_key(req)))
+                && s.last_submit.get(op).is_none_or(|at| now - at >= RETRY_MS)
+            {
+                self.uplink(id, &s.nonce, &item.msg_type, item.body.clone(), None);
+                s.last_submit.insert(op.clone(), now);
+            }
+        }
+        if !expired.is_empty() {
+            let mut next = self.store.mesh.clone();
+            for op in &expired {
+                next.peer_outbox.get_mut(op).unwrap().timeout_reported = true;
+            }
+            let saved = self.store.save_mesh(next);
+            if saved.is_ok() {
+                for op in expired {
+                    self.host
+                        .on_remote_error(id, op.split_once('/').unwrap().1, "timeout");
+                }
+            }
+            self.report_mac_error(saved);
+        }
+    }
+
+    fn client_command(&mut self, id: &str, ty: &str, mut body: Value) -> Result<(), String> {
+        if !self.active_pair(id) {
+            return Err("unknown Mac peer".into());
+        }
+        if durable(ty) {
+            let op = body["clientMsgId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing clientMsgId")?;
+            let op = format!("{id}/{op}");
+            if let Some(held) = self.store.mesh.peer_outbox.get(&op) {
+                return if held.host_id == id && held.msg_type == ty && held.body == body {
+                    Ok(())
+                } else {
+                    Err("conflicting clientMsgId".into())
+                };
+            }
+            let mut next = self.store.mesh.clone();
+            let peer = next.peers.get_mut(id).unwrap();
+            peer.last_enqueue_seq += 1;
+            next.peer_outbox.insert(
+                op,
+                mesh::OutboundSubmission {
+                    enqueue_seq: peer.last_enqueue_seq,
+                    host_id: id.into(),
+                    msg_type: ty.into(),
+                    body,
+                    created_at_ms: self.now(),
+                    timeout_reported: false,
+                },
+            );
+            let result = self.store.save_mesh(next);
+            self.refresh_status();
+            return result;
+        }
+        let now = self.now();
+        if ty == t::WATCH_CLOSE {
+            if let Some(s) = self.host_sessions.get_mut(id) {
+                body["generation"] = s.generation.into();
+                if s.watch.as_deref() == body["agentKey"].as_str() {
+                    s.watch = None;
+                }
+                if s.ready() {
+                    let nonce = s.nonce.clone();
+                    let _ = self.uplink(id, &nonce, ty, body, None);
+                }
+            }
+            return Ok(());
+        }
+        let s = self
+            .host_sessions
+            .get_mut(id)
+            .filter(|s| s.ready())
+            .ok_or("Mac is offline or syncing")?;
+        if ty == t::WATCH_OPEN {
+            s.desktop_generation = body
+                .as_object_mut()
+                .and_then(|o| o.remove("desktopGeneration"))
+                .and_then(|n| n.as_u64());
+            s.generation += 1;
+            s.watch = body["agentKey"].as_str().map(str::to_owned);
+            s.watch_seq = 0;
+            body["generation"] = s.generation.into();
+        } else if ty == t::ASSET_GET {
+            let get: wire::AssetGet =
+                serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+            if get.from != 0 {
+                return Err("asset fetch starts at chunk zero".into());
+            }
+            s.assets.insert(
+                (get.asset_id, get.variant),
+                Fetch {
+                    requested_at: now,
+                    ..Default::default()
+                },
+            );
+            body["count"] = 1.into();
+        }
+        let nonce = s.nonce.clone();
+        self.uplink(id, &nonce, ty, body, None)
+            .then_some(())
+            .ok_or_else(|| "message could not be sent".into())
+    }
+
+    fn fetch_body(&self, id: &str, nonce: &str, request: &str, fetch: &mut Fetch) {
+        fetch.requested_at = self.now();
+        self.uplink(
+            id,
+            nonce,
+            mx::RequestBodyGet::TYPE,
+            mx::RequestBodyGet {
+                id: request.into(),
+                offset: Some(fetch.bytes.len() as u32),
+                max_chunks: Some(1),
+            }
+            .to_value(),
+            None,
+        );
+    }
+
+    fn fetch_asset(
+        &self,
+        id: &str,
+        nonce: &str,
+        asset: &(String, Option<String>),
+        fetch: &mut Fetch,
+    ) {
+        fetch.requested_at = self.now();
+        self.uplink(
+            id,
+            nonce,
+            t::ASSET_GET,
+            wire::AssetGet {
+                asset_id: asset.0.clone(),
+                from: (fetch.bytes.len() / ASSET_CHUNK_BYTES) as u64,
+                count: 1,
+                variant: asset.1.clone(),
+            }
+            .to_value(),
+            None,
+        );
+    }
+
+    fn ack_request(&self, id: &str, s: &HostSession, request: &str) {
+        let mut ack = wire::RequestAck {
+            request_id: request.to_owned(),
+        }
+        .to_value();
+        ack["receiveRev"] = s.receive_rev.into();
+        self.uplink(id, &s.nonce, t::REQUEST_ACK, ack, None);
+    }
+
+    fn query_unresolved(&self, id: &str, s: &mut HostSession, now: i64) {
+        if !s.unresolved_held.is_empty()
+            && s.last_outcome_query.is_none_or(|at| now - at >= RETRY_MS)
+        {
+            let query = mx::RequestOutcomeGet {
+                ids: s.unresolved_held.keys().cloned().collect(),
+            };
+            self.uplink(
+                id,
+                &s.nonce,
+                mx::RequestOutcomeGet::TYPE,
+                query.to_value(),
+                None,
+            );
+            s.last_outcome_query = Some(now);
+        }
+    }
+
+    pub(super) fn receive_peer_message(&mut self, id: &str, plain: Plain, blob: Option<Vec<u8>>) {
+        let Some(mut s) = self.host_sessions.remove(id) else {
+            return;
+        };
+        if s.online
+            && plain.b["macSession"].as_str() == Some(&s.nonce)
+            && s.dedup.insert(&plain.i, self.now())
+        {
+            self.apply_peer_message(id, &mut s, plain, blob);
+        }
+        self.host_sessions.insert(id.into(), s);
+    }
+
+    fn apply_peer_message(
+        &mut self,
+        id: &str,
+        s: &mut HostSession,
+        p: Plain,
+        blob: Option<Vec<u8>>,
+    ) {
+        let b = &p.b;
+        macro_rules! body {
+            ($ty:ty) => {
+                match serde_json::from_value::<$ty>(b.clone()) {
+                    Ok(v) => v,
+                    Err(_) => return,
+                }
+            };
+        }
+        let reply = || RemoteReply {
+            origin: id,
+            message_type: &p.t,
+            body: b,
+        };
+        if p.t == t::ERROR && b["code"] == "hello_required" {
+            s.reset();
+            s.epoch = b["epoch"].as_str().map(str::to_owned);
+            return;
+        }
+        if p.t == t::HELLO_ACK {
+            let ack = body!(wire::HelloAck);
+            if ack.nonce == s.nonce && s.epoch.as_ref().is_none_or(|e| *e == ack.epoch) {
+                self.host.on_remote_hello(&self.store.mesh.peers[id], &ack);
+                s.epoch = Some(ack.epoch);
+                s.acked = true;
+                s.alert_after = b["alertAfterSecs"].as_u64().unwrap_or(60);
+            }
+            return;
+        }
+        if !s.acked {
+            return;
+        }
+        let paused = self.store.mesh.peers[id].receive_paused;
+        if matches!(
+            p.t.as_str(),
+            t::REQUEST_NEW | t::REQUEST_FULL | t::INBOX_SNAPSHOT
+        ) && b["receiveRev"].as_u64().unwrap_or(0) != s.receive_rev
+        {
+            return;
+        }
+        match p.t.as_str() {
+            t::INBOX_SNAPSHOT => self.receive_snapshot(id, s, body!(wire::InboxSnapshot), paused),
+            t::REQUEST_NEW | t::REQUEST_FULL => self.receive_request_view(id, s, &p, paused),
+            mx::RequestBodyChunk::TYPE => {
+                self.receive_body_chunk(id, s, body!(mx::RequestBodyChunk), blob)
+            }
+            t::REQUEST_RESOLVED => {
+                let r = body!(wire::RequestResolved);
+                if !self.next_rev(id, &s.nonce, "inbox", &mut s.inbox_rev, b) {
+                    return;
+                }
+                s.unresolved_held.remove(&r.request_id);
+                s.held.remove(&r.request_id);
+                s.bodies.remove(&r.request_id);
+                self.authoritative_resolution(
+                    id,
+                    s,
+                    &wire::ResolvedOutcome {
+                        this_desktop_won: b["thisDesktopWon"].as_bool(),
+                        id: r.request_id,
+                        how: r.how,
+                        by: r.by,
+                        cancel_reason: r.cancel_reason,
+                        resolved_at_ms: p.ts,
+                    },
+                );
+            }
+            mx::RequestOutcomeReply::TYPE => {
+                for o in body!(mx::RequestOutcomeReply).outcomes {
+                    s.unresolved_held.remove(&o.id);
+                    s.held.remove(&o.id);
+                    s.bodies.remove(&o.id);
+                    self.authoritative_resolution(id, s, &o);
+                }
+            }
+            t::AGENTS_SNAPSHOT => {
+                let snap = body!(wire::AgentsSnapshot);
+                if Some(&snap.epoch) != s.epoch.as_ref()
+                    || s.agents_rev.is_some_and(|r| r > snap.rev)
+                {
+                    return;
+                }
+                s.agents_rev = Some(snap.rev);
+                s.agents = snap
+                    .agents
+                    .into_iter()
+                    .map(|a| (a.key.clone(), a))
+                    .collect();
+                self.host
+                    .on_remote_agents(id, &s.agents.values().cloned().collect::<Vec<_>>());
+            }
+            t::AGENTS_DELTA => {
+                let d = body!(wire::AgentsDelta);
+                if !self.next_rev(id, &s.nonce, "agents", &mut s.agents_rev, b) {
+                    return;
+                }
+                for key in d.remove {
+                    s.agents.remove(&key);
+                }
+                for a in d.upsert {
+                    s.agents.insert(a.key.clone(), a);
+                }
+                self.host
+                    .on_remote_agents(id, &s.agents.values().cloned().collect::<Vec<_>>());
+            }
+            t::WATCH_FRAME | t::WATCH_CLOSED => {
+                if b["generation"].as_u64() != Some(s.generation)
+                    || s.watch.is_none()
+                    || b["agentKey"].as_str() != s.watch.as_deref()
+                {
+                    return;
+                }
+                if p.t == t::WATCH_CLOSED {
+                    s.watch = None;
+                } else {
+                    let seq = b["seq"].as_u64().unwrap_or(0);
+                    if seq <= s.watch_seq {
+                        return;
+                    }
+                    s.watch_seq = seq;
+                }
+                if let Some(generation) = s.desktop_generation {
+                    let mut body = b.clone();
+                    body["generation"] = generation.into();
+                    self.host.on_remote_watch(RemoteReply {
+                        body: &body,
+                        ..reply()
+                    });
+                } else {
+                    self.host.on_remote_watch(reply());
+                }
+            }
+            mx::TranscriptPage::TYPE => self
+                .host
+                .on_remote_transcript(id, &body!(mx::TranscriptPage)),
+            t::ANSWER_ACK | t::CONFIRM_ACK => self.host.on_remote_submit_ack(reply()),
+            t::AWAY_STATE => {
+                let state = body!(wire::AwayState);
+                if s.away_rev.is_none_or(|rev| state.rev >= rev) {
+                    s.away_rev = Some(state.rev);
+                    self.host.on_remote_away(id, &state);
+                }
+                if let Some(op) = b["clientMsgId"].as_str() {
+                    self.host.on_remote_submit_ack(reply());
+                    if let Some(reason) = b["error"].as_str() {
+                        self.host.on_remote_error(id, op, reason);
+                    }
+                }
+            }
+            t::TASK_OPTIONS | t::TASK_SKILLS | t::TASK_TODOS | t::TASK_STATUS => {
+                self.host.on_remote_task_result(reply())
+            }
+            t::TODO_ACK | t::TODO_CHANGED | t::TODO_LIST | t::TODO_PROJECTS => {
+                self.host.on_remote_todos(reply())
+            }
+            t::INTERJECT_ACK | t::INTERJECT_CONSUMED | t::INTERJECT_STATE => {
+                self.host.on_remote_interject(reply())
+            }
+            t::UPLOAD_ACK => self.host.on_remote_upload(reply()),
+            t::ASSET_CHUNK => {
+                let h = body!(wire::AssetChunk);
+                self.receive_asset(id, s, h, b["requestedVariant"].as_str(), blob);
+            }
+            t::ASSET_ERROR => {
+                let e = body!(wire::AssetError);
+                s.assets.remove(&(
+                    e.asset_id.clone(),
+                    b["requestedVariant"].as_str().map(str::to_owned),
+                ));
+                self.host.on_remote_error(id, &e.asset_id, &e.reason);
+            }
+            t::ERROR => {
+                let e = body!(wire::ErrorBody);
+                if e.code == "not_found"
+                    && s.bodies.remove(&e.reference).is_some()
+                    && s.held.remove(&e.reference)
+                {
+                    s.unresolved_held
+                        .entry(e.reference.clone())
+                        .or_insert_with(|| self.now());
+                    self.query_unresolved(id, s, self.now());
+                }
+                self.host.on_remote_error(id, &e.reference, &e.code);
+            }
+            _ => {}
+        }
+        let Some(op) = b["clientMsgId"].as_str() else {
+            return;
+        };
+        let op = format!("{id}/{op}");
+        let Some(item) = self
+            .store
+            .mesh
+            .peer_outbox
+            .get(&op)
+            .filter(|item| item.host_id == id)
+        else {
+            return;
+        };
+        if p.t == t::TASK_STATUS && matches!(b["stage"].as_str(), Some("accepted" | "launching")) {
+            return;
+        }
+        if matches!(p.t.as_str(), t::ANSWER_ACK | t::CONFIRM_ACK) && b["status"] == "unresolved" {
+            if let Some(request) = b["requestId"].as_str() {
+                s.pending_at_origin.remove(request);
+                if s.held.contains(request) || s.unresolved_held.contains_key(request) {
+                    s.unresolved_held.insert(request.into(), self.now());
+                    return;
+                }
+            }
+        }
+        if matches!(
+            (item.msg_type.as_str(), p.t.as_str()),
+            (t::ANSWER_SUBMIT, t::ANSWER_ACK)
+                | (t::CONFIRM_DECIDE, t::CONFIRM_ACK)
+                | (t::TODO_OP, t::TODO_ACK)
+                | (t::INTERJECT_SEND, t::INTERJECT_ACK)
+                | (t::AWAY_SET, t::AWAY_STATE)
+                | (t::TASK_CREATE, t::TASK_STATUS)
+        ) {
+            let mut next = self.store.mesh.clone();
+            next.peer_outbox.remove(&op);
+            let saved = self.store.save_mesh(next);
+            self.report_mac_error(saved);
+            self.refresh_status();
+            s.last_submit.remove(&op);
+        }
+    }
+
+    fn authoritative_resolution(
+        &mut self,
+        host: &str,
+        s: &mut HostSession,
+        outcome: &wire::ResolvedOutcome,
+    ) {
+        s.pending_at_origin.remove(&outcome.id);
+        if self
+            .store
+            .mesh
+            .peer_outbox
+            .values()
+            .any(|op| op.host_id == host && op.body["requestId"] == outcome.id)
+        {
+            let mut next = self.store.mesh.clone();
+            next.peer_outbox
+                .retain(|_, op| op.host_id != host || op.body["requestId"] != outcome.id);
+            let result = self.store.save_mesh(next);
+            self.report_mac_error(result);
+            self.refresh_status();
+        }
+        self.host.on_remote_resolved(host, outcome);
+    }
+
+    fn receive_snapshot(
+        &mut self,
+        id: &str,
+        s: &mut HostSession,
+        snap: wire::InboxSnapshot,
+        paused: bool,
+    ) {
+        if Some(&snap.epoch) != s.epoch.as_ref() || s.inbox_rev.is_some_and(|rev| rev > snap.rev) {
+            return;
+        }
+        let was_ready = s.ready();
+        s.inbox_rev = Some(snap.rev);
+        s.pending_at_origin = snap.items.iter().map(|i| i.id.clone()).collect();
+        s.synced_receive_rev = Some(s.receive_rev);
+        for o in &snap.resolved_outcomes {
+            s.unresolved_held.remove(&o.id);
+            s.held.remove(&o.id);
+            self.authoritative_resolution(id, s, o);
+        }
+        if !paused {
+            let current: BTreeSet<_> = snap
+                .items
+                .iter()
+                .take(MAX_PENDING_PER_PEER)
+                .map(|r| r.id.clone())
+                .collect();
+            let now = self.now();
+            for missing in s.held.difference(&current) {
+                s.unresolved_held.entry(missing.clone()).or_insert(now);
+            }
+            for req in self
+                .store
+                .mesh
+                .peer_outbox
+                .values()
+                .filter(|item| {
+                    item.host_id == id
+                        && matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
+                })
+                .filter_map(|item| item.body["requestId"].as_str())
+                .filter(|req| !current.contains(*req))
+            {
+                s.unresolved_held.entry(req.to_owned()).or_insert(now);
+            }
+            s.unresolved_held.retain(|key, _| !current.contains(key));
+            self.query_unresolved(id, s, now);
+            s.held = current;
+            s.bodies.retain(|key, _| s.held.contains(key));
+            for item in snap.items.iter().take(MAX_PENDING_PER_PEER) {
+                if !self.host.on_remote_upsert(id, item, true) {
+                    s.held.remove(&item.id);
+                    continue;
+                }
+                self.ack_request(id, s, &item.id);
+                s.bodies.entry(item.id.clone()).or_default().requested_at = self.now();
+                self.uplink(
+                    id,
+                    &s.nonce,
+                    t::REQUEST_GET,
+                    wire::RequestGet {
+                        request_id: item.id.clone(),
+                    }
+                    .to_value(),
+                    None,
+                );
+            }
+        }
+        self.host.on_remote_snapshot(id, &snap);
+        if !was_ready {
+            self.host.on_remote_connection(id, true);
+            if let Some(key) = &s.watch {
+                s.generation += 1;
+                s.watch_seq = 0;
+                self.uplink(
+                    id,
+                    &s.nonce,
+                    t::WATCH_OPEN,
+                    serde_json::json!({"agentKey":key,"generation":s.generation}),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn receive_request_view(&self, id: &str, s: &mut HostSession, p: &Plain, paused: bool) {
+        let b = &p.b;
+        if paused {
+            return;
+        }
+        if p.t == t::REQUEST_NEW && !self.next_rev(id, &s.nonce, "inbox", &mut s.inbox_rev, b) {
+            return;
+        }
+        let full = b["full"].as_bool().unwrap_or(true);
+        let Some(request) = b
+            .get("request")
+            .and_then(|v| serde_json::from_value::<RequestView>(v.clone()).ok())
+        else {
+            return;
+        };
+        if p.t == t::REQUEST_NEW {
+            s.pending_at_origin.insert(request.id.clone());
+            if s.held.len() >= MAX_PENDING_PER_PEER && !s.held.contains(&request.id) {
+                return;
+            }
+            s.held.insert(request.id.clone());
+            let summary = b
+                .get("summary")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_else(|| {
+                    requests::summarize(
+                        &request,
+                        serde_json::to_vec(&request).unwrap().len() as u64,
+                    )
+                });
+            s.unresolved_held.remove(&request.id);
+            if !self.host.on_remote_upsert(id, &summary, false) {
+                s.held.remove(&request.id);
+                return;
+            }
+            self.ack_request(id, s, &request.id);
+        } else if !s.held.contains(&request.id) {
+            return;
+        }
+        if let Some(binding) = b
+            .get("draftBinding")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            self.host.on_remote_draft_binding(id, &request.id, binding);
+        }
+        if full {
+            s.bodies.remove(&request.id);
+            self.host.on_remote_body_ready(id, &request);
+        } else {
+            self.fetch_body(
+                id,
+                &s.nonce,
+                &request.id,
+                s.bodies.entry(request.id.clone()).or_default(),
+            );
+        }
+    }
+
+    fn receive_body_chunk(
+        &self,
+        id: &str,
+        s: &mut HostSession,
+        header: mx::RequestBodyChunk,
+        blob: Option<Vec<u8>>,
+    ) {
+        let Some(bytes) = blob else {
+            return;
+        };
+        let Some(fetch) = s.bodies.get(&header.id) else {
+            return;
+        };
+        let total = header.total_bytes as usize;
+        let offset = header.offset as usize;
+        // Reserve each announced body once across all Origins. The current session is
+        // temporarily outside host_sessions while its packet is being dispatched.
+        if fetch.total.is_none() {
+            let reserved: usize = self
+                .host_sessions
+                .values()
+                .chain(std::iter::once(&*s))
+                .flat_map(|session| session.bodies.values())
+                .filter_map(|f| f.total)
+                .sum();
+            if total > MAX_MAC_BODY_BYTES || total > BODY_BUDGET_BYTES.saturating_sub(reserved) {
+                s.bodies.remove(&header.id);
+                self.host.on_remote_error(id, &header.id, "body_too_large");
+                return;
+            }
+        }
+        if bytes.is_empty()
+            || offset > total
+            || bytes.len() > total.saturating_sub(offset)
+            || fetch.total.is_some_and(|t| t != total)
+            || fetch
+                .sha256
+                .as_ref()
+                .is_some_and(|hash| hash != &header.sha256)
+        {
+            s.bodies.remove(&header.id);
+            self.host.on_remote_error(id, &header.id, "invalid_body");
+            return;
+        }
+        if fetch.bytes.len() != offset {
+            return;
+        }
+        let fetch = s.bodies.get_mut(&header.id).unwrap();
+        if fetch.total.is_none() {
+            fetch.bytes.reserve_exact(total);
+        }
+        fetch.total = Some(total);
+        fetch.sha256 = Some(header.sha256.clone());
+        fetch.bytes.extend(bytes);
+        if fetch.bytes.len() < total {
+            self.fetch_body(id, &s.nonce, &header.id, fetch);
+            return;
+        }
+        let fetch = s.bodies.remove(&header.id).unwrap();
+        if crypto::sha256_hex(&fetch.bytes) == header.sha256 {
+            if let Ok(view) = serde_json::from_slice::<RequestView>(&fetch.bytes) {
+                if view.id == header.id {
+                    self.host.on_remote_body_ready(id, &view);
+                    return;
+                }
+            }
+        }
+        self.host.on_remote_error(id, &header.id, "invalid_body");
+    }
+
+    fn receive_asset(
+        &self,
+        id: &str,
+        s: &mut HostSession,
+        h: wire::AssetChunk,
+        requested: Option<&str>,
+        blob: Option<Vec<u8>>,
+    ) {
+        let key = (h.asset_id.clone(), requested.map(str::to_owned));
+        let Some(f) = s.assets.get_mut(&key) else {
+            return;
+        };
+        let Some(bytes) = blob.or_else(|| crypto::b64u_decode(&h.data)) else {
+            return;
+        };
+        let expected = f.bytes.len();
+        if h.index != (expected / ASSET_CHUNK_BYTES) as u64 {
+            return;
+        }
+        let size = h.size as usize;
+        if h.size > wire::MAX_ASSET_BYTES
+            || h.total != size.div_ceil(ASSET_CHUNK_BYTES).max(1) as u64
+            || bytes.len() != ASSET_CHUNK_BYTES.min(size.saturating_sub(expected))
+            || f.total.is_some_and(|t| t != size)
+        {
+            s.assets.remove(&key);
+            self.host.on_remote_error(id, &h.asset_id, "invalid_asset");
+            return;
+        }
+        f.total = Some(size);
+        if h.index == 0 {
+            f.sha256 = h.sha256;
+        }
+        f.bytes.extend(bytes);
+        if f.bytes.len() < size {
+            self.fetch_asset(id, &s.nonce, &key, f);
+            return;
+        }
+        let f = s.assets.remove(&key).unwrap();
+        if f.sha256.as_deref() == Some(&crypto::sha256_hex(&f.bytes)) {
+            self.host.on_remote_asset_ready(
+                id,
+                &h.asset_id,
+                requested,
+                h.variant.as_deref(),
+                &f.bytes,
+            );
+        } else {
+            self.host.on_remote_error(id, &h.asset_id, "invalid_asset");
+        }
+    }
+
+    fn next_rev(
+        &self,
+        id: &str,
+        nonce: &str,
+        stream: &str,
+        rev: &mut Option<u64>,
+        b: &Value,
+    ) -> bool {
+        let Some(next) = b["rev"].as_u64() else {
+            return false;
+        };
+        if rev.is_some_and(|r| next <= r) {
+            return false;
+        }
+        if !rev.is_some_and(|r| r.checked_add(1) == Some(next)) {
+            self.uplink(
+                id,
+                nonce,
+                t::RESYNC,
+                wire::Resync {
+                    stream: stream.into(),
+                }
+                .to_value(),
+                None,
+            );
+            return false;
+        }
+        *rev = Some(next);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ios::gateway::testkit::Fixture;
+
+    #[tokio::test(start_paused = true)]
+    async fn body_budget_rejects_oversize_overflow_and_overcommit_across_origins() {
+        let fixture = Fixture::new().await;
+        let (done, wait) = oneshot::channel();
+        fixture
+            .gateway
+            .cmd
+            .send(Cmd::Run(Box::new(move |actor| {
+                let mut a = HostSession::default();
+                let mut b = HostSession::default();
+                let chunk = |actor: &Actor,
+                             session: &mut HostSession,
+                             id: &str,
+                             size: usize,
+                             offset: u32| {
+                    session.bodies.entry(id.into()).or_default();
+                    actor.receive_body_chunk(
+                        "test",
+                        session,
+                        mx::RequestBodyChunk {
+                            id: id.into(),
+                            total_bytes: size as u32,
+                            offset,
+                            sha256: "digest".into(),
+                        },
+                        Some(vec![1; 16]),
+                    );
+                };
+                chunk(actor, &mut a, "large", MAX_MAC_BODY_BYTES + 1, 0);
+                chunk(actor, &mut a, "overflow", MAX_MAC_BODY_BYTES, u32::MAX);
+                assert!(a.bodies.is_empty());
+                for id in ["one", "two", "three"] {
+                    chunk(actor, &mut a, id, MAX_MAC_BODY_BYTES, 0);
+                }
+                assert_eq!(a.bodies.len(), 3);
+                actor.host_sessions.insert("first".into(), a);
+                chunk(
+                    actor,
+                    &mut b,
+                    "final",
+                    BODY_BUDGET_BYTES - 3 * MAX_MAC_BODY_BYTES,
+                    0,
+                );
+                chunk(actor, &mut b, "over-budget", 32, 0);
+                assert!(b.bodies.contains_key("final"));
+                assert!(!b.bodies.contains_key("over-budget"));
+                actor.host_sessions.remove("first");
+                chunk(actor, &mut b, "new", MAX_MAC_BODY_BYTES, 0);
+                assert_eq!(b.bodies["new"].bytes.len(), 16);
+                done.send(()).unwrap();
+            })))
+            .unwrap();
+        wait.await.unwrap();
+        let errors = fixture.host.remote_values("error");
+        assert_eq!(errors.len(), 3);
+        for (id, error) in [
+            ("large", "body_too_large"),
+            ("over-budget", "body_too_large"),
+            ("overflow", "invalid_body"),
+        ] {
+            assert!(errors.iter().any(|e| e["op"] == id && e["reason"] == error));
+        }
+    }
+}

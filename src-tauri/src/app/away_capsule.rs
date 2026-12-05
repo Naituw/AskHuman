@@ -316,7 +316,22 @@ mod window {
             return None;
         }
         let data = state.data.lock().unwrap();
-        view_model(data.away.as_ref()?, &data.agents)
+        let mut view = view_model(data.away.as_ref()?, &data.agents)?;
+        let is_unpaused_remote = |r: &ipc::PendingRequestInfo| {
+            r.host_id.as_deref().is_some_and(|hid| {
+                !data
+                    .mac_peers
+                    .iter()
+                    .any(|m| m.host_id == hid && m.receive_paused)
+            })
+        };
+        let remote_waiting = data
+            .pending_requests
+            .iter()
+            .filter(|r| is_unpaused_remote(r))
+            .count() as u32;
+        view.waiting = view.waiting.saturating_add(remote_waiting);
+        Some(view)
     }
 
     /// Whether away mode is on at all (global or any session), the welcome watch's input.
@@ -531,9 +546,18 @@ mod window {
         };
         let request_id = {
             let data = state.data.lock().unwrap();
+            let is_unpaused_remote = |r: &ipc::PendingRequestInfo| {
+                r.host_id.as_deref().is_some_and(|hid| {
+                    !data
+                        .mac_peers
+                        .iter()
+                        .any(|m| m.host_id == hid && m.receive_paused)
+                })
+            };
             data.pending_requests
                 .iter()
                 .find(|r| r.escalated)
+                .or_else(|| data.pending_requests.iter().find(|r| is_unpaused_remote(r)))
                 .or_else(|| data.pending_requests.first())
                 .map(|r| r.id.clone())
         };
@@ -612,6 +636,7 @@ mod tests {
     fn global(replies: &[(&str, u32)], total: u32) -> AwaySnapshot {
         AwaySnapshot {
             global: Some(GlobalView {
+                mute_all: false,
                 since_ms: 1_000,
                 note: Some("not prod".into()),
                 replies: total,

@@ -18,7 +18,7 @@ use std::time::Duration;
 pub const VERSION: u32 = 1;
 const SCHEMA_VERSION: u32 = 5;
 pub fn capabilities() -> Value {
-    serde_json::json!({"recovery":VERSION, "minSchema":1, "maxSchema":SCHEMA_VERSION})
+    serde_json::json!({"recovery":VERSION, "minSchema":1, "maxSchema":SCHEMA_VERSION,"desktopProtocol":crate::ipc::PROTOCOL_VERSION,"multiplexCheckpoint":1})
 }
 static DAEMON_GENERATION: AtomicUsize = AtomicUsize::new(0);
 static DAEMON_PROCESS: AtomicBool = AtomicBool::new(false);
@@ -137,6 +137,14 @@ pub enum ClientOperation {
         pid: u32,
         request_id: Option<String>,
     },
+    PopupHostV7 {
+        desktop_protocol: u32,
+        token: String,
+        pid: u32,
+        known_ids: Vec<String>,
+        known_refs: Vec<crate::ipc::PopupRef>,
+        pending_ids: Vec<String>,
+    },
     PopupHost {
         token: String,
         pid: u32,
@@ -220,6 +228,8 @@ pub struct ProcessCall {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Receipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner_device: Option<crate::history::WinnerDevice>,
     pub phone_id: String,
     pub client_msg_id: String,
     pub hash: String,
@@ -1268,6 +1278,7 @@ mod tests {
         let path = dir.path().join("requests.sqlite3");
         let request = make_request();
         let receipt = Receipt {
+            winner_device: None,
             phone_id: "phone".into(),
             client_msg_id: "message".into(),
             hash: "body".into(),

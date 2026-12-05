@@ -17,8 +17,29 @@ export function compareInboxPosition(aSequence: number, aId: string, bSequence: 
   }
   return aId.length - bId.length;
 }
+export function originHostKey(request: PopupInboxRequest): string {
+  return request.origin?.kind === "remote" ? request.origin.hostId : "local";
+}
+export function originHostName(request: PopupInboxRequest): string | null {
+  return request.origin?.kind === "remote" ? request.origin.hostName || request.origin.hostId : null;
+}
+export function displayProjectName(request: PopupInboxRequest): string | null {
+  return request.origin?.kind === "remote" && request.origin.displayProject
+    ? request.origin.displayProject
+    : null;
+}
 export function compareInboxRequests(a: Queued & { sequence: number }, b: Queued & { sequence: number }): number {
   return compareInboxPosition(a.sequence, a.requestId, b.sequence, b.requestId);
+}
+export function compareSessionRequests(a: PopupInboxRequest, b: PopupInboxRequest): number {
+  if (originHostKey(a) === originHostKey(b)) {
+    const aSeq = a.origin?.kind === "remote" && a.origin.originSequence != null ? a.origin.originSequence : a.sequence;
+    const bSeq = b.origin?.kind === "remote" && b.origin.originSequence != null ? b.origin.originSequence : b.sequence;
+    const aId = a.origin?.kind === "remote" ? a.origin.originRequestId : a.requestId;
+    const bId = b.origin?.kind === "remote" ? b.origin.originRequestId : b.requestId;
+    return compareInboxPosition(aSeq, aId, bSeq, bId);
+  }
+  return compareInboxRequests(a, b);
 }
 export function inboxGroups<T extends Queued>(requests: readonly T[], order: readonly string[], compare: (a: T, b: T) => number) {
   return order.map(path => ({ path, requests: requests.filter(r => r.project === path).sort(compare) }))

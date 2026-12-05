@@ -1,0 +1,27 @@
+{
+  "inviterPrivate": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "joinerPrivate": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "joinerId": "3qjxfkln6hdpmcvbtzaswe4r5y",
+  "joinerPublic": "NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ",
+  "shared": "lmOqHal-hIqRSkNtBBY9-7iRePEH8bW3ftOFQgM4KFQ",
+  "invite": {
+    "v": 1,
+    "m": "mfx2c3rhs6kq7tw4dnb5vypa2e",
+    "mn": "Home Mac",
+    "t": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ts": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "ek": "j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8",
+    "x": 1800086400,
+    "bf": "MkFEBLcXa1o"
+  },
+  "code": "ahmac1.eyJ2IjoxLCJtIjoibWZ4MmMzcmhzNmtxN3R3NGRuYjV2eXBhMmUiLCJtbiI6IkhvbWUgTWFjIiwidCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwidHMiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4IiwiZWsiOiJqMERGcmJhUEpXSks1YklVNm5aNmJzbE5ncDA5ZTE0YTBicHZQaUU0S0Y4IiwieCI6MTgwMDA4NjQwMCwiYmYiOiJNa0ZFQkxjWGExbyJ9",
+  "claimId": "3t5VXQkkNOk",
+  "keys": [
+    "iYUxhThxaBy5bsSS2lPuIuqXhv-iq_37pRl-FyNVRco",
+    "PRmLDOXrqwhv7Msu_GFEVSSVtVGSc-Re2mgwfuDLnSE",
+    "eH9SGsDhUMuKD_JngBHQgyJPnFKhYckmPZIcF0J8L5M",
+    "cd7ba1Z_lZC2cgWOyY-Z0vs8iEN7BocOgYXnbp5fjW4",
+    "C1tvSM8KugKrnM91GY0YTmXDe4xIKjhnTd2A__Jsalc"
+  ],
+  "sas": "794020"
+}

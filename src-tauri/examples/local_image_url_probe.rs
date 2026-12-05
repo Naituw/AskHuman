@@ -77,6 +77,16 @@ fn report_results(app: tauri::AppHandle, results: serde_json::Value) {
     let _ = std::io::Write::flush(&mut std::io::stdout());
     std::process::exit(if passed { 0 } else { 1 });
 }
+#[tauri::command]
+async fn local_image_prepare(
+    window: tauri::Webview,
+    registry: tauri::State<'_, local_image::Registry>,
+    scope: String,
+    path: String,
+) -> Result<local_image::Prepared, String> {
+    local_image::prepare_for_window(window, registry, scope, path).await
+}
+
 fn main() {
     let fixtures = tempfile::tempdir().unwrap();
     let path = std::env::args()
@@ -180,7 +190,7 @@ main().catch(error=>invoke('report_results',{results:{error:String(error)}}));
             generated_image,
             resource_status,
             local_image::local_image_create_scope,
-            local_image::local_image_prepare,
+            local_image_prepare,
             local_image::local_image_release_scope,
             local_image::local_image_release_asset
         ])

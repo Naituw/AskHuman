@@ -56,6 +56,9 @@ pub struct PopupInit {
     /// 提问创建时刻（epoch 毫秒）：弹窗据此显示相对时间（几秒/分钟/小时前），超过一天显示绝对时间。
     /// 0 表示未知（非弹窗窗口）。
     created_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<crate::ipc::PopupOrigin>,
+    kind: crate::ipc::PopupRequestKind,
 }
 
 #[tauri::command]
@@ -71,6 +74,17 @@ pub fn popup_init(
                 .ok_or("shared popup requires a request ID")?,
         )?;
         let cfg = AppConfig::load_without_secrets();
+        let project_name = match show.origin.as_ref() {
+            Some(crate::ipc::PopupOrigin::Remote(origin)) if !origin.display_project.is_empty() => {
+                origin.display_project.clone()
+            }
+            _ => crate::project::display_name(&show.project),
+        };
+        let language = if show.lang.is_empty() {
+            cfg.general.language.clone()
+        } else {
+            show.lang
+        };
         return Ok(PopupInit {
             caller_cwd: show.caller_cwd,
             interaction: Some(show.interaction),
@@ -78,14 +92,14 @@ pub fn popup_init(
             theme: theme_str(cfg.general.theme),
             always_on_top: cfg.general.always_on_top,
             source_name: show.source,
-            project_name: crate::project::display_name(&show.project),
+            project_name,
             project: show.project,
             agent_kind: show.agent_kind,
             agent_pid: show.agent_pid,
             agent_console_session_id: show.agent_console_session_id,
             agent_session_id: show.agent_session_id,
             agent_session_title: show.agent_session_title,
-            language: show.lang,
+            language,
             speech_language: cfg.general.speech_language.clone(),
             speech_shortcut: cfg.general.speech_shortcut.clone(),
             popup_submit_key: cfg.general.popup_submit_key.as_str().into(),
@@ -94,6 +108,8 @@ pub fn popup_init(
             perf_autodismiss: show.perf_autodismiss,
             warm: true,
             created_at_ms: show.created_at_ms,
+            origin: show.origin,
+            kind: show.kind,
         });
     }
     // 方案6 预热弹窗：内容来自领用槽（`WarmPopup.show`）——`Some`=已领用、`None`=待命（request 返回 null，
@@ -199,6 +215,8 @@ pub fn popup_init(
         perf_autodismiss: crate::perf::autodismiss(),
         warm,
         created_at_ms,
+        origin: None,
+        kind: crate::ipc::PopupRequestKind::Ask,
     })
 }
 
@@ -1414,6 +1432,13 @@ pub fn open_new_task(
 }
 
 #[tauri::command]
+pub async fn open_target_window(target: crate::gui_host::TargetWindow) -> Result<(), String> {
+    crate::gui_host::open_target(target)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn open_fork_task(app: AppHandle, session: String) -> Result<(), String> {
     let session = session.trim();
     if session.is_empty() {
@@ -1537,10 +1562,71 @@ pub fn confirm_popup_ready(app: AppHandle, request_id: Option<String>) -> Result
 /// Turn global away mode off: the escalation banner's button and the quick-reply menu's
 /// "end away mode" entry (docs/specs/special-replies.md D21).
 #[tauri::command]
-pub async fn away_end() -> Result<(), String> {
+pub async fn away_end(host_id: Option<String>) -> Result<(), String> {
+    if let Some(host) = host_id.filter(|h| !h.is_empty() && h != "local") {
+        let results = crate::client::target_away_op(
+            crate::ipc::AwayScope::Host(host.clone()),
+            crate::daemon::away::AwayOp::End,
+        )
+        .await?;
+        return match results.get(&host) {
+            Some(crate::ipc::AwayResult::Applied(_)) => Ok(()),
+            Some(crate::ipc::AwayResult::Offline) | None => Err("Origin is offline".into()),
+            Some(crate::ipc::AwayResult::Failed(reason)) => Err(reason.clone()),
+        };
+    }
     crate::client::away_op(crate::daemon::away::AwayOp::End)
         .await
         .map(|_| ())
+}
+
+#[tauri::command]
+pub fn popup_remote_seen(app: AppHandle, request_id: String) -> Result<(), String> {
+    app.try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .remote_seen(&request_id)
+}
+
+#[tauri::command]
+pub fn popup_remote_retry_body(
+    app: AppHandle,
+    request_id: String,
+    generation: u64,
+) -> Result<(), String> {
+    app.try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .remote_retry_body(&request_id, generation)
+}
+
+#[tauri::command]
+pub async fn popup_remote_todos_get(
+    app: AppHandle,
+    request_id: String,
+) -> Result<serde_json::Value, String> {
+    let inbox = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    inbox.remote_todos_get(&request_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn popup_remote_todo_op(
+    app: AppHandle,
+    request_id: String,
+    op: String,
+    todo_id: Option<String>,
+    text: Option<String>,
+    auto: Option<bool>,
+    order: Option<Vec<String>>,
+    client_msg_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let inbox = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    inbox
+        .remote_todo_op(&request_id, op, todo_id, text, auto, order, client_msg_id)
+        .await
 }
 
 /// Any away-mode operation from a window (console banner and per-session menu, desktop capsule):
@@ -1591,6 +1677,29 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
     if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
         let id = request_id.ok_or("shared cancellation requires a request ID")?;
         let show = inbox.request(&id)?;
+        if let Some(request) = show
+            .remote_ref()
+            .filter(|_| show.interaction.confirm().is_some())
+        {
+            let submission = crate::ios::wire::ConfirmDecide {
+                client_msg_id: uuid::Uuid::new_v4().to_string(),
+                request_id: request.origin_request_id.clone(),
+                wire_index: None,
+                dismiss: true,
+                input: None,
+            };
+            return inbox
+                .submit(
+                    &id,
+                    crate::ipc::ClientMsg::DesktopV7(Box::new(
+                        crate::ipc::DesktopOp::PopupConfirm {
+                            request,
+                            submission,
+                        },
+                    )),
+                )
+                .await;
+        }
         let message = match show.interaction {
             InteractionRequest::Ask(_) => crate::ipc::ClientMsg::Answer {
                 request_id: id.clone(),
@@ -1623,9 +1732,36 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
 
 // ===== 文件附件：打开 / 预览 / 缩略图 =====
 
+#[tauri::command]
+pub async fn local_image_prepare(
+    window: tauri::Webview,
+    registry: tauri::State<'_, crate::local_image::Registry>,
+    scope: String,
+    path: String,
+    request_id: Option<String>,
+) -> Result<crate::local_image::Prepared, String> {
+    crate::app::attachment_owner::allow_local_files(
+        tauri::Manager::app_handle(&window),
+        window.label(),
+        request_id.as_deref(),
+    )?;
+    crate::local_image::prepare_for_window(window, registry, scope, path).await
+}
+
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
 #[tauri::command]
-pub fn open_path(path: String) -> Result<(), String> {
+pub fn open_path(
+    window: tauri::Window,
+    path: String,
+    request_id: Option<String>,
+) -> Result<(), String> {
+    if !tauri::Url::parse(&path).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto")) {
+        crate::app::attachment_owner::allow_local_files(
+            window.app_handle(),
+            window.label(),
+            request_id.as_deref(),
+        )?;
+    }
     open_with_system(&path)
 }
 
@@ -1825,11 +1961,44 @@ pub async fn popup_preview_read(
     index: usize,
     generation: u64,
 ) -> Result<crate::attachment_preview::Loaded, String> {
-    let path = crate::app::attachment_owner::file(&window, &request_id, index, true)?.path;
+    let remote = crate::app::attachment_owner::is_remote(&window, &request_id);
+    if remote {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        if !inbox.active(&request_id) {
+            return Err("Popup request is not active".into());
+        }
+    }
     let epoch = window
         .app_handle()
         .state::<crate::attachment_preview::ReadGeneration>();
     epoch.invalidate(&request_id, generation);
+    // Download remote attachments BEFORE acquiring a local reader permit so slow network
+    // transfers never stall local attachment previews.
+    let path = if remote {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        if !inbox.active(&request_id) {
+            return Err("Popup request is not active".into());
+        }
+        if !epoch.current(&request_id, generation) {
+            return Err("stale attachment read".into());
+        }
+        let file = inbox
+            .resolve_remote_preview_file(&request_id, index, generation, None)
+            .await?;
+        if !inbox.active(&request_id) || !epoch.current(&request_id, generation) {
+            inbox.cancel_remote_read(&request_id, generation);
+            return Err("stale attachment read".into());
+        }
+        file.path
+    } else {
+        crate::app::attachment_owner::file(&window, &request_id, index, true)?.path
+    };
     static READERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
     let permit = READERS
@@ -1838,7 +2007,7 @@ pub async fn popup_preview_read(
         .acquire_owned()
         .await
         .map_err(|e| e.to_string())?;
-    crate::app::attachment_owner::file(&window, &request_id, index, true)?;
+    crate::app::attachment_owner::preview_file(&window, &request_id, index, true)?;
     if !epoch.current(&request_id, generation) {
         return Err("stale attachment read".into());
     }
@@ -1857,7 +2026,7 @@ pub async fn popup_preview_read(
     })
     .await
     .map_err(|e| e.to_string())?;
-    let current = crate::app::attachment_owner::file(&window, &request_id, index, true);
+    let current = crate::app::attachment_owner::preview_file(&window, &request_id, index, true);
     if current.is_err()
         || !epoch.current(&request_id, generation)
         || window
@@ -1934,7 +2103,8 @@ pub async fn popup_preview_native(
                         bare_enter,
                     );
                 };
-                let file = crate::app::attachment_owner::file(&window, &request_id, index, true)?;
+                let file =
+                    crate::app::attachment_owner::preview_file(&window, &request_id, index, true)?;
                 if !window
                     .app_handle()
                     .state::<crate::attachment_preview::NativePermits>()
@@ -2018,7 +2188,7 @@ pub async fn popup_preview_find(
         let app = window.app_handle().clone();
         app.run_on_main_thread(move || {
             let result = (|| {
-                let file = crate::app::attachment_owner::file(
+                let file = crate::app::attachment_owner::preview_file(
                     &window,
                     &search.request_id,
                     search.index,
@@ -2051,6 +2221,14 @@ pub fn popup_preview_cancel_read(
         .app_handle()
         .state::<crate::attachment_preview::ReadGeneration>()
         .invalidate(&request_id, generation);
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        if let Some(inbox) = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+        {
+            inbox.cancel_remote_read(&request_id, generation);
+        }
+    }
     Ok(())
 }
 #[tauri::command]
@@ -2059,6 +2237,13 @@ pub async fn popup_preview_thumbnail(
     request_id: String,
     index: usize,
 ) -> Result<Option<String>, String> {
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        return inbox.remote_thumbnail(&request_id, index);
+    }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, false)?.path;
     let image =
         tauri::async_runtime::spawn_blocking(move || crate::attachment_preview::thumbnail(&path))
@@ -2221,7 +2406,20 @@ pub fn read_image_data_url(path: String) -> Result<String, String> {
 /// gone: a path that cannot be examined for any other reason (a refused look at a protected folder, say) is not marked,
 /// since a wrong "gone" costs the user a file they could still use.
 #[tauri::command]
-pub fn attachments_exist(paths: Vec<String>) -> Vec<bool> {
+pub fn attachments_exist(
+    window: tauri::Window,
+    paths: Vec<String>,
+    request_id: Option<String>,
+) -> Result<Vec<bool>, String> {
+    crate::app::attachment_owner::allow_local_files(
+        window.app_handle(),
+        window.label(),
+        request_id.as_deref(),
+    )?;
+    Ok(local_attachments_exist(paths))
+}
+
+fn local_attachments_exist(paths: Vec<String>) -> Vec<bool> {
     paths
         .iter()
         .enumerate()
@@ -2240,7 +2438,13 @@ pub fn attachments_exist(paths: Vec<String>) -> Vec<bool> {
 /// 获取文件的系统图标（macOS：NSWorkspace，Finder 同款）并返回 PNG data URL，
 /// 供前端把 -f 附件胶囊拖出到其它应用时作为拖拽预览图标。
 #[tauri::command]
-pub fn file_icon_data_url(app: AppHandle, path: String) -> Result<String, String> {
+pub fn file_icon_data_url(
+    window: tauri::Window,
+    app: AppHandle,
+    path: String,
+    request_id: Option<String>,
+) -> Result<String, String> {
+    crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())?;
     #[cfg(target_os = "macos")]
     {
         use std::sync::mpsc::channel;
@@ -2644,10 +2848,11 @@ pub(crate) fn route_open_window(
                     &fallback,
                     &cfg,
                     target.as_ref().map(|t| t.session.as_str()),
+                    None,
                     pin,
                 ),
                 WindowKind::Interject => match &target {
-                    Some(t) => crate::app::create_interject_window(&fallback, &cfg, t, pin),
+                    Some(t) => crate::app::create_interject_window(&fallback, &cfg, t, None, pin),
                     None => Ok(()),
                 },
                 // `project` 槽位在待办窗口语义下是「预选项目 key」。
@@ -2660,6 +2865,7 @@ pub(crate) fn route_open_window(
                     &cfg,
                     project.as_deref(),
                     todo.as_deref(),
+                    None,
                     pin,
                 ),
                 WindowKind::ForkTask => match &target {
@@ -2801,6 +3007,44 @@ pub fn open_agent_console(
         }),
         None,
     );
+    Ok(())
+}
+
+/// Open (or focus) the Agents Console targeting a specific Mac host and optional session.
+#[tauri::command]
+pub async fn open_console_target(
+    app: AppHandle,
+    target_host: Option<String>,
+    session: Option<String>,
+) -> Result<(), String> {
+    let host = target_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned);
+    let session = session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let cfg = crate::config::AppConfig::load_without_secrets();
+    if app.try_state::<crate::app::gui_host::HostState>().is_some() {
+        crate::app::create_agents_window(&app, &cfg, session.as_deref(), host.as_deref(), false)
+            .map_err(|e| e.to_string())?;
+        if let Some(w) = app.get_webview_window("agents") {
+            let _ = w.set_focus();
+        }
+        crate::app::gui_host::recount_windows(&app);
+        return Ok(());
+    }
+    let target = crate::gui_host::TargetWindow {
+        kind: crate::gui_host::WindowKind::Agents,
+        target_host: host.unwrap_or_else(|| "local".to_owned()),
+        project: None,
+        todo: None,
+        session,
+    };
+    let _ = crate::gui_host::open_target(target).await;
     Ok(())
 }
 
@@ -6602,7 +6846,7 @@ mod tests {
         let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
         // A file, a file that was cleaned up, a folder (still there) and an empty path (nothing to find).
         assert_eq!(
-            attachments_exist(vec![
+            local_attachments_exist(vec![
                 text(&file),
                 text(&dir.path().join("gone.png")),
                 text(dir.path()),
@@ -6610,7 +6854,7 @@ mod tests {
             ]),
             vec![true, false, true, false]
         );
-        assert!(attachments_exist(Vec::new()).is_empty());
+        assert!(local_attachments_exist(Vec::new()).is_empty());
     }
 
     #[cfg(unix)]
@@ -6623,7 +6867,7 @@ mod tests {
         let file = locked.join("a.txt");
         std::fs::write(&file, "x").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let answer = attachments_exist(vec![file.to_string_lossy().into_owned()]);
+        let answer = local_attachments_exist(vec![file.to_string_lossy().into_owned()]);
         // Restore before asserting so the temporary folder can be removed even when the assertion fails.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(answer, vec![true]);

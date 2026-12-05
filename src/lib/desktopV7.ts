@@ -1,0 +1,298 @@
+// Shared desktop IPC v7 control stream client for multi-Mac Console, New Task, and Interject.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AgentDetailFrame,
+  AgentKind,
+  AgentRecord,
+  AgentRunState,
+  ImageAttachment,
+  TaskSkillItem,
+  TranscriptEventJson,
+} from "./types";
+
+export interface RemoteProjectRef {
+  key: string;
+  name: string;
+  repo?: string | null;
+}
+
+export interface RemoteAgentView {
+  key: string;
+  kind: string;
+  kindLabel: string;
+  sessionId: string;
+  title: string;
+  project: RemoteProjectRef;
+  state: string;
+  startedAt: number;
+  lastActivityAt: number;
+  activeElapsedSecs: number;
+  turnSteps: number;
+  currentTool?: string | null;
+  waitingRequestId?: string | null;
+  waitingPreview?: string | null;
+  pendingInterject?: number;
+  lastTurnFailed?: boolean;
+  canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
+  followed?: boolean;
+}
+
+export interface RemoteAwayState {
+  on: boolean;
+  muteAll?: boolean;
+  sinceMs?: number | null;
+  note?: string | null;
+  replies?: number;
+  escalatedWaiting?: number;
+}
+
+export interface ConsoleHost {
+  hostId: string;
+  hostName: string;
+  online: boolean;
+  receivePaused: boolean;
+  brokerConnected: boolean;
+  epoch?: string | null;
+  caps?: Record<string, unknown> | null;
+  recentProjects: RemoteProjectRef[];
+  agents: unknown;
+  away?: RemoteAwayState | Record<string, unknown> | null;
+}
+
+export type AwayResult =
+  | { status: "applied"; state: unknown }
+  | { status: "offline" }
+  | { status: "failed"; state: string };
+
+export interface RemoteTranscriptPage {
+  agentKey: string;
+  opId: string;
+  events: TranscriptEventJson[];
+  nextCursor?: string | null;
+  error?: string | null;
+}
+
+export interface RemoteWorkspaceOption {
+  id: string;
+  label: string;
+  path?: string;
+  pinned?: boolean;
+  todoCount?: number;
+}
+
+export interface RemoteAgentModelOption {
+  id: string;
+  label: string;
+  note?: string | null;
+  efforts?: string[];
+  defaultEffort?: string | null;
+  fastSupported?: boolean;
+  supportsFast?: boolean;
+  maxRequired?: boolean | null;
+}
+
+export interface RemoteDefaultModel {
+  label?: string | null;
+  efforts?: string[];
+  defaultEffort?: string | null;
+  fastSupported?: boolean;
+  maxRequired?: boolean | null;
+}
+
+export interface RemoteAgentOption {
+  kind: AgentKind;
+  label: string;
+  ready: boolean;
+  reason?: string | null;
+  defaultModel?: RemoteDefaultModel | string | null;
+  defaultEffort?: string | null;
+  models?: RemoteAgentModelOption[];
+  speedControl?: boolean;
+  supportsFast?: boolean;
+  maxControl?: boolean;
+}
+
+export interface RemoteTaskOptions {
+  attachmentsSupported?: boolean;
+  enabled: boolean;
+  blocked?: string | null;
+  permissionMode: string;
+  workspaces: RemoteWorkspaceOption[];
+  agents: RemoteAgentOption[];
+}
+
+export interface RemoteTaskTodoOption {
+  id: string;
+  text: string;
+  auto: boolean;
+  attachments: number;
+}
+
+export interface RemoteTaskTodos {
+  workspaceId: string;
+  todos: RemoteTaskTodoOption[];
+  overflow: number;
+}
+
+export interface RemoteTaskSkills {
+  reqId: string;
+  workspaceId: string;
+  agentKind: string;
+  status: string;
+  deliveryMode: "nativeMulti" | "firstNativeRestGuided" | "guidedAll";
+  skills: TaskSkillItem[];
+  truncated?: boolean;
+  reason?: string | null;
+}
+
+export interface RemoteTaskStatus {
+  clientMsgId: string;
+  stage: "accepted" | "launching" | "launched" | "watching" | "unmatched" | "failed" | string;
+  reason?: string | null;
+  agentKey?: string | null;
+}
+
+export type DesktopV7Event =
+  | { event: "consoleState"; hosts: ConsoleHost[] }
+  | {
+      event: "consoleDetail";
+      hostId: string;
+      agentKey: string;
+      epoch?: string | null;
+      generation: number;
+      seq?: number | null;
+      closed: boolean;
+      frame: Record<string, unknown>;
+    }
+  | ({
+      event: "transcriptPage";
+      hostId: string;
+      generation: number;
+    } & RemoteTranscriptPage)
+  | { event: "interjectResult"; hostId: string; opId: string; body: Record<string, unknown> }
+  | { event: "targetTaskResult"; hostId: string; opId: string; generation: number; body: Record<string, unknown> }
+  | { event: "targetAwayResult"; opId: string; resultsByHost: Record<string, AwayResult> }
+  | { event: "operationError"; hostId: string; opId: string; error: string }
+  | { event: "uploadResult"; hostId: string; body: Record<string, unknown> };
+
+interface ServerMsgEnvelope {
+  type?: string;
+  event?: string;
+  [key: string]: unknown;
+}
+
+export function sessionSelectionKey(hostId: string | undefined, sessionId: string): string {
+  return !hostId || hostId === "local" ? sessionId : `${hostId}::${sessionId}`;
+}
+
+export function recordSelectionKey(record: Pick<AgentRecord, "hostId" | "sessionId">): string {
+  return sessionSelectionKey(record.hostId, record.sessionId);
+}
+
+export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): AgentRecord {
+  const state: AgentRunState =
+    view.state === "ended"
+      ? "ended"
+      : view.state === "idle"
+      ? "idle"
+      : "working";
+  const startedAt = view.startedAt > 1e12 ? Math.floor(view.startedAt / 1000) : view.startedAt;
+  const lastActivity = view.lastActivityAt > 1e12 ? Math.floor(view.lastActivityAt / 1000) : view.lastActivityAt;
+  return {
+    kind: view.kind as AgentKind,
+    sessionId: view.sessionId,
+    title: view.title || null,
+    cwd: view.project?.key || null,
+    projectName: view.project?.name || undefined,
+    startedAt,
+    lastActivity,
+    state,
+    endedAt: state === "ended" ? lastActivity : null,
+    currentTool: view.currentTool ? { name: view.currentTool, at: lastActivity } : null,
+    pendingInterject: (view.pendingInterject ?? 0) > 0,
+    waitingRequestId: view.waitingRequestId ?? null,
+    waitingPreview: view.waitingPreview ?? null,
+    activeElapsedSecs: view.activeElapsedSecs ?? null,
+    hostId: host.hostId,
+    hostName: host.hostName || host.hostId,
+    agentKey: view.key || `${view.kind}:${view.sessionId}`,
+    canInterject: view.canInterject,
+  };
+}
+
+export function extractRemoteAgents(host: ConsoleHost): AgentRecord[] {
+  if (!Array.isArray(host.agents)) return [];
+  return (host.agents as RemoteAgentView[]).map((view) => remoteAgentToRecord(host, view));
+}
+
+export function watchFrameToDetail(
+  record: AgentRecord,
+  raw: Record<string, unknown>,
+): AgentDetailFrame {
+  const inner = (raw.frame && typeof raw.frame === "object" ? raw.frame : raw) as Record<string, unknown>;
+  return {
+    ...(inner as unknown as AgentDetailFrame),
+    sessionId: record.sessionId,
+  };
+}
+
+export interface DesktopV7Client {
+  send: (operation: Record<string, unknown>) => Promise<void>;
+  onEvent: (handler: (event: DesktopV7Event) => void) => () => void;
+  close: () => void;
+}
+
+export async function connectDesktopV7(): Promise<DesktopV7Client | null> {
+  if (typeof Channel !== "function") return null;
+  const handlers = new Set<(event: DesktopV7Event) => void>();
+  let closed = false;
+  try {
+    const channel = new Channel<ServerMsgEnvelope>((msg) => {
+      if (closed || !msg) return;
+      const payload =
+        msg.type === "desktopV7"
+          ? (msg as unknown as DesktopV7Event)
+          : msg.event
+          ? (msg as unknown as DesktopV7Event)
+          : null;
+      if (!payload || !("event" in payload)) return;
+      for (const handler of [...handlers]) {
+        try {
+          handler(payload);
+        } catch (err) {
+          console.warn("desktopV7 handler failed", err);
+        }
+      }
+    });
+    await invoke<void>("desktop_v7_connect", { events: channel });
+  } catch {
+    return null;
+  }
+  return {
+    send: (operation: Record<string, unknown>) => invoke<void>("desktop_v7_send", { operation }),
+    onEvent: (handler) => {
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+      };
+    },
+    close: () => {
+      closed = true;
+      handlers.clear();
+    },
+  };
+}
+
+export const desktopV7UploadFiles = (
+  targetHost: string,
+  scope: { agentKey?: string; taskId?: string },
+  filePaths: string[],
+  pastedImages: ImageAttachment[],
+) =>
+  invoke<string[]>("desktop_v7_upload_files", {
+    targetHost,
+    agentKey: scope.agentKey ?? null,
+    taskId: scope.taskId ?? null,
+    filePaths,
+    pastedImages,
+  });

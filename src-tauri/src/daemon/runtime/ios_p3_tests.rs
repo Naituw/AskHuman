@@ -1,0 +1,663 @@
+//! Daemon integration tests for desktop requests, including the gateway's real loopback transport.
+use super::*;
+use crate::daemon::away::{AwayOp, Effective, GlobalMode};
+use crate::ios::gateway::{test_multiplex::TestMultiplex, testkit, MacPairingRequest};
+use crate::ipc::{DesktopEvent, DesktopOp};
+use serde_json::json;
+
+fn host(state: &Arc<ServerState>) -> DaemonHost {
+    DaemonHost {
+        state: Arc::downgrade(state),
+        computer_name: "Home".into(),
+        projects: ProjectCache::default(),
+    }
+}
+
+fn open_mirror(
+    state: &Arc<ServerState>,
+    peer: &str,
+    id: &str,
+) -> Arc<crate::daemon::request::RemoteEntry> {
+    state.draining.store(false, Ordering::SeqCst);
+    state.config.lock().unwrap().channels.popup.enabled = false;
+    let h = host(state);
+    let (_, mut view) = testkit::sample_ask(id);
+    view.sequence = Some(0);
+    view.agent_key = Some("claude:shared".into());
+    let summary:wire::RequestSummary=serde_json::from_value(json!({
+        "id":id,"kind":"ask","project":view.project,"agent":view.agent,"createdAt":1,"preview":"ask","contentHash":"hash","size":123
+    })).unwrap();
+    assert!(
+        !h.on_remote_upsert(peer, &summary, false),
+        "a disabled popup must not acknowledge admission"
+    );
+    h.on_remote_draft_binding(
+        peer,
+        id,
+        crate::history::DraftKey {
+            session_key: Some("sid:shared".into()),
+            fingerprint: "ask-fingerprint".into(),
+        },
+    );
+    h.on_remote_body_ready(peer, &view);
+    state.registry.remote_by_origin(peer, id).unwrap()
+}
+
+#[tokio::test]
+async fn same_ids_on_two_origins_are_isolated_from_owned_requests_and_agent_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let a = open_mirror(&state, "a", "same");
+    let b = open_mirror(&state, "b", "same");
+    assert_ne!(a.request.ui_key, b.request.ui_key);
+    let again = open_mirror(&state, "a", "same");
+    assert!(Arc::ptr_eq(&a, &again));
+    assert_ne!(a.show().draft_key, b.show().draft_key);
+    assert!(state.registry.ask(&a.request.ui_key).is_none());
+    assert!(state.registry.ask("same").is_none());
+    assert_eq!(state.registry.active_count(), 0);
+    assert_eq!(state.registry.in_flight_count(), 0);
+    assert!(state
+        .registry
+        .try_attach("sid:shared", "ask-fingerprint")
+        .is_none());
+    assert!(state.registry.pending_infos().is_empty());
+    assert!(state.registry.in_flight_entries().is_empty());
+    assert!(state.registry.in_flight_agent_requests().is_empty());
+    state
+        .agents
+        .upsert_working(AgentKind::Claude, "local", None, None);
+    let h = host(&state);
+    for peer in ["a", "b"] {
+        h.on_remote_agents(peer, &[testkit::sample_agent("claude:shared", "working")]);
+    }
+    let DesktopEvent::ConsoleState { hosts } = subs::console_state_v7(&state) else {
+        panic!()
+    };
+    assert_eq!(hosts.len(), 3);
+    for remote in &hosts[1..] {
+        assert_eq!(remote.agents[0]["key"], "claude:shared");
+    }
+    assert_eq!(
+        subs::agents_snapshot_for_gui(&state)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let export = ios_agents::agent_views(&state, &h.projects);
+    assert_eq!(export.len(), 1);
+    assert_eq!(export[0].key, "claude:local");
+    h.on_remote_resolved(
+        "a",
+        &wire::ResolvedOutcome {
+            id: "same".into(),
+            how: "answered".into(),
+            by: Some("phone".into()),
+            cancel_reason: None,
+            this_desktop_won: Some(false),
+            resolved_at_ms: 2,
+        },
+    );
+    assert_eq!(h.remote_held_ids("b"), ["same"]);
+    assert!(h.remote_held_ids("a").is_empty());
+    assert!(crate::history::entry_by_id(&a.request.ui_key).is_none());
+}
+
+#[tokio::test]
+async fn transcript_pages_are_read_from_the_registered_origin_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = dir.path().join(format!("{id}.jsonl"));
+    let lines = ["first", "second", "third"]
+        .map(|text| json!({"type":"user","message":{"role":"user","content":text}}).to_string());
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    assert!(crate::agents::session_paths::register(
+        AgentKind::Claude,
+        &id,
+        path.to_str().unwrap(),
+        None
+    )
+    .is_some());
+    state
+        .agents
+        .upsert_working(AgentKind::Claude, &id, None, None);
+    let h = host(&state);
+    let get = |cursor| crate::ios::multiplex::wire::TranscriptGet {
+        op_id: "read".into(),
+        agent_key: format!("claude:{id}"),
+        cursor,
+        limit: Some(2),
+    };
+    let first = h.read_transcript_page(get(None)).await;
+    assert_eq!(first.error, None);
+    assert_eq!(first.events.len(), 2);
+    assert!(first.events[0].to_string().contains("second"));
+    assert!(first.events[1].to_string().contains("third"));
+    let second = h
+        .read_transcript_page(get(Some(first.next_cursor.unwrap())))
+        .await;
+    assert_eq!(second.events.len(), 1);
+    assert!(second.events[0].to_string().contains("first"));
+    assert_eq!(second.next_cursor, None);
+    assert!(h
+        .read_transcript_page(get(Some("bad".into())))
+        .await
+        .error
+        .is_some());
+}
+
+#[tokio::test]
+async fn target_away_reports_offline_hosts_and_global_mute_covers_future_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let h = host(&state);
+    h.on_remote_connection("offline", false);
+    let results = super::super::away_ops::target_away(
+        &state,
+        ipc::AwayScope::AllOnline,
+        "change",
+        AwayOp::SetGlobal {
+            mode: GlobalMode::Mute,
+            note: None,
+        },
+    )
+    .await;
+    assert!(matches!(results["local"], ipc::AwayResult::Applied(_)));
+    assert!(matches!(results["offline"], ipc::AwayResult::Offline));
+    assert!(matches!(
+        state.away.effective(Some("sid:future")),
+        Effective::Mute { .. }
+    ));
+    assert!(h.mute_all());
+    assert!(!state.away.is_away());
+    assert!(h.away().unwrap().global.is_none());
+    let legacy: wire::AwayState =
+        serde_json::from_value(json!({"rev":7,"global":{"sinceMs":20,"replies":1},"sessions":[]}))
+            .unwrap();
+    assert_eq!(legacy.mute_all, None);
+    assert!(serde_json::to_value(legacy)
+        .unwrap()
+        .get("muteAll")
+        .is_none());
+    assert!(h.apply_mac_away(&wire::AwaySet {
+        client_msg_id: "end".into(),
+        on: false,
+        note: None,
+        mute_all: Some(false)
+    }));
+    assert!(matches!(
+        state.away.effective(Some("sid:future")),
+        Effective::Normal
+    ));
+}
+
+fn submission(request: ipc::PopupRef, id: &str) -> DesktopOp {
+    let answer=serde_json::from_value(json!({"requestId":request.origin_request_id,"clientMsgId":id,"action":"send","answers":[{"q":0,"text":"yes"}]})).unwrap();
+    DesktopOp::PopupAnswer {
+        request,
+        submission: answer,
+    }
+}
+
+#[tokio::test]
+async fn compatible_restore_preserves_pending_offline_form_and_stop_only_detaches() {
+    use crate::daemon::handoff::Intent;
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let entry = open_mirror(&state, "origin", "held");
+    entry.held.store(true, Ordering::SeqCst);
+    let op = submission(entry.request.clone(), "answer");
+    let receipt_key = "origin/answer";
+    super::super::ios_multiplex::persist_submission(&state, &op, "origin", "answer", async {
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(!super::super::replacement_drain_ready(&state));
+    let path = dir.path().join("handoff.sqlite3");
+    let checkpoint = state.remote.checkpoint(&state);
+    let before = serde_json::to_value(&checkpoint).unwrap();
+    assert_eq!(before["version"], 1);
+    assert_eq!(before["held_forms"][0]["uiKey"], entry.request.ui_key);
+    assert_eq!(
+        before["draft_bindings"][&entry.request.ui_key]["fingerprint"],
+        "ask-fingerprint"
+    );
+    assert_eq!(
+        before["pending_submissions"][receipt_key]["submission"]["clientMsgId"],
+        "answer"
+    );
+    crate::daemon::recovery::Store::open(&path)
+        .unwrap()
+        .set_metadata("multiplex_checkpoint", &checkpoint)
+        .unwrap();
+    drop(state);
+    let mut successor = super::super::test_state(dir.path());
+    Arc::get_mut(&mut successor)
+        .unwrap()
+        .config
+        .lock()
+        .unwrap()
+        .channels
+        .popup
+        .enabled = false;
+    let runtime = super::super::live_update::Runtime::open_at(&path, &successor.registry).unwrap();
+    Arc::get_mut(&mut successor).unwrap().recovery = Some(runtime.clone());
+    runtime.restore(&successor).await.unwrap();
+    assert!(!runtime.is_restoring());
+    assert_eq!(host(&successor).remote_held_ids("origin"), ["held"]);
+    let restored = successor
+        .registry
+        .remote_by_origin("origin", "held")
+        .unwrap();
+    assert_eq!(entry.request, restored.request);
+    assert_eq!(entry.show().draft_key, restored.show().draft_key);
+    assert_eq!(
+        before,
+        serde_json::to_value(successor.remote.checkpoint(&successor)).unwrap()
+    );
+    assert_eq!(successor.registry.active_count(), 0);
+    assert!(!super::super::replacement_drain_ready(&successor));
+    super::super::ios_multiplex::popup_op(
+        &successor,
+        &DesktopOp::PopupClosed {
+            request: restored.request.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !super::super::replacement_drain_ready(&successor),
+        "the immutable submission still needs an acknowledgement"
+    );
+    host(&successor).on_remote_submit_ack(RemoteReply {
+        origin: "origin",
+        message_type: wire::t::ANSWER_ACK,
+        body: &json!({"requestId":"held","clientMsgId":"answer","status":"accepted"}),
+    });
+    assert!(super::super::replacement_drain_ready(&successor));
+    restored.held.store(true, Ordering::SeqCst);
+    super::super::request_exit(&successor, Intent::Stop);
+    assert!(super::super::replacement_drain_ready(&successor));
+    assert!(host(&successor).remote_held_ids("origin").is_empty());
+    let error = super::super::ios_multiplex::popup_op(&successor, &op)
+        .await
+        .unwrap_err();
+    assert!(error.contains("reconciliation"));
+}
+
+#[tokio::test]
+async fn registry_pairing_card_has_one_decision_and_a_ticket_bound_lifetime() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let claim = MacPairingRequest {
+        ticket_id: "ticket".into(),
+        claim_id: "claim".into(),
+        mac_id: "peer".into(),
+        mac_name: "Laptop".into(),
+        sas: "123456".into(),
+        expires_at_ms: now_ms() as i64 + 60_000,
+    };
+    let seq = state.registry.reserve_sequence();
+    let (entry, mut rx) = state
+        .registry
+        .pairing_approval(&claim, "en")
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.seq, seq + 1);
+    assert!(entry.pairing.is_some());
+    assert_eq!(entry.request.expires_at_ms, claim.expires_at_ms as u64);
+    assert!(entry
+        .request
+        .context
+        .iter()
+        .any(|field| field.value == claim.sas));
+    assert!(state
+        .registry
+        .pairing_approval(&claim, "en")
+        .unwrap()
+        .is_none());
+    assert_eq!(state.registry.active_count(), 0);
+    entry.start_delivery("popup");
+    entry.start_delivery("ios");
+    assert!(entry.mark_ready("ios", "phone".into()));
+    assert!(entry.mark_ready("popup", String::new()));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles = ["popup", "ios"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, surface)| {
+            let b = barrier.clone();
+            let c = entry.coordinator.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                c.submit_wire(index, None, surface).unwrap()
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .filter(|won| *won)
+            .count(),
+        1
+    );
+    assert!(matches!(rx.recv().await, Some(ConfirmOutcome::Final(_))));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn per_request_admission_controls_headless_im_fallback() {
+    use crate::ios::gateway::requests::{DeliverRequest, Sink};
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.nodes["origin"].host.set_alert_after(120);
+    net.nodes["peer"].host.touch_input();
+    net.pair("origin", "peer").await;
+    let peer = &net.nodes["peer"];
+    net.settle_until(|| peer.host.remote_values("online").iter().any(|v| v == true))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let g = net.mac("origin");
+    for n in 0..31 {
+        let id = format!("request-{n}");
+        let (ask, view) = testkit::sample_ask(&id);
+        g.deliver(DeliverRequest {
+            view,
+            ask: Some(ask),
+            sink: Sink::Ask(testkit::FakeAsk::new()),
+            assets: vec![],
+            deadline_ms: None,
+        });
+        let admitted = g.wait_for_mac_admission(&id).await;
+        assert_eq!(admitted, n < 30, "{id}");
+        let routes = super::super::select_im_delivery_candidates(
+            true,
+            &["slack"],
+            Some("popup"),
+            &[],
+            admitted,
+        );
+        assert_eq!(routes.contains(&"slack"), n == 30);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mac_answer_interrupts_the_origin_popup_and_records_one_result_for_four_surfaces() {
+    // History and the active channel are process-wide files. Give this test its own instance.
+    const TEST:&str="daemon::server_impl::ios::p3_tests::mac_answer_interrupts_the_origin_popup_and_records_one_result_for_four_surfaces";
+    if std::env::var_os("ASKHUMAN_P3_RACE_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env("ASKHUMAN_HOME", dir.path())
+            .env("ASKHUMAN_P3_RACE_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut net = TestMultiplex::new(&["origin", "a", "b"]).await;
+    net.phone("phone", "origin").await;
+    for peer in ["a", "b"] {
+        net.pair("origin", peer).await;
+        net.settle_until(|| {
+            net.nodes[peer]
+                .host
+                .remote_values("online")
+                .iter()
+                .any(|v| v == true)
+        })
+        .await;
+    }
+    let origin = &net.nodes["origin"];
+    let state = super::super::test_state(origin.dir.path());
+    let task:TaskRequest=serde_json::from_value(json!({"message":{"text":"Choose a release"},"questions":[{"message":"Which?","predefinedOptions":["green","blue"]}],"isMarkdown":true,"source":"Codex","lang":"en","recordHistory":true})).unwrap();
+    let (entry, mut result) = state.registry.create(task, None);
+    let id = &entry.request_id;
+    let (tx, mut local) = tokio::sync::mpsc::unbounded_channel();
+    *entry.gui.lock().unwrap() = Some(tx);
+    entry
+        .coordinator
+        .register(Arc::new(GuiHelperPopupChannel::new(
+            id.clone(),
+            entry.gui.clone(),
+        )));
+    let channel = Arc::new(crate::channels::ios::IosChannel::new(
+        Arc::new(origin.gateway.clone()),
+        id,
+        entry.seq,
+    ));
+    entry.coordinator.register(channel.clone());
+    channel.start(
+        entry.request(),
+        &im_conversation_origin(&entry, None),
+        entry.coordinator.clone(),
+    );
+    net.settle_until(|| {
+        ["a", "b"].iter().all(|peer| {
+            net.nodes[*peer]
+                .host
+                .remote_values("body")
+                .iter()
+                .any(|v| v["id"] == id.as_str())
+        })
+    })
+    .await;
+    let answer = |op: &str| {
+        serde_json::from_value::<wire::AnswerSubmit>(
+            json!({"requestId":id,"clientMsgId":op,"action":"send","answers":[{"q":0,"sel":[0]}]}),
+        )
+        .unwrap()
+    };
+    let new: wire::RequestNew = net
+        .phones
+        .get_mut("phone")
+        .unwrap()
+        .recv_body(wire::t::REQUEST_NEW)
+        .await;
+    assert_eq!(new.request.id, *id);
+    let a = answer("mac-a");
+    let b = answer("mac-b");
+    let (r1, r2) = tokio::join!(
+        net.mac("a").remote_send(&origin.mac_id, &a),
+        net.mac("b").remote_send(&origin.mac_id, &b)
+    );
+    r1.unwrap();
+    r2.unwrap();
+    let phone = net.phones.get_mut("phone").unwrap();
+    let event = local.recv().await.unwrap();
+    phone.send(&answer("phone")).await;
+    assert!(matches!(event,ServerMsg::Cancel{request_id,keep_draft:false,..} if request_id==*id));
+    assert!(!entry.coordinator.try_submit(ChannelResult::cancel("popup")));
+    assert_eq!(result.recv().await.unwrap().exit_code, 0);
+    assert_eq!(
+        entry.coordinator.winner_channel_id().as_deref(),
+        Some("ios")
+    );
+    assert!(entry.coordinator.mac_winner.load(Ordering::SeqCst));
+    super::super::finish_request_bookkeeping(&state, &entry, id, true).await;
+    assert_eq!(
+        state.active_channel.lock().unwrap().as_deref(),
+        Some("popup")
+    );
+    let history = crate::history::load(None, true);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, *id);
+    let ack: wire::AnswerAck = phone.recv_body(wire::t::ANSWER_ACK).await;
+    assert_ne!(ack.status, "accepted");
+    assert_eq!(state.registry.active_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_decision_on_the_registry_card_completes_real_pairing_without_third_mac_delivery() {
+    let mut net = TestMultiplex::new(&["origin", "trusted", "joining"]).await;
+    net.phone("phone", "origin").await;
+    net.pair("origin", "trusted").await;
+    let (invite, join) = net.request("origin", "joining").await;
+    let origin = &net.nodes["origin"];
+    let state = super::super::test_state(origin.dir.path());
+    {
+        let mut config = state.config.lock().unwrap();
+        config.channels.ios = testkit::test_config();
+        config.channels.popup.enabled = false;
+    }
+    reconcile_ios_gateway(&state, |_, _| Arc::new(origin.gateway.clone()))
+        .await
+        .unwrap();
+    let claim = origin
+        .host
+        .mac_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.claim_id == join.claim_id)
+        .unwrap()
+        .clone();
+    host(&state).on_mac_pairing_request(&claim);
+    let phone = net.phones.get_mut("phone").unwrap();
+    let new: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
+    assert_eq!(new.request.id, format!("mac-pairing/{}", invite.t));
+    let allow = new.request.confirm.unwrap().choices[0].wire_index;
+    assert_eq!(origin.pusher.count(), 1);
+    phone
+        .send(&wire::ConfirmDecide {
+            client_msg_id: "phone-decision".into(),
+            request_id: new.request.id.clone(),
+            wire_index: Some(allow),
+            dismiss: false,
+            input: None,
+        })
+        .await;
+    let ack: wire::ConfirmAck = phone.recv_body(wire::t::CONFIRM_ACK).await;
+    assert_eq!(ack.status, "accepted");
+    net.settle_until(|| state.registry.in_flight_confirm_entries().is_empty())
+        .await;
+    let gateway = origin.gateway.state().await.unwrap();
+    assert!(gateway
+        .mac_peers
+        .iter()
+        .any(|p| p.host_id == net.nodes["joining"].mac_id));
+    assert!(!origin.gateway.has_admitted_mac_peer(&new.request.id).await);
+    assert!(net.nodes["trusted"]
+        .host
+        .remote_values("body")
+        .iter()
+        .all(|r| r["id"] != new.request.id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_returns() {
+    use crate::ios::gateway::requests::{DeliverRequest, Sink};
+    // The receiver's history, hooks and todo queue use the instance home.
+    const TEST: &str = "daemon::server_impl::ios::p3_tests::suspended_gateway_replays_one_checkpointed_submission_when_origin_returns";
+    if std::env::var_os("ASKHUMAN_P3_RECEIVER_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("ASKHUMAN_HOME", dir.path())
+            .env("ASKHUMAN_P3_RECEIVER_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!dir.path().join("hook-fired").exists());
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hooks = crate::hooks::hooks_dir();
+        std::fs::create_dir_all(&hooks).unwrap();
+        let script = hooks.join("ask-received");
+        std::fs::write(&script, b"#!/bin/sh\n: > \"$ASKHUMAN_HOME/hook-fired\"\n").unwrap();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin = &net.nodes["origin"];
+    let origin_id = origin.mac_id.clone();
+    let peer = &net.nodes["desktop"];
+    let (ask, view) = testkit::sample_ask("waiting");
+    let project = view.project.key.clone();
+    let local_todo = crate::todos::add(&project, "receiver todo").unwrap();
+    origin.host.todo_pick_store.lock().unwrap().insert(
+        project.clone(),
+        vec![crate::ios::gateway::TodoPick {
+            id: local_todo.id.clone(),
+            text: "Origin todo".into(),
+            attachments: vec![],
+        }],
+    );
+    let sink = testkit::FakeAsk::new();
+    origin.gateway.deliver(DeliverRequest {
+        view,
+        ask: Some(ask),
+        sink: Sink::Ask(sink.clone()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    net.settle_until(|| !peer.host.remote_values("body").is_empty())
+        .await;
+    let state = super::super::test_state(peer.dir.path());
+    state.config.lock().unwrap().channels.ios = testkit::test_config();
+    reconcile_ios_gateway(&state, |_, _| Arc::new(peer.gateway.clone()))
+        .await
+        .unwrap();
+    let form = open_mirror(&state, &origin_id, "waiting");
+    form.held.store(true, Ordering::SeqCst);
+    origin.broker.drop_connection(&format!("mac-{origin_id}"));
+    let mut op = submission(form.request.clone(), "offline-operation");
+    let DesktopOp::PopupAnswer { submission, .. } = &mut op else {
+        unreachable!()
+    };
+    submission.todo_ids.push(local_todo.id.clone());
+    super::super::ios_multiplex::popup_op(&state, &op)
+        .await
+        .unwrap();
+    assert!(peer.gateway.has_pending_outbound());
+    let path = peer.dir.path().join("recovery.sqlite3");
+    peer.gateway.suspend().await.unwrap();
+    let store = crate::daemon::recovery::Store::open(&path).unwrap();
+    store
+        .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(&state))
+        .unwrap();
+    drop(store);
+    drop(state);
+    let peer = net.nodes.remove("desktop").unwrap();
+    let mut state = super::super::test_state(peer.dir.path());
+    state.config.lock().unwrap().channels.popup.enabled = false;
+    let runtime = super::super::live_update::Runtime::open_at(&path, &state.registry).unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    runtime.restore(&state).await.unwrap();
+    assert_eq!(host(&state).remote_held_ids(&origin_id), ["waiting"]);
+    let restored = state
+        .registry
+        .remote_by_origin(&origin_id, "waiting")
+        .unwrap();
+    assert_eq!(restored.request, form.request);
+    assert_eq!(restored.show().draft_key, form.show().draft_key);
+    let fresh = testkit::Fixture::build(peer.dir, peer.broker, peer.host).await;
+    assert!(fresh.gateway.has_pending_outbound());
+    assert!(sink.results.lock().unwrap().is_empty());
+    net.nodes["origin"].transport.reconnect();
+    net.settle_until(|| !fresh.host.remote_values(wire::t::ANSWER_ACK).is_empty())
+        .await;
+    let ack = fresh.host.remote_values(wire::t::ANSWER_ACK).pop().unwrap();
+    assert_eq!(ack["status"], "accepted");
+    assert_eq!(ack["clientMsgId"], "offline-operation");
+    host(&state).on_remote_submit_ack(RemoteReply {
+        origin: &origin_id,
+        message_type: wire::t::ANSWER_ACK,
+        body: &ack,
+    });
+    assert!(!fresh.gateway.has_pending_outbound());
+    assert_eq!(sink.results.lock().unwrap().len(), 1);
+    assert_eq!(crate::todos::list(&project), [local_todo]);
+    assert!(!crate::paths::history_file().exists());
+    assert_eq!(
+        serde_json::to_value(state.remote.checkpoint(&state)).unwrap()["pending_submissions"],
+        json!({})
+    );
+}

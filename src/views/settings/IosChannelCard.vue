@@ -17,6 +17,7 @@ import IosAgentBox from "./IosAgentBox.vue";
 import IosConnectionForm from "./IosConnectionForm.vue";
 import IosJoinApp from "./IosJoinApp.vue";
 import IosKeepAlive from "./IosKeepAlive.vue";
+import IosMacPeers from "./IosMacPeers.vue";
 import IosPairing from "./IosPairing.vue";
 import IosProviderGuide from "./IosProviderGuide.vue";
 import IosPushTiming from "./IosPushTiming.vue";
@@ -41,11 +42,16 @@ const {
   state,
   polls,
   activePhones,
+  activeMacs,
+  activeMacInvites,
+  activeMacJoins,
   pairBusy,
   pairing,
   startPair,
   revokeTarget,
   confirmRevoke,
+  macRevokeTarget,
+  confirmMacRevoke,
 } = channel;
 
 const STEPS = [
@@ -270,6 +276,28 @@ const highlighted = computed(() => ctx.settingsTargetHighlight?.value === "chann
           </div>
         </li>
       </ol>
+      <template v-if="!setup.ready && (setup.connected || activeMacs.length || activeMacInvites.length || activeMacJoins.length)">
+        <hr class="divider" />
+        <IosMacPeers />
+        <template v-if="setup.connected || activeMacs.length">
+          <hr class="divider" />
+          <details class="ios-conn" data-testid="ios-conn">
+            <summary class="ios-conn-summary">
+              {{ t("settings.channels.ios.connectionTitle")
+              }}<span class="ios-subdesc">{{ providerName }} · {{ ios.host }} · {{ ios.username }}</span>
+            </summary>
+            <div class="ios-conn-body"><IosConnectionForm show-export /></div>
+          </details>
+        </template>
+        <template v-if="activeMacs.length">
+          <hr class="divider" />
+          <IosKeepAlive />
+          <hr class="divider" />
+          <AgentTasksSwitchRow />
+          <hr class="divider" />
+          <IosTrafficInfo />
+        </template>
+      </template>
     </template>
 
     <!-- Ready: the guide is one box; the sections below are what the card was before, plus a few rows. -->
@@ -291,6 +319,9 @@ const highlighted = computed(() => ctx.settingsTargetHighlight?.value === "chann
         </button>
       </div>
       <IosPairing :with-button="false" />
+
+      <hr class="divider" />
+      <IosMacPeers />
 
       <hr class="divider" />
       <IosKeepAlive />
@@ -333,6 +364,26 @@ const highlighted = computed(() => ctx.settingsTargetHighlight?.value === "chann
           {{ t("settings.channels.ios.cancel") }}
         </button>
         <button class="btn btn-primary" type="button" @click="confirmRevoke">
+          {{ t("settings.channels.ios.revokeConfirm") }}
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <div v-if="macRevokeTarget" class="workspace-panel-backdrop">
+    <section
+      class="confirm-dialog"
+      role="alertdialog"
+      aria-modal="true"
+      :aria-label="t('settings.channels.ios.mac.revokeTitle', { name: macRevokeTarget.alias || macRevokeTarget.name })"
+    >
+      <h2>{{ t("settings.channels.ios.mac.revokeTitle", { name: macRevokeTarget.alias || macRevokeTarget.name }) }}</h2>
+      <p class="confirm-note">{{ t("settings.channels.ios.mac.revokeDesc") }}</p>
+      <div class="confirm-actions">
+        <button class="btn" type="button" @click="macRevokeTarget = null">
+          {{ t("settings.channels.ios.cancel") }}
+        </button>
+        <button class="btn btn-primary" type="button" data-testid="mac-revoke-confirm" @click="confirmMacRevoke">
           {{ t("settings.channels.ios.revokeConfirm") }}
         </button>
       </div>

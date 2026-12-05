@@ -43,6 +43,14 @@ impl InterjectResult {
     }
 }
 
+/// Explicit queue edits never start a native continuation on an idle agent.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueEdit {
+    Append,
+    Replace,
+}
+
 /// A file the phone uploaded for an interjection or task, staged on disk by the gateway.
 #[derive(Debug, Clone)]
 pub struct StagedFile {
@@ -198,6 +206,7 @@ impl AwayView {
             global: snapshot
                 .global
                 .as_ref()
+                .filter(|global| !global.mute_all)
                 .map(|global| crate::ios::wire::AwayGlobal {
                     since_ms: global.since_ms as i64,
                     note: global.note.clone(),
@@ -240,4 +249,24 @@ pub struct AgentEventInfo {
     pub failed: bool,
     pub result: Option<crate::agents::result::TurnResult>,
     pub started_control: Option<crate::agents::control::StartedControl>,
+}
+
+/// Durable identity of the approval card. The host can reconstruct the same card after restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacPairingRequest {
+    pub ticket_id: String,
+    pub claim_id: String,
+    pub mac_id: String,
+    pub mac_name: String,
+    pub sas: String,
+    pub expires_at_ms: i64,
+}
+
+/// One correlated response from a remote Mac. The wire type distinguishes operations within
+/// a family (for example, task options from task launch status).
+#[allow(dead_code)] // Consumed by the daemon bridge.
+pub struct RemoteReply<'a> {
+    pub origin: &'a str,
+    pub message_type: &'a str,
+    pub body: &'a serde_json::Value,
 }
