@@ -395,18 +395,26 @@ fn tty_device(pid: u32) -> Result<String, String> {
 
 #[cfg(target_os = "macos")]
 fn apple_terminal_script(dev: &str) -> String {
+    // Terminal's `windows` collection can include non-TTWindow auxiliary panels whose AppleScript
+    // class is `item` and which throw -1728 when asked for `tabs`. Filter to `window` instances
+    // and break out as soon as the matching tab is focused.
     format!(
         r#"tell application "Terminal"
     set theTTY to "{dev}"
     set didFocus to false
     repeat with w in windows
-        repeat with tb in tabs of w
-            if (tty of tb) is theTTY then
-                set selected of tb to true
-                set frontmost of w to true
-                set didFocus to true
-            end if
-        end repeat
+        if class of w is window then
+            repeat with tb in tabs of w
+                if (tty of tb) is theTTY then
+                    set selected of tb to true
+                    if miniaturized of w then set miniaturized of w to false
+                    set frontmost of w to true
+                    set didFocus to true
+                    exit repeat
+                end if
+            end repeat
+            if didFocus then exit repeat
+        end if
     end repeat
     if didFocus then activate
     return didFocus
@@ -428,9 +436,12 @@ fn iterm2_script(dev: &str) -> String {
                     tell t to select
                     tell s to select
                     set didFocus to true
+                    exit repeat
                 end if
             end repeat
+            if didFocus then exit repeat
         end repeat
+        if didFocus then exit repeat
     end repeat
     if didFocus then activate
     return didFocus
@@ -519,5 +530,39 @@ mod tests {
         assert!(
             select_registered_windows_terminal(&[candidate.clone(), candidate], &title).is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_terminal_script_filters_non_terminal_windows_restores_minimized_and_exits_early() {
+        let script = apple_terminal_script("/dev/ttys007");
+        let class_guard = script
+            .find("if class of w is window then")
+            .expect("must guard non-TTWindow items before reading tabs");
+        let tabs_loop = script
+            .find("repeat with tb in tabs of w")
+            .expect("must iterate window tabs");
+        let restore_mini = script
+            .find("if miniaturized of w then set miniaturized of w to false")
+            .expect("must restore minimized windows before focusing");
+        let frontmost = script
+            .find("set frontmost of w to true")
+            .expect("must bring matching window to front");
+        assert!(script.contains(r#"set theTTY to "/dev/ttys007""#));
+        assert!(class_guard < tabs_loop);
+        assert!(restore_mini < frontmost);
+        assert_eq!(script.matches("exit repeat").count(), 2);
+        assert!(script.contains("if didFocus then exit repeat"));
+        assert!(script.contains("if didFocus then activate"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn iterm2_script_exits_all_loops_after_matching_session() {
+        let script = iterm2_script("/dev/ttys009");
+        assert!(script.contains(r#"set theTTY to "/dev/ttys009""#));
+        assert_eq!(script.matches("exit repeat").count(), 3);
+        assert_eq!(script.matches("if didFocus then exit repeat").count(), 2);
+        assert!(script.contains("if didFocus then activate"));
     }
 }
