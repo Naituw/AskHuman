@@ -494,7 +494,10 @@ struct SendBar: View {
             .annotationBadge(count: annotationCount, dimmed: !allowsAnnotations)
         }
         .pageMargins()
-        .padding(.vertical, 10)
+        // Keep zero top padding on floating bars so `safeAreaBar` does not steal taps above buttons;
+        // the breathing room belongs to the scroll content above (`SessionRequestPage`).
+        .padding(.top, BottomBar.floats ? 0 : 10)
+        .padding(.bottom, 10)
         .classicBarBacking()
         .animation(.snappy(duration: 0.25), value: showsSend)
         .animation(.snappy(duration: 0.25), value: annotationCount == 0)

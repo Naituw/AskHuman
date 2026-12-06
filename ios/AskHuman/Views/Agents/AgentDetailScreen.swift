@@ -64,7 +64,8 @@ private struct AgentDetailContent: View {
             .readableWidth()
             .pageMargins()
             .padding(.vertical)
-            .padding(.bottom, 8)
+            // Floating bottom bar keeps zero top padding; leave the 8 pt gap at the foot of the scroll content.
+            .padding(.bottom, BottomBar.floats ? 16 : 8)
         }
         .background(Color(.systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
@@ -121,7 +122,8 @@ private struct AgentDetailContent: View {
                 .barStatusChip(compact: true)
                 .frame(maxWidth: .infinity)
                 .pageMargins()
-                .padding(.vertical, BottomBar.floats ? 8 : 12)
+                .padding(.top, BottomBar.floats ? 0 : 12)
+                .padding(.bottom, BottomBar.floats ? 8 : 12)
                 .classicBarBacking(hairline: false)
                 .accessibilityIdentifier("interject-unavailable")
         }

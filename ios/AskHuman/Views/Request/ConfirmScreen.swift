@@ -50,6 +50,8 @@ struct ConfirmScreen: View {
                     .readableWidth()
                     .pageMargins()
                     .padding(.vertical)
+                    // Floating action bar keeps zero top padding so `safeAreaBar` does not steal taps above Submit.
+                    .padding(.bottom, BottomBar.floats ? 10 : 0)
                     .background(RequestReadingAnchor(name: "request-top"))
                     .background(RequestScrollPosition(id: item.id, store: store, ready: detailReady || confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, intent: history?.thread.intent ?? 0))
                     .requestRoom(history)
@@ -117,7 +119,9 @@ struct ConfirmScreen: View {
             }
         }
         .pageMargins()
-        .padding(.vertical, 10)
+        // Keep zero top padding on floating bars so `safeAreaBar` does not steal taps above Submit.
+        .padding(.top, BottomBar.floats ? 0 : 10)
+        .padding(.bottom, 10)
         .classicBarBacking()
     }
 }
