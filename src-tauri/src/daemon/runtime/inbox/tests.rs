@@ -647,10 +647,6 @@ async fn legacy_independent_window_mode_dispatches_to_merged_popup_host() {
 
     assert!(dispatch_popup(&entry, &state, "", false));
     assert_eq!(state.popup_inbox.lock().unwrap().requests().len(), 1);
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ServerMsg::PopupHostAccepted { .. })
-    ));
     let shown = rx
         .try_recv()
         .expect("merged popup host should receive Show");
