@@ -238,4 +238,38 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(stats(1000).brokerEstimateBytes, 1000, "each endpoint contributes its own leg")
         XCTAssertEqual(stats(1001).brokerEstimateBytes, 1001, "an odd total loses no byte to the split")
     }
+
+    func testVaultPhoneIdIsCachedInMemory() {
+        final class CountingSecretStore: SecretStore, @unchecked Sendable {
+            private let backing = MemorySecretStore()
+            private let lock = NSLock()
+            var getCalls = 0
+            func get(_ account: String) -> Data? {
+                lock.lock(); getCalls += 1; lock.unlock()
+                return backing.get(account)
+            }
+            func set(_ data: Data, for account: String) throws { try backing.set(data, for: account) }
+            func delete(_ account: String) { backing.delete(account) }
+            func accounts(prefix: String) -> [String] { backing.accounts(prefix: prefix) }
+        }
+        let secrets = CountingSecretStore()
+        let vault = Vault(secrets: secrets)
+        let first = vault.phoneId()
+        for _ in 0..<10 {
+            XCTAssertEqual(vault.phoneId(), first)
+        }
+        XCTAssertEqual(secrets.getCalls, 1, "subsequent phoneId reads must hit memory cache, not Keychain")
+    }
+
+    func testLocalStoreHasDraftTracksBackgroundSavesImmediately() {
+        let key = "mac/req-draft"
+        XCTAssertFalse(store.hasDraft(key: key))
+        let draft = Draft(answers: [DraftAnswer(selected: [], text: "in progress", attachments: [])])
+        store.saveDraftInBackground(draft, key: key)
+        XCTAssertTrue(store.hasDraft(key: key))
+        XCTAssertEqual(store.draft(key: key), draft)
+        store.removeDraftInBackground(key: key)
+        XCTAssertFalse(store.hasDraft(key: key))
+        XCTAssertNil(store.draft(key: key))
+    }
 }

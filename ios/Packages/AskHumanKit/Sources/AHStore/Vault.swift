@@ -6,6 +6,8 @@ import AHProtocol
 public final class Vault: @unchecked Sendable {
     private let secrets: SecretStore
     private let lock = NSLock()
+    // Cache the immutable phone id in memory to avoid synchronous Keychain IPC on every MQTT packet.
+    private var cachedPhoneId: String?
 
     private enum Account {
         static let phone = "phone.id"
@@ -20,11 +22,14 @@ public final class Vault: @unchecked Sendable {
     /// it survives reinstalls and the pairings stay valid.
     public func phoneId() -> String {
         lock.lock(); defer { lock.unlock() }
+        if let cachedPhoneId { return cachedPhoneId }
         if let data = secrets.get(Account.phone), let id = String(data: data, encoding: .utf8), Bytes.isValidId(id) {
+            cachedPhoneId = id
             return id
         }
         let id = Bytes.newId()
         try? secrets.set(Data(id.utf8), for: Account.phone)
+        cachedPhoneId = id
         return id
     }
 

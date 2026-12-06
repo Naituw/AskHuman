@@ -556,7 +556,7 @@ public final class AnswerComposer {
     public func discard() {
         saveTask?.cancel()
         for state in preparationStates.values { state.cancel() }
-        drafts.remove(key: key)
+        drafts.removeInBackground(key: key)
     }
 
     // MARK: saving
@@ -567,17 +567,18 @@ public final class AnswerComposer {
         let drafts = drafts
         let key = key
         let debounce = debounce
-        saveTask = Task {
+        // Persist drafts off @MainActor so typing never blocks on atomic flash writes.
+        saveTask = Task.detached(priority: .utility) {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
-            drafts.save(snapshot, key: key)
+            drafts.saveInBackground(snapshot, key: key)
         }
     }
 
     /// Writes the draft right now (the form is leaving the screen).
     public func flush() {
         saveTask?.cancel()
-        drafts.save(Draft(answers: answers, todoIds: todoIds, annotations: annotations), key: key)
+        drafts.saveInBackground(Draft(answers: answers, todoIds: todoIds, annotations: annotations), key: key)
     }
 
     private static func safeFileName(_ name: String) -> String {

@@ -30,7 +30,8 @@ extension PhoneEngine {
             syncedAt[record.key] = clock.nowMs()
         }
         trafficLedger.syncedAt = syncedAt
-        trafficStorageIssue = !store.saveTrafficLedger(trafficLedger)
+        trafficLedgerDirty = true
+        flushTrafficLedgerToDisk()
         if let own = trafficLedger.records(broker: broker, month: month).first(where: { $0.kind == "phone" && $0.macId == vault.phoneId() }) {
             cachePhoneTraffic(own)
         }
@@ -46,9 +47,33 @@ extension PhoneEngine {
     static let trafficRetryDelay: TimeInterval = 60
     /// The least time between two requests for a Mac's records (`refreshTraffic`).
     static let trafficAskInterval: TimeInterval = 60
+    /// Coalesce per-packet traffic ledger disk writes onto a 30s cadence (flushed eagerly on background/unpair/sync).
+    static let trafficLedgerSaveDelay: TimeInterval = 30
+
+    func flushTrafficLedgerToDisk() {
+        cancelTimer("traffic.ledger.save")
+        guard trafficLedgerDirty else { return }
+        trafficLedgerDirty = false
+        trafficStorageIssue = !store.saveTrafficLedger(trafficLedger)
+        if trafficStorageIssue {
+            let phoneId = vault.phoneId()
+            for index in trafficLedger.records.indices where trafficLedger.records[index].kind == "phone" && trafficLedger.records[index].macId == phoneId {
+                trafficLedger.records[index].uncertain = true
+            }
+            store.setTrafficLedgerInMemory(trafficLedger)
+        }
+    }
+
+    private func scheduleTrafficLedgerSave() {
+        trafficLedgerDirty = true
+        guard timers["traffic.ledger.save"] == nil else { return }
+        after("traffic.ledger.save", Self.trafficLedgerSaveDelay) { engine in
+            await engine.flushTrafficLedgerToDisk()
+        }
+    }
 
     func scheduleTraffic(_ macId: String) {
-        guard timers["traffic." + macId] == nil else { return }
+        guard timers["traffic." + macId] == nil, !trafficInFlight.contains(macId) else { return }
         let delay = max(0, config.trafficInterval - clock.now().timeIntervalSince(trafficSentAt[macId] ?? .distantPast))
         after("traffic." + macId, delay) { engine in await engine.flushTraffic(macId) }
     }
@@ -60,8 +85,11 @@ extension PhoneEngine {
     }
 
     func flushTraffic(_ macId: String) async {
+        defer { trafficInFlight.remove(macId) }
+        cancelTimer("traffic." + macId)
         guard foreground, trafficPending.contains(macId), let mac = macs[macId],
               mac.sync.isHandshaken, mac.caps?.trafficUsage == true, let settings = activeSettings else { return }
+        trafficInFlight.insert(macId)
         trafficPending.remove(macId)
         // The first update a Mac gets from this process asks it to answer at once. A phone that lost its counters (it was
         // reinstalled, or restored from an old backup) gets the Mac's copy of them back in this round, and not when the
@@ -152,12 +180,8 @@ extension PhoneEngine {
         own.macName = config.deviceName
         trafficLedger.merge([own], broker: broker, month: month)
         trafficLedger.localPhoneId = phoneId
-        trafficStorageIssue = !store.saveTrafficLedger(trafficLedger)
-        if trafficStorageIssue {
-            if let index = trafficLedger.records.firstIndex(where: { $0.key == own.key }) {
-                trafficLedger.records[index].uncertain = true
-            }
-        }
+        store.setTrafficLedgerInMemory(trafficLedger)
+        scheduleTrafficLedgerSave()
         cachePhoneTraffic(own)
         if announce { announcePhoneTraffic() }
     }

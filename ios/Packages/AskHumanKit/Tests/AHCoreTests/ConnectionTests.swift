@@ -338,6 +338,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(inboxResyncs(h), before)
         XCTAssertFalse(h.phone.isConnected, "a notification must not bring a backgrounded app online")
     }
+
+    func testForegroundBeforeStartStillConnectsOnceStartLoadsVault() async throws {
+        let h = Harness()
+        await h.pair()
+        await h.engine.setForeground(false)
+
+        // Simulate AskHumanApp where .task(id: scenePhase) calls setForeground(true) before start() loads vault.
+        let freshBroker = h.broker.makeClient()
+        let freshEngine = PhoneEngine(
+            vault: h.vault, store: LocalStore(root: h.store.root), broker: freshBroker, clock: h.clock,
+            relay: h.relay, config: EngineConfig(
+                deviceName: "Fresh", appVersion: "1", bundleId: "com.example.app", pushEnv: "dev",
+                allowPlainLoopback: false, assetDirectory: h.root.appendingPathComponent("fresh-assets")
+            )
+        )
+        await freshEngine.setForeground(true)
+        await freshEngine.start()
+        await eventually("connects when start() sees foreground == true") {
+            await freshEngine.snapshot().macs.first?.link == .online
+        }
+    }
 }
 
 /// Holds a caller until the test lets it go.

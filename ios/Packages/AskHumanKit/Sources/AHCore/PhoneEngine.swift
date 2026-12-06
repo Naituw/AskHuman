@@ -95,8 +95,12 @@ public actor PhoneEngine: RemoteBackend {
     var traffic: TrafficStats?
     var trafficBroker: String?
     var trafficLedger = TrafficLedger()
+    var trafficLedgerDirty = false
     var trafficStorageIssue = false
+    var suppressNextPublish = false
+    var priorityRequestKey: String?
     var trafficPending: Set<String> = []
+    var trafficInFlight: Set<String> = []
     /// When each Mac was last sent this phone's ledger by this process. It outlives the Macs' handshakes: the ledger is
     /// not sent at every session, only when `EngineConfig.trafficInterval` has passed. Empty for a Mac until the first send.
     var trafficSentAt: [String: Date] = [:]
@@ -180,6 +184,10 @@ public actor PhoneEngine: RemoteBackend {
         for record in vault.pairings() {
             macs[record.macId] = MacRuntime(record: record, lastSeenAt: store.meta(macId: record.macId).lastSeenAt)
         }
+        // If setForeground(true) ran before start() finished loading vault settings/pairings, connect now.
+        if foreground || !assetExports.isEmpty {
+            startConnecting()
+        }
         for item in store.outboxItems() { outbox[item.clientMsgId] = item }
         for cached in store.cachedRequests() where macs[cached.macId] != nil {
             var state = RequestState.pending
@@ -231,9 +239,11 @@ public actor PhoneEngine: RemoteBackend {
         } else if !assetExports.isEmpty {
             foregroundPublished = false
             exportPresencePublished = false
+            flushTrafficLedgerToDisk()
             await suspendWatches()
             await exportBackgroundPresence()
         } else {
+            flushTrafficLedgerToDisk()
             await goodbye()
             // The goodbye suspends this actor while the offline presence goes out. When the app came back
             // in the meantime (a system alert, the notification center …), its `startConnecting` found the
@@ -273,6 +283,7 @@ public actor PhoneEngine: RemoteBackend {
     func goodbye() async {
         departing = true
         defer { departing = false }
+        flushTrafficLedgerToDisk()
         cancelTimer("connect")
         cancelTimer("reconnect")
         let wasConnected: Bool
@@ -300,6 +311,7 @@ public actor PhoneEngine: RemoteBackend {
         cancelTimer("probe")
         for id in macs.keys {
             cancelTimer("traffic." + id)
+            trafficInFlight.remove(id)
             macs[id]?.resetSession()
             cancelTimer("hello.retry." + id)
         }
@@ -421,6 +433,7 @@ public actor PhoneEngine: RemoteBackend {
     // MARK: broker events
 
     func handle(_ event: BrokerEvent) async {
+        suppressNextPublish = false
         switch event {
         case .connected(let via):
             await onConnected(via: via)
@@ -431,7 +444,16 @@ public actor PhoneEngine: RemoteBackend {
         case .message(let topic, let payload, let retained):
             await onMessage(topic: topic, payload: payload, retained: retained)
         }
-        publish()
+        if suppressNextPublish {
+            suppressNextPublish = false
+            // Coalesce traffic-only updates during bulk chunk transfers instead of republishing every packet.
+            if timers["traffic.publish"] == nil {
+                after("traffic.publish", 1) { engine in await engine.publish() }
+            }
+        } else {
+            cancelTimer("traffic.publish")
+            publish()
+        }
     }
 
     func onConnected(via: BrokerEndpoint.Kind) async {
@@ -689,9 +711,13 @@ public actor PhoneEngine: RemoteBackend {
             case TrafficSync.type: onTrafficSync(macId, try plain.body(as: TrafficSync.self))
             case SessionHistory.type: onSessionHistory(macId, try plain.body(as: SessionHistory.self))
             case HistoryExchange.type: onHistoryExchange(macId, try plain.body(as: HistoryExchange.self))
-            case AssetChunk.type: await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)
+            case AssetChunk.type:
+                suppressNextPublish = true
+                await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)
             case AssetError.type: onAssetError(macId, try plain.body(as: AssetError.self))
-            case UploadAck.type: onUploadAck(macId, try plain.body(as: UploadAck.self))
+            case UploadAck.type:
+                suppressNextPublish = true
+                onUploadAck(macId, try plain.body(as: UploadAck.self))
             default: break
             }
         } catch {
