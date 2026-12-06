@@ -266,6 +266,19 @@ export function checkAgentDocLinks(root = REPO_ROOT) {
   return errors;
 }
 
+export function checkRustfmt(root = REPO_ROOT) {
+  try {
+    execFileSync(
+      "cargo",
+      ["fmt", "--manifest-path", path.join(root, "src-tauri/Cargo.toml"), "--check"],
+      { encoding: "utf8", stdio: "pipe" }
+    );
+    return [];
+  } catch {
+    return ["Rust formatting drifted; run `cargo fmt --manifest-path src-tauri/Cargo.toml`"];
+  }
+}
+
 export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {}) {
   const cargoToml = readFileSync(path.join(root, "src-tauri/Cargo.toml"), "utf8");
   const checks = [
@@ -278,6 +291,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
   ];
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);
+    checks.push(["rustfmt", () => checkRustfmt(root)]);
   }
   const failures = [];
   for (const [name, fn] of checks) {
