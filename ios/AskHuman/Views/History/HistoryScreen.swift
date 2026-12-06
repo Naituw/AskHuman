@@ -71,9 +71,13 @@ private struct HistoryList: View {
 
     var body: some View {
         let entries = filtered
+        let isSidebar = selection != nil
         List {
-            ForEach(entries) { entry in
-                row(entry)
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                let isPicked = selection?.wrappedValue == entry.id
+                let nextIsPicked = index + 1 < entries.count && selection?.wrappedValue == entries[index + 1].id
+                let showsSeparator = isSidebar && index + 1 < entries.count && !isPicked && !nextIsPicked
+                row(entry, picked: isPicked, showsSeparator: showsSeparator)
                     .swipeActions {
                         Button("Delete", role: .destructive) { Task { await store.deleteHistory(id: entry.id) } }
                     }
@@ -81,6 +85,7 @@ private struct HistoryList: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(isSidebar ? .hidden : .automatic)
         .overlay {
             if store.history.isEmpty {
                 ContentUnavailableView("No history yet", systemImage: "clock", description: Text("Requests you answer or cancel are listed here. They stay on this phone only."))
@@ -113,10 +118,17 @@ private struct HistoryList: View {
     }
 
     @ViewBuilder
-    private func row(_ entry: HistoryEntry) -> some View {
+    private func row(_ entry: HistoryEntry, picked: Bool, showsSeparator: Bool) -> some View {
         if let selection {
             HistoryRow(entry: entry, now: referenceDate)
-                .pickable(picked: selection.wrappedValue == entry.id, card: .plain) { selection.wrappedValue = entry.id }
+                .pickable(
+                    picked: picked,
+                    card: .sidebar,
+                    showsSeparator: showsSeparator,
+                    separatorLeadingOffset: SidebarRowMetrics.historySeparatorLeadingOffset
+                ) {
+                    selection.wrappedValue = entry.id
+                }
         } else {
             NavigationLink(value: entry.id) { HistoryRow(entry: entry, now: referenceDate) }
         }

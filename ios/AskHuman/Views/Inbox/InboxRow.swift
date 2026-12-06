@@ -9,7 +9,7 @@ struct InboxRow: View {
     /// The list is a column beside the request (a wide window): the unread dot is where the arrival animation of a new
     /// request lands, so the animation can find it, and it is held back until the bubble has become it (`ArrivalDots`).
     var landsArrival = false
-    /// Compact sidebar density (tighter unread gutter and 34pt badge) when rendered inside a 320pt split column.
+    /// Sidebar density (Apple Mail unread-dot gutter and tighter horizontal gaps) when rendered inside a 320pt split column.
     var compact = false
     var group: RequestPageRow?
     private var memberIDs: Set<String> { group.map { Set($0.members.map(\.id)) } ?? [item.id] }
@@ -26,10 +26,10 @@ struct InboxRow: View {
     }
 
     var body: some View {
-        let dotSize: CGFloat = compact ? 7 : 9
-        let dotGap: CGFloat = compact ? 6 : 10
-        let badgeSize: CGFloat = compact ? 34 : 36
-        HStack(alignment: .top, spacing: 10) {
+        let dotSize: CGFloat = compact ? 8 : 9
+        let dotGap: CGFloat = compact ? 8 : 10
+        let textGap: CGFloat = compact ? 10 : 10
+        HStack(alignment: .top, spacing: textGap) {
             HStack(alignment: .top, spacing: dotGap) {
                 Circle()
                     .fill(Color.accentColor)
@@ -38,13 +38,13 @@ struct InboxRow: View {
                     .animation(.easeOut(duration: 0.15), value: dotHeld)
                     // Behind the dot, not behind what is held back: the animation measures the marker.
                     .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
-                    .padding(.top, compact ? 13 : 14)
+                    .padding(.top, 14)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text("Unread"))
                     .accessibilityHidden(group == nil || !unread)
-                AgentBadge(agent: item.summary.agent, size: badgeSize, spoken: item.sessionTitle != nil)
+                AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: compact ? 5 : 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     // The session's title names the request; the Agent is told by its logo. Without a title the
                     // Agent's name leads, as before.

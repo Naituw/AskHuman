@@ -10,8 +10,8 @@ struct AgentRow: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            AgentBadge(agent: item.badgeAgent, size: compact ? 34 : 36)
+        HStack(alignment: .top, spacing: compact ? 11 : 10) {
+            AgentBadge(agent: item.badgeAgent)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: item.displayTitle)

@@ -134,36 +134,54 @@ private struct AgentsList: View {
         let sections = store.agentSections()
         let tasks = store.openTasks
         let readiness = store.listReadiness
+        let isSidebar = selection != nil
         List {
             if store.agentFilter != .all {
                 FilterNote(name: filterName) { store.agentFilter = .all }
+                    .listRowBackground(isSidebar ? Color.clear : nil)
+                    .listRowSeparator(isSidebar ? .hidden : .automatic)
             }
             ConnectionNotices(scope: .agents, brokerTrouble: brokerTrouble)
             if sections.isEmpty, tasks.isEmpty, readiness == .loading, !loadingTooLong {
                 SkeletonRows()
+                    .listRowBackground(isSidebar ? Color.clear : nil)
+                    .listRowSeparator(isSidebar ? .hidden : .automatic)
             }
             if !tasks.isEmpty {
                 Section {
-                    ForEach(tasks) { task in
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                        let showsSeparator = isSidebar && index + 1 < tasks.count
                         Button { store.presentTaskProgress(task.id) } label: { TaskRow(task: task) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("task-row-\(task.id)")
+                            .pickedRow(
+                                isSidebar ? false : nil,
+                                card: .sidebar,
+                                showsSeparator: showsSeparator,
+                                separatorLeadingOffset: SidebarRowMetrics.taskSeparatorLeadingOffset
+                            )
                     }
                 } header: {
                     Text("Starting").font(.footnote.weight(.semibold)).textCase(nil)
                 }
+                .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
             ForEach(sections) { section in
+                let items = section.items
                 Section {
-                    ForEach(section.items) { item in
-                        row(item)
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        let isPicked = selection?.wrappedValue == item.id
+                        let nextIsPicked = index + 1 < items.count && selection?.wrappedValue == items[index + 1].id
+                        let showsSeparator = isSidebar && index + 1 < items.count && !isPicked && !nextIsPicked
+                        row(item, picked: isPicked, showsSeparator: showsSeparator)
                     }
                 } header: {
                     AgentSectionTitle(id: section.id, count: section.items.count)
                 }
+                .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
         }
-        .listStyle(.insetGrouped)
+        .sidebarColumnListStyle(selection != nil)
         .emptyState {
             // An empty list only means "no sessions" once the Macs have answered.
             if sections.isEmpty, tasks.isEmpty {
@@ -180,11 +198,18 @@ private struct AgentsList: View {
     }
 
     @ViewBuilder
-    private func row(_ item: AgentItem) -> some View {
+    private func row(_ item: AgentItem, picked: Bool, showsSeparator: Bool) -> some View {
         let content = AgentRow(item: item, showMac: store.macs.count > 1, compact: selection != nil)
         if let selection {
-            content.pickable(picked: selection.wrappedValue == item.id) { selection.wrappedValue = item.id }
-                .accessibilityIdentifier("agent-row-\(item.agentKey)")
+            content.pickable(
+                picked: picked,
+                card: .sidebar,
+                showsSeparator: showsSeparator,
+                separatorLeadingOffset: SidebarRowMetrics.agentSeparatorLeadingOffset
+            ) {
+                selection.wrappedValue = item.id
+            }
+            .accessibilityIdentifier("agent-row-\(item.agentKey)")
         } else {
             NavigationLink(value: item.id) { content }
                 .accessibilityIdentifier("agent-row-\(item.agentKey)")

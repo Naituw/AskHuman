@@ -193,21 +193,30 @@ private struct InboxList: View {
     var body: some View {
         let sections = store.inboxSections()
         let readiness = store.listReadiness
+        let isSidebar = selection != nil
         List {
             if store.filter != .all {
                 FilterNote(name: filterName) { store.filter = .all }
+                    .listRowBackground(isSidebar ? Color.clear : nil)
+                    .listRowSeparator(isSidebar ? .hidden : .automatic)
             }
             ConnectionNotices(scope: .inbox, brokerTrouble: brokerTrouble)
             if sections.isEmpty, readiness == .loading, !loadingTooLong {
                 SkeletonRows()
+                    .listRowBackground(isSidebar ? Color.clear : nil)
+                    .listRowSeparator(isSidebar ? .hidden : .automatic)
             }
             ForEach(sections) { section in
                 let projection = store.requestPages(section.items)
+                let rows = projection.rows
                 let selected = store.noteVisit.map { $0.anchor?.id } ?? selection?.wrappedValue
                 let picked = selected.flatMap { projection.rowByMemberID[$0]?.id }
                 Section {
-                    ForEach(projection.rows) { group in
-                        row(group, picked: picked == group.id)
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, group in
+                        let isPicked = picked == group.id
+                        let nextIsPicked = index + 1 < rows.count && picked == rows[index + 1].id
+                        let showsSeparator = isSidebar && index + 1 < rows.count && !isPicked && !nextIsPicked
+                        row(group, picked: isPicked, showsSeparator: showsSeparator)
                             .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if store.canRemoveForNow(group.anchor) {
@@ -227,9 +236,10 @@ private struct InboxList: View {
                 } header: {
                     SectionTitle(section: section, showMac: store.macs.count > 1)
                 }
+                .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
         }
-        .listStyle(.insetGrouped)
+        .sidebarColumnListStyle(isSidebar)
         .emptyState {
             // An empty list only means "nothing waiting" once the Macs have answered.
             if sections.isEmpty {
@@ -246,14 +256,19 @@ private struct InboxList: View {
     }
 
     @ViewBuilder
-    private func row(_ row: RequestPageRow, picked: Bool) -> some View {
+    private func row(_ row: RequestPageRow, picked: Bool, showsSeparator: Bool) -> some View {
         let isSidebar = selection != nil
         let content = InboxRow(
             item: row.displayed, hasDraft: row.hasDraft, landsArrival: isSidebar,
             compact: isSidebar, group: row.isGroup ? row : nil
         )
         if let selection {
-            content.pickable(picked: picked, insets: SidebarRowMetrics.withUnreadGutter) {
+            content.pickable(
+                picked: picked,
+                card: .sidebar,
+                showsSeparator: showsSeparator,
+                separatorLeadingOffset: SidebarRowMetrics.inboxSeparatorLeadingOffset
+            ) {
                 selection.wrappedValue = row.id
             }
         } else {
