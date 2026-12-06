@@ -28,9 +28,9 @@ pub fn play(name: &str) {
     imp::play(name);
 }
 
-/// Spawn a player and reap it in a background thread.
+/// Run the external sound player synchronously (intended to run on a dedicated background thread).
 #[cfg(unix)]
-fn spawn_player(bin: &str, args: &[std::ffi::OsString]) {
+fn spawn_player_sync(bin: &str, args: &[std::ffi::OsString]) {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(bin);
     cmd.args(args)
@@ -38,9 +38,7 @@ fn spawn_player(bin: &str, args: &[std::ffi::OsString]) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Ok(mut child) = cmd.spawn() {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        let _ = child.wait();
     }
 }
 
@@ -76,9 +74,12 @@ mod imp {
     }
 
     pub fn play(name: &str) {
-        if let Some(path) = resolve(name) {
-            super::spawn_player("afplay", &[path.into_os_string()]);
-        }
+        let name = name.to_string();
+        std::thread::spawn(move || {
+            if let Some(path) = resolve(&name) {
+                super::spawn_player_sync("afplay", &[path.into_os_string()]);
+            }
+        });
     }
 
     fn resolve(name: &str) -> Option<PathBuf> {
@@ -137,13 +138,13 @@ mod imp {
 
     pub fn play(_name: &str) {
         // Linux treats the setting as a toggle and ignores the concrete name.
-        match player() {
+        std::thread::spawn(move || match player() {
             Some(Player::Canberra(bin)) => {
-                super::spawn_player(&bin, &[OsString::from("-i"), OsString::from("message")])
+                super::spawn_player_sync(&bin, &[OsString::from("-i"), OsString::from("message")]);
             }
-            Some(Player::File(bin, file)) => super::spawn_player(&bin, &[file]),
+            Some(Player::File(bin, file)) => super::spawn_player_sync(&bin, &[file]),
             None => {}
-        }
+        });
     }
 
     enum Player {

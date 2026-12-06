@@ -426,8 +426,9 @@ pub(crate) fn finalize_popup_show(
                 config.general.appear_animation.ns_animation_behavior(),
             );
         }
-        // Reapply the complete current material before showing a prewarmed window.
-        set_runtime_window_effect(&win, config.general.window_effect);
+        // Reapply the native material only when effect or resolved background changed since prewarm.
+        let window_bg = background_for(resolved_theme(&config));
+        set_runtime_window_effect_with_bg(&win, config.general.window_effect, window_bg);
         let count = app
             .try_state::<WarmPopup>()
             .and_then(|w| {
@@ -1912,12 +1913,33 @@ fn emit_window_effect<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, effec
 }
 
 #[cfg(target_os = "macos")]
+type AppliedEffectMap = std::collections::HashMap<usize, (WindowEffect, [u8; 4], WindowEffect)>;
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static APPLIED_WINDOW_EFFECT: std::cell::RefCell<AppliedEffectMap> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(target_os = "macos")]
 fn set_runtime_window_effect_with_bg<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     requested: WindowEffect,
     window_bg: tauri::window::Color,
 ) -> WindowEffect {
     let effective = effective_window_effect(requested);
+    let bg_key = [window_bg.0, window_bg.1, window_bg.2, window_bg.3];
+    let ns_key = window.ns_window().ok().map(|p| p as usize);
+    if let Some(key) = ns_key {
+        let cached = APPLIED_WINDOW_EFFECT.with(|map| map.borrow().get(&key).copied());
+        if let Some((prev_eff, prev_bg, prev_actual)) = cached {
+            // Skip redundant AppKit vibrancy/glass teardown+rebuild when already applied to this NSWindow.
+            if prev_eff == effective && prev_bg == bg_key {
+                emit_window_effect(window, prev_actual);
+                return prev_actual;
+            }
+        }
+    }
     let actual = match effective {
         WindowEffect::Glass => match apply_native_glass(window) {
             Ok(()) => WindowEffect::Glass,
@@ -1958,18 +1980,13 @@ fn set_runtime_window_effect_with_bg<R: tauri::Runtime>(
             WindowEffect::Solid
         }
     };
+    if let Some(key) = ns_key {
+        APPLIED_WINDOW_EFFECT.with(|map| {
+            map.borrow_mut().insert(key, (effective, bg_key, actual));
+        });
+    }
     emit_window_effect(window, actual);
     actual
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn set_runtime_window_effect<R: tauri::Runtime>(
-    window: &tauri::WebviewWindow<R>,
-    requested: WindowEffect,
-) {
-    let config = AppConfig::load_without_secrets();
-    let window_bg = background_for(resolved_theme(&config));
-    set_runtime_window_effect_with_bg(window, requested, window_bg);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1991,7 +2008,15 @@ pub(crate) fn apply_window_effect_to_all<R: tauri::Runtime>(
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
+        #[cfg(target_os = "macos")]
+        let window_bg = {
+            let config = AppConfig::load_without_secrets();
+            background_for(resolved_theme(&config))
+        };
         for (_label, w) in app2.webview_windows() {
+            #[cfg(target_os = "macos")]
+            set_runtime_window_effect_with_bg(&w, effect, window_bg);
+            #[cfg(not(target_os = "macos"))]
             set_runtime_window_effect(&w, effect);
         }
     });

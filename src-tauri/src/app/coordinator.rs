@@ -10,7 +10,7 @@ use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::terminal_gate::FirstTerminalGate;
@@ -58,6 +58,8 @@ pub struct Coordinator {
     mcp_instance_id: Option<String>,
     /// 仍在收尾的落败「消息渠道」数（弹窗瞬时关闭，不计入）。
     pending: Arc<AtomicUsize>,
+    /// Event-driven wakeup triggered when `pending` reaches zero.
+    finalize_notify: tokio::sync::Notify,
     /// 已采纳的终态结果（首个 submit 写入）。
     result: Mutex<Option<AcceptedAnswer>>,
     /// Where the answer being accepted picks up the messages the human queued for its session.
@@ -132,6 +134,7 @@ impl Coordinator {
             agent_session_id: binding.agent_session_id,
             mcp_instance_id: binding.mcp_instance_id,
             pending: Arc::new(AtomicUsize::new(0)),
+            finalize_notify: tokio::sync::Notify::new(),
             result: Mutex::new(None),
             interjection_source: OnceLock::new(),
             winner: Mutex::new(None),
@@ -594,9 +597,16 @@ impl Coordinator {
     /// This is shared by normal first-answer finalization and caller-disconnect cancellation.
     /// The timeout keeps a broken network integration from retaining a daemon request forever.
     pub async fn wait_for_finalizers(&self) -> bool {
-        let deadline = Instant::now() + FINALIZE_TIMEOUT;
-        while self.pending.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let deadline = tokio::time::Instant::now() + FINALIZE_TIMEOUT;
+        while self.pending.load(Ordering::SeqCst) > 0 {
+            let notified = self.finalize_notify.notified();
+            // Re-check after registering the waiter so a concurrent notify cannot be missed.
+            if self.pending.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                break;
+            }
         }
         self.pending.load(Ordering::SeqCst) == 0
     }
@@ -605,7 +615,7 @@ impl Coordinator {
     pub fn notify_finalized(&self) {
         // Keep the Rust 1.82-compatible name; try_update requires a newer compiler.
         #[allow(deprecated)]
-        let _ = self
+        let prev = self
             .pending
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
                 if v > 0 {
@@ -614,6 +624,9 @@ impl Coordinator {
                     None
                 }
             });
+        if prev == Ok(1) {
+            self.finalize_notify.notify_waiters();
+        }
     }
 
     /// 渲染并交付已采纳的结果（只生效一次）。没有已采纳的结果时直接返回，什么也不交付。
@@ -651,9 +664,9 @@ impl Coordinator {
                 source.remove_delivered(&interjection_ids);
             }
         }
-        // 旁路写回复历史：最佳努力，绝不影响主流程（stdout / 退出码）。
-        self.record_history(&request, &result, &image_paths, note_reply);
+        // Deliver the outcome before best-effort history persistence so CLI exit is not delayed.
         self.deliver(outcome);
+        self.record_history_async(&request, &result, &image_paths, note_reply);
     }
 
     /// Deliver an already-rendered outcome exactly once (shared by `finish` and the no-surface
@@ -712,6 +725,46 @@ impl Coordinator {
             note_reply,
         );
         crate::history::record(entry, limit);
+    }
+
+    /// Persist reply history off the Tokio worker after `deliver()` has already woken the CLI.
+    fn record_history_async(
+        &self,
+        request: &AskRequest,
+        result: &ChannelResult,
+        image_paths: &[Vec<String>],
+        note_reply: Option<crate::history::NoteReply>,
+    ) {
+        #[cfg(test)]
+        if let Some(trace) = self.trace.lock().unwrap().as_ref() {
+            trace.lock().unwrap().push("history".to_string());
+        }
+        if !self.record_history_enabled
+            || (request.r#async && result.action == ChannelAction::Cancel)
+        {
+            return;
+        }
+        let entry = self.history_entry(
+            request,
+            result,
+            image_paths,
+            crate::history::now_ms(),
+            note_reply,
+        );
+        let write = move || {
+            let limit = crate::config::AppConfig::load_without_secrets()
+                .general
+                .history_limit;
+            if limit == 0 {
+                return;
+            }
+            crate::history::record(entry, limit);
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(write);
+        } else {
+            write();
+        }
     }
 
     fn history_entry(
@@ -1425,5 +1478,24 @@ mod tests {
         ));
         assert!(!coordinator.try_submit_with_directive(ChannelResult::cancel("popup"), None));
         assert_eq!(coordinator.take_directive(), Some(directive));
+    }
+
+    #[tokio::test]
+    async fn wait_for_finalizers_wakes_immediately_on_notify() {
+        let (coordinator, _rx) = observable_coordinator();
+        coordinator.pending.store(1, Ordering::SeqCst);
+        let c = coordinator.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            c.notify_finalized();
+        });
+        let start = std::time::Instant::now();
+        assert!(coordinator.wait_for_finalizers().await);
+        // Must wake via Notify well under the previous 50ms polling step.
+        assert!(
+            start.elapsed() < Duration::from_millis(45),
+            "elapsed={:?}",
+            start.elapsed()
+        );
     }
 }

@@ -689,11 +689,16 @@ pub fn perf_mark(app: AppHandle, stage: String, ts: Option<f64>) {
 /// 方案5(b) 起 agent pid 由 daemon 异步 walk 后经 `agent-resolved` 事件下发（不再随 `popup_init`），前端
 /// 拿到 pid 后调用本命令把 badge 升级成「可点 + ↗」。`pid==0` / 探测不到 → None。
 #[tauri::command]
-pub fn popup_agent_terminal(pid: u32) -> Option<String> {
+pub async fn popup_agent_terminal(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    crate::agents::detect::terminal_kind(pid).map(|s| s.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agents::detect::terminal_kind(pid).map(|s| s.to_string())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 调用方 agent 的异步解析结果（方案5/b）：daemon 经 `AgentResolved` 后推、GUI Helper 缓存进程内一份，
@@ -837,11 +842,15 @@ impl From<crate::todos::DoneTodoEntry> for DoneTodoEntryView {
 }
 
 #[tauri::command]
-pub fn todos_list(project: String) -> Vec<TodoEntryView> {
-    crate::todos::list(&project)
-        .into_iter()
-        .map(TodoEntryView::from)
-        .collect()
+pub async fn todos_list(project: String) -> Vec<TodoEntryView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::list(&project)
+            .into_iter()
+            .map(TodoEntryView::from)
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1065,52 +1074,77 @@ pub async fn todo_attachment_thumbnail(
 
 /// 切换自动执行标记（第 17 轮定案）；返回新状态，条目不存在返回 None。
 #[tauri::command]
-pub fn todos_set_auto(project: String, id: String, auto: bool) -> Option<bool> {
-    crate::todos::set_auto(&project, &id, auto)
+pub async fn todos_set_auto(project: String, id: String, auto: bool) -> Option<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::todos::set_auto(&project, &id, auto))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
-pub fn todos_remove(project: String, id: String) -> Result<bool, String> {
-    crate::todos::remove_checked(&project, &id).map_err(|error| error.to_string())
+pub async fn todos_remove(project: String, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::remove_checked(&project, &id).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// GUI checkbox complete: dequeue into execution history (same path as whats-next `take`).
 /// Returns whether the entry existed and was moved.
 #[tauri::command]
-pub fn todos_complete(project: String, id: String) -> bool {
-    !crate::todos::take(&project, &[id]).is_empty()
+pub async fn todos_complete(project: String, id: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || !crate::todos::take(&project, &[id]).is_empty())
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
-pub fn todos_clear(project: String) -> Result<usize, String> {
-    crate::todos::clear_checked(&project).map_err(|error| error.to_string())
+pub async fn todos_clear(project: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::clear_checked(&project).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 拖拽排序（GUI 待办窗口，第 14 轮定案）：按给定 id 顺序重排；并发增删 best-effort。
 #[tauri::command]
-pub fn todos_reorder(project: String, ids: Vec<String>) -> bool {
-    crate::todos::reorder(&project, &ids)
+pub async fn todos_reorder(project: String, ids: Vec<String>) -> bool {
+    tauri::async_runtime::spawn_blocking(move || crate::todos::reorder(&project, &ids))
+        .await
+        .unwrap_or(false)
 }
 
 /// 执行历史（第 16 轮定案）：最新在前。
 #[tauri::command]
-pub fn todos_history(project: String) -> Vec<DoneTodoEntryView> {
-    crate::todos::history(&project)
-        .into_iter()
-        .map(DoneTodoEntryView::from)
-        .collect()
+pub async fn todos_history(project: String) -> Vec<DoneTodoEntryView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::history(&project)
+            .into_iter()
+            .map(DoneTodoEntryView::from)
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// 从历史一键恢复回待办队列末尾。
 #[tauri::command]
-pub fn todos_restore(project: String, id: String) -> bool {
-    crate::todos::restore(&project, &id)
+pub async fn todos_restore(project: String, id: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || crate::todos::restore(&project, &id))
+        .await
+        .unwrap_or(false)
 }
 
 /// 清空本项目的执行历史（第 18 轮定案）。
 #[tauri::command]
-pub fn todos_history_clear(project: String) -> Result<usize, String> {
-    crate::todos::clear_history_checked(&project).map_err(|error| error.to_string())
+pub async fn todos_history_clear(project: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::todos::clear_history_checked(&project).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// 待办窗口初始化负载：主题 + 语言（与 `agents_init` 同模式）。
@@ -1131,25 +1165,35 @@ pub struct TodosInit {
 }
 
 #[tauri::command]
-pub fn todos_init() -> TodosInit {
-    // iCloud todo sync: opening the window pulls if the last pull is stale; the file watcher
-    // refreshes the lists when the result lands. Nothing waits for it.
-    if crate::todo_sync::service::is_enabled() {
-        std::thread::spawn(crate::todo_sync::service::refresh_if_stale);
-    }
-    // 现读配置而非 `AppState.config`：GUI Host 常驻，进程级快照会滞后于设置变更，
-    // 重开窗口时会拿到旧主题/语言（原生窗口底色已切、内容却停在旧主题）。
-    let config = AppConfig::load_without_secrets();
-    TodosInit {
-        theme: theme_str(config.general.theme),
-        lang: crate::i18n::Lang::resolve(&config.general.language)
-            .code()
-            .to_string(),
-        popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-        new_task_supported: crate::integrations::agent_launch::terminal_available(),
-        perf: !crate::perf::effective_id().is_empty(),
-        home: crate::paths::home().to_string_lossy().to_string(),
-    }
+pub async fn todos_init() -> TodosInit {
+    tauri::async_runtime::spawn_blocking(|| {
+        // iCloud todo sync: opening the window pulls if the last pull is stale; the file watcher
+        // refreshes the lists when the result lands. Nothing waits for it.
+        if crate::todo_sync::service::is_enabled() {
+            std::thread::spawn(crate::todo_sync::service::refresh_if_stale);
+        }
+        // Read config on demand because GUI Host is long-lived and settings can change while idle.
+        let config = AppConfig::load_without_secrets();
+        TodosInit {
+            theme: theme_str(config.general.theme),
+            lang: crate::i18n::Lang::resolve(&config.general.language)
+                .code()
+                .to_string(),
+            popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
+            new_task_supported: crate::integrations::agent_launch::terminal_available(),
+            perf: !crate::perf::effective_id().is_empty(),
+            home: crate::paths::home().to_string_lossy().to_string(),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| TodosInit {
+        theme: "auto".to_string(),
+        lang: "en".to_string(),
+        popup_submit_key: "cmdEnter".to_string(),
+        new_task_supported: false,
+        perf: false,
+        home: String::new(),
+    })
 }
 
 /// One project's pending todos in the sidebar's "All todos" view.
@@ -1181,8 +1225,10 @@ fn pending_groups(
 /// Pending todos of every project in a single read: the "All todos" view of the todos window.
 /// Local file only, like `todos_list`; called on demand when that view is opened.
 #[tauri::command]
-pub fn todos_all_pending() -> Vec<TodoGroupView> {
-    pending_groups(crate::todos::all())
+pub async fn todos_all_pending() -> Vec<TodoGroupView> {
+    tauri::async_runtime::spawn_blocking(|| pending_groups(crate::todos::all()))
+        .await
+        .unwrap_or_default()
 }
 
 /// 待办窗口项目选择器候选（spec todo-whats-next D9）。
@@ -1381,8 +1427,10 @@ pub(crate) fn rank_todo_projects<'a>(
 /// Project picker from the local todo file, workspace index and sync registry.
 /// The daemon's Agent snapshot is added by `todos_projects_enriched`.
 #[tauri::command]
-pub fn todos_projects() -> Vec<TodoProjectInfo> {
-    build_todo_project_list(None)
+pub async fn todos_projects() -> Vec<TodoProjectInfo> {
+    tauri::async_runtime::spawn_blocking(|| build_todo_project_list(None))
+        .await
+        .unwrap_or_default()
 }
 
 /// 项目选择器候选（含活跃 agent）：在本地列表之上合并 daemon agent 快照。
@@ -2395,18 +2443,22 @@ pub(crate) fn image_data_url(path: &str) -> std::io::Result<String> {
 
 /// 读取本地图片并返回 base64 data URL（供前端缩略图显示）。
 #[tauri::command]
-pub fn read_image_data_url(path: String) -> Result<String, String> {
-    image_data_url(&path).map_err(|e| {
-        crate::i18n::tr(crate::i18n::Lang::current(), "cmd.readFileFailed")
-            .replace("{e}", &e.to_string())
+pub async fn read_image_data_url(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        image_data_url(&path).map_err(|e| {
+            crate::i18n::tr(crate::i18n::Lang::current(), "cmd.readFileFailed")
+                .replace("{e}", &e.to_string())
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Whether each attachment's file is still there, in the order asked. Only a file the system says is not found counts as
 /// gone: a path that cannot be examined for any other reason (a refused look at a protected folder, say) is not marked,
 /// since a wrong "gone" costs the user a file they could still use.
 #[tauri::command]
-pub fn attachments_exist(
+pub async fn attachments_exist(
     window: tauri::Window,
     paths: Vec<String>,
     request_id: Option<String>,
@@ -2416,7 +2468,9 @@ pub fn attachments_exist(
         window.label(),
         request_id.as_deref(),
     )?;
-    Ok(local_attachments_exist(paths))
+    tauri::async_runtime::spawn_blocking(move || local_attachments_exist(paths))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn local_attachments_exist(paths: Vec<String>) -> Vec<bool> {
@@ -3115,38 +3169,54 @@ pub fn open_history_channel(app: AppHandle, channel: String) -> Result<(), Strin
 
 /// 读取历史记录：`all` 为 true 时返回全部项目，否则按 `project`（缺省空串）过滤；按时间倒序。
 #[tauri::command]
-pub fn get_history(project: Option<String>, all: bool) -> Vec<crate::history::HistoryEntry> {
-    crate::history::load(project.as_deref(), all)
+pub async fn get_history(project: Option<String>, all: bool) -> Vec<crate::history::HistoryEntry> {
+    tauri::async_runtime::spawn_blocking(move || crate::history::load(project.as_deref(), all))
+        .await
+        .unwrap_or_default()
 }
 
 /// 历史中出现过的项目列表（供窗口下拉切换）。
 #[tauri::command]
-pub fn get_history_projects() -> Vec<crate::history::ProjectInfo> {
-    crate::history::projects()
+pub async fn get_history_projects() -> Vec<crate::history::ProjectInfo> {
+    tauri::async_runtime::spawn_blocking(crate::history::projects)
+        .await
+        .unwrap_or_default()
 }
 
 /// 当前历史总条数（设置页据此判断是否超额）。
 #[tauri::command]
-pub fn history_count() -> usize {
-    crate::history::count()
+pub async fn history_count() -> usize {
+    tauri::async_runtime::spawn_blocking(crate::history::count)
+        .await
+        .unwrap_or(0)
 }
 
 /// 立即把历史裁剪到 `limit` 条（设置页「立即清理」）。返回裁剪后条数。
 #[tauri::command]
-pub fn trim_history(limit: u32) -> usize {
-    crate::history::trim(limit)
+pub async fn trim_history(limit: u32) -> usize {
+    tauri::async_runtime::spawn_blocking(move || crate::history::trim(limit))
+        .await
+        .unwrap_or(0)
 }
 
 /// Delete the exact history entries frozen by the UI before it opened the confirmation dialog.
 #[tauri::command]
-pub fn delete_history_entries(ids: Vec<String>) -> Result<usize, String> {
-    crate::history::delete_ids(&ids).map_err(|error| error.to_string())
+pub async fn delete_history_entries(ids: Vec<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::history::delete_ids(&ids).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Clear every reply-history entry and report the actual number removed.
 #[tauri::command]
-pub fn clear_all_history() -> Result<usize, String> {
-    crate::history::clear_all().map_err(|error| error.to_string())
+pub async fn clear_all_history() -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::history::clear_all().map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3322,32 +3392,36 @@ pub struct SecretActions {
 }
 
 #[tauri::command]
-pub fn get_settings() -> SettingsPayload {
-    let mut config = AppConfig::load();
-    // Presence is derived from the resolved value (keychain first, plaintext fallback).
-    let secrets_present = SecretsPresent {
-        dingding_secret: !config.channels.dingding.client_secret.is_empty(),
-        feishu_secret: !config.channels.feishu.app_secret.is_empty(),
-        telegram_token: !config.channels.telegram.bot_token.is_empty(),
-        slack_bot_token: !config.channels.slack.bot_token.is_empty(),
-        slack_app_token: !config.channels.slack.app_token.is_empty(),
-        ios_broker_password: !config.channels.ios.password.is_empty(),
-    };
-    // Never let resolved secrets reach the UI; the page shows a fixed-length placeholder instead.
-    config.channels.dingding.client_secret.clear();
-    config.channels.feishu.app_secret.clear();
-    config.channels.telegram.bot_token.clear();
-    config.channels.slack.bot_token.clear();
-    config.channels.slack.app_token.clear();
-    config.channels.ios.password.clear();
-    SettingsPayload {
-        // Same decision as the write path: the page must not offer what the backend refuses.
-        // If it cannot be determined, the write path refuses too, so hide the Agents tab.
-        everyday_integrations_read_only:
-            crate::integrations::mutation_lock::everyday_changes_blocked().unwrap_or(true),
-        config,
-        secrets_present,
-    }
+pub async fn get_settings() -> Result<SettingsPayload, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut config = AppConfig::load();
+        // Presence is derived from the resolved value (keychain first, plaintext fallback).
+        let secrets_present = SecretsPresent {
+            dingding_secret: !config.channels.dingding.client_secret.is_empty(),
+            feishu_secret: !config.channels.feishu.app_secret.is_empty(),
+            telegram_token: !config.channels.telegram.bot_token.is_empty(),
+            slack_bot_token: !config.channels.slack.bot_token.is_empty(),
+            slack_app_token: !config.channels.slack.app_token.is_empty(),
+            ios_broker_password: !config.channels.ios.password.is_empty(),
+        };
+        // Never let resolved secrets reach the UI; the page shows a fixed-length placeholder instead.
+        config.channels.dingding.client_secret.clear();
+        config.channels.feishu.app_secret.clear();
+        config.channels.telegram.bot_token.clear();
+        config.channels.slack.bot_token.clear();
+        config.channels.slack.app_token.clear();
+        config.channels.ios.password.clear();
+        SettingsPayload {
+            // Same decision as the write path: the page must not offer what the backend refuses.
+            // If it cannot be determined, the write path refuses too, so hide the Agents tab.
+            everyday_integrations_read_only:
+                crate::integrations::mutation_lock::everyday_changes_blocked().unwrap_or(true),
+            config,
+            secrets_present,
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// The factory quick replies in both interface languages: the settings card shows them as the list
@@ -5486,13 +5560,19 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).
 #[tauri::command]
-pub fn ios_connection_export() -> Result<String, String> {
-    let config = AppConfig::load();
-    let ios = &config.channels.ios;
-    if ios.host.trim().is_empty() || ios.username.trim().is_empty() {
-        return Err(crate::i18n::tr(crate::i18n::Lang::current(), "cmd.iosFillBroker").to_string());
-    }
-    Ok(crate::ios::connstr::Connection::from_config(ios).encode())
+pub async fn ios_connection_export() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config = AppConfig::load();
+        let ios = &config.channels.ios;
+        if ios.host.trim().is_empty() || ios.username.trim().is_empty() {
+            return Err(
+                crate::i18n::tr(crate::i18n::Lang::current(), "cmd.iosFillBroker").to_string(),
+            );
+        }
+        Ok(crate::ios::connstr::Connection::from_config(ios).encode())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]

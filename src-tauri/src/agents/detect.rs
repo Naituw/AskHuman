@@ -14,6 +14,7 @@ use super::AgentKind;
 #[derive(Debug, Clone)]
 struct ProcEntry {
     pid: u32,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     ppid: u32,
     comm: String,
     command: String,
@@ -687,15 +688,44 @@ fn process_argv(_pid: u32) -> Option<Vec<String>> {
 
 /// Return the direct parent process id using the platform process snapshot.
 pub fn parent_pid(pid: u32) -> Option<u32> {
-    process_chain(pid)
-        .first()
-        .map(|entry| entry.ppid)
-        .filter(|parent| *parent != 0)
+    #[cfg(target_os = "macos")]
+    {
+        macos_pid_bsdinfo(pid)
+            .map(|(ppid, _)| ppid)
+            .filter(|parent| *parent != 0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        process_chain(pid)
+            .first()
+            .map(|entry| entry.ppid)
+            .filter(|parent| *parent != 0)
+    }
 }
 
-/// Inspect one process without launching PowerShell, WMI, or another helper process on Windows.
+/// Inspect one process without launching helper subprocesses on macOS or Windows.
 pub fn inspect_process(pid: u32) -> Option<ProcessIdentity> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        let (parent_pid, bsd_name) = macos_pid_bsdinfo(pid)?;
+        let exec_path = macos_pid_path(pid);
+        let executable = exec_path
+            .clone()
+            .or_else(|| (!bsd_name.is_empty()).then_some(bsd_name));
+        let command_line = macos_pid_args(pid)
+            .filter(|args| !args.is_empty())
+            .map(|args| args.join(" "))
+            .or(exec_path);
+        Some(ProcessIdentity {
+            pid,
+            parent_pid,
+            executable,
+            command_line,
+            session_id: None,
+            creation_time: None,
+        })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let (parent_pid, executable) = ps_ppid_comm(pid)?;
         Some(ProcessIdentity {
@@ -828,9 +858,14 @@ pub fn pid_alive(_pid: u32) -> bool {
     false
 }
 
-// ── Process ancestry (Unix: ps; Windows: Toolhelp + native process queries) ──
+// ── Process ancestry (macOS: native proc_pidinfo/sysctl; other Unix: ps; Windows: Toolhelp) ──
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn process_chain(start_pid: u32) -> Vec<ProcEntry> {
+    process_chain_macos(start_pid, usize::MAX, false)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_chain(start_pid: u32) -> Vec<ProcEntry> {
     let mut chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -854,10 +889,15 @@ fn process_chain(start_pid: u32) -> Vec<ProcEntry> {
     chain
 }
 
-/// Ancestors of `start_pid` (itself first), at most `max_hops` entries, with one `ps` query per
-/// hop. `comm` is the executable name from argv0, which keeps directory names such as
+/// Ancestors of `start_pid` (itself first), at most `max_hops` entries.
+/// `comm` is the executable name from argv0, which keeps directory names such as
 /// `/work/codex/bin/node` from matching an Agent family.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn process_chain_bounded(start_pid: u32, max_hops: usize) -> Vec<ProcEntry> {
+    process_chain_macos(start_pid, max_hops, true)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_chain_bounded(start_pid: u32, max_hops: usize) -> Vec<ProcEntry> {
     let mut chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -879,6 +919,176 @@ fn process_chain_bounded(start_pid: u32, max_hops: usize) -> Vec<ProcEntry> {
         pid = ppid;
     }
     chain
+}
+
+/// Walk process ancestors on macOS using native XNU syscalls (`proc_pidinfo`, `proc_pidpath`,
+/// `sysctl(KERN_PROCARGS2)`) instead of spawning `ps` subprocesses per hop.
+#[cfg(target_os = "macos")]
+fn process_chain_macos(start_pid: u32, max_hops: usize, basename_comm: bool) -> Vec<ProcEntry> {
+    let mut chain = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pid = start_pid;
+    while pid > 1 && chain.len() < max_hops && seen.insert(pid) {
+        let Some((ppid, bsd_name)) = macos_pid_bsdinfo(pid) else {
+            break;
+        };
+        let exec_path = macos_pid_path(pid);
+        let args = macos_pid_args(pid);
+        let command = args
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map(|v| v.join(" "))
+            .or_else(|| exec_path.clone())
+            .unwrap_or_else(|| bsd_name.clone());
+        let comm = if basename_comm {
+            let argv0 = args
+                .as_ref()
+                .and_then(|v| v.first())
+                .map(String::as_str)
+                .or(exec_path.as_deref())
+                .unwrap_or(&bsd_name);
+            basename(argv0)
+        } else {
+            exec_path.unwrap_or(bsd_name)
+        };
+        chain.push(ProcEntry {
+            pid,
+            ppid,
+            comm,
+            command,
+        });
+        if ppid == 0 {
+            break;
+        }
+        pid = ppid;
+    }
+    chain
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pid_bsdinfo(pid: u32) -> Option<(u32, String)> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let name = c_buf_to_string(&info.pbi_name);
+    let comm = if name.is_empty() {
+        c_buf_to_string(&info.pbi_comm)
+    } else {
+        name
+    };
+    Some((info.pbi_ppid, comm))
+}
+
+#[cfg(target_os = "macos")]
+fn c_buf_to_string(buf: &[libc::c_char]) -> String {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pid_path(pid: u32) -> Option<String> {
+    // PROC_PIDPATHINFO_MAXSIZE = 4 * MAXPATHLEN (4096).
+    let mut buf = vec![0u8; 4096];
+    let len = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    let s = String::from_utf8_lossy(&buf).into_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pid_args(pid: u32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    let res = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if res != 0 || size < std::mem::size_of::<libc::c_int>() {
+        return None;
+    }
+    // Cap allocation defensively against absurd kernel buffer sizes.
+    let alloc = size.min(1024 * 1024);
+    let mut buf = vec![0u8; alloc];
+    let mut out_size = buf.len();
+    let res = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &mut out_size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if res != 0 || out_size < std::mem::size_of::<libc::c_int>() {
+        return None;
+    }
+    buf.truncate(out_size);
+    parse_kern_procargs2(&buf)
+}
+
+/// Parse XNU `KERN_PROCARGS2` buffer: `[i32 argc][exec_path\0][\0*][argv[0]\0 ... argv[argc-1]\0]`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_kern_procargs2(buf: &[u8]) -> Option<Vec<String>> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if argc <= 0 {
+        return None;
+    }
+    let mut pos = 4;
+    // Skip the exec_path C string.
+    while pos < buf.len() && buf[pos] != 0 {
+        pos += 1;
+    }
+    // Skip trailing NUL alignment padding after exec_path.
+    while pos < buf.len() && buf[pos] == 0 {
+        pos += 1;
+    }
+    let mut args = Vec::with_capacity((argc as usize).min(64));
+    for _ in 0..argc {
+        if pos >= buf.len() {
+            break;
+        }
+        let start = pos;
+        while pos < buf.len() && buf[pos] != 0 {
+            pos += 1;
+        }
+        args.push(String::from_utf8_lossy(&buf[start..pos]).into_owned());
+        if pos < buf.len() {
+            pos += 1;
+        }
+    }
+    (!args.is_empty()).then_some(args)
 }
 
 #[cfg(windows)]
@@ -1110,7 +1320,7 @@ fn process_chain(_start_pid: u32) -> Vec<ProcEntry> {
 }
 
 /// `ps -o ppid=,comm= -p <pid>` → (ppid, comm)。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn ps_ppid_comm(pid: u32) -> Option<(u32, String)> {
     let out = run_ps(&["-o", "ppid=,comm=", "-p", &pid.to_string()])?;
     let trimmed = out.trim();
@@ -1120,20 +1330,20 @@ fn ps_ppid_comm(pid: u32) -> Option<(u32, String)> {
     Some((ppid, comm))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn ps_command(pid: u32) -> Option<String> {
     run_ps(&["-o", "command=", "-p", &pid.to_string()]).map(|s| s.trim().to_string())
 }
 
 /// `ps -o ppid=,command= -p <pid>` → (ppid, flattened command line) in a single query.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn ps_ppid_command(pid: u32) -> Option<(u32, String)> {
     let out = run_ps(&["-o", "ppid=,command=", "-p", &pid.to_string()])?;
     let (ppid, command) = parse_ppid_command(&out)?;
     Some((ppid, command))
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
 fn parse_ppid_command(output: &str) -> Option<(u32, String)> {
     let trimmed = output.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
@@ -1142,7 +1352,7 @@ fn parse_ppid_command(output: &str) -> Option<(u32, String)> {
     (!command.is_empty()).then_some((ppid, command))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn run_ps(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("ps").args(args).output().ok()?;
     if !output.status.success() {
@@ -1866,5 +2076,41 @@ mod antigravity_detection_tests {
             )])),
             Some(AgentKind::Cursor)
         );
+    }
+
+    #[test]
+    fn parse_kern_procargs2_extracts_argc_and_argv() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&3i32.to_ne_bytes());
+        buf.extend_from_slice(b"/usr/local/bin/node\0\0\0");
+        buf.extend_from_slice(b"node\0--inspect\0app.js\0HOME=/tmp\0");
+        assert_eq!(
+            parse_kern_procargs2(&buf),
+            Some(vec![
+                "node".to_string(),
+                "--inspect".to_string(),
+                "app.js".to_string()
+            ])
+        );
+        assert_eq!(parse_kern_procargs2(&[0, 0]), None);
+        assert_eq!(parse_kern_procargs2(&0i32.to_ne_bytes()), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_native_process_chain_walks_current_process() {
+        let pid = std::process::id();
+        let chain = process_chain(pid);
+        assert!(!chain.is_empty());
+        assert_eq!(chain[0].pid, pid);
+        assert!(chain[0].ppid > 0);
+        assert!(!chain[0].comm.is_empty());
+        assert!(!chain[0].command.is_empty());
+
+        let bounded = process_chain_bounded(pid, 2);
+        assert!(!bounded.is_empty());
+        assert!(bounded.len() <= 2);
+        assert_eq!(bounded[0].pid, pid);
+        assert!(!bounded[0].comm.contains('/'));
     }
 }
