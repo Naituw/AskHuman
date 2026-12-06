@@ -92,6 +92,8 @@ export interface NotePort extends GroupMemberPort {
   focusDefaultReply(): void;
   /** Read the focused textarea before its pane changes shape, including when it is docked. */
   replyActivity(element: Element | null): "idle" | "editing" | null;
+  /** Whether focus sits on an interactive control inside this note's open composer (e.g. Add Image / Mic). */
+  ownsReplyControl(element: Element | null): boolean;
   ownsDockElement(element: EventTarget | null): boolean;
   /** Empty the reply: its words, pictures and files. The notes on passages stay (H5 ⑤). */
   clearReply(): void;
@@ -101,6 +103,8 @@ export interface AskPort extends GroupMemberPort {
   kind: "ask";
   answersIntent(intent: SendIntent): boolean;
   submitAnswer(intent: SendIntent): Promise<SubmitResult>;
+  /** Focus the question's default answer input only if it is already visible (S9: never scroll). */
+  focusDefaultIfVisible(): void;
 }
 
 export type PageMemberPort = NotePort | AskPort;

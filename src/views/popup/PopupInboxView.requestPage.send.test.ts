@@ -818,7 +818,9 @@ describe("mixed page sends from the real footer", () => {
     const q = askToSend("q", 3);
     form(q).message = { text: "", files: [{ name: "context.pdf", path: "/tmp/context.pdf", size: 1024, isImage: false }] };
     await rig.mountInbox(noteToSend("n1", 1), noteToSend("n2", 2));
-    pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea').element.focus();
+    const n2Field = pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
+    await n2Field.trigger("mousedown");
+    n2Field.element.focus();
     await arrive(q);
     await qField().setValue("answer to Q");
     await pane("q").get(".attachment").trigger("click");

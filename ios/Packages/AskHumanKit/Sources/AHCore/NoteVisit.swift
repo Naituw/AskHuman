@@ -96,9 +96,12 @@ public struct NoteVisit: Equatable, Sendable {
         }
         if questionID == nil { questionID = row?.question?.id }
         let delta = replaceMembers(with: live)
-        if !wasMixed, question == nil, !chosen, let before, let newest = notes.last?.id, newest != before,
-           expandedID == before, !filled(before) {
-            expandedID = newest
+        if !wasMixed, !chosen, let before, expandedID == before, !filled(before) {
+            if question != nil {
+                if editing != before { expandedID = nil }
+            } else if let newest = notes.last?.id, newest != before {
+                expandedID = newest
+            }
         }
         return delta
     }

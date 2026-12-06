@@ -344,17 +344,56 @@ final class MixedRequestVisitTests: XCTestCase {
               members: [a, waiting], left: nil, right: nil)
     }
 
-    func testQuestionTransitionsPreserveTheDefaultSlotEvenWithConcurrentNoteArrivals() async {
-        let a = note("n1", at: 1), b = note("n2", at: 2), c = note("n3", at: 3), d = note("n4", at: 4)
-        let original = question("q", at: 5)
+    func testQuestionArrivalCollapsesUntouchedDefaultSlotOnSingleAndGroupedNotes() async throws {
+        // Single untouched note -> question arrives: default slot collapses.
+        let single = note("n0", at: 1)
+        let q0 = question("q0", at: 2)
+        await make([single])
+        store.openFromList(single.id)
+        XCTAssertEqual(store.noteVisit?.expandedID, single.id)
+        await snapshot([q0, single])
+        XCTAssertEqual(store.noteVisit?.members, [single, q0])
+        XCTAssertNil(store.noteVisit?.expandedID)
+
+        // Single note explicitly focused by user -> question arrives: stays expanded.
+        let focused = note("nf", at: 10)
+        let qf = question("qf", at: 11)
+        await make([focused])
+        store.openFromList(focused.id)
+        store.noteReplyFocusChanged(focused.id, focused: true)
+        await snapshot([qf, focused])
+        XCTAssertEqual(store.noteVisit?.expandedID, focused.id)
+
+        // Single note with only a saved passage annotation (empty reply box) -> question arrives: collapses.
+        let annotated = note("na", at: 12)
+        let qa = question("qa", at: 13)
+        await make([annotated])
+        store.openFromList(annotated.id)
+        _ = try XCTUnwrap(store.composer(for: annotated)).addAnnotation(start: 0, end: 5, quote: "hello", note: "looks good")
+        await snapshot([qa, annotated])
+        XCTAssertNil(store.noteVisit?.expandedID)
+
+        // Single note with an in-flight attachment preparation -> question arrives: stays expanded.
+        let preparing = note("np", at: 14)
+        let qp = question("qp", at: 15)
+        await make([preparing])
+        store.openFromList(preparing.id)
+        let prepID = UUID()
+        try XCTUnwrap(store.composer(for: preparing)).setAttachmentPreparation(prepID, active: true)
+        await snapshot([qp, preparing])
+        XCTAssertEqual(store.noteVisit?.expandedID, preparing.id)
+
+        // Grouped notes with untouched default slot -> question arrives: collapses even with concurrent note arrivals.
+        let a = note("n1", at: 21), b = note("n2", at: 22), c = note("n3", at: 23), d = note("n4", at: 24)
+        let original = question("q", at: 25)
         await make([b, a])
         store.openFromList(a.id)
         XCTAssertEqual(store.noteVisit?.expandedID, b.id)
         await snapshot([original, c, b, a])
-        XCTAssertEqual(store.noteVisit?.expandedID, b.id)
+        XCTAssertNil(store.noteVisit?.expandedID)
         await snapshot([original, b, a])
         await snapshot([d, b, a])
-        XCTAssertEqual(store.noteVisit?.expandedID, b.id)
+        XCTAssertNil(store.noteVisit?.expandedID)
         XCTAssertEqual(store.noteVisit?.notes, [a, b])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[d.id]?.members, [d])
     }
@@ -800,7 +839,7 @@ final class MixedRequestVisitTests: XCTestCase {
         store.openFromList(notes[0].id)
         await snapshot([original] + Array(notes.reversed()))
         XCTAssertEqual(store.noteVisit?.webIDs, Set(notes.map(\.id)))
-        XCTAssertEqual(store.noteVisit?.expandedID, notes[3].id)
+        XCTAssertNil(store.noteVisit?.expandedID)
         store.inboxPath = []
         store.openFromList(original.id)
         XCTAssertEqual(store.noteVisit?.webIDs, Set(notes.dropFirst().map(\.id)).union([original.id]))

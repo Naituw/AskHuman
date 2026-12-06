@@ -29,12 +29,13 @@ function setup() {
     const common = port();
     return { ...common, kind: "note", state: { ...common.state, replyFilled: ref(false), focusedReplyActivity: ref(null), typed: ref(false), action: ref("received") },
       submit: async () => "sent", submitNote: vi.fn<() => Promise<SubmitResult>>(async () => "sent"),
-      focusReply() {}, focusDefaultReply() {}, replyActivity: () => null, clearReply() {},
+      focusReply() {}, focusDefaultReply() {}, replyActivity: () => null, ownsReplyControl: () => false, clearReply() {},
     };
   }
   const one = notePort(), two = notePort();
   const ask = { ...port(), kind: "ask" as const, answersIntent: vi.fn(() => true),
     submitAnswer: vi.fn<() => Promise<SubmitResult>>(async () => "sent"),
+    focusDefaultIfVisible() {},
   } satisfies AskPort;
   const ports = new Map<string, PageMemberPort>([["n1", one], ["n2", two], ["q", ask]]);
   const begin = vi.fn();

@@ -416,7 +416,7 @@ public final class AppStore {
             let projection = projectRequestPages(next.inbox, openVisit: visit) { _ in false }
             let writer = projectPicker.flatMap { $0.visit == visit.id ? $0 : nil }
             let editing = writer.flatMap { $0.picker.addFocused ? $0.owner : nil }
-            visit.reconcile(projection: projection, editing: editing ?? visit.focusedReplyID) { composers[$0]?.hasContent == true }
+            visit.reconcile(projection: projection, editing: editing ?? visit.focusedReplyID) { composers[$0]?.hasActiveNoteReply == true }
             noteVisit = visit
             if let writer, !visit.admittedIDs.contains(writer.owner) {
                 // This writer has a live card on the sibling page. Its draft stays with that card.

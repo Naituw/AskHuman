@@ -191,6 +191,14 @@ public final class AnswerComposer {
     /// Notes alone do not make a question answered, though: see `isAnswered`.
     public var hasContent: Bool { !todoIds.isEmpty || !annotations.isEmpty || answers.contains { !$0.isEmpty } }
 
+    /// Whether a note's reply editor itself holds text, marked IME text, attachments, or in-flight attachment preparation.
+    /// Excludes passage annotations on the message body so an untouched empty reply box still folds when a question joins.
+    public var hasActiveNoteReply: Bool {
+        replyHasMarkedText
+            || isPreparingAttachments
+            || (answers.first.map { !$0.text.isEmpty || !$0.attachments.isEmpty } ?? false)
+    }
+
     /// Attachments of the whole form; the Mac accepts a handful per request.
     public var attachmentCount: Int { answers.reduce(0) { $0 + $1.attachments.count } }
     public var canAttachMore: Bool { !selectOnly && attachmentCount < Wire.maxReplyAttachments }
