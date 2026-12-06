@@ -59,7 +59,7 @@ extension PhoneEngine {
         // whether the Mac does too (`MacRuntime.takesBinary`).
         let hello = Hello(
             nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName, lifecycleResults: true, trafficUsage: true,
-            leanWatch: true, leanAgents: true, compression: true, binary: true
+            leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true
         )
         if var plain = try? Plain(hello, nowMs: clock.nowMs()) {
             // The Mac references the envelope ID when it rejects hello for clock skew.

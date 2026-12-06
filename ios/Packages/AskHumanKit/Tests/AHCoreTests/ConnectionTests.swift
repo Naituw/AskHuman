@@ -359,6 +359,29 @@ final class ConnectionTests: XCTestCase {
             await freshEngine.snapshot().macs.first?.link == .online
         }
     }
+
+    func testNetworkPathSatisfiedWakesBackoffImmediatelyAndHonorsBackground() async throws {
+        let h = Harness()
+        await h.pair()
+        h.phone.refusedKinds = [.tls, .wss]
+        h.phone.drop()
+        await eventually("in backoff") {
+            if case .backoff = await h.state().phase { return true }
+            return false
+        }
+        h.phone.refusedKinds = []
+        // Duplicate/unsatisfied path stays in backoff; satisfied path wakes immediately without advancing clock.
+        await h.engine.handleNetworkPathChanged(satisfied: false, interfaceFingerprint: "|0-0-0-0")
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "cell|4-6-1-0")
+        await eventually("reconnected immediately on satisfied path") {
+            await h.state().macs.first?.link == .online
+        }
+        // Backgrounded app ignores path updates and stays disconnected.
+        await h.engine.setForeground(false)
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "wifi|4-6-0-0")
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertFalse(h.phone.isConnected)
+    }
 }
 
 /// Holds a caller until the test lets it go.

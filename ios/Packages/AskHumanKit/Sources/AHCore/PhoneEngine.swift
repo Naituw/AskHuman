@@ -19,12 +19,16 @@ public struct EngineConfig: Sendable {
     /// ledger is a running total whose only readers are a monthly reminder and a usage page, so it does not follow the
     /// traffic; the usage page asks the Macs for a fresh one when it opens (`refreshTraffic`). Tests shorten it.
     public var trafficInterval: TimeInterval
+    /// Shorter connect timeout on the first endpoint when an alternate transport (e.g. WSS) is available.
+    public var fastFallbackTimeout: TimeInterval
 
     public static let defaultTrafficInterval: TimeInterval = 30 * 60
+    public static let defaultFastFallbackTimeout: TimeInterval = 2
 
     public init(
         deviceName: String, appVersion: String, bundleId: String, pushEnv: String, allowPlainLoopback: Bool,
-        assetDirectory: URL, trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval
+        assetDirectory: URL, trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval,
+        fastFallbackTimeout: TimeInterval = EngineConfig.defaultFastFallbackTimeout
     ) {
         self.deviceName = deviceName
         self.appVersion = appVersion
@@ -33,6 +37,7 @@ public struct EngineConfig: Sendable {
         self.allowPlainLoopback = allowPlainLoopback
         self.assetDirectory = assetDirectory
         self.trafficInterval = trafficInterval
+        self.fastFallbackTimeout = fastFallbackTimeout
     }
 }
 
@@ -66,6 +71,8 @@ public actor PhoneEngine: RemoteBackend {
     var settings: BrokerSettings?
     var endpoints: [BrokerEndpoint] = []
     var endpointIndex = 0
+    var fastFallbackUsed = false
+    var lastNetworkPath: (satisfied: Bool, fingerprint: String)?
     var backoff = ReconnectBackoff()
     var everConnected = false
     /// Subscriptions still waiting for their SUBACK on the current connection.
@@ -393,15 +400,20 @@ public actor PhoneEngine: RemoteBackend {
         phase = .connecting(via: endpoint.kind.rawValue)
         let phoneId = vault.phoneId()
         let will = Presence(o: 0, t: clock.nowMs() / 1000, r: "phone", fg: 0)
+        // Use a 2s sequential fallback when an alternate transport (e.g. WSS) is available on the
+        // first pass so blackholed TLS ports fail over quickly without overlapping client IDs.
+        let useFastFallback = endpointIndex + 1 < endpoints.count && !fastFallbackUsed && config.fastFallbackTimeout > 0
+        let connectTimeout = useFastFallback ? config.fastFallbackTimeout : 8
+        let timerGrace: TimeInterval = useFastFallback ? 0.25 : 4
         let params = BrokerConnectParams(
             clientId: "ah-" + phoneId + "-" + clientIdSuffix, username: active.username, password: active.password,
-            keepAliveSecs: Wire.keepaliveSecs, connectTimeout: 8,
+            keepAliveSecs: Wire.keepaliveSecs, connectTimeout: connectTimeout,
             will: (try? AHJSON.encoder.encode(will)).map {
                 BrokerWill(topic: Wire.topicPresence(user: active.username, deviceId: phoneId), payload: $0)
             }
         )
         broker.connect(endpoint: endpoint, params: params)
-        after("connect", params.connectTimeout + 4) { engine in
+        after("connect", connectTimeout + timerGrace) { engine in
             await engine.connectFailed(reason: "connection timed out")
         }
         publish()
@@ -411,6 +423,7 @@ public actor PhoneEngine: RemoteBackend {
         guard case .connecting = phase else { return }
         broker.disconnect()
         if endpointIndex + 1 < endpoints.count {
+            fastFallbackUsed = true
             endpointIndex += 1
             attemptConnect()
         } else {
@@ -466,6 +479,7 @@ public actor PhoneEngine: RemoteBackend {
     func onConnected(via: BrokerEndpoint.Kind) async {
         guard case .connecting = phase, let active = activeSettings else { return }
         cancelTimer("connect")
+        fastFallbackUsed = false
         phase = .connected(via: via.rawValue)
         backoff.reset()
         everConnected = true

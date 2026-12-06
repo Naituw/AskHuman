@@ -214,6 +214,7 @@ impl Actor {
             rev: m.inbox_rev,
             resolved_outcomes: self.outcomes(key, &m.held),
             items,
+            inline_views: Vec::new(),
         };
         if self.send(key, &snapshot) {
             let m = self.receiver_mut(key).unwrap();

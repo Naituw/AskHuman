@@ -1307,6 +1307,7 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
             lean_agents: false,
             compression: false,
             binary: false,
+            inline_snapshot: false,
         })
         .await;
     let _: wire::HelloAck = phone.recv_body(t::HELLO_ACK).await;

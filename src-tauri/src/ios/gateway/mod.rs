@@ -819,6 +819,8 @@ pub(crate) struct PhoneRt {
     /// binary envelope and `asset.chunk` goes as a blob frame (docs/specs/ios-attachment-traffic.md §5.3). Like
     /// `hello_at`, it only counts for the current online session.
     pub binary: bool,
+    /// The phone said in its last `hello` that it accepts optional `inlineViews` in `inbox.snapshot`.
+    pub inline_snapshot: bool,
     pub device_name: String,
     pub dedup: Dedup,
     /// Revision of this phone's `agents` stream (the stream differs per phone: `followed`).
@@ -1835,8 +1837,15 @@ impl Actor {
             return false;
         };
         // The list streams go compressed to a phone that said it opens them (docs/specs/ios-traffic-reduction.md §3.3).
+        // Never compress an `inbox.snapshot` that carries full request text in `inlineViews`.
         let mut body = body;
+        let has_inline_views = msg_type == t::INBOX_SNAPSHOT
+            && body
+                .get("inlineViews")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
         let mut compress = wire::is_compressible(msg_type)
+            && !has_inline_views
             && self.rt.get(phone_id).is_some_and(|rt| rt.compression);
         if let Some(receiver) = self.mac_receiver(phone_id) {
             body["macSession"] = Value::String(receiver.nonce.clone());
@@ -2007,6 +2016,7 @@ impl Actor {
             rt.lean_agents = hello.lean_agents && caps.lean_agents;
             rt.compression = hello.compression;
             rt.binary = hello.binary && caps.binary;
+            rt.inline_snapshot = hello.inline_snapshot;
             rt.device_name = sanitize_name(&hello.device_name);
             // A hello starts a session: the phone dropped what it held and what it had open. It asks for its live
             // views again after the snapshot it is sent now, and the snapshots below become the baseline that
@@ -2081,8 +2091,26 @@ impl Actor {
                     self.sync_at = Some(self.now() + 250);
                     return;
                 }
-                let snapshot = self.inbox_snapshot();
-                self.send_baselined(phone_id, "inbox", &snapshot, only_changed);
+                let summary_snapshot = self.inbox_snapshot();
+                let baseline = summary_snapshot.to_value();
+                let held = self
+                    .rt
+                    .get(phone_id)
+                    .and_then(|rt| rt.sent_streams.get("inbox"));
+                if only_changed && held == Some(&baseline) {
+                    return;
+                }
+                let inline = self.rt.get(phone_id).is_some_and(|rt| rt.inline_snapshot);
+                let message = if inline {
+                    self.inbox_snapshot_with_inline()
+                } else {
+                    summary_snapshot
+                };
+                if self.send(phone_id, &message) {
+                    if let Some(rt) = self.rt.get_mut(phone_id) {
+                        rt.sent_streams.insert("inbox", baseline);
+                    }
+                }
             }
             "agents" if only_changed => {
                 self.refresh_agents_if_stale();

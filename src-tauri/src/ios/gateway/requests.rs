@@ -540,7 +540,50 @@ impl Actor {
                 .iter()
                 .map(|p| p.summary.clone())
                 .collect(),
+            inline_views: Vec::new(),
         }
+    }
+
+    /// Builds an `inbox.snapshot` carrying up to `SNAPSHOT_INLINE_MAX_COUNT` newest small full
+    /// request views within the per-view and total JSON payload budgets so phones advertising
+    /// `Hello::inline_snapshot` can render immediately without a `request.get` round trip.
+    pub(crate) fn inbox_snapshot_with_inline(&self) -> wire::InboxSnapshot {
+        let mut snapshot = self.inbox_snapshot();
+        let Ok(base_bytes) = serde_json::to_vec(&snapshot) else {
+            return snapshot;
+        };
+        let mut total_bytes = base_bytes.len();
+        if total_bytes >= wire::SNAPSHOT_INLINE_TOTAL_MAX_BYTES {
+            return snapshot;
+        }
+        let mut candidates: Vec<usize> = (0..self.requests.pending.len()).collect();
+        candidates.sort_by(|&a, &b| {
+            let pa = &self.requests.pending[a].summary;
+            let pb = &self.requests.pending[b].summary;
+            pb.created_at
+                .cmp(&pa.created_at)
+                .then_with(|| pa.id.cmp(&pb.id))
+        });
+        for idx in candidates {
+            if snapshot.inline_views.len() >= wire::SNAPSHOT_INLINE_MAX_COUNT {
+                break;
+            }
+            let view = self.with_note_reply_mode(self.requests.pending[idx].view.clone());
+            let Ok(view_bytes) = serde_json::to_vec(&view) else {
+                continue;
+            };
+            if view_bytes.len() > wire::SNAPSHOT_INLINE_VIEW_MAX_BYTES {
+                continue;
+            }
+            // Account for comma/array framing overhead inside `inlineViews`.
+            let next_total = total_bytes.saturating_add(view_bytes.len() + 16);
+            if next_total > wire::SNAPSHOT_INLINE_TOTAL_MAX_BYTES {
+                break;
+            }
+            total_bytes = next_total;
+            snapshot.inline_views.push(view);
+        }
+        snapshot
     }
 
     pub(super) fn is_live(&self, phone_id: &str) -> bool {

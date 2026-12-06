@@ -84,9 +84,11 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
                 guard id > 0 else { return cont.resume(returning: false) }
                 let key = UInt16(truncatingIfNeeded: id)
                 waiters[key] = cont
-                queue.asyncAfter(deadline: .now() + 10) { [weak self] in
-                    // No PUBACK in time: report failure (the message may still arrive).
-                    self?.waiters.removeValue(forKey: key)?.resume(returning: false)
+                queue.asyncAfter(deadline: .now() + 10) { [weak self, weak link] in
+                    // Scope PUBACK timeout to the originating link so a fast reconnect reusing
+                    // packet IDs cannot have its new waiter cancelled by an abandoned attempt.
+                    guard let self, let link, self.link === link else { return }
+                    self.waiters.removeValue(forKey: key)?.resume(returning: false)
                 }
             }
         }
