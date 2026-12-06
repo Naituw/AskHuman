@@ -247,6 +247,9 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
         failed: report.failed,
         observation: Some(Box::new(observation)),
         stop_gate: ask == Ask::StopGate,
+        title: None,
+        clear_title: false,
+        session_candidate: None,
     }
 }
 

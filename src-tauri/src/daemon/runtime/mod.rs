@@ -2256,7 +2256,31 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 failed,
                 observation,
                 stop_gate,
+                title,
+                clear_title,
+                session_candidate,
             } => {
+                if event == "set-title" {
+                    let status = handle_set_session_title(
+                        state,
+                        &agent,
+                        &session_id,
+                        session_candidate.as_deref(),
+                        hint_pid,
+                        title.as_deref(),
+                        clear_title,
+                    )
+                    .await;
+                    let _ = ipc::write_msg(
+                        w,
+                        &ServerMsg::Final {
+                            stdout: status,
+                            exit_code: 0,
+                        },
+                    )
+                    .await;
+                    return Control::PassiveClosed;
+                }
                 if let Some(signal) = observation
                     .as_ref()
                     .and_then(|observation| observation.control.as_deref())
@@ -3207,6 +3231,96 @@ fn antigravity_session_from_candidate(
         && agent_kind == Some(AgentKind::Antigravity.as_str())
         && agents.has_active_session(AgentKind::Antigravity, candidate))
     .then(|| candidate.to_string())
+}
+
+/// Resolve the caller's `(AgentKind, session_id)` for an external `set-title` request using the
+/// same ownership rules as task submission: authoritative `(kind, session_id)` first, then an
+/// active Antigravity candidate, then a unique active `(kind, pid)` session walked from `hint_pid`.
+async fn resolve_set_title_target(
+    state: &Arc<ServerState>,
+    agent: &str,
+    session_id: &str,
+    session_candidate: Option<&str>,
+    hint_pid: Option<u32>,
+) -> Option<(AgentKind, String)> {
+    let kind = AgentKind::parse(agent);
+    let sid = session_id.trim();
+    if let Some(kind) = kind {
+        if !sid.is_empty() {
+            return crate::development::session::native_binding_allowed(kind, sid)
+                .then(|| (kind, sid.to_string()));
+        }
+        if kind == AgentKind::Antigravity {
+            let candidate = session_candidate.map(str::trim).filter(|s| !s.is_empty())?;
+            return state
+                .agents
+                .has_active_session(AgentKind::Antigravity, candidate)
+                .then(|| (AgentKind::Antigravity, candidate.to_string()));
+        }
+    }
+    let hint = hint_pid.filter(|&pid| pid > 0)?;
+    let walked = tokio::task::spawn_blocking(move || match kind {
+        Some(kind) => crate::agents::detect::walk_agent_pid(kind, hint).map(|pid| (kind, pid)),
+        None => crate::agents::detect::walk_any_agent(hint),
+    })
+    .await
+    .ok()
+    .flatten()?;
+    state.agents.active_session_by_pid(Some(walked.0), walked.1)
+}
+
+/// Apply an explicit session title update or clear across the store, registry, and all live surfaces.
+async fn handle_set_session_title(
+    state: &Arc<ServerState>,
+    agent: &str,
+    session_id: &str,
+    session_candidate: Option<&str>,
+    hint_pid: Option<u32>,
+    title: Option<&str>,
+    clear_title: bool,
+) -> String {
+    let Some((kind, sid)) =
+        resolve_set_title_target(state, agent, session_id, session_candidate, hint_pid).await
+    else {
+        return "skipped: no active session matched".into();
+    };
+    let short: String = sid.chars().take(8).collect();
+    if clear_title {
+        let store_changed = crate::agents::session_titles::clear(kind, &sid);
+        let reg_changed = state.agents.set_explicit_title(kind, &sid, None);
+        if reg_changed {
+            state.agents.persist();
+            broadcast_agents_state(state);
+        }
+        if store_changed || reg_changed {
+            state.watch.notify.notify_one();
+            inbox::notify_session_title_changed(state, kind, &sid, None);
+            if let Some(gateway) = ios_gateway(state) {
+                gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
+            }
+            format!("cleared {}:{short}", kind.as_str())
+        } else {
+            format!("unchanged {}:{short}", kind.as_str())
+        }
+    } else {
+        let Some(raw) = title else {
+            return "skipped: empty title".into();
+        };
+        let Some(clean) = crate::agents::session_titles::set(kind, &sid, raw) else {
+            return "skipped: empty title".into();
+        };
+        let reg_changed = state.agents.set_explicit_title(kind, &sid, Some(&clean));
+        if reg_changed {
+            state.agents.persist();
+            broadcast_agents_state(state);
+        }
+        state.watch.notify.notify_one();
+        inbox::notify_session_title_changed(state, kind, &sid, Some(&clean));
+        if let Some(gateway) = ios_gateway(state) {
+            gateway.refresh_agents_now(ios_agents::agent_key(kind, &sid));
+        }
+        format!("updated {}:{short}: {clean}", kind.as_str())
+    }
 }
 
 /// CLI 提交一次任务：建请求、spawn GUI Helper、流式回结果；CLI 断开则取消。
@@ -6709,5 +6823,106 @@ mod tests {
             "symlink target must remain intact"
         );
         assert!(std::fs::symlink_metadata(&sym_child).is_ok());
+    }
+
+    #[test]
+    fn set_session_title_enforces_ownership_updates_registry_and_pushes_to_open_popup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = super::test_state(dir.path());
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            // 1. Antigravity candidate without an active session is rejected.
+            let skipped = rt.block_on(super::handle_set_session_title(
+                &state,
+                "antigravity",
+                "",
+                Some("00000000-0000-0000-0000-000000000001"),
+                None,
+                Some("Should be ignored"),
+                false,
+            ));
+            assert_eq!(skipped, "skipped: no active session matched");
+            assert_eq!(
+                crate::agents::session_titles::get(
+                    AgentKind::Antigravity,
+                    "00000000-0000-0000-0000-000000000001",
+                ),
+                None
+            );
+
+            // 2. Register an active Antigravity session and an in-flight popup request for it.
+            let sid = "00000000-0000-0000-0000-000000000001";
+            state.agents.apply_event(
+                AgentKind::Antigravity,
+                crate::agents::LifecycleEvent::TurnStart,
+                sid,
+                None,
+                Some("/repo/demo".into()),
+                100,
+            );
+            let task: crate::ipc::TaskRequest = serde_json::from_value(serde_json::json!({
+                "message": {"text": "Continue?"},
+                "questions": [{"message": "Proceed?", "options": []}],
+                "isMarkdown": true,
+                "project": "/repo/demo",
+                "source": "Antigravity",
+                "lang": "en",
+                "agentKind": "antigravity",
+                "agentSessionId": sid
+            }))
+            .unwrap();
+            let (entry, _rx) = state.registry.create(task, None);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            *entry.gui.lock().unwrap() = Some(tx);
+
+            let updated = rt.block_on(super::handle_set_session_title(
+                &state,
+                "antigravity",
+                "",
+                Some(sid),
+                None,
+                Some("Task Two: Verify Title"),
+                false,
+            ));
+            assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
+            assert_eq!(
+                state
+                    .agents
+                    .cached_session_title(AgentKind::Antigravity, sid)
+                    .as_deref(),
+                Some("Task Two: Verify Title")
+            );
+            match rx
+                .try_recv()
+                .expect("popup should receive live title update")
+            {
+                crate::ipc::ServerMsg::PopupSessionTitle { request_id, title } => {
+                    assert_eq!(request_id, entry.request_id);
+                    assert_eq!(title, "Task Two: Verify Title");
+                }
+                other => panic!("unexpected popup msg: {other:?}"),
+            }
+
+            // 3. Clearing removes the explicit title from store and registry.
+            let cleared = rt.block_on(super::handle_set_session_title(
+                &state,
+                "antigravity",
+                "",
+                Some(sid),
+                None,
+                None,
+                true,
+            ));
+            assert_eq!(cleared, "cleared antigravity:00000000");
+            assert_eq!(
+                crate::agents::session_titles::get(AgentKind::Antigravity, sid),
+                None
+            );
+        });
     }
 }

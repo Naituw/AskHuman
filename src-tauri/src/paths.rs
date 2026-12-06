@@ -238,6 +238,12 @@ pub fn msg_compose_file() -> PathBuf {
     state_dir().join("msg-compose.json")
 }
 
+/// Explicit per-session titles set via `AskHuman agents title`, overriding native titles across
+/// daemon restarts and auxiliary windows (bounded by count and TTL).
+pub fn session_titles_file() -> PathBuf {
+    state_dir().join("session-titles.json")
+}
+
 /// Workspaces discovered from recent local Agent sessions and user curation.
 pub fn agent_workspaces_file() -> PathBuf {
     config_dir().join("agent-workspaces.json")

@@ -52,11 +52,16 @@ fn development_title(kind: AgentKind, session_id: &str) -> Option<Option<String>
 
 /// 解析指定家族某 session 的标题。取不到返回 `None`。
 pub fn resolve_title(kind: AgentKind, session_id: &str) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    if crate::development::session::native_binding_allowed(kind, session_id) {
+        if let Some(explicit) = super::session_titles::get(kind, session_id) {
+            return Some(clean_title(&explicit));
+        }
+    }
     if let Some(title) = development_title(kind, session_id) {
         return title.map(|s| clean_title(&s));
-    }
-    if session_id.is_empty() {
-        return None;
     }
     let raw = match kind {
         AgentKind::Cursor => cursor_title(session_id),
@@ -76,11 +81,16 @@ pub(crate) fn resolve_popup_title(
     cached: Option<String>,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    if let Some(title) = development_title(kind, session_id) {
-        return title.or(cached);
-    }
     if session_id.trim().is_empty() {
         return None;
+    }
+    if crate::development::session::native_binding_allowed(kind, session_id) {
+        if let Some(explicit) = super::session_titles::get(kind, session_id) {
+            return Some(explicit);
+        }
+    }
+    if let Some(title) = development_title(kind, session_id) {
+        return title.or(cached);
     }
     let saved = match kind {
         AgentKind::Cursor => cursor_session_name(session_id).map(Some),
@@ -118,7 +128,7 @@ pub(crate) fn resolve_list_title(
     resolve_popup_title(kind, session_id, cached, codex_config).map(|title| clean_title(&title))
 }
 
-fn clean_title(s: &str) -> String {
+pub(crate) fn clean_title(s: &str) -> String {
     let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() > MAX_TITLE_CHARS {
         let truncated: String = collapsed.chars().take(MAX_TITLE_CHARS).collect();
@@ -1347,5 +1357,61 @@ mod tests {
             .as_deref(),
             Some("Held name")
         );
+    }
+
+    #[test]
+    fn explicit_title_overrides_native_and_reverts_when_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+        let path = dir.path().join("pi-explicit.jsonl");
+        let sid = "pi-explicit-override-test";
+        let lines = [
+            serde_json::json!({"type":"session","version":3,"id":sid,"cwd":dir.path()}),
+            serde_json::json!({"type":"session_info","name":"Native Pi name"}),
+        ];
+        std::fs::write(
+            &path,
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        super::super::session_paths::register(
+            AgentKind::Pi,
+            sid,
+            &path.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+        let config = Default::default();
+        super::super::session_titles::with_test_file(&store, || {
+            assert_eq!(
+                resolve_title(AgentKind::Pi, sid).as_deref(),
+                Some("Native Pi name")
+            );
+            assert!(
+                super::super::session_titles::set(AgentKind::Pi, sid, "Switch to second task")
+                    .is_some()
+            );
+            assert_eq!(
+                resolve_title(AgentKind::Pi, sid).as_deref(),
+                Some("Switch to second task")
+            );
+            assert_eq!(
+                resolve_popup_title(AgentKind::Pi, sid, Some("Cached".into()), &config).as_deref(),
+                Some("Switch to second task")
+            );
+            assert_eq!(
+                resolve_list_title(AgentKind::Pi, sid, Some("Cached".into()), &config).as_deref(),
+                Some("Switch to second task")
+            );
+            assert!(super::super::session_titles::clear(AgentKind::Pi, sid));
+            assert_eq!(
+                resolve_popup_title(AgentKind::Pi, sid, None, &config).as_deref(),
+                Some("Native Pi name")
+            );
+        });
     }
 }

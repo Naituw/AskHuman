@@ -829,6 +829,17 @@ pub enum ClientMsg {
         /// field and never answers, which the hook reads as "no information".
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stop_gate: bool,
+        /// Explicit session title set via `AskHuman agents title` (`event == "set-title"`).
+        /// Older daemons ignore this optional field and the unknown event name cleanly.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Clear a previously set explicit session title (`event == "set-title"`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_title: bool,
+        /// Antigravity environment conversation candidate for `set-title`; adopted only when
+        /// already registered as an active Antigravity session in the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_candidate: Option<String>,
     },
     /// Register one long-lived AskHuman MCP server process for Grok's best-effort session binding.
     McpInstanceRegister {
@@ -1801,10 +1812,15 @@ mod tests {
             failed: false,
             observation: None,
             stop_gate: false,
+            title: None,
+            clear_title: false,
+            session_candidate: None,
         })
         .unwrap();
         assert!(!out.contains("interject_poll"));
         assert!(!out.contains("failed"));
+        assert!(!out.contains("clear_title"));
+        assert!(!out.contains("session_candidate"));
         // true 时带字段。
         let out = serde_json::to_string(&ClientMsg::AgentEvent {
             agent: "claude".into(),
@@ -1822,6 +1838,9 @@ mod tests {
             failed: false,
             observation: None,
             stop_gate: false,
+            title: None,
+            clear_title: false,
+            session_candidate: None,
         })
         .unwrap();
         assert!(out.contains(r#""interject_poll":true"#));
@@ -1857,9 +1876,54 @@ mod tests {
             failed: true,
             observation: None,
             stop_gate: false,
+            title: None,
+            clear_title: false,
+            session_candidate: None,
         })
         .unwrap();
         assert!(out.contains(r#""failed":true"#));
+    }
+
+    #[test]
+    fn agent_event_set_title_fields_are_optional_and_roundtrip() {
+        let old = r#"{"type":"agentEvent","agent":"codex","event":"set-title","session_id":"s1"}"#;
+        match serde_json::from_str::<ClientMsg>(old).unwrap() {
+            ClientMsg::AgentEvent {
+                title,
+                clear_title,
+                session_candidate,
+                ..
+            } => {
+                assert_eq!(title, None);
+                assert!(!clear_title);
+                assert_eq!(session_candidate, None);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+        let msg = ClientMsg::AgentEvent {
+            agent: "antigravity".into(),
+            event: "set-title".into(),
+            session_id: String::new(),
+            pid: None,
+            hint_pid: Some(42),
+            cwd: None,
+            transcript_path: None,
+            launch_id: None,
+            prompt_sha256: None,
+            ts: 0,
+            tool: None,
+            interject_poll: false,
+            failed: false,
+            observation: None,
+            stop_gate: false,
+            title: Some("Refactor IPC".into()),
+            clear_title: false,
+            session_candidate: Some("cand-1".into()),
+        };
+        let wire = serde_json::to_string(&msg).unwrap();
+        assert!(wire.contains(r#""title":"Refactor IPC""#));
+        assert!(wire.contains(r#""session_candidate":"cand-1""#));
+        assert!(!wire.contains("clear_title"));
     }
 
     /// 插话裁决帧序列化往返（action 小写；text 缺省为空串）。

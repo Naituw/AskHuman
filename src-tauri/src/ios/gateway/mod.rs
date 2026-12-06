@@ -669,6 +669,22 @@ impl IosGateway {
             .send(Cmd::Run(Box::new(move |actor| actor.on_agent_event(info))));
     }
 
+    /// Re-read the Agent list immediately (e.g. after an explicit session title update)
+    /// and push deltas to live phones plus watch updates for any phone watching `agent_key`.
+    pub fn refresh_agents_now(&self, agent_key: String) {
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            let now = actor.now();
+            let live = actor.live_recipients();
+            if !live.is_empty() {
+                actor.refresh_agents(now);
+                for phone_id in live {
+                    actor.send_agents_delta(&phone_id);
+                }
+            }
+            actor.refresh_watches_for(&agent_key, now);
+        })));
+    }
+
     pub fn hold_failure(&self, key: &str, result_id: &str) {
         let (key, result_id) = (key.to_string(), result_id.to_string());
         let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {

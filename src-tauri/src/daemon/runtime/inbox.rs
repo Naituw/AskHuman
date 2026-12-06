@@ -471,6 +471,74 @@ pub(super) fn refresh_session_title(
         });
     }
 }
+
+/// Push an updated session title to every live popup request belonging to `(kind, session_id)`.
+/// When `explicit_title` is `None` (title cleared), re-resolves the native title off-thread.
+pub(super) fn notify_session_title_changed(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    session_id: &str,
+    explicit_title: Option<&str>,
+) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    let entries = state
+        .registry
+        .in_flight_entries()
+        .into_iter()
+        .map(InteractionEntry::Ask)
+        .chain(
+            state
+                .registry
+                .in_flight_confirm_entries()
+                .into_iter()
+                .map(InteractionEntry::Confirm),
+        );
+    for entry in entries {
+        if terminal(&entry) {
+            continue;
+        }
+        let show = entry.show();
+        if show.agent_session_id.as_deref() != Some(session_id) {
+            continue;
+        }
+        let entry_kind = show
+            .agent_kind
+            .as_deref()
+            .and_then(AgentKind::parse)
+            .or_else(|| {
+                if let InteractionEntry::Ask(ask) = &entry {
+                    ask.resolved_agent
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|resolved| resolved.kind.as_deref().and_then(AgentKind::parse))
+                } else {
+                    None
+                }
+            });
+        if entry_kind != Some(kind) {
+            continue;
+        }
+        let tx = match &entry {
+            InteractionEntry::Ask(ask) => ask.gui.lock().unwrap().clone(),
+            InteractionEntry::Confirm(confirm) => confirm.gui.lock().unwrap().clone(),
+            InteractionEntry::Remote(_) => None,
+        };
+        let Some(tx) = tx else {
+            continue;
+        };
+        if let Some(title) = explicit_title {
+            let _ = tx.send(ServerMsg::PopupSessionTitle {
+                request_id: show.request_id,
+                title: title.to_string(),
+            });
+        } else {
+            refresh_session_title(&entry, &tx, state);
+        }
+    }
+}
 pub(super) fn prune_inbox(state: &Arc<ServerState>) {
     let mut host = state.popup_inbox.lock().unwrap();
     let tx = host.sender();

@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use super::detect::pid_alive;
 use super::result::{Observation, TurnResult};
-use super::title::resolve_list_title;
+use super::title::{clean_title, resolve_list_title};
 use super::{AgentKind, LifecycleEvent};
 use crate::paths;
 
@@ -75,6 +75,10 @@ pub struct AgentRecord {
     pub pid: Option<u32>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Explicit title set externally via `AskHuman agents title`. Takes highest priority over
+    /// native session titles and desktop pushes until updated or cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_title: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     /// Validated transcript path for agents with configurable session storage (currently Pi).
@@ -233,6 +237,12 @@ fn merge_ended_twins(active: &mut [AgentRecord], ended: &mut VecDeque<AgentRecor
             if e.session_id == a.session_id && e.kind == a.kind {
                 a.active_elapsed_secs = a.active_elapsed_secs.saturating_add(e.active_elapsed_secs);
                 a.started_at = a.started_at.min(e.started_at);
+                if a.explicit_title.is_none() && e.explicit_title.is_some() {
+                    a.explicit_title = e.explicit_title.clone();
+                    if let Some(explicit) = &a.explicit_title {
+                        a.title = Some(clean_title(explicit));
+                    }
+                }
                 if a.transcript_path.is_none() {
                     a.transcript_path = e.transcript_path.clone();
                 }
@@ -253,11 +263,21 @@ fn merge_ended_twins(active: &mut [AgentRecord], ended: &mut VecDeque<AgentRecor
             if e.ended_at > m.ended_at {
                 m.ended_at = e.ended_at;
                 m.last_activity = m.last_activity.max(e.last_activity);
-                if e.title.is_some() {
+                if e.explicit_title.is_some() {
+                    m.explicit_title = e.explicit_title;
+                    if let Some(explicit) = &m.explicit_title {
+                        m.title = Some(clean_title(explicit));
+                    }
+                } else if m.explicit_title.is_none() && e.title.is_some() {
                     m.title = e.title;
                 }
                 if e.transcript_path.is_some() {
                     m.transcript_path = e.transcript_path;
+                }
+            } else if m.explicit_title.is_none() && e.explicit_title.is_some() {
+                m.explicit_title = e.explicit_title;
+                if let Some(explicit) = &m.explicit_title {
+                    m.title = Some(clean_title(explicit));
                 }
             }
         } else {
@@ -356,7 +376,14 @@ impl AgentRegistry {
             seq += 1;
         }
         inner.next_seq = seq;
-        for record in inner.active.iter().chain(inner.ended.iter()) {
+        let Inner { active, ended, .. } = &mut *inner;
+        for record in active.iter_mut().chain(ended.iter_mut()) {
+            if let Some(explicit) = super::session_titles::get(record.kind, &record.session_id) {
+                record.title = Some(clean_title(&explicit));
+                record.explicit_title = Some(explicit);
+            } else if let Some(explicit) = record.explicit_title.as_deref() {
+                record.title = Some(clean_title(explicit));
+            }
             if let Some(path) = record.transcript_path.as_deref() {
                 let _ = super::session_paths::register(
                     record.kind,
@@ -431,7 +458,9 @@ impl AgentRegistry {
             return false;
         }
         record.transcript_path = Some(path);
-        record.title = None;
+        if record.explicit_title.is_none() {
+            record.title = None;
+        }
         true
     }
 
@@ -664,13 +693,19 @@ impl AgentRegistry {
                         pid
                     ));
                     let seq = inner.alloc_seq();
+                    let explicit_title =
+                        crate::development::session::native_binding_allowed(kind, session_id)
+                            .then(|| super::session_titles::get(kind, session_id))
+                            .flatten();
+                    let title = explicit_title.as_deref().map(clean_title);
                     inner.active.push(AgentRecord {
                         failure_retention: None,
                         seq,
                         kind,
                         session_id: session_id.to_string(),
                         pid,
-                        title: None,
+                        title,
+                        explicit_title,
                         cwd,
                         transcript_path: None,
                         forked_from_session_id: None,
@@ -1056,13 +1091,19 @@ impl AgentRegistry {
             !was_working || timing_changed
         } else {
             let seq = inner.alloc_seq();
+            let explicit_title =
+                crate::development::session::native_binding_allowed(kind, session_id)
+                    .then(|| super::session_titles::get(kind, session_id))
+                    .flatten();
+            let title = explicit_title.as_deref().map(clean_title);
             inner.active.push(AgentRecord {
                 failure_retention: None,
                 seq,
                 kind,
                 session_id: session_id.to_string(),
                 pid,
-                title: None,
+                title,
+                explicit_title,
                 cwd,
                 transcript_path: None,
                 forked_from_session_id: None,
@@ -1331,15 +1372,105 @@ impl AgentRegistry {
         true
     }
 
-    /// Read an already-known title, including desktop-provided names, for an exact session.
+    /// Resolve a unique active session owned by `pid` (optionally filtered by `kind`).
+    /// Returns `None` when zero or multiple active sessions share `pid`.
+    pub fn active_session_by_pid(
+        &self,
+        kind: Option<AgentKind>,
+        pid: u32,
+    ) -> Option<(AgentKind, String)> {
+        if pid == 0 {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        let mut matches = inner.active.iter().filter(|record| {
+            record.pid == Some(pid)
+                && kind.is_none_or(|k| record.kind == k)
+                && crate::development::session::native_binding_allowed(
+                    record.kind,
+                    &record.session_id,
+                )
+        });
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some((first.kind, first.session_id.clone()))
+    }
+
+    /// Set or clear an explicit external title on any tracked record for `(kind, session_id)`.
+    /// Returns `true` when at least one tracked record changed.
+    pub fn set_explicit_title(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        title: Option<&str>,
+    ) -> bool {
+        if session_id.trim().is_empty() {
+            return false;
+        }
+        let next_explicit = match title {
+            Some(raw) => match super::session_titles::sanitize(raw) {
+                Some(clean) => Some(clean),
+                None => return false,
+            },
+            None => None,
+        };
+        let next_list = next_explicit.as_deref().map(clean_title);
+        let mut inner = self.inner.lock().unwrap();
+        let Inner {
+            active,
+            ended,
+            title_checks,
+            ..
+        } = &mut *inner;
+        let mut changed = false;
+        for record in active.iter_mut().chain(ended.iter_mut()) {
+            if record.kind != kind || record.session_id != session_id {
+                continue;
+            }
+            match (&next_explicit, &next_list) {
+                (Some(explicit), Some(list)) => {
+                    if record.explicit_title.as_deref() != Some(explicit.as_str())
+                        || record.title.as_deref() != Some(list.as_str())
+                    {
+                        record.explicit_title = Some(explicit.clone());
+                        record.title = Some(list.clone());
+                        changed = true;
+                    }
+                }
+                _ => {
+                    if record.explicit_title.is_some() {
+                        record.explicit_title = None;
+                        record.title = None;
+                        title_checks.remove(&(kind, session_id.to_string()));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Read an already-known title, including explicit and desktop-provided names, for an exact session.
     pub fn cached_session_title(&self, kind: AgentKind, session_id: &str) -> Option<String> {
+        if crate::development::session::native_binding_allowed(kind, session_id) {
+            if let Some(explicit) = super::session_titles::get(kind, session_id) {
+                return Some(explicit);
+            }
+        }
         let inner = self.inner.lock().unwrap();
         inner
             .active
             .iter()
             .chain(inner.ended.iter())
             .find(|record| record.kind == kind && record.session_id == session_id)
-            .and_then(|record| record.title.clone())
+            .and_then(|record| {
+                record
+                    .explicit_title
+                    .clone()
+                    .or_else(|| record.title.clone())
+            })
             .filter(|title| !title.trim().is_empty())
     }
 
@@ -1379,8 +1510,13 @@ impl AgentRegistry {
             } = &mut *guard;
             let mut stale = Vec::new();
             for record in active.iter().chain(ended.iter()) {
+                // Explicit external titles take highest priority and are never overwritten by native reads.
+                if record.explicit_title.is_some() {
+                    continue;
+                }
                 // The Codex desktop bridge pushes these titles itself (`update_desktop`).
-                if record.terminal.as_deref() == Some("codex-app") {
+                // Only re-read from disk if the title was cleared.
+                if record.terminal.as_deref() == Some("codex-app") && record.title.is_some() {
                     continue;
                 }
                 let ttl = if record.title.is_some() {
@@ -1425,10 +1561,15 @@ impl AgentRegistry {
         let inner = &mut *guard;
         for (kind, session_id, held, found) in read_titles {
             let Some(found) = found else { continue };
-            for record in inner.active.iter_mut().chain(inner.ended.iter_mut()) {
-                // A record whose title changed while the files were read (a desktop push, a new
-                // transcript path) keeps what it got.
-                if record.kind == kind && record.session_id == session_id && record.title == held {
+            let Inner { active, ended, .. } = &mut *inner;
+            for record in active.iter_mut().chain(ended.iter_mut()) {
+                // A record whose title changed while the files were read (an explicit title, a
+                // desktop push, or a new transcript path) keeps what it got.
+                if record.kind == kind
+                    && record.session_id == session_id
+                    && record.explicit_title.is_none()
+                    && record.title == held
+                {
                     record.title = Some(found.clone());
                 }
             }
@@ -1583,7 +1724,9 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == id)
         {
-            r.title = Some(title.into());
+            if r.explicit_title.is_none() {
+                r.title = Some(title.into());
+            }
             r.cwd = Some(cwd.into());
             r.terminal = Some("codex-app".into());
         }
@@ -2944,6 +3087,7 @@ mod tests {
             session_id: sid.into(),
             pid: None,
             title: None,
+            explicit_title: None,
             cwd: None,
             transcript_path: None,
             forked_from_session_id: None,
@@ -3736,5 +3880,74 @@ mod tests {
         let tray = r.tray_agent_infos();
         assert_eq!(tray.len(), 1);
         assert_eq!(tray[0].title, "Named Pi session");
+    }
+
+    #[test]
+    fn explicit_title_wins_over_native_refresh_desktop_and_transcript_reset_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+        super::super::session_titles::with_test_file(&store, || {
+            let r = reg();
+            r.update_desktop("codex-1", "Desktop Name", "/repo", true);
+            assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", Some("Explicit Task 1")));
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
+                Some("Explicit Task 1")
+            );
+
+            // Desktop updates, transcript path updates, and native refreshes must not overwrite it.
+            r.annotate_desktop("codex-1", "New Desktop Name", "/repo");
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
+                Some("Explicit Task 1")
+            );
+            r.set_transcript_path(AgentKind::Codex, "codex-1", "/tmp/rollout.jsonl".into());
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
+                Some("Explicit Task 1")
+            );
+            let names = FakeNames::new(Some("Native Name"));
+            let t0 = Instant::now();
+            r.refresh_titles_with(t0, |kind, id, held| names.read(kind, id, held));
+            assert_eq!(names.reads.get(), 0);
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
+                Some("Explicit Task 1")
+            );
+
+            // Clearing restores refresh eligibility immediately.
+            assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", None));
+            assert_eq!(title_of(&r, AgentKind::Codex, "codex-1"), None);
+            r.refresh_titles_with(t0, |kind, id, held| names.read(kind, id, held));
+            assert_eq!(names.reads.get(), 1);
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
+                Some("Native Name")
+            );
+        });
+    }
+
+    #[test]
+    fn active_session_by_pid_matches_only_unique_active_owner() {
+        let r = reg();
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::SessionStart,
+            "c1",
+            Some(5001),
+            None,
+            100,
+        );
+        assert_eq!(
+            r.active_session_by_pid(Some(AgentKind::Claude), 5001),
+            Some((AgentKind::Claude, "c1".into()))
+        );
+        assert_eq!(
+            r.active_session_by_pid(None, 5001),
+            Some((AgentKind::Claude, "c1".into()))
+        );
+        assert_eq!(r.active_session_by_pid(Some(AgentKind::Codex), 5001), None);
+        assert_eq!(r.active_session_by_pid(None, 0), None);
+        assert_eq!(r.active_session_by_pid(None, 9999), None);
     }
 }
