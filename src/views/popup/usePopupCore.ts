@@ -3394,6 +3394,11 @@ export function usePopupCore(scope?: PopupScope) {
     if (!element || inputRefs.value[0] !== element) return null;
     return composingQ === 0 || inputByQ.value[0].trim() || ownerManuallyActivated.value ? "editing" : "idle";
   }
+  function ownsReplyControl(element: Element | null) {
+    if (!element || inputRefs.value[0] === element) return false;
+    const home = composerHomeRefs.value[0];
+    return !!home && home.closest(".answer-composer")?.contains(element) === true;
+  }
   if (scope?.groupKind === "note") scope.group!.register({
     ...groupPort,
     kind: "note",
@@ -3403,6 +3408,7 @@ export function usePopupCore(scope?: PopupScope) {
     focusReply: focusNoteReply,
     focusDefaultReply: () => focusComposer(0, false),
     replyActivity,
+    ownsReplyControl,
     clearReply: clearNoteReply,
     submit: wake => submitWith(undefined, wake),
     submitNote: () => submitWith(undefined, false, { kind: "note" }),
@@ -3412,6 +3418,9 @@ export function usePopupCore(scope?: PopupScope) {
     kind: "ask",
     answersIntent,
     submitAnswer: intent => submitWith(intent.kind === "preset" ? intent.text : undefined, undefined, { kind: "ask", intent }),
+    focusDefaultIfVisible: () => {
+      if (!verticalEnabled.value || questions.value.length <= 1) focusComposerIfInitiallyVisible(current.value);
+    },
   });
   // The page's drop controller hands over files through this, whether or not this request is the one on screen.
   scope?.dropReceiver?.({

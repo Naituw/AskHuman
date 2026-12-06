@@ -35,12 +35,10 @@ export function useRequestPage(deps: {
 }) {
   const rowFor = (id: string) => deps.projection.value.byMember.get(id);
   const rowOf = (id: string) => rowFor(id)?.representativeId ?? id;
+  /** The currently displayed row (singleton or multi-card), if the window is expanded. */
+  const activeRow = computed(() => (deps.expanded.value && deps.active.value !== null ? rowFor(deps.active.value) ?? null : null));
   /** The multi-card row whose page is open, if any. */
-  const page = computed(() => {
-    if (!deps.expanded.value || deps.active.value === null) return null;
-    const row = rowFor(deps.active.value);
-    return row && row.memberIds.length > 1 ? row : null;
-  });
+  const page = computed(() => (activeRow.value && activeRow.value.memberIds.length > 1 ? activeRow.value : null));
   /** The page's notes that can be shown. A new note joins when its core is ready. */
   const members = computed<readonly string[]>(() => (page.value?.noteIds ?? []).filter(deps.ready));
 
@@ -48,6 +46,7 @@ export function useRequestPage(deps: {
   const ports = shallowReactive(new Map<string, PageMemberPort>());
   const links = new Map<string, PageMemberLink>();
   const notePort = (id: string) => { const port = ports.get(id); return port?.kind === "note" ? port : undefined; };
+  const askPort = (id: string | null | undefined) => { const port = id ? ports.get(id) : undefined; return port?.kind === "ask" ? port : undefined; };
   const portsOf = () => members.value.flatMap(id => { const port = notePort(id); return port ? [{ id, port }] : []; });
   const annotationPorts = () => (page.value?.memberIds ?? []).flatMap(id => {
     const port = ports.get(id);
@@ -114,6 +113,7 @@ export function useRequestPage(deps: {
     for (const other of portsOf()) if (other.id !== id && other.port.state.listening.value) other.port.stopSpeech();
     rawOpen.value = id;
     chosen = true;
+    handFocusToQuestionId = null;
     return port;
   }
 
@@ -366,28 +366,93 @@ export function useRequestPage(deps: {
   // until the user chooses a field. Whatever else a card holds stays as it was left.
   const newestOf = () => members.value[members.value.length - 1] as string | undefined;
   const filled = (id: string | undefined) => !!id && notePort(id)?.state.replyFilled.value === true;
-  watch(() => page.value?.rowKey ?? null, key => {
-    closeList(false);
-    // A mixed page opens quietly. When it forms around a focused note, even its untouched default field stays open.
-    const mixed = !!page.value?.askId;
-    if (rawOpen.value !== null && page.value?.noteIds.includes(rawOpen.value)) {
-      if (mixed) chosen = true;
-      return;
-    }
-    chosen = false;
-    const editing = key && portsOf().find(({ port }) => {
-      const activity = port.replyActivity(document.activeElement);
-      return mixed ? activity !== null : activity === "editing";
+  const isOpenReplyActive = (id: string) => {
+    const port = notePort(id);
+    const active = document.activeElement;
+    return !!port && (
+      port.replyActivity(active) === "editing"
+      || port.ownsReplyControl(active)
+      || port.state.replyFilled.value
+      || port.state.picturesPending.value
+      || port.state.listening.value
+    );
+  };
+  let handFocusToQuestionId: string | null = null;
+  let pendingLoneNoteId: string | null = null;
+  const loneNoteId = computed(() =>
+    activeRow.value && activeRow.value.memberIds.length === 1 && activeRow.value.askId === null
+      ? activeRow.value.noteIds[0] ?? null
+      : null
+  );
+  watch(
+    () => [page.value?.rowKey ?? null, loneNoteId.value] as const,
+    ([key], prev) => {
+      const prevKey = prev?.[0] ?? null;
+      const formerLoneNoteId = prev?.[1] ?? null;
+      if (prev !== undefined && key === prevKey) return;
+
+      closeList(false);
+      // A mixed page opens quietly. Only an actively used or explicitly opened note reply stays open;
+      // when an untouched default note field actually collapses as a question joins, hand focus to the
+      // arriving question if it is already in view.
+      const askId = page.value?.askId ?? null;
+      const mixed = askId !== null;
+      const active = document.activeElement;
+      const passiveFocus = !active || active === document.body
+        || portsOf().some(({ port }) => port.replyActivity(active) === "idle");
+      if (rawOpen.value !== null && page.value?.noteIds.includes(rawOpen.value)) {
+        pendingLoneNoteId = null;
+        if (!mixed || chosen || isOpenReplyActive(rawOpen.value)) {
+          if (mixed) chosen = true;
+          handFocusToQuestionId = null;
+          return;
+        }
+        rawOpen.value = null;
+        chosen = false;
+        handFocusToQuestionId = passiveFocus ? askId : null;
+        return;
+      }
+      chosen = false;
+      const fromLoneNote = mixed && formerLoneNoteId !== null && page.value?.noteIds.includes(formerLoneNoteId) === true;
+      pendingLoneNoteId = fromLoneNote ? formerLoneNoteId : null;
+      const editing = key && portsOf().find(({ id, port }) =>
+        port.replyActivity(active) === "editing"
+        || (mixed && port.ownsReplyControl(active))
+        || port.state.listening.value
+        || port.state.picturesPending.value
+        || (fromLoneNote && id === formerLoneNoteId && port.state.replyFilled.value)
+      );
+      if (editing) {
+        rawOpen.value = editing.id;
+        chosen = true;
+        handFocusToQuestionId = null;
+      } else {
+        rawOpen.value = key && !mixed && !filled(newestOf()) ? newestOf() ?? null : null;
+        handFocusToQuestionId = fromLoneNote && passiveFocus ? askId : null;
+      }
+    },
+    { immediate: true },
+  );
+  const readyAskId = computed(() => {
+    const id = page.value?.askId ?? null;
+    return id !== null && deps.ready(id) && askPort(id) ? id : null;
+  });
+  watch(readyAskId, id => {
+    if (!id) return;
+    const shouldHandFocus = handFocusToQuestionId === id;
+    if (shouldHandFocus) handFocusToQuestionId = null;
+    void nextTick(() => {
+      if (page.value?.askId === id) pendingLoneNoteId = null;
+      if (!shouldHandFocus || page.value?.askId !== id || openId.value !== null) return;
+      const active = document.activeElement;
+      const passive = !active || active === document.body
+        || portsOf().some(({ port }) => port.replyActivity(active) === "idle");
+      if (!passive) return;
+      askPort(id)?.focusDefaultIfVisible();
     });
-    if (editing) {
-      rawOpen.value = editing.id;
-      chosen = true;
-    } else {
-      rawOpen.value = key && !mixed && !filled(newestOf()) ? newestOf() ?? null : null;
-    }
-  }, { immediate: true });
+  }, { flush: "post" });
   watch(newestOf, (newest, before) => {
-    if (!page.value || chosen || !newest || !before || rawOpen.value !== before) return;
+    if (!page.value || mixedPage.value || chosen || !newest || !before || rawOpen.value !== before) return;
     const activity = notePort(before)?.replyActivity(document.activeElement);
     if (activity === "editing") {
       chosen = true;
@@ -448,7 +513,18 @@ export function useRequestPage(deps: {
       canSendPage: intent => mixedSend.canSend(id, intent),
       sendMixed: intent => { void mixedSend.send(id, intent); },
       keepFocusedReply: () => {
-        if (notePort(id)!.replyActivity(document.activeElement) !== null) chooseReply(id);
+        const port = notePort(id);
+        if (!port) return;
+        const active = document.activeElement;
+        if (
+          port.replyActivity(active) === "editing"
+          || port.ownsReplyControl(active)
+          || port.state.listening.value
+          || port.state.picturesPending.value
+          || (pendingLoneNoteId === id && port.state.replyFilled.value)
+        ) {
+          chooseReply(id);
+        }
       },
       register: port => { if (port) ports.set(id, port); else ports.delete(id); },
       // The page's own list first; else at most one card has a modal open (an annotation editor or list), and each judges for itself whether the key is its own.

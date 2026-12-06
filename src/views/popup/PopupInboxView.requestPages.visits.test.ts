@@ -439,16 +439,122 @@ describe("request page visits", () => {
     } finally { geometry.mockRestore(); }
   });
 
-  it("keeps the focused idle note editor in place when its first question joins", async () => {
+  it.each(["visible", "out of view"])("collapses an untouched default lone note reply when its first question joins (%s)", async visibility => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      if (this.closest('[data-note-member="q1"]')) return new DOMRect(0, visibility === "visible" ? 100 : 380, 400, 80);
+      return new DOMRect(0, 40, 400, 80);
+    });
+    try {
+      await mountInbox(note("n1", 1));
+      const noteField = pane("n1").get("textarea").element;
+      expect(document.activeElement).toBe(noteField);
+      await arrive(ask("q1", 2));
+      const current = pane("q1");
+      expect(current.get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
+      const questionField = current.get('.question-pane[data-note-member="q1"] textarea').element;
+      expect(document.activeElement === questionField).toBe(visibility === "visible");
+      expect(scroller("q1").scrollTop).toBe(0);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it("collapses an untouched default newest note on a note-group page when a question joins", async () => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      return new DOMRect(0, 100, 400, 80);
+    });
+    try {
+      await mountInbox(note("n1", 1), note("n2", 2));
+      expect(pane("n1").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("typing");
+      await arrive(ask("q1", 3));
+      const current = pane("q1");
+      expect(current.findAll("[data-reply-state]").map(r => r.attributes("data-reply-state"))).toEqual(["quiet", "quiet"]);
+      const questionField = current.get('.question-pane[data-note-member="q1"] textarea').element;
+      expect(document.activeElement).toBe(questionField);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it("keeps a manually activated note editor in place when its first question joins", async () => {
     await mountInbox(note("n1", 1));
-    const field = pane("n1").get("textarea").element;
-    field.focus();
-    const parent = field.parentElement;
+    const field = pane("n1").get("textarea");
+    await field.trigger("mousedown");
+    field.element.focus();
+    const parent = field.element.parentElement;
     await arrive(ask("q1", 2));
     expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("typing");
-    expect(pane("q1").get('[data-note-reply="n1"] textarea').element).toBe(field);
-    expect(document.activeElement).toBe(field);
-    expect(field.parentElement).toBe(parent);
+    expect(pane("q1").get('[data-note-reply="n1"] textarea').element).toBe(field.element);
+    expect(document.activeElement).toBe(field.element);
+    expect(field.element.parentElement).toBe(parent);
+  });
+
+  it("does not hand focus to the question when no untouched reply collapsed", async () => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      return new DOMRect(0, 100, 400, 80);
+    });
+    try {
+      // Case 1: older note joins an already-open unfocused question.
+      await mountInbox(ask("q1", 2));
+      const qField = pane("q1").get("textarea").element;
+      qField.blur();
+      expect(document.activeElement).toBe(document.body);
+      await arrive(note("n1", 1));
+      expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("quiet");
+      expect(document.activeElement).toBe(document.body);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it("does not hand focus to an arriving question when the note group reply was already closed", async () => {
+    const geometry = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.matches(".content")) return new DOMRect(0, 0, 400, 300);
+      return new DOMRect(0, 100, 400, 80);
+    });
+    try {
+      await mountInbox(note("n1", 1), note("n2", 2));
+      const n2Field = pane("n1").get<HTMLTextAreaElement>('[data-note-reply="n2"] textarea');
+      await n2Field.trigger("mousedown");
+      n2Field.element.focus();
+      await n2Field.trigger("keydown", { key: "Escape" });
+      await flushPromises();
+      expect(pane("n1").get('[data-note-reply="n2"]').attributes("data-reply-state")).toBe("quiet");
+      (document.activeElement as HTMLElement | null)?.blur();
+      expect(document.activeElement).toBe(document.body);
+      await arrive(ask("q1", 3));
+      expect(pane("q1").findAll("[data-reply-state]").map(r => r.attributes("data-reply-state"))).toEqual(["quiet", "quiet"]);
+      expect(document.activeElement).toBe(document.body);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it("keeps the note reply expanded when focus is on an action button inside the composer", async () => {
+    await mountInbox(note("n1", 1));
+    const imgBtn = pane("n1").get<HTMLButtonElement>(".answer-composer .img-btn").element;
+    imgBtn.focus();
+    expect(document.activeElement).toBe(imgBtn);
+    await arrive(ask("q1", 2));
+    expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("typing");
+    expect(document.activeElement).toBe(imgBtn);
+  });
+
+  it("keeps a restored note draft folded in waiting state on first open of a mixed page", async () => {
+    const n1 = note("n1", 1);
+    const q1 = ask("q1", 2);
+    const init = deferred();
+    rig.initGate.set("q1", init.promise);
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, ...args) => {
+      if (command === "popup_draft_claim" && (args[0] as { requestId?: string })?.requestId === "n1") {
+        return {
+          answers: [{ selectedOptions: [], userInput: "restored note draft", images: [], files: [] }],
+          annotations: [],
+          missingImages: 0,
+        };
+      }
+      return original(command, ...args);
+    });
+    await mountInbox(n1, q1);
+    init.release();
+    await flushPromises();
+    expect(pane("q1").get('[data-note-reply="n1"]').attributes("data-reply-state")).toBe("waiting");
   });
 
   it("keeps the last ready face and editor while a question loads", async () => {
