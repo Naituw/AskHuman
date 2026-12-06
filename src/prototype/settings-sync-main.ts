@@ -6,7 +6,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import "../styles/tokens.css";
 import "../styles/base.css";
 import "../styles/controls.css";
-import { i18n, applyLanguage } from "../i18n";
+import { i18n, ensureLocaleReady } from "../i18n";
 import { applyTheme } from "../lib/theme";
 import { readParams, syncStatus } from "./todosWindowMock";
 
@@ -147,8 +147,10 @@ mockIPC(
 
 document.documentElement.classList.add("macos");
 applyTheme(params.theme);
-applyLanguage(lang);
 
-void import("../views/SettingsView.vue").then(({ default: SettingsView }) => {
+void Promise.all([
+  ensureLocaleReady("settings", lang),
+  import("../views/SettingsView.vue"),
+]).then(([, { default: SettingsView }]) => {
   createApp(SettingsView).use(i18n).mount("#app");
 });

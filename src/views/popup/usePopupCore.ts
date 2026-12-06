@@ -43,7 +43,7 @@ import {
   primaryShortcutLabel,
 } from "../../lib/platform";
 import { matchShortcut } from "../../lib/shortcut";
-import { applyLanguage, ensureLocaleReady, isLocaleReady } from "../../i18n";
+import { applyLanguage, ensureLocaleReady, isLocaleReady, preloadLocale } from "../../i18n";
 import { renderMarkdown, handleCodeCopyClick } from "../../lib/markdown";
 import { handleMarkdownLinkClick } from "../../lib/markdownLinks";
 import { applyTheme, fileToDataUrl } from "../../lib/theme";
@@ -3267,7 +3267,10 @@ export function usePopupCore(scope?: PopupScope) {
         if (popupActive.value && typeof e.payload.theme === "string") {
           applyTheme(e.payload.theme);
         }
-        if (popupActive.value && typeof e.payload.language === "string") applyLanguage(e.payload.language);
+        if (typeof e.payload.language === "string") {
+          if (popupActive.value) applyLanguage(e.payload.language);
+          else preloadLocale("popup", e.payload.language);
+        }
         if (typeof e.payload.speechLanguage === "string")
           speech.speechLang.value = e.payload.speechLanguage || "auto";
         if (typeof e.payload.speechShortcut === "string")

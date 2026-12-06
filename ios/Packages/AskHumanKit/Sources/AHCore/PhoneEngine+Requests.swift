@@ -62,13 +62,14 @@ extension PhoneEngine {
                         runtime.cached.view = inlined
                         runtime.cached.model = CachedRequest.currentModel
                         runtime.cached.acked = false
+                        macs[macId]?.ackSent.remove(summary.id)
                         dirty = true
                         inlineAckKeys.append(key)
                     } else {
                         fetch.append(summary.id)
                     }
-                } else if !runtime.cached.acked {
-                    // Valid body is already cached, but its receipt has not been published yet.
+                } else if !runtime.cached.acked || macs[macId]?.ackSent.contains(summary.id) != true {
+                    // Valid body is cached, but either its receipt was not published or this is a new Mac session.
                     inlineAckKeys.append(key)
                 }
                 requests[key] = runtime
@@ -181,6 +182,7 @@ extension PhoneEngine {
         let seenIds = requests.values
             .filter { $0.cached.macId == macId && !$0.cached.unread }
             .map { $0.cached.requestId }
+        let shouldResumeTransfers = recoveredUpdate || resumeTransfersOnSync.remove(macId) != nil
         // Tell the Mac which requests are already read, ack newly inlined bodies, and publish fg:1 presence concurrently.
         await withTaskGroup(of: Void.self) { group in
             for ackKey in inlineAckKeys {
@@ -193,7 +195,7 @@ extension PhoneEngine {
                     await self?.tellSeen(macId, requestId: requestId)
                 }
             }
-            if recoveredUpdate {
+            if shouldResumeTransfers {
                 group.addTask { [weak self] in
                     await self?.resumeTransfers(macId)
                 }
@@ -335,16 +337,23 @@ extension PhoneEngine {
 
     /// Tells the Mac the request is stored on the phone (so no push is needed).
     func acknowledge(_ key: String) async {
-        guard let runtime = requests[key], !runtime.cached.acked else { return }
+        guard let runtime = requests[key] else { return }
         let requestId = runtime.cached.requestId
         let macId = runtime.cached.macId
+        if runtime.cached.acked, macs[macId]?.ackSent.contains(requestId) == true { return }
         let expectedHash = runtime.cached.view?.contentHash
+        let expectedSession = macs[macId]?.sessionSeq
         guard await send(RequestAck(requestId: requestId), to: macId) else { return }
-        // Persist acked only after publication succeeds so dropped reconnects retry the receipt.
-        guard var live = requests[key], !live.cached.acked, live.cached.view?.contentHash == expectedHash else { return }
+        // Persist acked only after publication succeeds, and track per-session delivery so a fresh
+        // Mac handshake replays the idempotent receipt if the Mac's clean session dropped before arrival.
+        guard var live = requests[key], live.cached.view?.contentHash == expectedHash else { return }
+        if let expectedSession, macs[macId]?.sessionSeq == expectedSession {
+            macs[macId]?.ackSent.insert(requestId)
+        }
+        let needsPersist = !live.cached.acked
         live.cached.acked = true
         requests[key] = live
-        persistRequest(key)
+        if needsPersist { persistRequest(key) }
     }
 
     func persistRequest(_ key: String) {
