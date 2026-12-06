@@ -134,6 +134,8 @@ function hydrateImages(element: HTMLElement, token: number): void {
       image.src = convertFileSrc(result.token, "askhuman-image");
     }, failed);
   };
+  const images = Array.from(element.querySelectorAll<HTMLImageElement>("img[data-local-image]"));
+  if (images.length === 0) return;
   if (typeof IntersectionObserver !== "undefined") {
     imageObserver = new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -143,7 +145,7 @@ function hydrateImages(element: HTMLElement, token: number): void {
       }
     }, { root: null, rootMargin: "240px 0px" });
   }
-  for (const image of Array.from(element.querySelectorAll<HTMLImageElement>("img[data-local-image]"))) {
+  for (const image of images) {
     const path = image.getAttribute("data-local-image");
     image.setAttribute("loading", "lazy");
     image.setAttribute("decoding", "async");
@@ -468,7 +470,10 @@ function scheduleBlock(wrapper: HTMLElement, token: number): void {
   observer.observe(wrapper);
 }
 
-async function hydrateMermaid(): Promise<void> {
+let lastHydratedHtml: string | null = null;
+let domMutatedSinceHtml = false;
+
+async function hydrateMermaid(forceReset = false): Promise<void> {
   const token = ++generation;
   wideBlockCleanup?.();
   imageCleanup?.();
@@ -480,14 +485,20 @@ async function hydrateMermaid(): Promise<void> {
   const element = root.value;
   if (!mounted.value || !element || token !== generation) return;
 
-  // Theme and locale changes must start from the original Markdown DOM.
+  // Vue's v-html already populated `element` on mount and whenever `html` changed.
+  // Only re-assign innerHTML when re-hydrating the same HTML after DOM mutations (e.g. theme/mermaid toggle).
   const beforeHeight = rootHeight();
-  element.innerHTML = html.value;
+  const currentHtml = html.value;
+  if (forceReset || (lastHydratedHtml === currentHtml && domMutatedSinceHtml)) {
+    element.innerHTML = currentHtml;
+  }
+  lastHydratedHtml = currentHtml;
   wideBlockCleanup = enhanceWideBlocks(element, { t, segment, activateBlock: panel?.activateBlock, announceUpdate });
   applyActiveBlock();
   hydrateImages(element, token);
   applyActiveLinks();
   if (!props.enableMermaid) {
+    domMutatedSinceHtml = true;
     announceUpdate(rootHeight() - beforeHeight);
     return;
   }
@@ -502,6 +513,7 @@ async function hydrateMermaid(): Promise<void> {
       scheduleBlock(wrapper, token);
     }
   });
+  domMutatedSinceHtml = true;
   announceUpdate(rootHeight() - beforeHeight);
 }
 
@@ -519,8 +531,20 @@ onMounted(() => {
 
 watch(
   [html, effectiveColorScheme, locale, () => props.enableMermaid, () => props.lazyMermaid],
-  () => {
-    if (mounted.value) void hydrateMermaid();
+  (next, prev) => {
+    if (!mounted.value) return;
+    const htmlChanged = next[0] !== prev[0];
+    const themeChangedOnly =
+      !htmlChanged &&
+      next[1] !== prev[1] &&
+      next[2] === prev[2] &&
+      next[3] === prev[3] &&
+      next[4] === prev[4];
+    // Plain Markdown without Mermaid diagrams does not need a full DOM reset on theme change.
+    if (themeChangedOnly && (!props.enableMermaid || !html.value.includes("mermaid-block"))) {
+      return;
+    }
+    void hydrateMermaid(!htmlChanged);
   },
   { flush: "post" },
 );

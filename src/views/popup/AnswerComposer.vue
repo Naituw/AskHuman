@@ -105,7 +105,6 @@ function handlePickFiles() {
             @compositionstart="onComposerCompositionStart(qIndex)"
             @compositionend="onComposerCompositionEnd(qIndex)"
             @keyup="onUserCaretMaybeMoved"
-            @keydown="activateComposer(qIndex)"
             @mousedown="onComposerMouseDown(qIndex)"
             @click="activateComposer(qIndex)"
           ></textarea>

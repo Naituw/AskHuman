@@ -33,18 +33,18 @@ describe("the default request-page module", () => {
     const claim = (requestId: string) => ["popup_draft_claim", { requestId }];
     const todos = ["todos_list", { project: "/work/app" }];
     const resolved = (requestId: string) => ["popup_agent_resolved", { requestId }];
+    const postPaint = [todos, ["speech_available"], ["popup_update_state"], ["popup_setup_hint"]];
     expect(invoke.mock.calls).toEqual([
       ["popup_app_active"], ["popup_inbox_init"],
       init("n1"), init("n2"), init("q"),
+      ...postPaint, ...postPaint, ...postPaint,
       cancelRead("n1", 1), cancelRead("n2", 1), cancelRead("q", 1),
-      claim("n1"), claim("n2"), claim("q"), todos, todos, todos,
+      claim("n1"), claim("n2"), claim("q"),
+      resolved("n1"), resolved("n2"), resolved("q"),
       activate("n1"), activate("n2"), activate("q", ["n1", "n2", "q"]),
       cancelRead("n1", 2), cancelRead("n2", 2), cancelRead("q", 2),
       ["popup_set_session_title", { title: null }],
-      ["speech_available"], ["speech_available"], ["speech_available"],
-      layout(true, false)[0], ["popup_update_state"], ["popup_update_state"], ["popup_update_state"],
-      ...layout(true, false).slice(1), showWindow("q"),
-      resolved("n1"), resolved("n2"), resolved("q"), ["popup_setup_hint"], ["popup_setup_hint"], ["popup_setup_hint"],
+      ...layout(true, false), showWindow("q"),
       showWindow("n1"), showWindow("n2"),
     ]);
     expect(rig.windowFocus).toHaveBeenCalledTimes(1);

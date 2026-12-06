@@ -46,12 +46,18 @@ function wrapAttachmentBlocks(element: HTMLElement) {
   }
 }
 
-async function hydrate() {
+let lastHydratedHtml: string | null = null;
+let domMutated = false;
+
+async function hydrate(forceReset = false) {
   const token = ++generation;
   dispose?.();
   await nextTick();
   if (!mounted || token !== generation || !root.value) return;
-  root.value.innerHTML = props.html;
+  if (forceReset || (lastHydratedHtml === props.html && domMutated)) {
+    root.value.innerHTML = props.html;
+  }
+  lastHydratedHtml = props.html;
   wrapAttachmentBlocks(root.value);
   const disposeWideBlocks = enhanceWideBlocks(root.value, { t });
   const diagrams = enhanceAttachmentMermaid(root.value, {
@@ -63,10 +69,18 @@ async function hydrate() {
       failed: t("common.mermaid.failed"), tooLarge: t("common.mermaid.tooLarge"), tooMany: t("common.mermaid.tooMany"),
     },
   });
+  domMutated = true;
   dispose = () => { disposeWideBlocks(); diagrams.dispose(); };
 }
-onMounted(() => { mounted = true; void hydrate(); });
-watch([() => props.html, effectiveColorScheme, locale], () => { if (mounted) void hydrate(); }, { flush: "post" });
+onMounted(() => { mounted = true; void hydrate(false); });
+watch([() => props.html, effectiveColorScheme, locale], (next, prev) => {
+  if (!mounted) return;
+  const htmlChanged = next[0] !== prev[0];
+  if (!htmlChanged && next[1] !== prev[1] && next[2] === prev[2] && !props.html.includes("mermaid-block")) {
+    return;
+  }
+  void hydrate(!htmlChanged);
+}, { flush: "post" });
 onBeforeUnmount(() => { mounted = false; generation++; dispose?.(); });
 </script>
 

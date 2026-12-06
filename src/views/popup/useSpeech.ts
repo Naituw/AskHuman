@@ -237,39 +237,34 @@ export function useSpeech(deps: {
     flushSpeech().catch(() => {});
   }
 
-  // 订阅后端 speech-* 事件。
+  // Subscribe to all speech-* events in parallel instead of 6 sequential IPC roundtrips.
   async function setupSpeechListeners() {
     if (disposed) return;
-    unlistenSpeech.push(
-      await listen<string>("speech-committed", (e) => onSpeechCommitted(e.payload))
-    );
-    unlistenSpeech.push(
-      await listen<string>("speech-volatile", (e) => onSpeechVolatile(e.payload))
-    );
-    unlistenSpeech.push(
-      await listen<string>("speech-status", (e) => {
+    const offs = await Promise.all([
+      listen<string>("speech-committed", (e) => onSpeechCommitted(e.payload)),
+      listen<string>("speech-volatile", (e) => onSpeechVolatile(e.payload)),
+      listen<string>("speech-status", (e) => {
         if (listening.value) speechStatus.value = e.payload || null;
-      })
-    );
-    unlistenSpeech.push(
-      await listen("speech-ready", () => {
+      }),
+      listen("speech-ready", () => {
         if (listening.value) speechReady.value = true;
-      })
-    );
-    unlistenSpeech.push(
-      await listen<string>("speech-error", (e) => {
+      }),
+      listen<string>("speech-error", (e) => {
         if (!listening.value) return;
         listening.value = false;
         speechReady.value = false;
         showSpeechError(e.payload || "generic");
-      })
-    );
-    unlistenSpeech.push(
-      await listen("speech-stopped", () => {
+      }),
+      listen("speech-stopped", () => {
         listening.value = false;
         speechReady.value = false;
-      })
-    );
+      }),
+    ]);
+    if (disposed) {
+      offs.forEach((off) => off());
+      return;
+    }
+    unlistenSpeech.push(...offs);
   }
 
   // 首帧后初始化：探测语音是否可用（macOS 26+）+ 订阅 speech-* 事件。

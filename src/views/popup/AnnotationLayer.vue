@@ -55,9 +55,17 @@ function contentBox(): DOMRect | null {
 // ===== The button beside a selection =====
 
 function placeFab() {
-  const layer = layerEl.value?.getBoundingClientRect();
+  if (!annotationPending.value) {
+    fab.value = null;
+    return;
+  }
   const selection = window.getSelection();
-  if (!annotationPending.value || !layer || !selection || selection.rangeCount === 0) {
+  if (!selection || selection.rangeCount === 0) {
+    fab.value = null;
+    return;
+  }
+  const layer = layerEl.value?.getBoundingClientRect();
+  if (!layer) {
     fab.value = null;
     return;
   }
@@ -197,13 +205,35 @@ function onCardMouseDown(event: MouseEvent) {
 
 let frame = 0;
 function reposition() {
+  if (!annotationPending.value && !annotationEditor.value) return;
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = 0;
-    placeFab();
+    if (annotationPending.value) placeFab();
     if (annotationEditor.value) placeEditor();
   });
 }
+
+let trackingViewport = false;
+function setViewportTracking(active: boolean) {
+  if (active === trackingViewport) return;
+  trackingViewport = active;
+  if (active) {
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+  } else {
+    window.removeEventListener("scroll", reposition, true);
+    window.removeEventListener("resize", reposition);
+  }
+}
+
+watch(
+  [annotationPending, annotationEditor],
+  ([pending, editor]) => {
+    setViewportTracking(Boolean(pending || editor));
+  },
+  { immediate: true },
+);
 
 let resizeObserver: ResizeObserver | undefined;
 let observed: HTMLElement | null = null;
@@ -225,14 +255,13 @@ onMounted(() => {
   document.addEventListener("pointerup", onPointerUp, true);
   document.addEventListener("pointercancel", onPointerUp, true);
   document.addEventListener("click", onDocumentClick);
-  window.addEventListener("scroll", reposition, true);
-  window.addEventListener("resize", reposition);
   window.addEventListener("blur", onPointerUp);
 });
 
 onBeforeUnmount(() => {
   window.clearTimeout(selectionTimer);
   if (frame) cancelAnimationFrame(frame);
+  setViewportTracking(false);
   resizeObserver?.disconnect();
   observed?.removeEventListener("markdown-content-updated", reposition);
   document.removeEventListener("selectionchange", onSelectionChange);
@@ -240,8 +269,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerup", onPointerUp, true);
   document.removeEventListener("pointercancel", onPointerUp, true);
   document.removeEventListener("click", onDocumentClick);
-  window.removeEventListener("scroll", reposition, true);
-  window.removeEventListener("resize", reposition);
   window.removeEventListener("blur", onPointerUp);
 });
 

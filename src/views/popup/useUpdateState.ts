@@ -89,27 +89,31 @@ export function useUpdateState(deps: {
   let unlistenUpdate: UnlistenFn | null = null;
   let disposed = false;
 
-  // 首帧后初始化：先拉初值（规避事件早于监听），再监听 daemon 经 GUI Helper 转发的实时变更。
+  // Fetch initial update state and subscribe to live updates concurrently.
   async function initUpdateState() {
     if (disposed) return;
-    try {
-      const u = await popupUpdateState();
-      updateAvailable.value = u.available;
-      updatePending.value = u.pending;
-      updateLatest.value = u.latestVersion;
-      updateApplyMode.value = u.applyMode;
-    } catch {
-      /* 单进程回退 / 无 daemon：忽略 */
+    let eventSeen = false;
+    const [initial, off] = await Promise.all([
+      popupUpdateState().catch(() => null),
+      listen<PushedUpdateState>("update-state", (e) => {
+        eventSeen = true;
+        updateAvailable.value = e.payload.available;
+        updatePending.value = e.payload.pending;
+        updateLatest.value = e.payload.latestVersion;
+        updateApplyMode.value = e.payload.applyMode;
+      }),
+    ]);
+    if (disposed) {
+      off();
+      return;
     }
-    if (disposed) return;
-    const off = await listen<PushedUpdateState>("update-state", (e) => {
-      updateAvailable.value = e.payload.available;
-      updatePending.value = e.payload.pending;
-      updateLatest.value = e.payload.latestVersion;
-      updateApplyMode.value = e.payload.applyMode;
-    });
-    if (disposed) off();
-    else unlistenUpdate = off;
+    unlistenUpdate = off;
+    if (initial && !eventSeen) {
+      updateAvailable.value = initial.available;
+      updatePending.value = initial.pending;
+      updateLatest.value = initial.latestVersion;
+      updateApplyMode.value = initial.applyMode;
+    }
   }
 
   function disposeUpdateState() {
