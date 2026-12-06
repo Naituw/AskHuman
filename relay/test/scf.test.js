@@ -346,6 +346,88 @@ test('the HTTP/2 sender posts to /3/device and parses APNs reasons', async () =>
   apns.close();
 });
 
+test('the HTTP/2 sender recycles sessions idle past idleMaxAgeMs', async () => {
+  const serverSessions = new Set();
+  const apns = http2.createServer();
+  apns.on('session', (session) => {
+    serverSessions.add(session);
+  });
+  apns.on('stream', (stream) => {
+    stream.on('data', () => {});
+    stream.on('end', () => {
+      stream.respond({ ':status': 200, 'apns-id': `s-${serverSessions.size}` });
+      stream.end();
+    });
+  });
+  apns.listen(0, '127.0.0.1');
+  await once(apns, 'listening');
+  const origin = `http://127.0.0.1:${apns.address().port}`;
+  let fakeNow = 10_000;
+  const send = createApnsSender({
+    origins: { prod: origin, dev: origin },
+    timeoutMs: 1000,
+    idleMaxAgeMs: 60_000,
+    now: () => fakeNow,
+  });
+  const args = {
+    env: 'prod',
+    path: '/3/device/dead',
+    headers: { 'apns-topic': TOPIC, authorization: 'bearer t' },
+    body: '{"aps":{}}',
+  };
+  assert.equal((await send(args)).status, 200);
+  fakeNow += 30_000;
+  assert.equal((await send(args)).status, 200);
+  assert.equal(serverSessions.size, 1);
+
+  fakeNow += 61_000;
+  assert.equal((await send(args)).status, 200);
+  assert.equal(serverSessions.size, 2);
+
+  send.close();
+  for (const s of serverSessions) s.destroy();
+  apns.close();
+});
+
+test('a timed-out HTTP/2 stream destroys the stalled session and retries on a fresh one', async () => {
+  let sessionCount = 0;
+  const serverSessions = [];
+  const apns = http2.createServer();
+  apns.on('session', (session) => {
+    sessionCount += 1;
+    const id = sessionCount;
+    serverSessions.push(session);
+    session.on('stream', (stream) => {
+      stream.on('data', () => {});
+      stream.on('end', () => {
+        if (id === 1) {
+          // Simulate a blackholed/stalled TCP connection that never replies on session 1.
+          return;
+        }
+        stream.respond({ ':status': 200, 'apns-id': 'recovered' });
+        stream.end();
+      });
+    });
+  });
+  apns.listen(0, '127.0.0.1');
+  await once(apns, 'listening');
+  const origin = `http://127.0.0.1:${apns.address().port}`;
+  const send = createApnsSender({ origins: { prod: origin, dev: origin }, timeoutMs: 150 });
+  const args = {
+    env: 'prod',
+    path: '/3/device/dead',
+    headers: { 'apns-topic': TOPIC, authorization: 'bearer t' },
+    body: '{"aps":{}}',
+  };
+  const res = await send(args);
+  assert.deepEqual(res, { status: 200, reason: null, apnsId: 'recovered' });
+  assert.equal(sessionCount, 2);
+
+  send.close();
+  for (const s of serverSessions) s.destroy();
+  apns.close();
+});
+
 test('server module is a plain http server', () => {
   assert.ok(createServer({ env: {}, log: () => {} }) instanceof http.Server);
 });
