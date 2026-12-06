@@ -404,11 +404,14 @@ final class ConnectionTests: XCTestCase {
             await h.engine.hasActiveDownloadForTest(assetId: asset.assetId)
         }
         await h.engine.setForeground(false)
+        // Also refuse TLS on reconnect so the replacement attempt must fall back to WSS while keeping
+        // the preserved download alive until resync.
+        h.phone.refusedKinds = [.tls]
         let beforeAttempts = h.phone.attempts.count
         await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "cell|4-6-1-0")
         await h.pass(seconds: Int(PhoneEngine.probeTimeout) - 1)
         XCTAssertEqual(h.phone.attempts.count, beforeAttempts)
-        await h.advance(until: { h.phone.attempts.count > beforeAttempts }, limit: 10, "background export probe timeout reconnects")
+        await h.advance(until: { h.phone.attempts.count > beforeAttempts + 1 }, limit: 10, "background export probe timeout reconnects via WSS fallback")
         let remainingToken = await h.engine.currentProbeTokenForTest()
         XCTAssertNil(remainingToken)
 

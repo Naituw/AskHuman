@@ -540,7 +540,10 @@ public actor PhoneEngine: RemoteBackend {
         let wasConnected: Bool
         if case .connected = phase { wasConnected = true } else { wasConnected = false }
         cancelTimer("connect")
-        resetConnectionState()
+        // Preserve in-flight background export downloads across retryable transport fallback attempts
+        // until the replacement connection resyncs (auth failures still abort transfers immediately).
+        let keepTransfers = !authFailed && !assetExports.isEmpty && !downloads.isEmpty && !resumeTransfersOnSync.isEmpty
+        resetConnectionState(preserveTransfers: keepTransfers)
         if authFailed {
             phase = .refused("The broker refused the username or password.")
             failPairing(.authFailed)

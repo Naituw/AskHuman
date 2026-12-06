@@ -988,6 +988,12 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   try {
     await nextTick();
+    // Wait for any pending locale chunk triggered by activation before releasing the visual expand transition.
+    const localeWait = pendingLocalePromise();
+    if (localeWait) {
+      await localeWait;
+      await nextTick();
+    }
     await geometry(arrival, expanding ? change("expand", "expanded") : {});
   } catch (e) {
     if (expanding) { view.value = "collapsed"; look.value = "collapsed"; settled.value = true; sidebarWidth.value = list; }
@@ -998,11 +1004,6 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   // The body is inert while the window changes form; focus can only return once Vue has lifted that.
   if (expanding) await nextTick();
-  const localeWait = pendingLocalePromise();
-  if (localeWait) {
-    await localeWait;
-    await nextTick();
-  }
   if (readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
   restoreFocus(id);
   if (explicit) await getCurrentWindow().setFocus();
