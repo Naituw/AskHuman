@@ -373,6 +373,7 @@ impl Inbox {
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.clear_all_remote_assets();
+        super::popup_size::flush_pending_geometry();
         if let Some(window) = app.get_webview_window("popup") {
             if let Err(error) = window.hide() {
                 crate::daemon::lifecycle::log_runtime_event("popup_host", "idle_hide_failed", None);

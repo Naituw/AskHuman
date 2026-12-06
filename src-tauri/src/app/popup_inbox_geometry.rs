@@ -658,10 +658,11 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
     let config = crate::config::AppConfig::load_without_secrets()
         .channels
         .popup;
+    let geometry_state = super::popup_size::load_geometry_state();
     let defaults = Defaults {
-        main: super::popup_size::restored_size(&config),
-        preview: super::popup_size::restored_preview_width(&config),
-        sidebar: super::popup_size::restored_sidebar_width(&config),
+        main: super::popup_size::restored_size_with_state(&config, &geometry_state),
+        preview: super::popup_size::restored_preview_width_with_state(&config, &geometry_state),
+        sidebar: super::popup_size::restored_sidebar_width_with_state(&config, &geometry_state),
     };
     let native = Native {
         frame,
@@ -928,18 +929,14 @@ pub async fn resize_sidebar(
     }
     publish(window, &allocation);
     if finished {
-        // Persist only the final pointer position, avoiding config writes on every frame.
-        let mut config = crate::config::AppConfig::load_without_secrets();
-        if config.channels.popup.remember_size {
-            config.channels.popup.sidebar_width = allocation.sidebar_width;
-            if remember_main {
-                config.channels.popup.width = allocation.main_width;
-                config.channels.popup.height = allocation.main_height;
-            }
-            config
-                .save()
-                .map_err(|e| format!("Unable to remember sidebar width: {e}"))?;
-        }
+        // Persist only the final pointer position into `state/uistate.json`, avoiding `config.json`
+        // rewrites and config-watch reloads.
+        super::popup_size::save_remembered_geometry_now(super::popup_size::PopupGeometryPatch {
+            main: remember_main.then_some((allocation.main_width, allocation.main_height)),
+            preview_width: None,
+            sidebar_width: Some(allocation.sidebar_width),
+        })
+        .map_err(|e| format!("Unable to remember sidebar width: {e}"))?;
     }
     Ok(allocation)
 }

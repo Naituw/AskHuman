@@ -581,7 +581,7 @@ fn change_impl(
             .channels
             .popup;
         if c.preferred_preview.is_none() || !config.remember_size {
-            c.preferred_preview = Some(super::popup_size::restored_preview_width(&config));
+            c.preferred_preview = Some(super::popup_size::restored_preview_width_live(&config));
         }
         c.main = if n.special {
             c.normal
@@ -593,7 +593,7 @@ fn change_impl(
                 })
                 .unwrap_or_else(|| {
                     if rules.persists {
-                        super::popup_size::restored_size(&config)
+                        super::popup_size::restored_size_live(&config)
                     } else {
                         HISTORY_SIZE
                     }
@@ -794,16 +794,14 @@ pub(super) fn save_dimensions(main: (f64, f64), preview: Option<f64>) {
     if main.0 < 420.0 || main.1 < 480.0 {
         return;
     }
-    // Save before the layout command returns, including when the user immediately submits.
-    let mut cfg = crate::config::AppConfig::load_without_secrets();
-    if cfg.channels.popup.remember_size {
-        cfg.channels.popup.width = main.0;
-        cfg.channels.popup.height = main.1;
-        if let Some(width) = preview {
-            cfg.channels.popup.preview_width = width;
-        }
-        let _ = cfg.save();
-    }
+    // Persist immediately into `state/uistate.json` before the layout command returns, including
+    // when the user submits right after finishing a divider drag, without touching `config.json`.
+    let _ =
+        super::popup_size::save_remembered_geometry_now(super::popup_size::PopupGeometryPatch {
+            main: Some(main),
+            preview_width: preview,
+            sidebar_width: None,
+        });
 }
 pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjection> {
     if uses_inbox(window) {

@@ -22,7 +22,7 @@ pub mod popup_preview_actions;
 pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
 mod popup_remote;
-mod popup_size;
+pub(crate) mod popup_size;
 pub(crate) mod popup_title;
 pub mod popup_transition;
 mod session_exit;
@@ -398,7 +398,7 @@ pub(crate) fn finalize_popup_show(
     };
     // Recover invalid shared preferences before restoring either a cold or warm popup.
     let config = AppConfig::load_without_secrets();
-    let (width, height) = popup_size::restored_size(&config.channels.popup);
+    let (width, height) = popup_size::restored_size_live(&config.channels.popup);
     let restore = popup_size::platform_window_size(
         (width, height),
         page_scale_for(app),
@@ -917,7 +917,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
     let theme = window_theme(&state.config);
     let lang = Lang::resolve(&state.config.general.language);
     let window_bg = background_for(resolved_theme(&state.config));
-    let (popup_w, popup_h) = popup_size::restored_size(&state.config.channels.popup);
+    let (popup_w, popup_h) = popup_size::restored_size_live(&state.config.channels.popup);
     let always_on_top = state.config.general.always_on_top;
     let window_effect = state.config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
@@ -962,6 +962,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 // 弹窗：关闭即取消 / 记忆尺寸。
                 "popup" => match event {
                     WindowEvent::CloseRequested { api, .. } => {
+                        popup_size::flush_pending_geometry();
                         use tauri::Emitter;
                         let app = window.app_handle();
                         if app.try_state::<popup_inbox::Inbox>().is_some() {
@@ -1000,6 +1001,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Destroyed => {
+                        popup_size::flush_pending_geometry();
                         if window
                             .app_handle()
                             .try_state::<popup_inbox::Inbox>()
@@ -2993,20 +2995,9 @@ fn persist_popup_size(window: &tauri::Window, event_size: tauri::PhysicalSize<u3
         if remembered.is_none() && projected.preview.is_none() {
             return;
         }
-        // Only the popup size changes; load without secrets so save() neither reads nor rewrites
-        // the keychain (blank secret fields are left as-is by save()).
-        let mut cfg = AppConfig::load_without_secrets();
-        if !cfg.channels.popup.remember_size {
-            return;
-        }
-        if let Some((width, height)) = remembered {
-            cfg.channels.popup.width = width;
-            cfg.channels.popup.height = height;
-        }
-        if let Some(width) = projected.preview {
-            cfg.channels.popup.preview_width = width;
-        }
-        let _ = cfg.save();
+        // Persist remembered popup geometry off the UI thread into `state/uistate.json` so live
+        // window drags never rewrite `config.json` or trigger config_watch / Keychain reloads.
+        popup_size::schedule_remembered_geometry(remembered, projected.preview);
     }
 }
 

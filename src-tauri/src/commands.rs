@@ -3498,16 +3498,26 @@ pub async fn save_settings(
         crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
         secret_actions.ios_broker_password,
     );
-    {
+    let popup_size_edited = {
         let _lock = crate::file_lock::FileLock::exclusive(
             &crate::paths::config_file().with_extension("lock"),
         )
         .map_err(|error| error.to_string())?;
-        let saved = AppConfig::load_without_secrets().general;
+        let previous = AppConfig::load_without_secrets();
+        let saved = previous.general;
         config.general.collaboration_style = saved.collaboration_style;
         config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
         config.general.agent_collaboration_styles = saved.agent_collaboration_styles;
         config.save().map_err(|e| e.to_string())?;
+        (previous.channels.popup.width - config.channels.popup.width).abs() > f64::EPSILON
+            || (previous.channels.popup.height - config.channels.popup.height).abs() > f64::EPSILON
+    };
+    if popup_size_edited {
+        // Deliberate Settings edits override the remembered main size on the next presentation.
+        crate::app::popup_size::override_remembered_main_size(
+            config.channels.popup.width,
+            config.channels.popup.height,
+        );
     }
     if config.agent_tasks.enabled {
         crate::client::ensure_running()
