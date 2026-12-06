@@ -315,7 +315,7 @@ fn codex_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 }
 
 fn is_self(entry: &ProcEntry) -> bool {
-    let comm = entry.comm.to_ascii_lowercase();
+    let comm = basename(&entry.comm).to_ascii_lowercase();
     let argv0_base = entry
         .command
         .split_whitespace()

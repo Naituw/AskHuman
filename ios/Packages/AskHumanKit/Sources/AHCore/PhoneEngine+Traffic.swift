@@ -124,9 +124,7 @@ extension PhoneEngine {
         // The first update a Mac gets from this process asks it to answer at once. A phone that lost its counters (it was
         // reinstalled, or restored from an old backup) gets the Mac's copy of them back in this round, and not when the
         // Mac's interval is over; every later update of the process leaves the Mac to its own schedule.
-        let previous = trafficSentAt[macId]
-        let asks = previous == nil
-        trafficSentAt[macId] = clock.now()
+        let asks = trafficSentAt[macId] == nil
         let records = trafficLedger.records(broker: TrafficRecord.brokerId(settings.host), month: Self.month(clock.now())).map { record in
             if record.kind == "phone", record.macId == vault.phoneId() {
                 return announcedPhoneTraffic[record.key] ?? record
@@ -136,17 +134,20 @@ extension PhoneEngine {
         var batches = stride(from: 0, to: records.count, by: 128).map { Array(records[$0..<min($0 + 128, records.count)]) }
         if batches.isEmpty, asks { batches = [[]] }
         for (index, batch) in batches.enumerated() {
+            guard trafficFlushToken[macId] == token else { return }
             if !(await send(TrafficSync(records: batch, want: asks && index == batches.count - 1), to: macId)) {
                 // Only roll back state if this flush is still the active owner for this connection.
                 guard trafficFlushToken[macId] == token else { return }
                 trafficPending.insert(macId)
-                trafficSentAt[macId] = previous
                 after("traffic." + macId, Self.trafficRetryDelay) { engine in await engine.flushTraffic(macId) }
                 return
             }
         }
+        // Advance the sent timestamp only after the active generation acknowledged every batch.
+        guard trafficFlushToken[macId] == token else { return }
+        trafficSentAt[macId] = clock.now()
         // The Mac has been asked: a usage page that opens right after need not ask again.
-        if asks, trafficFlushToken[macId] == token { trafficAskedAt[macId] = clock.now() }
+        if asks { trafficAskedAt[macId] = clock.now() }
     }
 
     /// Asks every Mac that keeps the ledger for its records now (`TrafficSync.want`), except those asked less than a

@@ -354,9 +354,14 @@ public final class AppStore {
         } else {
             arrivalPresentationBegan = nil
             clearRequestArrivals()
-            for composer in composers.values { composer.flush() }
+            for (id, composer) in composers where finished[id] == nil { composer.flush() }
             let drafts = self.drafts
-            await Task.detached(priority: .utility) { drafts.flushDrafts() }.value
+            // Run engine departure immediately in parallel with disk flush so a quick foreground
+            // return can never be overtaken by a delayed `backend.setForeground(false)` call.
+            async let engineLeave: Void = backend.setForeground(false)
+            async let diskFlush: Void = Task.detached(priority: .utility) { drafts.flushDrafts() }.value
+            _ = await (engineLeave, diskFlush)
+            return
         }
         await backend.setForeground(foreground)
     }
@@ -525,9 +530,13 @@ public final class AppStore {
             openForms.formUnion(visit.members.map(\.id))
             openForms.insert(visit.lastReadable.id)
         }
-        for key in composers.keys where !live.contains(key) && !openForms.contains(key) {
-            composers[key]?.discard()
-            composers[key] = nil
+        for key in composers.keys where !live.contains(key) {
+            if openForms.contains(key) {
+                composers[key]?.retire()
+            } else {
+                composers[key]?.discard()
+                composers[key] = nil
+            }
         }
         for key in confirmComposers.keys where !live.contains(key) && !inboxPath.contains(key) {
             confirmComposers[key] = nil
@@ -1094,7 +1103,7 @@ public final class AppStore {
     /// marked `annotatable`: a client that does not know notes would write on its fallback form and get the reply
     /// taken for an answer. A Mac that was downgraded after the note arrived no longer routes replies, so it says no.
     public func noteAllowsAnnotations(_ item: InboxItem) -> Bool {
-        guard item.view?.ask?.isNote == true, let caps = state.macs.first(where: { $0.id == item.macId })?.caps else { return false }
+        guard item.view?.ask?.isNote == true, let caps = macsSlice.first(where: { $0.id == item.macId })?.caps else { return false }
         return caps.notes && caps.annotations
     }
 
@@ -1371,7 +1380,7 @@ public final class AppStore {
     /// themselves or need the settings of the Mac, and a Mac that can be reached cancels the request properly.
     public func canRemoveForNow(_ item: InboxItem) -> Bool {
         let endedHere = finished[item.id] != nil && noteVisit(for: item.id)?.admittedIDs.contains(item.id) != false
-        return !endedHere && self.item(id: item.id) != nil && state.requestConnection(macId: item.macId) == .macOffline
+        return !endedHere && self.item(id: item.id) != nil && requestConnection(macId: item.macId) == .macOffline
     }
 
     func liveRow(matching row: RequestPageRow) -> RequestPageRow? {

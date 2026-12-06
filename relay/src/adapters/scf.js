@@ -47,7 +47,17 @@ function createApnsSender({
   }
 
   function destroySession(env, s) {
+    const entry = sessions.get(env);
     forget(env, s);
+    // Fail any unfinished streams on this session BEFORE destroying the socket so Node's HTTP/2
+    // teardown cannot emit a truncated `end` event that skips retry.
+    const active = entry && entry.session === s ? entry.activeStreams : s._ahActiveStreams;
+    if (active) {
+      for (const failStream of [...active]) {
+        failStream(new Error('apns session recycled'), false);
+      }
+      active.clear();
+    }
     try {
       s.destroy();
     } catch {
@@ -73,7 +83,9 @@ function createApnsSender({
       }
     }
     const s = http2.connect(origins[env]);
-    const entry = { session: s, lastUsedAt: currentNow };
+    const activeStreams = new Set();
+    s._ahActiveStreams = activeStreams;
+    const entry = { session: s, lastUsedAt: currentNow, activeStreams };
     s.on('error', () => forget(env, s));
     s.on('close', () => forget(env, s));
     s.on('goaway', () => {
@@ -114,9 +126,11 @@ function createApnsSender({
       const fail = (err, dropSession) => {
         if (settled) return;
         settled = true;
+        entry.activeStreams.delete(fail);
         if (dropSession) destroySession(env, s);
         reject(err);
       };
+      entry.activeStreams.add(fail);
       req.setTimeout(timeoutMs, () => {
         try {
           req.close(http2.constants.NGHTTP2_CANCEL);
@@ -139,6 +153,7 @@ function createApnsSender({
           return;
         }
         settled = true;
+        entry.activeStreams.delete(fail);
         entry.lastUsedAt = now();
         let reason = null;
         if (chunks.length) {

@@ -592,7 +592,6 @@ impl Store {
 
     /// Transactionally downgrade a v6 recovery database back to v5 by dropping the four v6
     /// secondary indexes and resetting `user_version=5`, so an older v5 binary can open it safely.
-    #[cfg(test)]
     pub fn downgrade_v6_to_v5(path: &Path) -> Result<()> {
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(2))?;

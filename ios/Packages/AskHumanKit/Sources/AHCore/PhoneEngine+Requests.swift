@@ -108,14 +108,29 @@ extension PhoneEngine {
                 macs[macId]?.fetching.remove(id)
             }
         }
-        // Pipeline prepared request.get publishes concurrently so N uncached requests do not serialize N PUBACK RTTs.
+        // Dispatch the highest-priority request first when a notification/open target is first,
+        // then pipeline remaining prepared request.get publishes concurrently.
         if !preparedFetches.isEmpty {
-            await withTaskGroup(of: Void.self) { group in
-                for item in preparedFetches {
-                    group.addTask { [weak self] in
-                        guard let self else { return }
-                        if await self.publishPrepared(item.send) == false {
-                            await self.clearFetching(macId: macId, requestId: item.id)
+            let startIdx: Int
+            if preparedFetches.count > 1,
+               CachedRequest.key(macId, preparedFetches[0].id) == priorityRequestKey
+            {
+                let first = preparedFetches[0]
+                if await publishPrepared(first.send) == false {
+                    clearFetching(macId: macId, requestId: first.id)
+                }
+                startIdx = 1
+            } else {
+                startIdx = 0
+            }
+            if startIdx < preparedFetches.count {
+                await withTaskGroup(of: Void.self) { group in
+                    for item in preparedFetches[startIdx...] {
+                        group.addTask { [weak self] in
+                            guard let self else { return }
+                            if await self.publishPrepared(item.send) == false {
+                                await self.clearFetching(macId: macId, requestId: item.id)
+                            }
                         }
                     }
                 }
@@ -478,8 +493,21 @@ extension PhoneEngine {
                 requests[key]?.state = .sending(clientMsgId: id, since: clock.now())
             }
         }
+        let epoch = macs[current.macId]?.epoch
         let plain = Plain(t: current.type, ts: clock.nowMs(), b: current.body)
-        let sent = await send(plain, to: current.macId)
+        let sent: Bool
+        if let prepared = prepareSend(plain, to: current.macId) {
+            if prepared.wait > 0 { try? await clock.sleep(seconds: prepared.wait) }
+            // Revalidate live outbox ownership and session epoch after throttling so a reply
+            // discarded while waiting in the rate limiter is never handed to MQTT.
+            guard outbox[id] != nil, macs[current.macId]?.epoch == epoch, macs[current.macId]?.recoveringUpdate != true else {
+                publish()
+                return
+            }
+            sent = await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
+        } else {
+            sent = false
+        }
         guard outbox[id] != nil else {
             publish()
             return
