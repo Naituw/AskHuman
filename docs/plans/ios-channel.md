@@ -1836,3 +1836,44 @@ AskHuman Public 里是 33、31、30 与 29，公共链接仍开（`https://testf
 • 在一页多张卡时，用拼音、日文或手写输入留言回复和提问回答，再点键盘「完成」：有没有卡顿或掉字。
 • iPhone Duo（外屏与内屏）和 iPhone 17 Pro 上会话页的版式，以及 VoiceOver 读这一页的顺序。
 ```
+
+## 2026-12-06：TestFlight 内部与外部构建 35
+
+版本 **0.1.0 (35)**，干净主工作树归档源码 `7e91451031cedf4cb460adb2253306cf724754e8`（Mac v0.19.0 发版准备提交），
+基线 `ios-testflight-34` → `38ebd910`（由于构建 34 仅发内部组，Friends 与公共组由构建 33 直接升至构建 35）。
+起因是用户要求同步发布桌面新 minor 版本（`v0.19.0`）与公开 TestFlight 版；按技能规则直接起草中英文测试说明并完成归档、上传、写入说明、送审、开测与公共组分配，未预先停下请用户确认文案。本节时间均为北京时间。
+
+自基线以来 `ios/` 下 22 条非合并提交（101 个文件，+5,752 / −738），归并成：
+
+- 宽内容阅读优化：窄屏卡片化表格、代码与文本块智能换行、宽代码块 / 表格 / Mermaid 全屏阅读器（含稳定工具栏身份与按钮反馈），以及隔离 `MarkdownView` 身份修复会话历史 `ViewThatFits` 崩溃。
+- 请求页会话信息：顶部显示会话模型（保留 Antigravity 模型并对齐展开箭头），点开查看完整会话元数据。
+- 新任务技能选择与权限记忆：支持技能列表选择与输入框 `/` 行内补全（配合 Mac v0.19.0+），并按 Agent 记住新建任务的默认权限选择。
+- 离开汇报独立展示：请求页、收件箱与会话历史均将离开模式下的 Agent 汇报以专属样式与普通留言区分开。
+- 回复输入与多题浏览修复：改用页底「完成」结束留言回复、修复回复输入框偶发丢字/重复字、单主按钮随滚动位置在「下一题」与「发送」间自然切换，以及修复会话页批量处理卡死、留言模式刷新与草稿追踪。
+- 安全与协议同步：加强端到端加密防重放窗口与 `PushDecryptor` 校验，并同步 Mac Multiplex 协议兼容与加密在线状态。
+
+**出包前验证**。`node --test scripts/ios-testflight-*.node-test.mjs` **25/25 通过**，`swift test --package-path ios/Packages/AskHumanKit` **787/787 通过**（CI `iOS Swift package (swift test)` 亦在 `7e914510` 与后续提交全绿）；4 个公开 HTTPS 页面（`privacy` / `privacy-zh` / `beta` / `beta-zh`）不登录均返回 HTTP 200。**真机升级、输入法预测词与生产推送仍待实测**。
+上传前重查 `status.mjs` 与 `external-status`（Apple 最新为 34，公共组上限 1,000），从干净 `HEAD = 7e914510` 经 `xcodegen generate` 生成工程并做 Release 归档（`CURRENT_PROJECT_VERSION=35`，`ARCHIVE SUCCEEDED`）；外部受众预检通过（`0.1.0 (35)`、`audience=external`、`internalOnly=false`、Keychain 凭据）。
+上传一次，01:31:21 得到 `Upload succeeded` / `EXPORT SUCCEEDED`。Apple build `6876fac7-e018-41de-af25-7ca90f6c514b`，`VALID` / `APP_STORE_ELIGIBLE` / 未过期（至 `2027-03-05`），`usesNonExemptEncryption: false`。
+中英文测试说明（中文 777、英文 2,207 字符）写入并读回一致（`updated`、`verified: true`）。`update` 将构建 35 加入 **AskHuman Friends**（自动通知关、成员未变：1 位 INSTALLED），`submit` 读回即 `APPROVED`（延续 `0.1.0` 已审版本，未触发新一轮人工审核），`start` 读回 Internal（1 位 INSTALLED、1 位 INVITED）与 Friends 均为 `IN_BETA_TESTING`；随后对 **AskHuman Public** 先跑 `dryRun`（`wouldChange` 仅 `["assign build"]`），再以现有上限 `1000` 写入（`changed` 仅 `["assign build"]`、`verified: true`）。最终读回：Internal、Friends 与 Public（`https://testflight.apple.com/join/HvJ7zpxk`，上限 1,000，测试员 102 位 INSTALLED）三组构建列表首位均为 35，未新增或重新邀请任何人。
+本地附注标签 `ios-testflight-35` 固定归档源码 `7e91451031cedf4cb460adb2253306cf724754e8`，留在本地不推送。
+
+简体中文测试说明如下，中英文完整说明随交付报告提供。
+
+```text
+构建 35 · 源码 7e91451
+
+自构建 34 以来的改动（公开组与好友组自构建 33 升级，亦包含构建 34 的会话页合并能力）：
+• 宽代码块、表格与图表阅读优化：窄屏下表格自动卡片化展示、代码与文本块智能换行，支持一键全屏查看宽代码块、表格和 Mermaid 图表，并修复会话历史里渲染复杂 Markdown 时的崩溃。
+• 请求页会话信息：提问和留言页顶部展示当前会话的模型，点开可查看完整的会话元数据（项目路径、Agent、模型等）。
+• 发起新任务支持技能选择与记住权限（需配合 Mac v0.19.0+）：新建任务时可从技能列表选择或在输入框输入 / 唤起行内技能补全，并按 Agent 记住你的默认权限选择。
+• 离开汇报独立展示：你在离开模式下由 Agent 留下的汇报，在请求页、收件箱和会话历史中都会以专属样式与普通留言区分开。
+• 回复输入与多题浏览修复：修复回复输入框偶发丢字或重复字的问题，改用页底「完成」结束留言回复；底部主按钮随滚动位置在「下一题」与「发送」之间自然切换，并修复会话页批量处理卡死与草稿同步问题。
+• 安全性与协议同步：加强端到端加密防重放校验，并与 Mac v0.19.0 的多 Mac 互联协议保持兼容。
+• 会话页（自构建 33 升级可见，需 Mac 端在 设置 → 实验 打开「Agent 留言」）：同一会话先发留言、后发提问会自动合成一行一页，一次发送即可同时回答提问并处理该页留言。
+
+请重点看：
+• 包含宽表格或长代码块的消息：卡片视图、全屏阅读切换与滚动是否顺畅。
+• 发起新任务时使用技能选择与输入 / 行内补全，以及不同 Agent 的权限记忆。
+• 在多题或会话页中用真实输入法（含中文拼音、英文联想）输入回复，点页底「完成」与「发送」是否无丢字、重复字或误把灰色联想词发出去。
+```

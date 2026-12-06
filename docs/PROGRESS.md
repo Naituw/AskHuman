@@ -3,14 +3,6 @@
 记录需要跨会话保留的未完成 / 延期事项和明确下一步。任务 / 需求完成后删除其 section
 （历史留在 git）。
 
-## 待发版确认：Mac Multiplex（多 Mac 桌面互联与中控，已合入 `main`）
-
-2026-12-05 按 [`docs/specs/mac-multiplex.md`](specs/mac-multiplex.md) 与 [`docs/plans/mac-multiplex.md`](plans/mac-multiplex.md) 完成 P0–P7 全链路实现并合入 `main`（`41d2458f`），已在本机（`天的 Mac mini M5 Pro`）与第二台物理 Mac（`天的 Mac Studio`，`192.168.31.128`）上通过真实生产 EMQX Broker 完成全链路真机实测（`protocol 6 → 7` 升级、真实 Broker `ahmac1.` 配对 + 6 位 SAS + 真实 iPhone 推送批准卡、双向在线、实时 Watch 197ms、Transcript 分页 128ms、TargetTask 50 工作区 / Skills 68ms / Todos 187ms、暂停隔离、单机 Away 587ms、跨 Mac 附件提问 395ms 与取消清理）。
-
-正式发版前剩余确认项：
-- [ ] 确认正式发布时的 Release Notes 文案（当前 Mac Multiplex 提交均带 `Release-Note: skip`）。
-- [ ] 可选清理独立 Dev Worktree `/Users/wutian/Developer/HumanInLoop-multiplex`（分支 `feat/mac-multiplex` 已合入 `main`）。
-
 ## 待清理（隔 1–2 个版本后）：独立弹窗模式第二阶段底层删除
 
 2026-12-05 按 [`docs/specs/popup-window-mode-sunset.md`](specs/popup-window-mode-sunset.md) 完成第一阶段软下线：所有新弹窗与预热统一走合并 Popup Host，已移除独立弹窗派发与 `warm_pool`，设置页隐藏开关并对旧 `independent` 配置展示一次性提示，未升 `PROTOCOL_VERSION`（仍为 6）。
@@ -62,7 +54,7 @@
 2026-11-30 用户提出：一个会话连续收到多条留言、前面的没点「已收到」时，能不能拼在一起，避免出现多条消息。经 5 轮问答定稿（原话与选项见规格 §10）：只在界面层折叠，每条留言仍是各自独立的请求，回复与附注挂在各自那一条上；列表折成一行「留言 ×N」，点开是一页，每张卡下有「回复这条」；输入框里写字时 ⌘↵ 是「完成这条」、不在写时 ⌘↵ 是发整页；界面上只写控件名与内容，不写说明句子。需求 [`docs/specs/agent-note-groups.md`](specs/agent-note-groups.md)，计划 [`docs/plans/agent-note-groups.md`](plans/agent-note-groups.md)，界面稿 `docs/assets/agent-notes/group-*.jpg`，浏览器原型 `src/prototype/popup-note-group.html`、`ios-note-group.html`。
 
 弹窗端（计划 P0–P4）与 iOS（计划 P5，分五片提交）都已做完，每一期的偏差、已知局限与验收记录在计划 §11，实现地图在 `docs/overview-popup-ui.md`「会话页」（留言成组与会话页共用这一节）与 `docs/overview-ios.md`「留言分组」。iOS 是用户睡前授权「你们全部搞定」后与 Codex 做完的，没有给 `RequestSummary` 加线上字段，`PROTO` 不变。还没做：
-- [ ] iOS 留言分组随构建 34 只发了内部组（用户 2026-12-05 要求先装到自己的 iPhone 17 Pro 与 iPhone Duo 上，交付记录见 `docs/plans/ios-channel.md`）；Friends 与公共组仍停在 33，要不要更新等用户在真机上看过之后定。
+- [x] iOS 留言分组与会话页已随构建 35（2026-12-06，源码 `7e914510`）同步发布到 Internal、Friends 与 Public 三组（交付记录见 `docs/plans/ios-channel.md`）。
 - [ ] iOS 留言分组没在真机上验过：真实输入法组词与页底「完成」（确认组词、收成气泡，下一次才发送）、VoiceOver 读组页、一页 4 个网页正文时的内存（模拟器上量过约 130 MB）；iOS 27 只在 Duo 外屏的模拟器上跑过组页测试（别的模拟器都是 26.2）；模拟器上的结果见计划 §11。
 - [ ] 两处偏离待用户确认：① 一次访问至多 4 个网页正文，且只分给画得出来的正文（有文字的 Markdown）：已占的名额不被挤掉，空位先给提问、再给最新的留言，其余的卡用原生渲染（`docs/specs/ios-web-markdown.md` U3 原写「一页一个 WebView」，现已按这条规则改写；原因是一页有几张卡，每张卡自己要选字与附注；这条规则让 P5 已提交的纯留言组也变了：同一个六条留言页，父提交上只挂 2 个网页体，现在挂 4 个）；② 原生渲染的卡没有「改用网页来加附注」的入口（规格里没有这个控件，加上是新的界面决定）。
 - [ ] `AppStore.nextPending(after:)` 的注释说「最老的未读」，代码按最新在前取第一个未读，与 `docs/specs/ios-request-switching.md` E9 不符（这次没动，是单独的发现）。
@@ -161,7 +153,7 @@ TestFlight 公共链接 + Pages 落地页、卡片顶部「设置步骤」清单
   落地页上的 TestFlight 公共链接可打开（匿名读到「Join the AskHuman Mobile beta」）。**公共链接从此是公开的**；公共组里是构建 29，已带新路径文案。
 - [x] 发 Mac 新版 [v0.18.0](https://github.com/Naituw/AskHuman/releases/tag/v0.18.0)（用户 2026-11-22 定了版本号、选手写发布说明并在 CI 全绿后点头；发布工作流约 12 分钟）：
   卡片对用户可见，README、落地页与指南写的路径与已发布的版本一致；CI 里 `cargo audit` 的红灯随这次推送修好（`url` 2.5.9）。发布记录与核验见[计划](plans/ios-setup-experience.md)的「发布记录」。
-- [ ] 放出后（2026-11-22 已全部放出）：**至少每 80 天出一次 TestFlight 包**（构建 90 天过期，公共链接才一直可用；现在公共组里最新的构建 30 在 2027-02-21 过期）；一周后复核公共链接的用量（中继那部分已在 2026-11-28 复核完，见「iOS 渠道免费开放」一节；公共组里有没有测试员加入，也是「全新 Apple ID 经落地页装上」这条路径的首次间接证据：用户 2026-11-22 决定不做手机走查，没人用手机走过它）。
+- [ ] 放出后（2026-11-22 已全部放出）：**至少每 80 天出一次 TestFlight 包**（构建 90 天过期，公共链接才一直可用；现在公共组里最新的构建 35 在 2027-03-05 过期）；一周后复核公共链接的用量（中继那部分已在 2026-11-28 复核完，见「iOS 渠道免费开放」一节；公共组里有没有测试员加入，也是「全新 Apple ID 经落地页装上」这条路径的首次间接证据：用户 2026-11-22 决定不做手机走查，没人用手机走过它）。
 
 ## 进行中：Antigravity 深度集成（P1–P4 已实现并装为日常版，等用户验收）
 
