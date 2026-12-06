@@ -26,8 +26,12 @@ enum BottomBar {
 extension View {
     /// Pins `bar` to the bottom edge: above the keyboard, with the scrolling content ending above it.
     /// Apply it to the scroll view itself, so that the edge effect has something to fade.
-    func actionBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        modifier(ActionBarPin(bar: bar()))
+    ///
+    /// Pass `forList: true` when attaching to a `List`: on iOS 27's split-view detail column,
+    /// `safeAreaBar(edge: .bottom)` drops `List`'s leading container margin to 0 pt, whereas
+    /// `safeAreaInset(edge: .bottom)` preserves the system's insetGrouped margins (`docs/specs/ios-large-screen.md` §9).
+    func actionBar<Bar: View>(forList: Bool = false, @ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(ActionBarPin(bar: bar(), forList: forList))
     }
 
     /// The classic bar's backing: a material with a hairline on top (the compose bars never had the hairline,
@@ -124,16 +128,22 @@ struct GlassGroup<Content: View>: View {
 
 private struct ActionBarPin<Bar: View>: ViewModifier {
     let bar: Bar
+    let forList: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            // `.soft` is spelled out: the automatic style is soft on some releases and a harder band
-            // with a crisp edge on others.
-            content
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
-                // The controls line up with the page above them, which is laid out no wider than a
-                // readable width. (The classic band, below, is a material across the whole width.)
-                .safeAreaBar(edge: .bottom, spacing: 0) { bar.readableWidth() }
+            if forList {
+                content
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bar.readableWidth() }
+            } else {
+                // `.soft` is spelled out: the automatic style is soft on some releases and a harder band
+                // with a crisp edge on others.
+                content
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    // The controls line up with the page above them, which is laid out no wider than a
+                    // readable width. (The classic band, below, is a material across the whole width.)
+                    .safeAreaBar(edge: .bottom, spacing: 0) { bar.readableWidth() }
+            }
         } else {
             content.safeAreaInset(edge: .bottom, spacing: 0) { bar }
         }
