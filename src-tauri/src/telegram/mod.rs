@@ -102,8 +102,7 @@ impl TelegramClient {
         } else {
             let parsed = reqwest::Url::parse(base)
                 .map_err(|_| TelegramError::Network("invalid Telegram API base URL".into()))?;
-            let loopback_http = cfg!(any(test, debug_assertions))
-                && parsed.scheme() == "http"
+            let loopback_http = parsed.scheme() == "http"
                 && parsed
                     .host_str()
                     .is_some_and(crate::ios::transport::is_loopback_host);
@@ -415,5 +414,9 @@ mod tests {
             "https://api.telegram.org".into()
         )
         .is_ok());
+        assert!(
+            TelegramClient::new("tok".into(), "12345".into(), "http://127.0.0.1:8081".into())
+                .is_ok()
+        );
     }
 }
