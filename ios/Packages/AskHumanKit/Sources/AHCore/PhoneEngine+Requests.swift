@@ -393,6 +393,7 @@ extension PhoneEngine {
         let cached = runtime.cached
         macs[cached.macId]?.fetching.remove(cached.requestId)
         macs[cached.macId]?.seenSent.remove(cached.requestId)
+        macs[cached.macId]?.ackSent.remove(cached.requestId)
         for item in outbox.values where item.macId == cached.macId && item.subject == cached.requestId {
             outbox[item.clientMsgId] = nil
             store.removeOutbox(item.clientMsgId)

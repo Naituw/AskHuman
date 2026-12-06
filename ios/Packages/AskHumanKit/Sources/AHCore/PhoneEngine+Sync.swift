@@ -109,9 +109,11 @@ extension PhoneEngine {
         mac.away = nil
         mac.awayRev = nil
         // A Mac that restarted answers none of what was asked of its earlier self, and has not been told
-        // what the user saw.
+        // what the user saw or received.
         mac.fetching = []
         mac.seenSent = []
+        mac.ackSent = []
+        mac.sessionSeq &+= 1
         // The next inbox snapshot replays outstanding answers to recover acks lost with the previous connection.
         for item in outbox.values where item.macId == macId && item.kind == .answer {
             cancelTimer("ack." + item.id)
