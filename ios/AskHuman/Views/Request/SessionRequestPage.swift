@@ -69,8 +69,9 @@ struct SessionRequestPage: View {
                     .readableWidth()
                     .pageMargins()
                     .padding(.top)
-                    // The floating note footer leaves its tap gap in the scroll content, even during Add.
-                    .padding(.bottom, owner.view!.ask!.isNote && BottomBar.floats ? 18 : 8)
+                    // Floating action bars keep zero top padding so `safeAreaBar` does not steal taps above buttons;
+                    // leave that 10 pt breathing room at the foot of the scroll content instead.
+                    .padding(.bottom, BottomBar.floats ? 18 : 8)
                     .background(RequestReadingAnchor(name: "request-top"))
                     .background(RequestScrollPosition(
                         id: visit.id, store: store, ready: layout.pending.isEmpty,

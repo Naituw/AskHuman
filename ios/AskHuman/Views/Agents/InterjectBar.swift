@@ -61,7 +61,9 @@ struct InterjectBar: View {
             }
         }
         .pageMargins(fallback: BottomBar.floats ? 16 : 12)
-        .padding(.vertical, 8)
+        // Keep zero top padding on floating bars so `safeAreaBar` does not steal taps above controls.
+        .padding(.top, BottomBar.floats ? 0 : 8)
+        .padding(.bottom, 8)
         .classicBarBacking(hairline: false)
     }
 

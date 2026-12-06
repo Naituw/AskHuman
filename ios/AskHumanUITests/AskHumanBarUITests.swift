@@ -35,11 +35,11 @@ final class AskHumanBarUITests: XCTestCase {
     /// holds: the count, the quick-reply menu, the round "Annotations" button (when `notes` says there are notes),
     /// "Next" beside "Send".
     @discardableResult
-    private func launch(contentSize: String? = nil, notes: Int = 0) -> XCUIApplication {
+    private func launch(contentSize: String? = nil, notes: Int = 0, request: String = "req-migration") -> XCUIApplication {
         let app = XCUIApplication()
         let locale = language == "en" ? "en_US" : "zh_CN"
         app.launchArguments = [
-            "-AHMock", "YES", "-AHScenario", "away", "-AHOpen", "req-migration", "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
+            "-AHMock", "YES", "-AHScenario", "away", "-AHOpen", request, "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
             "-AHWebMarkdown", "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", locale,
         ]
         if notes > 0 {
@@ -312,5 +312,61 @@ final class AskHumanBarUITests: XCTestCase {
     func testTheBarWithNotesAtAccessibilityText() {
         launch(contentSize: "UICTContentSizeCategoryAccessibilityM", notes: 2)
         checkTheCrowdedStates()
+    }
+
+    /// Tapping the empty gap immediately above floating Send, Confirm, and Interject buttons must not press them
+    /// (floating bars keep zero top padding so `safeAreaBar` does not route above-button taps to controls).
+    func testATapInTheGapAboveTheFloatingSendAndConfirmBarsLeavesButtonsAlone() throws {
+        guard barFloats else { throw XCTSkip("Only the floating iOS 26+ safeAreaBar had top-padding tap stealing.") }
+        // SendBar on a single-question form (answered so tapping Send would submit and dismiss the page).
+        launch(request: "req-select")
+        let option = requireElement("option-0-0")
+        option.tap()
+        let send = requireElement("send-button")
+        XCTAssertTrue(send.isEnabled, "Send should be enabled once an option is selected")
+        let window = app.windows.firstMatch.frame
+        for gap in [9.0, 5.0, 1.0] as [CGFloat] {
+            let point = CGVector(dx: send.frame.midX / window.width, dy: (send.frame.minY - gap) / window.height)
+            app.windows.firstMatch.coordinate(withNormalizedOffset: point).tap()
+            _ = element("never-exists").waitForExistence(timeout: 0.8)
+            XCTAssertTrue(send.exists, "a tap \(gap) pt above Send pressed it")
+            XCTAssertTrue(send.isEnabled, "a tap \(gap) pt above Send changed the form")
+        }
+
+        // ConfirmScreen submit bar (select a choice so tapping Submit would submit and dismiss the page).
+        app.terminate()
+        launch(request: "req-permission")
+        requireElement("choice-0").tap()
+        let submit = requireElement("submit-button")
+        XCTAssertTrue(submit.isEnabled, "Submit should be enabled on ConfirmScreen once a choice is selected")
+        let confirmWindow = app.windows.firstMatch.frame
+        for gap in [9.0, 5.0, 1.0] as [CGFloat] {
+            let point = CGVector(dx: submit.frame.midX / confirmWindow.width, dy: (submit.frame.minY - gap) / confirmWindow.height)
+            app.windows.firstMatch.coordinate(withNormalizedOffset: point).tap()
+            _ = element("never-exists").waitForExistence(timeout: 0.8)
+            XCTAssertTrue(submit.exists, "a tap \(gap) pt above Submit pressed it")
+        }
+
+        // InterjectBar on an active Agent detail screen (typed draft enables the send button).
+        app.terminate()
+        let agentApp = XCUIApplication()
+        agentApp.launchArguments = [
+            "-AHMock", "YES", "-AHLatency", "0.05", "-AHTab", "agents", "-AHOpenAgent", "claude:cc-flaky",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
+        agentApp.launch()
+        self.app = agentApp
+        let field = requireElement("interject-field")
+        field.tap()
+        field.typeText("Keep watching")
+        let interjectSend = requireElement("interject-send")
+        XCTAssertTrue(interjectSend.isEnabled, "Interject send should be enabled once text is typed")
+        let agentWindow = agentApp.windows.firstMatch.frame
+        for gap in [7.0, 4.0, 1.0] as [CGFloat] {
+            let point = CGVector(dx: interjectSend.frame.midX / agentWindow.width, dy: (interjectSend.frame.minY - gap) / agentWindow.height)
+            agentApp.windows.firstMatch.coordinate(withNormalizedOffset: point).tap()
+            _ = element("never-exists").waitForExistence(timeout: 0.8)
+            XCTAssertTrue((field.value as? String)?.contains("Keep watching") == true, "a tap \(gap) pt above Interject send pressed it")
+        }
     }
 }
