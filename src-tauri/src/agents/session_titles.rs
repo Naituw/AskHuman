@@ -20,11 +20,22 @@ const VERSION: u32 = 1;
 const MAX_ENTRIES: usize = 200;
 const TTL_MS: u64 = 30 * 24 * 3600 * 1000;
 const MAX_TITLE_CHARS: usize = 200;
+const MAX_BASELINE_CHARS: usize = 512;
+
+/// Resolved explicit-title record along with the native manual-title baseline observed when it
+/// was written (for last-writer-wins detection when the user renames the session manually later).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplicitTitle {
+    pub title: String,
+    pub baseline_native_title: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline_native_title: Option<String>,
     updated_at_ms: u64,
 }
 
@@ -212,12 +223,59 @@ pub(crate) fn with_test_file<T>(path: &Path, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Look up an explicit title override for `(kind, session_id)`.
-pub fn get(kind: AgentKind, session_id: &str) -> Option<String> {
-    get_at(&store_path(), kind, session_id, now_ms())
+/// Normalize a native manual title for baseline storage and comparison: replace control
+/// characters with spaces, collapse whitespace, trim, and bound length.
+pub fn normalize_native(raw: &str) -> Option<String> {
+    let stripped: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() > MAX_BASELINE_CHARS {
+        let truncated: String = collapsed.chars().take(MAX_BASELINE_CHARS).collect();
+        Some(truncated.trim_end().to_string())
+    } else {
+        Some(collapsed)
+    }
 }
 
-fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<String> {
+/// Decide whether a session's current native manual title supersedes a previously written
+/// explicit title (last-writer-wins).
+///
+/// - For Codex / Claude / Grok / Pi / Antigravity, `current_manual` only carries manual renames,
+///   so any non-empty value that differs from `baseline` supersedes the explicit title.
+/// - For Cursor, the native title field mixes automatic and manual titles; require a non-empty
+///   `baseline` that changed so a turn-1 async automatic title does not clobber an explicit title.
+pub fn manual_title_supersedes(
+    kind: AgentKind,
+    baseline: Option<&str>,
+    current_manual: Option<&str>,
+) -> Option<String> {
+    let current = current_manual.and_then(normalize_native)?;
+    let base = baseline.and_then(normalize_native);
+    match kind {
+        AgentKind::Cursor => {
+            let base = base?;
+            (current != base).then_some(current)
+        }
+        _ => (base.as_deref() != Some(current.as_str())).then_some(current),
+    }
+}
+
+/// Look up an explicit title override together with its native-title baseline.
+pub fn get_entry(kind: AgentKind, session_id: &str) -> Option<ExplicitTitle> {
+    get_entry_at(&store_path(), kind, session_id, now_ms())
+}
+
+/// Look up an explicit title override for `(kind, session_id)`.
+pub fn get(kind: AgentKind, session_id: &str) -> Option<String> {
+    get_entry(kind, session_id).map(|entry| entry.title)
+}
+
+fn get_entry_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<ExplicitTitle> {
     if session_id.trim().is_empty() {
         return None;
     }
@@ -225,15 +283,38 @@ fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<St
     let entries = read_entries_cached(path, now);
     entries
         .get(&k)
-        .filter(|entry| now.saturating_sub(entry.updated_at_ms) <= TTL_MS)
-        .map(|entry| entry.title.clone())
-        .filter(|title| !title.trim().is_empty())
+        .filter(|entry| {
+            !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
+        })
+        .map(|entry| ExplicitTitle {
+            title: entry.title.clone(),
+            baseline_native_title: entry
+                .baseline_native_title
+                .as_deref()
+                .and_then(normalize_native),
+        })
 }
 
-/// Store an explicit title override for `(kind, session_id)`. Returns the sanitized title stored,
-/// or `None` if `session_id` or `raw_title` is empty.
-pub fn set(kind: AgentKind, session_id: &str, raw_title: &str) -> Option<String> {
-    set_at(&store_path(), kind, session_id, raw_title, now_ms())
+#[cfg(test)]
+fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<String> {
+    get_entry_at(path, kind, session_id, now).map(|entry| entry.title)
+}
+
+/// Store an explicit title override together with the current native manual title baseline.
+pub fn set_with_baseline(
+    kind: AgentKind,
+    session_id: &str,
+    raw_title: &str,
+    baseline_native_title: Option<&str>,
+) -> Option<ExplicitTitle> {
+    set_at(
+        &store_path(),
+        kind,
+        session_id,
+        raw_title,
+        baseline_native_title,
+        now_ms(),
+    )
 }
 
 fn set_at(
@@ -241,12 +322,14 @@ fn set_at(
     kind: AgentKind,
     session_id: &str,
     raw_title: &str,
+    baseline_native_title: Option<&str>,
     now: u64,
-) -> Option<String> {
+) -> Option<ExplicitTitle> {
     if session_id.trim().is_empty() {
         return None;
     }
     let title = sanitize(raw_title)?;
+    let baseline = baseline_native_title.and_then(normalize_native);
     let _guard = write_lock().lock().unwrap();
     let mut persisted = read_persisted(path);
     persisted.version = VERSION;
@@ -254,6 +337,7 @@ fn set_at(
         key(kind, session_id),
         Entry {
             title: title.clone(),
+            baseline_native_title: baseline.clone(),
             updated_at_ms: now,
         },
     );
@@ -261,7 +345,10 @@ fn set_at(
     if write_persisted(path, &persisted).is_ok() {
         refresh_cache(path, &persisted.entries);
     }
-    Some(title)
+    Some(ExplicitTitle {
+        title,
+        baseline_native_title: baseline,
+    })
 }
 
 /// Remove an explicit title override for `(kind, session_id)`. Returns `true` if one existed.
@@ -312,24 +399,50 @@ mod tests {
 
         assert_eq!(get_at(&file, AgentKind::Codex, "s1", now), None);
         assert_eq!(
-            set_at(&file, AgentKind::Codex, "s1", "  Refactor   IPC \n", now),
-            Some("Refactor IPC".into())
+            set_at(
+                &file,
+                AgentKind::Codex,
+                "s1",
+                "  Refactor   IPC \n",
+                Some("  Original   Name "),
+                now
+            ),
+            Some(ExplicitTitle {
+                title: "Refactor IPC".into(),
+                baseline_native_title: Some("Original Name".into()),
+            })
         );
         assert_eq!(
-            get_at(&file, AgentKind::Codex, "s1", now),
-            Some("Refactor IPC".into())
+            get_entry_at(&file, AgentKind::Codex, "s1", now),
+            Some(ExplicitTitle {
+                title: "Refactor IPC".into(),
+                baseline_native_title: Some("Original Name".into()),
+            })
         );
         // Different family does not collide on the same session id.
         assert_eq!(get_at(&file, AgentKind::Claude, "s1", now), None);
 
-        // Updating overwrites the previous title immediately.
+        // Updating overwrites the previous title and baseline immediately.
         assert_eq!(
-            set_at(&file, AgentKind::Codex, "s1", "Ship release", now + 10),
-            Some("Ship release".into())
+            set_at(
+                &file,
+                AgentKind::Codex,
+                "s1",
+                "Ship release",
+                None,
+                now + 10
+            ),
+            Some(ExplicitTitle {
+                title: "Ship release".into(),
+                baseline_native_title: None,
+            })
         );
         assert_eq!(
-            get_at(&file, AgentKind::Codex, "s1", now + 10),
-            Some("Ship release".into())
+            get_entry_at(&file, AgentKind::Codex, "s1", now + 10),
+            Some(ExplicitTitle {
+                title: "Ship release".into(),
+                baseline_native_title: None,
+            })
         );
 
         assert!(clear_at(&file, AgentKind::Codex, "s1", now + 20));
@@ -338,12 +451,51 @@ mod tests {
     }
 
     #[test]
+    fn manual_title_supersedes_follows_per_family_baseline_rules() {
+        // Codex / Claude / Grok / Pi: None -> Some(manual) supersedes, identical baseline does not.
+        for kind in [
+            AgentKind::Codex,
+            AgentKind::Claude,
+            AgentKind::Grok,
+            AgentKind::Pi,
+        ] {
+            assert_eq!(manual_title_supersedes(kind, None, None), None);
+            assert_eq!(
+                manual_title_supersedes(kind, None, Some("  User Rename  ")),
+                Some("User Rename".into())
+            );
+            assert_eq!(
+                manual_title_supersedes(kind, Some("User Rename"), Some("User   Rename")),
+                None
+            );
+            assert_eq!(
+                manual_title_supersedes(kind, Some("Old Rename"), Some("New Rename")),
+                Some("New Rename".into())
+            );
+        }
+
+        // Cursor: None -> Some(auto) must NOT supersede; Some(old) -> Some(new) DOES supersede.
+        assert_eq!(
+            manual_title_supersedes(AgentKind::Cursor, None, Some("Async Auto Title")),
+            None
+        );
+        assert_eq!(
+            manual_title_supersedes(AgentKind::Cursor, Some("Auto Title"), Some("Auto Title")),
+            None
+        );
+        assert_eq!(
+            manual_title_supersedes(AgentKind::Cursor, Some("Auto Title"), Some("Manual Rename")),
+            Some("Manual Rename".into())
+        );
+    }
+
+    #[test]
     fn prune_drops_expired_and_caps_entry_count() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session-titles.json");
         let base = 1_700_000_000_000u64;
 
-        assert!(set_at(&file, AgentKind::Codex, "old", "Expired", base).is_some());
+        assert!(set_at(&file, AgentKind::Codex, "old", "Expired", None, base).is_some());
         let later = base + TTL_MS + 1;
         assert_eq!(get_at(&file, AgentKind::Codex, "old", later), None);
 
@@ -353,6 +505,7 @@ mod tests {
                 format!("codex:s{i:03}"),
                 Entry {
                     title: format!("Task {i}"),
+                    baseline_native_title: None,
                     updated_at_ms: later + i as u64,
                 },
             );

@@ -50,15 +50,83 @@ fn development_title(kind: AgentKind, session_id: &str) -> Option<Option<String>
     crate::development::session::requires_test_profile().then_some(None)
 }
 
+fn development_manual_title(kind: AgentKind, session_id: &str) -> Option<Option<String>> {
+    if crate::development::session::for_native(kind, session_id).is_some() {
+        let path = crate::development::session::transcript_for(kind, session_id);
+        return Some(path.and_then(|path| match kind {
+            AgentKind::Claude => claude_manual_title(&path),
+            AgentKind::Grok => path.parent().and_then(grok_manual_title),
+            AgentKind::Pi => pi_session_name(&path).flatten(),
+            _ => None,
+        }));
+    }
+    crate::development::session::requires_test_profile().then_some(None)
+}
+
+/// Read the session's current native manual-rename title (excluding auto-generated titles for
+/// Codex, Claude, and Grok) normalized for baseline snapshot and last-writer-wins comparison.
+pub(crate) fn manual_native_title(
+    kind: AgentKind,
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    if let Some(title) = development_manual_title(kind, session_id) {
+        return title
+            .as_deref()
+            .and_then(super::session_titles::normalize_native);
+    }
+    let raw = match kind {
+        AgentKind::Codex => crate::codex_desktop::session_manual_title(codex_config, session_id),
+        AgentKind::Claude => claude_session_file(session_id).and_then(|p| claude_manual_title(&p)),
+        AgentKind::Grok => grok_session_dir(session_id).and_then(|d| grok_manual_title(&d)),
+        AgentKind::Pi => pi_session_file(session_id)
+            .and_then(|p| pi_session_name(&p))
+            .flatten(),
+        AgentKind::Cursor => cursor_session_name(session_id),
+        AgentKind::Antigravity => None,
+    }?;
+    super::session_titles::normalize_native(&raw)
+}
+
+/// Resolve an active explicit title for `(kind, session_id)`, yielding to a later native manual
+/// rename if the native manual title changed since the explicit title's baseline snapshot.
+pub(crate) fn effective_explicit_or_manual(
+    kind: AgentKind,
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || !crate::development::session::native_binding_allowed(kind, session_id)
+    {
+        return None;
+    }
+    let entry = super::session_titles::get_entry(kind, session_id)?;
+    let manual = manual_native_title(kind, session_id, codex_config);
+    if let Some(superseded) = super::session_titles::manual_title_supersedes(
+        kind,
+        entry.baseline_native_title.as_deref(),
+        manual.as_deref(),
+    ) {
+        return Some(superseded);
+    }
+    Some(entry.title)
+}
+
 /// 解析指定家族某 session 的标题。取不到返回 `None`。
 pub fn resolve_title(kind: AgentKind, session_id: &str) -> Option<String> {
     if session_id.trim().is_empty() {
         return None;
     }
-    if crate::development::session::native_binding_allowed(kind, session_id) {
-        if let Some(explicit) = super::session_titles::get(kind, session_id) {
-            return Some(clean_title(&explicit));
-        }
+    let codex_config = crate::codex_desktop::shared()
+        .config
+        .lock()
+        .unwrap()
+        .clone();
+    if let Some(title) = effective_explicit_or_manual(kind, session_id, &codex_config) {
+        return Some(clean_title(&title));
     }
     if let Some(title) = development_title(kind, session_id) {
         return title.map(|s| clean_title(&s));
@@ -84,10 +152,8 @@ pub(crate) fn resolve_popup_title(
     if session_id.trim().is_empty() {
         return None;
     }
-    if crate::development::session::native_binding_allowed(kind, session_id) {
-        if let Some(explicit) = super::session_titles::get(kind, session_id) {
-            return Some(explicit);
-        }
+    if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
+        return Some(title);
     }
     if let Some(title) = development_title(kind, session_id) {
         return title.or(cached);
@@ -181,6 +247,14 @@ fn cursor_title(session_id: &str) -> Option<String> {
 // ── Codex ──
 
 fn codex_title(session_id: &str) -> Option<String> {
+    let codex_config = crate::codex_desktop::shared()
+        .config
+        .lock()
+        .unwrap()
+        .clone();
+    if let Some(manual) = crate::codex_desktop::session_manual_title(&codex_config, session_id) {
+        return Some(manual);
+    }
     let file = transcript_path(AgentKind::Codex, session_id)?;
     // 优先：`event_msg{payload.type=="user_message"}` 的 message——这是用户真正键入的内容，
     // 绕开会话开头作为 role=user 注入的 AGENTS.md 指令块与 `<environment_context>` 等。
@@ -326,6 +400,19 @@ fn grok_session_name(dir: &Path) -> Option<String> {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
         })
+}
+
+fn grok_manual_title(dir: &Path) -> Option<String> {
+    let file = fs::File::open(dir.join("summary.json")).ok()?;
+    let value: Value = serde_json::from_reader(file.take(MAX_NAME_TAIL_BYTES)).ok()?;
+    if value.get("title_is_manual").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    value
+        .get("generated_title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
 }
 
 // ── Pi ──
@@ -709,6 +796,21 @@ fn name_tail(path: &Path) -> Vec<Value> {
             serde_json::from_str(line).ok()
         })
         .collect()
+}
+
+fn claude_manual_title(path: &Path) -> Option<String> {
+    let values = name_tail(path);
+    values.iter().rev().find_map(|value| {
+        (value.get("type").and_then(Value::as_str) == Some("custom-title"))
+            .then(|| {
+                value
+                    .get("customTitle")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .flatten()
+    })
 }
 
 fn claude_session_name(path: &Path) -> Option<String> {
@@ -1391,10 +1493,15 @@ mod tests {
                 resolve_title(AgentKind::Pi, sid).as_deref(),
                 Some("Native Pi name")
             );
-            assert!(
-                super::super::session_titles::set(AgentKind::Pi, sid, "Switch to second task")
-                    .is_some()
-            );
+            let baseline = manual_native_title(AgentKind::Pi, sid, &config);
+            assert_eq!(baseline.as_deref(), Some("Native Pi name"));
+            assert!(super::super::session_titles::set_with_baseline(
+                AgentKind::Pi,
+                sid,
+                "Switch to second task",
+                baseline.as_deref(),
+            )
+            .is_some());
             assert_eq!(
                 resolve_title(AgentKind::Pi, sid).as_deref(),
                 Some("Switch to second task")
@@ -1411,6 +1518,161 @@ mod tests {
             assert_eq!(
                 resolve_popup_title(AgentKind::Pi, sid, None, &config).as_deref(),
                 Some("Native Pi name")
+            );
+        });
+    }
+
+    #[test]
+    fn last_writer_wins_isolates_auto_titles_for_codex_claude_and_grok() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+
+        // 1. Codex: threads.title (auto) must not supersede; threads.name (manual) must supersede.
+        let codex_home = dir.path().join("codex");
+        fs::create_dir_all(&codex_home).unwrap();
+        let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, name TEXT, cwd TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO threads (id, title, name, cwd) VALUES ('codex-lww', 'First prompt', NULL, '/repo')",
+            [],
+        )
+        .unwrap();
+        let codex_cfg = crate::codex_desktop::Config {
+            codex_home: codex_home.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+
+        // 2. Claude: ai-title must not supersede; custom-title must supersede.
+        let claude_path = dir.path().join("claude-lww.jsonl");
+        fs::write(
+            &claude_path,
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n",
+        )
+        .unwrap();
+        super::super::session_paths::register(
+            AgentKind::Claude,
+            "claude-lww",
+            &claude_path.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+
+        // 3. Grok: generated_title with title_is_manual=false must not supersede; true must.
+        let grok_dir = dir.path().join("grok-lww");
+        fs::create_dir_all(&grok_dir).unwrap();
+        let grok_hist = grok_dir.join("chat_history.jsonl");
+        fs::write(&grok_hist, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
+        fs::write(
+            grok_dir.join("summary.json"),
+            r#"{"generated_title":"Auto Grok","title_is_manual":false}"#,
+        )
+        .unwrap();
+        super::super::session_paths::register(
+            AgentKind::Grok,
+            "grok-lww",
+            &grok_hist.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+
+        super::super::session_titles::with_test_file(&store, || {
+            // Codex: baseline is None while threads.name is NULL.
+            assert_eq!(
+                manual_native_title(AgentKind::Codex, "codex-lww", &codex_cfg),
+                None
+            );
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Codex,
+                "codex-lww",
+                "Agent Task 1",
+                None,
+            );
+            // Async auto-generated threads.title arrives: must NOT supersede.
+            db.execute(
+                "UPDATE threads SET title = 'Async Auto Codex Title' WHERE id = 'codex-lww'",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_popup_title(AgentKind::Codex, "codex-lww", None, &codex_cfg).as_deref(),
+                Some("Agent Task 1")
+            );
+            // User manually renames via threads.name: MUST supersede.
+            db.execute(
+                "UPDATE threads SET name = 'User Codex Rename' WHERE id = 'codex-lww'",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_popup_title(AgentKind::Codex, "codex-lww", None, &codex_cfg).as_deref(),
+                Some("User Codex Rename")
+            );
+            // Agent switches task with refreshed baseline: explicit wins again.
+            let next_base = manual_native_title(AgentKind::Codex, "codex-lww", &codex_cfg);
+            assert_eq!(next_base.as_deref(), Some("User Codex Rename"));
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Codex,
+                "codex-lww",
+                "Agent Task 2",
+                next_base.as_deref(),
+            );
+            assert_eq!(
+                resolve_popup_title(AgentKind::Codex, "codex-lww", None, &codex_cfg).as_deref(),
+                Some("Agent Task 2")
+            );
+
+            // Claude: ai-title does not supersede, custom-title does.
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Claude,
+                "claude-lww",
+                "Claude Agent Task",
+                None,
+            );
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&claude_path)
+                .unwrap()
+                .write_all(b"{\"type\":\"ai-title\",\"aiTitle\":\"Auto Claude Title\"}\n")
+                .unwrap();
+            assert_eq!(
+                resolve_popup_title(AgentKind::Claude, "claude-lww", None, &codex_cfg).as_deref(),
+                Some("Claude Agent Task")
+            );
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&claude_path)
+                .unwrap()
+                .write_all(b"{\"type\":\"custom-title\",\"customTitle\":\"Manual Claude Name\"}\n")
+                .unwrap();
+            assert_eq!(
+                resolve_popup_title(AgentKind::Claude, "claude-lww", None, &codex_cfg).as_deref(),
+                Some("Manual Claude Name")
+            );
+
+            // Grok: auto generated_title does not supersede, manual does.
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Grok,
+                "grok-lww",
+                "Grok Agent Task",
+                None,
+            );
+            assert_eq!(
+                resolve_popup_title(AgentKind::Grok, "grok-lww", None, &codex_cfg).as_deref(),
+                Some("Grok Agent Task")
+            );
+            fs::write(
+                grok_dir.join("summary.json"),
+                r#"{"generated_title":"Manual Grok Name","title_is_manual":true}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_popup_title(AgentKind::Grok, "grok-lww", None, &codex_cfg).as_deref(),
+                Some("Manual Grok Name")
             );
         });
     }

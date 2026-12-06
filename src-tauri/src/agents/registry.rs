@@ -76,9 +76,13 @@ pub struct AgentRecord {
     #[serde(default)]
     pub title: Option<String>,
     /// Explicit title set externally via `AskHuman agents title`. Takes highest priority over
-    /// native session titles and desktop pushes until updated or cleared.
+    /// native session titles and desktop pushes until updated, cleared, or superseded by a later
+    /// native manual rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit_title: Option<String>,
+    /// Native manual-title baseline captured when `explicit_title` was written (last-writer-wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_title_baseline: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     /// Validated transcript path for agents with configurable session storage (currently Pi).
@@ -239,6 +243,7 @@ fn merge_ended_twins(active: &mut [AgentRecord], ended: &mut VecDeque<AgentRecor
                 a.started_at = a.started_at.min(e.started_at);
                 if a.explicit_title.is_none() && e.explicit_title.is_some() {
                     a.explicit_title = e.explicit_title.clone();
+                    a.explicit_title_baseline = e.explicit_title_baseline.clone();
                     if let Some(explicit) = &a.explicit_title {
                         a.title = Some(clean_title(explicit));
                     }
@@ -265,6 +270,7 @@ fn merge_ended_twins(active: &mut [AgentRecord], ended: &mut VecDeque<AgentRecor
                 m.last_activity = m.last_activity.max(e.last_activity);
                 if e.explicit_title.is_some() {
                     m.explicit_title = e.explicit_title;
+                    m.explicit_title_baseline = e.explicit_title_baseline;
                     if let Some(explicit) = &m.explicit_title {
                         m.title = Some(clean_title(explicit));
                     }
@@ -276,6 +282,7 @@ fn merge_ended_twins(active: &mut [AgentRecord], ended: &mut VecDeque<AgentRecor
                 }
             } else if m.explicit_title.is_none() && e.explicit_title.is_some() {
                 m.explicit_title = e.explicit_title;
+                m.explicit_title_baseline = e.explicit_title_baseline;
                 if let Some(explicit) = &m.explicit_title {
                     m.title = Some(clean_title(explicit));
                 }
@@ -378,9 +385,10 @@ impl AgentRegistry {
         inner.next_seq = seq;
         let Inner { active, ended, .. } = &mut *inner;
         for record in active.iter_mut().chain(ended.iter_mut()) {
-            if let Some(explicit) = super::session_titles::get(record.kind, &record.session_id) {
-                record.title = Some(clean_title(&explicit));
-                record.explicit_title = Some(explicit);
+            if let Some(entry) = super::session_titles::get_entry(record.kind, &record.session_id) {
+                record.title = Some(clean_title(&entry.title));
+                record.explicit_title = Some(entry.title);
+                record.explicit_title_baseline = entry.baseline_native_title;
             } else if let Some(explicit) = record.explicit_title.as_deref() {
                 record.title = Some(clean_title(explicit));
             }
@@ -693,11 +701,15 @@ impl AgentRegistry {
                         pid
                     ));
                     let seq = inner.alloc_seq();
-                    let explicit_title =
+                    let explicit_entry =
                         crate::development::session::native_binding_allowed(kind, session_id)
-                            .then(|| super::session_titles::get(kind, session_id))
+                            .then(|| super::session_titles::get_entry(kind, session_id))
                             .flatten();
-                    let title = explicit_title.as_deref().map(clean_title);
+                    let title = explicit_entry.as_ref().map(|e| clean_title(&e.title));
+                    let explicit_title_baseline = explicit_entry
+                        .as_ref()
+                        .and_then(|e| e.baseline_native_title.clone());
+                    let explicit_title = explicit_entry.map(|e| e.title);
                     inner.active.push(AgentRecord {
                         failure_retention: None,
                         seq,
@@ -706,6 +718,7 @@ impl AgentRegistry {
                         pid,
                         title,
                         explicit_title,
+                        explicit_title_baseline,
                         cwd,
                         transcript_path: None,
                         forked_from_session_id: None,
@@ -1091,11 +1104,15 @@ impl AgentRegistry {
             !was_working || timing_changed
         } else {
             let seq = inner.alloc_seq();
-            let explicit_title =
+            let explicit_entry =
                 crate::development::session::native_binding_allowed(kind, session_id)
-                    .then(|| super::session_titles::get(kind, session_id))
+                    .then(|| super::session_titles::get_entry(kind, session_id))
                     .flatten();
-            let title = explicit_title.as_deref().map(clean_title);
+            let title = explicit_entry.as_ref().map(|e| clean_title(&e.title));
+            let explicit_title_baseline = explicit_entry
+                .as_ref()
+                .and_then(|e| e.baseline_native_title.clone());
+            let explicit_title = explicit_entry.map(|e| e.title);
             inner.active.push(AgentRecord {
                 failure_retention: None,
                 seq,
@@ -1104,6 +1121,7 @@ impl AgentRegistry {
                 pid,
                 title,
                 explicit_title,
+                explicit_title_baseline,
                 cwd,
                 transcript_path: None,
                 forked_from_session_id: None,
@@ -1399,12 +1417,14 @@ impl AgentRegistry {
     }
 
     /// Set or clear an explicit external title on any tracked record for `(kind, session_id)`.
-    /// Returns `true` when at least one tracked record changed.
+    /// Stores `baseline_native_title` alongside the title so a later manual rename in the native
+    /// Agent supersedes it (last-writer-wins). Returns `true` when at least one record changed.
     pub fn set_explicit_title(
         &self,
         kind: AgentKind,
         session_id: &str,
         title: Option<&str>,
+        baseline_native_title: Option<&str>,
     ) -> bool {
         if session_id.trim().is_empty() {
             return false;
@@ -1416,6 +1436,9 @@ impl AgentRegistry {
             },
             None => None,
         };
+        let next_baseline = next_explicit
+            .as_ref()
+            .and_then(|_| baseline_native_title.and_then(super::session_titles::normalize_native));
         let next_list = next_explicit.as_deref().map(clean_title);
         let mut inner = self.inner.lock().unwrap();
         let Inner {
@@ -1432,16 +1455,19 @@ impl AgentRegistry {
             match (&next_explicit, &next_list) {
                 (Some(explicit), Some(list)) => {
                     if record.explicit_title.as_deref() != Some(explicit.as_str())
+                        || record.explicit_title_baseline != next_baseline
                         || record.title.as_deref() != Some(list.as_str())
                     {
                         record.explicit_title = Some(explicit.clone());
+                        record.explicit_title_baseline = next_baseline.clone();
                         record.title = Some(list.clone());
                         changed = true;
                     }
                 }
                 _ => {
-                    if record.explicit_title.is_some() {
+                    if record.explicit_title.is_some() || record.explicit_title_baseline.is_some() {
                         record.explicit_title = None;
+                        record.explicit_title_baseline = None;
                         record.title = None;
                         title_checks.remove(&(kind, session_id.to_string()));
                         changed = true;
@@ -1450,6 +1476,111 @@ impl AgentRegistry {
             }
         }
         changed
+    }
+
+    /// Check tracked sessions that currently hold an explicit title against their live native
+    /// manual title. Any session whose manual title changed since its baseline snapshot yields
+    /// to the manual title, clears the stale explicit override, and is returned as
+    /// `(kind, session_id, new_full_title)` so the daemon can persist and refresh all surfaces.
+    pub fn reconcile_explicit_titles(
+        &self,
+        codex_config: &crate::codex_desktop::Config,
+    ) -> Vec<(AgentKind, String, String)> {
+        self.reconcile_explicit_titles_with(None, |kind, session_id| {
+            super::title::manual_native_title(kind, session_id, codex_config)
+        })
+    }
+
+    fn reconcile_explicit_titles_with(
+        &self,
+        throttle_now: Option<Instant>,
+        read_manual: impl Fn(AgentKind, &str) -> Option<String>,
+    ) -> Vec<(AgentKind, String, String)> {
+        let candidates = {
+            let mut guard = self.inner.lock().unwrap();
+            let Inner {
+                active,
+                ended,
+                title_checks,
+                ..
+            } = &mut *guard;
+            let mut list = Vec::new();
+            for record in active.iter().chain(ended.iter()) {
+                let Some(explicit) = record.explicit_title.as_ref() else {
+                    continue;
+                };
+                if let Some(now) = throttle_now {
+                    let key = (record.kind, record.session_id.clone());
+                    if title_checks
+                        .get(&key)
+                        .is_some_and(|at| now.saturating_duration_since(*at) < TITLE_REFRESH_TTL)
+                    {
+                        continue;
+                    }
+                    title_checks.insert(key, now);
+                }
+                list.push((
+                    record.kind,
+                    record.session_id.clone(),
+                    explicit.clone(),
+                    record.explicit_title_baseline.clone(),
+                ));
+            }
+            list
+        };
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for (kind, session_id, held_explicit, held_baseline) in candidates {
+            let current_manual = read_manual(kind, &session_id);
+            if let Some(superseded) = super::session_titles::manual_title_supersedes(
+                kind,
+                held_baseline.as_deref(),
+                current_manual.as_deref(),
+            ) {
+                matches.push((kind, session_id, held_explicit, held_baseline, superseded));
+            }
+        }
+        if matches.is_empty() {
+            return Vec::new();
+        }
+        let mut applied = Vec::new();
+        {
+            let mut guard = self.inner.lock().unwrap();
+            let Inner {
+                active,
+                ended,
+                title_checks,
+                ..
+            } = &mut *guard;
+            for (kind, session_id, held_explicit, held_baseline, new_title) in matches {
+                let list_title = clean_title(&new_title);
+                let mut hit = false;
+                for record in active.iter_mut().chain(ended.iter_mut()) {
+                    // Only supersede if a newer `agents title` call did not replace the entry
+                    // while we were reading disk.
+                    if record.kind == kind
+                        && record.session_id == session_id
+                        && record.explicit_title.as_deref() == Some(held_explicit.as_str())
+                        && record.explicit_title_baseline == held_baseline
+                    {
+                        record.explicit_title = None;
+                        record.explicit_title_baseline = None;
+                        record.title = Some(list_title.clone());
+                        hit = true;
+                    }
+                }
+                if hit {
+                    title_checks.remove(&(kind, session_id.clone()));
+                    applied.push((kind, session_id, new_title));
+                }
+            }
+        }
+        for (kind, session_id, _) in &applied {
+            let _ = super::session_titles::clear(*kind, session_id);
+        }
+        applied
     }
 
     /// Read an already-known title, including explicit and desktop-provided names, for an exact session.
@@ -1481,7 +1612,18 @@ impl AgentRegistry {
     /// list is built, and the throttle keeps frequent callers (watch ticks) from re-reading files.
     fn refresh_titles(&self) {
         let codex_config = std::cell::OnceCell::new();
-        self.refresh_titles_with(Instant::now(), |kind, session_id, cached| {
+        let now = Instant::now();
+        let _ = self.reconcile_explicit_titles_with(Some(now), |kind, session_id| {
+            let config = codex_config.get_or_init(|| {
+                crate::codex_desktop::shared()
+                    .config
+                    .lock()
+                    .unwrap()
+                    .clone()
+            });
+            super::title::manual_native_title(kind, session_id, config)
+        });
+        self.refresh_titles_with(now, |kind, session_id, cached| {
             let config = codex_config.get_or_init(|| {
                 crate::codex_desktop::shared()
                     .config
@@ -1716,6 +1858,21 @@ impl AgentRegistry {
     }
 
     pub fn annotate_desktop(&self, id: &str, title: &str, cwd: &str) {
+        let _ = self.annotate_desktop_manual(id, title, None, cwd);
+    }
+
+    /// Update desktop metadata for a Codex App session, yielding an active explicit title when
+    /// `manual_title` (`threads.name`) changed since its baseline snapshot. Returns
+    /// `Some(superseded_full_title)` when an explicit title was superseded so callers can clear
+    /// persisted state and refresh all surfaces.
+    pub fn annotate_desktop_manual(
+        &self,
+        id: &str,
+        title: &str,
+        manual_title: Option<&str>,
+        cwd: &str,
+    ) -> Option<String> {
+        let mut superseded = None;
         if let Some(r) = self
             .inner
             .lock()
@@ -1724,12 +1881,27 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == id)
         {
-            if r.explicit_title.is_none() {
+            if r.explicit_title.is_some() {
+                if let Some(new_manual) = super::session_titles::manual_title_supersedes(
+                    AgentKind::Codex,
+                    r.explicit_title_baseline.as_deref(),
+                    manual_title,
+                ) {
+                    r.explicit_title = None;
+                    r.explicit_title_baseline = None;
+                    r.title = Some(clean_title(&new_manual));
+                    superseded = Some(new_manual);
+                }
+            } else {
                 r.title = Some(title.into());
             }
             r.cwd = Some(cwd.into());
             r.terminal = Some("codex-app".into());
         }
+        if superseded.is_some() {
+            let _ = super::session_titles::clear(AgentKind::Codex, id);
+        }
+        superseded
     }
 
     pub fn snapshot(&self) -> Value {
@@ -3088,6 +3260,7 @@ mod tests {
             pid: None,
             title: None,
             explicit_title: None,
+            explicit_title_baseline: None,
             cwd: None,
             transcript_path: None,
             forked_from_session_id: None,
@@ -3889,14 +4062,19 @@ mod tests {
         super::super::session_titles::with_test_file(&store, || {
             let r = reg();
             r.update_desktop("codex-1", "Desktop Name", "/repo", true);
-            assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", Some("Explicit Task 1")));
+            assert!(r.set_explicit_title(
+                AgentKind::Codex,
+                "codex-1",
+                Some("Explicit Task 1"),
+                None,
+            ));
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
                 Some("Explicit Task 1")
             );
 
-            // Desktop updates, transcript path updates, and native refreshes must not overwrite it.
-            r.annotate_desktop("codex-1", "New Desktop Name", "/repo");
+            // Desktop auto-title updates, transcript path updates, and native refreshes must not overwrite it.
+            r.annotate_desktop("codex-1", "New Desktop Auto Name", "/repo");
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
                 Some("Explicit Task 1")
@@ -3916,13 +4094,91 @@ mod tests {
             );
 
             // Clearing restores refresh eligibility immediately.
-            assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", None));
+            assert!(r.set_explicit_title(AgentKind::Codex, "codex-1", None, None));
             assert_eq!(title_of(&r, AgentKind::Codex, "codex-1"), None);
             r.refresh_titles_with(t0, |kind, id, held| names.read(kind, id, held));
             assert_eq!(names.reads.get(), 1);
             assert_eq!(
                 title_of(&r, AgentKind::Codex, "codex-1").as_deref(),
                 Some("Native Name")
+            );
+        });
+    }
+
+    #[test]
+    fn manual_rename_supersedes_explicit_title_in_registry_and_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+        super::super::session_titles::with_test_file(&store, || {
+            let r = reg();
+            r.update_desktop("codex-d", "Auto Desktop", "/repo", true);
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Codex,
+                "codex-d",
+                "Agent Task 1",
+                None,
+            );
+            assert!(r.set_explicit_title(AgentKind::Codex, "codex-d", Some("Agent Task 1"), None));
+
+            // Desktop push without a manual name (threads.name IS NULL) keeps explicit title.
+            assert_eq!(
+                r.annotate_desktop_manual("codex-d", "Async Auto Title", None, "/repo"),
+                None
+            );
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-d").as_deref(),
+                Some("Agent Task 1")
+            );
+
+            // Desktop push with a new manual name supersedes explicit title.
+            assert_eq!(
+                r.annotate_desktop_manual("codex-d", "User Renamed", Some("User Renamed"), "/repo"),
+                Some("User Renamed".into())
+            );
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-d").as_deref(),
+                Some("User Renamed")
+            );
+
+            // Re-applying explicit title with refreshed baseline wins again; same manual name
+            // does NOT supersede, while a second manual rename DOES supersede via reconcile.
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Codex,
+                "codex-d",
+                "Agent Task 2",
+                Some("User Renamed"),
+            );
+            assert!(r.set_explicit_title(
+                AgentKind::Codex,
+                "codex-d",
+                Some("Agent Task 2"),
+                Some("User Renamed"),
+            ));
+            assert!(r
+                .reconcile_explicit_titles_with(None, |_, _| Some("User Renamed".into()))
+                .is_empty());
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-d").as_deref(),
+                Some("Agent Task 2")
+            );
+
+            let superseded =
+                r.reconcile_explicit_titles_with(None, |_, _| Some("User Second Rename".into()));
+            assert_eq!(
+                superseded,
+                vec![(
+                    AgentKind::Codex,
+                    "codex-d".into(),
+                    "User Second Rename".into()
+                )]
+            );
+            assert_eq!(
+                title_of(&r, AgentKind::Codex, "codex-d").as_deref(),
+                Some("User Second Rename")
+            );
+            assert_eq!(
+                super::super::session_titles::get_entry(AgentKind::Codex, "codex-d"),
+                None
             );
         });
     }

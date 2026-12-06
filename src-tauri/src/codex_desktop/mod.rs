@@ -85,6 +85,8 @@ pub enum Operation {
 pub struct SessionMeta {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_title: Option<String>,
     pub cwd: String,
 }
 #[derive(Clone, Default)]
@@ -243,6 +245,10 @@ pub(crate) fn session_workspace(config: &Config, session_id: &str) -> Option<Str
 
 pub(crate) fn session_title(config: &Config, session_id: &str) -> Option<String> {
     runtime::session_title(config, session_id)
+}
+
+pub(crate) fn session_manual_title(config: &Config, session_id: &str) -> Option<String> {
+    runtime::session_manual_title(config, session_id)
 }
 
 impl Bridge {
@@ -720,6 +726,7 @@ impl Bridge {
                 id: session_id.clone(),
                 cwd: cwd.clone(),
                 title: text.chars().take(80).collect(),
+                manual_title: None,
             });
         }
         if let Err(error) = self.activate(&session_id).await {
@@ -1434,6 +1441,7 @@ mod tests {
                 meta: Some(SessionMeta {
                     id: "s".into(),
                     title: "Original task description".into(),
+                    manual_title: None,
                     cwd: "/project".into(),
                 }),
                 ..Session::default()

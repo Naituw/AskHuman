@@ -880,7 +880,20 @@ pub(super) fn observe_desktop(
             .agents
             .update_desktop(sid, &meta.title, &meta.cwd, session.active());
     }
-    state.agents.annotate_desktop(sid, &meta.title, &meta.cwd);
+    if let Some(superseded) = state.agents.annotate_desktop_manual(
+        sid,
+        &meta.title,
+        meta.manual_title.as_deref(),
+        &meta.cwd,
+    ) {
+        state.agents.persist();
+        broadcast_agents_state(state);
+        state.watch.notify.notify_one();
+        inbox::notify_session_title_changed(state, AgentKind::Codex, sid, Some(&superseded));
+        if let Some(gateway) = ios_gateway(state) {
+            gateway.refresh_agents_now(ios_agents::agent_key(AgentKind::Codex, sid));
+        }
+    }
 }
 
 fn desktop_observation(turn: &Value) -> Option<(LifecycleEvent, Observation)> {
@@ -1883,6 +1896,7 @@ mod tests {
                     meta: Some(crate::codex_desktop::SessionMeta {
                         id: "desktop".into(),
                         title: "Chat".into(),
+                        manual_title: None,
                         cwd: "/tmp/project".into(),
                     }),
                     state: Arc::new(json!({"turnHistory":{"kind":"canonical", "history":{
