@@ -31,18 +31,49 @@ function clientIpFromForwardedFor(header, trustedHops) {
 }
 
 // Sends one APNs request. HTTP/2 sessions are reused inside a warm instance and rebuilt after a
-// GOAWAY / reset; a failed attempt on a stale session is retried once on a fresh one.
-function createApnsSender({ origins = APNS_ORIGINS, timeoutMs = 8000 } = {}) {
+// GOAWAY, idle expiry (SCF containers freeze between pushes and NAT/APNs drop idle TCP), timeout,
+// or reset; a failed attempt on a stale session is retried once on a fresh one.
+function createApnsSender({
+  origins = APNS_ORIGINS,
+  timeoutMs = 2500,
+  idleMaxAgeMs = 90_000,
+  now = () => Date.now(),
+} = {}) {
   const sessions = new Map();
 
   function forget(env, s) {
-    if (sessions.get(env) === s) sessions.delete(env);
+    const entry = sessions.get(env);
+    if (entry && entry.session === s) sessions.delete(env);
+  }
+
+  function destroySession(env, s) {
+    forget(env, s);
+    try {
+      s.destroy();
+    } catch {
+      /* already destroyed */
+    }
   }
 
   function sessionFor(env) {
-    let s = sessions.get(env);
-    if (s && !s.closed && !s.destroyed) return s;
-    s = http2.connect(origins[env]);
+    const currentNow = now();
+    const existing = sessions.get(env);
+    if (existing) {
+      const s = existing.session;
+      const stale = currentNow - existing.lastUsedAt > idleMaxAgeMs;
+      if (!s.closed && !s.destroyed && !stale) {
+        existing.lastUsedAt = currentNow;
+        return existing;
+      }
+      forget(env, s);
+      try {
+        s.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    const s = http2.connect(origins[env]);
+    const entry = { session: s, lastUsedAt: currentNow };
     s.on('error', () => forget(env, s));
     s.on('close', () => forget(env, s));
     s.on('goaway', () => {
@@ -53,26 +84,39 @@ function createApnsSender({ origins = APNS_ORIGINS, timeoutMs = 8000 } = {}) {
         /* already closed */
       }
     });
-    sessions.set(env, s);
-    return s;
+    sessions.set(env, entry);
+    return entry;
   }
 
   function once({ env, path, headers, body }) {
     return new Promise((resolve, reject) => {
-      let s;
+      let entry;
       try {
-        s = sessionFor(env);
+        entry = sessionFor(env);
       } catch (e) {
         reject(e);
         return;
       }
+      const s = entry.session;
       const req = s.request({ ':method': 'POST', ':path': path, ...headers });
       const chunks = [];
       let status = 0;
       let apnsId = null;
+      let settled = false;
+      const fail = (err, dropSession) => {
+        if (settled) return;
+        settled = true;
+        if (dropSession) destroySession(env, s);
+        reject(err);
+      };
       req.setTimeout(timeoutMs, () => {
-        req.close(http2.constants.NGHTTP2_CANCEL);
-        reject(new Error('apns timeout'));
+        try {
+          req.close(http2.constants.NGHTTP2_CANCEL);
+        } catch {
+          /* already closed */
+        }
+        // Tear down the stalled session immediately so retries and concurrent pushes open a fresh one.
+        fail(new Error('apns timeout'), true);
       });
       req.on('response', (h) => {
         status = h[':status'];
@@ -80,6 +124,9 @@ function createApnsSender({ origins = APNS_ORIGINS, timeoutMs = 8000 } = {}) {
       });
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
+        if (settled) return;
+        settled = true;
+        entry.lastUsedAt = now();
         let reason = null;
         if (chunks.length) {
           try {
@@ -90,7 +137,7 @@ function createApnsSender({ origins = APNS_ORIGINS, timeoutMs = 8000 } = {}) {
         }
         resolve({ status, reason, apnsId });
       });
-      req.on('error', reject);
+      req.on('error', (err) => fail(err, true));
       req.end(body);
     });
   }
@@ -99,12 +146,13 @@ function createApnsSender({ origins = APNS_ORIGINS, timeoutMs = 8000 } = {}) {
     try {
       return await once(args);
     } catch {
-      sessions.delete(args.env);
+      const existing = sessions.get(args.env);
+      if (existing) destroySession(args.env, existing.session);
       return once(args);
     }
   }
   send.close = () => {
-    for (const s of sessions.values()) {
+    for (const { session: s } of sessions.values()) {
       try {
         s.destroy();
       } catch {
