@@ -39,6 +39,22 @@ pub struct ProcessIdentity {
 /// 据此即可精准自识别；reporter 的 `__agent-hook` 是参数、其 argv0 同样是 AskHuman，故无需单列。
 const SELF_MARKERS: [&str; 2] = ["askhuman", "humaninloop"];
 
+/// Codex runtime environment markers injected into child shells and hooks.
+/// Excludes user-exported configuration variables such as `CODEX_HOME` and `CODEX_CONFIG`,
+/// which can be set in a shell profile shared with other agents.
+fn is_codex_runtime_env(key: &str) -> bool {
+    matches!(
+        key,
+        "CODEX_THREAD_ID"
+            | "CODEX_SANDBOX"
+            | "CODEX_SANDBOX_NETWORK_DISABLED"
+            | "CODEX_CI"
+            | "CODEX_SHELL"
+            | "CODEX_MANAGED_BY_NPM"
+            | "CODEX_MANAGED_BY_BUN"
+    )
+}
+
 /// 从一个 env map 判定真实运行的 Agent（去重判据，见 FINDINGS §7.6）。
 ///
 /// `CLAUDE_PROJECT_DIR` **不可** 作判据——Cursor 兼容性也会设它，故必须先判 Cursor。
@@ -57,20 +73,35 @@ pub fn detect_running_agent_from(env: &HashMap<String, String>) -> Option<AgentK
     // 并会合并触发 `~/.claude`/`~/.cursor` 的兼容 hook。凭 `GROK_HOOK_EVENT`（hook runner 恒注入）/
     // `GROK_SESSION_ID` 认出真实家族是 Grok，配合 reporter 的「running==Grok 且 intended!=Grok 跳过」
     // 去重，避免 Grok 会话被错标成 Claude/Cursor（FINDINGS：兼容读取的坑）。
-    if has("GROK_HOOK_EVENT") || has("GROK_SESSION_ID") || has("GROK_WORKSPACE_ROOT") {
+    if has("GROK_HOOK_EVENT") || has("GROK_SESSION_ID") {
         return Some(AgentKind::Grok);
     }
-    if has("CURSOR_AGENT") || has("CURSOR_VERSION") || has("CURSOR_PROJECT_DIR") {
+    if has("CURSOR_AGENT") || has("CURSOR_VERSION") || has("CURSOR_CONVERSATION_ID") {
         return Some(AgentKind::Cursor);
     }
-    if env.keys().any(|k| k.starts_with("CODEX_")) {
+    if env
+        .iter()
+        .any(|(k, v)| is_codex_runtime_env(k) && !v.trim().is_empty())
+    {
         return Some(AgentKind::Codex);
     }
     if has("CLAUDECODE") || has("CLAUDE_CODE_SESSION_ID") {
         return Some(AgentKind::Claude);
     }
-    if has("ANTIGRAVITY_CONVERSATION_ID") {
+    if has("ANTIGRAVITY_CONVERSATION_ID")
+        || env
+            .get("ANTIGRAVITY_AGENT")
+            .is_some_and(|value| !value.trim().is_empty() && value.trim() != "0")
+    {
         return Some(AgentKind::Antigravity);
+    }
+    // Workspace-only variables are weaker fallbacks so an inherited directory marker cannot
+    // override another agent's active runtime or session marker.
+    if has("GROK_WORKSPACE_ROOT") {
+        return Some(AgentKind::Grok);
+    }
+    if has("CURSOR_PROJECT_DIR") {
+        return Some(AgentKind::Cursor);
     }
     None
 }
@@ -1761,6 +1792,79 @@ mod antigravity_detection_tests {
                 .into();
         assert!(!matches_agent(&process, AgentKind::Antigravity));
         let env = HashMap::from([("ANTIGRAVITY_CONVERSATION_ID".into(), "not-authority".into())]);
+        assert_eq!(
+            detect_running_agent_from(&env),
+            Some(AgentKind::Antigravity)
+        );
         assert_eq!(session_id_from_env_map(AgentKind::Antigravity, &env), None);
+
+        let agent_flag = HashMap::from([("ANTIGRAVITY_AGENT".into(), "1".into())]);
+        assert_eq!(
+            detect_running_agent_from(&agent_flag),
+            Some(AgentKind::Antigravity)
+        );
+        assert_eq!(
+            session_id_from_env_map(AgentKind::Antigravity, &agent_flag),
+            None
+        );
+
+        let disabled_flag = HashMap::from([("ANTIGRAVITY_AGENT".into(), "0".into())]);
+        assert_eq!(detect_running_agent_from(&disabled_flag), None);
+
+        let nested_claude = HashMap::from([
+            ("ANTIGRAVITY_AGENT".into(), "1".into()),
+            ("ANTIGRAVITY_CONVERSATION_ID".into(), "inherited".into()),
+            ("CLAUDECODE".into(), "1".into()),
+        ]);
+        assert_eq!(
+            detect_running_agent_from(&nested_claude),
+            Some(AgentKind::Claude)
+        );
+
+        // User-exported Codex config variables must not steal detection from Antigravity or a plain shell.
+        let codex_config_with_antigravity = HashMap::from([
+            ("CODEX_HOME".into(), "/tmp/codex".into()),
+            ("CODEX_CONFIG".into(), "/tmp/codex/config.toml".into()),
+            ("ANTIGRAVITY_AGENT".into(), "1".into()),
+            ("ANTIGRAVITY_CONVERSATION_ID".into(), "conv-123".into()),
+        ]);
+        assert_eq!(
+            detect_running_agent_from(&codex_config_with_antigravity),
+            Some(AgentKind::Antigravity)
+        );
+        let codex_config_only = HashMap::from([
+            ("CODEX_HOME".into(), "/tmp/codex".into()),
+            ("CODEX_THREAD_ID".into(), " ".into()),
+        ]);
+        assert_eq!(detect_running_agent_from(&codex_config_only), None);
+
+        // Inherited workspace-only markers must not override Antigravity, while still working as
+        // fallbacks when no stronger runtime/session marker is present.
+        for workspace_var in ["CURSOR_PROJECT_DIR", "GROK_WORKSPACE_ROOT"] {
+            let with_workspace = HashMap::from([
+                (workspace_var.into(), "/tmp/project".into()),
+                ("ANTIGRAVITY_AGENT".into(), "1".into()),
+                ("ANTIGRAVITY_CONVERSATION_ID".into(), "conv-123".into()),
+            ]);
+            assert_eq!(
+                detect_running_agent_from(&with_workspace),
+                Some(AgentKind::Antigravity),
+                "{workspace_var}"
+            );
+        }
+        assert_eq!(
+            detect_running_agent_from(&HashMap::from([(
+                "GROK_WORKSPACE_ROOT".into(),
+                "/tmp/project".into()
+            )])),
+            Some(AgentKind::Grok)
+        );
+        assert_eq!(
+            detect_running_agent_from(&HashMap::from([(
+                "CURSOR_PROJECT_DIR".into(),
+                "/tmp/project".into()
+            )])),
+            Some(AgentKind::Cursor)
+        );
     }
 }
