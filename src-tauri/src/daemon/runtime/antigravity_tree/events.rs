@@ -395,3 +395,74 @@ async fn a_sub_agents_first_invocation_does_not_answer_the_message_waiting_for_i
     let operation = world.state.agent_controls.existing(&id).unwrap().unwrap();
     assert_eq!(operation.status, "started");
 }
+
+#[tokio::test]
+async fn a_session_that_once_had_a_subagent_stays_working_while_waiting_for_a_background_task() {
+    let world = world();
+    let log = transcript(world.home.path(), ROOT);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    world.state.antigravity_trees.link(ROOT, CHILD);
+    call(&world.state, world.start(ROOT)).await;
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    call(&world.state, world.start(CHILD)).await;
+    call(&world.state, world.invocation(CHILD, 0, Ask::Nothing)).await;
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    call(&world.state, world.stop(CHILD, true, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+
+    // Later turn: no sub-agent is running, only a background command (`run_command`).
+    let task_id = format!("{ROOT}/task-1011");
+    let bg_started = json!({
+        "type": "GENERIC",
+        "status": "RUNNING",
+        "content": format!(
+            "Created At: 2026-12-06T21:54:16+08:00\nTool is running as a background task with task id: {task_id}\nTask Description: xcodebuild test"
+        ),
+    });
+    std::fs::write(&log, format!("{bg_started}\n")).unwrap();
+
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    // Stop confirmation must skip, and the session must remain working while the task runs.
+    let gate = call(&world.state, world.stop(ROOT, false, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+
+    // Once the background task finishes and the root reaches its final Stop, it goes idle.
+    let bg_finished = json!({
+        "type": "SYSTEM_MESSAGE",
+        "status": "DONE",
+        "content": format!(
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T14:16:32Z sender={task_id} priority=MESSAGE_PRIORITY_HIGH content=Task id \"{task_id}\" finished with result:\n</SYSTEM_MESSAGE>"
+        ),
+    });
+    std::fs::write(&log, format!("{bg_started}\n{bg_finished}\n")).unwrap();
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    let gate = call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::None, String::new())]);
+    call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+}
+
+#[tokio::test]
+async fn a_post_restart_rescan_does_not_treat_historical_subagents_as_running() {
+    let world = world();
+    let log = transcript(world.home.path(), ROOT);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    // PARENT_TRANSCRIPT's sub-agent creation timestamp is well older than `STALE`.
+    std::fs::write(&log, PARENT_TRANSCRIPT).unwrap();
+
+    call(&world.state, world.invocation(ROOT, 0, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+    // Pausing for a background task (even before its line is scanned) must keep the root working
+    // and skip the Stop confirmation gate.
+    let gate = call(&world.state, world.stop(ROOT, false, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::Skip, String::new())]);
+    call(&world.state, world.stop(ROOT, false, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+    // A real final Stop still asks and transitions to idle immediately.
+    let gate = call(&world.state, world.stop(ROOT, true, Ask::StopGate)).await;
+    assert_eq!(gate, [(InterjectAction::None, String::new())]);
+    call(&world.state, world.stop(ROOT, true, Ask::Nothing)).await;
+    assert_eq!(world.sessions(), [world.session(ROOT, "idle")]);
+}
