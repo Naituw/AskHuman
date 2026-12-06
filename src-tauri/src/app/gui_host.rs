@@ -34,7 +34,7 @@ const QUICK_ASK_INTERJECT: &str = crate::daemon::away::QUICK_ASK_TEXT;
 pub fn is_hosted_label(label: &str) -> bool {
     matches!(
         label,
-        "settings" | "history" | "agents" | "todos" | "newtask" | "setup"
+        "settings" | "history" | "agents" | "todos" | "newtask" | "fork-task" | "setup"
     ) || label.starts_with("interject-")
 }
 
@@ -274,6 +274,46 @@ pub struct HostState {
     /// 盘上二进制已与启动时不同（由 15s 轮询维护）：有窗口挡住自动换新时，
     /// 托盘显示「重启以完成更新」项（B2）；也作为关最后一个窗口即刻换新的提示（B1）。
     pub binary_stale: AtomicBool,
+    /// Hosted auxiliary windows currently pinned to the floating popup level so they can be
+    /// restored to the normal window level once no floating popup remains.
+    pinned_windows: Mutex<PinnedWindows>,
+    /// Last applied `general.alwaysOnTop` value, so `apply_config` only promotes focused hosted
+    /// windows on an actual `false -> true` toggle (not on unrelated theme/language saves).
+    always_on_top: AtomicBool,
+    /// Set once the initial `start_status_subscription` probe either receives its first
+    /// `TrayState` frame or observes that the daemon is unavailable.
+    first_status_done: AtomicBool,
+    first_status_notify: Notify,
+}
+
+#[derive(Default)]
+struct PinnedWindows {
+    labels: std::collections::HashSet<String>,
+}
+
+impl PinnedWindows {
+    fn set(&mut self, label: &str, pinned: bool) {
+        if pinned {
+            self.labels.insert(label.to_string());
+        } else {
+            self.labels.remove(label);
+        }
+    }
+
+    fn retain_open(&mut self, open_labels: &std::collections::HashSet<String>) {
+        self.labels.retain(|l| open_labels.contains(l));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.labels.is_empty()
+    }
+
+    fn drain_if_unpinned(&mut self, should_pin: bool) -> Vec<String> {
+        if should_pin || self.labels.is_empty() {
+            return Vec::new();
+        }
+        self.labels.drain().collect()
+    }
 }
 
 impl HostState {
@@ -341,6 +381,10 @@ pub fn setup(app: &mut tauri::App, config: &AppConfig) -> tauri::Result<()> {
         startup_fp,
         executable_path,
         binary_stale: AtomicBool::new(false),
+        pinned_windows: Mutex::new(PinnedWindows::default()),
+        always_on_top: AtomicBool::new(config.general.always_on_top),
+        first_status_done: AtomicBool::new(false),
+        first_status_notify: Notify::new(),
     });
 
     // 初始活动策略（macOS）：有图标 → accessory（不占 Dock/Cmd-Tab）；off → regular（窗口正常入坞）。
@@ -2105,6 +2149,138 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
 
 // ===== 窗口管理 =====
 
+/// Pure predicate: whether a hosted auxiliary window opened or focused right now should be pinned
+/// at the floating popup window level.
+fn should_pin_above_popup_for(
+    always_on_top: bool,
+    daemon_up: bool,
+    active_requests: usize,
+) -> bool {
+    always_on_top && daemon_up && active_requests > 0
+}
+
+/// Whether a hosted auxiliary window opened or focused right now should float alongside an active
+/// always-on-top popup (which lives in a separate `--popup-host` process).
+pub(crate) fn should_pin_above_popup(app: &AppHandle, cfg: &AppConfig) -> bool {
+    app.try_state::<HostState>()
+        .map(|s| {
+            let daemon_up = s.daemon_up.load(Ordering::SeqCst);
+            let active_requests = s.data.lock().unwrap().active_requests;
+            should_pin_above_popup_for(cfg.general.always_on_top, daemon_up, active_requests)
+        })
+        .unwrap_or(false)
+}
+
+/// Pure predicate: whether a config reload should promote currently focused hosted windows.
+/// Only an actual `false -> true` toggle of `general.alwaysOnTop` while a popup is active
+/// promotes focused windows; unrelated config saves must leave window levels untouched.
+fn should_promote_focused_on_config_change(
+    prev_always_on_top: bool,
+    new_always_on_top: bool,
+    daemon_up: bool,
+    active_requests: usize,
+) -> bool {
+    !prev_always_on_top && should_pin_above_popup_for(new_always_on_top, daemon_up, active_requests)
+}
+
+fn mark_initial_status_done(app: &AppHandle) {
+    if let Some(state) = app.try_state::<HostState>() {
+        if !state.first_status_done.swap(true, Ordering::Release) {
+            state.first_status_notify.notify_waiters();
+        }
+    }
+}
+
+/// On cold start (e.g. `menuBarIcon = off`), wait briefly for the initial daemon status probe so
+/// the very first `OpenWindow` sees the live `active_requests` instead of racing ahead of it.
+async fn wait_for_initial_status(app: &AppHandle) {
+    let Some(state) = app.try_state::<HostState>() else {
+        return;
+    };
+    if state.first_status_done.load(Ordering::Acquire) {
+        return;
+    }
+    let notified = state.first_status_notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if state.first_status_done.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(250), notified).await;
+}
+
+/// Track whether a hosted auxiliary window is currently pinned above a floating popup.
+pub(crate) fn record_window_pin(app: &AppHandle, label: &str, pinned: bool) {
+    if !is_hosted_label(label) {
+        return;
+    }
+    let Some(state) = app.try_state::<HostState>() else {
+        return;
+    };
+    state.pinned_windows.lock().unwrap().set(label, pinned);
+}
+
+/// Restore any previously pinned hosted auxiliary windows back to the normal window level when no
+/// floating popup can be on screen (or `general.alwaysOnTop` is off). Must run on the main thread.
+fn unpin_hosted_windows_if_not_needed(app: &AppHandle, cfg: &AppConfig) {
+    let should_pin = should_pin_above_popup(app, cfg);
+    let Some(state) = app.try_state::<HostState>() else {
+        return;
+    };
+    let labels = state
+        .pinned_windows
+        .lock()
+        .unwrap()
+        .drain_if_unpinned(should_pin);
+    for label in labels {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_always_on_top(false);
+        }
+    }
+}
+
+/// Schedule a main-thread unpin pass only when at least one hosted auxiliary window is tracked as
+/// pinned, avoiding main-thread hops during idle tray state updates.
+fn schedule_unpin_hosted_windows(app: &AppHandle) {
+    let has_pinned = app
+        .try_state::<HostState>()
+        .map(|s| !s.pinned_windows.lock().unwrap().is_empty())
+        .unwrap_or(false);
+    if !has_pinned {
+        return;
+    }
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let cfg = AppConfig::load_without_secrets();
+        unpin_hosted_windows_if_not_needed(&app2, &cfg);
+    });
+}
+
+/// Finalize opening or focusing a hosted auxiliary window on the main thread.
+///
+/// Newly created windows in an accessory app need one explicit `set_focus()` to activate and order
+/// above a floating popup; reused windows were already raised and focused inside `create_*_window`.
+/// Recording the pin before re-checking `should_pin_above_popup` closes the race where the last
+/// active request ends between computing `pin_above_popup` and registering the window.
+pub(crate) fn finish_hosted_window_open(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    label: &str,
+    created: bool,
+    pin_above_popup: bool,
+) {
+    record_window_pin(app, label, pin_above_popup);
+    if created {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_focus();
+        }
+    }
+    if pin_above_popup {
+        unpin_hosted_windows_if_not_needed(app, cfg);
+    }
+    recount_windows(app);
+}
+
 /// 在宿主进程内打开（或聚焦）指定窗口，并刷新窗口计数 / 续命。须在主线程调用。
 /// `param` 按窗口类型复用：历史窗口 = 调用方项目 key（默认过滤到该项目，None 用宿主自身项目）；
 /// 设置窗口 = 初始定位 tab（如 "channel"，None 用默认 tab）；待办/新建任务窗口 = 预选项目 key；
@@ -2125,13 +2301,9 @@ pub(crate) fn open_window(
         crate::perf::mark_env("todos.host.open");
     }
     let cfg = AppConfig::load_without_secrets();
-    // 弹窗在「另一个进程」（daemon 拉起的助手），宿主无 popup 窗口可探测；改据 daemon 在途请求数
-    // 判定：置顶开启且有在途请求（即有弹窗在屏）→ 让辅助窗口与弹窗同级，浮于其上。
-    let pin_above_popup = cfg.general.always_on_top
-        && app
-            .try_state::<HostState>()
-            .map(|s| s.data.lock().unwrap().active_requests > 0)
-            .unwrap_or(false);
+    // The popup lives in a separate helper process; infer floating-popup presence from daemon
+    // state so an auxiliary window opened/focused from it can order above the popup.
+    let pin_above_popup = should_pin_above_popup(app, &cfg);
     let r = match kind {
         WindowKind::Settings => {
             crate::app::create_settings_window(app, &cfg, pin_above_popup, param.as_deref())
@@ -2177,8 +2349,7 @@ pub(crate) fn open_window(
             crate::app::create_setup_window(app, &cfg, param.as_deref(), pin_above_popup)
         }
     };
-    if r.is_ok() {
-        // 宿主是 accessory app（不自动激活）：新建窗口需显式聚焦，才能前置到置顶弹窗之上并接收键盘。
+    if let Ok(created) = r {
         let label = match kind {
             WindowKind::Settings => "settings".to_string(),
             WindowKind::History => "history".to_string(),
@@ -2189,17 +2360,16 @@ pub(crate) fn open_window(
             WindowKind::Setup => "setup".to_string(),
             WindowKind::Interject => target
                 .as_ref()
-                .map(|t| crate::gui_host::interject_label(&t.session))
+                .map(|t| crate::app::interject_window_label(&t.session, None))
                 .unwrap_or_default(),
         };
-        if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.set_focus();
-        }
+        finish_hosted_window_open(app, &cfg, &label, created, pin_above_popup);
         // Agent 订阅**不在此处启动**：必须等前端注册好 `agents-updated` 监听后再经命令触发
         // （`start_agents_subscription` → `restart_agents_subscription`），否则 daemon 的首帧
         // 立即快照会早于监听而丢失，导致窗口长时间停在 Loading。
+    } else {
+        recount_windows(app);
     }
-    recount_windows(app);
 }
 
 /// 打开（或聚焦）设置窗口并定位到指定 tab（R7 托盘渠道故障行使用）。
@@ -2221,11 +2391,18 @@ pub fn recount_windows(app: &AppHandle) {
     let Some(state) = app.try_state::<HostState>() else {
         return;
     };
-    let n = app
+    let open_labels: std::collections::HashSet<String> = app
         .webview_windows()
         .keys()
         .filter(|l| is_hosted_label(l))
-        .count();
+        .cloned()
+        .collect();
+    let n = open_labels.len();
+    state
+        .pinned_windows
+        .lock()
+        .unwrap()
+        .retain_open(&open_labels);
     state.windows_open.store(n, Ordering::SeqCst);
     if n > 0 {
         state.ever_open.store(true, Ordering::SeqCst);
@@ -2418,47 +2595,72 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                     let _ = ipc::write_msg(&mut w, &HostMsg::OpenWindowRejectedV7 { reason }).await;
                     return;
                 }
+                wait_for_initial_status(&app).await;
                 let app2 = app.clone();
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 if app
                     .run_on_main_thread(move || {
                         let cfg = AppConfig::load_without_secrets();
+                        let pin_above_popup = should_pin_above_popup(&app2, &cfg);
                         let host = Some(target.target_host.as_str());
-                        let result = match target.kind {
-                            WindowKind::Agents => crate::app::create_agents_window(
-                                &app2,
-                                &cfg,
-                                target.session.as_deref(),
-                                host,
-                                false,
+                        let (result, label) = match target.kind {
+                            WindowKind::Agents => (
+                                crate::app::create_agents_window(
+                                    &app2,
+                                    &cfg,
+                                    target.session.as_deref(),
+                                    host,
+                                    pin_above_popup,
+                                ),
+                                "agents".to_string(),
                             ),
-                            WindowKind::NewTask => crate::app::create_new_task_window(
-                                &app2,
-                                &cfg,
-                                target.project.as_deref(),
-                                target.todo.as_deref(),
-                                host,
-                                false,
+                            WindowKind::NewTask => (
+                                crate::app::create_new_task_window(
+                                    &app2,
+                                    &cfg,
+                                    target.project.as_deref(),
+                                    target.todo.as_deref(),
+                                    host,
+                                    pin_above_popup,
+                                ),
+                                "newtask".to_string(),
                             ),
                             WindowKind::Interject => {
                                 let Some(session) = target.session else {
                                     return;
                                 };
-                                crate::app::create_interject_window(
-                                    &app2,
-                                    &cfg,
-                                    &crate::gui_host::InterjectTarget {
-                                        session,
-                                        agent: None,
-                                        cwd: None,
-                                    },
-                                    host,
-                                    false,
+                                let label = crate::app::interject_window_label(&session, host);
+                                (
+                                    crate::app::create_interject_window(
+                                        &app2,
+                                        &cfg,
+                                        &crate::gui_host::InterjectTarget {
+                                            session,
+                                            agent: None,
+                                            cwd: None,
+                                        },
+                                        host,
+                                        pin_above_popup,
+                                    ),
+                                    label,
                                 )
                             }
                             _ => return,
                         };
-                        let _ = tx.send(result.is_ok());
+                        let ok = match result {
+                            Ok(created) => {
+                                finish_hosted_window_open(
+                                    &app2,
+                                    &cfg,
+                                    &label,
+                                    created,
+                                    pin_above_popup,
+                                );
+                                true
+                            }
+                            Err(_) => false,
+                        };
+                        let _ = tx.send(ok);
                     })
                     .is_ok()
                     && rx.await == Ok(true)
@@ -2494,6 +2696,7 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
             } => {
                 // 回执（让客户端确认已受理），再到主线程开窗。
                 let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
+                wait_for_initial_status(&app).await;
                 let target = session.map(|session| crate::gui_host::InterjectTarget {
                     session,
                     agent,
@@ -2531,14 +2734,9 @@ fn start_status_subscription(app: AppHandle) {
     spawn_daemon_state_watch(state_event.clone());
     tauri::async_runtime::spawn(async move {
         loop {
-            // off 模式无托盘，不必订阅；等 state 事件或 2s 复查模式（覆盖运行时切到 active/always）。
-            if mode_of(&app) == MenuBarIconMode::Off {
-                tokio::select! {
-                    _ = state_event.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                }
-                continue;
-            }
+            // Subscribe even in `MenuBarIconMode::Off` while the Host is alive: `TraySubscribe` is
+            // non-keepalive, and hosted windows still need live `active_requests` to coordinate
+            // window level with floating popups (and keepalive while open).
             if let Ok(stream) = crate::client::connect_stream().await {
                 let (r, mut w) = stream.into_split();
                 let mut reader = BufReader::new(r);
@@ -2597,6 +2795,10 @@ fn start_status_subscription(app: AppHandle) {
                                         mac_peers,
                                     };
                                 }
+                                if active_requests == 0 {
+                                    schedule_unpin_hosted_windows(&app);
+                                }
+                                mark_initial_status_done(&app);
                                 refresh_on_main(&app);
                                 maybe_refresh_binary(&app);
                             }
@@ -2608,6 +2810,7 @@ fn start_status_subscription(app: AppHandle) {
             }
             // 断连：daemon 空闲退出 / 停止 / 换新。刷新会因签名不变而仅在「运行→停止」首刷生效。
             set_daemon_up(&app, false);
+            mark_initial_status_done(&app);
             refresh_on_main(&app);
             evaluate_exit(&app);
             // 事件驱动重连：等 daemon metadata 出现/变化即重连，30s 兜底防漏事件。
@@ -2666,20 +2869,25 @@ fn spawn_daemon_state_watch(event: Arc<Notify>) {
     });
 }
 
-fn mode_of(app: &AppHandle) -> MenuBarIconMode {
-    app.try_state::<HostState>()
-        .map(|s| s.mode())
-        .unwrap_or(MenuBarIconMode::Off)
-}
-
 fn set_daemon_up(app: &AppHandle, up: bool) {
     let mut became_up = false;
     if let Some(state) = app.try_state::<HostState>() {
         let was_up = state.daemon_up.swap(up, Ordering::SeqCst);
         became_up = up && !was_up;
+        if !up {
+            // Clear stale active_requests on disconnect so a subsequent reconnect cannot observe
+            // the previous connection's count before the first TrayState frame arrives.
+            state.data.lock().unwrap().active_requests = 0;
+        }
     }
     if became_up {
-        refresh_integration_updates(app);
+        let app_for_updates = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            refresh_integration_updates(&app_for_updates);
+        });
+    }
+    if !up {
+        schedule_unpin_hosted_windows(app);
     }
     update_keepalive(app);
 }
@@ -2765,6 +2973,34 @@ fn apply_config(app: &AppHandle, cfg: &AppConfig) {
         if let Ok(general) = serde_json::to_value(&cfg.general) {
             let _ = app.emit("settings-updated", general);
         }
+    }
+    let prev_always_on_top = state
+        .always_on_top
+        .swap(cfg.general.always_on_top, Ordering::SeqCst);
+    let daemon_up = state.daemon_up.load(Ordering::SeqCst);
+    let active_requests = state.data.lock().unwrap().active_requests;
+    if should_promote_focused_on_config_change(
+        prev_always_on_top,
+        cfg.general.always_on_top,
+        daemon_up,
+        active_requests,
+    ) {
+        // Always on Top was just toggled `false -> true` while a popup is active: promote any
+        // currently focused hosted window (e.g., Settings where the user toggled it) so the popup
+        // does not jump over it, without auto-raising unfocused background windows.
+        let mut promoted = false;
+        for (label, w) in app.webview_windows() {
+            if is_hosted_label(&label) && w.is_focused().unwrap_or(false) {
+                let _ = w.set_always_on_top(true);
+                record_window_pin(app, &label, true);
+                promoted = true;
+            }
+        }
+        if promoted {
+            unpin_hosted_windows_if_not_needed(app, cfg);
+        }
+    } else if !cfg.general.always_on_top {
+        unpin_hosted_windows_if_not_needed(app, cfg);
     }
     let new_lang = Lang::resolve(&cfg.general.language);
     let new_mode = cfg.general.menu_bar_icon;
@@ -3959,5 +4195,93 @@ mod tests {
         assert!(nodes_b
             .iter()
             .any(|n| matches!(n, Node::Item { key, .. } if key == "away_all_end")));
+    }
+
+    #[test]
+    fn hosted_labels_include_all_auxiliary_windows_and_exclude_overlays() {
+        for label in [
+            "settings",
+            "history",
+            "agents",
+            "todos",
+            "newtask",
+            "fork-task",
+            "setup",
+            "interject-0123456789abcdef",
+        ] {
+            assert!(is_hosted_label(label), "expected hosted label: {label}");
+        }
+        assert!(!is_hosted_label("popup"));
+        assert!(!is_hosted_label(crate::app::away_capsule::LABEL));
+        assert!(!is_hosted_label("unknown"));
+    }
+
+    #[test]
+    fn pin_above_popup_requires_setting_live_daemon_and_active_requests() {
+        assert!(should_pin_above_popup_for(true, true, 1));
+        assert!(should_pin_above_popup_for(true, true, 3));
+        assert!(!should_pin_above_popup_for(true, true, 0));
+        assert!(!should_pin_above_popup_for(true, false, 1));
+        assert!(!should_pin_above_popup_for(false, true, 1));
+        assert!(!should_pin_above_popup_for(false, false, 0));
+    }
+
+    #[test]
+    fn pinned_windows_track_pin_unpin_close_and_idle_drain() {
+        let mut pinned = PinnedWindows::default();
+        assert!(pinned.is_empty());
+
+        pinned.set("settings", true);
+        pinned.set("history", true);
+        assert!(!pinned.is_empty());
+
+        // Reusing a window with pin_above_popup = false clears its pinned state.
+        pinned.set("history", false);
+        assert!(pinned.drain_if_unpinned(true).is_empty());
+
+        // Closing a window drops it before any idle drain.
+        let open: std::collections::HashSet<String> = ["agents".to_string()].into_iter().collect();
+        pinned.retain_open(&open);
+        assert!(pinned.is_empty());
+
+        // Draining when no floating popup remains yields every pinned window once.
+        pinned.set("settings", true);
+        pinned.set("fork-task", true);
+        let mut drained = pinned.drain_if_unpinned(false);
+        drained.sort();
+        assert_eq!(drained, vec!["fork-task", "settings"]);
+        assert!(pinned.is_empty());
+        assert!(pinned.drain_if_unpinned(false).is_empty());
+    }
+
+    #[test]
+    fn config_change_promotes_focused_windows_only_on_false_to_true_toggle() {
+        assert!(should_promote_focused_on_config_change(
+            false, true, true, 1
+        ));
+        // Unrelated config save while alwaysOnTop was already enabled must not promote.
+        assert!(!should_promote_focused_on_config_change(
+            true, true, true, 1
+        ));
+        assert!(!should_promote_focused_on_config_change(
+            true, false, true, 1
+        ));
+        assert!(!should_promote_focused_on_config_change(
+            false, true, true, 0
+        ));
+        assert!(!should_promote_focused_on_config_change(
+            false, true, false, 1
+        ));
+    }
+
+    #[test]
+    fn interject_window_label_matches_local_and_remote_targets() {
+        let local = crate::app::interject_window_label("sess-1", None);
+        let remote = crate::app::interject_window_label("sess-1", Some("mac-a"));
+        assert!(is_hosted_label(&local));
+        assert!(is_hosted_label(&remote));
+        assert_ne!(local, remote);
+        assert_eq!(local, crate::gui_host::interject_label("sess-1"));
+        assert_eq!(remote, crate::gui_host::interject_label("mac-a/sess-1"));
     }
 }

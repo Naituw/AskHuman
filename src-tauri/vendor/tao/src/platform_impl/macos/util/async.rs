@@ -100,10 +100,11 @@ pub unsafe fn set_frame_top_left_point_async(ns_window: &NSWindow, point: NSPoin
   });
 }
 
-// `setFrameTopLeftPoint:` isn't thread-safe, and fails silently.
+// `setLevel:` isn't thread-safe; run inline on the main thread (matching `set_focus`) so callers
+// that immediately follow with `set_focus()` order the window at its updated level.
 pub unsafe fn set_level_async(ns_window: &NSWindow, level: ffi::NSWindowLevel) {
   let ns_window = MainThreadSafe(ns_window.retain());
-  DispatchQueue::main().exec_async(move || {
+  run_on_main(move || {
     ns_window.setLevel(level as _);
   });
 }

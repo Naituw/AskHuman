@@ -2853,7 +2853,7 @@ pub(crate) fn route_open_window(
                 ),
                 WindowKind::Interject => match &target {
                     Some(t) => crate::app::create_interject_window(&fallback, &cfg, t, None, pin),
-                    None => Ok(()),
+                    None => Ok(false),
                 },
                 // `project` 槽位在待办窗口语义下是「预选项目 key」。
                 WindowKind::Todos => {
@@ -2872,7 +2872,7 @@ pub(crate) fn route_open_window(
                     Some(t) => {
                         crate::app::create_fork_task_window(&fallback, &cfg, &t.session, pin)
                     }
-                    None => Ok(()),
+                    None => Ok(false),
                 },
                 // `project` slot = the wizard page to show.
                 WindowKind::Setup => {
@@ -3027,15 +3027,37 @@ pub async fn open_console_target(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let cfg = crate::config::AppConfig::load_without_secrets();
     if app.try_state::<crate::app::gui_host::HostState>().is_some() {
-        crate::app::create_agents_window(&app, &cfg, session.as_deref(), host.as_deref(), false)
-            .map_err(|e| e.to_string())?;
-        if let Some(w) = app.get_webview_window("agents") {
-            let _ = w.set_focus();
-        }
-        crate::app::gui_host::recount_windows(&app);
-        return Ok(());
+        let app2 = app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let cfg = crate::config::AppConfig::load_without_secrets();
+            let pin_above_popup = crate::app::gui_host::should_pin_above_popup(&app2, &cfg);
+            let result = crate::app::create_agents_window(
+                &app2,
+                &cfg,
+                session.as_deref(),
+                host.as_deref(),
+                pin_above_popup,
+            );
+            match result {
+                Ok(created) => {
+                    crate::app::gui_host::finish_hosted_window_open(
+                        &app2,
+                        &cfg,
+                        "agents",
+                        created,
+                        pin_above_popup,
+                    );
+                    let _ = tx.send(Ok(()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        return rx.await.map_err(|e| e.to_string())?;
     }
     let target = crate::gui_host::TargetWindow {
         kind: crate::gui_host::WindowKind::Agents,
