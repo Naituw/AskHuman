@@ -1,35 +1,286 @@
-//! Popup geometry recovery and filtering for shared size preferences.
+//! Popup geometry recovery, filtering, and debounced persistence in `state/uistate.json`.
+//!
+//! Remembered popup dimensions live in `paths::state_dir()/uistate.json` rather than `config.json`
+//! so interactive window/divider drags never trigger `config_watch`, Keychain credential reloads,
+//! or daemon-wide `ConfigChanged` broadcasts. Explicit Settings defaults stay in `config.json`.
 
 use crate::config::PopupChannelConfig;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub(super) const MIN_WIDTH: f64 = 420.0;
 pub(super) const MIN_HEIGHT: f64 = 480.0;
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(200);
 
-pub(super) fn restored_sidebar_width(config: &PopupChannelConfig) -> f64 {
-    if config.remember_size
-        && config.sidebar_width.is_finite()
-        && config.sidebar_width > 0.0
-        && config.sidebar_width <= i32::MAX as f64
+/// Persisted popup dimensions stored under `state/uistate.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct PopupGeometryState {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub preview_width: Option<f64>,
+    pub sidebar_width: Option<f64>,
+}
+
+/// Partial update merged atomically into `state/uistate.json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PopupGeometryPatch {
+    pub main: Option<(f64, f64)>,
+    pub preview_width: Option<f64>,
+    pub sidebar_width: Option<f64>,
+}
+
+impl PopupGeometryPatch {
+    fn is_empty(&self) -> bool {
+        self.main.is_none() && self.preview_width.is_none() && self.sidebar_width.is_none()
+    }
+
+    fn merge_from(&mut self, next: PopupGeometryPatch) {
+        if next.main.is_some() {
+            self.main = next.main;
+        }
+        if next.preview_width.is_some() {
+            self.preview_width = next.preview_width;
+        }
+        if next.sidebar_width.is_some() {
+            self.sidebar_width = next.sidebar_width;
+        }
+    }
+
+    fn apply_to(&self, state: &mut PopupGeometryState) {
+        if let Some((width, height)) = self.main {
+            if width.is_finite() && width >= MIN_WIDTH && width <= i32::MAX as f64 {
+                state.width = Some(width);
+            }
+            if height.is_finite() && height >= MIN_HEIGHT && height <= i32::MAX as f64 {
+                state.height = Some(height);
+            }
+        }
+        if let Some(width) = self.preview_width {
+            if width.is_finite() && width > 0.0 && width <= i32::MAX as f64 {
+                state.preview_width = Some(width.max(320.0));
+            }
+        }
+        if let Some(width) = self.sidebar_width {
+            if width.is_finite() && width > 0.0 && width <= i32::MAX as f64 {
+                state.sidebar_width = Some(width.clamp(180.0, 600.0));
+            }
+        }
+    }
+}
+
+fn geometry_state_path() -> PathBuf {
+    crate::paths::state_dir().join("uistate.json")
+}
+
+pub(crate) fn load_geometry_state() -> PopupGeometryState {
+    load_geometry_state_at(&geometry_state_path())
+}
+
+fn load_geometry_state_at(path: &Path) -> PopupGeometryState {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_geometry_patch_at(path: &Path, patch: &PopupGeometryPatch) -> Result<(), String> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let lock_path = path.with_extension("lock");
+    let _lock = crate::file_lock::FileLock::exclusive(&lock_path).map_err(|e| e.to_string())?;
+    let mut state = load_geometry_state_at(path);
+    patch.apply_to(&mut state);
+    let data = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+struct PendingPersist {
+    patch: PopupGeometryPatch,
+    deadline: Option<Instant>,
+}
+
+struct GeometryDebouncer {
+    state: Mutex<PendingPersist>,
+    cv: Condvar,
+}
+
+impl GeometryDebouncer {
+    fn new() -> &'static Self {
+        static INSTANCE: OnceLock<GeometryDebouncer> = OnceLock::new();
+        INSTANCE.get_or_init(|| {
+            let debouncer = GeometryDebouncer {
+                state: Mutex::new(PendingPersist {
+                    patch: PopupGeometryPatch::default(),
+                    deadline: None,
+                }),
+                cv: Condvar::new(),
+            };
+            let _ = std::thread::Builder::new()
+                .name("popup-geometry-persist".into())
+                .spawn(Self::worker_loop);
+            debouncer
+        })
+    }
+
+    fn worker_loop() {
+        let debouncer = Self::new();
+        loop {
+            let patch = {
+                let mut guard = debouncer
+                    .state
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                loop {
+                    let Some(deadline) = guard.deadline else {
+                        guard = debouncer
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|err| err.into_inner());
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if now < deadline {
+                        let (next, _) = debouncer
+                            .cv
+                            .wait_timeout(guard, deadline - now)
+                            .unwrap_or_else(|err| err.into_inner());
+                        guard = next;
+                        continue;
+                    }
+                    guard.deadline = None;
+                    let taken = std::mem::take(&mut guard.patch);
+                    if !taken.is_empty() {
+                        break taken;
+                    }
+                }
+            };
+            if crate::config::AppConfig::load_without_secrets()
+                .channels
+                .popup
+                .remember_size
+            {
+                let _ = save_geometry_patch_at(&geometry_state_path(), &patch);
+            }
+        }
+    }
+
+    fn schedule(&self, patch: PopupGeometryPatch) {
+        if patch.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        guard.patch.merge_from(patch);
+        guard.deadline = Some(Instant::now() + RESIZE_DEBOUNCE);
+        self.cv.notify_one();
+    }
+
+    fn take_pending(&self) -> PopupGeometryPatch {
+        let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        guard.deadline = None;
+        std::mem::take(&mut guard.patch)
+    }
+}
+
+/// Queue a debounced off-UI-thread geometry write during live window drags.
+pub(super) fn schedule_remembered_geometry(main: Option<(f64, f64)>, preview_width: Option<f64>) {
+    GeometryDebouncer::new().schedule(PopupGeometryPatch {
+        main,
+        preview_width,
+        sidebar_width: None,
+    });
+}
+
+/// Synchronously flush any pending debounced resize patch before hide, close, submit, or exit.
+pub(crate) fn flush_pending_geometry() {
+    let pending = GeometryDebouncer::new().take_pending();
+    if pending.is_empty() {
+        return;
+    }
+    if crate::config::AppConfig::load_without_secrets()
+        .channels
+        .popup
+        .remember_size
     {
-        config.sidebar_width.clamp(180.0, 600.0)
+        let _ = save_geometry_patch_at(&geometry_state_path(), &pending);
+    }
+}
+
+/// Immediately merge any pending resize patch with `patch` and persist to `state/uistate.json`
+/// when `remember_size` is enabled (used at divider drag end where the user may submit at once).
+pub(super) fn save_remembered_geometry_now(patch: PopupGeometryPatch) -> Result<(), String> {
+    let mut merged = GeometryDebouncer::new().take_pending();
+    merged.merge_from(patch);
+    if merged.is_empty() {
+        return Ok(());
+    }
+    if !crate::config::AppConfig::load_without_secrets()
+        .channels
+        .popup
+        .remember_size
+    {
+        return Ok(());
+    }
+    save_geometry_patch_at(&geometry_state_path(), &merged)
+}
+
+/// Called when the user deliberately edits popup width/height in Settings so the new explicit
+/// dimensions override any previously remembered main size on the next presentation.
+pub(crate) fn override_remembered_main_size(width: f64, height: f64) {
+    let mut merged = GeometryDebouncer::new().take_pending();
+    merged.main = Some((width, height));
+    let _ = save_geometry_patch_at(&geometry_state_path(), &merged);
+}
+
+pub(super) fn restored_sidebar_width_with_state(
+    config: &PopupChannelConfig,
+    state: &PopupGeometryState,
+) -> f64 {
+    if !config.remember_size {
+        return PopupChannelConfig::default().sidebar_width;
+    }
+    let candidate = state.sidebar_width.unwrap_or(config.sidebar_width);
+    if candidate.is_finite() && candidate > 0.0 && candidate <= i32::MAX as f64 {
+        candidate.clamp(180.0, 600.0)
     } else {
         PopupChannelConfig::default().sidebar_width
     }
 }
 
-pub(super) fn restored_preview_width(config: &PopupChannelConfig) -> f64 {
-    if config.remember_size
-        && config.preview_width.is_finite()
-        && config.preview_width > 0.0
-        && config.preview_width <= i32::MAX as f64
-    {
-        config.preview_width.max(320.0)
+pub(super) fn restored_preview_width_with_state(
+    config: &PopupChannelConfig,
+    state: &PopupGeometryState,
+) -> f64 {
+    if !config.remember_size {
+        return PopupChannelConfig::default().preview_width;
+    }
+    let candidate = state.preview_width.unwrap_or(config.preview_width);
+    if candidate.is_finite() && candidate > 0.0 && candidate <= i32::MAX as f64 {
+        candidate.max(320.0)
     } else {
         PopupChannelConfig::default().preview_width
     }
 }
 
-pub(super) fn restored_size(config: &PopupChannelConfig) -> (f64, f64) {
+pub(super) fn restored_size_with_state(
+    config: &PopupChannelConfig,
+    state: &PopupGeometryState,
+) -> (f64, f64) {
     fn dimension(value: f64, minimum: f64, fallback: f64) -> f64 {
         if value.is_finite() && value > 0.0 && value <= i32::MAX as f64 {
             value.max(minimum)
@@ -38,10 +289,43 @@ pub(super) fn restored_size(config: &PopupChannelConfig) -> (f64, f64) {
         }
     }
     let defaults = PopupChannelConfig::default();
+    let width = if config.remember_size {
+        state.width.unwrap_or(config.width)
+    } else {
+        config.width
+    };
+    let height = if config.remember_size {
+        state.height.unwrap_or(config.height)
+    } else {
+        config.height
+    };
     (
-        dimension(config.width, MIN_WIDTH, defaults.width),
-        dimension(config.height, MIN_HEIGHT, defaults.height),
+        dimension(width, MIN_WIDTH, defaults.width),
+        dimension(height, MIN_HEIGHT, defaults.height),
     )
+}
+
+pub(super) fn restored_size_live(config: &PopupChannelConfig) -> (f64, f64) {
+    restored_size_with_state(config, &load_geometry_state())
+}
+
+pub(super) fn restored_preview_width_live(config: &PopupChannelConfig) -> f64 {
+    restored_preview_width_with_state(config, &load_geometry_state())
+}
+
+#[cfg(test)]
+pub(super) fn restored_sidebar_width(config: &PopupChannelConfig) -> f64 {
+    restored_sidebar_width_with_state(config, &PopupGeometryState::default())
+}
+
+#[cfg(test)]
+pub(super) fn restored_preview_width(config: &PopupChannelConfig) -> f64 {
+    restored_preview_width_with_state(config, &PopupGeometryState::default())
+}
+
+#[cfg(test)]
+pub(super) fn restored_size(config: &PopupChannelConfig) -> (f64, f64) {
+    restored_size_with_state(config, &PopupGeometryState::default())
 }
 
 pub(super) fn platform_window_size(
@@ -269,5 +553,69 @@ mod tests {
         );
         assert_eq!(persistence_scale(2.0, 1.5, false), Some(2.0));
         assert_eq!(persistence_scale(2.0, 1.5, true), Some(3.0));
+    }
+
+    #[test]
+    fn geometry_state_merges_fields_falls_back_to_config_and_respects_remember_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uistate.json");
+        let legacy = PopupChannelConfig {
+            width: 600.0,
+            height: 700.0,
+            preview_width: 820.0,
+            sidebar_width: 280.0,
+            remember_size: true,
+            ..Default::default()
+        };
+        // Missing file falls back to legacy config.json values.
+        let empty = load_geometry_state_at(&path);
+        assert_eq!(restored_size_with_state(&legacy, &empty), (600.0, 700.0));
+        assert_eq!(restored_preview_width_with_state(&legacy, &empty), 820.0);
+        assert_eq!(restored_sidebar_width_with_state(&legacy, &empty), 280.0);
+
+        // Corrupt file degrades cleanly to defaults/fallback.
+        std::fs::write(&path, b"{not valid json").unwrap();
+        let corrupt = load_geometry_state_at(&path);
+        assert_eq!(corrupt, PopupGeometryState::default());
+
+        // Independent patches merge without clobbering unrelated fields.
+        save_geometry_patch_at(
+            &path,
+            &PopupGeometryPatch {
+                main: Some((740.0, 860.0)),
+                preview_width: None,
+                sidebar_width: None,
+            },
+        )
+        .unwrap();
+        save_geometry_patch_at(
+            &path,
+            &PopupGeometryPatch {
+                main: None,
+                preview_width: Some(910.0),
+                sidebar_width: Some(310.0),
+            },
+        )
+        .unwrap();
+        let merged = load_geometry_state_at(&path);
+        assert_eq!(restored_size_with_state(&legacy, &merged), (740.0, 860.0));
+        assert_eq!(restored_preview_width_with_state(&legacy, &merged), 910.0);
+        assert_eq!(restored_sidebar_width_with_state(&legacy, &merged), 310.0);
+
+        // Remember Size off uses explicit Settings width/height and default divider widths.
+        let mut no_remember = legacy.clone();
+        no_remember.remember_size = false;
+        assert_eq!(
+            restored_size_with_state(&no_remember, &merged),
+            (600.0, 700.0)
+        );
+        assert_eq!(
+            restored_preview_width_with_state(&no_remember, &merged),
+            PopupChannelConfig::default().preview_width
+        );
+        assert_eq!(
+            restored_sidebar_width_with_state(&no_remember, &merged),
+            PopupChannelConfig::default().sidebar_width
+        );
     }
 }

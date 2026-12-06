@@ -5755,39 +5755,51 @@ fn cleanup_temp_dirs_in(base: &std::path::Path, max_age: Duration) {
     }
 }
 
-/// config.json 变更（已去抖）：重载配置 → 失效凭据改动/被禁用渠道的缓存 Router → 通知活动 GUI。
+/// Debounced `config.json` change handler: reload config and synchronize only changed domains.
 async fn on_config_changed(state: &Arc<ServerState>) {
     let new = crate::development::channel_safety::runtime_config(AppConfig::load());
     let old = { state.config.lock().unwrap().clone() };
+    let old_general = serde_json::to_value(&old.general).ok();
+    let new_general = serde_json::to_value(&new.general).ok();
+    let general_changed = old_general != new_general;
+    let channels_changed =
+        serde_json::to_value(&old.channels).ok() != serde_json::to_value(&new.channels).ok();
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     *state.config.lock().unwrap() = new.clone();
-    invalidate_changed_routers(state, &old, &new);
-    // 缓存的 watch 传输客户端按旧凭据构建，凭据/开关可能已变 → 整体失效，用到时按新配置重建。
-    state.watch.clients.lock().unwrap().clear();
-    // 凭据/收件人变更已停掉旧入站监听（见 invalidate_changed_routers）；这里立即按新配置重建，
-    // 使 `/here`、`/status`、普通消息切槽无需等在途请求结束或 daemon 重启即恢复（有工作中 agent 时）。
-    ensure_inbound_listeners(state).await;
-    ensure_ios_gateway(state).await;
-    let general = serde_json::to_value(&new.general).unwrap_or(serde_json::Value::Null);
-    broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
-    // 配置变更可能刚开启菜单栏图标 → 兜底拉起宿主（宿主自身也监听配置，二者均幂等）。
-    maybe_spawn_gui_host(&new);
+    if channels_changed {
+        invalidate_changed_routers(state, &old, &new);
+        // Cached watch transport clients hold channel credentials; clear only when channels changed.
+        state.watch.clients.lock().unwrap().clear();
+        ensure_inbound_listeners(state).await;
+        ensure_ios_gateway(state).await;
+    }
+    if general_changed {
+        let general = new_general.unwrap_or(serde_json::Value::Null);
+        broadcast_popup_state(state, ServerMsg::ConfigChanged { general });
+    }
+    if old.general.menu_bar_icon != new.general.menu_bar_icon
+        || old.general.daemon_lifecycle != new.general.daemon_lifecycle
+    {
+        maybe_spawn_gui_host(&new);
+    }
     // 方案6：弹窗预热开关随配置热切换——开则补热（self-gated），关则回收现有热实例。
     // window_effect 变更时也必须回收：热进程建窗材质在 spawn 时固化，
     // 待命期切到 Blur 若仍领用旧进程且上屏只挂玻璃，会半透明无材质。重建后按新效果 apply_surface。
     let effect_changed = old.general.window_effect != new.general.window_effect;
-    if warm_enabled(state) {
-        if effect_changed {
+    if general_changed || channels_changed {
+        if warm_enabled(state) {
+            if effect_changed {
+                recycle_warm(state);
+            }
+            maybe_topup_warm(state);
+        } else {
             recycle_warm(state);
         }
-        maybe_topup_warm(state);
-    } else {
-        recycle_warm(state);
     }
-    // 保活开关热切换：同步 daemon 登录项（保活→写文件、否则→删文件）。关掉保活后不强杀本进程——
-    // 空闲循环会按原 5min 策略让其自然退出。
-    sync_daemon_login_item();
+    if old.general.daemon_lifecycle != new.general.daemon_lifecycle {
+        sync_daemon_login_item();
+    }
     log("config reloaded");
 }
 
