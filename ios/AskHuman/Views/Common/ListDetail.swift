@@ -383,11 +383,14 @@ enum RowCard {
     case grouped
     /// A row of a plain list: no card, the list shows through.
     case plain
+    /// Native edge-to-edge sidebar row over the floating glass pane: transparent when idle,
+    /// rounded continuous pill when selected (Apple Mail / Notes style).
+    case sidebar
 
     /// What the system paints behind a row of this kind in a list that is the left column of two.
     fileprivate var color: Color {
         switch self {
-        case .plain: .clear
+        case .plain, .sidebar: .clear
         case .grouped: Self.groupedColor
         }
     }
@@ -411,15 +414,88 @@ enum RowCard {
     }()
 }
 
-/// Compact insets for inset-grouped rows inside a 320pt sidebar column so narrow titles and
-/// metadata are not squeezed by default ~20pt phone row margins.
+/// Spacious edge-to-edge insets and separator alignment offsets for native sidebar rows over
+/// the floating glass pane.
+///
+/// The 20pt horizontal inset aligns the leading edge of every row (including Inbox's unread dot)
+/// with the navigation bar's filter button and section header icons, and aligns the trailing edge
+/// with the sidebar toggle button.
 enum SidebarRowMetrics {
-    static let standard = EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-    /// Leading inset for inbox rows with a leading unread-dot gutter (8pt inset + 7pt dot + 6pt gap = 21pt to badge).
-    static let withUnreadGutter = EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12)
+    /// Unified sidebar row insets (10pt pill margin + 10pt inner breathing on both sides; optically balanced 13pt top / 15pt bottom vertical rhythm).
+    static let sidebar = EdgeInsets(top: 13, leading: 20, bottom: 15, trailing: 20)
+
+    /// Leading offset from each row's content leading edge to its text column start, added to the
+    /// row's leading inset in `SidebarRowBackground` so separators align with text.
+    static let inboxSeparatorLeadingOffset: CGFloat = 8 + 8 + 36 + 10
+    static let agentSeparatorLeadingOffset: CGFloat = 36 + 11
+    static let taskSeparatorLeadingOffset: CGFloat = 36 + 12
+    static let todoSeparatorLeadingOffset: CGFloat = 28 + 12
+    static let historySeparatorLeadingOffset: CGFloat = 34 + 12
+}
+
+/// Persistent background view for native borderless sidebar rows: draws a rounded continuous pill
+/// when selected and a separator matching the system's sidebar separator only between adjacent
+/// unselected rows.
+///
+/// Keeping one stable view identity across selection and separator changes avoids SwiftUI dropping
+/// the background when the selection moves while the list is out of sight, and avoids iOS 26/27
+/// `UICollectionViewListCell` resetting dynamic `listRowSeparator` traits when selection changes.
+struct SidebarRowBackground: View {
+    let picked: Bool
+    let showsSeparator: Bool
+    let separatorLeading: CGFloat
+    let separatorTrailing: CGFloat
+    @Environment(\.displayScale) private var displayScale
+
+    /// Measured on iPhone Duo iOS 27.2 over the sidebar glass pane as the system's native separator:
+    /// - iOS 26+: 1 pt tall, ~14.5% white in dark appearance (RGB 86/88/93 over 57/60/63) and
+    ///   9% black in light appearance (RGB 232 over 255).
+    /// - Earlier iOS: 1 px hairline in `.separator`.
+    private static let separatorColor: Color = {
+        if #available(iOS 26, *) {
+            return Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.145) : UIColor(white: 0, alpha: 0.09)
+            })
+        }
+        return Color(uiColor: .separator)
+    }()
+
+    private var separatorHeight: CGFloat {
+        if #available(iOS 26, *) {
+            return 1
+        }
+        return 1 / max(displayScale, 1)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(picked ? Color.accentColor.opacity(0.22) : Color.clear)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 2)
+            Rectangle()
+                .fill(Self.separatorColor)
+                .frame(height: separatorHeight)
+                .padding(.leading, separatorLeading)
+                .padding(.trailing, separatorTrailing)
+                .opacity(showsSeparator ? 1 : 0)
+        }
+    }
 }
 
 extension View {
+    /// Uses a borderless grouped list over the floating glass pane when presented as a split-view
+    /// sidebar column, keeping `.insetGrouped` cards in compact single-column phone stacks.
+    @ViewBuilder
+    func sidebarColumnListStyle(_ isSidebar: Bool) -> some View {
+        if isSidebar {
+            listStyle(.grouped)
+                .scrollContentBackground(.hidden)
+        } else {
+            listStyle(.insetGrouped)
+        }
+    }
+
     /// A row of the list in a window with columns: a button that picks it, tinted for as long as what
     /// it opened is the one on the right.
     ///
@@ -430,10 +506,18 @@ extension View {
         picked: Bool,
         card: RowCard = .grouped,
         insets: EdgeInsets? = nil,
+        showsSeparator: Bool = false,
+        separatorLeadingOffset: CGFloat = 0,
         action: @escaping () -> Void
     ) -> some View {
         pickButton(picked: picked, action: action)
-            .pickedBackground(picked, card: card, insets: insets)
+            .pickedBackground(
+                picked,
+                card: card,
+                insets: insets,
+                showsSeparator: showsSeparator,
+                separatorLeadingOffset: separatorLeadingOffset
+            )
     }
 
     /// The button of a row that picks. Apart from `pickedBackground` for a row that holds more than the
@@ -458,23 +542,55 @@ extension View {
     /// rows, the one that kept its card looks like it. A background that is a view of ours all along
     /// only changes what it draws, and that is not lost.
     @ViewBuilder
-    func pickedBackground(_ picked: Bool, card: RowCard = .grouped, insets: EdgeInsets? = nil) -> some View {
-        let base = listRowBackground(picked ? Color.accentColor.opacity(0.2) : card.color)
-        if let appliedInsets = insets ?? (card == .grouped ? SidebarRowMetrics.standard : nil) {
-            base.listRowInsets(appliedInsets)
+    func pickedBackground(
+        _ picked: Bool,
+        card: RowCard = .grouped,
+        insets: EdgeInsets? = nil,
+        showsSeparator: Bool = false,
+        separatorLeadingOffset: CGFloat = 0
+    ) -> some View {
+        if card == .sidebar {
+            let resolvedInsets = insets ?? SidebarRowMetrics.sidebar
+            listRowBackground(
+                SidebarRowBackground(
+                    picked: picked,
+                    showsSeparator: showsSeparator,
+                    separatorLeading: resolvedInsets.leading + separatorLeadingOffset,
+                    separatorTrailing: resolvedInsets.trailing
+                )
+            )
+            .listRowInsets(resolvedInsets)
+            .listRowSeparator(.hidden)
         } else {
-            base
+            let base = listRowBackground(picked ? Color.accentColor.opacity(0.2) : card.color)
+            if let insets {
+                base.listRowInsets(insets)
+            } else {
+                base
+            }
         }
     }
 
     /// For a button that is the whole row already: what a picked row looks and says. Nil where the list
     /// is not a column (the phone's stack), which leaves the row as it was.
     @ViewBuilder
-    func pickedRow(_ picked: Bool?, card: RowCard = .grouped, insets: EdgeInsets? = nil) -> some View {
+    func pickedRow(
+        _ picked: Bool?,
+        card: RowCard = .grouped,
+        insets: EdgeInsets? = nil,
+        showsSeparator: Bool = false,
+        separatorLeadingOffset: CGFloat = 0
+    ) -> some View {
         if let picked {
-            pickedBackground(picked, card: card, insets: insets)
-                .accessibilityAddTraits(picked ? .isSelected : [])
-                .accessibilityRemoveTraits(picked ? [] : .isSelected)
+            pickedBackground(
+                picked,
+                card: card,
+                insets: insets,
+                showsSeparator: showsSeparator,
+                separatorLeadingOffset: separatorLeadingOffset
+            )
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            .accessibilityRemoveTraits(picked ? [] : .isSelected)
         } else {
             self
         }

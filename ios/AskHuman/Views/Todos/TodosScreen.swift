@@ -156,12 +156,19 @@ private struct TodosList: View {
             TodoStaleNotice()
             if todos.projects == nil, todos.projectsState == .loading || todos.projectsState == .idle {
                 SkeletonRows()
+                    .listRowBackground(columns ? Color.clear : nil)
+                    .listRowSeparator(columns ? .hidden : .automatic)
             }
             ForEach(sections) { section in
+                let rows = section.rows
                 Section {
                     // Two Macs can send the same row id (it is a hash of a path): rows are told apart by Mac too.
-                    ForEach(section.rows, id: \.key) { project in
+                    ForEach(Array(rows.enumerated()), id: \.element.key) { index, project in
                         let picked = columns && todos.opened?.macId == project.macId && todos.opened?.id == project.id
+                        let nextPicked = columns && index + 1 < rows.count
+                            && todos.opened?.macId == rows[index + 1].macId
+                            && todos.opened?.id == rows[index + 1].id
+                        let showsSeparator = columns && index + 1 < rows.count && !picked && !nextPicked
                         Button {
                             todos.open(project)
                         } label: {
@@ -169,7 +176,12 @@ private struct TodosList: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("todo-project-" + project.id)
-                        .pickedRow(columns ? picked : nil)
+                        .pickedRow(
+                            columns ? picked : nil,
+                            card: .sidebar,
+                            showsSeparator: showsSeparator,
+                            separatorLeadingOffset: SidebarRowMetrics.todoSeparatorLeadingOffset
+                        )
                     }
                 } header: {
                     TodoSectionHeader(
@@ -177,14 +189,17 @@ private struct TodosList: View {
                         toggleId: "todo-empty-toggle"
                     )
                 }
+                .listSectionSeparator(columns ? .hidden : .automatic)
             }
             if todos.projects?.truncated == true {
                 Text("Only the most recent projects are listed.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .listRowBackground(columns ? Color.clear : nil)
+                    .listRowSeparator(columns ? .hidden : .automatic)
             }
         }
-        .listStyle(.insetGrouped)
+        .sidebarColumnListStyle(columns)
         .modifier(ProjectSearch(text: $todos.query, enabled: todos.projects != nil || !todos.projectsState.isFailed))
         .emptyState { TodosEmptyState() }
         .refreshable { await todos.refresh() }

@@ -160,7 +160,7 @@ private struct MacsList: View {
     @ViewBuilder
     private func row(_ mac: MacState) -> some View {
         if let selection {
-            MacRow(mac: mac, compact: true)
+            MacRow(mac: mac)
                 .pickable(picked: selection.wrappedValue == mac.id) { selection.wrappedValue = mac.id }
         } else {
             NavigationLink(value: mac.id) { MacRow(mac: mac) }
@@ -194,15 +194,13 @@ private struct MacsList: View {
 
 private struct MacRow: View {
     let mac: MacState
-    var compact = false
 
     var body: some View {
-        let iconSize: CGFloat = compact ? 34 : 38
-        HStack(spacing: compact ? 10 : 12) {
+        HStack(spacing: 12) {
             Image(systemName: "desktopcomputer")
-                .font(compact ? .body : .title3)
+                .font(.title3)
                 .foregroundStyle(.white)
-                .frame(width: iconSize, height: iconSize)
+                .frame(width: 38, height: 38)
                 .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text(mac.name)
