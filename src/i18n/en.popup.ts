@@ -167,6 +167,8 @@ export default {
     inputPlaceholder: "Type your reply…",
     addImage: "Add image",
     replyImage: "Reply image",
+    removeAttachment: "Remove attachment",
+    attachmentUnavailable: "Source file is unavailable",
     composer: {
       dockedLabel: "Pinned answer editor",
       returnToQuestion: "Return to the editor's question",

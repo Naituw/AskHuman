@@ -71,7 +71,9 @@ public actor PhoneEngine: RemoteBackend {
     var settings: BrokerSettings?
     var endpoints: [BrokerEndpoint] = []
     var endpointIndex = 0
+    var connectAttempt: UInt64 = 0
     var fastFallbackUsed = false
+    var attemptUsedFastFallback = false
     var lastNetworkPath: (satisfied: Bool, fingerprint: String)?
     var backoff = ReconnectBackoff()
     var everConnected = false
@@ -304,9 +306,14 @@ public actor PhoneEngine: RemoteBackend {
             }
         }
         flushTrafficLedgerToDisk()
-        broker.disconnect()
+        disconnectBroker()
         resetConnectionState()
         phase = .idle
+    }
+
+    func disconnectBroker() {
+        connectAttempt &+= 1
+        broker.disconnect()
     }
 
     func resetConnectionState() {
@@ -397,12 +404,18 @@ public actor PhoneEngine: RemoteBackend {
     func attemptConnect() {
         guard let active = activeSettings, endpointIndex < endpoints.count else { return }
         let endpoint = endpoints[endpointIndex]
+        connectAttempt &+= 1
+        let attempt = connectAttempt
         phase = .connecting(via: endpoint.kind.rawValue)
         let phoneId = vault.phoneId()
         let will = Presence(o: 0, t: clock.nowMs() / 1000, r: "phone", fg: 0)
-        // Use a 2s sequential fallback when an alternate transport (e.g. WSS) is available on the
-        // first pass so blackholed TLS ports fail over quickly without overlapping client IDs.
-        let useFastFallback = endpointIndex + 1 < endpoints.count && !fastFallbackUsed && config.fastFallbackTimeout > 0
+        // Use a 2s sequential fallback only on TLS when WSS is next on the first pass so blackholed
+        // TLS ports fail over quickly without truncating a remembered working WSS handshake.
+        let hasWssNext = endpoint.kind == .tls
+            && endpointIndex + 1 < endpoints.count
+            && endpoints[endpointIndex + 1].kind == .wss
+        let useFastFallback = hasWssNext && !fastFallbackUsed && config.fastFallbackTimeout > 0
+        attemptUsedFastFallback = useFastFallback
         let connectTimeout = useFastFallback ? config.fastFallbackTimeout : 8
         let timerGrace: TimeInterval = useFastFallback ? 0.25 : 4
         let params = BrokerConnectParams(
@@ -410,20 +423,21 @@ public actor PhoneEngine: RemoteBackend {
             keepAliveSecs: Wire.keepaliveSecs, connectTimeout: connectTimeout,
             will: (try? AHJSON.encoder.encode(will)).map {
                 BrokerWill(topic: Wire.topicPresence(user: active.username, deviceId: phoneId), payload: $0)
-            }
+            },
+            attemptId: attempt
         )
         broker.connect(endpoint: endpoint, params: params)
         after("connect", connectTimeout + timerGrace) { engine in
-            await engine.connectFailed(reason: "connection timed out")
+            await engine.connectFailed(attempt: attempt, reason: "connection timed out")
         }
         publish()
     }
 
-    func connectFailed(reason: String) {
-        guard case .connecting = phase else { return }
-        broker.disconnect()
+    func connectFailed(attempt: UInt64, reason: String) {
+        guard attempt == connectAttempt, case .connecting = phase else { return }
+        if attemptUsedFastFallback { fastFallbackUsed = true }
+        disconnectBroker()
         if endpointIndex + 1 < endpoints.count {
-            fastFallbackUsed = true
             endpointIndex += 1
             attemptConnect()
         } else {
@@ -455,10 +469,10 @@ public actor PhoneEngine: RemoteBackend {
     func handle(_ event: BrokerEvent) async {
         suppressNextPublish = false
         switch event {
-        case .connected(let via):
-            await onConnected(via: via)
-        case .disconnected(let reason, let authFailed, let requested):
-            onDisconnected(reason: reason, authFailed: authFailed, requested: requested)
+        case .connected(let via, let attempt):
+            await onConnected(via: via, attempt: attempt)
+        case .disconnected(let reason, let authFailed, let requested, let attempt):
+            onDisconnected(reason: reason, authFailed: authFailed, requested: requested, attempt: attempt)
         case .subscribed(let topics, let failed):
             await onSubscribeResult(topics: topics, failed: failed)
         case .message(let topic, let payload, let retained):
@@ -476,10 +490,12 @@ public actor PhoneEngine: RemoteBackend {
         }
     }
 
-    func onConnected(via: BrokerEndpoint.Kind) async {
+    func onConnected(via: BrokerEndpoint.Kind, attempt: UInt64) async {
+        guard attempt == 0 || attempt == connectAttempt else { return }
         guard case .connecting = phase, let active = activeSettings else { return }
         cancelTimer("connect")
         fastFallbackUsed = false
+        attemptUsedFastFallback = false
         phase = .connected(via: via.rawValue)
         backoff.reset()
         everConnected = true
@@ -487,7 +503,7 @@ public actor PhoneEngine: RemoteBackend {
             rememberTransport(via.rawValue)
         }
         guard let phoneId = vault.stablePhoneId() else {
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             scheduleReconnect(reason: "keychain")
             return
@@ -511,8 +527,9 @@ public actor PhoneEngine: RemoteBackend {
         }
     }
 
-    func onDisconnected(reason: String, authFailed: Bool, requested: Bool) {
+    func onDisconnected(reason: String, authFailed: Bool, requested: Bool, attempt: UInt64) {
         if requested { return }
+        guard attempt == 0 || attempt == connectAttempt else { return }
         let wasConnected: Bool
         if case .connected = phase { wasConnected = true } else { wasConnected = false }
         cancelTimer("connect")
@@ -526,6 +543,7 @@ public actor PhoneEngine: RemoteBackend {
             endpointIndex = 0
             scheduleReconnect(reason: reason)
         } else if case .connecting = phase {
+            if attemptUsedFastFallback { fastFallbackUsed = true }
             if endpointIndex + 1 < endpoints.count {
                 endpointIndex += 1
                 attemptConnect()
@@ -539,7 +557,7 @@ public actor PhoneEngine: RemoteBackend {
         guard case .connected = phase else { return }
         if !failed.isEmpty {
             phase = .refused("The broker refused the subscription (check the broker's access rules).")
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             failPairing(.failed("The broker refused the subscription."))
             return

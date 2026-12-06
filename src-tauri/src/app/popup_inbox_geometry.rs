@@ -932,7 +932,8 @@ pub async fn resize_sidebar(
         // Persist only the final pointer position into `state/uistate.json`, avoiding `config.json`
         // rewrites and config-watch reloads.
         super::popup_size::save_remembered_geometry_now(super::popup_size::PopupGeometryPatch {
-            main: remember_main.then_some((allocation.main_width, allocation.main_height)),
+            width: remember_main.then_some(allocation.main_width),
+            height: remember_main.then_some(allocation.main_height),
             preview_width: None,
             sidebar_width: Some(allocation.sidebar_width),
         })

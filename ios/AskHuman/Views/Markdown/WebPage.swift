@@ -349,7 +349,7 @@ struct WebPage: UIViewRepresentable {
             let notesJSON = WebStrings.jsonLiteral(page.noteList, fallback: "[]")
             let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), notes: \(notesJSON), pending: \(pendingJSON)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON)})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -494,8 +494,21 @@ struct WebPage: UIViewRepresentable {
 
         private func report(_ body: Any, settled: Bool, lease: UInt64) {
             guard lease == leaseID else { return }
+            let value: Double
+            if let dict = body as? [String: Any] {
+                guard let msgLease = (dict["lease"] as? NSNumber)?.uint64Value,
+                      let msgRev = (dict["rev"] as? NSNumber)?.uint64Value,
+                      msgLease == leaseID, msgRev == renderRevision,
+                      let h = (dict["height"] as? NSNumber)?.doubleValue, h.isFinite
+                else { return }
+                value = h
+            } else if let num = body as? NSNumber, num.doubleValue.isFinite {
+                value = num.doubleValue
+            } else {
+                return
+            }
             watchdog?.cancel()
-            guard let page, let value = (body as? NSNumber)?.doubleValue, value.isFinite else { return }
+            guard let page else { return }
             let expectedRev = renderRevision
             #if DEBUG
             if let fixture = AppEnvironment.current?.sessionPageFixture,

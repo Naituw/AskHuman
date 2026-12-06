@@ -575,8 +575,14 @@ impl Actor {
             if view_bytes.len() > wire::SNAPSHOT_INLINE_VIEW_MAX_BYTES {
                 continue;
             }
-            // Account for comma/array framing overhead inside `inlineViews`.
-            let next_total = total_bytes.saturating_add(view_bytes.len() + 16);
+            // Exact JSON framing overhead: first view adds `,"inlineViews":[` (16 bytes) + `]` (1 byte),
+            // and each subsequent view adds `,` (1 byte).
+            let framing = if snapshot.inline_views.is_empty() {
+                17
+            } else {
+                1
+            };
+            let next_total = total_bytes.saturating_add(view_bytes.len() + framing);
             if next_total > wire::SNAPSHOT_INLINE_TOTAL_MAX_BYTES {
                 break;
             }

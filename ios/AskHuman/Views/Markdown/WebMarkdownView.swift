@@ -25,6 +25,8 @@ struct WebMarkdownView: View {
     @State private var height: CGFloat
     @State private var phase = WebPhase.loading
     @State private var settled = false
+    /// Enabled only after the initial `.loading -> .shown` frame commits so first measurement snaps.
+    @State private var animateHeight = false
     /// The page has been starting for a while (web content takes a moment the first time).
     @State private var impatient = false
 
@@ -45,12 +47,11 @@ struct WebMarkdownView: View {
                     onLink: { links.tapped($0) }, onSettled: settle,
                     notes: notes, noteList: notes?.composer.pageNotes ?? [], pending: notes?.host.pending
                 )
-                .frame(height: height)
+                // Scope the fade to opacity alone so phase changes never animate the outer frame height.
                 .opacity(phase == .loading ? 0 : 1)
                 .animation(.easeOut(duration: 0.12), value: phase)
-                // Snap initial height on loading -> shown (avoiding a 250ms reveal jump); animate
-                // only subsequent in-place height changes once the body is already visible.
-                .animation(phase == .shown ? .easeInOut(duration: 0.2) : nil, value: height)
+                .frame(height: height)
+                .animation(animateHeight ? .easeInOut(duration: 0.2) : nil, value: height)
                 .onAppear {
                     if phase == .loading, let cached = WebHeights.value(for: text, typeSize: typeSize) {
                         height = cached
@@ -62,6 +63,14 @@ struct WebMarkdownView: View {
                     }
                 }
                 .task(id: phase) {
+                    if phase == .shown {
+                        impatient = false
+                        // Defer enabling height animation past the initial reveal commit.
+                        await Task.yield()
+                        if !Task.isCancelled, phase == .shown { animateHeight = true }
+                        return
+                    }
+                    animateHeight = false
                     // A page that is quick to start never shows the spinner; a slow one does not leave an empty card.
                     guard phase == .loading else { impatient = false; return }
                     try? await Task.sleep(for: .milliseconds(600))

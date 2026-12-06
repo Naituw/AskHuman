@@ -103,6 +103,33 @@ final class RequestFetchTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(h.mac.count(RequestGet.type), beforeGets, "inlined snapshot body must not issue request.get")
     }
+
+    func testInlineSnapshotAckRetriesOnNextSnapshotIfInitialAckFailed() async throws {
+        let h = Harness()
+        await h.pair()
+        let request = sampleAsk(id: "req-inline-ack", text: "Inlined body")
+        let summary = RequestSummary(
+            id: request.id, kind: request.kind, project: request.project, agent: request.agent,
+            sessionTitle: request.sessionTitle, createdAt: request.createdAt,
+            preview: "Inlined body", contentHash: request.contentHash, size: 200
+        )
+        let beforeAcks = h.mac.count(RequestAck.type)
+        h.phone.failsPublishes = true
+        let snapshot1 = InboxSnapshot(epoch: h.mac.epoch, rev: 100, items: [summary], inlineViews: [request])
+        _ = await h.mac.sendDown(snapshot1, to: h.phoneId)
+        await eventually("hydrated locally even when ack publish fails") {
+            await h.state().inbox.first(where: { $0.requestId == "req-inline-ack" })?.view != nil
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(h.mac.count(RequestAck.type), beforeAcks)
+
+        h.phone.failsPublishes = false
+        let snapshot2 = InboxSnapshot(epoch: h.mac.epoch, rev: 101, items: [summary], inlineViews: nil)
+        _ = await h.mac.sendDown(snapshot2, to: h.phoneId)
+        await eventually("retries unacknowledged cached body receipt on next snapshot") {
+            h.mac.count(RequestAck.type) > beforeAcks
+        }
+    }
 }
 
 /// Counts the publishes a test hook sees.

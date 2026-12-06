@@ -53,8 +53,8 @@ function setImageContainerRef(element: unknown): void {
         <button
           class="remove"
           type="button"
-          :title="t('todosWin.removeAttachment')"
-          :aria-label="t('todosWin.removeAttachment')"
+          :title="t('popup.removeAttachment')"
+          :aria-label="t('popup.removeAttachment')"
           @click="emit('removeImage', index)"
         >
           ×
@@ -68,7 +68,7 @@ function setImageContainerRef(element: unknown): void {
         :key="file.key ?? file.path"
         class="reply-file"
         :class="{ unavailable: file.available === false }"
-        :title="file.available === false ? `${file.path} · ${t('interject.attachmentUnavailable')}` : file.path"
+        :title="file.available === false ? `${file.path} · ${t('popup.attachmentUnavailable')}` : file.path"
       >
         <span v-if="file.available === false" class="rf-warning" aria-hidden="true">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
@@ -81,8 +81,8 @@ function setImageContainerRef(element: unknown): void {
         <button
           class="rf-remove"
           type="button"
-          :title="t('todosWin.removeAttachment')"
-          :aria-label="t('todosWin.removeAttachment')"
+          :title="t('popup.removeAttachment')"
+          :aria-label="t('popup.removeAttachment')"
           @click="emit('removeFile', index)"
         >
           ×

@@ -3498,7 +3498,7 @@ pub async fn save_settings(
         crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
         secret_actions.ios_broker_password,
     );
-    let popup_size_edited = {
+    let (edited_width, edited_height) = {
         let _lock = crate::file_lock::FileLock::exclusive(
             &crate::paths::config_file().with_extension("lock"),
         )
@@ -3509,15 +3509,16 @@ pub async fn save_settings(
         config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
         config.general.agent_collaboration_styles = saved.agent_collaboration_styles;
         config.save().map_err(|e| e.to_string())?;
-        (previous.channels.popup.width - config.channels.popup.width).abs() > f64::EPSILON
-            || (previous.channels.popup.height - config.channels.popup.height).abs() > f64::EPSILON
+        (
+            ((previous.channels.popup.width - config.channels.popup.width).abs() > f64::EPSILON)
+                .then_some(config.channels.popup.width),
+            ((previous.channels.popup.height - config.channels.popup.height).abs() > f64::EPSILON)
+                .then_some(config.channels.popup.height),
+        )
     };
-    if popup_size_edited {
-        // Deliberate Settings edits override the remembered main size on the next presentation.
-        crate::app::popup_size::override_remembered_main_size(
-            config.channels.popup.width,
-            config.channels.popup.height,
-        );
+    if edited_width.is_some() || edited_height.is_some() {
+        // Deliberate Settings edits override only the edited axis(es) on the next presentation.
+        crate::app::popup_size::override_remembered_main_size(edited_width, edited_height);
     }
     if config.agent_tasks.enabled {
         crate::client::ensure_running()

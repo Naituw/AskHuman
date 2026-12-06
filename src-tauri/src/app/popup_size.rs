@@ -28,19 +28,26 @@ pub(crate) struct PopupGeometryState {
 /// Partial update merged atomically into `state/uistate.json`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PopupGeometryPatch {
-    pub main: Option<(f64, f64)>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
     pub preview_width: Option<f64>,
     pub sidebar_width: Option<f64>,
 }
 
 impl PopupGeometryPatch {
     fn is_empty(&self) -> bool {
-        self.main.is_none() && self.preview_width.is_none() && self.sidebar_width.is_none()
+        self.width.is_none()
+            && self.height.is_none()
+            && self.preview_width.is_none()
+            && self.sidebar_width.is_none()
     }
 
     fn merge_from(&mut self, next: PopupGeometryPatch) {
-        if next.main.is_some() {
-            self.main = next.main;
+        if next.width.is_some() {
+            self.width = next.width;
+        }
+        if next.height.is_some() {
+            self.height = next.height;
         }
         if next.preview_width.is_some() {
             self.preview_width = next.preview_width;
@@ -51,10 +58,12 @@ impl PopupGeometryPatch {
     }
 
     fn apply_to(&self, state: &mut PopupGeometryState) {
-        if let Some((width, height)) = self.main {
+        if let Some(width) = self.width {
             if width.is_finite() && width >= MIN_WIDTH && width <= i32::MAX as f64 {
                 state.width = Some(width);
             }
+        }
+        if let Some(height) = self.height {
             if height.is_finite() && height >= MIN_HEIGHT && height <= i32::MAX as f64 {
                 state.height = Some(height);
             }
@@ -116,6 +125,9 @@ struct PendingPersist {
 }
 
 struct GeometryDebouncer {
+    /// Serializes dequeue + disk commit across the background worker and synchronous saves/flushes.
+    /// Lock order is strictly `io_lock` -> `state`; `schedule()` never acquires `io_lock`.
+    io_lock: Mutex<()>,
     state: Mutex<PendingPersist>,
     cv: Condvar,
 }
@@ -125,6 +137,7 @@ impl GeometryDebouncer {
         static INSTANCE: OnceLock<GeometryDebouncer> = OnceLock::new();
         INSTANCE.get_or_init(|| {
             let debouncer = GeometryDebouncer {
+                io_lock: Mutex::new(()),
                 state: Mutex::new(PendingPersist {
                     patch: PopupGeometryPatch::default(),
                     deadline: None,
@@ -141,7 +154,7 @@ impl GeometryDebouncer {
     fn worker_loop() {
         let debouncer = Self::new();
         loop {
-            let patch = {
+            {
                 let mut guard = debouncer
                     .state
                     .lock()
@@ -163,20 +176,36 @@ impl GeometryDebouncer {
                         guard = next;
                         continue;
                     }
-                    guard.deadline = None;
-                    let taken = std::mem::take(&mut guard.patch);
-                    if !taken.is_empty() {
-                        break taken;
-                    }
+                    break;
                 }
-            };
-            if crate::config::AppConfig::load_without_secrets()
-                .channels
-                .popup
-                .remember_size
-            {
-                let _ = save_geometry_patch_at(&geometry_state_path(), &patch);
             }
+            debouncer.commit_due(|patch| {
+                if crate::config::AppConfig::load_without_secrets()
+                    .channels
+                    .popup
+                    .remember_size
+                {
+                    let _ = save_geometry_patch_at(&geometry_state_path(), patch);
+                }
+            });
+        }
+    }
+
+    fn commit_due(&self, write: impl FnOnce(&PopupGeometryPatch)) {
+        let _io = self.io_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let patch = {
+            let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            let Some(deadline) = guard.deadline else {
+                return;
+            };
+            if Instant::now() < deadline {
+                return;
+            }
+            guard.deadline = None;
+            std::mem::take(&mut guard.patch)
+        };
+        if !patch.is_empty() {
+            write(&patch);
         }
     }
 
@@ -190,61 +219,88 @@ impl GeometryDebouncer {
         self.cv.notify_one();
     }
 
-    fn take_pending(&self) -> PopupGeometryPatch {
-        let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        guard.deadline = None;
-        std::mem::take(&mut guard.patch)
+    fn commit_sync(
+        &self,
+        patch: PopupGeometryPatch,
+        write: impl FnOnce(&PopupGeometryPatch) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _io = self.io_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut merged = {
+            let mut guard = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            guard.deadline = None;
+            std::mem::take(&mut guard.patch)
+        };
+        merged.merge_from(patch);
+        if merged.is_empty() {
+            return Ok(());
+        }
+        write(&merged)
     }
 }
 
 /// Queue a debounced off-UI-thread geometry write during live window drags.
 pub(super) fn schedule_remembered_geometry(main: Option<(f64, f64)>, preview_width: Option<f64>) {
     GeometryDebouncer::new().schedule(PopupGeometryPatch {
-        main,
+        width: main.map(|(w, _)| w),
+        height: main.map(|(_, h)| h),
         preview_width,
         sidebar_width: None,
     });
 }
 
-/// Synchronously flush any pending debounced resize patch before hide, close, submit, or exit.
+/// Synchronously flush any pending debounced resize patch before hide, close, submit, or exit,
+/// waiting for any in-flight worker commit to finish before returning.
 pub(crate) fn flush_pending_geometry() {
-    let pending = GeometryDebouncer::new().take_pending();
-    if pending.is_empty() {
-        return;
-    }
-    if crate::config::AppConfig::load_without_secrets()
-        .channels
-        .popup
-        .remember_size
-    {
-        let _ = save_geometry_patch_at(&geometry_state_path(), &pending);
-    }
+    let _ = GeometryDebouncer::new().commit_sync(PopupGeometryPatch::default(), |pending| {
+        if crate::config::AppConfig::load_without_secrets()
+            .channels
+            .popup
+            .remember_size
+        {
+            save_geometry_patch_at(&geometry_state_path(), pending)?;
+        }
+        Ok(())
+    });
 }
 
 /// Immediately merge any pending resize patch with `patch` and persist to `state/uistate.json`
 /// when `remember_size` is enabled (used at divider drag end where the user may submit at once).
 pub(super) fn save_remembered_geometry_now(patch: PopupGeometryPatch) -> Result<(), String> {
-    let mut merged = GeometryDebouncer::new().take_pending();
-    merged.merge_from(patch);
-    if merged.is_empty() {
-        return Ok(());
-    }
-    if !crate::config::AppConfig::load_without_secrets()
-        .channels
-        .popup
-        .remember_size
-    {
-        return Ok(());
-    }
-    save_geometry_patch_at(&geometry_state_path(), &merged)
+    GeometryDebouncer::new().commit_sync(patch, |merged| {
+        if !crate::config::AppConfig::load_without_secrets()
+            .channels
+            .popup
+            .remember_size
+        {
+            return Ok(());
+        }
+        save_geometry_patch_at(&geometry_state_path(), merged)
+    })
 }
 
-/// Called when the user deliberately edits popup width/height in Settings so the new explicit
-/// dimensions override any previously remembered main size on the next presentation.
-pub(crate) fn override_remembered_main_size(width: f64, height: f64) {
-    let mut merged = GeometryDebouncer::new().take_pending();
-    merged.main = Some((width, height));
-    let _ = save_geometry_patch_at(&geometry_state_path(), &merged);
+fn normalize_settings_override(width: Option<f64>, height: Option<f64>) -> PopupGeometryPatch {
+    PopupGeometryPatch {
+        width: width
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(MIN_WIDTH, i32::MAX as f64)),
+        height: height
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(MIN_HEIGHT, i32::MAX as f64)),
+        preview_width: None,
+        sidebar_width: None,
+    }
+}
+
+/// Called when the user deliberately edits popup width and/or height in Settings so only the
+/// edited axis(es) override the previously remembered size, using the same normalization as restore.
+pub(crate) fn override_remembered_main_size(width: Option<f64>, height: Option<f64>) {
+    let patch = normalize_settings_override(width, height);
+    if patch.is_empty() {
+        return;
+    }
+    let _ = GeometryDebouncer::new().commit_sync(patch, |merged| {
+        save_geometry_patch_at(&geometry_state_path(), merged)
+    });
 }
 
 pub(super) fn restored_sidebar_width_with_state(
@@ -582,7 +638,8 @@ mod tests {
         save_geometry_patch_at(
             &path,
             &PopupGeometryPatch {
-                main: Some((740.0, 860.0)),
+                width: Some(740.0),
+                height: Some(860.0),
                 preview_width: None,
                 sidebar_width: None,
             },
@@ -591,7 +648,8 @@ mod tests {
         save_geometry_patch_at(
             &path,
             &PopupGeometryPatch {
-                main: None,
+                width: None,
+                height: None,
                 preview_width: Some(910.0),
                 sidebar_width: Some(310.0),
             },
@@ -602,20 +660,97 @@ mod tests {
         assert_eq!(restored_preview_width_with_state(&legacy, &merged), 910.0);
         assert_eq!(restored_sidebar_width_with_state(&legacy, &merged), 310.0);
 
+        // Single-axis Settings override updates only the edited axis and clamps below minimum.
+        let edit = normalize_settings_override(Some(400.0), None);
+        save_geometry_patch_at(&path, &edit).unwrap();
+        let after_edit = load_geometry_state_at(&path);
+        assert_eq!(
+            restored_size_with_state(&legacy, &after_edit),
+            (MIN_WIDTH, 860.0)
+        );
+
         // Remember Size off uses explicit Settings width/height and default divider widths.
         let mut no_remember = legacy.clone();
         no_remember.remember_size = false;
         assert_eq!(
-            restored_size_with_state(&no_remember, &merged),
+            restored_size_with_state(&no_remember, &after_edit),
             (600.0, 700.0)
         );
         assert_eq!(
-            restored_preview_width_with_state(&no_remember, &merged),
+            restored_preview_width_with_state(&no_remember, &after_edit),
             PopupChannelConfig::default().preview_width
         );
         assert_eq!(
-            restored_sidebar_width_with_state(&no_remember, &merged),
+            restored_sidebar_width_with_state(&no_remember, &after_edit),
             PopupChannelConfig::default().sidebar_width
         );
+    }
+
+    #[test]
+    fn debouncer_serializes_in_flight_commit_with_sync_save_and_flush() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uistate.json");
+        let debouncer = Arc::new(GeometryDebouncer {
+            io_lock: Mutex::new(()),
+            state: Mutex::new(PendingPersist {
+                patch: PopupGeometryPatch {
+                    width: Some(650.0),
+                    height: Some(700.0),
+                    preview_width: None,
+                    sidebar_width: None,
+                },
+                deadline: Some(Instant::now() - Duration::from_millis(10)),
+            }),
+            cv: Condvar::new(),
+        });
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let d_worker = Arc::clone(&debouncer);
+        let p_worker = path.clone();
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+        let worker = std::thread::spawn(move || {
+            d_worker.commit_due(|patch| {
+                entered_w.wait();
+                release_w.wait();
+                save_geometry_patch_at(&p_worker, patch).unwrap();
+            });
+        });
+
+        entered.wait();
+        let d_sync = Arc::clone(&debouncer);
+        let p_sync = path.clone();
+        let sync_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sync_done_t = Arc::clone(&sync_done);
+        let sync_thread = std::thread::spawn(move || {
+            d_sync
+                .commit_sync(
+                    PopupGeometryPatch {
+                        width: Some(820.0),
+                        height: None,
+                        preview_width: None,
+                        sidebar_width: Some(300.0),
+                    },
+                    |patch| save_geometry_patch_at(&p_sync, patch),
+                )
+                .unwrap();
+            sync_done_t.store(true, Ordering::SeqCst);
+        });
+
+        // Synchronous save/flush must wait while the debounced commit is in flight.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!sync_done.load(Ordering::SeqCst));
+
+        release.wait();
+        worker.join().unwrap();
+        sync_thread.join().unwrap();
+
+        let final_state = load_geometry_state_at(&path);
+        assert_eq!(final_state.width, Some(820.0));
+        assert_eq!(final_state.height, Some(700.0));
+        assert_eq!(final_state.sidebar_width, Some(300.0));
     }
 }

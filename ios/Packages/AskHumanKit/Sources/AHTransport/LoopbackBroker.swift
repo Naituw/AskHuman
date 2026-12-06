@@ -84,6 +84,7 @@ public final class LoopbackClient: BrokerClient, @unchecked Sendable {
     private var will: BrokerWill?
     private var filters: Set<String> = []
     private var connected = false
+    private var currentAttempt: UInt64 = 0
     private var via: BrokerEndpoint.Kind = .tls
     /// Endpoint kinds the test broker refuses (to exercise the TLS → WSS fallback).
     public var refusedKinds: Set<BrokerEndpoint.Kind> = []
@@ -134,13 +135,14 @@ public final class LoopbackClient: BrokerClient, @unchecked Sendable {
     public func connect(endpoint: BrokerEndpoint, params: BrokerConnectParams) {
         lock.lock()
         attemptLog.append(endpoint.kind)
+        currentAttempt = params.attemptId
         lock.unlock()
         if refusedKinds.contains(endpoint.kind) {
-            continuation.yield(.disconnected(reason: "port unreachable", authFailed: false, requested: false))
+            continuation.yield(.disconnected(reason: "port unreachable", authFailed: false, requested: false, attempt: params.attemptId))
             return
         }
         guard broker.authenticate(params.username, params.password) else {
-            continuation.yield(.disconnected(reason: "bad credentials", authFailed: true, requested: false))
+            continuation.yield(.disconnected(reason: "bad credentials", authFailed: true, requested: false, attempt: params.attemptId))
             return
         }
         lock.lock()
@@ -152,24 +154,26 @@ public final class LoopbackClient: BrokerClient, @unchecked Sendable {
         via = endpoint.kind
         lock.unlock()
         broker.register(self)
-        continuation.yield(.connected(via: endpoint.kind))
+        continuation.yield(.connected(via: endpoint.kind, attempt: params.attemptId))
     }
 
     public func disconnect() {
         lock.lock()
         let was = connected
+        let attempt = currentAttempt
         connected = false
         will = nil
         filters = []
         lock.unlock()
         broker.unregister(self)
-        if was { continuation.yield(.disconnected(reason: "closed", authFailed: false, requested: true)) }
+        if was { continuation.yield(.disconnected(reason: "closed", authFailed: false, requested: true, attempt: attempt)) }
     }
 
     /// Simulates a dropped connection: the broker publishes the last will.
     public func drop() {
         lock.lock()
         let was = connected
+        let attempt = currentAttempt
         let lastWill = will
         let owner = user
         connected = false
@@ -179,7 +183,7 @@ public final class LoopbackClient: BrokerClient, @unchecked Sendable {
         guard was else { return }
         broker.unregister(self)
         if let lastWill { _ = broker.publish(from: nil, user: owner, topic: lastWill.topic, payload: lastWill.payload, retain: true) }
-        continuation.yield(.disconnected(reason: "connection lost", authFailed: false, requested: false))
+        continuation.yield(.disconnected(reason: "connection lost", authFailed: false, requested: false, attempt: attempt))
     }
 
     public func subscribe(_ topics: [String]) {

@@ -71,8 +71,9 @@ extension PhoneEngine {
 
     func probeTimedOut(_ token: Data) {
         // The echo came back (it cleared the token), or a newer probe or a new connection took over.
-        guard probeToken == token, foreground, case .connected = phase else { return }
+        guard probeToken == token else { return }
         probeToken = nil
+        guard wantsConnection(), case .connected = phase else { return }
         reconnectNow()
     }
 
@@ -113,7 +114,7 @@ extension PhoneEngine {
     func reconnectNow() {
         cancelTimer("connect")
         cancelTimer("reconnect")
-        broker.disconnect()
+        disconnectBroker()
         resetConnectionState()
         phase = .idle
         backoff.reset()

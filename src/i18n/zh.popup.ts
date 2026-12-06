@@ -164,6 +164,8 @@ export default {
     inputPlaceholder: "输入你的回复…",
     addImage: "添加图片",
     replyImage: "回复图片",
+    removeAttachment: "移除附件",
+    attachmentUnavailable: "源文件已不可用",
     composer: {
       dockedLabel: "固定的回答输入区",
       returnToQuestion: "回到输入框所在问题",

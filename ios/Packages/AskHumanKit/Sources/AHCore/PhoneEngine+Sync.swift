@@ -271,7 +271,7 @@ extension PhoneEngine {
         historyRevision += 1
         if macs.isEmpty, pairingFlow == nil {
             flushTrafficLedgerToDisk()
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             phase = .idle
         }
@@ -318,7 +318,7 @@ extension PhoneEngine {
         pushStatus = deviceToken == nil ? .noToken : .noRelay
         terminalPairing = nil
         flushTrafficLedgerToDisk()
-        broker.disconnect()
+        disconnectBroker()
         resetConnectionState()
         phase = .idle
         publish()

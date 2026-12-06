@@ -108,7 +108,7 @@ final class TransportTests: XCTestCase {
         let broker = LoopbackBroker(accounts: ["u1": "pw"])
         let client = connect(broker, password: "wrong")
         let event = await next(client)
-        XCTAssertEqual(event, .disconnected(reason: "bad credentials", authFailed: true, requested: false))
+        XCTAssertEqual(event, .disconnected(reason: "bad credentials", authFailed: true, requested: false, attempt: 0))
         XCTAssertFalse(client.isConnected)
     }
 
@@ -174,10 +174,10 @@ final class TransportTests: XCTestCase {
         client.refusedKinds = [.tls]
         client.connect(endpoint: BrokerEndpoint(kind: .tls, host: "h", port: 1), params: BrokerConnectParams(clientId: "c", username: "u1", password: "pw"))
         let event = await next(client)
-        XCTAssertEqual(event, .disconnected(reason: "port unreachable", authFailed: false, requested: false))
+        XCTAssertEqual(event, .disconnected(reason: "port unreachable", authFailed: false, requested: false, attempt: 0))
         client.connect(endpoint: BrokerEndpoint(kind: .wss, host: "h", port: 2), params: BrokerConnectParams(clientId: "c", username: "u1", password: "pw"))
         let second = await next(client)
-        XCTAssertEqual(second, .connected(via: .wss))
+        XCTAssertEqual(second, .connected(via: .wss, attempt: 0))
         XCTAssertEqual(client.attempts, [.tls, .wss])
     }
 }
