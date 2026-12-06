@@ -293,7 +293,8 @@ AskHuman/
         control.rs           原会话消息的一次性回执与 Pi 控制连接
         context_recovery.rs  压缩后提示、MCP token 注入与 Grok pending 上报；Codex 协议注入决策
         delegated.rs         Codex 委派运行判定（信号、有界探测、会话标记）与静默策略
-        title.rs             会话标题解析（五家取原生标题；Antigravity 没有可读的原生标题，取会话 transcript 里的首条用户请求）
+        title.rs             会话标题解析（显式标题优先；其余五家取原生标题，Antigravity 取首条用户请求）
+        session_titles.rs    外部显式会话标题存储（`agents title`，`state/session-titles.json`，有界 LRU + TTL）
         session_info.rs      原生工作区 / 模型 / 上下文与 Hook 私有快照
         activity.rs          transcript 尾部活动解析
         session_paths.rs     六家 Agent 自定义与额外配置目录的 transcript 路径结构校验与缓存

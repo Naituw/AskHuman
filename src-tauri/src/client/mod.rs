@@ -782,6 +782,9 @@ pub fn agent_control_request(
             ..Default::default()
         })),
         stop_gate: false,
+        title: None,
+        clear_title: false,
+        session_candidate: None,
     };
     rt.block_on(async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
@@ -799,6 +802,77 @@ pub fn agent_control_request(
         {
             ServerMsg::InterjectDecision { control, .. } => control.map(|reply| *reply),
             _ => None,
+        }
+    })
+}
+
+/// Result of a best-effort `agents title` request to an already-running daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetSessionTitleOutcome {
+    /// Daemon handled the request and returned a concise status string (e.g. `updated ...`).
+    Handled(String),
+    /// Daemon is not running (not started on purpose).
+    DaemonNotRunning,
+    /// Connected to a daemon that did not answer (e.g. older build ignoring `set-title`).
+    UnsupportedOrSilent,
+}
+
+/// Send an explicit session title update (or clear) to an already-running daemon.
+/// Never spawns a stopped daemon and never keeps an idle daemon alive.
+pub fn set_session_title(
+    agent_kind: Option<String>,
+    session_id: Option<String>,
+    session_candidate: Option<String>,
+    hint_pid: Option<u32>,
+    title: Option<String>,
+    clear_title: bool,
+) -> SetSessionTitleOutcome {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return SetSessionTitleOutcome::DaemonNotRunning;
+    };
+    let msg = ClientMsg::AgentEvent {
+        agent: agent_kind.unwrap_or_default(),
+        event: "set-title".into(),
+        session_id: session_id.unwrap_or_default(),
+        pid: None,
+        hint_pid,
+        cwd: None,
+        transcript_path: None,
+        launch_id: None,
+        prompt_sha256: None,
+        ts: 0,
+        tool: None,
+        interject_poll: false,
+        failed: false,
+        observation: None,
+        stop_gate: false,
+        title,
+        clear_title,
+        session_candidate,
+    };
+    rt.block_on(async {
+        use tokio::io::AsyncWriteExt;
+        let Ok((mut reader, mut writer)) = connect_split().await else {
+            return SetSessionTitleOutcome::DaemonNotRunning;
+        };
+        if ipc::write_msg(&mut writer, &msg).await.is_err() {
+            return SetSessionTitleOutcome::DaemonNotRunning;
+        }
+        // Close write half so older daemons that ignore `set-title` see EOF immediately.
+        let _ = writer.shutdown().await;
+        match tokio::time::timeout(
+            Duration::from_millis(500),
+            ipc::read_msg::<_, ServerMsg>(&mut reader),
+        )
+        .await
+        {
+            Ok(Ok(Some(ServerMsg::Final { stdout, .. }))) => {
+                SetSessionTitleOutcome::Handled(stdout)
+            }
+            _ => SetSessionTitleOutcome::UnsupportedOrSilent,
         }
     })
 }

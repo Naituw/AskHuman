@@ -199,6 +199,22 @@ impl Actor {
         }
     }
 
+    /// Push a fresh Watch frame immediately to every live phone currently watching `agent_key`.
+    pub(super) fn refresh_watches_for(&mut self, agent_key: &str, now: i64) {
+        if self.live_watch_total() == 0 {
+            return;
+        }
+        for phone_id in self.live_recipients() {
+            let watching = self
+                .rt
+                .get(&phone_id)
+                .is_some_and(|rt| rt.watches.iter().any(|w| w.agent_key == agent_key));
+            if watching {
+                self.watch_step(&phone_id, agent_key, now);
+            }
+        }
+    }
+
     fn watch_step(&mut self, phone_id: &str, key: &str, now: i64) {
         let data = self.host.watch_frame(key);
         let failed = self.live.failed.contains(key);

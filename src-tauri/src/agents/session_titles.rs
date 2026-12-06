@@ -1,0 +1,365 @@
+//! Explicit per-session title overrides (`~/.askhuman/state/session-titles.json`).
+//!
+//! Titles set via `AskHuman agents title "<title>"` take highest priority over native session
+//! titles and first-user-message fallbacks so multi-task sessions can update their display title
+//! in real time. The store is bounded by entry count and TTL, written atomically by the daemon,
+//! and stat-cached for cross-process readers (such as the History window in GUI Host).
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::AgentKind;
+use crate::paths;
+
+const VERSION: u32 = 1;
+const MAX_ENTRIES: usize = 200;
+const TTL_MS: u64 = 30 * 24 * 3600 * 1000;
+const MAX_TITLE_CHARS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    title: String,
+    updated_at_ms: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Persisted {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+struct CachedStore {
+    stamp: Option<FileStamp>,
+    entries: HashMap<String, Entry>,
+}
+
+fn cache() -> &'static Mutex<Option<CachedStore>> {
+    static CACHE: OnceLock<Mutex<Option<CachedStore>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn key(kind: AgentKind, session_id: &str) -> String {
+    format!("{}:{}", kind.as_str(), session_id.trim())
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+/// Normalize an explicit title: replace control characters with spaces, collapse whitespace,
+/// trim, and cap at [`MAX_TITLE_CHARS`]. Returns `None` if nothing remains.
+pub fn sanitize(raw: &str) -> Option<String> {
+    let stripped: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() > MAX_TITLE_CHARS {
+        let truncated: String = collapsed
+            .chars()
+            .take(MAX_TITLE_CHARS.saturating_sub(1))
+            .collect();
+        Some(format!("{}…", truncated.trim_end()))
+    } else {
+        Some(collapsed)
+    }
+}
+
+fn prune(entries: &mut BTreeMap<String, Entry>, now: u64) {
+    entries.retain(|_, entry| {
+        !entry.title.trim().is_empty() && now.saturating_sub(entry.updated_at_ms) <= TTL_MS
+    });
+    while entries.len() > MAX_ENTRIES {
+        let Some(oldest_key) = entries
+            .iter()
+            .min_by_key(|(k, entry)| (entry.updated_at_ms, k.as_str()))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest_key);
+    }
+}
+
+fn read_persisted(path: &Path) -> Persisted {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Persisted::default();
+    };
+    serde_json::from_str::<Persisted>(&text).unwrap_or_default()
+}
+
+fn write_persisted(path: &Path, data: &Persisted) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string_pretty(data)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+    fs::write(&tmp, json.as_bytes())?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn read_entries_cached(path: &Path, now: u64) -> HashMap<String, Entry> {
+    let stamp = file_stamp(path);
+    {
+        let guard = cache().lock().unwrap();
+        if let Some(cached) = guard.as_ref() {
+            if cached.stamp == stamp {
+                return cached.entries.clone();
+            }
+        }
+    }
+    let entries: HashMap<String, Entry> = if stamp.is_some() {
+        let mut persisted = read_persisted(path);
+        prune(&mut persisted.entries, now);
+        persisted.entries.into_iter().collect()
+    } else {
+        HashMap::new()
+    };
+    let mut guard = cache().lock().unwrap();
+    *guard = Some(CachedStore {
+        stamp,
+        entries: entries.clone(),
+    });
+    entries
+}
+
+fn refresh_cache(path: &Path, entries: &BTreeMap<String, Entry>) {
+    let stamp = file_stamp(path);
+    let mut guard = cache().lock().unwrap();
+    *guard = Some(CachedStore {
+        stamp,
+        entries: entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    });
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn store_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_FILE.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
+    paths::session_titles_file()
+}
+
+/// Run a test closure with an isolated session-titles store file on the current thread.
+#[cfg(test)]
+pub(crate) fn with_test_file<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<PathBuf>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FILE.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = TEST_FILE.with(|slot| slot.replace(Some(path.to_path_buf())));
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Look up an explicit title override for `(kind, session_id)`.
+pub fn get(kind: AgentKind, session_id: &str) -> Option<String> {
+    get_at(&store_path(), kind, session_id, now_ms())
+}
+
+fn get_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    let k = key(kind, session_id);
+    let entries = read_entries_cached(path, now);
+    entries
+        .get(&k)
+        .filter(|entry| now.saturating_sub(entry.updated_at_ms) <= TTL_MS)
+        .map(|entry| entry.title.clone())
+        .filter(|title| !title.trim().is_empty())
+}
+
+/// Store an explicit title override for `(kind, session_id)`. Returns the sanitized title stored,
+/// or `None` if `session_id` or `raw_title` is empty.
+pub fn set(kind: AgentKind, session_id: &str, raw_title: &str) -> Option<String> {
+    set_at(&store_path(), kind, session_id, raw_title, now_ms())
+}
+
+fn set_at(
+    path: &Path,
+    kind: AgentKind,
+    session_id: &str,
+    raw_title: &str,
+    now: u64,
+) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    let title = sanitize(raw_title)?;
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(path);
+    persisted.version = VERSION;
+    persisted.entries.insert(
+        key(kind, session_id),
+        Entry {
+            title: title.clone(),
+            updated_at_ms: now,
+        },
+    );
+    prune(&mut persisted.entries, now);
+    if write_persisted(path, &persisted).is_ok() {
+        refresh_cache(path, &persisted.entries);
+    }
+    Some(title)
+}
+
+/// Remove an explicit title override for `(kind, session_id)`. Returns `true` if one existed.
+pub fn clear(kind: AgentKind, session_id: &str) -> bool {
+    clear_at(&store_path(), kind, session_id, now_ms())
+}
+
+fn clear_at(path: &Path, kind: AgentKind, session_id: &str, now: u64) -> bool {
+    if session_id.trim().is_empty() {
+        return false;
+    }
+    let _guard = write_lock().lock().unwrap();
+    let mut persisted = read_persisted(path);
+    let removed = persisted.entries.remove(&key(kind, session_id)).is_some();
+    if !removed {
+        return false;
+    }
+    persisted.version = VERSION;
+    prune(&mut persisted.entries, now);
+    if write_persisted(path, &persisted).is_ok() {
+        refresh_cache(path, &persisted.entries);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_strips_controls_collapses_spaces_and_clips_long_titles() {
+        assert_eq!(sanitize("   \n\t  "), None);
+        assert_eq!(
+            sanitize("  Fix\x1b[31m\n\t session   title  "),
+            Some("Fix [31m session title".into())
+        );
+        let long = "a".repeat(MAX_TITLE_CHARS + 20);
+        let clipped = sanitize(&long).unwrap();
+        assert_eq!(clipped.chars().count(), MAX_TITLE_CHARS);
+        assert!(clipped.ends_with('…'));
+    }
+
+    #[test]
+    fn set_get_and_clear_persist_across_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        let now = 1_700_000_000_000u64;
+
+        assert_eq!(get_at(&file, AgentKind::Codex, "s1", now), None);
+        assert_eq!(
+            set_at(&file, AgentKind::Codex, "s1", "  Refactor   IPC \n", now),
+            Some("Refactor IPC".into())
+        );
+        assert_eq!(
+            get_at(&file, AgentKind::Codex, "s1", now),
+            Some("Refactor IPC".into())
+        );
+        // Different family does not collide on the same session id.
+        assert_eq!(get_at(&file, AgentKind::Claude, "s1", now), None);
+
+        // Updating overwrites the previous title immediately.
+        assert_eq!(
+            set_at(&file, AgentKind::Codex, "s1", "Ship release", now + 10),
+            Some("Ship release".into())
+        );
+        assert_eq!(
+            get_at(&file, AgentKind::Codex, "s1", now + 10),
+            Some("Ship release".into())
+        );
+
+        assert!(clear_at(&file, AgentKind::Codex, "s1", now + 20));
+        assert!(!clear_at(&file, AgentKind::Codex, "s1", now + 20));
+        assert_eq!(get_at(&file, AgentKind::Codex, "s1", now + 20), None);
+    }
+
+    #[test]
+    fn prune_drops_expired_and_caps_entry_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session-titles.json");
+        let base = 1_700_000_000_000u64;
+
+        assert!(set_at(&file, AgentKind::Codex, "old", "Expired", base).is_some());
+        let later = base + TTL_MS + 1;
+        assert_eq!(get_at(&file, AgentKind::Codex, "old", later), None);
+
+        let mut entries = BTreeMap::new();
+        for i in 0..(MAX_ENTRIES + 15) {
+            entries.insert(
+                format!("codex:s{i:03}"),
+                Entry {
+                    title: format!("Task {i}"),
+                    updated_at_ms: later + i as u64,
+                },
+            );
+        }
+        prune(&mut entries, later + 1000);
+        assert_eq!(entries.len(), MAX_ENTRIES);
+        assert!(!entries.contains_key("codex:s000"));
+        assert!(entries.contains_key(&format!("codex:s{:03}", MAX_ENTRIES + 14)));
+    }
+}

@@ -32,6 +32,7 @@ pub mod report;
 pub mod result;
 pub mod session_info;
 pub mod session_paths;
+pub mod session_titles;
 pub mod skill_catalog;
 pub mod stop;
 pub mod task_options;

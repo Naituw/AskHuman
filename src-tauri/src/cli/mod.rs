@@ -40,6 +40,10 @@ pub(super) fn caller_agent_hint() -> Option<crate::agents::AgentKind> {
     }
 }
 
+pub(super) fn is_caller_unidentified() -> bool {
+    CALLER_AGENT_HINT.get() == Some(&CallerHint::Unidentified)
+}
+
 pub(crate) const FROM_MCP_ENV: &str = "ASKHUMAN_FROM_MCP";
 pub(crate) const MCP_INSTANCE_ID_ENV: &str = "ASKHUMAN_MCP_INSTANCE_ID";
 pub(crate) const MCP_AGENT_KIND_ENV: &str = "ASKHUMAN_MCP_AGENT_KIND";

@@ -31,6 +31,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
     let rest = &args[args.len().min(1)..];
     let r = match sub {
         "monitor" => monitor(rest, lang),
+        "title" => title_cmd(rest, lang),
         "mode" => mode_cmd(rest, lang),
         "update" => update_cmd(rest, lang),
         "permission" => permission_cmd(rest, lang),
@@ -172,6 +173,124 @@ fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// ——— title（显式更新当前 Agent 会话标题）———
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TitleCommand {
+    Help,
+    Empty { verbose: bool },
+    Set { title: String, verbose: bool },
+    Clear { verbose: bool },
+}
+
+fn title_usage(lang: Lang) -> String {
+    cfgio::t(
+        lang,
+        "usage: agents title [--verbose] [--] <title>\n       agents title --clear [--verbose]",
+        "用法: agents title [--verbose] [--] <标题>\n       agents title --clear [--verbose]",
+    )
+}
+
+fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String> {
+    let mut clear = false;
+    let mut verbose = false;
+    let mut literal = false;
+    let mut words: Vec<&str> = Vec::new();
+    for arg in args {
+        if literal {
+            words.push(arg.as_str());
+            continue;
+        }
+        match arg.as_str() {
+            "--" => literal = true,
+            "--clear" => clear = true,
+            "-v" | "--verbose" => verbose = true,
+            "-h" | "--help" => return Ok(TitleCommand::Help),
+            flag if flag.starts_with('-') && flag.len() > 1 => {
+                return Err(cfgio::t(
+                    lang,
+                    &format!("unknown option: {flag}\n\n{}", title_usage(lang)),
+                    &format!("未知选项: {flag}\n\n{}", title_usage(lang)),
+                ));
+            }
+            word => words.push(word),
+        }
+    }
+    if clear {
+        if !words.is_empty() {
+            return Err(cfgio::t(
+                lang,
+                &format!(
+                    "--clear cannot be combined with a title\n\n{}",
+                    title_usage(lang)
+                ),
+                &format!("--clear 不能与标题同时使用\n\n{}", title_usage(lang)),
+            ));
+        }
+        return Ok(TitleCommand::Clear { verbose });
+    }
+    if words.is_empty() {
+        return Err(title_usage(lang));
+    }
+    let joined = words.join(" ");
+    match crate::agents::session_titles::sanitize(&joined) {
+        Some(title) => Ok(TitleCommand::Set { title, verbose }),
+        None => Ok(TitleCommand::Empty { verbose }),
+    }
+}
+
+fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
+    let cmd = parse_title_args(args, lang)?;
+    let (title, clear, verbose) = match cmd {
+        TitleCommand::Help => {
+            print_line(&title_usage(lang));
+            return Ok(());
+        }
+        TitleCommand::Empty { verbose } => {
+            if verbose {
+                print_line("skipped: empty title");
+            }
+            return Ok(());
+        }
+        TitleCommand::Set { title, verbose } => (Some(title), false, verbose),
+        TitleCommand::Clear { verbose } => (None, true, verbose),
+    };
+    if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
+        if verbose {
+            print_line(&format!("skipped: delegated run ({reason})"));
+        }
+        return Ok(());
+    }
+    if super::is_caller_unidentified() {
+        if verbose {
+            print_line("skipped: conflicting caller markers");
+        }
+        return Ok(());
+    }
+    let context = super::caller_context();
+    let hint_pid = crate::agents::detect::parent_pid(std::process::id());
+    let outcome = crate::client::set_session_title(
+        context.agent_kind,
+        context.agent_session_id,
+        context.agent_session_candidate,
+        hint_pid,
+        title,
+        clear,
+    );
+    if verbose {
+        match outcome {
+            crate::client::SetSessionTitleOutcome::Handled(msg) => print_line(&msg),
+            crate::client::SetSessionTitleOutcome::DaemonNotRunning => {
+                print_line("skipped: daemon not running");
+            }
+            crate::client::SetSessionTitleOutcome::UnsupportedOrSilent => {
+                print_line("skipped: daemon did not acknowledge set-title");
+            }
+        }
+    }
+    Ok(())
 }
 
 // ——— mode（三态编排：none | cli | mcp，与设置页同源）———
@@ -1270,6 +1389,7 @@ fn help(lang: Lang) -> String {
         "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity)\n\
 \n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
+  agents title [--clear] <title>     Override the current Agent session's display title (silent no-op outside a session or when daemon is stopped)\n\
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
   agents mode codex mcp [--env NAME=VALUE] Repeatable; merge explicit environment overrides\n\
   agents update [<agent>]            Refresh each current mode's complete managed bundle\n\
@@ -1291,6 +1411,7 @@ fn help(lang: Lang) -> String {
         "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity）\n\
 \n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
+  agents title [--clear] <标题>      显式更新当前 Agent 会话的展示标题（非会话内或 daemon 未运行时静默退出）\n\
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
   agents mode codex mcp [--env NAME=VALUE] 可重复，合并显式环境变量\n\
   agents update [<agent>]            更新当前模式的完整托管产物包\n\
@@ -1422,5 +1543,51 @@ mod antigravity_aggregate_tests {
                 "Antigravity state unavailable".to_string()
             )]
         );
+    }
+}
+
+#[cfg(test)]
+mod title_cmd_tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_title_words_flags_separator_and_clear() {
+        assert_eq!(
+            parse_title_args(&args(&["Fix", "auth", "flow"]), Lang::En),
+            Ok(TitleCommand::Set {
+                title: "Fix auth flow".into(),
+                verbose: false
+            })
+        );
+        assert_eq!(
+            parse_title_args(&args(&["-v", "--", "-leading-dash"]), Lang::En),
+            Ok(TitleCommand::Set {
+                title: "-leading-dash".into(),
+                verbose: true
+            })
+        );
+        assert_eq!(
+            parse_title_args(&args(&["--clear", "--verbose"]), Lang::En),
+            Ok(TitleCommand::Clear { verbose: true })
+        );
+        assert_eq!(
+            parse_title_args(&args(&["   "]), Lang::En),
+            Ok(TitleCommand::Empty { verbose: false })
+        );
+        assert_eq!(
+            parse_title_args(&args(&["--help"]), Lang::En),
+            Ok(TitleCommand::Help)
+        );
+    }
+
+    #[test]
+    fn rejects_empty_unknown_and_conflicting_title_args() {
+        assert!(parse_title_args(&args(&[]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--bogus", "hello"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--clear", "hello"]), Lang::En).is_err());
     }
 }

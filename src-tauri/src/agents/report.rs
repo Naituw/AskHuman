@@ -132,6 +132,9 @@ pub fn run(args: &[String]) {
             stdin.as_ref(),
         ))),
         stop_gate: false,
+        title: None,
+        clear_title: false,
+        session_candidate: None,
     };
     if interject_poll {
         if let crate::client::InterjectPollOutcome::Deny(entries) =
@@ -204,6 +207,9 @@ pub(super) fn report_simple_event(
             Some(input),
         ))),
         stop_gate: false,
+        title: None,
+        clear_title: false,
+        session_candidate: None,
     });
 }
 
