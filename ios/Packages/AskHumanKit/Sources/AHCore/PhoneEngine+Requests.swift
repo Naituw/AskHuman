@@ -93,29 +93,50 @@ extension PhoneEngine {
         macId: String, epoch: String?, fetch: [String], recoveredUpdate: Bool
     ) async {
         guard let epoch, macs[macId]?.epoch == epoch else { return }
-        let pendingOutbox = outbox.values
-            .filter { $0.macId == macId && timers["ack." + $0.clientMsgId] == nil }
-            .sorted { $0.createdAt < $1.createdAt }
-        let seenIds = requests.values
-            .filter { $0.cached.macId == macId && !$0.cached.unread }
-            .map { $0.cached.requestId }
-        // Pipeline request.get publishes concurrently so N uncached requests do not serialize N PUBACK RTTs.
-        if !fetch.isEmpty {
+        // Reserve fetching state and rate-limit slots synchronously in priority order so the
+        // notification/opened target and newest cards always take the earliest send slots.
+        var preparedFetches: [(id: String, send: PreparedSend)] = []
+        for id in fetch {
+            guard requests[CachedRequest.key(macId, id)] != nil,
+                  macs[macId]?.epoch == epoch,
+                  macs[macId]?.fetching.contains(id) == false
+            else { continue }
+            macs[macId]?.fetching.insert(id)
+            if let prepared = prepareSend(RequestGet(requestId: id), to: macId) {
+                preparedFetches.append((id, prepared))
+            } else {
+                macs[macId]?.fetching.remove(id)
+            }
+        }
+        // Pipeline prepared request.get publishes concurrently so N uncached requests do not serialize N PUBACK RTTs.
+        if !preparedFetches.isEmpty {
             await withTaskGroup(of: Void.self) { group in
-                for id in fetch {
+                for item in preparedFetches {
                     group.addTask { [weak self] in
-                        await self?.fetchFull(macId, requestId: id)
+                        guard let self else { return }
+                        if await self.publishPrepared(item.send) == false {
+                            await self.clearFetching(macId: macId, requestId: item.id)
+                        }
                     }
                 }
             }
         }
         guard macs[macId]?.epoch == epoch else { return }
-        // Submissions nobody is waiting for any more (the app was restarted, or the link dropped)
-        // go out again under their original client message ids.
-        for item in pendingOutbox {
+        // Carry only IDs and re-read live outbox entries right before transmission so discarded or
+        // already-acknowledged submissions are never recreated or sent.
+        let pendingOutboxIds = outbox.values
+            .filter { $0.macId == macId && timers["ack." + $0.clientMsgId] == nil }
+            .sorted { $0.createdAt < $1.createdAt }
+            .map(\.clientMsgId)
+        for id in pendingOutboxIds {
             guard macs[macId]?.epoch == epoch else { return }
-            await transmit(item)
+            guard let live = outbox[id], timers["ack." + id] == nil else { continue }
+            await transmit(live)
         }
+        guard macs[macId]?.epoch == epoch else { return }
+        let seenIds = requests.values
+            .filter { $0.cached.macId == macId && !$0.cached.unread }
+            .map { $0.cached.requestId }
         // Tell the Mac which requests are already read and publish fg:1 presence concurrently.
         await withTaskGroup(of: Void.self) { group in
             for requestId in seenIds {
@@ -132,6 +153,10 @@ extension PhoneEngine {
                 await self?.ensureForegroundPresence()
             }
         }
+    }
+
+    private func clearFetching(macId: String, requestId: String) {
+        macs[macId]?.fetching.remove(requestId)
     }
 
     func fetchFull(_ macId: String, requestId: String) async {
@@ -305,7 +330,7 @@ extension PhoneEngine {
             cancelTimer("ack." + item.clientMsgId)
         }
         store.removeRequest(macId: cached.macId, requestId: cached.requestId)
-        store.removeDraft(key: key)
+        store.removeDraftInBackground(key: key)
         let name = macs[cached.macId]?.record.displayName ?? ""
         let view = cached.view ?? Self.placeholderView(for: cached.summary)
         store.appendHistory(
@@ -437,24 +462,32 @@ extension PhoneEngine {
 
     /// Sends (or re-sends) an outbox item and starts its acknowledgement timer.
     func transmit(_ item: OutboxItem) async {
-        if macs[item.macId]?.recoveringUpdate == true { return }
-        var current = item
+        let id = item.clientMsgId
+        guard macs[item.macId]?.recoveringUpdate != true,
+              var current = outbox[id],
+              !transmittingOutboxIds.contains(id)
+        else { return }
+        transmittingOutboxIds.insert(id)
+        defer { transmittingOutboxIds.remove(id) }
         current.attempts += 1
-        outbox[item.clientMsgId] = current
+        outbox[id] = current
         store.saveOutbox(current)
-        if let subject = item.subject {
-            let key = CachedRequest.key(item.macId, subject)
-            if requests[key]?.state.submissionId == item.clientMsgId {
-                requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: clock.now())
+        if let subject = current.subject {
+            let key = CachedRequest.key(current.macId, subject)
+            if requests[key]?.state.submissionId == id {
+                requests[key]?.state = .sending(clientMsgId: id, since: clock.now())
             }
         }
-        let plain = Plain(t: item.type, ts: clock.nowMs(), b: item.body)
-        let sent = await send(plain, to: item.macId)
+        let plain = Plain(t: current.type, ts: clock.nowMs(), b: current.body)
+        let sent = await send(plain, to: current.macId)
+        guard outbox[id] != nil else {
+            publish()
+            return
+        }
         if sent {
-            let id = item.clientMsgId
             after("ack." + id, Self.ackTimeout) { engine in await engine.ackTimedOut(id) }
         } else {
-            markFailed(item.clientMsgId, reason: "not sent")
+            markFailed(id, reason: "not sent")
         }
         publish()
     }

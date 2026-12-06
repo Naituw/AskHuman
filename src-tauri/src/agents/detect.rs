@@ -167,7 +167,7 @@ pub(crate) fn env_snapshot() -> HashMap<String, String> {
 /// - Claude / Codex：可执行名(comm) 子串含 `claude` / `codex`，或 argv0 basename 等于之。
 /// - Cursor：cursor-agent 的可执行名是 `agent`（argv0 basename == `agent`），或命令行特异含 `cursor-agent`。
 fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
-    let comm = entry.comm.to_ascii_lowercase();
+    let comm = basename(&entry.comm).to_ascii_lowercase();
     let command = entry.command.to_ascii_lowercase();
     let argv0_base = command
         .split_whitespace()
@@ -2112,5 +2112,17 @@ mod antigravity_detection_tests {
         assert!(bounded.len() <= 2);
         assert_eq!(bounded[0].pid, pid);
         assert!(!bounded[0].comm.contains('/'));
+    }
+
+    #[test]
+    fn matches_agent_ignores_agent_name_in_parent_directory_of_comm() {
+        let e = ProcEntry {
+            pid: 42,
+            ppid: 1,
+            comm: "/work/codex/bin/node".into(),
+            command: "node /tmp/script.js".into(),
+        };
+        assert!(!matches_agent(&e, AgentKind::Codex));
+        assert!(!matches_agent(&e, AgentKind::Claude));
     }
 }

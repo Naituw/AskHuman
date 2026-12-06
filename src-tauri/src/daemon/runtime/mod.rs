@@ -1144,6 +1144,16 @@ async fn serve(
     let recovery = loop {
         match live_update::Runtime::open(&registry) {
             Ok(runtime) => break Some(runtime),
+            Err(error)
+                if error
+                    .chain()
+                    .any(|cause| cause.is::<super::recovery::IncompatibleSchemaError>()) =>
+            {
+                log(&format!(
+                    "fatal: incompatible request recovery database: {error}"
+                ));
+                return 1;
+            }
             Err(error) => {
                 log(&format!("waiting to open request recovery: {error}"));
                 tokio::time::sleep(Duration::from_secs(2)).await;

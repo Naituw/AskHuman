@@ -486,7 +486,7 @@ impl Coordinator {
         } else {
             None
         };
-        let (pending_count, dequeue_ids) = {
+        let dequeue_ids = {
             let inner = self.inner.lock().unwrap();
             // 进入收尾：此后请求不再接受新的渠道或调用方。
             self.finalizing.store(true, Ordering::SeqCst);
@@ -521,18 +521,19 @@ impl Coordinator {
                 .filter(|c| c.id() != source)
                 .cloned()
                 .collect();
+            let pending = losers.iter().filter(|c| c.id() != "popup").count();
+            // Store the finalizer count before interrupting channels so a fast finalizer cannot
+            // decrement against zero.
+            self.pending.store(pending, Ordering::SeqCst);
             for ch in &losers {
                 ch.interrupt(&reason);
             }
-            let pending = losers.iter().filter(|c| c.id() != "popup").count();
-            (pending, dequeue_ids)
+            dequeue_ids
         };
 
         if !dequeue_ids.is_empty() {
             let _ = crate::todos::take(&self.project, &dequeue_ids);
         }
-
-        self.pending.store(pending_count, Ordering::SeqCst);
 
         // 收尾窗口：等落败端收尾完成（pending 归零）或 `FINALIZE_TIMEOUT` 超时后交付结果。
         let me = Arc::clone(self);
@@ -664,9 +665,10 @@ impl Coordinator {
                 source.remove_delivered(&interjection_ids);
             }
         }
-        // Deliver the outcome before best-effort history persistence so CLI exit is not delayed.
+        // Record reply history before waking the CLI so an immediate `--show-last` sees the
+        // completed exchange and daemon exit cannot drop a pending write.
+        self.record_history(&request, &result, &image_paths, note_reply);
         self.deliver(outcome);
-        self.record_history_async(&request, &result, &image_paths, note_reply);
     }
 
     /// Deliver an already-rendered outcome exactly once (shared by `finish` and the no-surface
@@ -725,46 +727,6 @@ impl Coordinator {
             note_reply,
         );
         crate::history::record(entry, limit);
-    }
-
-    /// Persist reply history off the Tokio worker after `deliver()` has already woken the CLI.
-    fn record_history_async(
-        &self,
-        request: &AskRequest,
-        result: &ChannelResult,
-        image_paths: &[Vec<String>],
-        note_reply: Option<crate::history::NoteReply>,
-    ) {
-        #[cfg(test)]
-        if let Some(trace) = self.trace.lock().unwrap().as_ref() {
-            trace.lock().unwrap().push("history".to_string());
-        }
-        if !self.record_history_enabled
-            || (request.r#async && result.action == ChannelAction::Cancel)
-        {
-            return;
-        }
-        let entry = self.history_entry(
-            request,
-            result,
-            image_paths,
-            crate::history::now_ms(),
-            note_reply,
-        );
-        let write = move || {
-            let limit = crate::config::AppConfig::load_without_secrets()
-                .general
-                .history_limit;
-            if limit == 0 {
-                return;
-            }
-            crate::history::record(entry, limit);
-        };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(write);
-        } else {
-            write();
-        }
     }
 
     fn history_entry(

@@ -3133,13 +3133,14 @@ export function usePopupCore(scope?: PopupScope) {
   // 放此处是为了不阻塞弹窗首屏（原先这些 await 串在 popupInit 之前，正是「加载中」停留的来源）。
   async function initAfterPaint(init: PopupInit) {
     if (disposed) return;
-    void loadTodos();
     if (init.agentPid != null) {
       void applyAgentResolved(init.agentKind, init.agentPid, undefined);
     }
     let modePushed = false;
 
+    if (isRemote.value) void loadTodos();
     // Register all post-paint listeners and secondary fetches concurrently instead of serially.
+    // Register `todos-updated` before reading the initial list so no edit is missed in between.
     const [
       offTodosOrBody,
       ,
@@ -3154,7 +3155,10 @@ export function usePopupCore(scope?: PopupScope) {
       hint,
     ] = await Promise.all([
       !isRemote.value
-        ? listen("todos-updated", () => { void loadTodos(); })
+        ? listen("todos-updated", () => { void loadTodos(); }).then((off) => {
+            if (!disposed) void loadTodos();
+            return off;
+          })
         : listen<{ requestId: string; status: "loading" | "ready" | "failed"; error?: string | null }>(
             "popup-body-state",
             ({ payload }) => {

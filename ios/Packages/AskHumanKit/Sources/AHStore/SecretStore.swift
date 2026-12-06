@@ -1,12 +1,27 @@
 import Foundation
 import Security
 
+/// Result of reading a secret so callers can distinguish a missing item from a transient Keychain error.
+public enum SecretReadResult: Sendable {
+    case found(Data)
+    case notFound
+    case failed(OSStatus)
+}
+
 /// Small key-value store for secrets: pairing keys, the broker password, the phone id.
 public protocol SecretStore: Sendable {
     func get(_ account: String) -> Data?
+    func getResult(_ account: String) -> SecretReadResult
     func set(_ data: Data, for account: String) throws
     func delete(_ account: String)
     func accounts(prefix: String) -> [String]
+}
+
+public extension SecretStore {
+    func getResult(_ account: String) -> SecretReadResult {
+        if let data = get(account) { return .found(data) }
+        return .notFound
+    }
 }
 
 public struct SecretStoreError: Error, CustomStringConvertible {
@@ -64,6 +79,11 @@ public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
     }
 
     public func get(_ account: String) -> Data? {
+        if case .found(let data) = getResult(account) { return data }
+        return nil
+    }
+
+    public func getResult(_ account: String) -> SecretReadResult {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -76,7 +96,13 @@ public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
             q[kSecMatchLimit as String] = kSecMatchLimitOne
             status = SecItemCopyMatching(q as CFDictionary, &out)
         }
-        return status == errSecSuccess ? out as? Data : nil
+        if status == errSecSuccess, let data = out as? Data {
+            return .found(data)
+        }
+        if status == errSecItemNotFound {
+            return .notFound
+        }
+        return .failed(status)
     }
 
     public func set(_ data: Data, for account: String) throws {

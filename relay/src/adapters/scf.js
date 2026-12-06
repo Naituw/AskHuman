@@ -98,10 +98,18 @@ function createApnsSender({
         return;
       }
       const s = entry.session;
-      const req = s.request({ ':method': 'POST', ':path': path, ...headers });
+      let req;
+      try {
+        req = s.request({ ':method': 'POST', ':path': path, ...headers });
+      } catch (e) {
+        destroySession(env, s);
+        reject(e);
+        return;
+      }
       const chunks = [];
       let status = 0;
       let apnsId = null;
+      let gotResponse = false;
       let settled = false;
       const fail = (err, dropSession) => {
         if (settled) return;
@@ -115,16 +123,21 @@ function createApnsSender({
         } catch {
           /* already closed */
         }
-        // Tear down the stalled session immediately so retries and concurrent pushes open a fresh one.
+        // Tear down only the stalled session used by this attempt so retries open a fresh one.
         fail(new Error('apns timeout'), true);
       });
       req.on('response', (h) => {
+        gotResponse = true;
         status = h[':status'];
         apnsId = h['apns-id'] || null;
       });
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
         if (settled) return;
+        if (!gotResponse) {
+          fail(new Error('apns stream ended without response'), true);
+          return;
+        }
         settled = true;
         entry.lastUsedAt = now();
         let reason = null;
@@ -137,6 +150,9 @@ function createApnsSender({
         }
         resolve({ status, reason, apnsId });
       });
+      req.on('close', () => {
+        if (!settled) fail(new Error('apns stream closed before completion'), true);
+      });
       req.on('error', (err) => fail(err, true));
       req.end(body);
     });
@@ -146,8 +162,8 @@ function createApnsSender({
     try {
       return await once(args);
     } catch {
-      const existing = sessions.get(args.env);
-      if (existing) destroySession(args.env, existing.session);
+      // The failed attempt already retired its own session; do not destroy a fresh replacement
+      // created by a concurrent retry.
       return once(args);
     }
   }

@@ -33,13 +33,15 @@ describe("the default request-page module", () => {
     const claim = (requestId: string) => ["popup_draft_claim", { requestId }];
     const todos = ["todos_list", { project: "/work/app" }];
     const resolved = (requestId: string) => ["popup_agent_resolved", { requestId }];
-    const postPaint = [todos, ["speech_available"], ["popup_update_state"], ["popup_setup_hint"]];
+    const postPaint = [["speech_available"], ["popup_setup_hint"]];
     expect(invoke.mock.calls).toEqual([
       ["popup_app_active"], ["popup_inbox_init"],
       init("n1"), init("n2"), init("q"),
       ...postPaint, ...postPaint, ...postPaint,
       cancelRead("n1", 1), cancelRead("n2", 1), cancelRead("q", 1),
+      ["popup_update_state"], ["popup_update_state"], ["popup_update_state"],
       claim("n1"), claim("n2"), claim("q"),
+      todos, todos, todos,
       resolved("n1"), resolved("n2"), resolved("q"),
       activate("n1"), activate("n2"), activate("q", ["n1", "n2", "q"]),
       cancelRead("n1", 2), cancelRead("n2", 2), cancelRead("q", 2),

@@ -428,6 +428,48 @@ test('a timed-out HTTP/2 stream destroys the stalled session and retries on a fr
   apns.close();
 });
 
+test('concurrent pushes on a stalled session all retry and share the single replacement session', async () => {
+  let sessionCount = 0;
+  const serverSessions = [];
+  const apns = http2.createServer();
+  apns.on('session', (session) => {
+    sessionCount += 1;
+    const id = sessionCount;
+    serverSessions.push(session);
+    session.on('stream', (stream, headers) => {
+      stream.on('data', () => {});
+      stream.on('end', () => {
+        if (id === 1) {
+          // Stall every concurrent stream on session 1 so one timeout tears down the shared session.
+          return;
+        }
+        stream.respond({ ':status': 200, 'apns-id': `${headers[':path']}-s${id}` });
+        stream.end();
+      });
+    });
+  });
+  apns.listen(0, '127.0.0.1');
+  await once(apns, 'listening');
+  const origin = `http://127.0.0.1:${apns.address().port}`;
+  const send = createApnsSender({ origins: { prod: origin, dev: origin }, timeoutMs: 120 });
+  const makeArgs = (n) => ({
+    env: 'prod',
+    path: `/3/device/dev${n}`,
+    headers: { 'apns-topic': TOPIC, authorization: 'bearer t' },
+    body: '{"aps":{}}',
+  });
+  const results = await Promise.all([send(makeArgs(1)), send(makeArgs(2)), send(makeArgs(3))]);
+  assert.deepEqual(
+    results.map((r) => r.status),
+    [200, 200, 200],
+  );
+  assert.equal(sessionCount, 2);
+
+  send.close();
+  for (const s of serverSessions) s.destroy();
+  apns.close();
+});
+
 test('server module is a plain http server', () => {
   assert.ok(createServer({ env: {}, log: () => {} }) instanceof http.Server);
 });

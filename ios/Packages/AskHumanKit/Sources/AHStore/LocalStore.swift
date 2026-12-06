@@ -64,6 +64,7 @@ public final class LocalStore: @unchecked Sendable {
     private var draftCache: [String: Draft] = [:]
     private var draftAbsentKeys: Set<String> = []
     private var draftExistingFiles: Set<String>?
+    private var draftGeneration: [String: UInt64] = [:]
     private var cachedHistory: [HistoryEntry]?
     private var cachedTrafficLedger: TrafficLedger?
 
@@ -136,9 +137,16 @@ public final class LocalStore: @unchecked Sendable {
             lock.unlock()
             return nil
         }
+        let genBeforeLoad = draftGeneration[key] ?? 0
         lock.unlock()
         let loaded = drafts.load(key)
         lock.lock()
+        // If a write or removal happened while reading from disk, keep the newer in-memory state.
+        if (draftGeneration[key] ?? 0) != genBeforeLoad {
+            let current = draftCache[key]
+            lock.unlock()
+            return current
+        }
         if let loaded {
             draftCache[key] = loaded
             draftAbsentKeys.remove(key)
@@ -150,20 +158,12 @@ public final class LocalStore: @unchecked Sendable {
     }
 
     public func saveDraft(_ draft: Draft, key: String) {
-        if draft.isEmpty {
-            removeDraft(key: key)
-            return
-        }
-        lock.lock()
-        draftCache[key] = draft
-        draftAbsentKeys.remove(key)
-        draftExistingFiles?.insert(draftFileName(key))
-        lock.unlock()
-        drafts.save(draft, key: key)
+        saveDraftInBackground(draft, key: key)
+        flushDrafts()
     }
 
     /// Updates the in-memory draft cache synchronously for immediate read-your-own-writes consistency,
-    /// then persists the atomic JSON file off the main thread.
+    /// then persists the atomic JSON file off the main thread in exact cache-mutation order.
     public func saveDraftInBackground(_ draft: Draft, key: String) {
         if draft.isEmpty {
             removeDraftInBackground(key: key)
@@ -173,33 +173,60 @@ public final class LocalStore: @unchecked Sendable {
         draftCache[key] = draft
         draftAbsentKeys.remove(key)
         draftExistingFiles?.insert(draftFileName(key))
-        lock.unlock()
-        ioQueue.async { [drafts] in
+        let gen = (draftGeneration[key] ?? 0) &+ 1
+        draftGeneration[key] = gen
+        // Enqueue while holding `lock` so serial ioQueue submission order matches cache mutation order.
+        ioQueue.async { [self, drafts] in
+            self.lock.lock()
+            let current = self.draftGeneration[key] == gen
+            self.lock.unlock()
+            guard current else { return }
             drafts.save(draft, key: key)
         }
+        lock.unlock()
     }
 
     public func removeDraft(key: String) {
-        lock.lock()
-        draftCache.removeValue(forKey: key)
-        draftAbsentKeys.insert(key)
-        draftExistingFiles?.remove(draftFileName(key))
-        lock.unlock()
-        drafts.remove(key)
-        try? FileManager.default.removeItem(at: draftFiles(key: key))
+        removeDraftInBackground(key: key)
+        flushDrafts()
     }
 
     public func removeDraftInBackground(key: String) {
+        let filesDir = draftFiles(key: key)
+        // Atomically move any existing attachment directory aside synchronously (O(1) rename) so
+        // asynchronous cleanup on `ioQueue` can never delete attachments created for a newer draft.
+        let trashedFilesDir: URL?
+        let trashCandidate = filesDir.deletingLastPathComponent()
+            .appendingPathComponent(".trash-\(UUID().uuidString)", isDirectory: true)
+        if (try? FileManager.default.moveItem(at: filesDir, to: trashCandidate)) != nil {
+            trashedFilesDir = trashCandidate
+        } else {
+            trashedFilesDir = nil
+        }
         lock.lock()
         draftCache.removeValue(forKey: key)
         draftAbsentKeys.insert(key)
         draftExistingFiles?.remove(draftFileName(key))
-        lock.unlock()
-        let filesDir = draftFiles(key: key)
-        ioQueue.async { [drafts] in
+        let gen = (draftGeneration[key] ?? 0) &+ 1
+        draftGeneration[key] = gen
+        // Enqueue while holding `lock` so removals execute strictly after any earlier queued saves,
+        // and skip JSON removal if a newer save superseded this removal.
+        ioQueue.async { [self, drafts] in
+            if let trashedFilesDir {
+                try? FileManager.default.removeItem(at: trashedFilesDir)
+            }
+            self.lock.lock()
+            let current = self.draftGeneration[key] == gen
+            self.lock.unlock()
+            guard current else { return }
             drafts.remove(key)
-            try? FileManager.default.removeItem(at: filesDir)
         }
+        lock.unlock()
+    }
+
+    /// Blocks until every previously enqueued background draft save or removal has finished on disk.
+    public func flushDrafts() {
+        ioQueue.sync {}
     }
 
     /// Directory for the attachments of a draft.

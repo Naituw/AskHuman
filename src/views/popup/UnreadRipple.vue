@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { rippleFrame, rippleRadius, unreadRipple } from "./unreadRipple";
+import { rippleFrame, rippleRadius } from "./unreadRipple";
 
 const props = defineProps<{ active: boolean }>();
 const circle = ref<HTMLElement | null>(null);
@@ -29,12 +29,19 @@ function stop() {
   if (circle.value) circle.value.style.opacity = "0";
 }
 
+let lastOpaquePercent = -1;
+
 function paint(now: number) {
   const state = rippleFrame(now - epoch, radius);
   const style = circle.value!.style;
-  // Animate only compositor-friendly transform and opacity; the gradient is fixed in measure().
   style.transform = `scale(${state.scale})`;
   style.opacity = String(state.opacity);
+  // Preserve the progress-dependent feather width while skipping redundant gradient writes.
+  const roundedOpaque = Math.round(state.opaquePercent * 10) / 10;
+  if (roundedOpaque !== lastOpaquePercent) {
+    lastOpaquePercent = roundedOpaque;
+    style.backgroundImage = `radial-gradient(circle closest-side, var(--inbox-ripple-color) 0%, var(--inbox-ripple-color) ${state.opaquePercent}%, transparent 100%)`;
+  }
   return state.sleepMs;
 }
 
@@ -69,11 +76,10 @@ function measure() {
   const x = point.left + point.width / 2 - bounds.left;
   const y = point.top + point.height / 2 - bounds.top;
   radius = rippleRadius(bounds.width, bounds.height, x, y);
-  const opaquePercent = Math.max(0, 100 * (1 - unreadRipple.featherPx / radius));
+  lastOpaquePercent = -1;
   Object.assign(circle.value.style, {
     width: `${radius * 2}px`, height: `${radius * 2}px`,
     left: `${x - radius}px`, top: `${y - radius}px`,
-    backgroundImage: `radial-gradient(circle closest-side, var(--inbox-ripple-color) 0%, var(--inbox-ripple-color) ${opaquePercent}%, transparent 100%)`,
   });
   if (running) paint(performance.now());
   sync();

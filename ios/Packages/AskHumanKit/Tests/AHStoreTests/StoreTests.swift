@@ -157,6 +157,61 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertFalse(draft.isEmpty)
     }
 
+    func testRapidBackgroundDraftSaveRemoveSavePreservesFinalStateAndAttachments() throws {
+        let key = "m/race"
+        let older = Draft(answers: [DraftAnswer(text: "older")])
+        let newer = Draft(answers: [DraftAnswer(text: "newer")])
+        store.saveDraftInBackground(older, key: key)
+        store.removeDraftInBackground(key: key)
+        let filesDir = store.draftFiles(key: key)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        let attachment = filesDir.appendingPathComponent("fresh.txt")
+        try Data("ok".utf8).write(to: attachment)
+        store.saveDraftInBackground(newer, key: key)
+        store.flushDrafts()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: attachment.path), "superseded removal must not delete newer attachments")
+        let reloaded = LocalStore(root: root)
+        XCTAssertEqual(reloaded.draft(key: key)?.answers.first?.text, "newer")
+
+        store.saveDraftInBackground(older, key: key)
+        store.removeDraft(key: key)
+        let reloadedAfterDelete = LocalStore(root: root)
+        XCTAssertNil(reloadedAfterDelete.draft(key: key), "synchronous removal must win over earlier queued save")
+    }
+
+    func testVaultDoesNotPinFallbackPhoneIdOnTransientKeychainFailure() {
+        final class FlakySecretStore: SecretStore, @unchecked Sendable {
+            private let lock = NSLock()
+            var failReads = true
+            var stored: Data
+            init(stored: Data) { self.stored = stored }
+            func get(_ account: String) -> Data? {
+                if case .found(let data) = getResult(account) { return data }
+                return nil
+            }
+            func getResult(_ account: String) -> SecretReadResult {
+                lock.lock(); defer { lock.unlock() }
+                if failReads { return .failed(errSecInteractionNotAllowed) }
+                return .found(stored)
+            }
+            func set(_ data: Data, for account: String) throws {
+                lock.lock(); defer { lock.unlock() }
+                stored = data
+            }
+            func delete(_ account: String) {}
+            func accounts(prefix: String) -> [String] { [] }
+        }
+        let realId = Bytes.newId()
+        let secrets = FlakySecretStore(stored: Data(realId.utf8))
+        let vault = Vault(secrets: secrets)
+        let fallback = vault.phoneId()
+        XCTAssertNotEqual(fallback, realId)
+        secrets.failReads = false
+        XCTAssertEqual(vault.phoneId(), realId, "once Keychain recovers, Vault must read and cache the real stored phone ID")
+        XCTAssertEqual(vault.phoneId(), realId)
+    }
+
     func testOutboxKeepsOrder() {
         let body = JSONValue.object(["a": .int(1)])
         store.saveOutbox(OutboxItem(clientMsgId: "b", macId: "m", kind: .answer, subject: "r", type: "answer.submit", body: body, createdAt: Date(timeIntervalSince1970: 20)))

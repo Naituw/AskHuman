@@ -84,7 +84,7 @@ struct RootView: View {
         // Keep the todo subscription in sync even when its hosted screen is offscreen.
         .onChange(of: store.tab, initial: true) { _, tab in store.todos.setVisible(tab == .todos) }
         .onChange(of: store.pendingCount) { _, count in push.updateBadge(count) }
-        .onChange(of: store.state.pairing?.stage) { _, stage in
+        .onChange(of: store.pairingSlice?.stage) { _, stage in
             // A pairing started from a notification-less state (a deep link in the future) opens the sheet.
             if stage != nil, !presentation.showPairing { presentation.showPairing = true }
         }
