@@ -258,7 +258,7 @@ fn open_read_only(path: &Path) -> Result<rusqlite::Connection, String> {
     Ok(conn)
 }
 
-fn title_expression(conn: &rusqlite::Connection) -> Result<&'static str, String> {
+fn has_name_column(conn: &rusqlite::Connection) -> Result<bool, String> {
     let columns: Vec<String> = conn
         .prepare("PRAGMA table_info(threads)")
         .map_err(|e| e.to_string())?
@@ -266,7 +266,11 @@ fn title_expression(conn: &rusqlite::Connection) -> Result<&'static str, String>
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    Ok(if columns.iter().any(|c| c == "name") {
+    Ok(columns.iter().any(|c| c == "name"))
+}
+
+fn title_expression(conn: &rusqlite::Connection) -> Result<&'static str, String> {
+    Ok(if has_name_column(conn)? {
         "COALESCE(NULLIF(TRIM(name),''),title,'')"
     } else {
         "COALESCE(title,'')"
@@ -287,6 +291,28 @@ pub(super) fn session_title(config: &Config, session_id: &str) -> Option<String>
     (!title.is_empty()).then(|| title.to_string())
 }
 
+/// Read only the manual rename column (`threads.name`) for an exact Codex session.
+/// Excludes `threads.title` (auto-generated title / first prompt) so async turn-1 title
+/// generation never clobbers an explicit title set by `AskHuman agents title`.
+pub(super) fn session_manual_title(config: &Config, session_id: &str) -> Option<String> {
+    let home = data_home(config);
+    if !home.is_absolute() || session_id.trim().is_empty() {
+        return None;
+    }
+    let conn = thread_database(&home).ok()?;
+    if !has_name_column(&conn).ok()? {
+        return None;
+    }
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT NULLIF(TRIM(name),'') FROM threads WHERE id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub(super) fn session_workspace(config: &Config, session_id: &str) -> Option<String> {
     let home = data_home(config);
     if !home.is_absolute() || session_id.trim().is_empty() {
@@ -303,15 +329,31 @@ pub(super) fn session_workspace(config: &Config, session_id: &str) -> Option<Str
 
 pub fn list(home: &Path) -> Result<Vec<SessionMeta>, String> {
     let conn = thread_database(home)?;
-    let title = title_expression(&conn)?;
-    let sql = format!("SELECT id, {title}, cwd FROM threads WHERE {DESKTOP_THREAD} ORDER BY updated_at DESC LIMIT 24");
+    let has_name = has_name_column(&conn)?;
+    let title = if has_name {
+        "COALESCE(NULLIF(TRIM(name),''),title,'')"
+    } else {
+        "COALESCE(title,'')"
+    };
+    let manual = if has_name {
+        "NULLIF(TRIM(name),'')"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
+        "SELECT id, {title}, {manual}, cwd FROM threads WHERE {DESKTOP_THREAD} ORDER BY updated_at DESC LIMIT 24"
+    );
     let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([], |r| {
+            let manual_title: Option<String> = r.get(2)?;
             Ok(SessionMeta {
                 id: r.get(0)?,
                 title: r.get(1)?,
-                cwd: r.get(2)?,
+                manual_title: manual_title
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                cwd: r.get(3)?,
             })
         })
         .map_err(|e| e.to_string())?;

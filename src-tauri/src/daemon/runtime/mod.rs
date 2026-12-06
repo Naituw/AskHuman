@@ -1429,11 +1429,33 @@ async fn serve(
                     .agents
                     .refresh_by_session_ids(&state.registry.in_flight_agent_session_ids());
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
-                let changed = state.agents.poll_liveness()
+                let mut changed = state.agents.poll_liveness()
                     | state.agents.ttl_sweep()
                     | state.agents.working_backstop_sweep(working_backstop_secs());
+                // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
+                let superseded = {
+                    let agents = state.agents.clone();
+                    let codex_config = state.config.lock().unwrap().codex_desktop.clone();
+                    tokio::task::spawn_blocking(move || {
+                        agents.reconcile_explicit_titles(&codex_config)
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                if !superseded.is_empty() {
+                    changed = true;
+                }
                 if changed {
                     state.agents.persist();
+                }
+                if !superseded.is_empty() {
+                    state.watch.notify.notify_one();
+                    for (kind, sid, new_title) in &superseded {
+                        inbox::notify_session_title_changed(&state, *kind, sid, Some(new_title));
+                        if let Some(gateway) = ios_gateway(&state) {
+                            gateway.refresh_agents_now(ios_agents::agent_key(*kind, sid));
+                        }
+                    }
                 }
                 // 插话队列兜底清理（spec agent-interject D2/D8）：不再活动的会话（漏 session-end /
                 // 进程死亡 / pid 轮换 / daemon 停机期间结束）清空其待送达条目、放行等待者。
@@ -3287,7 +3309,7 @@ async fn handle_set_session_title(
     let short: String = sid.chars().take(8).collect();
     if clear_title {
         let store_changed = crate::agents::session_titles::clear(kind, &sid);
-        let reg_changed = state.agents.set_explicit_title(kind, &sid, None);
+        let reg_changed = state.agents.set_explicit_title(kind, &sid, None, None);
         if reg_changed {
             state.agents.persist();
             broadcast_agents_state(state);
@@ -3306,10 +3328,28 @@ async fn handle_set_session_title(
         let Some(raw) = title else {
             return "skipped: empty title".into();
         };
-        let Some(clean) = crate::agents::session_titles::set(kind, &sid, raw) else {
+        let baseline = {
+            let sid_owned = sid.clone();
+            let codex_config = state.config.lock().unwrap().codex_desktop.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::agents::title::manual_native_title(kind, &sid_owned, &codex_config)
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let Some(entry) =
+            crate::agents::session_titles::set_with_baseline(kind, &sid, raw, baseline.as_deref())
+        else {
             return "skipped: empty title".into();
         };
-        let reg_changed = state.agents.set_explicit_title(kind, &sid, Some(&clean));
+        let clean = entry.title;
+        let reg_changed = state.agents.set_explicit_title(
+            kind,
+            &sid,
+            Some(&clean),
+            entry.baseline_native_title.as_deref(),
+        );
         if reg_changed {
             state.agents.persist();
             broadcast_agents_state(state);
@@ -6922,6 +6962,141 @@ mod tests {
             assert_eq!(
                 crate::agents::session_titles::get(AgentKind::Antigravity, sid),
                 None
+            );
+        });
+    }
+
+    #[test]
+    fn codex_last_writer_wins_across_explicit_title_and_sqlite_manual_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let codex_home = dir.path().join("codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, name TEXT, cwd TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        let sid = "codex-session-lww";
+        db.execute(
+            "INSERT INTO threads (id, title, name, cwd) VALUES (?1, 'First prompt', NULL, '/repo')",
+            [sid],
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = super::test_state(dir.path());
+        state.config.lock().unwrap().codex_desktop.codex_home =
+            codex_home.to_string_lossy().into_owned();
+        state.agents.apply_event(
+            AgentKind::Codex,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            None,
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let codex_cfg = state.config.lock().unwrap().codex_desktop.clone();
+
+            // 1. Agent sets explicit title while threads.name is NULL -> baseline is None.
+            let res = rt.block_on(super::handle_set_session_title(
+                &state,
+                "codex",
+                sid,
+                None,
+                None,
+                Some("Task 1"),
+                false,
+            ));
+            assert!(res.contains("Task 1"));
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
+            assert_eq!(entry.title, "Task 1");
+            assert_eq!(entry.baseline_native_title, None);
+
+            // 2. Async Codex auto-generated threads.title must NOT supersede Task 1.
+            db.execute(
+                "UPDATE threads SET title = 'Auto generated summary' WHERE id = ?1",
+                [sid],
+            )
+            .unwrap();
+            assert!(state
+                .agents
+                .reconcile_explicit_titles(&codex_cfg)
+                .is_empty());
+            assert_eq!(
+                state
+                    .agents
+                    .cached_session_title(AgentKind::Codex, sid)
+                    .as_deref(),
+                Some("Task 1")
+            );
+
+            // 3. User manually renames in Codex (threads.name) -> supersedes Task 1 and clears store.
+            db.execute(
+                "UPDATE threads SET name = 'My Manual Title' WHERE id = ?1",
+                [sid],
+            )
+            .unwrap();
+            let superseded = state.agents.reconcile_explicit_titles(&codex_cfg);
+            assert_eq!(
+                superseded,
+                vec![(AgentKind::Codex, sid.into(), "My Manual Title".into())]
+            );
+            assert_eq!(
+                crate::agents::session_titles::get_entry(AgentKind::Codex, sid),
+                None
+            );
+            assert_eq!(
+                state
+                    .agents
+                    .cached_session_title(AgentKind::Codex, sid)
+                    .as_deref(),
+                Some("My Manual Title")
+            );
+
+            // 4. Agent switches to Task 2 -> snapshots baseline = Some("My Manual Title").
+            let res = rt.block_on(super::handle_set_session_title(
+                &state,
+                "codex",
+                sid,
+                None,
+                None,
+                Some("Task 2"),
+                false,
+            ));
+            assert!(res.contains("Task 2"));
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Codex, sid).unwrap();
+            assert_eq!(entry.title, "Task 2");
+            assert_eq!(
+                entry.baseline_native_title.as_deref(),
+                Some("My Manual Title")
+            );
+            // Unchanged manual title must NOT override Task 2.
+            assert!(state
+                .agents
+                .reconcile_explicit_titles(&codex_cfg)
+                .is_empty());
+
+            // 5. User renames a second time -> supersedes Task 2.
+            db.execute(
+                "UPDATE threads SET name = 'My Second Manual Title' WHERE id = ?1",
+                [sid],
+            )
+            .unwrap();
+            let superseded = state.agents.reconcile_explicit_titles(&codex_cfg);
+            assert_eq!(
+                superseded,
+                vec![(
+                    AgentKind::Codex,
+                    sid.into(),
+                    "My Second Manual Title".into()
+                )]
             );
         });
     }
