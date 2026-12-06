@@ -148,7 +148,7 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
             let _ = window.emit("popup-preview-copy-path", target);
         }
         "open" => {
-            let _ = crate::commands::open_path(file.path.clone());
+            let _ = crate::commands::open_path(window, file.path, Some(request_id.to_string()));
         }
         "reveal" => {
             let path = file.path.clone();
