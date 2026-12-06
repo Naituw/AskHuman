@@ -36,6 +36,14 @@ extension TestMac {
         lock.withLock { agentsRev += 1 }
     }
 
+    /// Updates an Agent on the Mac without sending a delta to the phone.
+    func setAgentSilently(_ view: AgentView) {
+        lock.withLock {
+            agents[view.key] = view
+            agentsRev += 1
+        }
+    }
+
     func sendFollowEvent(_ event: FollowEvent) async {
         for phone in pairedPhones { await sendDown(event, to: phone) }
     }

@@ -903,7 +903,10 @@ public final class AppStore {
     public func nextPending(after id: String?) -> InboxItem? {
         let finishedPage = id.flatMap { noteVisit(for: $0) }
         let candidates = state.inbox.filter { !(finishedPage?.contains($0.id) ?? ($0.id == id)) && ($0.state == .pending || $0.noteReplyRejection != nil) }
-        return candidates.first(where: \.unread) ?? candidates.first
+        let oldestUnread = candidates.filter(\.unread).min {
+            ($0.summary.createdAt, $0.id) < ($1.summary.createdAt, $1.id)
+        }
+        return oldestUnread ?? candidates.first
     }
 
     private func beginRequestNavigation(filter: InboxFilter, current: String) {
