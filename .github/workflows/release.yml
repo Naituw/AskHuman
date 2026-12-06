@@ -1,7 +1,8 @@
 name: release
 
 # 由 tag 触发：编译 4 平台二进制 → 发布 npm（主包 + 平台子包）→ 创建 GitHub Release。
-# 前置条件：仓库 Secrets 配置 NPM_TOKEN（npmjs automation token）。
+# 前置条件：npmjs.com 上 5 个包（askhuman 与 @humaninloop/*）已绑定 GitHub Actions Trusted Publisher
+# （Owner: Naituw, Repo: AskHuman, Workflow: release.yml, Allow npm publish），通过 OIDC 无密钥发布，无需 NPM_TOKEN。
 # macOS 二进制用 Developer ID 签名（钥匙串密钥读取免弹框），需额外 Secrets：
 #   MACOS_CERT_P12_BASE64   Developer ID Application 证书（含私钥）的 .p12 经 base64
 #   MACOS_CERT_PASSWORD     导出 .p12 时设置的密码
@@ -23,7 +24,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   todo-sync-helper:
@@ -235,16 +236,21 @@ jobs:
     needs: build
     if: github.event_name == 'push' || github.event.inputs.verify_only == 'false'
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
           lfs: true # 与 build 保持一致；图标走 LFS
           fetch-depth: 0 # git-cliff 需要完整历史与全部 tag 才能生成区间更新日志
 
+      # Node 24 ships npm >= 11.5.1 required for OIDC Trusted Publishing.
+      # Do NOT pass `registry-url`: setup-node would write an empty `_authToken=${NODE_AUTH_TOKEN}`
+      # line into .npmrc, which makes npm skip OIDC exchange when no token is set.
       - uses: actions/setup-node@v6
         with:
-          node-version: 20
-          registry-url: "https://registry.npmjs.org"
+          node-version: 24
 
       - name: Install git-cliff
         uses: taiki-e/install-action@v2
@@ -291,11 +297,18 @@ jobs:
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           ls -la release-assets
 
-      - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish to npm (OIDC Trusted Publishing)
         run: |
           set -euo pipefail
+          NPM_VER=$(npm --version)
+          echo "npm version: $NPM_VER"
+          node -e '
+            const [M, m, p] = process.argv[1].split(".").map(Number);
+            if (M < 11 || (M === 11 && (m < 5 || (m === 5 && p < 1)))) {
+              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
+            }
+          ' "$NPM_VER"
           NPM_TAG="latest"
           case "$VERSION" in *-*) NPM_TAG="next";; esac
           echo "publishing with dist-tag: $NPM_TAG"

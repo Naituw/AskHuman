@@ -552,7 +552,7 @@ Versions across the repo are kept in sync by `scripts/bump-version.mjs` (writes 
 6. Verify the result. The Release is not a draft and has the four archives plus `SHA256SUMS` (check them), and its body is the notes you wrote. `npm view askhuman version dist-tags` shows the new version as `latest`. The macOS binary from the archive passes `codesign --verify --strict` and reports the new version. A fresh `npm install` can answer 404 for several minutes after publishing (registry and CDN caching): wait instead of republishing.
 7. Record the release (flow, run links, what was not verified) in the relevant plan, update `docs/PROGRESS.md`, and push the record with `[skip ci]`.
 
-> Prerequisite: set `NPM_TOKEN` (an npmjs automation token) under the repo's Settings → Secrets. Pre-release versions (e.g. `0.2.0-rc.1`) are published under the npm dist-tag `next` and marked as a GitHub pre-release.
+> Prerequisite: all five npm packages (`askhuman`, `@humaninloop/darwin-arm64`, `@humaninloop/darwin-x64`, `@humaninloop/win32-x64`, `@humaninloop/linux-x64`) must be linked on npmjs.com to GitHub Actions Trusted Publisher (`Naituw/AskHuman`, workflow `release.yml`, `Allow npm publish` enabled, `Environment name` blank). Publishing uses GitHub OIDC (`id-token: write` on the `publish` job with Node 24 / npm ≥ 11.5.1) — no `NPM_TOKEN` secret is required. Pre-release versions (e.g. `0.2.0-rc.1`) are published under the npm dist-tag `next` and marked as a GitHub pre-release.
 
 The release architecture and channel-degradation design are documented in [`docs/plans/release-and-channel-degradation.md`](./plans/release-and-channel-degradation.md).
 
