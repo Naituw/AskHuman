@@ -604,8 +604,21 @@ fn parse_ask_decision(stdout: &str, todos: &[crate::todos::TodoEntry]) -> StopDe
         .iter()
         .any(|index| index.as_u64() == Some(continue_index))
         || instruction.is_some()
+        || !files.is_empty()
     {
-        StopDecision::Continue(instruction)
+        let combined = if files.is_empty() {
+            instruction
+        } else {
+            let base = instruction.as_deref().unwrap_or("");
+            let formatted =
+                crate::integrations::agent_launch::task_with_attachments(base, &files, &[]);
+            Some(if instruction.is_none() {
+                formatted.trim_start().to_string()
+            } else {
+                formatted
+            })
+        };
+        StopDecision::Continue(combined)
     } else {
         StopDecision::End
     }
@@ -1077,6 +1090,58 @@ mod tests {
             ),
             StopDecision::End
         );
+    }
+
+    #[test]
+    fn stop_card_preserves_attachments_for_file_only_and_free_text_continuations() {
+        let file =
+            std::env::temp_dir().join(format!("askhuman-stop-attach-{}.txt", std::process::id()));
+        std::fs::write(&file, "attachment").unwrap();
+        let path = file.to_string_lossy().to_string();
+        let files_json = serde_json::to_string(std::slice::from_ref(&path)).unwrap();
+        let quoted_path = serde_json::to_string(&path).unwrap();
+
+        // Attachment-only reply continues instead of ending the turn.
+        let file_only = format!(r#"{{"action":"answer","answers":[{{"files":{files_json}}}]}}"#);
+        match parse_ask_decision(&file_only, &[]) {
+            StopDecision::Continue(Some(text)) => {
+                assert!(text.starts_with("Attachments (local file paths):"));
+                assert!(text.contains(&quoted_path));
+            }
+            other => panic!("unexpected file-only decision: {other:?}"),
+        }
+
+        // Free text + attachment keeps both the instruction and the file path.
+        let text_and_file = format!(
+            r#"{{"action":"answer","answers":[{{"user_input":"检查这个文件","files":{files_json}}}]}}"#
+        );
+        match parse_ask_decision(&text_and_file, &[]) {
+            StopDecision::Continue(Some(text)) => {
+                assert!(text.starts_with("检查这个文件\n\nAttachments (local file paths):"));
+                assert!(text.contains(&quoted_path));
+            }
+            other => panic!("unexpected text+file decision: {other:?}"),
+        }
+
+        // Selecting "Continue" + attachment delivers the attachment instead of bare Continue(None).
+        let continue_and_file = format!(
+            r#"{{"action":"answer","answers":[{{"selected_indices":[0],"files":{files_json}}}]}}"#
+        );
+        match parse_ask_decision(&continue_and_file, &[]) {
+            StopDecision::Continue(Some(text)) => {
+                assert!(text.starts_with("Attachments (local file paths):"));
+                assert!(text.contains(&quoted_path));
+            }
+            other => panic!("unexpected continue+file decision: {other:?}"),
+        }
+
+        // Choosing "End conversation" still wins over attachments per spec D5.
+        let end_and_file = format!(
+            r#"{{"action":"answer","answers":[{{"selected_indices":[1],"files":{files_json}}}]}}"#
+        );
+        assert_eq!(parse_ask_decision(&end_and_file, &[]), StopDecision::End);
+
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

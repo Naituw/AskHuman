@@ -125,9 +125,10 @@ Interject 是「打断进行中」的纠偏语义，不适合），希望：
 | 选中一个或多个待办 chip（可附自由文本补充） | 全部待办原文按列表顺序用空行拼接，补充在后 | ✅ 全部按 id 原子出队 |
 | 混选建议与待办 | 建议保留在 `[selected_options]`，全部待办原文与补充在 `[user_input]`，附件快照逐条保留 | ✅ 选中的待办按 id 出队 |
 | 只填自由文本 | 执行该文本（全新指令） | 不出队 |
-| 选「结束本轮」且无文本 | 同意结束：agent 输出结束 marker 后自然停止 | 不出队 |
+| 选「结束本轮」且无文本、无附注、无附件 | 同意结束：agent 输出结束 marker 后自然停止 | 不出队 |
 | 选「结束本轮」但填了文本 | **视为继续**：文本是新指令（有话说＝还没完，与 Stop 卡「纯文字=继续」一致） | 不出队 |
 | 选「结束本轮」（或什么都没选）但写了**附注** | **不批准结束**：只把附注交给 Agent（输出只有 `[user_annotations]` 区块，另有附件时 `[files]` 在前），它回应附注后再次调用 whats-next（消息附注 D5，`docs/specs/message-annotations.md`；同一条「有话说＝还没完」的道理，误结束的代价比多问一轮大）。内部是 `WhatsNextReply::NotesOnly`，没有「结束本轮」那行 | 不出队 |
+| 选「结束本轮」（或什么都没选）但附带了**附件**（图片/文件，无文字/附注） | **不批准结束、也不视为取消**：只把附件路径以 `[files]` 区块交给 Agent（内部是 `WhatsNextReply::FilesOnly`，没有「结束本轮」那行），Agent 读取处理后再次调用 whats-next | 不出队 |
 | 选了建议 / 待办 / 填了文本，同时写了**附注** | 照上面各行派活，附注作为 `[user_annotations]` 区块追加在其余区块（含 `[files]`）之后一并送达 | 按各行 |
 | 取消 / 关窗 / 超时 | 沿用普通 Ask 取消语义（`[status]` 指示继续询问） | 不出队 |
 
@@ -148,7 +149,7 @@ whats-next 是固定题目，输出直接复用普通 Ask 的区块词汇，agen
   固定英文结束句已废除；agent 据 rules 语义（「returned that I approved ending the
   turn」）判断可结束，随后按既有 marker 行输出 `[user_confirmed_end_turn]`。
 - 取消 / 超时 → 沿用现有 `[status]` 区块语义（指示继续询问）。
-- 附件照旧按 `[files]` 附后；MCP `whats_next` 工具返回同一文本。
+- 附件照旧按 `[files]` 附后；MCP `whats_next` 工具返回同一文本，并与 `ask` 一致将 `[files]` 中的图片读回为 `ImageContent`。只有附件、没有派活也没有准许结束时只输出 `[files]` 区块，不批准结束。
 - 附注（用户在 Message 里选字写的批注，`docs/specs/message-annotations.md`）：作为 `[user_annotations]` 区块追加在最后（`[files]` 之后）；只有附注、没有派活也没有准许结束时只输出这个区块，Agent 应回应附注后再次 `--whats-next`。MCP `whats_next` 的描述里写明「只有 `[user_annotations]` 的回复不批准结束」。
 - `--agent-help` 只说用法与语义（用户会给出下一个任务或确认结束），**不描述输出结构**
   （第 19 轮定案：与 Ask 同语义故无需另行说明；`--stdin` 报告写法仍在 help，rules 里

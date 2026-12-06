@@ -712,22 +712,7 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
             return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
         }
 
-        let mut tool_result = CallToolResult::success(vec![ContentBlock::text(text.to_string())]);
-        // 把人类附带的图片直接读回为 ImageContent（非图片文件仅以路径出现在 `[files]` 区块中）。
-        for (path, mime) in image_files(text) {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                    tool_result
-                        .content
-                        .push(ContentBlock::image(b64, mime.to_string()));
-                }
-                // 读不到就跳过；路径仍在 `[files]` 区块中可供模型参考。
-                Err(_) => continue,
-            }
-        }
-
-        Ok(tool_result)
+        Ok(text_result_with_images(text))
     }
 
     /// End-of-task handoff for requesting a separate next task.
@@ -737,8 +722,9 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
 this only after the current task is fully complete and before ending; use `ask` for any question, \
 decision, or next step within the current task. Optionally pass `message` with a completion report \
 and `files` with report documents. The human replies with the next task (start it immediately), or \
-approves ending the turn — only then may you end it. A reply holding only `[user_annotations]` (the \
-human's notes on your report) does not approve ending: answer the notes, then call this again. \
+approves ending the turn — only then may you end it. A reply holding only `[user_annotations]` or \
+`[files]` (the human's notes or attachments) does not approve ending: handle them, then call this \
+again. Images the human attaches are also returned as image content. \
 Cursor has one user-enabled exception: an automatic status receipt beginning with \
 `[cursor_away_report_saved]` from ask or whats_next authorizes ending immediately without another handoff.",
         annotations(destructive_hint = false, open_world_hint = false)
@@ -797,9 +783,7 @@ Cursor has one user-enabled exception: an automatic status receipt beginning wit
             };
             return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
         }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            text.to_string(),
-        )]))
+        Ok(text_result_with_images(text))
     }
 
     /// Recover recent completed AskHuman exchange(s) for the current Agent session.
@@ -1612,6 +1596,25 @@ fn image_files(text: &str) -> Vec<(PathBuf, &'static str)> {
         .into_iter()
         .filter_map(|path| image_mime(&path).map(|mime| (path, mime)))
         .collect()
+}
+
+/// Build an MCP text result and attach any readable images referenced in `[files]` blocks.
+fn text_result_with_images(text: &str) -> CallToolResult {
+    let mut tool_result = CallToolResult::success(vec![ContentBlock::text(text.to_string())]);
+    // Non-image files remain as paths in the `[files]` block; images are also inlined as ImageContent.
+    for (path, mime) in image_files(text) {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                tool_result
+                    .content
+                    .push(ContentBlock::image(b64, mime.to_string()));
+            }
+            // Skip unreadable files; the path stays in `[files]` for the model.
+            Err(_) => continue,
+        }
+    }
+    tool_result
 }
 
 /// 按扩展名判断图片 MIME；非图片返回 `None`。
@@ -3110,5 +3113,100 @@ mod tests {
         assert_eq!(imgs.len(), 2);
         assert_eq!(imgs[0].1, "image/png");
         assert_eq!(imgs[1].1, "image/jpeg");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn whats_next_inlines_attached_images_like_ask() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let image_path = dir.path().join("shot.png");
+        let image_bytes = b"\x89PNG\r\n\x1a\nfake";
+        std::fs::write(&image_path, image_bytes)?;
+        let note_path = dir.path().join("notes.txt");
+        std::fs::write(&note_path, "plain")?;
+
+        let executable = dir.path().join("AskHuman");
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '[files]\\n{}\\n{}\\n'\n",
+                image_path.display(),
+                note_path.display()
+            ),
+        )?;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+
+        let mut server = AskServer::new();
+        server.executable = Ok(executable);
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            server.serve(server_transport).await?.waiting().await?;
+            anyhow::Ok(())
+        });
+        let (read, mut write) = tokio::io::split(client_transport);
+        let mut reader = BufReader::new(read);
+        send_json(
+            &mut write,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "clientInfo": { "name": "whats-next-img-test", "version": "0" }
+                }
+            }),
+        )
+        .await;
+        assert!(read_response(&mut reader, 1).await.get("result").is_some());
+        send_json(
+            &mut write,
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )
+        .await;
+
+        send_json(
+            &mut write,
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "whats_next",
+                    "arguments": { "message": "done" }
+                }
+            }),
+        )
+        .await;
+        let response = read_response(&mut reader, 2).await;
+        assert_ne!(response.pointer("/result/isError"), Some(&json!(true)));
+        let content = response
+            .pointer("/result/content")
+            .and_then(Value::as_array)
+            .expect("content array");
+        assert_eq!(
+            content.len(),
+            2,
+            "expected text + one inlined image: {response}"
+        );
+        assert_eq!(
+            content[0].get("text"),
+            Some(&json!(format!(
+                "[files]\n{}\n{}",
+                image_path.display(),
+                note_path.display()
+            )))
+        );
+        assert_eq!(content[1].get("type"), Some(&json!("image")));
+        assert_eq!(content[1].get("mimeType"), Some(&json!("image/png")));
+        assert_eq!(
+            content[1].get("data"),
+            Some(&json!(
+                base64::engine::general_purpose::STANDARD.encode(image_bytes)
+            ))
+        );
+
+        drop(write);
+        drop(reader);
+        server_task.await??;
+        Ok(())
     }
 }

@@ -274,6 +274,9 @@ pub enum WhatsNextReply {
     /// `message-annotations` D5): the end is not approved, the Agent only gets the notes (and any
     /// files) to answer, then asks again.
     NotesOnly,
+    /// Attachments sent without a task choice or free text (or together with the end option):
+    /// like `NotesOnly`, the end is not approved and only `[files]` is delivered.
+    FilesOnly,
     /// 未作答 / 取消：沿用普通 Ask 取消语义（`[status]` 指示继续询问）。
     Cancelled,
 }
@@ -281,18 +284,27 @@ pub enum WhatsNextReply {
 /// whats-next 提交映射（纯函数，spec todo-whats-next D2/D3）。
 ///
 /// Todo choices become their raw task texts; caller suggestions preserve ordinary Ask option/input
-/// blocks. The final end option approves ending only when no task or free text was submitted.
+/// blocks. The final end option approves ending only when no task, free text, note, or attachment
+/// was submitted.
 /// 出队不在此处：赢家回答的待办 id 由 `todos::ids_to_dequeue` 统一收集、Coordinator 出队。
 ///
-/// Notes on the message change one thing: an end approval (or an empty submission) that carries
-/// them becomes [`WhatsNextReply::NotesOnly`] — having something to say means the turn is not done.
+/// Notes or attachments on a Send submission override an end approval or empty submission so the
+/// turn is not ended or treated as cancelled — having something to share means the turn is not done.
 pub fn whats_next_reply(request: &AskRequest, result: &ChannelResult) -> WhatsNextReply {
     let reply = whats_next_task_or_end(request, result);
     let has_notes = result.action == ChannelAction::Send
         && (!result.annotations.is_empty() || !result.interjections.is_empty());
+    let has_attachments = result.action == ChannelAction::Send
+        && result
+            .answers
+            .iter()
+            .any(|answer| !answer.images.is_empty() || !answer.files.is_empty());
     match reply {
         WhatsNextReply::End(_) | WhatsNextReply::Cancelled if has_notes => {
             WhatsNextReply::NotesOnly
+        }
+        WhatsNextReply::End(_) | WhatsNextReply::Cancelled if has_attachments => {
+            WhatsNextReply::FilesOnly
         }
         other => other,
     }
@@ -371,7 +383,7 @@ pub fn whats_next_output(
             user_input,
         } => send_output(lang, options, user_input.as_deref(), &[], &[]),
         WhatsNextReply::End(text) => format!("{}\n{}", MARKER_SELECTED_OPTIONS, text),
-        WhatsNextReply::NotesOnly => String::new(),
+        WhatsNextReply::NotesOnly | WhatsNextReply::FilesOnly => String::new(),
         WhatsNextReply::Cancelled => return cancel_output(lang),
     };
     let mut sections: Vec<String> = Vec::new();
@@ -1390,6 +1402,63 @@ mod tests {
         assert_eq!(reply, WhatsNextReply::Cancelled);
         assert!(
             whats_next_output(&reply, &[], &two_notes(), &[], Lang::En).starts_with("[status]\n")
+        );
+    }
+
+    #[test]
+    fn whats_next_files_or_images_only_and_end_with_files_do_not_cancel_or_end() {
+        // File-only submission must deliver [files] instead of being treated as Cancelled.
+        let mut files_only = wn_result(&[], None);
+        files_only.answers[0].files = vec!["/Users/wutian/Downloads/X.imazingapp".into()];
+        let reply = whats_next_reply(&wn_request(), &files_only);
+        assert_eq!(reply, WhatsNextReply::FilesOnly);
+        assert_eq!(
+            whats_next_output(
+                &reply,
+                &s(&["/Users/wutian/Downloads/X.imazingapp"]),
+                &[],
+                &[],
+                Lang::En
+            ),
+            "[files]\n/Users/wutian/Downloads/X.imazingapp"
+        );
+
+        // Image-only submission behaves the same way.
+        let mut image_only = wn_result(&[], None);
+        image_only.answers[0].images = vec![crate::models::ImageAttachment {
+            data: "ZmFrZQ==".into(),
+            media_type: "image/png".into(),
+            filename: Some("shot.png".into()),
+        }];
+        assert_eq!(
+            whats_next_reply(&wn_request(), &image_only),
+            WhatsNextReply::FilesOnly
+        );
+
+        // Selecting "End this turn" while attaching a file withholds end approval.
+        let mut end_with_file = wn_result(&["End this turn"], None);
+        end_with_file.answers[0].files = vec!["/tmp/report.pdf".into()];
+        let end_reply = whats_next_reply(&wn_request(), &end_with_file);
+        assert_eq!(end_reply, WhatsNextReply::FilesOnly);
+        assert_eq!(
+            whats_next_output(&end_reply, &s(&["/tmp/report.pdf"]), &[], &[], Lang::En),
+            "[files]\n/tmp/report.pdf"
+        );
+
+        // Explicit cancel still discards files.
+        let mut cancelled_with_file = files_only;
+        cancelled_with_file.action = ChannelAction::Cancel;
+        let cancel_reply = whats_next_reply(&wn_request(), &cancelled_with_file);
+        assert_eq!(cancel_reply, WhatsNextReply::Cancelled);
+        assert_eq!(
+            whats_next_output(
+                &cancel_reply,
+                &s(&["/Users/wutian/Downloads/X.imazingapp"]),
+                &[],
+                &[],
+                Lang::En
+            ),
+            cancel_output(Lang::En)
         );
     }
 }
