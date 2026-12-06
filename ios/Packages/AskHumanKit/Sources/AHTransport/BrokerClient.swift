@@ -40,10 +40,11 @@ public struct BrokerConnectParams: Sendable, Equatable {
     public var keepAliveSecs: UInt16
     public var connectTimeout: TimeInterval
     public var will: BrokerWill?
+    public var attemptId: UInt64
 
     public init(
         clientId: String, username: String, password: String, keepAliveSecs: UInt16 = 30,
-        connectTimeout: TimeInterval = 8, will: BrokerWill? = nil
+        connectTimeout: TimeInterval = 8, will: BrokerWill? = nil, attemptId: UInt64 = 0
     ) {
         self.clientId = clientId
         self.username = username
@@ -51,13 +52,14 @@ public struct BrokerConnectParams: Sendable, Equatable {
         self.keepAliveSecs = keepAliveSecs
         self.connectTimeout = connectTimeout
         self.will = will
+        self.attemptId = attemptId
     }
 }
 
 public enum BrokerEvent: Sendable, Equatable {
-    case connected(via: BrokerEndpoint.Kind)
+    case connected(via: BrokerEndpoint.Kind, attempt: UInt64 = 0)
     /// The link is down. `requested` is true when `disconnect()` caused it.
-    case disconnected(reason: String, authFailed: Bool, requested: Bool)
+    case disconnected(reason: String, authFailed: Bool, requested: Bool, attempt: UInt64 = 0)
     /// Result of a `subscribe` call (the SUBACK).
     case subscribed(topics: [String], failed: [String])
     case message(topic: String, payload: Data, retained: Bool)

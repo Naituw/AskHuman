@@ -87,4 +87,13 @@ describe("lazy locale loader", () => {
     expect(isPopupRoute("settings")).toBe(false);
     expect(isPopupRoute("history")).toBe(false);
   });
+
+  it("includes ComposerAttachments keys in both popup catalogs", async () => {
+    const ctrl = createLocaleController();
+    expect(ctrl.i18n.global.t("popup.removeAttachment")).toBe("Remove attachment");
+    expect(ctrl.i18n.global.t("popup.attachmentUnavailable")).toBe("Source file is unavailable");
+    await ctrl.ensureLocaleReady("popup", "zh");
+    expect(ctrl.i18n.global.t("popup.removeAttachment")).toBe("移除附件");
+    expect(ctrl.i18n.global.t("popup.attachmentUnavailable")).toBe("源文件已不可用");
+  });
 });

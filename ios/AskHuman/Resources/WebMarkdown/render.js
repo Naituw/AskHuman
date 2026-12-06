@@ -277,9 +277,15 @@
   // ---- height ----
   var content = null;
   var lastHeight = 0;
+  var activeLease = 0;
+  var activeRev = 0;
 
   function measure() {
     return Math.ceil(content.getBoundingClientRect().height);
+  }
+
+  function heightPayload(height) {
+    return activeLease || activeRev ? { height: height, lease: activeLease, rev: activeRev } : height;
   }
 
   function reportHeight() {
@@ -287,7 +293,7 @@
     var height = measure();
     if (height !== lastHeight) {
       lastHeight = height;
-      post('height', height);
+      post('height', heightPayload(height));
     }
   }
 
@@ -393,7 +399,7 @@
     requestAnimationFrame(function () {
       if (token !== generation || drawing > 0) return;
       lastHeight = measure();
-      post('rendered', lastHeight);
+      post('rendered', heightPayload(lastHeight));
     });
   }
 
@@ -454,8 +460,16 @@
     render: function (source, options) {
       try {
         options = options || {};
+        activeLease = typeof options.lease === 'number' ? options.lease : 0;
+        activeRev = typeof options.rev === 'number' ? options.rev : 0;
         lastSource = source;
-        lastOptions = options;
+        // Exclude notes/pending from theme-redraw options so notes.js keeps its live annotations.
+        lastOptions = {
+          strings: options.strings,
+          blockLimit: options.blockLimit,
+          lease: activeLease,
+          rev: activeRev
+        };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
         generation += 1;
@@ -475,7 +489,7 @@
           // paying a second nested requestAnimationFrame latency.
           if (drawing === 0) {
             lastHeight = measure();
-            post('rendered', lastHeight);
+            post('rendered', heightPayload(lastHeight));
           }
         });
       } catch (error) {
@@ -487,6 +501,8 @@
       generation += 1;
       drawing = 0;
       lastHeight = -1;
+      activeLease = 0;
+      activeRev = 0;
       lastSource = null;
       lastOptions = null;
       fitters.forEach(function (ro) { ro.disconnect(); });

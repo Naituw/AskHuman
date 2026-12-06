@@ -61,11 +61,15 @@ extension PhoneEngine {
                     if let inlined = inlineById[summary.id] {
                         runtime.cached.view = inlined
                         runtime.cached.model = CachedRequest.currentModel
+                        runtime.cached.acked = false
                         dirty = true
                         inlineAckKeys.append(key)
                     } else {
                         fetch.append(summary.id)
                     }
+                } else if !runtime.cached.acked {
+                    // Valid body is already cached, but its receipt has not been published yet.
+                    inlineAckKeys.append(key)
                 }
                 requests[key] = runtime
                 if dirty { store.saveRequest(runtime.cached) }
@@ -331,11 +335,16 @@ extension PhoneEngine {
 
     /// Tells the Mac the request is stored on the phone (so no push is needed).
     func acknowledge(_ key: String) async {
-        guard var runtime = requests[key], !runtime.cached.acked else { return }
-        runtime.cached.acked = true
-        requests[key] = runtime
+        guard let runtime = requests[key], !runtime.cached.acked else { return }
+        let requestId = runtime.cached.requestId
+        let macId = runtime.cached.macId
+        let expectedHash = runtime.cached.view?.contentHash
+        guard await send(RequestAck(requestId: requestId), to: macId) else { return }
+        // Persist acked only after publication succeeds so dropped reconnects retry the receipt.
+        guard var live = requests[key], !live.cached.acked, live.cached.view?.contentHash == expectedHash else { return }
+        live.cached.acked = true
+        requests[key] = live
         persistRequest(key)
-        await send(RequestAck(requestId: runtime.cached.requestId), to: runtime.cached.macId)
     }
 
     func persistRequest(_ key: String) {

@@ -536,6 +536,7 @@ impl Inbox {
     /// End the host process. A draft still being kept holds it for at most `DRAFT_SETTLE`;
     /// with none, it ends at once, as it always did (spec `popup-draft-on-cancel` D5).
     fn exit(&self, app: &AppHandle) {
+        super::popup_size::flush_pending_geometry();
         self.clear_all_remote_assets();
         let busy = self
             .inner
@@ -556,6 +557,7 @@ impl Inbox {
                     None,
                 );
             }
+            super::popup_size::flush_pending_geometry();
             app.exit(0);
         });
     }

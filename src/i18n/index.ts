@@ -129,10 +129,19 @@ export function createLocaleController(
     ]);
   }
 
+  function isLocaleReady(
+    view: string | null | undefined,
+    lang: UiLanguage | string | undefined,
+  ): boolean {
+    const scope: LocaleScope = isPopupRoute(view) ? "popup" : "full";
+    return isLoaded(resolveLocale(lang), scope);
+  }
+
   return {
     i18n: instance,
     applyLanguage,
     ensureLocaleReady,
+    isLocaleReady,
     loadAllLocales,
     isLoaded,
   };
@@ -143,6 +152,7 @@ const controller = createLocaleController();
 export const i18n = controller.i18n;
 export const applyLanguage = controller.applyLanguage;
 export const ensureLocaleReady = controller.ensureLocaleReady;
+export const isLocaleReady = controller.isLocaleReady;
 export const loadAllLocalesForTests = controller.loadAllLocales;
 export { resolveLocale };
 export type { Locale };

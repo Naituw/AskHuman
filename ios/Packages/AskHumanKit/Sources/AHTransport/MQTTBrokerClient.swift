@@ -47,14 +47,16 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
             if let will = params.will {
                 mqtt.willMessage = CocoaMQTTMessage(topic: will.topic, payload: [UInt8](will.payload), qos: .qos1, retained: true)
             }
-            let link = Link(owner: self, mqtt: mqtt, kind: endpoint.kind)
+            let link = Link(owner: self, mqtt: mqtt, kind: endpoint.kind, attempt: params.attemptId)
             mqtt.delegate = link
             mqtt.delegateQueue = queue
             self.link = link
             closing = false
             if !mqtt.connect(timeout: params.connectTimeout) {
                 self.link = nil
-                continuation.yield(.disconnected(reason: "invalid connection settings", authFailed: false, requested: false))
+                continuation.yield(.disconnected(
+                    reason: "invalid connection settings", authFailed: false, requested: false, attempt: params.attemptId
+                ))
             }
         }
     }
@@ -106,7 +108,7 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
         for (_, waiter) in waiters { waiter.resume(returning: false) }
         waiters.removeAll()
         if announce && wasConnected {
-            continuation.yield(.disconnected(reason: "closed", authFailed: false, requested: true))
+            continuation.yield(.disconnected(reason: "closed", authFailed: false, requested: true, attempt: link.attempt))
         }
     }
 
@@ -114,11 +116,13 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
         guard link === self.link else { return }
         if ack == .accept {
             link.connected = true
-            continuation.yield(.connected(via: link.kind))
+            continuation.yield(.connected(via: link.kind, attempt: link.attempt))
         } else {
             let auth = ack == .badUsernameOrPassword || ack == .notAuthorized
             teardown(announce: false)
-            continuation.yield(.disconnected(reason: "broker refused the connection (\(ack))", authFailed: auth, requested: false))
+            continuation.yield(.disconnected(
+                reason: "broker refused the connection (\(ack))", authFailed: auth, requested: false, attempt: link.attempt
+            ))
         }
     }
 
@@ -129,7 +133,7 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
         for (_, waiter) in waiters { waiter.resume(returning: false) }
         waiters.removeAll()
         let reason = error.map { ($0 as NSError).localizedDescription } ?? "connection closed"
-        continuation.yield(.disconnected(reason: reason, authFailed: false, requested: false))
+        continuation.yield(.disconnected(reason: reason, authFailed: false, requested: false, attempt: link.attempt))
     }
 
     fileprivate func didPublishAck(_ link: Link, id: UInt16) {
@@ -153,12 +157,14 @@ public final class MQTTBrokerClient: NSObject, BrokerClient, @unchecked Sendable
         weak var owner: MQTTBrokerClient?
         let mqtt: CocoaMQTT
         let kind: BrokerEndpoint.Kind
+        let attempt: UInt64
         var connected = false
 
-        init(owner: MQTTBrokerClient, mqtt: CocoaMQTT, kind: BrokerEndpoint.Kind) {
+        init(owner: MQTTBrokerClient, mqtt: CocoaMQTT, kind: BrokerEndpoint.Kind, attempt: UInt64) {
             self.owner = owner
             self.mqtt = mqtt
             self.kind = kind
+            self.attempt = attempt
         }
 
         func mqtt(_ mqtt: CocoaMQTT, didConnectAck ack: CocoaMQTTConnAck) { owner?.connectAck(self, ack) }

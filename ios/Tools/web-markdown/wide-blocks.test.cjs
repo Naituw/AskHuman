@@ -256,3 +256,40 @@ test('a fitting Mermaid diagram offers Expand without the wide toolbar', async t
   resize(80);
   assert.ok(block.matches('.has-bar'));
 });
+
+test('appearance change preserves live annotations and tags height/rendered with lease and rev', async t => {
+  const { root, window, messages } = page(t);
+  let themeChanged = null;
+  window.matchMedia = () => ({
+    matches: false,
+    addEventListener(type, fn) { if (type === 'change') themeChanged = fn; }
+  });
+  window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
+  root.getBoundingClientRect = () => ({ height: 180 });
+
+  const text = 'Alpha beta gamma delta.';
+  window.AH.render(text, {
+    lease: 7,
+    rev: 3,
+    notes: [{ id: 1, start: 0, end: 5, quote: 'Alpha' }],
+    pending: null
+  });
+  await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
+  assert.deepEqual(
+    { ...messages.filter(m => m.name === 'rendered').at(-1).body },
+    { height: 180, lease: 7, rev: 3 }
+  );
+
+  // Replace note 1 with note 2 after initial render, then trigger a dark/light appearance switch.
+  window.AH.setNotes([{ id: 2, start: 6, end: 10, quote: 'beta' }]);
+  assert.ok(themeChanged);
+  themeChanged();
+  await new Promise(resolve => window.requestAnimationFrame(() => resolve()));
+
+  const marks = Array.from(root.querySelectorAll('mark[data-annotation-id]')).map(el => el.getAttribute('data-annotation-id'));
+  assert.deepEqual(marks, ['2']);
+  assert.deepEqual(
+    { ...messages.filter(m => m.name === 'rendered').at(-1).body },
+    { height: 180, lease: 7, rev: 3 }
+  );
+});

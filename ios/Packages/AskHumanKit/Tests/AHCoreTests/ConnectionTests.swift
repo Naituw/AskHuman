@@ -382,6 +382,55 @@ final class ConnectionTests: XCTestCase {
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertFalse(h.phone.isConnected)
     }
+
+    func testBackgroundExportPathProbeTimeoutClearsTokenAndReconnects() async throws {
+        let h = Harness()
+        await h.pair()
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "wifi|4-6-0-0")
+        let exportId = UUID()
+        await h.engine.setAssetExportForTest(exportId, active: true)
+        await h.engine.setForeground(false)
+        XCTAssertTrue(h.phone.isConnected)
+
+        let beforeAttempts = h.phone.attempts.count
+        h.phone.dropsInbound = true
+        await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "cell|4-6-1-0")
+        await h.pass(seconds: Int(PhoneEngine.probeTimeout) - 1)
+        XCTAssertEqual(h.phone.attempts.count, beforeAttempts)
+        await h.advance(until: { h.phone.attempts.count > beforeAttempts }, limit: 10, "background export probe timeout reconnects")
+        let remainingToken = await h.engine.currentProbeTokenForTest()
+        XCTAssertNil(remainingToken)
+        await h.engine.setAssetExportForTest(exportId, active: false)
+    }
+
+    func testStaleAttemptConnectedEventIsIgnoredWhileConnecting() async throws {
+        let h = Harness()
+        await h.pair()
+        let attemptBefore = await h.engine.currentConnectAttemptForTest()
+        h.phone.refusedKinds = [.tls, .wss]
+        h.phone.drop()
+        await eventually("in backoff") {
+            if case .backoff = await h.state().phase { return true }
+            return false
+        }
+        // Injecting a stale connected event from an older attempt must not hijack phase or timers.
+        await h.engine.injectEventForTest(.connected(via: .tls, attempt: attemptBefore))
+        if case .backoff = await h.state().phase {
+            // expected
+        } else {
+            XCTFail("stale attempt event should not change phase")
+        }
+    }
+}
+
+private extension PhoneEngine {
+    func setAssetExportForTest(_ id: UUID, active: Bool) {
+        if active { assetExports.insert(id) } else { assetExports.remove(id) }
+    }
+
+    func currentProbeTokenForTest() -> Data? { probeToken }
+    func currentConnectAttemptForTest() -> UInt64 { connectAttempt }
+    func injectEventForTest(_ event: BrokerEvent) async { await handle(event) }
 }
 
 /// Holds a caller until the test lets it go.

@@ -43,7 +43,7 @@ import {
   primaryShortcutLabel,
 } from "../../lib/platform";
 import { matchShortcut } from "../../lib/shortcut";
-import { applyLanguage } from "../../i18n";
+import { applyLanguage, ensureLocaleReady, isLocaleReady } from "../../i18n";
 import { renderMarkdown, handleCodeCopyClick } from "../../lib/markdown";
 import { handleMarkdownLinkClick } from "../../lib/markdownLinks";
 import { applyTheme, fileToDataUrl } from "../../lib/theme";
@@ -2923,8 +2923,15 @@ export function usePopupCore(scope?: PopupScope) {
     interactionRendered = true;
     appearance = { theme: init.theme, language: init.language };
     if (popupActive.value) applyTheme(init.theme);
-    // 精确语言来自 popup_init（零钥匙串）；main.ts 只做 auto 兜底，故此处校正。
-    if (popupActive.value && typeof init.language === "string") applyLanguage(init.language);
+    // Exact language comes from popup_init; await chunk load only if it changed after prewarming.
+    let localePending: Promise<unknown> | null = null;
+    if (popupActive.value && typeof init.language === "string") {
+      if (isLocaleReady("popup", init.language)) {
+        applyLanguage(init.language);
+      } else {
+        localePending = ensureLocaleReady("popup", init.language);
+      }
+    }
     pinned.value = scope?.pin?.value ?? init.alwaysOnTop;
     if (scope?.pin && scope.pin.value === null) scope.pin.value = pinned.value;
     sourceName.value = init.sourceName;
@@ -3049,14 +3056,23 @@ export function usePopupCore(scope?: PopupScope) {
       });
     }
     // Hidden windows have no display link, so readiness must not wait for rAF. nextTick is enough
-    // to put this request into the DOM; daemon presentation restores rAF for afterPaint.
-    nextTick(() => {
+    // to put this request into the DOM; wait for any deferred locale chunk first so the card never
+    // appears in the wrong configured language after prewarming.
+    const reportReady = () => {
       if (disposed) return;
       if (scope) scope.ready(scope.requestId);
       else popupShowWindow().catch(() => {});
       appearGuardUntil = Date.now() + APPEAR_GUARD_MS;
       afterPaint();
-    });
+    };
+    if (localePending) {
+      void localePending.finally(() => {
+        if (disposed) return;
+        nextTick(reportReady);
+      });
+    } else {
+      nextTick(reportReady);
+    }
     // 内容已渲染：把其余初始化（事件监听 / 语音 / 自更新 / 终端探测）放到首帧之后，不阻塞首屏。
     void initAfterPaint(init);
   }

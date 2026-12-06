@@ -798,7 +798,8 @@ pub(super) fn save_dimensions(main: (f64, f64), preview: Option<f64>) {
     // when the user submits right after finishing a divider drag, without touching `config.json`.
     let _ =
         super::popup_size::save_remembered_geometry_now(super::popup_size::PopupGeometryPatch {
-            main: Some(main),
+            width: Some(main.0),
+            height: Some(main.1),
             preview_width: preview,
             sidebar_width: None,
         });

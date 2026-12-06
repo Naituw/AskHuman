@@ -1120,6 +1120,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         } else {
                             "index.html?view=popup"
                         });
+                        url.push_str("&lang=");
+                        url.push_str(lang.code());
                         if matches!(view, View::PopupInbox)
                             && crate::dev_instance::is_dev_instance()
                             && std::env::var("ASKHUMAN_INBOX_LAYOUT_REVIEW").as_deref() == Ok("1")
@@ -1460,6 +1462,9 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         stderr_redirect::silence();
     }
     app.run(move |app_handle, event| {
+        if matches!(&event, RunEvent::Exit) {
+            popup_size::flush_pending_geometry();
+        }
         if matches!(&event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
             && session_exit::is_ending()
         {

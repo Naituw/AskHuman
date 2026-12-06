@@ -80,7 +80,7 @@ extension PhoneEngine {
             pendingSubscriptions.insert(flow.pairTopic)
             broker.subscribe([flow.pairTopic])
         } else {
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             phase = .idle
             startConnecting()
@@ -204,7 +204,7 @@ extension PhoneEngine {
         terminalPairing = PairingState(stage: .failed(failure), macName: flow.code.mn, sas: flow.sas, expiresAt: flow.expiresAt)
         pairingFlow = nil
         if macs.isEmpty {
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             if case .refused = phase {} else { phase = .idle }
         }
@@ -219,7 +219,7 @@ extension PhoneEngine {
         pairingFlow = nil
         terminalPairing = nil
         if macs.isEmpty {
-            broker.disconnect()
+            disconnectBroker()
             resetConnectionState()
             phase = .idle
         }
