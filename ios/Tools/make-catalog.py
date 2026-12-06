@@ -488,7 +488,7 @@ ZH = {
     "Answered": "已回答",
     "Cancelled": "已取消",
     "Expired": "已过期",
-    "Answered on %@": "已在 %@ 回答",
+    "Answered on %@": "已在%@回答",
     "Answered elsewhere": "已在别处回答",
     "Dismissed": "已忽略",
     "Ended": "已结束",
@@ -548,7 +548,7 @@ ZH = {
     "This video may exceed 10 MB after compression. Trim it before attaching.": "这个视频压缩后可能仍超过 10 MB，请先裁短再添加。",
     "The video could not be compressed. Try a shorter video.": "无法压缩这个视频，请尝试较短的视频。",
     # Request page
-    "It was answered on %@.": "已在 %@ 回答。",
+    "It was answered on %@.": "已在%@回答。",
     "It was answered elsewhere.": "已在别处回答。",
     "The Agent cancelled it.": "Agent 已取消它。",
     "It timed out.": "已超时。",

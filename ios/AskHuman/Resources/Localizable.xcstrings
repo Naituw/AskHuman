@@ -1427,7 +1427,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在 %@ 回答"
+            "value" : "已在%@回答"
           }
         }
       }
@@ -3249,7 +3249,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在 %@ 回答。"
+            "value" : "已在%@回答。"
           }
         }
       }
