@@ -1690,6 +1690,20 @@ mod antigravity_identity_tests {
         // Only a well-formed conversation id is worth asking the daemon about.
         let junk = HashMap::from([("ANTIGRAVITY_CONVERSATION_ID".into(), "not-a-uuid".into())]);
         assert_eq!(caller_context_from_env(&junk).agent_session_candidate, None);
+
+        // Exported Codex configuration variables must not shadow Antigravity or drop its candidate.
+        let with_codex_home = HashMap::from([
+            ("CODEX_HOME".into(), "/tmp/codex".into()),
+            ("ANTIGRAVITY_AGENT".into(), "1".into()),
+            ("ANTIGRAVITY_CONVERSATION_ID".into(), CONVERSATION.into()),
+        ]);
+        let context = caller_context_from_env(&with_codex_home);
+        assert_eq!(context.agent_kind.as_deref(), Some("antigravity"));
+        assert_eq!(context.agent_session_id, None);
+        assert_eq!(
+            context.agent_session_candidate.as_deref(),
+            Some(CONVERSATION)
+        );
     }
 
     #[test]

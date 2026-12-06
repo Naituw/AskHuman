@@ -29,10 +29,10 @@
 规则要求 Antigravity 通过其实际可用的命令执行工具调用：
 
 ```bash
-AskHuman --caller-agent antigravity <command>
+AskHuman <command>
 ```
 
-`--caller-agent antigravity` 只声明调用家族，不授予权限：
+CLI 提问与 `--whats-next` 从宿主环境标记（`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`）自动识别 Antigravity 家族（元数据命令如 `todo` / `away` / `--show-last` 还带 `agy` 进程树回退）；为兼容旧版已生成规则，CLI 仍接受前缀 `--caller-agent antigravity`（仅声明调用家族，不授予权限）：
 
 - 会话来自宿主环境里的 `ANTIGRAVITY_CONVERSATION_ID`，它只是**候选**，是否采信见 §4。
 - 如果继承的其它 Agent 家族标记与本提示冲突，CLI 放弃本次调用的身份绑定并继续执行；历史恢复仍安全拒绝，详见 §4。
@@ -75,12 +75,12 @@ stow / chezmoi / Home Manager 等工具若要管理这个目录，应自行维�
 
 - hook 载荷的 `conversationId`：生命周期登记（会话出现在 Agent 控制台，状态与标题）。
 - MCP 调用的 `_meta`（`antigravity.google/root_conversation_id`，缺失时取 `conversation_id`，须是 UUID）：提问、`show_last` 与历史按这个会话作用域；子会话取根。
-- CLI：环境里的 `ANTIGRAVITY_CONVERSATION_ID` 只作为候选随提问带给 Daemon，Daemon 仅在该会话已由生命周期 hook 登记为活会话时才采信；
-  不一致、已结束或没有登记都按「只认家族」处理，因此被无关进程继承的环境变量不能冒充会话。
-- 都没有时回到只认家族：CLI `--show-last` 必须拒绝项目级历史回退并让 Agent 重新向人类确认；MCP `show_last` 以 MCP server 实例 + 项目为作用域，
+- CLI：环境里的 `ANTIGRAVITY_CONVERSATION_ID` 只作为候选随提问与 `--whats-next` 带给 Daemon，Daemon 仅在该会话已由生命周期 hook 登记为活会话时才采信；
+  不一致、已结束或没有登记都按「只认家族」处理，因此被无关进程继承的环境变量不能冒充会话。CLI `--show-last` 不向 Daemon 校验该候选 ID，因此在 Antigravity CLI 模式下总是拒绝项目级历史回退并让 Agent 重新向人类确认。
+- 都没有时回到只认家族：MCP `show_last` 以 MCP server 实例 + 项目为作用域，
   一个实例跨多个会话使用时可能产生歧义，server 重启后旧实例历史不再属于新实例。不能确认时应重新询问人类。
 - 会话限制不影响普通 `ask` 和 `whats_next` 的执行，但依赖精确会话归属的历史恢复必须保守处理。
-- 继承 `ANTIGRAVITY_CONVERSATION_ID` 本身不得阻止其它 Agent 的 hooks、MCP 或 CLI 入口；无显式 hint 时保留原有家族探测和可信 MCP 绑定。显式 `--caller-agent antigravity` 与其它家族标记冲突时，命令继续运行并在 stderr 提示，当前 CLI 调用不携带家族、会话或 MCP 实例绑定；`--show-last` 拒绝恢复，不得回退项目历史。非法、缺值或重复的 caller flag 仍属于参数错误。
+- 继承 `ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT` 本身不得阻止其它 Agent 的 hooks、MCP 或 CLI 入口；无显式 hint 时保留原有家族探测顺序（其它家族优先于 Antigravity）和可信 MCP 绑定。显式 `--caller-agent antigravity`（向后兼容参数）与其它家族标记冲突时，命令继续运行并在 stderr 提示，当前 CLI 调用不携带家族、会话或 MCP 实例绑定；`--show-last` 拒绝恢复，不得回退项目历史。非法、缺值或重复的 caller flag 仍属于参数错误。
 - 显式 hint 的冲突检查仅使用非空会话标记（`CODEX_THREAD_ID`、`CLAUDECODE` / `CLAUDE_CODE_SESSION_ID`、`CURSOR_CONVERSATION_ID`、`GROK_SESSION_ID`、`PI_SESSION_ID` / `PI_SESSION_FILE`）及 MCP 家族绑定。`CODEX_HOME` 等配置/工作区变量不触发冲突；这不授予可信 session，也不改变无 hint 时既有家族探测顺序。
 - 带子 Agent 的会话归并成一棵树（深度集成规格 D17）：hooks 对根会话和子会话各自上报，daemon 从父会话 transcript 里 `invoke_subagent` 的结果认出子会话并折进根——
   控制台、Stop 确认和插话都只有根这一行；子会话自己的 `Stop` 不出卡，它的活动让根保持「工作中」。根在整棵树都空闲、且没有未读的跨会话消息之后才算结束。树只在 daemon 内存里，不持久化。

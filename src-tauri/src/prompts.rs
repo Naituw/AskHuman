@@ -115,12 +115,7 @@ pub fn cli_reference_for(agent: AgentKind) -> String {
 
 fn cli_reference_with_agent(agent: Option<AgentKind>) -> String {
     let antigravity = agent == Some(AgentKind::Antigravity);
-    let executable = crate::cli::help::program_name();
-    let program = if antigravity {
-        format!("{executable} --caller-agent antigravity")
-    } else {
-        executable
-    };
+    let program = crate::cli::help::program_name();
     let tool = if antigravity {
         "this client's available command execution tool"
     } else {
@@ -925,12 +920,14 @@ mod tests {
 mod antigravity_prompt_tests {
     use super::*;
     #[test]
-    fn shared_protocol_uses_explicit_transport_hint_without_shell_timeout_claims() {
+    fn shared_protocol_uses_plain_cli_without_caller_agent_prefix_or_shell_timeout_claims() {
         let prompt = cli_reference_for(AgentKind::Antigravity);
-        assert!(prompt.contains("--caller-agent antigravity --agent-help"));
-        assert!(prompt.contains("--caller-agent antigravity --show-last"));
-        assert!(prompt.contains("--caller-agent antigravity --whats-next"));
-        assert!(prompt.contains("--caller-agent antigravity todo add"));
+        let prog = crate::cli::help::program_name();
+        assert!(!prompt.contains("--caller-agent"));
+        assert!(prompt.contains(&format!("`{prog} --agent-help`")));
+        assert!(prompt.contains(&format!("`{prog} --show-last`")));
+        assert!(prompt.contains(&format!("`{prog} --whats-next`")));
+        assert!(prompt.contains(&format!("`{prog} todo add")));
         assert!(!prompt.contains("Shell/Bash"));
         assert!(!prompt.contains("86400000"));
         assert!(prompt.contains("actual human result"));

@@ -43,13 +43,13 @@ Antigravity App 里 MCP 工具默认「询问」：第一次调用 AskHuman 时�
 
 ## CLI 模式与规则
 
-规则要求 Agent 带家族提示调用 AskHuman：
+规则要求 Agent 直接调用 AskHuman：
 
 ```bash
-AskHuman --caller-agent antigravity "请确认下一步"
+AskHuman "请确认下一步"
 ```
 
-该提示只声明 Antigravity 家族，不授予权限。如果继承了其它 Agent 家族的标记，AskHuman 会放弃这次调用的身份绑定并继续执行；依赖可信调用方的历史恢复仍会拒绝。
+AskHuman 会自动从宿主注入的环境标记（`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`）识别 Antigravity 家族（`todo` / `away` / `--show-last` 等元数据命令另带 `agy` 进程树回退），无需额外前缀参数（为兼容旧版规则，CLI 仍继续接受 `--caller-agent antigravity`）。如果其它 Agent 的会话在继承了 Antigravity 环境变量的终端里运行，其它 Agent 家族标记仍优先，不会误判。
 
 CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户端提供的命令工具；异步让出或转入后台不代表人类已回答。生成的提示词只在宿主确实提供 `run_command` 与 `manage_task` 时给出条件性指引，不会假定 IDE 或扩展使用相同的工具名、任务 ID、参数或超时控制。
 
@@ -78,7 +78,7 @@ CLI 模式不安装超时 Hook。等待能力取决于所选 Antigravity 客户�
 AskHuman 用 Antigravity 宿主给出的**根会话 ID** 区分会话：
 
 - MCP 模式下，每次工具调用都带宿主注入的会话信息，`show_last` 与历史按会话作用域，子会话归到根会话。
-- CLI 模式下，环境里的会话 ID 只作候选，AskHuman 仅在该会话已由生命周期 hook 登记为活会话时才采信；否则 `AskHuman --caller-agent antigravity --show-last` 会拒绝项目级回退，请让人类重新确认此前问答。
+- CLI 模式下，环境里的会话 ID 只作候选：提问与 `--whats-next` 会将其发给守护进程，仅在该会话已由生命周期 hook 登记为活会话时才采信；`AskHuman --show-last` 在 CLI 模式下当前总是拒绝项目级回退，恢复不了时请让人类重新确认此前问答。
 - 带子 Agent 的任务只显示根会话一行：AskHuman 从父会话的记录里认出子 Agent，把它们的活动并进根会话；结束确认与插话也都对根会话生效。
 
 ## 结束确认、插话与 Watch

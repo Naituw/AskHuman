@@ -350,10 +350,10 @@ App 里 MCP 工具默认「询问」（§4.2）。第一次调用 AskHuman 时�
 | --- | --- | --- |
 | hook 载荷 `conversationId` | 生命周期、Stop、插话、Watch | 宿主生成 |
 | MCP `_meta` 的 `conversation_id` / `root_conversation_id` | MCP 提问、`show_last`、历史 | 宿主注入，模型不能改 |
-| `run_command` 环境的 `ANTIGRAVITY_CONVERSATION_ID`（及 `ANTIGRAVITY_SOURCE_METADATA`） | CLI 模式提问 | 宿主设置；仍要求与 hook 已登记的活会话一致 |
+| `run_command` 环境的 `ANTIGRAVITY_CONVERSATION_ID`（及 `ANTIGRAVITY_SOURCE_METADATA`） | CLI 模式提问与 `--whats-next`（`--show-last` 不校验该候选，总是拒绝项目级回退） | 宿主设置；仍要求与 hook 已登记的活会话一致 |
 | 都没有 | 回到现状：只认家族，`--show-last` 拒绝项目级回退 | — |
 
-- 家族检测不变：`--caller-agent antigravity` 与 MCP 家族绑定仍用来判定家族；拿到可信 ID 后升级为会话绑定。
+- 家族检测：CLI 提问与 `--whats-next` 从宿主环境标记（`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`）自动识别（元数据命令另带 `agy` 进程树回退，同时保留 `--caller-agent antigravity` 作为向后兼容的家族提示），MCP 走家族绑定；拿到可信 ID 后升级为会话绑定。
 - 环境 ID 必须与 daemon 注册表里 hook 已登记（或 sidecar 任务已预登记）且未结束的会话一致；不一致按「无可信 ID」处理，防止被无关上下文继承。
 - MCP 的 `show_last` 与历史按 `_meta` 会话 ID 作用域，不再按「MCP server 实例 + 项目」；重复提问合并也按会话。
 - 子会话：MCP `_meta` 里 `root_conversation_id` 与 `conversation_id` 不同即子会话，身份取根（`parent_conversation_id` 给出直接父会话）。

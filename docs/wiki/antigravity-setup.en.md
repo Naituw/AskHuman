@@ -43,13 +43,13 @@ While AskHuman has not seen that grant, Settings and `AskHuman agents` remind yo
 
 ## CLI mode and the rules
 
-The rules tell the agent to invoke AskHuman with a family hint:
+The rules tell the agent to invoke AskHuman directly:
 
 ```bash
-AskHuman --caller-agent antigravity "Please confirm the next step"
+AskHuman "Please confirm the next step"
 ```
 
-The hint identifies only the Antigravity family and grants no permissions. If another agent family's inherited marker is present, AskHuman drops this invocation's identity binding and continues; history recovery that requires a trusted caller still refuses.
+AskHuman automatically identifies the Antigravity family from host-injected environment markers (`ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_AGENT`), with `agy` process-tree fallback for metadata commands such as `todo`, `away`, and `--show-last`, so no extra prefix flag is needed (the CLI still accepts `--caller-agent antigravity` for backward compatibility with older generated rules). If another agent runs inside a terminal that inherited Antigravity variables, the other agent's markers still take precedence.
 
 CLI mode does not install a timeout Hook. Waiting depends on the command tool exposed by the selected Antigravity client. An asynchronous yield or background-task transition is not a human answer. The generated prompt includes conditional guidance for `run_command` and `manage_task` only when a host provides those tools; it does not assume that IDE or extension tools have the same names, task IDs, parameters, or timeout controls.
 
@@ -78,7 +78,7 @@ The plugin directory is AskHuman-managed content. Symlinks, hard links and files
 AskHuman tells sessions apart by the **root conversation ID** the Antigravity host provides:
 
 - In MCP mode every tool call carries the conversation the host injects, so `show_last` and history are scoped to the conversation, and a sub-agent belongs to its root.
-- In CLI mode the conversation ID in the environment is only a candidate. AskHuman trusts it only for a conversation a lifecycle hook has registered as live; otherwise `AskHuman --caller-agent antigravity --show-last` refuses a project-wide fallback, so ask the human to confirm the earlier exchange again.
+- In CLI mode the conversation ID in the environment is only a candidate: `ask` and `--whats-next` pass it to the daemon, which trusts it only when a lifecycle hook has registered that conversation as live. `AskHuman --show-last` always refuses a project-wide fallback in CLI mode, so ask the human to confirm the earlier exchange again.
 - A task with sub-agents shows one row, for the root conversation: AskHuman recognises the sub-agents from the parent's transcript and folds their activity into the root, and Stop confirmation and interjection apply to the root too.
 
 ## Stop confirmation, interjection and Watch
