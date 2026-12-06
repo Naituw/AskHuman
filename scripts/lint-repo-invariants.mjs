@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// Enforce cross-language, build-profile, import-graph, manifest-version, and doc-link invariants
+// that were previously maintained only as unstructured prose in AGENTS.md / docs/.
+
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(HERE, "..");
+
+function walkFiles(dir, predicate, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, predicate, out);
+    } else if (predicate(full)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+// 1. Quick-reply limit constants must match between Rust config.rs and TypeScript quickReplies.ts.
+export function checkQuickReplyConstants(root = REPO_ROOT) {
+  const rs = readFileSync(path.join(root, "src-tauri/src/config.rs"), "utf8");
+  const ts = readFileSync(path.join(root, "src/views/settings/quickReplies.ts"), "utf8");
+
+  const errors = [];
+  for (const name of ["QUICK_REPLIES_MAX", "QUICK_REPLY_MAX_CHARS"]) {
+    const rsMatch = new RegExp(`pub const ${name}:\\s*usize\\s*=\\s*(\\d+);`).exec(rs);
+    const tsMatch = new RegExp(`export const ${name}\\s*=\\s*(\\d+);`).exec(ts);
+    if (!rsMatch) {
+      errors.push(`missing Rust constant ${name} in src-tauri/src/config.rs`);
+      continue;
+    }
+    if (!tsMatch) {
+      errors.push(`missing TS constant ${name} in src/views/settings/quickReplies.ts`);
+      continue;
+    }
+    if (rsMatch[1] !== tsMatch[1]) {
+      errors.push(
+        `constant ${name} drifted: Rust=${rsMatch[1]} vs TS=${tsMatch[1]}`
+      );
+    }
+  }
+  return errors;
+}
+
+// 2. Every objc2-* framework crate in src-tauri/Cargo.toml must disable default features to avoid
+//    Cargo feature unification pulling in hundreds of unused AppKit/Foundation headers.
+export function checkObjc2DefaultFeatures(cargoTomlText) {
+  const errors = [];
+  for (const line of cargoTomlText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("#")) continue;
+    const m = /^(objc2-[a-z0-9-]+)\s*=\s*(.+)$/.exec(trimmed);
+    if (!m) continue;
+    const [, crateName, rhs] = m;
+    if (!/default-features\s*=\s*false/.test(rhs)) {
+      errors.push(
+        `${crateName} in src-tauri/Cargo.toml must set default-features = false`
+      );
+    }
+  }
+  return errors;
+}
+
+// 3. Every normal non-proc-macro runtime dependency of ah-preview must have opt-level = 3 in
+//    [profile.release.package] so image preview encoding does not silently regress 15x.
+export function parseAhPreviewRuntimeDeps(cargoTreeDepthOutput) {
+  const deps = new Set();
+  let skipDepth = null;
+  for (const rawLine of cargoTreeDepthOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const m = /^(\d+)(.+)$/.exec(line);
+    if (!m) continue;
+    const depth = Number(m[1]);
+    const rest = m[2].trim();
+    if (skipDepth !== null && depth > skipDepth) {
+      continue;
+    }
+    skipDepth = null;
+    if (rest.includes("(proc-macro)")) {
+      skipDepth = depth;
+      continue;
+    }
+    const name = rest.split(/\s+/)[0];
+    if (name) deps.add(name);
+  }
+  return deps;
+}
+
+export function parseReleasePackageOpt3(cargoTomlText) {
+  const m = /\[profile\.release\.package\]([\s\S]*?)(?:\n\[|$)/.exec(cargoTomlText);
+  if (!m) return new Set();
+  const out = new Set();
+  for (const line of m[1].split(/\r?\n/)) {
+    const pm = /^\s*([A-Za-z0-9_-]+)\s*=\s*\{\s*opt-level\s*=\s*3\s*\}/.exec(line);
+    if (pm) out.add(pm[1]);
+  }
+  return out;
+}
+
+export function checkAhPreviewOptLevel(root = REPO_ROOT) {
+  const cargoToml = readFileSync(path.join(root, "src-tauri/Cargo.toml"), "utf8");
+  const opt3 = parseReleasePackageOpt3(cargoToml);
+  const tree = execFileSync(
+    "cargo",
+    [
+      "tree",
+      "--manifest-path",
+      path.join(root, "src-tauri/Cargo.toml"),
+      "-p",
+      "ah-preview",
+      "--edges",
+      "normal",
+      "--prefix",
+      "depth",
+      "--format",
+      "{p}",
+    ],
+    { encoding: "utf8" }
+  );
+  const runtimeDeps = parseAhPreviewRuntimeDeps(tree);
+  const missing = [...runtimeDeps].filter((d) => !opt3.has(d)).sort();
+  if (missing.length > 0) {
+    return [
+      `ah-preview runtime dependencies missing from [profile.release.package] opt-level = 3: ${missing.join(", ")}`,
+    ];
+  }
+  return [];
+}
+
+// 4. Every static invoke("...") call in production src/ must match a command registered in
+//    src-tauri/src/app/invoke.rs.
+export function checkTauriCommandParity(root = REPO_ROOT) {
+  const invokeRs = readFileSync(path.join(root, "src-tauri/src/app/invoke.rs"), "utf8")
+    .split("#[cfg(test)]")[0];
+  const registered = new Set();
+  for (const m of invokeRs.matchAll(/crate::[A-Za-z0-9_:]+::([a-z0-9_]+)\s*,/g)) {
+    registered.add(m[1]);
+  }
+
+  const srcDir = path.join(root, "src");
+  const prodFiles = walkFiles(srcDir, (full) => {
+    const rel = path.relative(srcDir, full).replaceAll("\\", "/");
+    if (rel.startsWith("prototype/")) return false;
+    if (!/\.(?:ts|vue)$/.test(rel)) return false;
+    if (/\.(?:test|spec|testkit)\./.test(rel)) return false;
+    return true;
+  });
+
+  const errors = [];
+  for (const file of prodFiles) {
+    const text = readFileSync(file, "utf8");
+    const rel = path.relative(root, file).replaceAll("\\", "/");
+    for (const m of text.matchAll(/\binvoke(?:<[^>]*>)?\(\s*['"]([a-z0-9_]+)['"]/g)) {
+      const cmd = m[1];
+      if (!registered.has(cmd)) {
+        errors.push(`${rel} invokes unregistered Tauri command "${cmd}"`);
+      }
+    }
+  }
+  return errors;
+}
+
+// 5. Production frontend files under src/ must never import test, testkit, or prototype modules.
+export function checkProductionImportGraph(root = REPO_ROOT) {
+  const srcDir = path.join(root, "src");
+  const prodFiles = walkFiles(srcDir, (full) => {
+    const rel = path.relative(srcDir, full).replaceAll("\\", "/");
+    if (rel.startsWith("prototype/")) return false;
+    if (!/\.(?:ts|tsx|js|mjs|vue)$/.test(rel)) return false;
+    if (/\.(?:test|spec|testkit)\./.test(rel)) return false;
+    return true;
+  });
+
+  const errors = [];
+  const importRe = /(?:from|import)\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const file of prodFiles) {
+    const text = readFileSync(file, "utf8");
+    const rel = path.relative(root, file).replaceAll("\\", "/");
+    for (const m of text.matchAll(importRe)) {
+      const spec = m[1] || m[2] || "";
+      if (
+        /\.(?:test|spec|testkit)(?:\.[a-z]+)?$/.test(spec) ||
+        /(?:^|\/)prototype(?:\/|$)/.test(spec)
+      ) {
+        errors.push(`${rel} imports non-production module "${spec}"`);
+      }
+    }
+  }
+  return errors;
+}
+
+// 6. All version manifests synced by scripts/bump-version.mjs must declare the same version.
+export function checkManifestVersions(root = REPO_ROOT) {
+  const readJson = (rel) => JSON.parse(readFileSync(path.join(root, rel), "utf8"));
+  const cargoToml = readFileSync(path.join(root, "src-tauri/Cargo.toml"), "utf8");
+  const cargoMatch = /\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"/.exec(cargoToml);
+  const cargoVersion = cargoMatch ? cargoMatch[1] : null;
+
+  const pkg = readJson("package.json");
+  const tauri = readJson("src-tauri/tauri.conf.json");
+  const npmMain = readJson("packaging/npm/humaninloop/package.json");
+  const platformPkgs = [
+    ["@humaninloop/darwin-arm64", "packaging/npm/platforms/darwin-arm64/package.json"],
+    ["@humaninloop/darwin-x64", "packaging/npm/platforms/darwin-x64/package.json"],
+    ["@humaninloop/win32-x64", "packaging/npm/platforms/win32-x64/package.json"],
+    ["@humaninloop/linux-x64", "packaging/npm/platforms/linux-x64/package.json"],
+  ];
+
+  const expected = pkg.version;
+  const errors = [];
+  if (cargoVersion !== expected) {
+    errors.push(`src-tauri/Cargo.toml version (${cargoVersion}) != package.json (${expected})`);
+  }
+  if (tauri.version !== expected) {
+    errors.push(`src-tauri/tauri.conf.json version (${tauri.version}) != package.json (${expected})`);
+  }
+  if (npmMain.version !== expected) {
+    errors.push(
+      `packaging/npm/humaninloop/package.json version (${npmMain.version}) != package.json (${expected})`
+    );
+  }
+  for (const [depName, rel] of platformPkgs) {
+    const sub = readJson(rel);
+    if (sub.version !== expected) {
+      errors.push(`${rel} version (${sub.version}) != package.json (${expected})`);
+    }
+    const locked = npmMain.optionalDependencies?.[depName];
+    if (locked !== expected) {
+      errors.push(
+        `packaging/npm/humaninloop/package.json optionalDependencies.${depName} (${locked}) != ${expected}`
+      );
+    }
+  }
+  return errors;
+}
+
+// 7. Markdown links / repo-relative doc references inside AGENTS.md and .agents/skills/**/*.md
+//    must point to files that exist on disk.
+export function checkAgentDocLinks(root = REPO_ROOT) {
+  const candidates = [];
+  const rootAgents = path.join(root, "AGENTS.md");
+  if (existsSync(rootAgents)) candidates.push(rootAgents);
+  walkFiles(path.join(root, ".agents/skills"), (full) => full.endsWith(".md"), candidates);
+
+  const errors = [];
+  const mdLinkRe = /\[[^\]]+\]\(([^)#\s]+)(?:#[^)]+)?\)/g;
+  for (const file of candidates) {
+    const text = readFileSync(file, "utf8");
+    const relFile = path.relative(root, file).replaceAll("\\", "/");
+    for (const m of text.matchAll(mdLinkRe)) {
+      const target = m[1];
+      if (/^(?:https?:|mailto:|file:)/.test(target)) continue;
+      const resolved = path.resolve(path.dirname(file), target);
+      if (!existsSync(resolved)) {
+        errors.push(`${relFile} has dead link "${target}"`);
+      }
+    }
+  }
+  return errors;
+}
+
+export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {}) {
+  const cargoToml = readFileSync(path.join(root, "src-tauri/Cargo.toml"), "utf8");
+  const checks = [
+    ["quick-reply-constants", () => checkQuickReplyConstants(root)],
+    ["objc2-default-features", () => checkObjc2DefaultFeatures(cargoToml)],
+    ["tauri-command-parity", () => checkTauriCommandParity(root)],
+    ["production-import-graph", () => checkProductionImportGraph(root)],
+    ["manifest-versions", () => checkManifestVersions(root)],
+    ["agent-doc-links", () => checkAgentDocLinks(root)],
+  ];
+  if (includeCargoTree) {
+    checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);
+  }
+  const failures = [];
+  for (const [name, fn] of checks) {
+    for (const err of fn()) {
+      failures.push(`[${name}] ${err}`);
+    }
+  }
+  return failures;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const failures = runAllChecks(REPO_ROOT);
+  if (failures.length > 0) {
+    console.error("Repository invariant checks failed:");
+    for (const f of failures) {
+      console.error(`  - ${f}`);
+    }
+    process.exit(1);
+  }
+  console.log("All repository invariant checks passed.");
+}

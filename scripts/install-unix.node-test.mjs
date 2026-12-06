@@ -612,3 +612,18 @@ test("cargo-sweep results are logged only when something was cleaned", unixOnly,
   assertSuccess(cleaned.run({ TEST_SWEEP_OUTPUT: '[INFO] Cleaned 1.50 GiB from "/x/target"' }));
   assert.ok(cleaned.cacheLines().some(line => line.endsWith("sweep: cargo sweep --time 7 cleaned 1.50 GiB")));
 });
+
+test("install.sh aborts before compiling when machine-health exits 2 and honors opt-out", unixOnly, t => {
+  const f = fixture(t, { stubs: { cargo: recordingCargo } });
+  writeFileSync(
+    path.join(f.repo, "scripts/machine-health.mjs"),
+    'console.log("machine-health: thrashing"); process.exit(2);\n'
+  );
+  const blocked = f.run();
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stdout, /machine-health: thrashing/);
+  assert.equal(existsSync(f.cargoLog), false);
+
+  const bypassed = f.run({ ASKHUMAN_SKIP_MACHINE_HEALTH: "1" });
+  assertSuccess(bypassed);
+});

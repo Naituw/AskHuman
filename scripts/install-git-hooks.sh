@@ -3,25 +3,24 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOOK_SRC="$ROOT/scripts/githooks/pre-commit"
 HOOKS_DIR="$(git -C "$ROOT" rev-parse --git-path hooks)"
-HOOK_DST="$HOOKS_DIR/pre-commit"
-
-if [ ! -f "$HOOK_SRC" ]; then
-  echo "error: missing $HOOK_SRC" >&2
-  exit 1
-fi
-
 mkdir -p "$HOOKS_DIR"
-chmod +x "$HOOK_SRC"
 
-# Prefer a relative symlink so the hook tracks the script in the working tree.
-rel_src="$(python3 - <<PY
-import os
-print(os.path.relpath("$HOOK_SRC", "$HOOKS_DIR"))
-PY
-)"
+install_hook() {
+  local name="$1"
+  local src="$ROOT/scripts/githooks/$name"
+  local dst="$HOOKS_DIR/$name"
+  if [ ! -f "$src" ]; then
+    echo "error: missing $src" >&2
+    exit 1
+  fi
+  chmod +x "$src"
+  local rel_src
+  rel_src="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$src" "$HOOKS_DIR")"
+  ln -sfn "$rel_src" "$dst"
+  echo "Installed $name hook -> $dst"
+}
 
-ln -sfn "$rel_src" "$HOOK_DST"
-echo "Installed pre-commit hook -> $HOOK_DST"
-echo "  (rustfmt when staged src-tauri/**/*.rs change; bypass with --no-verify)"
+install_hook pre-commit
+install_hook commit-msg
+echo "  (pre-commit: English comments + rustfmt; commit-msg: Conventional Commits; bypass with --no-verify)"

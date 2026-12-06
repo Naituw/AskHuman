@@ -14,6 +14,26 @@ on:
     - cron: "0 3 * * 1"
 
 jobs:
+  policy:
+    name: commit, comment, and repo policy
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node --test scripts/commit-msg.node-test.mjs scripts/lint-comments.node-test.mjs
+      - name: validate Conventional Commits and English added comments on PRs
+        if: github.event_name == 'pull_request'
+        run: |
+          RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          node scripts/lint-commit-msg.mjs --range "$RANGE"
+          node scripts/lint-comments.mjs --range "$RANGE"
+
   audit:
     name: cargo audit
     runs-on: ubuntu-22.04

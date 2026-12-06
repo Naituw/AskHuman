@@ -245,6 +245,7 @@ maybe-rayon = { opt-level = 3 }
 memchr = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
 moxcms = { opt-level = 3 }
+new_debug_unreachable = { opt-level = 3 }
 nom = { opt-level = 3 }
 num-bigint = { opt-level = 3 }
 num-integer = { opt-level = 3 }

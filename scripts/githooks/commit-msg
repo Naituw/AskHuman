@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Validate commit messages against Conventional Commits (see cliff.toml).
+# Install: ./scripts/install-git-hooks.sh
+# Bypass:  git commit --no-verify
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+if ! command -v node >/dev/null 2>&1; then
+  exit 0
+fi
+
+node "$ROOT/scripts/lint-commit-msg.mjs" "$1"
