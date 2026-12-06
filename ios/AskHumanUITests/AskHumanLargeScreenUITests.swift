@@ -632,4 +632,38 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         standsWhereTheCardsDo("next-button", left: false)
         shot("margins-answer")
     }
+
+    /// On iOS 27's split-view detail column, `safeAreaBar(edge: .bottom)` on a `List` drops the
+    /// list's leading container margin to 0 pt so the todo cards touch the column divider while the
+    /// bottom add bar keeps its 20 pt margin (`docs/specs/ios-large-screen.md` §9).
+    func testSplitViewTodoCardsAlignWithTheirActionBar() throws {
+        try launch(extra: ["-AHTab", "todos"])
+        try XCTSkipUnless(isTiled, "Only tiled split view places the detail list beside the sidebar.")
+        let sidebarRow = require("todo-project-a1b2c3d4e5f60001")
+        sidebarRow.tap()
+        _ = require("todo-project-screen")
+        // Accessibility text sizes fall back to a stack even on wide screens; skip unless both
+        // columns stay visible side-by-side.
+        try XCTSkipUnless(sidebarRow.isHittable, "Both split-view columns must remain visible side-by-side.")
+        let row = require("todo-row-todo-ah-1").frame
+        let sidebar = require("todo-projects").frame
+        let addAuto = require("todo-add-auto").frame
+        let addSend = require("todo-add-send").frame
+        let barMinX = min(addAuto.minX, addSend.minX)
+        let barMaxX = max(addAuto.maxX, addSend.maxX)
+
+        // The detail list's side next to the sidebar divider must keep its container margin (never 0 pt).
+        let dividerGap = row.minX >= sidebar.midX ? (row.minX - sidebar.maxX) : (sidebar.minX - row.maxX)
+        XCTAssertGreaterThanOrEqual(dividerGap, 14, "Todo detail cards must keep their margin from the split-view divider: row=\(row) sidebar=\(sidebar)")
+
+        // Where the detail column fits within `Columns.readableWidth` (720 pt) on iOS 27.1+, the
+        // cards and the floating add bar read the same container margins and must line up exactly.
+        let window = app.windows.firstMatch.frame
+        let detailSpan = row.minX >= sidebar.midX ? (window.maxX - sidebar.maxX) : (sidebar.minX - window.minX)
+        if #available(iOS 27.1, *), detailSpan <= 720 {
+            XCTAssertEqual(row.minX, barMinX, accuracy: 1, "Todo cards and add bar should share the same left edge: row=\(row) bar=[\(barMinX), \(barMaxX)]")
+            XCTAssertEqual(row.maxX, barMaxX, accuracy: 1, "Todo cards and add bar should share the same right edge: row=\(row) bar=[\(barMinX), \(barMaxX)]")
+        }
+        windowShot("margins-todos-split")
+    }
 }

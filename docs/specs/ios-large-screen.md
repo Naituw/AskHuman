@@ -249,3 +249,16 @@ sheet 内容时，左右边距用 `pageMargins()`，不要写 `.padding()` / `.p
 - **回归**：`AskHumanOptionLayoutUITests.testTheLastCardCanBeScrolledOutFromUnderTheBar`：`optionWrap` 请求在最大辅助字号下上滑到头，
   页面里没有元素落在 `ScrollView` 内容末端之下，最后一个选项在底栏之上。去掉修复后它在 Duo 27.2 上红（内容末端之下 100 pt）；27.1 以前量宽
   没有错，它照常通过，所以只在 27.1 以上的 Duo 模拟器上分得出新旧。用最大字号是因为无障碍树里的元素框紧贴文字，错位要大过卡片下沿的留白才量得出。
+
+**2026-12-06 修订：`List` 挂 `safeAreaBar` 在 Duo 分栏右侧丢失左边距**。用户在 iPhone Duo 内屏横屏分栏的待办页发现右侧卡片贴着分栏线。
+
+- **根因**：`TodoProjectScreen` 是唯一把 `.actionBar`（iOS 26+ 内部调用 `.safeAreaBar(edge: .bottom, spacing: 0)`）挂在 `List` 上的页面
+  （其余带 `.actionBar` 的页面均为 `ScrollView` + 显式 `.pageMargins()`，`MacDetailScreen` 虽是 `List` 但无底栏）。
+  在 iOS 27.2 的 `NavigationSplitView` 右侧分栏里，`safeAreaBar` 包装 `List`（无论挂在 `List` 本身还是外层 `ScrollViewReader`）会把 `List`
+  的左侧容器边距压成 `0pt`（卡片落在 `x = 320`，与 `320pt` 侧栏齐平），而底栏 `TodoAddBar` 仍按 `ContentMarginGuide.container` 保持 `20pt`
+  （`x = 340`），导致卡片与底栏/导航标题左缘错位 `20pt`。其余四个标签页及 Duo 内屏竖屏/外屏/iPad/iPhone 均无此问题。
+- **做法**：`BottomBar.swift` 的 `actionBar(forList:)` 在 `forList: true` 时改用 `.safeAreaInset(edge: .bottom, spacing: 0) { bar.readableWidth() }`
+  （保留 Liquid Glass 浮动控件与底部滚动安全区，结构上避开 `List` + `safeAreaBar` 吃掉分栏左边距的框架缺陷；注意 `safeAreaInset` 不带
+  `safeAreaBar` 的底部软渐隐边效，实测 `scrollEdgeEffectStyle(.soft)` 仅对 `safeAreaBar`/系统栏生效）；`ScrollView` 页面维持 `safeAreaBar` 不变。
+- **回归**：`AskHumanLargeScreenUITests.testSplitViewTodoCardsAlignWithTheirActionBar` 在 Duo 27.2 横屏分栏上校验待办卡片与分栏线间距及与
+  `TodoAddBar` 左右缘 1pt 对齐。

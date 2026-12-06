@@ -62,7 +62,7 @@ struct TodoProjectScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { ReorderToolbarButton().accessibilityIdentifier("todo-reorder") }
             }
         }
-        .actionBar {
+        .actionBar(forList: true) {
             TodoAddBar(canAuto: list?.canAuto ?? false) { revealEnd = true }
         }
         .refreshable { await todos.refresh() }
