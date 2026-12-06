@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useI18n } from "vue-i18n";
+import { pendingLocalePromise } from "../i18n";
 import PopupMember from "./popup/PopupMember.vue";
 import PopupRegions from "./popup/PopupRegions.vue";
 import type { PopupMemberEntry } from "./popup/context";
@@ -997,6 +998,11 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   // The body is inert while the window changes form; focus can only return once Vue has lifted that.
   if (expanding) await nextTick();
+  const localeWait = pendingLocalePromise();
+  if (localeWait) {
+    await localeWait;
+    await nextTick();
+  }
   if (readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
   restoreFocus(id);
   if (explicit) await getCurrentWindow().setFocus();

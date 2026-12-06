@@ -131,6 +131,8 @@ public actor PhoneEngine: RemoteBackend {
     var pushStatus: PushStatus = .noToken
     var pushSent: [String: String] = [:]
     var downloads: [DownloadKey: Download] = [:]
+    /// Macs whose active downloads survived a probe-driven reconnect and must resume once synced.
+    var resumeTransfersOnSync: Set<String> = []
     var uploadMailboxes: [String: UploadMailbox] = [:]
     var uploadOwners: [String: String] = [:]
     var uploadBegins: [String: UploadBegin] = [:]
@@ -316,7 +318,7 @@ public actor PhoneEngine: RemoteBackend {
         broker.disconnect()
     }
 
-    func resetConnectionState() {
+    func resetConnectionState(preserveTransfers: Bool = false) {
         subscribed = false
         presenceSettled = false
         foregroundPublished = false
@@ -335,7 +337,12 @@ public actor PhoneEngine: RemoteBackend {
             macs[id]?.resetSession()
             cancelTimer("hello.retry." + id)
         }
-        failTransfers(with: .macOffline)
+        if preserveTransfers {
+            resumeTransfersOnSync.formUnion(downloads.values.map(\.macId))
+        } else {
+            resumeTransfersOnSync.removeAll()
+            failTransfers(with: .macOffline)
+        }
         failInterjects(for: nil, with: .macOffline)
         failTodos(for: nil, with: .macOffline)
         watches = [:]
@@ -942,6 +949,10 @@ struct MacRuntime {
     /// Requests the Mac was told, in this session, that the user has seen. Void with the session too: the
     /// Mac may not have heard what was told before, so the next session tells it again.
     var seenSent: Set<String> = []
+    /// Requests whose `request.ack` was published in this session. Cleared on `resetSession()` so a new
+    /// Mac handshake replays the idempotent receipt if the Mac's clean session dropped before delivery.
+    var ackSent: Set<String> = []
+    var sessionSeq: UInt64 = 0
     var agents: [String: AgentView] = [:]
     var agentsRev: UInt64?
     /// Agent keys the Mac says are followed.
@@ -988,6 +999,8 @@ struct MacRuntime {
         inboxRev = nil
         fetching = []
         seenSent = []
+        ackSent = []
+        sessionSeq &+= 1
         agents = [:]
         agentsRev = nil
         followRev = nil

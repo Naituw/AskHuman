@@ -7,7 +7,7 @@ import "../styles/tokens.css";
 import "../styles/base.css";
 import "../styles/controls.css";
 import "./settingsAway.css";
-import { i18n, applyLanguage } from "../i18n";
+import { i18n, ensureLocaleReady } from "../i18n";
 import { applyTheme } from "../lib/theme";
 
 const DEFAULTS = `
@@ -126,10 +126,13 @@ mockIPC(
 
 document.documentElement.classList.add("macos");
 applyTheme(theme);
-applyLanguage("zh");
 
-void Promise.all([import("../views/SettingsView.vue"), import("./SettingsAwayCards.vue")]).then(
-  ([{ default: SettingsView }, { default: Cards }]) => {
+void Promise.all([
+  ensureLocaleReady("settings", "zh"),
+  import("../views/SettingsView.vue"),
+  import("./SettingsAwayCards.vue"),
+]).then(
+  ([, { default: SettingsView }, { default: Cards }]) => {
     createApp(SettingsView).use(i18n).mount("#app");
     // Insert the prototype cards after the "回复历史" card once the tab has rendered.
     const timer = window.setInterval(() => {

@@ -130,6 +130,31 @@ final class RequestFetchTests: XCTestCase {
             h.mac.count(RequestAck.type) > beforeAcks
         }
     }
+
+    func testPersistedAckReplaysIdempotentlyAcrossMacReconnect() async throws {
+        let h = Harness()
+        await h.pair()
+        let persisted = sampleAsk(id: "req-replay-ack", text: "Persisted body")
+        await h.mac.deliver(persisted, full: true)
+        await eventually("initial ack received") {
+            h.mac.received(RequestAck.type).contains { (try? $0.body(as: RequestAck.self))?.requestId == "req-replay-ack" }
+        }
+        let ackCountBeforeDrop = h.mac.received(RequestAck.type).filter {
+            (try? $0.body(as: RequestAck.self))?.requestId == "req-replay-ack"
+        }.count
+
+        // When the Mac's clean MQTT session drops and reconnects, the phone replays the idempotent
+        // request.ack once for the new Mac session even though acked = true was already persisted.
+        h.mac.client.drop()
+        await eventually("macOffline") { await h.state().macs.first?.link == .macOffline }
+        await h.mac.start(password: "pw")
+        await eventually("online again") { await h.state().macs.first?.link == .online }
+        await eventually("replays idempotent request.ack for new Mac session") {
+            h.mac.received(RequestAck.type).filter {
+                (try? $0.body(as: RequestAck.self))?.requestId == "req-replay-ack"
+            }.count > ackCountBeforeDrop
+        }
+    }
 }
 
 /// Counts the publishes a test hook sees.

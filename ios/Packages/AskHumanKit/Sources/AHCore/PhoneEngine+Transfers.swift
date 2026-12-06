@@ -557,7 +557,12 @@ extension PhoneEngine {
 
     func resumeTransfers(_ macId: String) async {
         for (id, begin) in uploadBegins where uploadOwners[id] == macId { await send(begin, to: macId) }
-        for (id, download) in downloads where download.macId == macId { await requestWindow(id, from: download.windowStart) }
+        for (id, download) in downloads where download.macId == macId {
+            var next = download.windowStart
+            while download.chunks[next] != nil { next += 1 }
+            downloads[id]?.retried = false
+            await requestWindow(id, from: next)
+        }
     }
 
     func uploadAckTimedOut(_ uploadId: String) {

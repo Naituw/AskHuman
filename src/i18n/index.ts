@@ -43,6 +43,7 @@ export function createLocaleController(
   const inflight = new Map<string, Promise<void>>();
   let activeScope: LocaleScope = "popup";
   let languageSeq = 0;
+  let pendingSwitch: Promise<void> | null = null;
 
   function loadChunk(locale: Locale, kind: "popup" | "secondary"): Promise<void> {
     const doneSet = kind === "popup" ? loadedPopup : loadedSecondary;
@@ -104,10 +105,11 @@ export function createLocaleController(
     const loc = resolveLocale(lang);
     const seq = ++languageSeq;
     if (isLoaded(loc, activeScope)) {
+      pendingSwitch = null;
       instance.global.locale.value = loc;
       return loc;
     }
-    void ensureScope(loc, activeScope)
+    const task = ensureScope(loc, activeScope)
       .then(() => {
         if (seq === languageSeq) {
           instance.global.locale.value = loc;
@@ -115,8 +117,23 @@ export function createLocaleController(
       })
       .catch((err) => {
         console.warn(`failed to load locale chunk (${loc}/${activeScope})`, err);
+      })
+      .finally(() => {
+        if (pendingSwitch === task) pendingSwitch = null;
       });
+    pendingSwitch = task;
     return loc;
+  }
+
+  function preloadLocale(view: string | null | undefined, lang: UiLanguage | string | undefined): void {
+    const scope: LocaleScope = isPopupRoute(view) ? "popup" : "full";
+    const loc = resolveLocale(lang);
+    if (isLoaded(loc, scope)) return;
+    void ensureScope(loc, scope).catch(() => {});
+  }
+
+  function pendingLocalePromise(): Promise<void> | null {
+    return pendingSwitch;
   }
 
   async function loadAllLocales(): Promise<void> {
@@ -142,6 +159,8 @@ export function createLocaleController(
     applyLanguage,
     ensureLocaleReady,
     isLocaleReady,
+    preloadLocale,
+    pendingLocalePromise,
     loadAllLocales,
     isLoaded,
   };
@@ -153,6 +172,8 @@ export const i18n = controller.i18n;
 export const applyLanguage = controller.applyLanguage;
 export const ensureLocaleReady = controller.ensureLocaleReady;
 export const isLocaleReady = controller.isLocaleReady;
+export const preloadLocale = controller.preloadLocale;
+export const pendingLocalePromise = controller.pendingLocalePromise;
 export const loadAllLocalesForTests = controller.loadAllLocales;
 export { resolveLocale };
 export type { Locale };

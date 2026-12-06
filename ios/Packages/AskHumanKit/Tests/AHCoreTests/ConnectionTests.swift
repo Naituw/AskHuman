@@ -383,54 +383,74 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(h.phone.isConnected)
     }
 
-    func testBackgroundExportPathProbeTimeoutClearsTokenAndReconnects() async throws {
+    func testBackgroundExportPathProbeTimeoutPreservesAndResumesActiveDownload() async throws {
         let h = Harness()
         await h.pair()
+        let data = Data((0..<12_000).map { UInt8($0 & 0xff) })
+        let assetId = Bytes.newId()
+        let asset = AssetRef(
+            assetId: assetId, name: "report.bin", size: UInt64(data.count), mime: "application/octet-stream", isImage: false
+        )
+        h.mac.register(asset: assetId, data: data)
         await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "wifi|4-6-0-0")
-        let exportId = UUID()
-        await h.engine.setAssetExportForTest(exportId, active: true)
-        await h.engine.setForeground(false)
-        XCTAssertTrue(h.phone.isConnected)
 
-        let beforeAttempts = h.phone.attempts.count
+        // Start a background export while the link is still connected, then make inbound deaf so chunks
+        // stall until the path-change probe triggers a reconnect and resumes the download after resync.
         h.phone.dropsInbound = true
+        let exportTask = Task {
+            try await h.engine.downloadForExport(macId: h.mac.macId, asset: asset, progress: { _ in })
+        }
+        await eventually("download registered") {
+            await h.engine.hasActiveDownloadForTest(assetId: asset.assetId)
+        }
+        await h.engine.setForeground(false)
+        let beforeAttempts = h.phone.attempts.count
         await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "cell|4-6-1-0")
         await h.pass(seconds: Int(PhoneEngine.probeTimeout) - 1)
         XCTAssertEqual(h.phone.attempts.count, beforeAttempts)
         await h.advance(until: { h.phone.attempts.count > beforeAttempts }, limit: 10, "background export probe timeout reconnects")
         let remainingToken = await h.engine.currentProbeTokenForTest()
         XCTAssertNil(remainingToken)
-        await h.engine.setAssetExportForTest(exportId, active: false)
+
+        let url = try await exportTask.value
+        let downloaded = try Data(contentsOf: url)
+        XCTAssertEqual(downloaded, data, "active background export must survive probe-driven reconnect and resume missing chunks")
     }
 
-    func testStaleAttemptConnectedEventIsIgnoredWhileConnecting() async throws {
+    func testStaleAttemptConnectedEventIsIgnoredWhileWSSIsConnecting() async throws {
         let h = Harness()
         await h.pair()
-        let attemptBefore = await h.engine.currentConnectAttemptForTest()
-        h.phone.refusedKinds = [.tls, .wss]
-        h.phone.drop()
-        await eventually("in backoff") {
-            if case .backoff = await h.state().phase { return true }
-            return false
-        }
-        // Injecting a stale connected event from an older attempt must not hijack phase or timers.
-        await h.engine.injectEventForTest(.connected(via: .tls, attempt: attemptBefore))
-        if case .backoff = await h.state().phase {
-            // expected
-        } else {
-            XCTFail("stale attempt event should not change phase")
-        }
+        let staleAttempt = await h.engine.currentConnectAttemptForTest()
+        // Hold engine in `.connecting(via: "wss")` on a newer attempt, then inject a late `.connected`
+        // from an expired TLS attempt: phase must remain `.connecting(via: "wss")` and timer stays armed.
+        await h.engine.beginHeldConnectingForTest(via: "wss")
+        await h.engine.injectEventForTest(.connected(via: .tls, attempt: staleAttempt))
+        let phaseAfterStale = await h.state().phase
+        XCTAssertEqual(phaseAfterStale, .connecting(via: "wss"))
+        let timerStillArmed = await h.engine.hasConnectTimerForTest()
+        XCTAssertTrue(timerStillArmed, "stale TLS CONNACK must not cancel the active WSS connect timer")
     }
 }
 
 private extension PhoneEngine {
-    func setAssetExportForTest(_ id: UUID, active: Bool) {
-        if active { assetExports.insert(id) } else { assetExports.remove(id) }
+    func hasActiveDownloadForTest(assetId: String) -> Bool {
+        downloads.keys.contains { $0.assetId == assetId }
     }
 
     func currentProbeTokenForTest() -> Data? { probeToken }
     func currentConnectAttemptForTest() -> UInt64 { connectAttempt }
+    func hasConnectTimerForTest() -> Bool { timers["connect"] != nil }
     func injectEventForTest(_ event: BrokerEvent) async { await handle(event) }
+
+    func beginHeldConnectingForTest(via: String) {
+        connectAttempt &+= 1
+        let attempt = connectAttempt
+        phase = .connecting(via: via)
+        after("connect", 8) { engine in
+            await engine.connectFailed(attempt: attempt, reason: "connection timed out")
+        }
+        publish()
+    }
 }
 
 /// Holds a caller until the test lets it go.

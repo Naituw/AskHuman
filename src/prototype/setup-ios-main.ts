@@ -14,7 +14,7 @@ import "../styles/controls.css";
 import "../views/settings/settings.css";
 import "../views/setup/setup.css";
 import "./setupIos.css";
-import { i18n, applyLanguage } from "../i18n";
+import { i18n, ensureLocaleReady } from "../i18n";
 import { applyTheme } from "../lib/theme";
 import type { IosGatewayState } from "../lib/types";
 import { channelRow, env, row, settings, status } from "../views/setup/setup.testkit";
@@ -84,7 +84,6 @@ i18n.global.mergeLocaleMessage("en", {
 
 document.documentElement.classList.add("macos");
 applyTheme(theme);
-applyLanguage(lang);
 // The window can be dragged down to 560 x 600; `?w=` and `?h=` show the page at another size.
 const frame = document.getElementById("app");
 const width = Number(query.get("w"));
@@ -92,9 +91,11 @@ const height = Number(query.get("h"));
 if (frame && width >= 480) frame.style.width = `${width}px`;
 if (frame && height >= 480) frame.style.height = `${height}px`;
 
+const localeReady = ensureLocaleReady("setup", lang);
+
 if (sceneId === "all") {
   document.body.classList.add("si-gallery");
-  void import("./IosTileGallery.vue").then(({ default: Gallery }) => {
+  void Promise.all([localeReady, import("./IosTileGallery.vue")]).then(([, { default: Gallery }]) => {
     createApp(Gallery).use(i18n).mount("#app");
   });
 } else {
@@ -164,8 +165,8 @@ if (sceneId === "all") {
     { shouldMockEvents: true },
   );
 
-  void Promise.all([import("../views/SetupView.vue"), import("./IosTileProto.vue")]).then(
-    ([{ default: SetupView }, { default: Tile }]) => {
+  void Promise.all([localeReady, import("../views/SetupView.vue"), import("./IosTileProto.vue")]).then(
+    ([, { default: SetupView }, { default: Tile }]) => {
       const app = createApp(SetupView).use(i18n);
       app.config.errorHandler = (error) => showError(String((error as Error)?.stack ?? error));
       app.mount("#app");
