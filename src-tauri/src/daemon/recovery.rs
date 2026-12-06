@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const VERSION: u32 = 1;
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 pub fn capabilities() -> Value {
     serde_json::json!({"recovery":VERSION, "minSchema":1, "maxSchema":SCHEMA_VERSION,"desktopProtocol":crate::ipc::PROTOCOL_VERSION,"multiplexCheckpoint":1})
 }
@@ -252,6 +252,7 @@ pub struct RequestContext {
     ready: AtomicBool,
     recovering: AtomicBool,
     pause_draining: AtomicBool,
+    finished: AtomicBool,
     pending: Mutex<std::collections::HashMap<String, serde_json::Map<String, Value>>>,
     routing: Mutex<()>,
 }
@@ -276,6 +277,7 @@ impl RequestContext {
             ready: AtomicBool::new(false),
             recovering: AtomicBool::new(restoring),
             pause_draining: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             pending: Mutex::new(std::collections::HashMap::new()),
             routing: Mutex::new(()),
         })
@@ -382,6 +384,14 @@ impl RequestContext {
         self.operations.load(Ordering::SeqCst) == 0
     }
 
+    pub fn mark_finished(&self) {
+        self.finished.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::SeqCst)
+    }
+
     pub fn operation(self: &Arc<Self>) -> Option<Operation> {
         self.operations.fetch_add(1, Ordering::SeqCst);
         if self.is_suspended() {
@@ -439,7 +449,13 @@ impl Store {
         }
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(2))?;
-        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-8000;",
+        )?;
         let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             bail!("recovery database requires a newer reader (schema {version})");
@@ -532,6 +548,17 @@ impl Store {
                 );
                 CREATE INDEX IF NOT EXISTS calls_request ON calls(request_id);
                 PRAGMA user_version=5;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 6 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE INDEX IF NOT EXISTS completed_at_ms ON completed(at_ms);
+                CREATE INDEX IF NOT EXISTS receipts_at_ms ON receipts(at_ms);
+                CREATE INDEX IF NOT EXISTS cancelled_calls_at_ms ON cancelled_calls(at_ms);
+                CREATE INDEX IF NOT EXISTS calls_daemon_delivered ON calls(daemon_owned, delivered);
+                PRAGMA user_version=6;",
             )?;
             transaction.commit()?;
         }
@@ -764,6 +791,10 @@ impl Store {
         }
         if existing.as_ref().is_some_and(|value| value != &encoded) {
             bail!("recovery request already has a different terminal result");
+        }
+        if existing.is_some() {
+            // Identical terminal outcome is already persisted; skip redundant write commit.
+            return Ok(());
         }
         transaction.execute(
             "UPDATE requests SET outcome=?2 WHERE id=?1 AND outcome IS NULL",
@@ -1685,11 +1716,18 @@ mod tests {
     fn recovery_schema_matches_frozen_fixture_and_preserves_fixture_hashes() {
         use sha2::{Digest, Sha256};
 
-        const FROZEN_FIXTURES: &[(&str, &str, &str)] = &[(
-            "schema-v5.sql",
-            include_str!("recovery/fixtures/schema-v5.sql"),
-            "32d353bc823fd66683e85bc37ac377063403163413f09a88de97d9fbeb7f5b55",
-        )];
+        const FROZEN_FIXTURES: &[(&str, &str, &str)] = &[
+            (
+                "schema-v5.sql",
+                include_str!("recovery/fixtures/schema-v5.sql"),
+                "32d353bc823fd66683e85bc37ac377063403163413f09a88de97d9fbeb7f5b55",
+            ),
+            (
+                "schema-v6.sql",
+                include_str!("recovery/fixtures/schema-v6.sql"),
+                "ceb8bca184c34e831bd59e345825264cd790a502c986edae026d5e3d0e6277ab",
+            ),
+        ];
 
         for (name, sql, expected_sha256) in FROZEN_FIXTURES {
             let actual = format!("{:x}", Sha256::digest(sql.as_bytes()));
@@ -1730,5 +1768,59 @@ mod tests {
             normalized_sqlite_schema(&fixture_conn),
             "live Store::open DDL diverged from `{current_name}`; increment SCHEMA_VERSION, add a transactional migration, and add a new frozen fixture"
         );
+    }
+
+    #[test]
+    fn recovery_store_uses_wal_normal_and_migrates_v5_to_v6_with_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(include_str!("recovery/fixtures/schema-v5.sql"))
+                .unwrap();
+            conn.execute(
+                "INSERT INTO requests(id,payload,created_at_ms) VALUES('req-1','{}',100)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let conn = store.connection.lock().unwrap();
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1); // NORMAL
+        assert_eq!(version, SCHEMA_VERSION);
+        let preserved: i64 = conn
+            .query_row("SELECT COUNT(*) FROM requests WHERE id='req-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(preserved, 1);
+        for index in [
+            "completed_at_ms",
+            "receipts_at_ms",
+            "cancelled_calls_at_ms",
+            "calls_daemon_delivered",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                    [index],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                exists, 1,
+                "expected index `{index}` after v5 -> v6 migration"
+            );
+        }
     }
 }

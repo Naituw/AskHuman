@@ -35,7 +35,8 @@ impl HttpPushClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(5))
+            // Exceed the relay's two 2.5s APNs attempts so a fresh-session retry finishes inside one call.
+            .timeout(Duration::from_millis(6500))
             .build()
             .unwrap_or_default();
         Self { http }

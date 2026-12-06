@@ -94,6 +94,7 @@ pub(super) struct Runtime {
     pub committed: AtomicBool,
     transition: tokio::sync::Mutex<()>,
     pub suspending: AtomicBool,
+    last_prune_ms: std::sync::atomic::AtomicI64,
 }
 
 struct Worker {
@@ -218,6 +219,7 @@ impl Runtime {
             committed: AtomicBool::new(false),
             transition: tokio::sync::Mutex::new(()),
             suspending: AtomicBool::new(false),
+            last_prune_ms: std::sync::atomic::AtomicI64::new(0),
         }))
     }
 
@@ -531,22 +533,28 @@ impl Runtime {
                         return;
                     }
                 };
-                loop {
-                    match runtime.store.finish(&observe_worker.context.id, &outcome) {
-                        Ok(()) => break,
-                        Err(error) => {
-                            if let Ok(Some(saved)) =
-                                runtime.store.request(&observe_worker.context.id)
-                            {
-                                if let Some(saved_outcome) = saved.outcome {
-                                    outcome = saved_outcome;
-                                    break;
-                                }
+                if !observe_worker.context.is_finished() {
+                    loop {
+                        match runtime.store.finish(&observe_worker.context.id, &outcome) {
+                            Ok(()) => {
+                                observe_worker.context.mark_finished();
+                                break;
                             }
-                            log(&format!("cannot save recovery result: {error}"));
+                            Err(error) => {
+                                if let Ok(Some(saved)) =
+                                    runtime.store.request(&observe_worker.context.id)
+                                {
+                                    if let Some(saved_outcome) = saved.outcome {
+                                        outcome = saved_outcome;
+                                        observe_worker.context.mark_finished();
+                                        break;
+                                    }
+                                }
+                                log(&format!("cannot save recovery result: {error}"));
+                            }
                         }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 observe_worker
                     .events
@@ -595,7 +603,14 @@ impl Runtime {
                 }
             }
         }
-        self.store.prune(now_ms() as i64)?;
+        // Prune deletes entries older than 5 minutes/days; running once per 60s avoids a 2s write txn.
+        const PRUNE_INTERVAL_MS: i64 = 60_000;
+        let now = now_ms() as i64;
+        let last = self.last_prune_ms.load(Ordering::Relaxed);
+        if last == 0 || now.saturating_sub(last) >= PRUNE_INTERVAL_MS {
+            self.store.prune(now)?;
+            self.last_prune_ms.store(now, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -625,10 +640,14 @@ async fn send(writer: &mut Writer, event: Event) -> std::io::Result<()> {
 async fn save_outcome(context: &RequestContext, outcome: Outcome) -> Outcome {
     loop {
         match context.store.finish(&context.id, &outcome) {
-            Ok(()) => return outcome,
+            Ok(()) => {
+                context.mark_finished();
+                return outcome;
+            }
             Err(error) => {
                 if let Ok(Some(saved)) = context.store.request(&context.id) {
                     if let Some(terminal) = saved.outcome {
+                        context.mark_finished();
                         return terminal;
                     }
                 }

@@ -21,13 +21,21 @@ pub fn set_dock_icon() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let data = NSData::with_bytes(ICON_PNG);
-    let Some(image): Option<Retained<NSImage>> = NSImage::initWithData(NSImage::alloc(), &data)
-    else {
-        return;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    unsafe { app.setApplicationIconImage(Some(&image)) };
+    // Decode the embedded 1024x1024 PNG once on the main thread and reuse the NSImage across shows.
+    thread_local! {
+        static CACHED_ICON: std::cell::OnceCell<Option<Retained<NSImage>>> =
+            const { std::cell::OnceCell::new() };
+    }
+    CACHED_ICON.with(|cell| {
+        let image = cell.get_or_init(|| {
+            let data = NSData::with_bytes(ICON_PNG);
+            NSImage::initWithData(NSImage::alloc(), &data)
+        });
+        if let Some(image) = image {
+            let app = NSApplication::sharedApplication(mtm);
+            unsafe { app.setApplicationIconImage(Some(image)) };
+        }
+    });
 }
 
 /// 弹窗出现时引起注意：Dock 图标跳动（通知式）+ 角标显示提问个数。
