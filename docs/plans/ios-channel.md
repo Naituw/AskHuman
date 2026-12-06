@@ -1877,3 +1877,37 @@ AskHuman Public 里是 33、31、30 与 29，公共链接仍开（`https://testf
 • 发起新任务时使用技能选择与输入 / 行内补全，以及不同 Agent 的权限记忆。
 • 在多题或会话页中用真实输入法（含中文拼音、英文联想）输入回复，点页底「完成」与「发送」是否无丢字、重复字或误把灰色联想词发出去。
 ```
+
+## 2026-12-06：TestFlight 内部与外部构建 36
+
+版本 **0.1.0 (36)**，干净主工作树归档源码 `911ef01a02a37dc103be0cc92ef99a19859a5c01`（Mac v0.19.1 发版准备提交），
+基线 `ios-testflight-35` → `7e914510`。
+起因是用户要求同步发布桌面新 patch 版本（[v0.19.1](https://github.com/Naituw/AskHuman/releases/tag/v0.19.1)，CI Run [47615046987](https://github.com/Naituw/AskHuman/actions/runs/47615046987)、Release Run [47620038553](https://github.com/Naituw/AskHuman/actions/runs/47620038553)）与公开 TestFlight 版；按技能规则直接起草中英文测试说明并完成归档、上传、写入说明、送审、开测与公共组分配，未预先停下请用户确认文案。本节时间均为北京时间。
+
+自基线以来 `ios/` 下 4 条非合并提交（17 个文件，+864 / −155）：
+
+- `936a4cd9`（2026-12-06）会话页有后续提问加入时，若默认展开的留言回复框尚未输入内容则自动收起，避免遮挡提问表单。
+- `f7156256`（2026-12-06）历史页列表行统一使用胶囊标签与智能紧凑时间（当年省略年份、跨日刷新），项目名左对齐独立成行。
+- `7a57f56e`（2026-12-06）修复 iOS 27 分栏下待办项目列表卡片紧贴中线的问题，卡片与底部添加栏左右对齐。
+- `13859370`（2026-12-06）收件箱空态（大屏与折叠屏）收到新消息或后台／断连恢复从空变为有消息时，自动通过 `UISplitViewController.show(.primary)` 弹开侧栏且不自动标已读、不打扰正在查看的请求；右栏占位页升级为动态状态（已全部处理／待处理条数与「打开请求／打开最新请求」「显示列表」按钮／筛选空态）。
+
+**出包前验证**。`node --test scripts/ios-testflight-*.node-test.mjs` **25/25 通过**，`AHCoreTests` **415/415 通过**（含新增 `InboxSidebarRevealTests` 7/7），CI `iOS Swift package (swift test)` 在 `911ef01a` 全绿；iPhone Duo 模拟器（iOS 27.2，竖屏浮层与横屏并排）通过收件箱空态到达、阅读中不打扰与动态占位页 UI 用例；并在用户真机 **天的 iPhone Duo** 上实测确认连续两条真实消息到达时侧栏自动弹开正常；4 个公开 HTTPS 页面（`privacy` / `privacy-zh` / `beta` / `beta-zh`）不登录均返回 HTTP 200。**真机 TestFlight 覆盖升级与生产 APNs 推送仍待用户装包后打开一次确认**。
+上传前重查 `status.mjs` 与 `external-status`（Apple 最新为 35，公共组上限 1,000），从干净 `HEAD = 911ef01a` 经 `xcodegen generate` 生成工程并做 Release 归档（`CURRENT_PROJECT_VERSION=36`，`ARCHIVE SUCCEEDED`）；外部受众预检通过（`0.1.0 (36)`、`audience=external`、`internalOnly=false`、Keychain 凭据）。
+上传一次，13:55:50 得到 `Upload succeeded` / `EXPORT SUCCEEDED`。约 8 分钟后读到 Apple build `12f32e0e-2e6e-4fb5-9e81-4ad09224b8a4`，`VALID` / `APP_STORE_ELIGIBLE` / 未过期（至 `2027-03-05`），`usesNonExemptEncryption: false`。
+中英文测试说明（中文 481、英文 1,422 字符）写入并读回一致（`updated`、`verified: true`）。`update` 将构建 36 加入 **AskHuman Friends**（自动通知关、成员未变：1 位），`submit` 读回即 `APPROVED`（延续 `0.1.0` 已审版本），`start` 读回 Internal（2 位）与 Friends（1 位）均为 `IN_BETA_TESTING`；随后对 **AskHuman Public** 先跑 `dryRun`（`wouldChange` 仅 `["assign build"]`），再以现有上限 `1000` 写入（`changed` 仅 `["assign build"]`、`verified: true`）。最终读回：Internal、Friends 与 Public（`https://testflight.apple.com/join/HvJ7zpxk`，上限 1,000）三组构建列表首位均为 36，未新增或重新邀请任何人。
+本地附注标签 `ios-testflight-36` 固定归档源码 `911ef01a02a37dc103be0cc92ef99a19859a5c01`，留在本地不推送。
+
+简体中文测试说明如下，中英文完整说明随交付报告提供。
+
+```text
+构建 36 · 源码 911ef01
+
+• 收件箱空态体验升级（大屏与折叠屏）：停在收件箱且未打开请求时，收到新消息（含后台或断连恢复后从空变为有消息）会自动弹开侧栏，同时保持未读且绝不打扰正在查看的请求；右栏占位页改为动态状态，无消息时显示「已全部处理」，有待处理请求时显示条数并提供「打开请求 / 打开最新请求」与「显示列表」入口。
+• 历史列表排版统一：历史页条目改用统一的胶囊标签与智能紧凑时间显示（今年不重复年份、跨日自动刷新），项目名单独左对齐显示，中英文与大字号下更整洁。
+• 大屏待办分栏边距修复：修复 iOS 27 分栏下待办项目列表卡片紧贴中线的问题，卡片与底部添加栏保持对齐。
+• 会话页留言回复框优化：当同一会话页有后续提问加入时，若默认展开的留言回复框尚未输入内容，会自动收起以直接露出提问表单。
+
+请重点看
+• 在 iPhone Duo 内屏竖屏或 iPad 上把空的收件箱侧栏划走后，收到一条新消息确认侧栏会自动弹开，且不会自动标为已读。
+• 安装后打开一次 App，确认已有 Mac 连接正常、历史列表卡片与待办分栏边距对齐正常。
+```
