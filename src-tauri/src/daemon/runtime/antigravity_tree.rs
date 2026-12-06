@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -41,6 +41,13 @@ const STALE: Duration = Duration::from_secs(crate::agents::registry::WORKING_BAC
 /// of going idle; a longer silence means the host dropped it, or this module misses how it was
 /// read, and neither may keep a turn from ever ending.
 const UNREAD_GRACE: Duration = Duration::from_secs(2 * 60);
+/// How long a background task without progress notifications still counts as running. Real
+/// completion/cancellation messages and a final `Stop(fullyIdle == true)` clear tasks immediately;
+/// this only bounds an orphaned task whose host crashed before reporting its end.
+const TASK_STALE: Duration = Duration::from_secs(2 * 60 * 60);
+/// Narrow grace window for out-of-order hook delivery when a sub-agent's final `Stop` reaches the
+/// daemon just before the root's `Stop(fullyIdle == false)` for the same turn.
+const CHILD_FINAL_RACE_GRACE: Duration = Duration::from_secs(5);
 /// How long a tree that reported nothing is remembered.
 const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// One pass over a transcript reads at most this much of what was appended since the last one.
@@ -66,6 +73,9 @@ pub(super) struct Recorded {
     pub child: bool,
     /// The root whose tree the event may have finished.
     pub root: Option<String>,
+    /// Generation of the root node when this event was recorded, used by `follow_up` to avoid
+    /// arming a stale `Waiting` after a newer `Running`/`Final` event already arrived.
+    pub generation: u64,
 }
 
 /// The answer to a `Stop` hook that wants to confirm the end.
@@ -85,7 +95,16 @@ struct Node {
     /// It reported something and has not reported a final `Stop` since. Only a descendant's flag
     /// matters; a new descendant is running until it says otherwise.
     running: bool,
-    /// A root's last `Stop` left work running: how its turn ends once that work is done.
+    /// When a descendant last reported a final `Stop` (cleared when it runs again). Used to
+    /// distinguish an out-of-order sub-agent finish from a later pause for a background task.
+    ended_at: Option<Instant>,
+    /// When a root last reported `Seen::Running`. A sub-agent that finished before the root's
+    /// current turn cannot explain a later `Stop(fullyIdle == false)`.
+    last_running: Option<Instant>,
+    /// Monotonically incremented on a root's `Running` and `Final` events so an async `follow_up`
+    /// never arms a `Waiting` from an earlier turn.
+    generation: u64,
+    /// A root's last `Stop` left sub-agent work running: how its turn ends once that work is done.
     end: Option<TurnResult>,
     /// `Stop` hooks waiting at the gate for the tree to go idle.
     holds: Vec<oneshot::Sender<WaitOutcome>>,
@@ -93,9 +112,16 @@ struct Node {
 
 impl Node {
     fn new(running: bool) -> Self {
+        Self::with_seen(running, Instant::now())
+    }
+
+    fn with_seen(running: bool, seen: Instant) -> Self {
         Node {
-            seen: Instant::now(),
+            seen,
             running,
+            ended_at: None,
+            last_running: None,
+            generation: 0,
             end: None,
             holds: Vec::new(),
         }
@@ -113,7 +139,9 @@ impl Node {
 
 struct Sent {
     count: u32,
-    at: Instant,
+    /// `None` when the message's transcript timestamp was already older than `UNREAD_GRACE` when
+    /// discovered (for example on a post-restart rescan).
+    at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -128,6 +156,10 @@ struct Inner {
     sent: HashMap<(String, String), Sent>,
     /// (reader, sender) → messages read.
     read: HashMap<(String, String), u32>,
+    /// conversation → (background task id → last seen time). Tracks non-subagent background work
+    /// (`run_command`, `schedule`, etc.) so `Stop(fullyIdle == false)` never settles while a
+    /// background task is still running.
+    tasks: HashMap<String, HashMap<String, Instant>>,
 }
 
 impl Inner {
@@ -180,7 +212,9 @@ impl Inner {
         self.sent.iter().any(|((from, to), sent)| {
             members.contains(from)
                 && members.contains(to)
-                && now.duration_since(sent.at) < UNREAD_GRACE
+                && sent
+                    .at
+                    .is_some_and(|at| now.duration_since(at) < UNREAD_GRACE)
                 && sent.count
                     > self
                         .read
@@ -190,19 +224,57 @@ impl Inner {
         })
     }
 
+    /// Whether `id` has any non-subagent background task (`run_command`, `schedule`, …) still in
+    /// flight.
+    fn running_tasks(&self, id: &str) -> bool {
+        let now = Instant::now();
+        self.tasks.get(id).is_some_and(|tasks| {
+            tasks
+                .values()
+                .any(|seen| now.duration_since(*seen) < TASK_STALE)
+        })
+    }
+
+    /// Whether a descendant of `root` reported a final `Stop` within [`CHILD_FINAL_RACE_GRACE`]
+    /// during `root`'s current turn. Covers the narrow hook-reordering race where a child's final
+    /// `Stop` reaches the daemon right before the root's `Stop(fullyIdle == false)`.
+    fn child_just_finished(&self, root: &str) -> bool {
+        let now = Instant::now();
+        let root_turn = self.nodes.get(root).and_then(|node| node.last_running);
+        self.descendants(root).iter().any(|child| {
+            self.nodes.get(child).is_some_and(|node| {
+                !node.running
+                    && node.ended_at.is_some_and(|ended| {
+                        now.duration_since(ended) < CHILD_FINAL_RACE_GRACE
+                            && root_turn.is_none_or(|started| ended >= started)
+                    })
+            })
+        })
+    }
+
+    /// Whether a root's `Stop(fullyIdle == false)` is waiting on sub-agent work (rather than on a
+    /// background command or timer).
+    fn waiting_on_subagents(&self, root: &str) -> bool {
+        !self.running_tasks(root)
+            && (self.running_descendants(root)
+                || self.unread(root)
+                || self.child_just_finished(root))
+    }
+
     /// The end of `root`'s turn, if everything it waited for is done. Hooks held at the gate are
     /// answered first: they ask the human (or are told not to), and the registry's turn then ends
     /// the way their decision says.
     fn settle(&mut self, root: &str) -> Option<TurnResult> {
         let running = self.running_descendants(root);
         let unread = self.unread(root);
+        let tasks = self.running_tasks(root);
         let node = self.nodes.get_mut(root)?;
         if !node.holds.is_empty() {
             if running {
                 return None;
             }
             let outcome = || {
-                if unread {
+                if unread || tasks {
                     WaitOutcome::Skip
                 } else {
                     WaitOutcome::Release
@@ -213,7 +285,7 @@ impl Inner {
                 return None;
             }
         }
-        if running || unread {
+        if running || unread || tasks {
             return None;
         }
         node.end.take()
@@ -250,7 +322,15 @@ impl Trees {
 
     /// Records that `parent` created `child`. Returns whether the link is new. A conversation has
     /// one parent (the first one that named it), and never an ancestor of its own as a child.
+    #[cfg(test)]
     pub fn link(&self, parent: &str, child: &str) -> bool {
+        self.link_at(parent, child, None)
+    }
+
+    /// Same as [`Self::link`], using the step's `created_at` timestamp when available so a
+    /// historical sub-agent rediscovered after a daemon restart is not treated as freshly running
+    /// for another full [`STALE`] window.
+    fn link_at(&self, parent: &str, child: &str, created_at: Option<SystemTime>) -> bool {
         if parent == child {
             return false;
         }
@@ -273,8 +353,15 @@ impl Trees {
             .nodes
             .entry(parent.to_string())
             .or_insert_with(|| Node::new(false));
-        // A conversation that was just created is about to run, even before its first hook.
-        inner.nodes.insert(child.to_string(), Node::new(true));
+        let now = Instant::now();
+        let age = step_age(created_at, SystemTime::now());
+        let child_node = match age {
+            Some(age) if age >= STALE => Node::with_seen(false, now),
+            Some(age) => Node::with_seen(true, now.checked_sub(age).unwrap_or(now)),
+            // Without a step timestamp, assume a newly linked sub-agent is about to run.
+            None => Node::with_seen(true, now),
+        };
+        inner.nodes.insert(child.to_string(), child_node);
         true
     }
 
@@ -292,31 +379,69 @@ impl Trees {
 
     /// Takes in what a pass over `id`'s transcript found; returns the conversations it linked.
     /// `restarted` means the file was shorter than the last offset (replaced): what this
-    /// conversation had sent or read is counted again from the start.
+    /// conversation had sent, read, or started is counted again from the start.
     fn apply(&self, id: &str, found: Found, offset: u64, restarted: bool) -> Vec<String> {
         let mut inner = self.lock();
         inner.offsets.insert(id.to_string(), offset);
         if restarted {
             inner.sent.retain(|(from, _), _| from != id);
             inner.read.retain(|(reader, _), _| reader != id);
+            inner.tasks.remove(id);
         }
         let now = Instant::now();
-        for recipient in found.sent {
+        let now_sys = SystemTime::now();
+        for (recipient, at) in found.sent {
+            let age = step_age(at, now_sys);
+            let sent_at = match age {
+                Some(age) if age >= UNREAD_GRACE => None,
+                Some(age) => Some(now.checked_sub(age).unwrap_or(now)),
+                None => Some(now),
+            };
             let sent = inner
                 .sent
                 .entry((id.to_string(), recipient))
-                .or_insert(Sent { count: 0, at: now });
+                .or_insert(Sent {
+                    count: 0,
+                    at: sent_at,
+                });
             sent.count += 1;
-            sent.at = now;
+            sent.at = sent_at;
         }
         for sender in found.read {
             *inner.read.entry((id.to_string(), sender)).or_insert(0) += 1;
+        }
+        for (task_id, at) in found.tasks_started {
+            let age = step_age(at, now_sys);
+            if age.is_some_and(|age| age >= TASK_STALE) {
+                continue;
+            }
+            let seen = age.and_then(|age| now.checked_sub(age)).unwrap_or(now);
+            inner
+                .tasks
+                .entry(id.to_string())
+                .or_default()
+                .insert(task_id, seen);
+        }
+        for task_id in found.tasks_active {
+            if let Some(tasks) = inner.tasks.get_mut(id) {
+                if let Some(seen) = tasks.get_mut(&task_id) {
+                    *seen = now;
+                }
+            }
+        }
+        for task_id in found.tasks_ended {
+            if let Some(tasks) = inner.tasks.get_mut(id) {
+                tasks.remove(&task_id);
+                if tasks.is_empty() {
+                    inner.tasks.remove(id);
+                }
+            }
         }
         drop(inner);
         found
             .created
             .into_iter()
-            .filter(|child| self.link(id, child))
+            .filter_map(|(child, at)| self.link_at(id, &child, at).then_some(child))
             .collect()
     }
 
@@ -330,34 +455,87 @@ impl Trees {
         self.lock().nodes.contains_key(id)
     }
 
-    /// Takes in one event. A conversation outside every tree is left alone entirely.
+    /// Takes in one event. A conversation outside every tree is left alone entirely (except that a
+    /// final `Stop` clears any tracked background tasks for it).
     pub fn record(&self, id: &str, seen: Seen) -> Recorded {
         let mut inner = self.lock();
+        if seen == Seen::Final {
+            inner.tasks.remove(id);
+        }
         let child = inner.parent.contains_key(id);
         if !child && !inner.nodes.contains_key(id) {
             return Recorded::default();
         }
         let root = inner.root_of(id);
-        let Some(node) = inner.nodes.get_mut(id) else {
-            return Recorded::default();
-        };
-        node.seen = Instant::now();
-        if child {
+        let now = Instant::now();
+        let generation = if child {
+            let Some(node) = inner.nodes.get_mut(id) else {
+                return Recorded::default();
+            };
+            node.seen = now;
             node.running = seen != Seen::Final;
+            node.ended_at = (seen == Seen::Final).then_some(now);
+            inner.nodes.get(&root).map_or(0, |root| root.generation)
         } else {
+            let wait_for_subagents =
+                matches!(seen, Seen::Waiting(_)) && inner.waiting_on_subagents(id);
+            let Some(node) = inner.nodes.get_mut(id) else {
+                return Recorded::default();
+            };
+            node.seen = now;
             match seen {
-                Seen::Waiting(end) => node.end = Some(end),
+                Seen::Waiting(end) => {
+                    // Only arm a deferred turn end when this `Stop(fullyIdle == false)` is waiting
+                    // on sub-agent work. A pause for a background command or timer leaves `end`
+                    // empty so `settle()` keeps the session working.
+                    node.end = wait_for_subagents.then_some(end);
+                }
                 // A root that works again has nothing left to wait for, and a hook still held at the
                 // gate is for a Stop that no longer is the last word.
-                Seen::Running | Seen::Final => {
+                Seen::Running => {
+                    node.last_running = Some(now);
+                    node.generation = node.generation.wrapping_add(1);
+                    node.end = None;
+                    node.release(|| WaitOutcome::Skip);
+                }
+                Seen::Final => {
+                    node.generation = node.generation.wrapping_add(1);
                     node.end = None;
                     node.release(|| WaitOutcome::Skip);
                 }
             }
-        }
+            node.generation
+        };
         Recorded {
             child,
             root: Some(root),
+            generation,
+        }
+    }
+
+    /// Re-evaluates a root's `Seen::Waiting` after `refresh` has scanned the latest transcript
+    /// lines (which may have revealed a newly started background task or a newly created
+    /// sub-agent).
+    fn reconcile_waiting(&self, root: &str, seen: &Seen, generation: u64) {
+        let Seen::Waiting(end) = seen else {
+            return;
+        };
+        let mut inner = self.lock();
+        if inner.nodes.get(root).map(|node| node.generation) != Some(generation) {
+            return;
+        }
+        let wait_for_subagents = inner.waiting_on_subagents(root);
+        let has_tasks = inner.running_tasks(root);
+        let Some(node) = inner.nodes.get_mut(root) else {
+            return;
+        };
+        if has_tasks {
+            node.end = None;
+            node.release(|| WaitOutcome::Skip);
+        } else if wait_for_subagents {
+            node.end = Some(end.clone());
+        } else {
+            node.end = None;
         }
     }
 
@@ -381,16 +559,25 @@ impl Trees {
         if inner.unread(id) {
             return Gate::Skip;
         }
-        if final_stop || !inner.running_descendants(id) {
+        if final_stop {
             return Gate::Card;
         }
-        let (hold, wait) = oneshot::channel();
-        let Some(node) = inner.nodes.get_mut(id) else {
+        if inner.running_tasks(id) {
             return Gate::Skip;
-        };
-        node.end = end;
-        node.holds.push(hold);
-        Gate::Hold(wait)
+        }
+        if inner.running_descendants(id) {
+            let (hold, wait) = oneshot::channel();
+            let Some(node) = inner.nodes.get_mut(id) else {
+                return Gate::Skip;
+            };
+            node.end = end;
+            node.holds.push(hold);
+            return Gate::Hold(wait);
+        }
+        if inner.child_just_finished(id) {
+            return Gate::Card;
+        }
+        Gate::Skip
     }
 
     /// Settles what time alone has decided (a sub-agent that went silent), and forgets trees nobody
@@ -429,11 +616,16 @@ impl Trees {
             inner.nodes.remove(id);
             inner.parent.remove(id);
             inner.offsets.remove(id);
+            inner.tasks.remove(id);
             inner.sent.retain(|(from, to), _| from != id && to != id);
             inner
                 .read
                 .retain(|(reader, sender), _| reader != id && sender != id);
         }
+        inner.tasks.retain(|_, tasks| {
+            tasks.retain(|_, seen| now.duration_since(*seen) < TASK_STALE);
+            !tasks.is_empty()
+        });
         ended
     }
 }
@@ -441,16 +633,26 @@ impl Trees {
 /// What one pass over a transcript found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Found {
-    /// Conversations this one created.
-    pub created: Vec<String>,
-    /// Recipients of the messages it sent.
-    pub sent: Vec<String>,
+    /// Conversations this one created, with each step's `created_at` timestamp when present.
+    pub created: Vec<(String, Option<SystemTime>)>,
+    /// Recipients of the messages it sent, with each step's `created_at` timestamp when present.
+    pub sent: Vec<(String, Option<SystemTime>)>,
     /// Senders of the messages it read.
     pub read: Vec<String>,
+    /// Background tasks this conversation started, with each step's `created_at` timestamp.
+    pub tasks_started: Vec<(String, Option<SystemTime>)>,
+    /// Background tasks that emitted a progress heartbeat (still running).
+    pub tasks_active: Vec<String>,
+    /// Background tasks that finished, were canceled, or fired a one-shot timer.
+    pub tasks_ended: Vec<String>,
 }
 
 /// The result of an `invoke_subagent` call begins with this line (after the step's timestamps).
 const CREATED: &str = "Created the following subagent:";
+/// A background tool call (`run_command`, `schedule`, …) begins with this line after timestamps.
+const BG_TASK_STARTED: &str = "Tool is running as a background task with task id: ";
+/// A periodic notification from a background command that is still running.
+const BG_TASK_STILL_RUNNING: &str = "Background command is still running after ";
 /// A message reaches a conversation as a system message with one of these headers per message.
 const MESSAGE: &str = "[Message] ";
 
@@ -460,15 +662,43 @@ fn normalized(id: &str) -> Option<String> {
         .map(|id| id.hyphenated().to_string())
 }
 
+/// Validates and normalizes an Antigravity background task id (`<conversation-uuid>/task-<id>`).
+fn normalized_task_id(raw: &str) -> Option<String> {
+    let (conv, suffix) = raw.trim().split_once("/task-")?;
+    let conv = normalized(conv)?;
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    Some(format!("{conv}/task-{suffix}"))
+}
+
+fn step_time(step: &Value) -> Option<SystemTime> {
+    let raw = step.get("created_at")?.as_str()?.trim();
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(SystemTime::from(parsed))
+}
+
+fn step_age(at: Option<SystemTime>, now_sys: SystemTime) -> Option<Duration> {
+    Some(now_sys.duration_since(at?).unwrap_or(Duration::ZERO))
+}
+
+/// Strips the leading `Created At:` / `Completed At:` lines Antigravity prepends to tool results.
+fn strip_step_timestamps(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
+        .collect()
+}
+
 /// The conversation a finished `invoke_subagent` step created. Only the first line of the result
 /// counts, so a command that merely prints a transcript containing the sentence does not.
 fn created_by(step: &Value) -> Option<String> {
     let content = step.get("content")?.as_str()?;
-    let body = content
-        .lines()
-        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let body = strip_step_timestamps(content).join("\n");
     let rest = body.strip_prefix(CREATED)?;
     let object = rest.find('{').map(|start| &rest[start..])?;
     let created: Value = serde_json::Deserializer::from_str(object)
@@ -478,49 +708,90 @@ fn created_by(step: &Value) -> Option<String> {
     normalized(created.get("conversationId")?.as_str()?)
 }
 
-/// The senders of the messages a system message delivers: one header per message, each at the
-/// start of a line.
-fn senders_of(content: &str) -> Vec<String> {
-    content
-        .lines()
-        .filter_map(|line| line.strip_prefix(MESSAGE))
+/// The task id of a `GENERIC` step that launched a background task. Only the first body line
+/// counts, so a command that prints a transcript containing the phrase is ignored.
+fn started_task(step: &Value) -> Option<String> {
+    let content = step.get("content")?.as_str()?;
+    let first = *strip_step_timestamps(content).first()?;
+    let rest = first.strip_prefix(BG_TASK_STARTED)?;
+    normalized_task_id(rest)
+}
+
+/// Parses `[Message] ` headers from a `SYSTEM_MESSAGE`: bare UUID senders are inter-agent messages
+/// read by this conversation, while `<uuid>/task-<id>` senders are background task notifications.
+fn parse_system_messages(content: &str, found: &mut Found) {
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix(MESSAGE) else {
+            continue;
+        };
         // The header (timestamp, sender, priority) comes before `content=`, which may say anything.
-        .filter_map(|header| {
-            header
-                .split(" content=")
-                .next()?
-                .split_whitespace()
-                .find_map(|part| part.strip_prefix("sender="))
-                .and_then(normalized)
-        })
-        .collect()
+        let Some((header, body)) = rest.split_once(" content=") else {
+            continue;
+        };
+        let Some(sender) = header
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("sender="))
+        else {
+            continue;
+        };
+        if let Some(conv) = normalized(sender) {
+            found.read.push(conv);
+        } else if let Some(task_id) = normalized_task_id(sender) {
+            if body.starts_with(BG_TASK_STILL_RUNNING) {
+                found.tasks_active.push(task_id);
+            } else {
+                found.tasks_ended.push(task_id);
+            }
+        }
+    }
 }
 
 fn scan_line(line: &str, found: &mut Found) {
-    if !(line.contains(CREATED) || line.contains("send_message") || line.contains(MESSAGE)) {
+    if !(line.contains(CREATED)
+        || line.contains(BG_TASK_STARTED)
+        || line.contains("send_message")
+        || line.contains(MESSAGE))
+    {
         return;
     }
     let Ok(step) = serde_json::from_str::<Value>(line) else {
         return;
     };
-    // A step that is still being written is counted when it is done.
-    if step.get("status").and_then(Value::as_str) != Some("DONE") {
+    let status = step.get("status").and_then(Value::as_str);
+    let step_at = step_time(&step);
+    // Background task steps are recorded with `status == "RUNNING"` and stay that way in the
+    // append-only log; their completion arrives later as a `SYSTEM_MESSAGE`.
+    if step.get("type").and_then(Value::as_str) == Some("GENERIC")
+        && matches!(status, Some("RUNNING" | "DONE"))
+    {
+        if let Some(task_id) = started_task(&step) {
+            found.tasks_started.push((task_id, step_at));
+        }
+    }
+    // Other step types are counted once they are done.
+    if status != Some("DONE") {
         return;
     }
     match step.get("type").and_then(Value::as_str) {
-        Some("GENERIC") => found.created.extend(created_by(&step)),
+        Some("GENERIC") => {
+            if let Some(child) = created_by(&step) {
+                found.created.push((child, step_at));
+            }
+        }
         Some("PLANNER_RESPONSE") => {
             let calls = step.get("tool_calls").and_then(Value::as_array);
             for call in calls.into_iter().flatten() {
                 if call.get("name").and_then(Value::as_str) == Some("send_message") {
-                    let recipient = call["args"]["Recipient"].as_str().and_then(normalized);
-                    found.sent.extend(recipient);
+                    if let Some(recipient) = call["args"]["Recipient"].as_str().and_then(normalized)
+                    {
+                        found.sent.push((recipient, step_at));
+                    }
                 }
             }
         }
         Some("SYSTEM_MESSAGE") => {
             if let Some(content) = step.get("content").and_then(Value::as_str) {
-                found.read.extend(senders_of(content));
+                parse_system_messages(content, found);
             }
         }
         _ => {}
@@ -589,6 +860,7 @@ pub(super) struct Folded {
     pub child: bool,
     seen: Seen,
     root: Option<String>,
+    generation: u64,
     /// The event may have named a sub-agent (a session start has no transcript yet).
     scan: bool,
 }
@@ -620,6 +892,7 @@ pub(super) fn record(
         child: recorded.child,
         seen,
         root: recorded.root,
+        generation: recorded.generation,
         scan: event != LifecycleEvent::SessionStart,
     })
 }
@@ -628,18 +901,28 @@ pub(super) fn record(
 /// by now, and ends the root's turn if everything it waited for is done.
 pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded) {
     let mut root = folded.root;
+    let mut generation = folded.generation;
+    let mut child = folded.child;
     if folded.scan {
         refresh(state, vec![id.to_string()]).await;
         // The event itself may be what made the conversation a root: a `Stop` can be the first
         // thing to show its sub-agents.
         if root.is_none() && state.antigravity_trees.in_tree(id) {
-            root = state.antigravity_trees.record(id, folded.seen).root;
+            let recorded = state.antigravity_trees.record(id, folded.seen.clone());
+            root = recorded.root;
+            generation = recorded.generation;
+            child = recorded.child;
         }
     }
     let Some(root) = root else {
         return;
     };
     refresh(state, state.antigravity_trees.tree_of(&root)).await;
+    if !child {
+        state
+            .antigravity_trees
+            .reconcile_waiting(&root, &folded.seen, generation);
+    }
     if let Some(end) = state.antigravity_trees.settle(&root) {
         end_turn(state, &root, end);
     }
@@ -711,12 +994,20 @@ mod tests {
     }
 
     fn found(created: &[&str], sent: &[&str], read: &[&str]) -> Found {
-        let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
         Found {
-            created: owned(created),
-            sent: owned(sent),
-            read: owned(read),
+            created: created.iter().map(|id| ((*id).to_string(), None)).collect(),
+            sent: sent.iter().map(|id| ((*id).to_string(), None)).collect(),
+            read: read.iter().map(|id| (*id).to_string()).collect(),
+            ..Found::default()
         }
+    }
+
+    fn created_ids(found: &Found) -> Vec<&str> {
+        found.created.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    fn sent_ids(found: &Found) -> Vec<&str> {
+        found.sent.iter().map(|(id, _)| id.as_str()).collect()
     }
 
     // ---- reading transcripts ----
@@ -728,7 +1019,8 @@ mod tests {
             scan_line(line, &mut found);
         }
         // The recorded run (ids sanitized): one creation, one message the root read.
-        assert_eq!(found.created, [CHILD]);
+        assert_eq!(created_ids(&found), [CHILD]);
+        assert!(found.created[0].1.is_some());
         assert_eq!(found.read, [CHILD]);
         assert!(found.sent.is_empty());
     }
@@ -777,7 +1069,7 @@ mod tests {
         let mut found = Found::default();
         scan_line(&sent.to_string(), &mut found);
         scan_line(&two.to_string(), &mut found);
-        assert_eq!(found.sent, [ROOT]);
+        assert_eq!(sent_ids(&found), [ROOT]);
         // Each header counts once; whatever a message says in its own text is not a sender.
         assert_eq!(found.read, [CHILD, GRANDCHILD]);
     }
@@ -808,7 +1100,7 @@ mod tests {
         write(&path, &format!("{}\n{partial}", head.join("\n")));
         let (first, offset, restarted) = scan_file(&path, 0);
         assert!(!restarted);
-        assert_eq!(first.created, [CHILD]);
+        assert_eq!(created_ids(&first), [CHILD]);
         assert!(first.read.is_empty(), "the last line was not complete yet");
         assert_eq!(offset as usize, head.join("\n").len() + 1);
         // The line is finished and one more arrives: only the new ones are read.
@@ -851,7 +1143,7 @@ mod tests {
         assert_eq!(first, Found::default());
         // ...and the next one reads what follows.
         let (second, _, _) = scan_file(&path, offset);
-        assert_eq!(second.created, [CHILD]);
+        assert_eq!(created_ids(&second), [CHILD]);
     }
 
     // ---- the trees ----
@@ -910,7 +1202,8 @@ mod tests {
             recorded,
             Recorded {
                 child: true,
-                root: Some(ROOT.into())
+                root: Some(ROOT.into()),
+                generation: 0,
             }
         );
         assert!(trees.settle(ROOT).is_none());
@@ -986,7 +1279,7 @@ mod tests {
         // The host dropped it, or the log never showed it being read: it must not hold the turn
         // for ever.
         for sent in trees.lock().sent.values_mut() {
-            sent.at = Instant::now() - UNREAD_GRACE - Duration::from_secs(1);
+            sent.at = None;
         }
         assert!(trees.settle(ROOT).is_some());
     }
@@ -1140,6 +1433,190 @@ mod tests {
         let trees = waiting_tree();
         trees.record(CHILD, Seen::Final);
         assert!(is_card(&trees.gate(
+            ROOT,
+            false,
+            Some(end(TurnOutcome::Completed))
+        )));
+    }
+
+    #[test]
+    fn background_task_start_progress_and_end_are_parsed_from_transcript() {
+        let task_cmd = format!("{ROOT}/task-101");
+        let task_cancel = format!("{ROOT}/task-102");
+        let task_timer = format!("{ROOT}/task-103");
+        let started_cmd = serde_json::json!({
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "created_at": "2026-12-06T13:54:16Z",
+            "content": format!("Created At: 2026-12-06T21:54:16+08:00\n{BG_TASK_STARTED}{task_cmd}\nTask Description: cargo test"),
+        });
+        let started_cancel = serde_json::json!({
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": format!("Created At: 2026-12-06T21:55:00+08:00\n{BG_TASK_STARTED}{task_cancel}\nTask Description: grep"),
+        });
+        let started_timer = serde_json::json!({
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": format!("Created At: 2026-12-06T21:56:00+08:00\n{BG_TASK_STARTED}{task_timer}\nTask Description: Timer: 6m"),
+        });
+        // A regular command whose stdout quotes the background task phrase must not register a task.
+        let decoy = serde_json::json!({
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": format!("Created At: 2026-12-06T21:56:01+08:00\nCompleted At: 2026-12-06T21:56:02+08:00\nCommand exited with code 0.\n\nCommand output:\n{BG_TASK_STARTED}{ROOT}/task-999"),
+        });
+        let progress = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_cmd} priority=P content={BG_TASK_STILL_RUNNING}300s: cargo test\n</SYSTEM_MESSAGE>"),
+        });
+        let finished = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_cmd} priority=P content=Task id \"{task_cmd}\" finished with result:\n</SYSTEM_MESSAGE>"),
+        });
+        let canceled = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_cancel} priority=P content=Task id \"{task_cancel}\" was canceled with result:\n</SYSTEM_MESSAGE>"),
+        });
+        let timer_fired = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_timer} priority=P content=Check progress of CI run\n</SYSTEM_MESSAGE>"),
+        });
+
+        let mut found = Found::default();
+        for step in [
+            started_cmd,
+            started_cancel,
+            started_timer,
+            decoy,
+            progress,
+            finished,
+            canceled,
+            timer_fired,
+        ] {
+            scan_line(&step.to_string(), &mut found);
+        }
+        let started: Vec<&str> = found
+            .tasks_started
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(
+            started,
+            [task_cmd.as_str(), task_cancel.as_str(), task_timer.as_str()]
+        );
+        assert_eq!(found.tasks_active, [task_cmd.as_str()]);
+        assert_eq!(
+            found.tasks_ended,
+            [task_cmd.as_str(), task_cancel.as_str(), task_timer.as_str()]
+        );
+    }
+
+    #[test]
+    fn a_root_with_finished_subagents_does_not_settle_when_waiting_for_a_background_task() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(CHILD, Seen::Final);
+        // A later turn starts after the sub-agent already finished.
+        trees.record(ROOT, Seen::Running);
+        // Even without a tracked background task, a `Stop(fullyIdle == false)` with no running
+        // sub-agent must neither settle the turn nor trigger Stop confirmation.
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.settle(ROOT).is_none());
+        assert!(is_skip(&trees.gate(
+            ROOT,
+            false,
+            Some(end(TurnOutcome::Completed))
+        )));
+    }
+
+    #[test]
+    fn a_running_background_task_prevents_settling_even_when_a_subagent_finishes() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(CHILD, Seen::Running);
+        let task_id = format!("{ROOT}/task-1011");
+        let mut started = Found::default();
+        started.tasks_started.push((task_id.clone(), None));
+        trees.apply(ROOT, started, 10, false);
+
+        // With a background task running, the gate skips instead of holding or confirming.
+        assert!(is_skip(&trees.gate(
+            ROOT,
+            false,
+            Some(end(TurnOutcome::Completed))
+        )));
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        trees.record(CHILD, Seen::Final);
+        assert!(
+            trees.settle(ROOT).is_none(),
+            "background task is still running"
+        );
+
+        // A final Stop clears any tracked tasks for the conversation.
+        trees.record(ROOT, Seen::Final);
+        assert!(!trees.lock().running_tasks(ROOT));
+    }
+
+    #[test]
+    fn a_held_gate_skips_if_a_background_task_is_still_running_when_the_subagent_ends() {
+        let trees = waiting_tree();
+        trees.record(CHILD, Seen::Running);
+        let Gate::Hold(mut wait) = trees.gate(ROOT, false, Some(end(TurnOutcome::Completed)))
+        else {
+            panic!("a sub-agent is still running");
+        };
+        let mut started = Found::default();
+        started
+            .tasks_started
+            .push((format!("{ROOT}/task-42"), None));
+        trees.apply(ROOT, started, 10, false);
+        trees.record(CHILD, Seen::Final);
+        assert!(trees.settle(ROOT).is_none());
+        assert!(matches!(wait.try_recv(), Ok(WaitOutcome::Skip)));
+    }
+
+    #[test]
+    fn a_historical_subagent_older_than_stale_is_linked_as_not_running() {
+        let trees = Trees::default();
+        let old = SystemTime::now() - STALE - Duration::from_secs(60);
+        let mut found = Found::default();
+        found.created.push((CHILD.to_string(), Some(old)));
+        assert_eq!(trees.apply(ROOT, found, 100, false), [CHILD]);
+        assert!(trees.is_child(CHILD));
+        assert!(
+            !trees.lock().running_descendants(ROOT),
+            "an hours-old sub-agent discovered after restart must not count as running"
+        );
+        // A recent sub-agent still counts as running.
+        let recent = SystemTime::now() - Duration::from_secs(10);
+        let mut fresh = Found::default();
+        fresh.created.push((GRANDCHILD.to_string(), Some(recent)));
+        assert_eq!(trees.apply(ROOT, fresh, 200, false), [GRANDCHILD]);
+        assert!(trees.lock().running_descendants(ROOT));
+    }
+
+    #[test]
+    fn out_of_order_child_stop_only_applies_within_grace_and_same_turn() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(ROOT, Seen::Running);
+        trees.record(CHILD, Seen::Final);
+        // Within grace in the same turn: the gate confirms.
+        assert!(is_card(&trees.gate(
+            ROOT,
+            false,
+            Some(end(TurnOutcome::Completed))
+        )));
+        // Once the grace window has elapsed, a later `fullyIdle == false` is treated as a
+        // background task pause, not as that finished sub-agent.
+        trees.lock().nodes.get_mut(CHILD).unwrap().ended_at =
+            Some(Instant::now() - CHILD_FINAL_RACE_GRACE - Duration::from_secs(1));
+        assert!(is_skip(&trees.gate(
             ROOT,
             false,
             Some(end(TurnOutcome::Completed))
