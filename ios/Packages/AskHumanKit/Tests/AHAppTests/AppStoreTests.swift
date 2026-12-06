@@ -252,12 +252,16 @@ final class AppStoreTests: XCTestCase {
 
     func testNextPendingPrefersTheOldestUnreadRequest() async throws {
         await make()
-        let next = store.nextPending(after: try item("req-permission").id)
-        XCTAssertEqual(next?.requestId, "req-migration")
-        XCTAssertNil(store.nextPending(after: nil) == nil ? "" : nil, "there is always something while requests are pending")
+        // Both req-permission (-40s) and req-migration (-95s) are unread; the oldest unread wins.
+        XCTAssertEqual(store.nextPending(after: nil)?.requestId, "req-migration")
+        XCTAssertEqual(store.nextPending(after: try item("req-select").id)?.requestId, "req-migration")
+        // Once the oldest unread is excluded, the next oldest unread is chosen.
+        XCTAssertEqual(store.nextPending(after: try item("req-migration").id)?.requestId, "req-permission")
+        XCTAssertEqual(store.nextPending(after: try item("req-permission").id)?.requestId, "req-migration")
         // Without unread requests the newest one is offered.
         for pending in store.state.inbox { await backend.markSeen(macId: pending.macId, requestId: pending.requestId) }
         await eventually { self.store.unreadCount == 0 }
+        XCTAssertEqual(store.nextPending(after: nil)?.requestId, "req-permission")
         XCTAssertEqual(store.nextPending(after: try item("req-permission").id)?.requestId, "req-migration")
     }
 

@@ -259,6 +259,7 @@ public actor PhoneEngine: RemoteBackend {
         for (id, mac) in macs where mac.online {
             if mac.sync.isHandshaken {
                 await requestResync(id, stream: "inbox")
+                await requestResync(id, stream: "agents")
             } else {
                 // The handshake never finished: a snapshot would be ignored without an epoch, so
                 // start it over (the user is looking at a list that cannot fill up otherwise).

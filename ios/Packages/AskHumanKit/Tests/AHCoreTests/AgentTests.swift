@@ -705,6 +705,25 @@ final class AgentTests: XCTestCase {
         await eventually("slot.take") { h.mac.count(SlotTake.type) == 1 }
         await eventually("active") { await h.state().macs.first?.slot?.active == true }
     }
+
+    func testPullToRefreshResyncsAgentsSnapshot() async throws {
+        let h = Harness()
+        h.mac.agents["claude:a"] = sampleAgent("claude:a", title: "Initial session")
+        await h.pair()
+        await eventually("initial agent") { await h.state().agents.map(\.agentKey) == ["claude:a"] }
+
+        // A second session exists on the Mac whose delta never reached the phone.
+        h.mac.setAgentSilently(sampleAgent("cursor:b", title: "Missed session"))
+        await h.engine.refresh()
+
+        await eventually("both resync streams") {
+            let streams = Set((try? h.mac.received(Resync.type).map { try $0.body(as: Resync.self).stream }) ?? [])
+            return streams.contains("inbox") && streams.contains("agents")
+        }
+        await eventually("refreshed agents snapshot") {
+            Set(await h.state().agents.map(\.agentKey)) == Set(["claude:a", "cursor:b"])
+        }
+    }
 }
 
 final class DoneFlag: @unchecked Sendable {
