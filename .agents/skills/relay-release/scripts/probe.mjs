@@ -34,8 +34,13 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--url') out.urls.push(argv[++i]);
-    else if (a === '--n') out.n = Number(argv[++i]);
-    else throw new Error(`unknown argument: ${a}`);
+    else if (a === '--n') {
+      const raw = argv[++i];
+      if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+        throw new Error(`--n must be an integer from 1 to ${MAX_N}`);
+      }
+      out.n = Number(raw);
+    } else throw new Error(`unknown argument: ${a}`);
   }
   if (!Number.isInteger(out.n) || out.n < 1 || out.n > MAX_N) throw new Error(`--n must be an integer from 1 to ${MAX_N}`);
   for (const u of out.urls) if (!/^https:\/\/[^/\s]+/.test(u || '')) throw new Error(`--url must be an https URL: ${u}`);

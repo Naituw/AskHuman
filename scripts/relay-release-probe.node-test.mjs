@@ -13,6 +13,10 @@ test('arguments: defaults, repeated --url, and the cap on --n', () => {
   assert.deepEqual(parseArgs(['--url', 'https://a.example', '--url', 'https://b.example/x', '--n', '8']), { urls: ['https://a.example', 'https://b.example/x'], n: 8 });
   assert.throws(() => parseArgs(['--n', String(MAX_N + 1)]), /--n must be/);
   assert.throws(() => parseArgs(['--n', '0']), /--n must be/);
+  assert.throws(() => parseArgs(['--n', '0x10']), /--n must be/);
+  assert.throws(() => parseArgs(['--n', '1e1']), /--n must be/);
+  assert.throws(() => parseArgs(['--n', ' 8 ']), /--n must be/);
+  assert.throws(() => parseArgs(['--n', '']), /--n must be/);
   assert.throws(() => parseArgs(['--url', 'http://a.example']), /https URL/);
   assert.throws(() => parseArgs(['--what']), /unknown argument/);
 });

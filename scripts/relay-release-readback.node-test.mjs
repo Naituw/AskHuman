@@ -241,3 +241,18 @@ test('the environment of the function never leaves the script', async () => {
   assert.ok(!raw.includes(SECRET));
   assert.ok(!raw.includes('APNS_KEY_P8'));
 });
+
+test('malformed or missing console payloads fail closed without echoing extra param secrets', async () => {
+  for (const broken of [
+    () => null,
+    () => ({}),
+    (cmd) => (cmd === 'ListAliases' ? { Aliases: null } : cmd === 'GetMonitorData' ? { DataPoints: null } : {}),
+  ]) {
+    const t = tab(broken);
+    await t.run({ phase: 'status' });
+    t.pageCall();
+    const res = await t.run({ phase: 'status', extra: { Environment: SECRET } });
+    assert.equal(res.ok, false);
+    assert.ok(!JSON.stringify(res).includes(SECRET));
+  }
+});
