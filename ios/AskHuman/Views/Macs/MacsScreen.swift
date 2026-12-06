@@ -160,7 +160,7 @@ private struct MacsList: View {
     @ViewBuilder
     private func row(_ mac: MacState) -> some View {
         if let selection {
-            MacRow(mac: mac)
+            MacRow(mac: mac, compact: true)
                 .pickable(picked: selection.wrappedValue == mac.id) { selection.wrappedValue = mac.id }
         } else {
             NavigationLink(value: mac.id) { MacRow(mac: mac) }
@@ -194,16 +194,20 @@ private struct MacsList: View {
 
 private struct MacRow: View {
     let mac: MacState
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        let iconSize: CGFloat = compact ? 34 : 38
+        HStack(spacing: compact ? 10 : 12) {
             Image(systemName: "desktopcomputer")
-                .font(.title3)
+                .font(compact ? .body : .title3)
                 .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
+                .frame(width: iconSize, height: iconSize)
                 .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(mac.name).font(.headline)
+                Text(mac.name)
+                    .font(.headline)
+                    .lineLimit(1)
                 HStack(spacing: 6) {
                     StatusDot(color: mac.isUpdating ? .secondary : mac.link.color)
                     Group {
@@ -219,6 +223,7 @@ private struct MacRow: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
             Spacer(minLength: 0)
             if mac.pendingCount > 0 {

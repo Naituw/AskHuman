@@ -209,7 +209,9 @@ struct TodoSectionHeader: View {
             } label: {
                 HStack(spacing: 6) {
                     section.title(macName: macName)
-                    Text("\(section.total)").foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("\(section.total)").foregroundStyle(.secondary).lineLimit(1)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.secondary)
@@ -224,7 +226,11 @@ struct TodoSectionHeader: View {
             .accessibilityIdentifier(toggleId)
             .animation(.snappy, value: section.collapsed)
         } else {
-            section.title(macName: macName).font(.footnote.weight(.semibold)).textCase(nil)
+            section.title(macName: macName)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .font(.footnote.weight(.semibold))
+                .textCase(nil)
         }
     }
 }

@@ -181,7 +181,7 @@ private struct AgentsList: View {
 
     @ViewBuilder
     private func row(_ item: AgentItem) -> some View {
-        let content = AgentRow(item: item, showMac: store.macs.count > 1)
+        let content = AgentRow(item: item, showMac: store.macs.count > 1, compact: selection != nil)
         if let selection {
             content.pickable(picked: selection.wrappedValue == item.id) { selection.wrappedValue = item.id }
                 .accessibilityIdentifier("agent-row-\(item.agentKey)")
@@ -248,8 +248,8 @@ private struct AgentSectionTitle: View {
     var body: some View {
         HStack(spacing: 6) {
             StatusDot(color: color)
-            title
-            Text("\(count)").foregroundStyle(.secondary)
+            title.lineLimit(1)
+            Text("\(count)").foregroundStyle(.secondary).lineLimit(1)
         }
         .font(.footnote.weight(.semibold))
         .textCase(nil)

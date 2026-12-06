@@ -247,10 +247,15 @@ private struct InboxList: View {
 
     @ViewBuilder
     private func row(_ row: RequestPageRow, picked: Bool) -> some View {
-        let content = InboxRow(item: row.displayed, hasDraft: row.hasDraft, landsArrival: selection != nil,
-                               group: row.isGroup ? row : nil)
+        let isSidebar = selection != nil
+        let content = InboxRow(
+            item: row.displayed, hasDraft: row.hasDraft, landsArrival: isSidebar,
+            compact: isSidebar, group: row.isGroup ? row : nil
+        )
         if let selection {
-            content.pickable(picked: picked) { selection.wrappedValue = row.id }
+            content.pickable(picked: picked, insets: SidebarRowMetrics.withUnreadGutter) {
+                selection.wrappedValue = row.id
+            }
         } else {
             NavigationLink(value: row.id) { content }
         }
@@ -272,11 +277,18 @@ private struct SectionTitle: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "folder.fill").foregroundStyle(.secondary).imageScale(.small)
+            Image(systemName: "folder.fill")
+                .foregroundStyle(.secondary)
+                .imageScale(.small)
             Text(section.projectName.isEmpty ? String(localized: "No project") : section.projectName)
+                .lineLimit(1)
+                .layoutPriority(1)
             if showMac {
                 Text("·").foregroundStyle(.tertiary)
-                Text(section.macName).foregroundStyle(.secondary)
+                Text(section.macName)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
         .font(.footnote.weight(.semibold))
