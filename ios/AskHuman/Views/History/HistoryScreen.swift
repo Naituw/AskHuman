@@ -67,6 +67,7 @@ private struct HistoryList: View {
     var selection: Binding<String?>?
     @State private var query = ""
     @State private var confirmClear = false
+    @State private var referenceDate = Date()
 
     var body: some View {
         let entries = filtered
@@ -106,15 +107,18 @@ private struct HistoryList: View {
         } message: {
             Text("This cannot be undone. Nothing is removed from your Macs.")
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            referenceDate = Date()
+        }
     }
 
     @ViewBuilder
     private func row(_ entry: HistoryEntry) -> some View {
         if let selection {
-            HistoryRow(entry: entry)
+            HistoryRow(entry: entry, now: referenceDate)
                 .pickable(picked: selection.wrappedValue == entry.id, card: .plain) { selection.wrappedValue = entry.id }
         } else {
-            NavigationLink(value: entry.id) { HistoryRow(entry: entry) }
+            NavigationLink(value: entry.id) { HistoryRow(entry: entry, now: referenceDate) }
         }
     }
 
@@ -155,41 +159,61 @@ extension HistoryEntry {
 
 private struct HistoryRow: View {
     let entry: HistoryEntry
+    let now: Date
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let isNote = entry.ask?.isNote == true
+        let title = entry.sessionTitle ?? entry.request.agent.label
+        let timestamp = HistoryTimestamp.format(entry.finishedAt, now: now)
         HStack(alignment: .top, spacing: 12) {
             AgentBadge(agent: entry.request.agent, size: 34, spoken: entry.sessionTitle != nil)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    if let title = entry.sessionTitle {
+            VStack(alignment: .leading, spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
                         // As in the inbox: the session's title leads, the logo tells the Agent.
-                        Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    } else {
-                        Text(entry.request.agent.label).font(.subheadline.weight(.semibold))
-                        if !entry.request.project.name.isEmpty {
-                            Text("· " + entry.request.project.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                        }
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        Text(verbatim: timestamp)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 6)
-                    Text(entry.finishedAt, format: .dateTime.month().day().hour().minute())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // As in the inbox: the session's title leads, the logo tells the Agent.
+                        Text(verbatim: title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text(verbatim: timestamp)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
-                Text(entry.headline).font(.subheadline).foregroundStyle(.secondary).lineLimit(isNote ? 1 : 2)
-                HStack(spacing: 4) {
+                if !entry.request.project.name.isEmpty {
+                    Text(verbatim: entry.request.project.name)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(entry.headline)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(isNote ? 1 : 2)
+                FlowLayout(spacing: 6, lineSpacing: 4) {
+                    Chip(
+                        verbatim: entry.outcome.title(by: entry.by),
+                        systemImage: entry.outcome.symbol,
+                        tint: entry.outcome.color
+                    )
                     if let ask = entry.ask, ask.isNote {
                         ask.noteChip
                     }
-                    Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
-                        .foregroundStyle(entry.outcome.color)
-                    // The project is on the first line unless the title took its place.
-                    if entry.sessionTitle != nil, !entry.request.project.name.isEmpty {
-                        Text(verbatim: "· " + entry.request.project.name).foregroundStyle(.secondary).lineLimit(1)
-                    }
                 }
-                .font(.caption)
-                .lineLimit(isNote ? 1 : nil)
             }
         }
         .padding(.vertical, 4)
