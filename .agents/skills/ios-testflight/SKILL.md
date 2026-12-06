@@ -72,15 +72,15 @@ Paths below are relative to the repository root. Set `SKILL_DIR=.agents/skills/i
 9. Tag the source commit locally: `git tag -a ios-testflight-<N> <source-commit> -m "TestFlight <version> (<N>)" -m "Apple build <id>" -m "Source commit <full hash>"`. First check that `HEAD` and the working tree are still what step 4 recorded, otherwise ask the user before tagging. Never overwrite an existing tag, and do not push tags: the tag is the next build's baseline on this machine.
 10. Record the delivery in `docs/plans/ios-channel.md`: source commit, baseline tag, the change list in a few lines, the Chinese test notes in full, the Apple build ID and its status. Tell the user the exact version/build, with the build-point commit, the change list and both test notes as written (unless they reviewed these before the build). Existing testers can update in TestFlight; a first-time tester must accept Apple's invitation email. Ask them to install and open AskHuman once, confirming their existing Mac connection remains available. This also lets the app refresh its production push registration. Do not uninstall the app as an update step.
 
-### Test notes
+### Release notes
 
-TestFlight shows them under the build, in Simplified Chinese (`zh-Hans`) and English (`en-US`). They are plain text: TestFlight does not render Markdown.
+TestFlight shows them under the build as user-facing release notes in Simplified Chinese (`zh-Hans`) and English (`en-US`). They are plain text: TestFlight does not render Markdown. (Owner decision, 2026-12-06: write concise user-facing release notes focused on new features and noticeable improvements—not QA test instructions.)
 
-- First line: `构建 N · 源码 <7-character commit>` and `Build N · source <7-character commit>`.
-- Then one sentence per user-visible change (what it does and where to see it), writing a feature's commits as one entry; mention test, refactor and chore commits only when they change behavior; no commit hashes in the body; bullets use `•`.
-- Then 1–3 items under `请重点看` / `Please check` that need a real device, taken from the pending checks in `docs/PROGRESS.md` where they apply.
-- Chinese and English entries correspond one to one. If the build contains a change the user earlier chose to hold back, say so plainly.
-- At most 4000 characters (aim for 1500). Every tester with access to the build can read them: no secrets, local paths or unreleased information.
+- Write directly about what is new or improved—no `构建 N · 源码 <hash>` / `Build N · source <hash>` header line (TestFlight already displays the version and build number; record the source commit in `docs/plans/ios-channel.md` and the delivery report instead).
+- Focus on new features and meaningful user-visible improvements, keeping each bullet to one short, plain sentence; do not expand into implementation details, edge cases, or internal terminology. Combine minor fixes into a brief line (or omit them); omit pure test, refactor, and chore commits; never include commit hashes; bullets use `•`.
+- Do **not** include a `请重点看` / `Please check` QA checklist or pull verification items from `docs/PROGRESS.md`.
+- Chinese and English entries correspond one to one. If the build contains a change the user earlier chose to hold back, mention it plainly in the delivery report to the user.
+- Keep notes concise (aim for a few hundred characters; Apple's hard limit is 4000). Every tester with access to the build can read them: no secrets, local paths, or unreleased information.
 - Apple's validator rejects some symbols, such as `✓` and `✕` (HTTP 409 `INVALID_TEXT … contains invalid characters`; nothing is written). Spell icons out in words ("checkmark", "cross"). `⋯`, `→`, `·`, `–` and CJK punctuation were accepted (build 8).
 
 ## Boundaries and recovery
