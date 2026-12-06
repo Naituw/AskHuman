@@ -79,9 +79,39 @@
   // every highlight: they are drawn again right away, before the text is shown.
   var plainRender = page.render;
   page.render = function (source, options) {
+    if (options && typeof options === 'object') {
+      if ('notes' in options) notes = cleanNotes(options.notes);
+      if ('pending' in options) {
+        var a = options.pending;
+        pending = a && typeof a.start === 'number' && typeof a.end === 'number'
+          ? { start: a.start, end: a.end, quote: '' }
+          : null;
+      }
+    }
     plainRender.call(page, source, options);
     drawn = true;
     draw(true);
+    return 1;
+  };
+
+  var plainReset = typeof page.reset === 'function' ? page.reset : null;
+  page.reset = function () {
+    if (selectionFrame && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(selectionFrame);
+    }
+    selectionFrame = 0;
+    notes = [];
+    placed = [];
+    pending = null;
+    drawn = false;
+    lastSelection = 'null';
+    var selection = window.getSelection();
+    if (selection) selection.removeAllRanges();
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    if (plainReset) plainReset.call(page);
+    return 1;
   };
 
   page.setNotes = function (list) {

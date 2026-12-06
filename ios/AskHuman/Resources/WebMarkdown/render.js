@@ -283,7 +283,7 @@
   }
 
   function reportHeight() {
-    if (!content) return;
+    if (!content || lastSource === null) return;
     var height = measure();
     if (height !== lastHeight) {
       lastHeight = height;
@@ -460,6 +460,7 @@
         content = document.getElementById('content');
         generation += 1;
         drawing = 0;
+        lastHeight = -1;
         fitters.forEach(function (ro) { ro.disconnect(); });
         fitters = [];
         var env = {tables: []};
@@ -468,12 +469,32 @@
         renderDiagrams(content, generation, showFailedSource);
         var token = generation;
         requestAnimationFrame(function () {
+          if (token !== generation) return;
           reportHeight();
-          settleIfDone(token);
+          // Ordinary Markdown has no pending Mermaid diagrams: settle in this same frame instead of
+          // paying a second nested requestAnimationFrame latency.
+          if (drawing === 0) {
+            lastHeight = measure();
+            post('rendered', lastHeight);
+          }
         });
       } catch (error) {
         post('failed', String(error));
       }
+      return 1;
+    },
+    reset: function () {
+      generation += 1;
+      drawing = 0;
+      lastHeight = -1;
+      lastSource = null;
+      lastOptions = null;
+      fitters.forEach(function (ro) { ro.disconnect(); });
+      fitters = [];
+      content = document.getElementById('content');
+      if (content) content.innerHTML = '';
+      if ((window.scrollX || window.scrollY) && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+      return 1;
     }
   };
 

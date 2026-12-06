@@ -111,6 +111,36 @@ test('card view and controls preserve text offsets, highlights and the original 
   assert.ok(!block.matches('.has-bar'));
 });
 
+test('reset clears pooled state and consecutive same-height renders both settle in one frame', t => {
+  const { root, window, messages } = page(t);
+  let frames = [];
+  window.requestAnimationFrame = (cb) => { frames.push(cb); return frames.length; };
+  window.cancelAnimationFrame = () => {};
+  const flushFrames = () => { const batch = frames; frames = []; batch.forEach(cb => cb()); };
+
+  window.AH.render('Hello **world**', {
+    notes: [{ id: 1, quote: 'world', start: 6, end: 11 }],
+    pending: { start: 0, end: 5 },
+  });
+  assert.ok(root.querySelector('mark[data-annotation-id="1"]'), 'notes passed in render options draw immediately');
+  flushFrames();
+  assert.equal(messages.filter(m => m.name === 'height').length, 1);
+  assert.equal(messages.filter(m => m.name === 'rendered').length, 1, 'ordinary Markdown settles in one rAF');
+  assert.equal(frames.length, 0, 'no second nested rAF scheduled for ordinary Markdown');
+
+  assert.equal(window.AH.reset(), 1);
+  assert.equal(root.innerHTML, '');
+  flushFrames();
+  assert.equal(messages.filter(m => m.name === 'height').length, 1, 'reset does not emit height while idle');
+
+  // Reusing the same page for another message with identical height still reports height and rendered.
+  window.AH.render('Second **text**', { notes: [], pending: null });
+  assert.equal(root.querySelector('mark[data-annotation-id="1"]'), null, 'prior request notes must not leak');
+  flushFrames();
+  assert.equal(messages.filter(m => m.name === 'height').length, 2);
+  assert.equal(messages.filter(m => m.name === 'rendered').length, 2);
+});
+
 test('uses the smart-wrap rules for fences and indented blocks', t => {
   const { root, render } = page(t);
   function wraps(lang, lines) {

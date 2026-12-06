@@ -47,8 +47,15 @@ struct WebMarkdownView: View {
                 )
                 .frame(height: height)
                 .opacity(phase == .loading ? 0 : 1)
-                .animation(.easeOut(duration: 0.2), value: phase)
-                .animation(.easeInOut(duration: 0.25), value: height)
+                .animation(.easeOut(duration: 0.12), value: phase)
+                // Snap initial height on loading -> shown (avoiding a 250ms reveal jump); animate
+                // only subsequent in-place height changes once the body is already visible.
+                .animation(phase == .shown ? .easeInOut(duration: 0.2) : nil, value: height)
+                .onAppear {
+                    if phase == .loading, let cached = WebHeights.value(for: text, typeSize: typeSize) {
+                        height = cached
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     if phase == .loading, impatient {
                         ProgressView().controlSize(.small).transition(.opacity)
@@ -95,16 +102,20 @@ enum WebHeights {
 
     private static var values: [Int: CGFloat] = [:]
 
-    private static func key(_ text: String) -> Int {
+    private static func key(_ text: String, typeSize: DynamicTypeSize?) -> Int {
         var hasher = Hasher()
         hasher.combine(text)
+        if let typeSize { hasher.combine(typeSize) }
         return hasher.finalize()
     }
 
-    static func value(for text: String) -> CGFloat? { values[key(text)] }
+    static func value(for text: String, typeSize: DynamicTypeSize? = nil) -> CGFloat? {
+        values[key(text, typeSize: typeSize)] ?? values[key(text, typeSize: nil)]
+    }
 
-    static func store(_ height: CGFloat, text: String) {
-        if values.count > 100 { values.removeAll() }
-        values[key(text)] = height
+    static func store(_ height: CGFloat, text: String, typeSize: DynamicTypeSize? = nil) {
+        if values.count > 200 { values.removeAll() }
+        values[key(text, typeSize: typeSize)] = height
+        values[key(text, typeSize: nil)] = height
     }
 }

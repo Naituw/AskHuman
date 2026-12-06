@@ -340,6 +340,14 @@ final class AppEnvironment {
             if launch.annotate { await backend.allowAnnotations() }
         }
         await store.start()
+        if launch.webMarkdown, launch.webTimeout >= 1 {
+            // Prewarm one idle Markdown WKWebView shortly after launch so the first card opens fast
+            // without competing with initial UI presentation (skipped when testing tiny load timeouts).
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                WebViewPool.shared.prewarm()
+            }
+        }
         await push.refreshAuthorization()
         if let request = launch.notifyRequest {
             // What the notification extension would have made of this push, lines and all.
