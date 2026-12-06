@@ -31,6 +31,43 @@ describe("request inbox navigation", () => {
     expect(nextInboxRequest([a], "a", new Set(["a"]))).toBeNull();
   });
   it("uses a readable question summary instead of raw Markdown", () => { expect(inboxTitle(a)).toBe("Choose a layout"); });
+  it("leads whats-next and stop rows with the report message, falling back to attachment name then question", () => {
+    const wn = request("wn", a.project, 5);
+    if (wn.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    wn.interaction.request.whatsNext = true;
+    wn.interaction.request.questions[0].message = "接下来做什么？";
+    wn.interaction.request.message.text = "### 结论先说\n\n---\n\n- 已完成 [`whats_next`](file:///tmp/spec.md) 修复，见 IMG_0036.MOV";
+    expect(inboxTitle(wn)).toBe("结论先说 已完成 whats_next 修复，见 IMG_0036.MOV");
+
+    wn.interaction.request.message.text = "";
+    wn.interaction.request.message.files = [{ name: "report_v1.md", path: "/tmp/report_v1.md", size: 1, isImage: false }];
+    expect(inboxTitle(wn)).toBe("report_v1.md");
+
+    wn.interaction.request.message.files = [];
+    expect(inboxTitle(wn)).toBe("接下来做什么？");
+
+    const stop = request("stop", a.project, 6);
+    if (stop.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    stop.kind = "stop";
+    stop.interaction.request.questions[0].message = "Agent 准备结束本轮对话，接下来怎么做？";
+    stop.interaction.request.message.text = "> 已完成全部回归测试。\n- [x] 构建通过";
+    expect(inboxTitle(stop)).toBe("已完成全部回归测试。 构建通过");
+  });
+  it("strips Markdown formatting while preserving underscores in identifiers and numbered lists", () => {
+    const md = request("md", a.project, 7);
+    if (md.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+    md.interaction.request.questions[0].message = "";
+    md.interaction.request.message.text = [
+      "## Summary",
+      "```ts",
+      "const feature_flag = true;",
+      "```",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "1. Check **`Link Speed`** and ![shot](/tmp/a.png) _really_ fast",
+    ].join("\n");
+    expect(inboxTitle(md)).toBe("Summary const feature_flag = true; | Col A | Col B | 1. Check Link Speed and shot really fast");
+  });
   it("derives the Note kind from the async request and keeps it in arrival order", () => {
     const note = request("note", a.project, 2.5);
     if (note.interaction.type !== "ask") throw new Error("Expected an ask interaction");

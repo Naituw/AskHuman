@@ -53,13 +53,52 @@ export function nextInboxRequest(ordered: Queued[], active: string, removed: Set
   const survivors = cycle.filter(r => !removed.has(r.requestId));
   return (survivors.find(r => r.project === project) ?? survivors[0])?.requestId ?? null;
 }
+/** Convert a Markdown snippet into a compact single-line summary for sidebar rows and tooltips. */
+function plainInboxText(raw: string): string {
+  const lines = raw
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map(line => line.trim())
+    // Drop fenced-code delimiters, standalone thematic breaks, and Markdown table divider rows.
+    .filter(
+      line =>
+        line.length > 0
+        && !/^```/.test(line)
+        && !/^(?:[-*_]\s*){3,}$/.test(line)
+        && !/^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?$/.test(line),
+    )
+    .map(line =>
+      line
+        .replace(/^(?:>\s*)+/, "")
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/~~([^~]+)~~/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/(^|[^\w])__([^_]+)__(?=[^\w]|$)/g, "$1$2")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/(^|[^\w])_([^_]+)_(?=[^\w]|$)/g, "$1$2")
+        .replace(/[`*]/g, "")
+        .trim(),
+    )
+    .filter(Boolean);
+  return lines.join(" ").replace(/\s+/g, " ").trim();
+}
+
 export function inboxTitle(request: PopupInboxRequest): string {
   const interaction = request.interaction;
-  const text = interaction.type === "confirm" ? interaction.request.title
-    : interaction.request.questions[0]?.message || interaction.request.message.text;
-  const title = text.replace(/[#*_`\[\]>]/g, "").replace(/\s+/g, " ").trim();
-  if (!title && interaction.type === "ask" && interaction.request.async) return interaction.request.message.files[0]?.name ?? "";
-  return title;
+  if (interaction.type === "confirm") return plainInboxText(interaction.request.title);
+  const req = interaction.request;
+  // What's next and Stop cards carry fixed boilerplate questions ("What should we do next?", etc.);
+  // lead with the completion report or last response in `message.text` instead.
+  const preferMessage = req.whatsNext === true || req.async === true || request.kind === "stop";
+  const firstFile = req.message.files[0]?.name ?? "";
+  if (preferMessage) {
+    return plainInboxText(req.message.text) || firstFile || plainInboxText(req.questions[0]?.message ?? "");
+  }
+  return plainInboxText(req.questions[0]?.message ?? "") || plainInboxText(req.message.text) || firstFile;
 }
 export function inboxKind(request: PopupInboxRequest) {
   if (request.interaction.type === "ask" && request.interaction.request.async) return "note";
