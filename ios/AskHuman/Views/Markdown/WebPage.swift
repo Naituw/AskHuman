@@ -6,6 +6,187 @@ import AHCore
 
 private let logger = Logger(subsystem: "com.naituw.humaninloop.ios", category: "web-markdown")
 
+/// Small main-actor pool of prewarmed `AnnotatingWebView` instances (at most one idle view) so
+/// switching Markdown cards reuses an already-loaded `index.html` + JS runtime instead of paying
+/// ~200–350 ms of WebContent bootstrap and script parsing on every screen transition.
+@MainActor
+final class WebViewPool {
+    static let shared = WebViewPool()
+
+    /// Keep one idle view warmed so grouped visits (which hold up to 4 active views) stay bounded.
+    private static let maxIdle = 1
+    private var idle: [PooledWebView] = []
+    private var nextLeaseID: UInt64 = 0
+    private var memoryObserver: NSObjectProtocol?
+
+    private init() {
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.purgeIdle() }
+        }
+    }
+
+    /// Warms one idle WebView once the initial UI is usable so the first Markdown card renders fast.
+    func prewarm() {
+        guard idle.isEmpty, WebAssets.directory != nil else { return }
+        let entry = makeEntry()
+        idle.append(entry)
+        entry.loadIndex()
+    }
+
+    /// Purges all idle pooled views (e.g. under memory pressure).
+    func purgeIdle() {
+        let views = idle
+        idle.removeAll()
+        for entry in views {
+            entry.destroy()
+        }
+    }
+
+    func checkout(for coordinator: WebPage.Coordinator) -> (entry: PooledWebView, leaseID: UInt64) {
+        nextLeaseID &+= 1
+        let leaseID = nextLeaseID
+        let entry: PooledWebView
+        if let index = idle.lastIndex(where: { !$0.terminated }) {
+            entry = idle.remove(at: index)
+        } else {
+            purgeIdle()
+            entry = makeEntry()
+        }
+        entry.bind(coordinator: coordinator, leaseID: leaseID)
+        return (entry, leaseID)
+    }
+
+    func checkIn(_ entry: PooledWebView, leaseID: UInt64, reusable: Bool = true) {
+        guard entry.leaseID == leaseID else { return }
+        nextLeaseID &+= 1
+        entry.unbind(nextLeaseID: nextLeaseID)
+        entry.webView.removeFromSuperview()
+        guard reusable, entry.isReady, !entry.terminated, idle.count < Self.maxIdle else {
+            entry.destroy()
+            return
+        }
+        entry.webView.scrollView.setContentOffset(.zero, animated: false)
+        if entry.webView.scrollView.zoomScale != 1 {
+            entry.webView.scrollView.zoomScale = 1
+        }
+        let resetLease = entry.leaseID
+        entry.webView.evaluateJavaScript("window.AH && typeof window.AH.reset === 'function' ? window.AH.reset() : 0") { [weak self] result, error in
+            Task { @MainActor in
+                guard let self, entry.leaseID == resetLease else { return }
+                let ok = error == nil && (result as? NSNumber)?.intValue == 1
+                if ok, !entry.terminated, self.idle.count < Self.maxIdle {
+                    self.idle.append(entry)
+                } else {
+                    entry.destroy()
+                }
+            }
+        }
+    }
+
+    fileprivate func evictIdle(_ entry: PooledWebView) {
+        if let idx = idle.firstIndex(where: { $0 === entry }) {
+            idle.remove(at: idx)
+            entry.destroy()
+        }
+    }
+
+    private func makeEntry() -> PooledWebView {
+        let controller = WKUserContentController()
+        let scriptProxy = ScriptProxy()
+        for name in WebPage.messages { controller.add(scriptProxy, name: name) }
+        controller.addUserScript(WebPage.diagnostics)
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = controller
+        // Nothing the page does is kept: no cookies, no cache on disk.
+        configuration.websiteDataStore = .nonPersistent()
+        let view = AnnotatingWebView(frame: .zero, configuration: configuration)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        let scroll = view.scrollView
+        scroll.backgroundColor = .clear
+        // The screen scrolls, not the page: its height is that of its text.
+        scroll.isScrollEnabled = false
+        scroll.bounces = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        view.allowsLinkPreview = false
+        #if DEBUG
+        view.isInspectable = true
+        #endif
+        let navProxy = NavigationProxy()
+        view.navigationDelegate = navProxy
+        let entry = PooledWebView(webView: view, scriptProxy: scriptProxy, navProxy: navProxy)
+        scriptProxy.entry = entry
+        navProxy.entry = entry
+        return entry
+    }
+}
+
+@MainActor
+final class PooledWebView {
+    let webView: AnnotatingWebView
+    let scriptProxy: ScriptProxy
+    let navProxy: NavigationProxy
+    var leaseID: UInt64 = 0
+    var isReady = false
+    var isLoading = false
+    var terminated = false
+
+    init(webView: AnnotatingWebView, scriptProxy: ScriptProxy, navProxy: NavigationProxy) {
+        self.webView = webView
+        self.scriptProxy = scriptProxy
+        self.navProxy = navProxy
+    }
+
+    func bind(coordinator: WebPage.Coordinator, leaseID: UInt64) {
+        self.leaseID = leaseID
+        scriptProxy.target = coordinator
+        scriptProxy.leaseID = leaseID
+        navProxy.target = coordinator
+        navProxy.leaseID = leaseID
+        webView.offer = { [weak coordinator, weak self] in
+            guard let self, self.leaseID == leaseID else { return nil }
+            return coordinator?.menuOffer(for: leaseID)
+        }
+        webView.choose = { [weak coordinator, weak self] offer in
+            guard let self, self.leaseID == leaseID else { return }
+            coordinator?.choose(offer, for: leaseID)
+        }
+    }
+
+    func unbind(nextLeaseID: UInt64) {
+        self.leaseID = nextLeaseID
+        scriptProxy.target = nil
+        scriptProxy.leaseID = nextLeaseID
+        navProxy.target = nil
+        navProxy.leaseID = nextLeaseID
+        webView.offer = nil
+        webView.choose = nil
+    }
+
+    func loadIndex() {
+        guard let directory = WebAssets.directory else { return }
+        isReady = false
+        isLoading = true
+        terminated = false
+        webView.loadFileURL(directory.appendingPathComponent("index.html"), allowingReadAccessTo: directory)
+    }
+
+    func destroy() {
+        terminated = true
+        isReady = false
+        isLoading = false
+        scriptProxy.target = nil
+        navProxy.target = nil
+        webView.offer = nil
+        webView.choose = nil
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
+}
+
 /// The `WKWebView` behind `WebMarkdownView`: loads the bundled page (`Resources/WebMarkdown`), hands it
 /// the text, and follows what it reports. The page has no other way to reach the app than the script
 /// messages below, and no way out to the network or to other pages.
@@ -51,32 +232,9 @@ struct WebPage: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
-        let controller = WKUserContentController()
-        let proxy = ScriptProxy(coordinator)
-        for name in Self.messages { controller.add(proxy, name: name) }
-        controller.addUserScript(Self.diagnostics)
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController = controller
-        // Nothing the page does is kept: no cookies, no cache on disk.
-        configuration.websiteDataStore = .nonPersistent()
-        let view = AnnotatingWebView(frame: .zero, configuration: configuration)
-        view.offer = { [weak coordinator] in coordinator?.menuOffer() }
-        view.choose = { [weak coordinator] offer in coordinator?.choose(offer) }
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        let scroll = view.scrollView
-        scroll.backgroundColor = .clear
-        // The screen scrolls, not the page: its height is that of its text.
-        scroll.isScrollEnabled = false
-        scroll.bounces = false
-        scroll.contentInsetAdjustmentBehavior = .never
-        view.allowsLinkPreview = false
-        view.navigationDelegate = coordinator
-        #if DEBUG
-        view.isInspectable = true
-        #endif
-        coordinator.attach(view, page: self)
-        return view
+        let (entry, leaseID) = WebViewPool.shared.checkout(for: coordinator)
+        coordinator.attach(entry, leaseID: leaseID, page: self)
+        return entry.webView
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
@@ -84,16 +242,19 @@ struct WebPage: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.close(view)
+        coordinator.close()
     }
 
     // MARK: coordinator
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        private weak var webView: WKWebView?
+    final class Coordinator: NSObject {
+        private var entry: PooledWebView?
+        private var leaseID: UInt64 = 0
+        private var renderRevision: UInt64 = 0
         private var page: WebPage?
         private var ready = false
+        private var failed = false
         private var drawn: (text: String, typeSize: DynamicTypeSize)?
         /// How often the page was loaded again after its web content process ended.
         private var reloads = 0
@@ -103,14 +264,27 @@ struct WebPage: UIViewRepresentable {
         private var sentNotes: [NotesPage.Note] = []
         private var sentPending: NotesPage.Anchor?
 
+        private var webView: WKWebView? { entry?.webView }
+
         /// Text a copy button may hand over, in UTF-16 units (a code block is far smaller than this).
         private static let copyLimit = 1_000_000
 
-        func attach(_ view: WKWebView, page: WebPage) {
-            webView = view
+        func attach(_ entry: PooledWebView, leaseID: UInt64, page: WebPage) {
+            self.entry = entry
+            self.leaseID = leaseID
             self.page = page
             page.notes?.host.page = self
-            load()
+            if entry.isReady {
+                ready = true
+                startWatchdog()
+                renderIfNeeded()
+                pushNotes()
+            } else if entry.isLoading {
+                ready = false
+                startWatchdog()
+            } else {
+                load()
+            }
         }
 
         func update(_ page: WebPage) {
@@ -120,44 +294,65 @@ struct WebPage: UIViewRepresentable {
             pushNotes()
         }
 
-        func close(_ view: WKWebView) {
+        func close() {
             watchdog?.cancel()
-            view.stopLoading()
-            view.navigationDelegate = nil
-            view.configuration.userContentController.removeAllScriptMessageHandlers()
+            watchdog = nil
+            renderRevision &+= 1
+            if page?.notes?.host.page === self {
+                page?.notes?.host.page = nil
+            }
+            if let entry {
+                let id = leaseID
+                self.entry = nil
+                self.leaseID = 0
+                WebViewPool.shared.checkIn(entry, leaseID: id, reusable: !failed)
+            }
+        }
+
+        private func startWatchdog() {
+            watchdog?.cancel()
+            let timeout = page?.timeout ?? 5
+            let expectedLease = leaseID
+            watchdog = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard !Task.isCancelled, let self, self.leaseID == expectedLease else { return }
+                self.fail("the page did not draw within \(timeout) seconds")
+            }
         }
 
         private func load() {
-            guard let webView else { return }
+            guard let entry else { return }
             ready = false
             drawn = nil
             sentNotes = []
             sentPending = nil
-            guard let directory = WebAssets.directory else {
+            guard WebAssets.directory != nil else {
                 fail("the page is not part of the app")
                 return
             }
             logger.notice("loading the page (load \(self.reloads + 1))")
-            webView.loadFileURL(directory.appendingPathComponent("index.html"), allowingReadAccessTo: directory)
+            entry.loadIndex()
             // A page that says nothing is not waited for: the native renderer takes over.
-            watchdog?.cancel()
-            let timeout = page?.timeout ?? 5
-            watchdog = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard !Task.isCancelled else { return }
-                self?.fail("the page did not draw within \(timeout) seconds")
-            }
+            startWatchdog()
         }
 
         private func renderIfNeeded() {
             guard ready, let page, let webView else { return }
             if let drawn, drawn.text == page.text, drawn.typeSize == page.typeSize { return }
             drawn = (page.text, page.typeSize)
+            renderRevision &+= 1
+            let rev = renderRevision
+            let expectedLease = leaseID
+            // Pass notes and pending anchor alongside the text so the first measurement belongs to this request.
+            sentNotes = page.noteList
+            sentPending = page.pending
+            let notesJSON = WebStrings.jsonLiteral(page.noteList, fallback: "[]")
+            let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit)})"
-            // (Not the async variant: it traps when the script's result is `undefined`, as `render`'s is.)
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), notes: \(notesJSON), pending: \(pendingJSON)})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
-                if let error { self?.fail("the page could not be told the text: \(error.localizedDescription)") }
+                guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
+                if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
             }
         }
 
@@ -178,13 +373,14 @@ struct WebPage: UIViewRepresentable {
         }
 
         /// What the selection menu offers for the passage the page last said was selected.
-        func menuOffer() -> NotesPage.Offer? {
-            guard let notes = page?.notes else { return nil }
+        func menuOffer(for lease: UInt64) -> NotesPage.Offer? {
+            guard lease == leaseID, let notes = page?.notes else { return nil }
             return notes.composer.annotationOffer(for: notes.host.selection)
         }
 
         /// The person chose the menu's entry.
-        func choose(_ offer: NotesPage.Offer) {
+        func choose(_ offer: NotesPage.Offer, for lease: UInt64) {
+            guard lease == leaseID else { return }
             page?.notes?.host.begin(offer)
         }
 
@@ -193,12 +389,11 @@ struct WebPage: UIViewRepresentable {
         }
 
         /// Brings the passage of a note into view, and makes it flash once it is there.
-        ///
-        /// The page does not scroll (its height is that of its text); the screen does, so the page says where the
-        /// passage is in it and the scroll view around the web view is moved to put that spot a little below the top of
-        /// what can be seen. (A `ScrollViewProxy` needs a view to scroll to, and the passage is not one.)
         func reveal(_ id: Int) async {
+            let expectedLease = leaseID
+            let expectedRev = renderRevision
             guard ready, let webView, let top = await position(of: id) else { return }
+            guard leaseID == expectedLease, renderRevision == expectedRev else { return }
             if let scroll = Self.scrollView(above: webView) {
                 let passage = webView.convert(CGPoint(x: 0, y: top), to: scroll).y
                 let target = Self.offset(showing: passage, in: scroll)
@@ -209,7 +404,8 @@ struct WebPage: UIViewRepresentable {
                     if animated { try? await Task.sleep(for: .milliseconds(450)) }
                 }
             }
-            _ = try? await webView.evaluateJavaScript(NotesPage.flash(id))
+            guard leaseID == expectedLease, renderRevision == expectedRev, let currentWebView = self.webView else { return }
+            _ = try? await currentWebView.evaluateJavaScript(NotesPage.flash(id))
         }
 
         /// Where a note's passage starts, in points below the top of the page; `nil` when the page has no such passage.
@@ -250,12 +446,18 @@ struct WebPage: UIViewRepresentable {
         /// Gives the page up: the native renderer draws the text from now on. (Not done inside a view
         /// update, which is where this may be called from.)
         private func fail(_ reason: String) {
+            failed = true
             watchdog?.cancel()
             logger.notice("using the native renderer: \(reason, privacy: .public)")
-            Task { [weak self] in self?.page?.phase = .failed }
+            let expectedLease = leaseID
+            Task { [weak self] in
+                guard let self, self.leaseID == expectedLease else { return }
+                self.page?.phase = .failed
+            }
         }
 
-        fileprivate func handle(_ name: String, body: Any) {
+        fileprivate func handle(_ name: String, body: Any, lease: UInt64) {
+            guard lease == leaseID else { return }
             switch name {
             case "ready":
                 logger.notice("the page is ready")
@@ -263,9 +465,9 @@ struct WebPage: UIViewRepresentable {
                 renderIfNeeded()
                 pushNotes()
             case "height":
-                report(body, settled: false)
+                report(body, settled: false, lease: lease)
             case "rendered":
-                report(body, settled: true)
+                report(body, settled: true, lease: lease)
             case "copy":
                 copy(body)
             case "expand":
@@ -290,12 +492,17 @@ struct WebPage: UIViewRepresentable {
             }
         }
 
-        private func report(_ body: Any, settled: Bool) {
+        private func report(_ body: Any, settled: Bool, lease: UInt64) {
+            guard lease == leaseID else { return }
             watchdog?.cancel()
             guard let page, let value = (body as? NSNumber)?.doubleValue, value.isFinite else { return }
+            let expectedRev = renderRevision
             #if DEBUG
             if let fixture = AppEnvironment.current?.sessionPageFixture,
-               fixture.hold(page.text, settled: settled, deliver: { self.applyHeight(value, to: page, settled: settled) }) { return }
+               fixture.hold(page.text, settled: settled, deliver: { [weak self] in
+                   guard let self, self.leaseID == lease, self.renderRevision == expectedRev, let currentPage = self.page else { return }
+                   self.applyHeight(value, to: currentPage, settled: settled)
+               }) { return }
             #endif
             applyHeight(value, to: page, settled: settled)
         }
@@ -304,7 +511,7 @@ struct WebPage: UIViewRepresentable {
             let height = CGFloat(min(max(value, 0), Double(WebHeights.limit)))
             logger.notice("\(settled ? "laid out" : "height"): \(Int(height)) pt")
             if abs(page.height - height) > 0.5 { page.height = height }
-            WebHeights.store(height, text: page.text)
+            WebHeights.store(height, text: page.text, typeSize: page.typeSize)
             if page.phase == .loading { page.phase = .shown }
             if settled { page.onSettled() }
         }
@@ -315,23 +522,13 @@ struct WebPage: UIViewRepresentable {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
 
-        // MARK: WKNavigationDelegate
-
-        func webView(
-            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
-            if navigationAction.navigationType == .linkActivated {
-                if let url = navigationAction.request.url { page?.onLink(url) }
-                return .cancel
-            }
-            // The only other thing the page may do is to be loaded (again, if its process was lost).
-            guard let url = navigationAction.request.url, url.isFileURL, url.lastPathComponent == "index.html" else {
-                return .cancel
-            }
-            return .allow
+        fileprivate func handleLinkActivated(_ url: URL, lease: UInt64) {
+            guard lease == leaseID else { return }
+            page?.onLink(url)
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        fileprivate func handleProcessTerminated(lease: UInt64) {
+            guard lease == leaseID else { return }
             guard reloads < 2 else {
                 fail("the web content process kept ending")
                 return
@@ -340,11 +537,8 @@ struct WebPage: UIViewRepresentable {
             load()
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            fail("the page did not load: \(error.localizedDescription)")
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        fileprivate func handleNavigationFailed(_ error: Error, lease: UInt64) {
+            guard lease == leaseID else { return }
             fail("the page did not load: \(error.localizedDescription)")
         }
     }
@@ -352,15 +546,75 @@ struct WebPage: UIViewRepresentable {
 
 extension WebPage.Coordinator: AnnotationPage {}
 
-/// Script messages keep their handler alive; this one lets go of the page's coordinator.
+/// Script messages keep their handler alive; this proxy routes messages to the active coordinator
+/// only when its lease matches, and updates `PooledWebView.isReady` even while prewarming in the pool.
 @MainActor
-private final class ScriptProxy: NSObject, WKScriptMessageHandler {
+final class ScriptProxy: NSObject, WKScriptMessageHandler {
+    weak var entry: PooledWebView?
     weak var target: WebPage.Coordinator?
-
-    init(_ target: WebPage.Coordinator) { self.target = target }
+    var leaseID: UInt64 = 0
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.handle(message.name, body: message.body)
+        if message.name == "ready" {
+            entry?.isReady = true
+            entry?.isLoading = false
+        }
+        guard let target, let entry, entry.leaseID == leaseID else { return }
+        target.handle(message.name, body: message.body, lease: leaseID)
+    }
+}
+
+/// Stays installed as `WKNavigationDelegate` for the lifetime of a `PooledWebView` so local-only
+/// navigation policy and WebContent termination cleanup remain active even while idle in the pool.
+@MainActor
+final class NavigationProxy: NSObject, WKNavigationDelegate {
+    weak var entry: PooledWebView?
+    weak var target: WebPage.Coordinator?
+    var leaseID: UInt64 = 0
+
+    func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        if navigationAction.navigationType == .linkActivated {
+            if let target, let entry, entry.leaseID == leaseID, let url = navigationAction.request.url {
+                target.handleLinkActivated(url, lease: leaseID)
+            }
+            return .cancel
+        }
+        guard let url = navigationAction.request.url, url.isFileURL, url.lastPathComponent == "index.html" else {
+            return .cancel
+        }
+        return .allow
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let target, let entry, entry.leaseID == leaseID {
+            entry.isReady = false
+            entry.isLoading = false
+            target.handleProcessTerminated(lease: leaseID)
+        } else if let entry {
+            WebViewPool.shared.evictIdle(entry)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let target, let entry, entry.leaseID == leaseID {
+            entry.isReady = false
+            entry.isLoading = false
+            target.handleNavigationFailed(error, lease: leaseID)
+        } else if let entry {
+            WebViewPool.shared.evictIdle(entry)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if let target, let entry, entry.leaseID == leaseID {
+            entry.isReady = false
+            entry.isLoading = false
+            target.handleNavigationFailed(error, lease: leaseID)
+        } else if let entry {
+            WebViewPool.shared.evictIdle(entry)
+        }
     }
 }
 
@@ -371,16 +625,29 @@ private enum WebAssets {
 }
 
 /// What the app tells the page.
+@MainActor
 enum WebStrings {
+    private static var cachedLocalization: String?
+    private static var cachedWords: String?
+
     /// `value` as a JavaScript string literal.
     static func literal(_ value: String) -> String {
         guard let data = try? JSONEncoder().encode(value), let text = String(data: data, encoding: .utf8) else { return "\"\"" }
         return text
     }
 
+    static func jsonLiteral<T: Encodable>(_ value: T, fallback: String) -> String {
+        guard let data = try? JSONEncoder().encode(value), let text = String(data: data, encoding: .utf8) else { return fallback }
+        return text
+    }
+
     /// The words the page shows itself (the copy button's label, the diagram's buttons and notes), in
-    /// the phone's language, as a JavaScript object literal.
+    /// the phone's language, cached by the effective app localization.
     static var words: String {
+        let localization = Bundle.main.preferredLocalizations.first ?? Locale.current.identifier
+        if cachedLocalization == localization, let cachedWords {
+            return cachedWords
+        }
         let words: [String: String] = [
             "copy": String(localized: "Copy"),
             "wrap": String(localized: "Wrap"),
@@ -398,6 +665,8 @@ enum WebStrings {
             "unavailable": String(localized: "Diagrams cannot be drawn here; showing source"),
         ]
         guard let data = try? JSONEncoder().encode(words), let text = String(data: data, encoding: .utf8) else { return "{}" }
+        cachedLocalization = localization
+        cachedWords = text
         return text
     }
 }
