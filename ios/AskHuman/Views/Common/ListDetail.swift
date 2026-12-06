@@ -87,11 +87,21 @@ private struct SidebarRevealRequestKey: EnvironmentKey {
     static let defaultValue = 0
 }
 
+private struct SidebarOverlayKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// Repeated taps on this tab request its list, including when no detail is selected.
     var sidebarRevealRequest: Int {
         get { self[SidebarRevealRequestKey.self] }
         set { self[SidebarRevealRequestKey.self] = newValue }
+    }
+
+    /// True when `ListDetailColumns` overlays the list over the detail rather than tiling them side by side.
+    var isSidebarOverlay: Bool {
+        get { self[SidebarOverlayKey.self] }
+        set { self[SidebarOverlayKey.self] = newValue }
     }
 }
 
@@ -113,6 +123,9 @@ struct ListDetailColumns<List: View, Detail: View>: View {
     /// What the detail shows that the list opened (a request, an Agent, a project), if anything. Told
     /// apart, not only present or not, so that another pick puts away a list that was called back over it.
     let opened: AnyHashable?
+    /// Caller-driven reveal counter (used by Inbox when new requests arrive while no detail is open,
+    /// or when the reader taps "Show list" on the empty detail page).
+    let revealRequest: Int
     @Environment(\.sidebarRevealRequest) private var showListRequest
     let list: List
     let detail: Detail
@@ -127,10 +140,11 @@ struct ListDetailColumns<List: View, Detail: View>: View {
     private var fit: Fit { Self.fit(of: width) }
     private var isOpen: Bool { opened != nil }
 
-    init(hasList: Bool = true, opened: AnyHashable?,
+    init(hasList: Bool = true, opened: AnyHashable?, revealRequest: Int = 0,
          @ViewBuilder list: () -> List, @ViewBuilder detail: () -> Detail) {
         self.hasList = hasList
         self.opened = opened
+        self.revealRequest = revealRequest
         self.list = list()
         self.detail = detail()
         // These columns come up again whenever the window turns wide (a foldable opened, an iPad window
@@ -178,9 +192,15 @@ struct ListDetailColumns<List: View, Detail: View>: View {
                 .removingSidebarToggle(!hasList)
         } detail: {
             detail
+                .environment(\.isSidebarOverlay, fit == .narrow)
                 .removingSidebarToggle(!hasList)
                 .background {
-                    ColumnHost(revealRequest: showListRequest, canRevealList: hasList && fit == .narrow) { width = $0 }
+                    ColumnHost(
+                        tabRevealRequest: showListRequest,
+                        canRevealForTab: hasList && fit == .narrow,
+                        idleRevealRequest: revealRequest,
+                        canRevealWhenIdle: hasList && !isOpen
+                    ) { width = $0 }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
         }
@@ -194,6 +214,9 @@ struct ListDetailColumns<List: View, Detail: View>: View {
         .onChange(of: hasList) { settle() }
         .onChange(of: showListRequest) {
             if hasList, fit == .narrow { visibility = .all }
+        }
+        .onChange(of: revealRequest) {
+            if hasList, !isOpen { visibility = .all }
         }
         .onChange(of: visibility) {
             // Keep the toggle from hiding the list over an empty detail, or revealing a nonexistent
@@ -220,41 +243,55 @@ extension View {
 /// single column can tell: the detail has the window to itself where the list lies over it, and what is
 /// left where the list stands beside it.
 private struct ColumnHost: UIViewRepresentable {
-    let revealRequest: Int
-    let canRevealList: Bool
+    let tabRevealRequest: Int
+    let canRevealForTab: Bool
+    let idleRevealRequest: Int
+    let canRevealWhenIdle: Bool
     let onChange: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> Reader {
         let view = Reader()
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = false
-        // Rebuilding the columns after a size change must not replay an earlier tab tap.
-        view.revealRequest = revealRequest
+        // Rebuilding the columns after a size change must not replay an earlier tab tap or arrival reveal.
+        view.tabRevealRequest = tabRevealRequest
+        view.idleRevealRequest = idleRevealRequest
         return view
     }
 
     func updateUIView(_ view: Reader, context: Context) {
         view.onChange = onChange
-        view.canRevealList = canRevealList
+        view.canRevealForTab = canRevealForTab
+        view.canRevealWhenIdle = canRevealWhenIdle
         view.report()
-        view.revealList(request: revealRequest)
+        view.revealList(tabRequest: tabRevealRequest, idleRequest: idleRevealRequest)
     }
 
     final class Reader: UIView {
         var onChange: ((CGFloat) -> Void)?
-        var revealRequest = 0
-        var canRevealList = false
+        var tabRevealRequest = 0
+        var canRevealForTab = false
+        var idleRevealRequest = 0
+        var canRevealWhenIdle = false
+        private var revealGeneration = 0
         private var last: CGFloat = -1
 
-        func revealList(request: Int) {
-            guard request != revealRequest else { return }
-            revealRequest = request
-            guard canRevealList else { return }
+        func revealList(tabRequest: Int, idleRequest: Int) {
+            let tabChanged = tabRequest != tabRevealRequest
+            let idleChanged = idleRequest != idleRevealRequest
+            tabRevealRequest = tabRequest
+            idleRevealRequest = idleRequest
+            let allowTab = tabChanged && canRevealForTab
+            let allowIdle = idleChanged && canRevealWhenIdle
+            guard allowTab || allowIdle else { return }
+            revealGeneration &+= 1
+            let generation = revealGeneration
             // Swiping away an unselected sidebar can leave SwiftUI's visibility at `.all`: the
             // empty-detail guard restores it before UIKit finishes hiding the column. Writing `.all`
             // again is then a no-op. Ask the actual split view to show its column, after SwiftUI updates.
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, self.canRevealList, self.revealRequest == request else { return }
+                guard let self, self.window != nil, self.revealGeneration == generation else { return }
+                guard (allowTab && self.canRevealForTab) || (allowIdle && self.canRevealWhenIdle) else { return }
                 var responder: UIResponder? = self
                 while let current = responder {
                     if let controller = current as? UIViewController, let split = controller.splitViewController {

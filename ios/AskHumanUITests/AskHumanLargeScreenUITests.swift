@@ -666,4 +666,87 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         }
         windowShot("margins-todos-split")
     }
+
+    // MARK: empty inbox arrival and stateful detail placeholder
+
+    /// When a narrow split view's empty Inbox sidebar was swiped away, an incoming request must
+    /// automatically reveal the sidebar without auto-opening or marking it read, and the detail
+    /// placeholder must reflect pending requests with actions to show the list or open the latest.
+    func testNewArrivalRevealsDismissedEmptyInboxSidebarWithoutAutoOpening() throws {
+        try launch(scenario: "caughtUp", extra: ["-AHArrival", "Release check", "-AHArrivalDelay", "12"])
+        try XCTSkipIf(isTiled, "Only a narrow overlay split view lets the reader swipe away the empty sidebar.")
+
+        let filterMenu = require("filter-menu")
+        becomes(filterMenu, "isHittable == true", timeout: 20)
+
+        // Swipe the empty overlay sidebar away so the screen sits on the detail placeholder.
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.5))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        becomes(filterMenu, "isHittable == false", timeout: 20)
+        _ = require("detail-placeholder")
+        XCTAssertFalse(element("inbox-placeholder-open-latest").exists, "empty queue placeholder must not show an open button")
+        windowShot("inbox-empty-placeholder-narrow")
+
+        // Once the delayed request arrives, the sidebar automatically reveals itself without opening the request.
+        let arrivedRow = require("inbox-row-req-live-1", timeout: 25)
+        becomes(arrivedRow, "isHittable == true", timeout: 20)
+        XCTAssertFalse(element("request-title").exists, "arrival must reveal the sidebar without auto-opening")
+        windowShot("inbox-arrival-auto-revealed-narrow")
+
+        // Dismiss the sidebar again: the detail placeholder now reflects the waiting request and offers both actions.
+        start.press(forDuration: 0.05, thenDragTo: end)
+        becomes(arrivedRow, "isHittable == false", timeout: 20)
+        let openLatest = require("inbox-placeholder-open-latest")
+        let showList = require("inbox-placeholder-show-list")
+        windowShot("inbox-pending-placeholder-narrow")
+
+        showList.tap()
+        becomes(arrivedRow, "isHittable == true", timeout: 20)
+        XCTAssertFalse(element("request-title").exists, "Show list reveals the sidebar without opening")
+
+        start.press(forDuration: 0.05, thenDragTo: end)
+        becomes(arrivedRow, "isHittable == false", timeout: 20)
+        openLatest.tap()
+        title("Release check")
+    }
+
+    /// A live arrival while the reader is already viewing a request must not pop the overlay sidebar over it.
+    func testNewArrivalWhileReadingRequestDoesNotRevealOverlaySidebar() throws {
+        try launch(extra: ["-AHArrival", "Background ping", "-AHArrivalDelay", "12"])
+        try XCTSkipIf(isTiled, "Only a narrow overlay split view hides the sidebar while reading.")
+
+        let migration = require("inbox-row-req-migration")
+        migration.tap()
+        title("Plan the users table migration")
+        becomes(migration, "isHittable == false", timeout: 20)
+
+        // Wait past the 12s arrival delay and confirm the overlay sidebar stays hidden while reading.
+        RunLoop.current.run(until: Date().addingTimeInterval(8.0))
+        windowShot("inbox-reading-after-arrival-narrow")
+        XCTAssertFalse(element("inbox-row-req-live-1").isHittable, "incoming arrival must not reveal the sidebar over an open request")
+        title("Plan the users table migration")
+
+        // Revealing the sidebar manually proves the new request actually arrived in the queue.
+        let inbox = app.tabBars.buttons[language == "en" ? "Inbox" : "收件箱"]
+        inbox.tap()
+        becomes(require("inbox-row-req-live-1", timeout: 20), "isHittable == true", timeout: 20)
+    }
+
+    /// In tiled split view, the Inbox placeholder reflects pending count, omits the redundant Show list
+    /// button (the list is already beside it), and opens the top request when tapping Open latest.
+    func testTiledInboxPlaceholderShowsPendingCountAndOpensLatest() throws {
+        try launch()
+        try XCTSkipUnless(isTiled, "Tiled split view places the list beside the detail placeholder.")
+
+        _ = require("detail-placeholder")
+        let openLatest = require("inbox-placeholder-open-latest")
+        XCTAssertFalse(element("inbox-placeholder-show-list").exists, "tiled mode already shows the list beside the placeholder")
+        windowShot("inbox-pending-placeholder-tiled")
+
+        openLatest.tap()
+        _ = require("request-title")
+        becomes(require("inbox-row-req-permission"), "isSelected == true")
+    }
 }
