@@ -23,14 +23,28 @@ public final class Vault: @unchecked Sendable {
     public func phoneId() -> String {
         lock.lock(); defer { lock.unlock() }
         if let cachedPhoneId { return cachedPhoneId }
-        if let data = secrets.get(Account.phone), let id = String(data: data, encoding: .utf8), Bytes.isValidId(id) {
-            cachedPhoneId = id
+        switch secrets.getResult(Account.phone) {
+        case .found(let data):
+            if let id = String(data: data, encoding: .utf8), Bytes.isValidId(id) {
+                cachedPhoneId = id
+                return id
+            }
+            // Stored value is malformed; replace and cache only if persistence succeeds.
+            let id = Bytes.newId()
+            if (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil {
+                cachedPhoneId = id
+            }
             return id
+        case .notFound:
+            let id = Bytes.newId()
+            if (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil {
+                cachedPhoneId = id
+            }
+            return id
+        case .failed:
+            // Do not overwrite Keychain or permanently pin a fallback ID on a transient Keychain error.
+            return Bytes.newId()
         }
-        let id = Bytes.newId()
-        try? secrets.set(Data(id.utf8), for: Account.phone)
-        cachedPhoneId = id
-        return id
     }
 
     // MARK: broker

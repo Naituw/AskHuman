@@ -951,6 +951,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .invoke_handler(invoke::handle)
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
+                #[cfg(target_os = "macos")]
+                forget_applied_window_effect(window.label());
                 window
                     .app_handle()
                     .state::<crate::local_image::Registry>()
@@ -1786,6 +1788,7 @@ fn apply_liquid_glass<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Re
 #[cfg(target_os = "macos")]
 fn clear_window_glass(window: &tauri::Window) {
     use tauri_plugin_liquid_glass::{LiquidGlassConfig, LiquidGlassExt};
+    forget_applied_window_effect(window.label());
     if let Some(w) = window.app_handle().get_webview_window(window.label()) {
         if let Err(error) = w.liquid_glass().set_effect(
             &w,
@@ -1913,12 +1916,20 @@ fn emit_window_effect<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, effec
 }
 
 #[cfg(target_os = "macos")]
-type AppliedEffectMap = std::collections::HashMap<usize, (WindowEffect, [u8; 4], WindowEffect)>;
+type AppliedEffectMap =
+    std::collections::HashMap<String, (usize, WindowEffect, [u8; 4], WindowEffect)>;
 
 #[cfg(target_os = "macos")]
 thread_local! {
     static APPLIED_WINDOW_EFFECT: std::cell::RefCell<AppliedEffectMap> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(target_os = "macos")]
+fn forget_applied_window_effect(label: &str) {
+    APPLIED_WINDOW_EFFECT.with(|map| {
+        map.borrow_mut().remove(label);
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -1930,59 +1941,78 @@ fn set_runtime_window_effect_with_bg<R: tauri::Runtime>(
     let effective = effective_window_effect(requested);
     let bg_key = [window_bg.0, window_bg.1, window_bg.2, window_bg.3];
     let ns_key = window.ns_window().ok().map(|p| p as usize);
-    if let Some(key) = ns_key {
-        let cached = APPLIED_WINDOW_EFFECT.with(|map| map.borrow().get(&key).copied());
-        if let Some((prev_eff, prev_bg, prev_actual)) = cached {
-            // Skip redundant AppKit vibrancy/glass teardown+rebuild when already applied to this NSWindow.
-            if prev_eff == effective && prev_bg == bg_key {
+    let label = window.label();
+    if let Some(ptr) = ns_key {
+        let cached = APPLIED_WINDOW_EFFECT.with(|map| map.borrow().get(label).copied());
+        if let Some((prev_ptr, prev_eff, prev_bg, prev_actual)) = cached {
+            // Skip redundant AppKit vibrancy/glass teardown+rebuild when already applied to this
+            // live NSWindow instance.
+            if prev_ptr == ptr && prev_eff == effective && prev_bg == bg_key {
                 emit_window_effect(window, prev_actual);
                 return prev_actual;
             }
         }
     }
-    let actual = match effective {
+    let (actual, succeeded) = match effective {
         WindowEffect::Glass => match apply_native_glass(window) {
-            Ok(()) => WindowEffect::Glass,
+            Ok(()) => (WindowEffect::Glass, true),
             Err(error) => {
                 log_material_error(window, requested, effective, "glass", &error);
                 match apply_native_blur(window) {
-                    Ok(()) => WindowEffect::Blur,
+                    Ok(()) => (WindowEffect::Blur, true),
                     Err(error) => {
                         log_material_error(window, requested, effective, "blur-fallback", &error);
-                        if let Err(error) = apply_solid(window, window_bg) {
-                            log_material_error(
-                                window,
-                                requested,
-                                effective,
-                                "solid-fallback",
-                                &error,
-                            );
-                        }
-                        WindowEffect::Solid
+                        let ok = match apply_solid(window, window_bg) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                log_material_error(
+                                    window,
+                                    requested,
+                                    effective,
+                                    "solid-fallback",
+                                    &error,
+                                );
+                                false
+                            }
+                        };
+                        (WindowEffect::Solid, ok)
                     }
                 }
             }
         },
         WindowEffect::Blur => match apply_native_blur(window) {
-            Ok(()) => WindowEffect::Blur,
+            Ok(()) => (WindowEffect::Blur, true),
             Err(error) => {
                 log_material_error(window, requested, effective, "blur", &error);
-                if let Err(error) = apply_solid(window, window_bg) {
-                    log_material_error(window, requested, effective, "solid-fallback", &error);
-                }
-                WindowEffect::Solid
+                let ok = match apply_solid(window, window_bg) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log_material_error(window, requested, effective, "solid-fallback", &error);
+                        false
+                    }
+                };
+                (WindowEffect::Solid, ok)
             }
         },
         WindowEffect::Solid => {
-            if let Err(error) = apply_solid(window, window_bg) {
-                log_material_error(window, requested, effective, "solid", &error);
-            }
-            WindowEffect::Solid
+            let ok = match apply_solid(window, window_bg) {
+                Ok(()) => true,
+                Err(error) => {
+                    log_material_error(window, requested, effective, "solid", &error);
+                    false
+                }
+            };
+            (WindowEffect::Solid, ok)
         }
     };
-    if let Some(key) = ns_key {
+    if let Some(ptr) = ns_key {
         APPLIED_WINDOW_EFFECT.with(|map| {
-            map.borrow_mut().insert(key, (effective, bg_key, actual));
+            let mut map = map.borrow_mut();
+            if succeeded {
+                map.insert(label.to_string(), (ptr, effective, bg_key, actual));
+            } else {
+                map.remove(label);
+            }
         });
     }
     emit_window_effect(window, actual);

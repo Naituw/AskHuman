@@ -1288,6 +1288,8 @@ async function copyTodoText(id: string, text: string): Promise<void> {
 // ===== Pointer 排序（不使用 HTML5 DnD，避免与 Tauri 原生文件拖入互斥）=====
 // 手柄按下后经过其它行时本地 splice 实时预览；松手一次性持久化。
 const dragIndex = ref<number | null>(null);
+// Serialize reorder IPC calls per project so rapid consecutive drags persist in exact UI order.
+const reorderChains = new Map<string, Promise<void>>();
 
 function onSortPointerDown(i: number, event: PointerEvent): void {
   if (event.button !== 0) return;
@@ -1307,15 +1309,24 @@ function onSortPointerEnter(i: number): void {
 async function onSortPointerEnd(): Promise<void> {
   if (dragIndex.value === null) return;
   dragIndex.value = null;
-  if (!selected.value) return;
-  try {
-    await todosReorder(
-      selected.value,
-      entries.value.map((e) => e.id)
-    );
-  } catch (err) {
-    console.warn("todo reorder failed", err);
-    await reloadAll();
+  const project = selected.value;
+  if (!project) return;
+  const orderedIds = entries.value.map((e) => e.id);
+  const previous = reorderChains.get(project) ?? Promise.resolve();
+  const next = previous
+    .catch(() => {})
+    .then(async () => {
+      try {
+        await todosReorder(project, orderedIds);
+      } catch (err) {
+        console.warn("todo reorder failed", err);
+        await reloadAll();
+      }
+    });
+  reorderChains.set(project, next);
+  await next;
+  if (reorderChains.get(project) === next) {
+    reorderChains.delete(project);
   }
 }
 

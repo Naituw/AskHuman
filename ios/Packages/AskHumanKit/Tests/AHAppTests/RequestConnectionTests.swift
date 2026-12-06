@@ -48,13 +48,14 @@ final class RequestConnectionTests: XCTestCase {
         let composer = try XCTUnwrap(store.composer(for: item))
         composer.setText("Keep this draft during reconnection", question: 2)
         XCTAssertEqual(store.state.requestConnection(macId: item.macId), .connecting)
+        XCTAssertEqual(store.requestConnection(macId: item.macId), .connecting)
         await backend.finishSync()
-        await eventually { store.state.requestConnection(macId: item.macId) == .ready }
+        await eventually { store.requestConnection(macId: item.macId) == .ready }
         XCTAssertEqual(store.inboxPath, [item.id])
         XCTAssertTrue(store.composer(for: item) === composer)
         XCTAssertEqual(composer.answers[2].text, "Keep this draft during reconnection")
         await backend.setLink(.macOffline, for: item.macId)
-        await eventually { store.state.requestConnection(macId: item.macId) == .macOffline }
+        await eventually { store.requestConnection(macId: item.macId) == .macOffline }
         XCTAssertEqual(composer.answers[2].text, "Keep this draft during reconnection")
     }
 }

@@ -17,6 +17,25 @@ use std::time::Duration;
 
 pub const VERSION: u32 = 1;
 const SCHEMA_VERSION: u32 = 6;
+
+/// Returned when the on-disk recovery database has a newer `user_version` than this binary supports.
+#[derive(Debug)]
+pub struct IncompatibleSchemaError {
+    pub found: u32,
+    pub supported: u32,
+}
+
+impl std::fmt::Display for IncompatibleSchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "recovery database requires a newer reader (schema {}, supported {})",
+            self.found, self.supported
+        )
+    }
+}
+
+impl std::error::Error for IncompatibleSchemaError {}
 pub fn capabilities() -> Value {
     serde_json::json!({"recovery":VERSION, "minSchema":1, "maxSchema":SCHEMA_VERSION,"desktopProtocol":crate::ipc::PROTOCOL_VERSION,"multiplexCheckpoint":1})
 }
@@ -452,13 +471,17 @@ impl Store {
         connection.execute_batch(
             "PRAGMA foreign_keys=ON;
              PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
+             PRAGMA synchronous=FULL;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-8000;",
         )?;
         let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
-            bail!("recovery database requires a newer reader (schema {version})");
+            return Err(IncompatibleSchemaError {
+                found: version,
+                supported: SCHEMA_VERSION,
+            }
+            .into());
         }
         if version == 0 {
             let transaction = connection.transaction()?;
@@ -565,6 +588,37 @@ impl Store {
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    /// Transactionally downgrade a v6 recovery database back to v5 by dropping the four v6
+    /// secondary indexes and resetting `user_version=5`, so an older v5 binary can open it safely.
+    #[cfg(test)]
+    pub fn downgrade_v6_to_v5(path: &Path) -> Result<()> {
+        let mut connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(2))?;
+        let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version <= 5 {
+            return Ok(());
+        }
+        if version != 6 {
+            return Err(IncompatibleSchemaError {
+                found: version,
+                supported: 6,
+            }
+            .into());
+        }
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "DROP INDEX IF EXISTS completed_at_ms;
+            DROP INDEX IF EXISTS receipts_at_ms;
+            DROP INDEX IF EXISTS cancelled_calls_at_ms;
+            DROP INDEX IF EXISTS calls_daemon_delivered;
+            PRAGMA user_version=5;",
+        )?;
+        transaction.commit()?;
+        // Checkpoint and exit WAL mode so a rollback binary sees a single self-contained file.
+        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
+        Ok(())
     }
 
     /// Atomically publish a request and its initial waiter. A retry cannot create another card.
@@ -1796,7 +1850,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        assert_eq!(synchronous, 1); // NORMAL
+        assert_eq!(synchronous, 2); // FULL
         assert_eq!(version, SCHEMA_VERSION);
         let preserved: i64 = conn
             .query_row("SELECT COUNT(*) FROM requests WHERE id='req-1'", [], |r| {
@@ -1822,5 +1876,29 @@ mod tests {
                 "expected index `{index}` after v5 -> v6 migration"
             );
         }
+        drop(conn);
+        drop(store);
+
+        // Downgrading v6 -> v5 restores exact v5 schema and preserves rows.
+        Store::downgrade_v6_to_v5(&path).unwrap();
+        let downgraded_conn = Connection::open(&path).unwrap();
+        let downgraded_version: u32 = downgraded_conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(downgraded_version, 5);
+        let v5_fixture = Connection::open_in_memory().unwrap();
+        v5_fixture
+            .execute_batch(include_str!("recovery/fixtures/schema-v5.sql"))
+            .unwrap();
+        assert_eq!(
+            normalized_sqlite_schema(&downgraded_conn),
+            normalized_sqlite_schema(&v5_fixture)
+        );
+        let preserved_after: i64 = downgraded_conn
+            .query_row("SELECT COUNT(*) FROM requests WHERE id='req-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(preserved_after, 1);
     }
 }

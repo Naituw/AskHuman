@@ -91,6 +91,7 @@ public actor PhoneEngine: RemoteBackend {
     var macs: [String: MacRuntime] = [:]
     var requests: [String: RequestRuntime] = [:]
     var outbox: [String: OutboxItem] = [:]
+    var transmittingOutboxIds: Set<String> = []
     var historyRevision = 0
     var traffic: TrafficStats?
     var trafficBroker: String?
@@ -101,6 +102,7 @@ public actor PhoneEngine: RemoteBackend {
     var priorityRequestKey: String?
     var trafficPending: Set<String> = []
     var trafficInFlight: Set<String> = []
+    var trafficFlushToken: [String: UInt64] = [:]
     /// When each Mac was last sent this phone's ledger by this process. It outlives the Macs' handshakes: the ledger is
     /// not sent at every session, only when `EngineConfig.trafficInterval` has passed. Empty for a Mac until the first send.
     var trafficSentAt: [String: Date] = [:]
@@ -294,6 +296,7 @@ public actor PhoneEngine: RemoteBackend {
                 _ = await publishPayload(topic: Wire.topicPresence(user: settings.username, deviceId: vault.phoneId()), payload: payload, retain: true)
             }
         }
+        flushTrafficLedgerToDisk()
         broker.disconnect()
         resetConnectionState()
         phase = .idle
@@ -309,9 +312,12 @@ public actor PhoneEngine: RemoteBackend {
         probeToken = nil
         cancelTimer("settle")
         cancelTimer("probe")
+        cancelTimer("traffic.publish")
+        cancelTimer("traffic.ledger.save")
         for id in macs.keys {
             cancelTimer("traffic." + id)
             trafficInFlight.remove(id)
+            trafficFlushToken[id] = (trafficFlushToken[id] ?? 0) &+ 1
             macs[id]?.resetSession()
             cancelTimer("hello.retry." + id)
         }
@@ -334,6 +340,7 @@ public actor PhoneEngine: RemoteBackend {
         let serial = timerSerial
         let clock = clock
         timers[key] = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             do { try await clock.sleep(seconds: seconds) } catch { return }
             guard let self else { return }
             guard await self.timerIsCurrent(key, serial) else { return }
@@ -734,16 +741,39 @@ public actor PhoneEngine: RemoteBackend {
         return await send(plain, to: macId)
     }
 
-    func send(_ plain: Plain, to macId: String) async -> Bool {
-        guard let mac = macs[macId], let active = activeSettings, case .connected = phase else { return false }
+    struct PreparedSend: Sendable {
+        let topic: String
+        let bytes: Data
+        let wait: TimeInterval
+        let announce: Bool
+    }
+
+    /// Synchronously seals one message and reserves its send-rate bucket slot in caller order.
+    func prepareSend<M: WireMessage>(_ body: M, to macId: String) -> PreparedSend? {
+        guard let plain = try? Plain(body, nowMs: clock.nowMs()) else { return nil }
+        return prepareSend(plain, to: macId)
+    }
+
+    func prepareSend(_ plain: Plain, to macId: String) -> PreparedSend? {
+        guard let mac = macs[macId], let active = activeSettings, case .connected = phase else { return nil }
         let topic = Wire.topicUp(user: active.username, macId: macId)
-        // The binary envelope only for a Mac that said in this session's `hello.ack` that it opens it.
         let format: WireFormat = mac.takesBinary ? .binary : .json
         guard let bytes = try? plain.sealed(
             key: mac.record.p2m, scope: .topic(topic), sender: mac.record.phoneId, kid: mac.record.kid, format: format
         ), bytes.count <= Wire.maxEnvelopeBytes
-        else { return false }
-        return await publishThrottled(bytes, topic: topic, announce: plain.t != TrafficSync.type)
+        else { return nil }
+        let wait = bucket.take(now: clock.now().timeIntervalSince1970)
+        return PreparedSend(topic: topic, bytes: bytes, wait: wait, announce: plain.t != TrafficSync.type)
+    }
+
+    func publishPrepared(_ prepared: PreparedSend) async -> Bool {
+        if prepared.wait > 0 { try? await clock.sleep(seconds: prepared.wait) }
+        return await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
+    }
+
+    func send(_ plain: Plain, to macId: String) async -> Bool {
+        guard let prepared = prepareSend(plain, to: macId) else { return false }
+        return await publishPrepared(prepared)
     }
 
     /// Sends one chunk of an upload. A Mac that takes binary gets a blob frame: the message without its `data`, with the

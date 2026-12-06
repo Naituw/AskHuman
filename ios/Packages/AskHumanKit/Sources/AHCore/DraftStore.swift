@@ -10,6 +10,7 @@ public protocol DraftStore: AnyObject, Sendable {
     func saveInBackground(_ draft: Draft, key: String)
     func remove(key: String)
     func removeInBackground(key: String)
+    func flushDrafts()
     /// Directory holding the files attached to a draft.
     func filesDirectory(key: String) -> URL
 }
@@ -18,6 +19,7 @@ public extension DraftStore {
     func hasDraft(key: String) -> Bool { draft(key: key)?.isEmpty == false }
     func saveInBackground(_ draft: Draft, key: String) { save(draft, key: key) }
     func removeInBackground(key: String) { remove(key: key) }
+    func flushDrafts() {}
 }
 
 extension LocalStore: DraftStore {

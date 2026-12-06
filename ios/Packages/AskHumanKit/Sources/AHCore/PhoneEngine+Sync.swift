@@ -133,31 +133,33 @@ extension PhoneEngine {
         pushSent[macId] = nil
         // Reserve traffic flush synchronously before detaching post-hello sends so an arriving
         // inbox.snapshot does not schedule a duplicate zero-delay TrafficSync timer.
-        let sendTrafficNow: Bool
+        let trafficToken: UInt64?
         if ack.caps.trafficUsage {
             trafficPending.insert(macId)
             if trafficDue(macId) {
                 cancelTimer("traffic." + macId)
                 trafficInFlight.insert(macId)
-                sendTrafficNow = true
+                trafficToken = nextTrafficFlushToken(macId)
             } else {
                 scheduleTraffic(macId)
-                sendTrafficNow = false
+                trafficToken = nil
             }
         } else {
-            sendTrafficNow = false
+            trafficToken = nil
         }
         // Dispatch post-hello outbound messages off the eventLoop so incoming inbox.snapshot is not
         // head-of-line blocked waiting for sequential QoS 1 PUBACKs.
         let epoch = ack.epoch
         Task { [weak self] in
-            await self?.runPostHelloOutbound(macId: macId, epoch: epoch, sendTrafficNow: sendTrafficNow)
+            await self?.runPostHelloOutbound(macId: macId, epoch: epoch, trafficToken: trafficToken)
         }
     }
 
-    private func runPostHelloOutbound(macId: String, epoch: String, sendTrafficNow: Bool) async {
+    private func runPostHelloOutbound(macId: String, epoch: String, trafficToken: UInt64?) async {
         guard macs[macId]?.epoch == epoch else {
-            if sendTrafficNow { trafficInFlight.remove(macId) }
+            if let trafficToken, trafficFlushToken[macId] == trafficToken {
+                trafficInFlight.remove(macId)
+            }
             return
         }
         await withTaskGroup(of: Void.self) { group in
@@ -167,9 +169,9 @@ extension PhoneEngine {
             group.addTask { [weak self] in
                 await self?.reopenTodoWatch(macId)
             }
-            if sendTrafficNow {
+            if let trafficToken {
                 group.addTask { [weak self] in
-                    await self?.flushTraffic(macId)
+                    await self?.flushTraffic(macId, expectedToken: trafficToken)
                 }
             }
         }
@@ -249,6 +251,8 @@ extension PhoneEngine {
         cancelTimer("hello.retry." + macId)
         cancelTimer("traffic." + macId)
         trafficPending.remove(macId)
+        trafficInFlight.remove(macId)
+        trafficFlushToken[macId] = (trafficFlushToken[macId] ?? 0) &+ 1
         trafficSentAt[macId] = nil
         trafficAskedAt[macId] = nil
         lastRepairAt[macId] = nil
@@ -312,6 +316,7 @@ extension PhoneEngine {
         pushSent = [:]
         pushStatus = deviceToken == nil ? .noToken : .noRelay
         terminalPairing = nil
+        flushTrafficLedgerToDisk()
         broker.disconnect()
         resetConnectionState()
         phase = .idle

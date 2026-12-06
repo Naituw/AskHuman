@@ -567,8 +567,9 @@ public final class AnswerComposer {
         let drafts = drafts
         let key = key
         let debounce = debounce
-        // Persist drafts off @MainActor so typing never blocks on atomic flash writes.
-        saveTask = Task.detached(priority: .utility) {
+        // Keep debounce cancellation and submission serialized on @MainActor so an older debounced
+        // snapshot can never overtake `flush()` or `discard()`, while disk I/O runs on `ioQueue`.
+        saveTask = Task {
             try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
             drafts.saveInBackground(snapshot, key: key)

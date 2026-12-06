@@ -53,9 +53,11 @@ extension PhoneEngine {
     func flushTrafficLedgerToDisk() {
         cancelTimer("traffic.ledger.save")
         guard trafficLedgerDirty else { return }
-        trafficLedgerDirty = false
-        trafficStorageIssue = !store.saveTrafficLedger(trafficLedger)
-        if trafficStorageIssue {
+        let saved = store.saveTrafficLedger(trafficLedger)
+        trafficStorageIssue = !saved
+        if saved {
+            trafficLedgerDirty = false
+        } else {
             let phoneId = vault.phoneId()
             for index in trafficLedger.records.indices where trafficLedger.records[index].kind == "phone" && trafficLedger.records[index].macId == phoneId {
                 trafficLedger.records[index].uncertain = true
@@ -66,6 +68,12 @@ extension PhoneEngine {
 
     private func scheduleTrafficLedgerSave() {
         trafficLedgerDirty = true
+        if departing { return }
+        if !foreground && assetExports.isEmpty {
+            // Never arm a 30s timer after departure; persist immediately instead.
+            flushTrafficLedgerToDisk()
+            return
+        }
         guard timers["traffic.ledger.save"] == nil else { return }
         after("traffic.ledger.save", Self.trafficLedgerSaveDelay) { engine in
             await engine.flushTrafficLedgerToDisk()
@@ -84,8 +92,30 @@ extension PhoneEngine {
         return clock.now().timeIntervalSince(sentAt) >= config.trafficInterval
     }
 
-    func flushTraffic(_ macId: String) async {
-        defer { trafficInFlight.remove(macId) }
+    func nextTrafficFlushToken(_ macId: String) -> UInt64 {
+        let token = (trafficFlushToken[macId] ?? 0) &+ 1
+        trafficFlushToken[macId] = token
+        return token
+    }
+
+    func flushTraffic(_ macId: String, expectedToken: UInt64? = nil) async {
+        let token: UInt64
+        if let expectedToken {
+            guard trafficFlushToken[macId] == expectedToken else { return }
+            token = expectedToken
+        } else {
+            token = nextTrafficFlushToken(macId)
+        }
+        defer {
+            if trafficFlushToken[macId] == token {
+                trafficInFlight.remove(macId)
+                // Re-arm pending records that arrived while this flush awaited PUBACK.
+                if foreground, trafficPending.contains(macId), timers["traffic." + macId] == nil,
+                   let mac = macs[macId], mac.sync.isHandshaken, mac.caps?.trafficUsage == true {
+                    scheduleTraffic(macId)
+                }
+            }
+        }
         cancelTimer("traffic." + macId)
         guard foreground, trafficPending.contains(macId), let mac = macs[macId],
               mac.sync.isHandshaken, mac.caps?.trafficUsage == true, let settings = activeSettings else { return }
@@ -107,8 +137,8 @@ extension PhoneEngine {
         if batches.isEmpty, asks { batches = [[]] }
         for (index, batch) in batches.enumerated() {
             if !(await send(TrafficSync(records: batch, want: asks && index == batches.count - 1), to: macId)) {
-                // It did not go out: it is still due (the stamp goes back), and is tried again soon, in place of the timer
-                // that the failed publication itself has just armed for a whole interval.
+                // Only roll back state if this flush is still the active owner for this connection.
+                guard trafficFlushToken[macId] == token else { return }
                 trafficPending.insert(macId)
                 trafficSentAt[macId] = previous
                 after("traffic." + macId, Self.trafficRetryDelay) { engine in await engine.flushTraffic(macId) }
@@ -116,7 +146,7 @@ extension PhoneEngine {
             }
         }
         // The Mac has been asked: a usage page that opens right after need not ask again.
-        if asks { trafficAskedAt[macId] = clock.now() }
+        if asks, trafficFlushToken[macId] == token { trafficAskedAt[macId] = clock.now() }
     }
 
     /// Asks every Mac that keeps the ledger for its records now (`TrafficSync.want`), except those asked less than a

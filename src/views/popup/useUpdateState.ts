@@ -89,25 +89,25 @@ export function useUpdateState(deps: {
   let unlistenUpdate: UnlistenFn | null = null;
   let disposed = false;
 
-  // Fetch initial update state and subscribe to live updates concurrently.
+  // Register the live update listener before reading initial state so an event emitted during
+  // startup cannot be missed.
   async function initUpdateState() {
     if (disposed) return;
     let eventSeen = false;
-    const [initial, off] = await Promise.all([
-      popupUpdateState().catch(() => null),
-      listen<PushedUpdateState>("update-state", (e) => {
-        eventSeen = true;
-        updateAvailable.value = e.payload.available;
-        updatePending.value = e.payload.pending;
-        updateLatest.value = e.payload.latestVersion;
-        updateApplyMode.value = e.payload.applyMode;
-      }),
-    ]);
+    const off = await listen<PushedUpdateState>("update-state", (e) => {
+      eventSeen = true;
+      updateAvailable.value = e.payload.available;
+      updatePending.value = e.payload.pending;
+      updateLatest.value = e.payload.latestVersion;
+      updateApplyMode.value = e.payload.applyMode;
+    });
     if (disposed) {
       off();
       return;
     }
     unlistenUpdate = off;
+    const initial = await popupUpdateState().catch(() => null);
+    if (disposed) return;
     if (initial && !eventSeen) {
       updateAvailable.value = initial.available;
       updatePending.value = initial.pending;

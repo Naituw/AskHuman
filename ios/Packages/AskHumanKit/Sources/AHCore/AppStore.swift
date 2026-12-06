@@ -134,6 +134,8 @@ public final class AppStore {
     var listReadinessSlice: ListReadiness = EngineState().listReadiness
     var foregroundSlice = false
     var phaseSlice: ConnectionPhase = .idle
+    public private(set) var pairingSlice: PairingState?
+    var requestConnectionsSlice: [String: RequestConnection] = [:]
     public private(set) var history: [HistoryEntry] = []
     /// Requests that ended while open, by inbox item id.
     public private(set) var finished: [String: FinishedRequest] = [:]
@@ -352,6 +354,9 @@ public final class AppStore {
         } else {
             arrivalPresentationBegan = nil
             clearRequestArrivals()
+            for composer in composers.values { composer.flush() }
+            let drafts = self.drafts
+            await Task.detached(priority: .utility) { drafts.flushDrafts() }.value
         }
         await backend.setForeground(foreground)
     }
@@ -441,6 +446,9 @@ public final class AppStore {
         if listReadinessSlice != nextReadiness { listReadinessSlice = nextReadiness }
         if foregroundSlice != next.foreground { foregroundSlice = next.foreground }
         if phaseSlice != next.phase { phaseSlice = next.phase }
+        if pairingSlice != next.pairing { pairingSlice = next.pairing }
+        let nextConnections = Dictionary(uniqueKeysWithValues: next.macs.map { ($0.id, next.requestConnection(macId: $0.id)) })
+        if requestConnectionsSlice != nextConnections { requestConnectionsSlice = nextConnections }
         hasState = true
         let wasIdleOnInbox = isIdleOnInbox
         if !next.foreground { pageSubmission?.paused = true }
@@ -731,22 +739,10 @@ public final class AppStore {
     /// Whether an empty inbox or Agents list can be trusted (see `ListReadiness`).
     public var listReadiness: ListReadiness { listReadinessSlice }
 
-    /// Fine-grained connection state for one Mac without subscribing views to unrelated EngineState traffic fields.
+    /// Fine-grained connection state for one Mac that changes only on reachability/phase/updating
+    /// transitions (ignoring per-packet `lastSeenAt` and traffic updates).
     public func requestConnection(macId: String) -> RequestConnection {
-        guard let mac = macsSlice.first(where: { $0.id == macId }) else { return .unavailable }
-        switch phaseSlice {
-        case .idle, .connecting: return .connecting
-        case .backoff: return .reconnecting
-        case .refused: return .refused
-        case .connected:
-            if mac.isUpdating { return .updating }
-            switch mac.link {
-            case .online: return .ready
-            case .connecting: return .connecting
-            case .macOffline: return .macOffline
-            case .brokerDown: return .reconnecting
-            }
-        }
+        requestConnectionsSlice[macId] ?? .unavailable
     }
 
     /// Pending requests that satisfy the filter, newest first.
@@ -1058,6 +1054,7 @@ public final class AppStore {
     public func open(macId: String, requestId: String) {
         tab = .inbox
         let key = CachedRequest.key(macId, requestId)
+        Task { await backend.prioritizeRequest(macId: macId, requestId: requestId) }
         guard !showsRequest(key) else { return }
         // Going elsewhere on purpose ends the show of a request just sent.
         cancelAdvance()
@@ -1069,6 +1066,11 @@ public final class AppStore {
     /// a request is open. It is what the stack does when the reader goes back to the list and picks the
     /// next one: the queue the arrows walk is built again, from what the list shows now.
     public func openFromList(_ id: String) {
+        if let sep = id.firstIndex(of: "/") {
+            let macId = String(id[..<sep])
+            let requestId = String(id[id.index(after: sep)...])
+            Task { await backend.prioritizeRequest(macId: macId, requestId: requestId) }
+        }
         guard !showsRequest(id) else { return }
         cancelAdvance()
         beginRequestNavigation(filter: filter, current: id)
