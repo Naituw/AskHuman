@@ -1129,8 +1129,8 @@ mod tests {
     fn every_state_carries_the_rules_and_the_emqx_note() {
         // The note the card shows, word for word (`settings.channels.ios.guide.emqx.notice`).
         let cards = [
-            (Lang::Zh, include_str!("../../../src/i18n/zh.ts")),
-            (Lang::En, include_str!("../../../src/i18n/en.ts")),
+            (Lang::Zh, include_str!("../../../src/i18n/zh.secondary.ts")),
+            (Lang::En, include_str!("../../../src/i18n/en.secondary.ts")),
         ];
         for (lang, card) in cards {
             let words = if lang == Lang::Zh { &ZH } else { &EN };
@@ -1373,8 +1373,8 @@ mod tests {
     fn a_second_mac_reuses_the_broker_account_of_the_first() {
         let catalog = include_str!("../../../ios/AskHuman/Resources/Localizable.xcstrings");
         for (lang, card) in [
-            (Lang::Zh, include_str!("../../../src/i18n/zh.ts")),
-            (Lang::En, include_str!("../../../src/i18n/en.ts")),
+            (Lang::Zh, include_str!("../../../src/i18n/zh.secondary.ts")),
+            (Lang::En, include_str!("../../../src/i18n/en.secondary.ts")),
         ] {
             let words = words(lang);
             let (choice, card_title, card_button, skip_install, refusal, forget_all, secret) =
@@ -1694,8 +1694,8 @@ mod tests {
     #[test]
     fn the_setup_flow_shares_the_cards_prompt_and_guide_address() {
         for (lang, i18n) in [
-            (Lang::Zh, include_str!("../../../src/i18n/zh.ts")),
-            (Lang::En, include_str!("../../../src/i18n/en.ts")),
+            (Lang::Zh, include_str!("../../../src/i18n/zh.secondary.ts")),
+            (Lang::En, include_str!("../../../src/i18n/en.secondary.ts")),
         ] {
             // A line break is the two characters `\n` in the source of the message.
             let prompt = agent_prompt(lang).replace('\n', "\\n");
