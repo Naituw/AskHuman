@@ -13,6 +13,8 @@ public actor MockBackend: RemoteBackend {
         case agentResults
         /// First launch: nothing paired.
         case empty
+        /// Two paired online Macs with an empty inbox.
+        case caughtUp
         /// Paired Macs that are not reachable.
         case offline
         /// The demo, with this month's traffic close to the broker's free quota.
@@ -286,12 +288,13 @@ public actor MockBackend: RemoteBackend {
             .flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) ?? now()
         var initial: EngineState
         switch scenario {
-        case .demo, .agentResults, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
+        case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .away, .awayOn, .annotations, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
             switch scenario {
+            case .caughtUp: inbox = []
             case .single: inbox = MockData.inbox(now: date).filter { $0.requestId == "req-select" }
             case .longs: inbox = MockData.longPair(now: date)
             case .markdown: inbox = MockData.markdownOnly(now: date)

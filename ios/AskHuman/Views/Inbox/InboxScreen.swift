@@ -55,13 +55,18 @@ struct InboxScreen: View {
 private struct InboxColumns: View {
     @Environment(AppStore.self) private var store
     @Binding var showPairing: Bool
+    @State private var manualRevealRequest = 0
 
     var body: some View {
         let open = store.inboxPath.last
         // Before the Macs have answered nobody knows whether one is paired: the list stays until they
         // say so, as it does for everyone who has one.
         let hasList = store.hasPairedMacs || !store.hasState
-        ListDetailColumns(hasList: hasList, opened: open) {
+        ListDetailColumns(
+            hasList: hasList,
+            opened: open,
+            revealRequest: store.inboxSidebarRevealTick + manualRevealRequest
+        ) {
             InboxList(selection: selection)
                 .awayStrip()
                 .navigationTitle("Inbox")
@@ -76,10 +81,7 @@ private struct InboxColumns: View {
             } else if let open {
                 RequestScreen(id: open)
             } else {
-                DetailPlaceholder(
-                    title: "Select a request", symbol: "tray",
-                    message: "Pick one from the list to read and answer it."
-                )
+                InboxDetailPlaceholder { manualRevealRequest += 1 }
             }
         }
     }
@@ -95,6 +97,89 @@ private struct InboxColumns: View {
                 }
             }
         )
+    }
+}
+
+/// State-aware Inbox detail placeholder shown when no request is open in a two-column window.
+/// Never auto-opens or marks requests as read; instead reflects the live queue state and offers
+/// direct actions to open the newest request or reveal the list.
+private struct InboxDetailPlaceholder: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.isSidebarOverlay) private var isSidebarOverlay
+    let onRevealList: () -> Void
+
+    var body: some View {
+        let sections = store.inboxSections()
+        let matchingCount = sections.reduce(0) { $0 + $1.items.count }
+        let latestRowID = sections.first.flatMap { store.requestPages($0.items).rows.first }?.id
+        let totalPending = store.pendingCount
+        let readiness = store.listReadiness
+
+        ZStack {
+            if matchingCount > 0, let latestRowID {
+                ContentUnavailableView {
+                    Label("\(matchingCount) pending requests", systemImage: "tray.full")
+                } description: {
+                    if isSidebarOverlay {
+                        Text("Show the list or open directly.")
+                    } else {
+                        Text("Pick one from the list to read and answer it.")
+                    }
+                } actions: {
+                    Button {
+                        store.openFromList(latestRowID)
+                    } label: {
+                        if matchingCount == 1 {
+                            Text("Open request")
+                        } else {
+                            Text("Open latest")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("inbox-placeholder-open-latest")
+
+                    if isSidebarOverlay {
+                        Button("Show list", action: onRevealList)
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("inbox-placeholder-show-list")
+                    }
+                }
+            } else if totalPending > 0 {
+                ContentUnavailableView {
+                    Label("No matching requests", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text("\(totalPending) pending requests hidden by the current filter.")
+                } actions: {
+                    Button("Show all") {
+                        store.filter = .all
+                        if isSidebarOverlay { onRevealList() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("inbox-placeholder-clear-filter")
+                }
+            } else {
+                switch readiness {
+                case .ready:
+                    ContentUnavailableView(
+                        "All caught up",
+                        systemImage: "checkmark.circle",
+                        description: Text("Nothing is waiting for your answer.")
+                    )
+                case .unreachable:
+                    ContentUnavailableView(
+                        "Your Macs are not reachable",
+                        systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                        description: Text("Requests show up here as soon as a Mac is connected.")
+                    )
+                case .loading:
+                    ContentUnavailableView("Syncing…", systemImage: "tray")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("detail-placeholder")
     }
 }
 

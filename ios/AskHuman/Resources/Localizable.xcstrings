@@ -565,6 +565,62 @@
         }
       }
     },
+    "%lld pending requests" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending request"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending requests"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条待处理请求"
+          }
+        }
+      }
+    },
+    "%lld pending requests hidden by the current filter." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending request is hidden by the current filter."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pending requests are hidden by the current filter."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前筛选隐藏了 %lld 条待处理请求。"
+          }
+        }
+      }
+    },
     "%lld questions" : {
       "localizations" : {
         "en" : {
@@ -1036,6 +1092,22 @@
         }
       }
     },
+    "Add Skill" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Skill"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加技能"
+          }
+        }
+      }
+    },
     "Add a Mac" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1072,22 +1144,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加附件"
-          }
-        }
-      }
-    },
-    "Add Skill" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add Skill"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加技能"
           }
         }
       }
@@ -3840,22 +3896,6 @@
         }
       }
     },
-    "No matching skills" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No matching skills"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有匹配的技能"
-          }
-        }
-      }
-    },
     "No Max needed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3922,6 +3962,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有符合条件的会话"
+          }
+        }
+      }
+    },
+    "No matching skills" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching skills"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的技能"
           }
         }
       }
@@ -4472,6 +4528,26 @@
         }
       }
     },
+    "Open latest" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开最新请求"
+          }
+        }
+      }
+    },
+    "Open request" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开请求"
+          }
+        }
+      }
+    },
     "Open the next request automatically" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4538,38 +4614,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "原图 · %@"
-          }
-        }
-      }
-    },
-    "Plugin" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Plugin"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "插件"
-          }
-        }
-      }
-    },
-    "Project" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Project"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目"
           }
         }
       }
@@ -4883,6 +4927,22 @@
         }
       }
     },
+    "Plugin" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plugin"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件"
+          }
+        }
+      }
+    },
     "Previous request" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4899,6 +4959,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐私政策"
+          }
+        }
+      }
+    },
+    "Project" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目"
           }
         }
       }
@@ -5599,16 +5675,6 @@
         }
       }
     },
-    "Select a request" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择一条请求"
-          }
-        }
-      }
-    },
     "Select a session" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5849,6 +5915,16 @@
         }
       }
     },
+    "Show Mermaid source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 Mermaid 源码"
+          }
+        }
+      }
+    },
     "Show all" : {
       "localizations" : {
         "en" : {
@@ -5861,16 +5937,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看全部"
-          }
-        }
-      }
-    },
-    "Show Mermaid source" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "查看 Mermaid 源码"
           }
         }
       }
@@ -5901,6 +5967,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收起"
+          }
+        }
+      }
+    },
+    "Show list" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示列表"
+          }
+        }
+      }
+    },
+    "Show the list or open directly." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可显示列表，或直接打开查看。"
           }
         }
       }

@@ -41,6 +41,11 @@ PLURAL_EN = {
     "%lld images": ("%lld image", "%lld images"),
     "%lld attachments": ("%lld attachment", "%lld attachments"),
     "%lld annotations": ("%lld annotation", "%lld annotations"),
+    "%lld pending requests": ("%lld pending request", "%lld pending requests"),
+    "%lld pending requests hidden by the current filter.": (
+        "%lld pending request is hidden by the current filter.",
+        "%lld pending requests are hidden by the current filter.",
+    ),
     "%llu attachments": ("%llu attachment", "%llu attachments"),
     "%llu annotations": ("%llu annotation", "%llu annotations"),
     "This phone still holds %lld pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?": (
@@ -710,9 +715,15 @@ ZH = {
     "Pick one from the list to see what was asked and how you answered.": "从列表里选一条，查看当时的提问和你的回答。",
     "Select a Mac": "选择一台 Mac",
     "Select a project": "选择一个项目",
-    "Select a request": "选择一条请求",
     "Select a session": "选择一个会话",
     "Select an entry": "选择一条记录",
+    "%lld pending requests": "%lld 条待处理请求",
+    "Show the list or open directly.": "可显示列表，或直接打开查看。",
+    "Open request": "打开请求",
+    "Open latest": "打开最新请求",
+    "Show list": "显示列表",
+    "Show all": "查看全部",
+    "%lld pending requests hidden by the current filter.": "当前筛选隐藏了 %lld 条待处理请求。",
     # Project todos in the answer form (docs/specs/special-replies.md D28/D29)
     "%lld selected": "已选 %lld",
     "Picked todos are sent to the Agent with your answer and removed from the list. Swipe right to complete, left to delete.": "选中的待办会和你的回答一起发给 Agent，并从待办里移除。右滑完成，左滑删除。",

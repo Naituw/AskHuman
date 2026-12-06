@@ -129,6 +129,8 @@ public final class AppStore {
     public private(set) var finished: [String: FinishedRequest] = [:]
     /// Bumps when a live foreground arrival is ready to present (the UI plays a haptic).
     public internal(set) var arrivalTick = 0
+    /// Bumps when the Inbox sidebar should be revealed to show incoming requests while idle on Inbox.
+    public private(set) var inboxSidebarRevealTick = 0
     /// Every live arrival owns an independent animation, including simultaneous arrivals.
     public private(set) var requestArrivals: [RequestArrival] = []
     /// Bumps when the Mac accepted a submission of ours (the UI plays a haptic).
@@ -145,7 +147,10 @@ public final class AppStore {
         didSet {
             if oldValue != tab { Diagnostics.note("nav", "tab \(oldValue.rawValue) → \(tab.rawValue)") }
             // The countdown is for a reader who is on the page: elsewhere it would move them on from nowhere.
-            if tab != .inbox { stopEndedCountdown() }
+            if tab != .inbox {
+                stopEndedCountdown()
+                pendingInboxSidebarReveal = false
+            }
         }
     }
     public var filter: InboxFilter = .all
@@ -158,6 +163,7 @@ public final class AppStore {
     public var inboxPath: [String] = [] {
         didSet {
             if oldValue != inboxPath { Diagnostics.note("nav", "inbox stack \(oldValue.count) → \(inboxPath.count)") }
+            if !inboxPath.isEmpty { pendingInboxSidebarReveal = false }
             if oldValue.last != inboxPath.last { requestNavigationEpoch &+= 1 }
             // Another page, or none: the countdown was for the page that left.
             if (endedCountdown?.id ?? pendingEndedCountdownId) != inboxPath.last { stopEndedCountdown() }
@@ -286,6 +292,10 @@ public final class AppStore {
     @ObservationIgnored private var presentedArrivalIds: [String: Date] = [:]
     /// Presentation follows the scene, independently of the backend's buffered foreground snapshots.
     @ObservationIgnored private var arrivalPresentationBegan: ContinuousClock.Instant? = .now
+    /// Set when the inbox goes 0 → >0 while inactive or backgrounded so the sidebar reveals on return.
+    @ObservationIgnored private var pendingInboxSidebarReveal = false
+    /// Item IDs that already triggered a reveal, preventing duplicate ticks when state and event arrive separately.
+    @ObservationIgnored private var revealedInboxIds: Set<String> = []
     /// Every Agent seen on the Agents tab, kept while its page may still be open.
     @ObservationIgnored var retainedAgents: [String: (item: AgentItem, at: Date)] = [:]
     @ObservationIgnored var interjectComposers: [String: InterjectComposer] = [:]
@@ -328,6 +338,7 @@ public final class AppStore {
         Diagnostics.note("store", foreground ? "foreground" : "background")
         if foreground {
             if arrivalPresentationBegan == nil { arrivalPresentationBegan = .now }
+            flushPendingInboxSidebarRevealIfReady()
         } else {
             arrivalPresentationBegan = nil
             clearRequestArrivals()
@@ -406,9 +417,12 @@ public final class AppStore {
     }
 
     private func apply(_ next: EngineState) async {
+        let hadState = hasState
+        let previousInboxCount = state.inbox.count
         noteDiagnostics(of: next)
         state = next
         hasState = true
+        let wasIdleOnInbox = isIdleOnInbox
         if !next.foreground { pageSubmission?.paused = true }
         // The ended strip or receipt belongs to the completed visit. A later note opens a fresh page.
         let previousSlot = noteVisit.map { readingSlot(of: $0.id) }
@@ -493,8 +507,45 @@ public final class AppStore {
         for key in interjectComposers.keys where retainedAgents[key] == nil && !agentPath.contains(key) {
             interjectComposers[key] = nil
         }
-        presentArrivals()
+        if next.inbox.isEmpty {
+            pendingInboxSidebarReveal = false
+            revealedInboxIds.removeAll()
+        } else {
+            revealedInboxIds.formIntersection(liveArrivalIds)
+        }
+        let revealedByArrival = presentArrivals()
+        if hadState, previousInboxCount == 0, !next.inbox.isEmpty, !revealedByArrival, liveArrivalIds.isDisjoint(with: revealedInboxIds) {
+            if wasIdleOnInbox && isIdleOnInbox {
+                if isActiveForeground {
+                    revealedInboxIds.formUnion(liveArrivalIds)
+                    inboxSidebarRevealTick += 1
+                } else {
+                    pendingInboxSidebarReveal = true
+                }
+            }
+        }
+        flushPendingInboxSidebarRevealIfReady()
         await reconcilePageWaiter()
+    }
+
+    private var isIdleOnInbox: Bool {
+        tab == .inbox && inboxPath.isEmpty && hasPairedMacs
+    }
+
+    private var isActiveForeground: Bool {
+        arrivalPresentationBegan != nil && state.foreground
+    }
+
+    private func flushPendingInboxSidebarRevealIfReady() {
+        guard pendingInboxSidebarReveal else { return }
+        guard isIdleOnInbox, !state.inbox.isEmpty else {
+            pendingInboxSidebarReveal = false
+            return
+        }
+        guard isActiveForeground else { return }
+        pendingInboxSidebarReveal = false
+        revealedInboxIds.formUnion(state.inbox.map(\.id))
+        inboxSidebarRevealTick += 1
     }
 
     private func coversArrival(_ id: String) -> Bool {
@@ -502,8 +553,11 @@ public final class AppStore {
     }
 
     /// States and events can arrive in either order; release every ready event exactly once.
-    private func presentArrivals() {
-        guard arrivalPresentationBegan != nil else { return }
+    @discardableResult
+    private func presentArrivals() -> Bool {
+        guard arrivalPresentationBegan != nil else { return false }
+        var shouldRevealSidebar = false
+        var presentedIds: [String] = []
         for arrival in pendingArrivals.values.sorted(by: { $0.receivedAt < $1.receivedAt }) {
             let key = arrival.id
             guard state.inbox.contains(where: { $0.id == key }) else { continue }
@@ -512,7 +566,18 @@ public final class AppStore {
             presentedArrivalIds[key] = arrival.receivedAt
             requestArrivals.append(arrival)
             arrivalTick += 1
+            presentedIds.append(key)
+            if !revealedInboxIds.contains(key) {
+                shouldRevealSidebar = true
+            }
         }
+        if shouldRevealSidebar, isIdleOnInbox, isActiveForeground {
+            revealedInboxIds.formUnion(presentedIds)
+            pendingInboxSidebarReveal = false
+            inboxSidebarRevealTick += 1
+            return true
+        }
+        return false
     }
 
     public func finishRequestArrival(id: String) {
