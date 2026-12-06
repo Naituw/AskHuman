@@ -619,11 +619,15 @@ test("install.sh aborts before compiling when machine-health exits 2 and honors 
     path.join(f.repo, "scripts/machine-health.mjs"),
     'console.log("machine-health: thrashing"); process.exit(2);\n'
   );
-  const blocked = f.run();
+  // Explicitly clear CI so the test exercises the interactive local path inside CI runners too.
+  const blocked = f.run({ CI: "" });
   assert.equal(blocked.status, 2);
   assert.match(blocked.stdout, /machine-health: thrashing/);
   assert.equal(existsSync(f.cargoLog), false);
 
-  const bypassed = f.run({ ASKHUMAN_SKIP_MACHINE_HEALTH: "1" });
+  const ciSkipped = f.run({ CI: "true" });
+  assertSuccess(ciSkipped);
+
+  const bypassed = f.run({ CI: "", ASKHUMAN_SKIP_MACHINE_HEALTH: "1" });
   assertSuccess(bypassed);
 });
