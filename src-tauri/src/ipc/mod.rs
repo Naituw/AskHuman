@@ -2259,4 +2259,186 @@ mod tests {
         };
         assert!(!snapshot.is_away());
     }
+
+    fn extract_enum_variants(source: &str, enum_name: &str) -> Vec<String> {
+        let marker = format!("pub enum {enum_name}");
+        let start = source
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing `{marker}` in ipc/mod.rs"));
+        let rest = &source[start..];
+        let open = rest.find('{').expect("enum opening brace");
+        let body = &rest[open + 1..];
+        let mut variants = Vec::new();
+        let mut depth: i32 = 0;
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if depth == 0 && trimmed.starts_with('}') {
+                break;
+            }
+            if trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            if depth == 0 {
+                let ident: String = trimmed
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if ident.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    variants.push(ident);
+                }
+            }
+            for ch in trimmed.chars() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+        }
+        variants
+    }
+
+    /// Enforce PROTOCOL_VERSION wire compatibility automatically:
+    /// - Additive optional fields with `#[serde(default)]` keep PROTOCOL_VERSION unchanged.
+    /// - Adding a new ClientMsg/ServerMsg variant that older peers can receive, or breaking
+    ///   existing minimal v7 payloads, must bump PROTOCOL_VERSION and update this contract test.
+    #[test]
+    fn protocol_v7_wire_contract_is_frozen() {
+        assert_eq!(
+            PROTOCOL_VERSION, 7,
+            "PROTOCOL_VERSION changed; update the golden variant list and wire payload fixtures below"
+        );
+        let prod = include_str!("mod.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("ipc/mod.rs has production source");
+
+        let expected_client = vec![
+            "DesktopV7",
+            "PopupHostHelloV7",
+            "DesktopHello",
+            "Recover",
+            "CodexDesktop",
+            "CursorDesktop",
+            "AntigravityDesktop",
+            "AntigravitySidecar",
+            "AgentMessage",
+            "Hello",
+            "Status",
+            "Stop",
+            "Submit",
+            "SubmitConfirm",
+            "GuiHello",
+            "PopupHostHello",
+            "PopupHostIdle",
+            "GuiWarmReady",
+            "PopupReady",
+            "PopupFocused",
+            "PopupDismissed",
+            "Detect",
+            "Answer",
+            "ConfirmAnswer",
+            "ConfirmReady",
+            "AgentEvent",
+            "McpInstanceRegister",
+            "GrokBindingPending",
+            "GrokBindingClaim",
+            "AgentsSubscribe",
+            "AgentsFocus",
+            "TraySubscribe",
+            "RefreshUpdateState",
+            "FocusRequest",
+            "AgentForceIdle",
+            "InterjectComposer",
+            "InterjectSubmit",
+            "InterjectAppend",
+            "InterjectClear",
+            "InterjectQuery",
+            "PermissionRules",
+            "Ios",
+            "Away",
+            "ActivatePopupSlot",
+            "RegisterLaunch",
+            "CancelLaunch",
+        ];
+        assert_eq!(
+            extract_enum_variants(prod, "ClientMsg"),
+            expected_client,
+            "ClientMsg variants changed: prove older peers never receive the change or bump PROTOCOL_VERSION"
+        );
+
+        let expected_server = vec![
+            "DesktopV7",
+            "Recovery",
+            "CodexDesktop",
+            "CursorDesktop",
+            "AntigravityDesktop",
+            "AntigravitySidecar",
+            "AgentMessage",
+            "HelloAck",
+            "Status",
+            "Stopping",
+            "Draining",
+            "Error",
+            "Accepted",
+            "ConfirmAccepted",
+            "Warn",
+            "Final",
+            "ConfirmFinal",
+            "ConfirmFallback",
+            "Detected",
+            "Show",
+            "PopupSessionTitle",
+            "PopupHostAccepted",
+            "PopupHostIdleAck",
+            "PopupHostShutdown",
+            "PopupSubmissionAck",
+            "PresentPopup",
+            "Cancel",
+            "ConfigChanged",
+            "UpdateState",
+            "AgentResolved",
+            "AgentsState",
+            "AgentDetail",
+            "TrayState",
+            "FocusPopup",
+            "InterjectDecision",
+            "GrokBindingClaim",
+            "InterjectState",
+            "PermissionRules",
+            "Ios",
+            "Away",
+        ];
+        assert_eq!(
+            extract_enum_variants(prod, "ServerMsg"),
+            expected_server,
+            "ServerMsg variants changed: prove older peers never receive the change or bump PROTOCOL_VERSION"
+        );
+
+        // Minimal v7 peer payloads must continue to deserialize without optional fields.
+        let minimal_client_frames = [
+            r#"{"type":"status"}"#,
+            r#"{"type":"stop"}"#,
+            r#"{"type":"away","op":{"op":"state"}}"#,
+            r#"{"type":"away","op":{"op":"start"}}"#,
+            r#"{"type":"away","op":{"op":"end"}}"#,
+            r#"{"type":"away","op":{"op":"session","sessionKey":"sid:1","setting":"away"}}"#,
+            r#"{"type":"answer","request_id":"r1","action":"send","answers":[]}"#,
+        ];
+        for raw in minimal_client_frames {
+            let _: ClientMsg = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("minimal v7 ClientMsg broke ({raw}): {e}"));
+        }
+
+        let minimal_server_frames = [
+            r#"{"type":"helloAck","protocolVersion":7,"daemonVersion":"0.19.1","status":"ok"}"#,
+            r#"{"type":"popupHostAccepted","generation":1,"recovered":false}"#,
+            r#"{"type":"away","snapshot":{"global":null,"sessions":[]}}"#,
+            r#"{"type":"agentResolved","request_id":"r1"}"#,
+        ];
+        for raw in minimal_server_frames {
+            let _: ServerMsg = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("minimal v7 ServerMsg broke ({raw}): {e}"));
+        }
+    }
 }

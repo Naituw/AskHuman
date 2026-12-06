@@ -206,6 +206,17 @@ if [ -n "${RUSTC_BOOTSTRAP+x}" ]; then
 fi
 _log_toolchain_if_changed
 
+# Abort before compiling when the machine is thrashing (exit 2 from machine-health.mjs).
+if [ "${ASKHUMAN_SKIP_MACHINE_HEALTH:-0}" != "1" ] && [ "${CI:-}" != "true" ] \
+  && [ -f "$SCRIPT_DIR/machine-health.mjs" ] && command -v node >/dev/null 2>&1; then
+  MH_STATUS=0
+  node "$SCRIPT_DIR/machine-health.mjs" || MH_STATUS=$?
+  if [ "$MH_STATUS" -eq 2 ]; then
+    echo "error: machine-health reported thrashing (exit 2); free memory or set ASKHUMAN_SKIP_MACHINE_HEALTH=1 to override." >&2
+    exit 2
+  fi
+fi
+
 # Recoverable callers keep their questions through an automatic update. Legacy callers finish first.
 if command -v AskHuman >/dev/null 2>&1; then
   ACTIVE="$(AskHuman daemon status 2>/dev/null | sed -n 's/.*requests[[:space:]]*\([0-9][0-9]*\) active.*/\1/p' | head -n1 || true)"

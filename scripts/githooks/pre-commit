@@ -4,15 +4,18 @@
 # Bypass:  git commit --no-verify
 set -euo pipefail
 
-# Only gate when staged Rust sources change (docs/frontend-only commits stay fast).
-if ! git diff --cached --name-only --diff-filter=ACM | grep -qE '^src-tauri/.*\.rs$'; then
-  exit 0
-fi
-
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-echo "==> pre-commit: cargo fmt --check"
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
+if command -v node >/dev/null 2>&1; then
+  echo "==> pre-commit: English code comments check"
+  node "$ROOT/scripts/lint-comments.mjs" --staged
+fi
+
+# Only gate rustfmt when staged Rust sources change (docs/frontend-only commits stay fast).
+if git diff --cached --name-only --diff-filter=ACM | grep -qE '^src-tauri/.*\.rs$'; then
+  echo "==> pre-commit: cargo fmt --check"
+  cargo fmt --manifest-path src-tauri/Cargo.toml --check
+fi
 
 echo "==> pre-commit: ok"

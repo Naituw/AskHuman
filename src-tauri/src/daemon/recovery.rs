@@ -1651,4 +1651,84 @@ mod tests {
             matches!(saved.outcome, Some(Outcome::Ask(result)) if result.stdout == "one answer")
         );
     }
+
+    fn normalized_sqlite_schema(conn: &Connection) -> Vec<(String, String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name, COALESCE(sql, '') FROM sqlite_master \
+                 WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            let kind: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let sql: String = row.get(2)?;
+            let compact = sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace(" ,", ",")
+                .replace("( ", "(")
+                .replace(" )", ")");
+            Ok((kind, name, compact))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    /// Enforce SQLite recovery schema migration discipline automatically:
+    /// - Frozen fixtures must never be edited in place (verified by SHA-256).
+    /// - Any DDL change in Store::open must increment SCHEMA_VERSION and add a matching
+    ///   `recovery/fixtures/schema-v{SCHEMA_VERSION}.sql` fixture.
+    #[test]
+    fn recovery_schema_matches_frozen_fixture_and_preserves_fixture_hashes() {
+        use sha2::{Digest, Sha256};
+
+        const FROZEN_FIXTURES: &[(&str, &str, &str)] = &[(
+            "schema-v5.sql",
+            include_str!("recovery/fixtures/schema-v5.sql"),
+            "32d353bc823fd66683e85bc37ac377063403163413f09a88de97d9fbeb7f5b55",
+        )];
+
+        for (name, sql, expected_sha256) in FROZEN_FIXTURES {
+            let actual = format!("{:x}", Sha256::digest(sql.as_bytes()));
+            assert_eq!(
+                actual, *expected_sha256,
+                "frozen recovery fixture `{name}` was modified; never edit earlier fixtures, add a new SCHEMA_VERSION migration and fixture instead"
+            );
+        }
+
+        let current_name = format!("schema-v{SCHEMA_VERSION}.sql");
+        let (_, current_fixture_sql, _) = FROZEN_FIXTURES
+            .iter()
+            .find(|(name, _, _)| *name == current_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing frozen fixture `{current_name}` for SCHEMA_VERSION={SCHEMA_VERSION}; add it under src-tauri/src/daemon/recovery/fixtures/ and register its SHA-256 here"
+                )
+            });
+
+        let dir = tempfile::tempdir().unwrap();
+        let live_path = dir.path().join("live.sqlite3");
+        let _store = Store::open(&live_path).unwrap();
+        let live_conn = Connection::open(&live_path).unwrap();
+        let live_version: u32 = live_conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(live_version, SCHEMA_VERSION);
+
+        let fixture_conn = Connection::open_in_memory().unwrap();
+        fixture_conn.execute_batch(current_fixture_sql).unwrap();
+        let fixture_version: u32 = fixture_conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fixture_version, SCHEMA_VERSION);
+
+        assert_eq!(
+            normalized_sqlite_schema(&live_conn),
+            normalized_sqlite_schema(&fixture_conn),
+            "live Store::open DDL diverged from `{current_name}`; increment SCHEMA_VERSION, add a transactional migration, and add a new frozen fixture"
+        );
+    }
 }
