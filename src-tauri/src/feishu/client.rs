@@ -46,8 +46,7 @@ impl FeishuClient {
             } else {
                 let parsed = reqwest::Url::parse(b)
                     .map_err(|_| FeishuError::Network("invalid Feishu base URL".into()))?;
-                let loopback_http = cfg!(any(test, debug_assertions))
-                    && parsed.scheme() == "http"
+                let loopback_http = parsed.scheme() == "http"
                     && parsed
                         .host_str()
                         .is_some_and(crate::ios::transport::is_loopback_host);
@@ -776,6 +775,7 @@ mod tests {
         assert!(FeishuClient::new(&config("http://open.feishu.cn")).is_err());
         assert!(FeishuClient::new(&config("ftp://open.feishu.cn")).is_err());
         assert!(FeishuClient::new(&config("https://open.feishu.cn")).is_ok());
+        assert!(FeishuClient::new(&config("http://127.0.0.1:8081")).is_ok());
         assert!(FeishuClient::new(&config("")).is_ok());
     }
 }
