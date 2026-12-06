@@ -49,16 +49,13 @@
 - [ ] 手机离线时，留言页的主按钮停用却没有离线提示，「暂时移除」确认框的文字仍说 Agent 一直在等
 - [ ] 辅助功能最大字号下，375 pt 宽屏上的「无需回复」标签被截断
 
-## 进行中：留言成组（同一会话连续收到多条留言，界面上折成一行、一页处理）——弹窗端与 iOS 都已做完，iOS 已随 TestFlight 构建 34 发到内部组（2026-12-05）
+## 进行中：留言成组（同一会话连续收到多条留言，界面上折成一行、一页处理）——弹窗端与 iOS 都已做完，iOS 已随 TestFlight 构建 35 / 36 发到三组
 
 2026-11-30 用户提出：一个会话连续收到多条留言、前面的没点「已收到」时，能不能拼在一起，避免出现多条消息。经 5 轮问答定稿（原话与选项见规格 §10）：只在界面层折叠，每条留言仍是各自独立的请求，回复与附注挂在各自那一条上；列表折成一行「留言 ×N」，点开是一页，每张卡下有「回复这条」；输入框里写字时 ⌘↵ 是「完成这条」、不在写时 ⌘↵ 是发整页；界面上只写控件名与内容，不写说明句子。需求 [`docs/specs/agent-note-groups.md`](specs/agent-note-groups.md)，计划 [`docs/plans/agent-note-groups.md`](plans/agent-note-groups.md)，界面稿 `docs/assets/agent-notes/group-*.jpg`，浏览器原型 `src/prototype/popup-note-group.html`、`ios-note-group.html`。
 
 弹窗端（计划 P0–P4）与 iOS（计划 P5，分五片提交）都已做完，每一期的偏差、已知局限与验收记录在计划 §11，实现地图在 `docs/overview-popup-ui.md`「会话页」（留言成组与会话页共用这一节）与 `docs/overview-ios.md`「留言分组」。iOS 是用户睡前授权「你们全部搞定」后与 Codex 做完的，没有给 `RequestSummary` 加线上字段，`PROTO` 不变。还没做：
-- [x] iOS 留言分组与会话页已随构建 35（2026-12-06，源码 `7e914510`）同步发布到 Internal、Friends 与 Public 三组（交付记录见 `docs/plans/ios-channel.md`）。
 - [ ] iOS 留言分组没在真机上验过：真实输入法组词与页底「完成」（确认组词、收成气泡，下一次才发送）、VoiceOver 读组页、一页 4 个网页正文时的内存（模拟器上量过约 130 MB）；iOS 27 只在 Duo 外屏的模拟器上跑过组页测试（别的模拟器都是 26.2）；模拟器上的结果见计划 §11。
 - [ ] 两处偏离待用户确认：① 一次访问至多 4 个网页正文，且只分给画得出来的正文（有文字的 Markdown）：已占的名额不被挤掉，空位先给提问、再给最新的留言，其余的卡用原生渲染（`docs/specs/ios-web-markdown.md` U3 原写「一页一个 WebView」，现已按这条规则改写；原因是一页有几张卡，每张卡自己要选字与附注；这条规则让 P5 已提交的纯留言组也变了：同一个六条留言页，父提交上只挂 2 个网页体，现在挂 4 个）；② 原生渲染的卡没有「改用网页来加附注」的入口（规格里没有这个控件，加上是新的界面决定）。
-- [ ] `AppStore.nextPending(after:)` 的注释说「最老的未读」，代码按最新在前取第一个未读，与 `docs/specs/ios-request-switching.md` E9 不符（这次没动，是单独的发现）。
-- [ ] iOS 其余的浮动底栏（提问页的 `SendBar`、确认页、Agent 页的插话栏、待办页的添加栏）仍会把按钮上方 10 pt 内边距里的点击当成点了按钮；留言页的栏已经改掉（上方不留内边距，页面内容的底边距补上那段空隙，`testATapInTheGapAboveTheBarLeavesItsButtonAlone` 钉着，把改动退回去它会失败）。**根因在系统一侧**，用一个 70 行的示例 App（iOS 26.2 模拟器）和本 App（iOS 27.2 的 Duo 模拟器）都复现了：`safeAreaBar` 里，外观由样式画出来的按钮——系统样式 `.glass` / `.glassProminent` / `.borderedProminent`，或在自定义 `ButtonStyle` 里画形状背景的样式——会接走栏自己 frame 里没有别的视图的点击：按钮所在的那一列、栏的整个高度，包括上下内边距与控件之间的空隙；点在别的视图（比如一行 `Text`）上的不会被接走。没有这个现象的结构：`safeAreaInset`（按钮样式相同也没有）、`.plain` 样式并把形状画在标签里、单独的 `GlassEffectContainer` 或 `.glassEffect` 修饰符；`scrollEdgeEffectStyle` 开不开都一样；栏里垫一块 `Color.clear` 没用（它自己也被接走）。能避开的结构是控件上方不留栏自己的内边距（`safeAreaBar(spacing:)` 能把这段空隙留在栏外，示例里量过；下方的内边距仍会被接走，贴着标签栏，无害）。其余的栏没改：要改就得一起动 `ActionBarPin` 与五处栏，整套 UI 门禁（约 2 小时）要重跑，等用户定。
 
 ## 进行中：会话页（先留言、后提问，合成一行、一页）——2026-12-01 第 3 轮用户批准开工：P0 → P4（桌面）→ iOS 连续做完，Codex 实现、我协调与审，全部做完再汇报
 
@@ -73,7 +70,7 @@
 - [ ] R8（提问是合并的分界）做完后留给你定的与已知局限（证据、偏差与门禁记在计划 §11 的 P7）：① 规格里有 21 条默认（共 38 条：你亲口定的 15 条，你看过且答过同题的 2 条）原先没单独问过你；其中最该先问的 5 条已在第 5 轮（2026-12-04）逐条问了你：S11、S12、C5、C6 保持，S18 改成按文件实际落到的卡（纯留言页也一样，已实现，见规格 S18 与 `agent-note-groups.md` H11）；其余 16 条仍是我补的默认，你想问哪几条再说。② 手机的旧缓存尚未补齐登记序号时，会话可暂按创建时间分组、仍允许发送和取消；若 Mac 时钟曾回拨，时间序可能把后发的留言算进提问页（独立评审 F1，没有改设计）。③ 第 5 轮你定了把 WKWebView 读线校验留在仓库，由人手动运行，不进 CI（命令见 `docs/development.md`）。实测覆盖读到底部时提问到达和撤回、最早留言离开与新留言追加；Chromium 阅读脚本仍检查页脚、主按钮及文字节点的身份。
 
 - [ ] 桌面（已提交并推送到 `origin/main`，到 `e284ea8a`（其后只有文档提交），没打 tag；每期的证据与偏差记在计划 §11）：P0–P4 与 P7 的代码、基线（348 格，另有 28 格分页基线）与门禁**已完成**，文档已同步（`docs/overview-popup-ui.md`「会话页」），已装机：2026-12-05 11:40 从 `89e34026`（含 S18、关闭预览的修复、离开汇报与桌面历史）用 `./scripts/install.sh` 重装，daemon（热更新）、GUI 宿主与弹窗宿主都是新进程。R8 的关键场景（读到底部时提问到达不跳、提问之后的留言自成一行、晚到的合成「留言 ×2」、下一个提问吸收它们）已在隔离配置的真实弹窗窗口里验过（整页取消已过 Chromium 的 8 条用例，隔离真窗的这次记录没有覆盖它）；**还剩装机后的真窗验证**：关闭附件预览时主栏不跳（`docs/plans/request-page.md` §11 片 G 的修复，Dev 真窗已验，按 Esc 与预览打开时在侧栏切换请求也在 Dev 真窗验过；装机的二进制（03:39 的构建）也在隔离配置（一次性 `ASKHUMAN_HOME`）的真实窗口里验过点 × 关闭 md：关闭帧最大 2.6%、主栏前后在同一位置；你的弹窗宿主已是新进程，请在真实使用里再看一次：读到底部时点 ×，md、图片、原生 PDF 各一次；成页里在留言附件与提问附件之间切换只有单元测试）；E3 原生 PDF／Quick Look 预览与窗口按键（原生 PDF 里按 Esc 关闭已在装机二进制的真窗里验过；⌘G、⌘W、⌘↵ 与 Quick Look 没验）、真实输入法组词（含停靠与到达）、真实原生拖放（拖入文件按落点分卡，规格 S18：留言卡、提问题卡、侧栏行、页面背景各拖一次，看瞄准框与落点一致）、语音（真实 SpeechAnalyzer 的开始／停止时序，以及纯留言页与单卡快速停后再开时晚到的原生事件）、真实主机的正常投递与手机先答仲裁、真实 WKWebView 的输入延迟与首帧、读屏；用日常配置发测试留言时可能触发真实 iOS 推送，验完要清掉测试留言。门禁不过就停在那一关，先与 Codex 讨论、谈不拢才找用户。
-- [ ] iOS（P5、P6 的 6a–6e 与 R8 的手机部分（P7）都已做完并提交、已推送（没打 tag），每片的证据与偏差在计划 §11；6e 启用了收件箱与侧栏的会话页，P7 改为只有排在提问之前的留言与提问成页、后发的留言另成一行）：构建 34（源码 `38ebd910`）已发内部组，Friends 与公共组停在 33（交付记录在 `docs/plans/ios-channel.md`）。2026-12-05 11:52 把 iOS 提交 `e284ea8a`（含片 S 的页底「完成」、片 T 的键入修复、离开汇报与它在历史里的显示；04:00 装的是 `95bfd806`）编成 Release 开发签名版，用 `devicectl` 直装到用户的 iPhone 17 Pro（吴天的iPhone）与「天的 iPhone Duo」，替掉了这两台上的 TestFlight 版（开发签名走沙盒推送，收不到生产推送；换回 TestFlight 版在 TestFlight 里点安装）；「大喜的 iPhone Duo」不是用户的，没动。还没做：① 真机（真实输入法组词与页底「完成」（含真实 VoiceOver 标签与交互）——P6 曾在模拟器上用真实拼音验过提问到达这个方向（9/9 保持），P7 的拆行用例用模拟器探针验证组词；撤回方向、日文与手写输入法没验——、VoiceOver 读页、一页 4 个网页正文时的内存）；② iOS 27：本机的 27.1 / 27.2 运行时只认 iPhone Duo 机型，新建的 Duo 模拟器启动报「Data Migration Failed」，所以模拟器结果只有 18.5 与 26.2 的；用户定了在自己的 iPhone 17 Pro 与 iPhone Duo 真机上验 iOS 27，不借用现有的 Duo 模拟器；③ 命名债：iOS 的会话键、收件箱行与投影已按会话页改名，桌面一侧另行跟进；④ Friends 与公共组要不要更新到 34，等用户在真机上看过之后定。
+- [ ] iOS（P5、P6 的 6a–6e 与 R8 的手机部分（P7）都已做完并提交、已推送；6e 启用了收件箱与侧栏的会话页，P7 改为只有排在提问之前的留言与提问成页、后发的留言另成一行；已随构建 35 / 36 发到 Internal、Friends 与 Public 三组，交付记录在 `docs/plans/ios-channel.md`）。还没做：① 真机（真实输入法组词与页底「完成」（含真实 VoiceOver 标签与交互）——P6 曾在模拟器上用真实拼音验过提问到达这个方向（9/9 保持），P7 的拆行用例用模拟器探针验证组词；撤回方向、日文与手写输入法没验——、VoiceOver 读页、一页 4 个网页正文时的内存）；② iOS 27：本机的 27.1 / 27.2 运行时只认 iPhone Duo 机型，新建的 Duo 模拟器启动报「Data Migration Failed」，所以模拟器结果只有 18.5 与 26.2 的；用户定了在自己的 iPhone 17 Pro 与 iPhone Duo 真机上验 iOS 27，不借用现有的 Duo 模拟器；③ 命名债：iOS 的会话键、收件箱行与投影已按会话页改名，桌面一侧另行跟进。
 - [ ] 离开汇报与普通留言分开显示（2026-12-05，用户要求）：桌面、Daemon、手机、桌面「历史」与手机「历史」都已做并提交（标记 `away_report` / `awayReport`；卡头标签「离开汇报」加月亮图标，琥珀色卡片，侧栏与收件箱两枚标签并排；规格 [`away-completion-guidance.md` §9.4](specs/away-completion-guidance.md#94-离开汇报与普通留言分开显示2026-12-05)）。已装：Mac（Daemon 热更新，图形宿主与弹窗宿主都是新进程）、你的 iPhone 17 Pro 与天的 iPhone Duo（开发签名版，收不到生产推送）。**还剩**：① 在真实 Cursor 里自然走完一次离开汇报（会建 Cursor 任务计费，要你同意，或等你日常碰到时看）：弹窗的琥珀卡与侧栏两枚标签、手机收件箱行，以及事后桌面与手机历史里的条目；② 加标记之前已写入的历史条目（桌面，以及手机本机在这次更新之前存下的记录）认不出是离开汇报，仍显示「留言」，不补标、不迁移；③ 锁屏推送的文字仍与普通留言相同，没有区分（要不要区分，等你说）；④ 拖文件到卡片的蓝框与真机的 VoiceOver 读法没验（见上面桌面与 iOS 两条的「还没做」）。
 - [ ] iOS 回复框的键入：门禁里偶发的丢字与重复字，根因已追到并修复（`95bfd806`，原因与证据限度见 `docs/plans/request-page.md` §11 片 T）。还剩一项要在真机上看：Send 仍调 `PageEditing.commit()`（先 `unmarkText()`），屏幕上正有输入法的内联联想（灰色预测）时点发送，联想会不会被当作已输入一并发出，没有验；在真机上用英文打到一半、不接受联想直接点发送看一眼，若会，同样改成先 `resign()`（`SessionRequestPage` 的其余 `unmarkText()`、`TodoProjectScreen`、内联编辑器的清除一并看）。门禁里若再见到丢字或重复字，先看这两处有没有被绕开。
 - [ ] zh-Hans 下 `AskHumanSessionPageUITests` 的 `testQuestionArrivesDuringMarkedNoteEditing` 与 `testQuestionWithdrawalPreservesSurvivingNoteEditor`（以及同类的假标记用例）：在键盘学过几天输入的模拟器上（Astra 的 Pro Max，我克隆后复现 4/4），拼音键盘会清掉用例用 `setMarkedText` 造的标记，父提交上也一样；en 与我的新模拟器上不红。用真实触摸按出的拼音组词在同一台克隆上到达问题时 6/6 保持，所以判断不是产品缺陷，用例已改成在非英文输入模式下跳过（见计划 §11）；AskHumanNotesPageUITests 里同类的 `testNativeNoteEditorSurvivesMemberCountChanges` 加了同样的前提，但那一类固定用英文，照常执行。撤回方向、其他输入法与真机上的组词未验。
@@ -88,7 +85,7 @@
 
 - daemon 日志另有 `agents:` 行（2026-11-30 19:45 起，提交 `e5200bdd`，同样只是取证）：注册表为什么开始、结束、复活或转空闲一个会话（启动时进程已死、轮询发现进程没了、同一进程被另一个会话接手而结束旧会话、会话自己发了结束事件、3600 秒 TTL、工作 30 分钟无动静转空闲、已结束的会话又来事件而复活、会话的进程号变了）。
 - 注册表一侧已核对的事实（18:50、19:09、19:40、19:45 四次 `agents monitor --json` 导出）：两个 IDE 会话（`f9cc1285`、`61e59e21`）每次都是工作中、最后活动是刚刚，没有一次缺失。两者都没有进程号：`61e59e21` 在前两次导出里有进程号 32132，19:27 守护进程重启之后没有了，该进程现已不存在，当时它是什么没查明。没有进程号的会话只靠「3600 秒没事件」的 TTL 结束（已结束的 `5a6ff5e7`、`c7d032bf`、`362f9c60` 都是最后活动后约 3600 秒结束），所以一个空闲超过一小时的 IDE 聊天会掉到「已结束」组，下次来事件才复活；对两个一直在工作的会话这条路径不会触发。
-- 手机一侧已确认的缺口：下拉刷新（`PhoneEngine.refresh()`，Agents 页同样走它）只让收件箱重发快照，不重发 Agents 列表，所以列表不对时用户没有办法让它对上（只有重新进入、触发新握手）。是否让它也重发 Agents 流还没定（要用户批准）。
+- 手机一侧已补齐下拉刷新（2026-12-06）：`PhoneEngine.refresh()` 现已同时重发 `"inbox"` 与 `"agents"` 快照，列表不同步时用户可直接下拉自愈，无需退出重进。
 - 手机 App 里 Mac 的 Agents 要等该 Mac 的收件箱快照到了（`sync == .synced`）才显示；握手应答（`hello.ack`）一到就清空该 Mac 的列表，Agents 快照若没到（被丢、没发出）就一直是空的，直到下一个增量触发重发请求。这是「两个都不显示」的一条候选路径，还没有证据。
 
 下一步：用户再看到不对时，请他截图并记下大致时间，用 `~/.askhuman/daemon.log` 里该手机（`phone 7pebkt`）最近的 `agents.snapshot` 与其后的 `agents.delta` 对照。快照里就没有 → 查 Mac 侧读到的列表（看 `agent list from the Mac` 行）；快照里有、手机上没有 → 查传输（`NOT SENT`、包过大）与手机侧的静默丢弃（`PhoneEngine.dispatch` 解码失败、`onAgentsSnapshot` 的 epoch 不符、`onAgentsDelta` 在 `epoch == nil` 时直接返回）。手机 App 目前不记录「每台 Mac 的快照 / 增量收到几个会话」（只有总数变化的 `state` 行，在开发者菜单的「复制诊断信息」里）；如果证据指向手机侧，要先给 App 补这一条再出包。
@@ -661,20 +658,6 @@ Agents 列表 + 实时观看 + 关注 + 插话读取回执 + 完成横幅、任�
 - 手机端改动随下一次 TestFlight 构建发布，出包由 Owner 另行指示；`docs/release/ios-external-beta/*.txt` 与 `ios-testflight` 技能里的 EMQX 字样随那次出包一起改。
 - 老配对（含 Owner 自己的手机）仍用配对时的旧函数 URL，控制台把它标为「仅供测试使用」（限速 / 下线条件未公开；3a 压测里没被限速或下线）。给手机下发新中继地址的通道不做（规格 §8）；真被限了，处理办法是重新配对，或让 Mac 改用默认中继（同一个函数、同一把句柄密钥；用合成 token 验过：旧 URL 上登记的句柄经自定义域名推送有效）。
 
-## 进行中：Mac 互通（弹窗网）——需求与计划已评审通过，等 `ios-alert-timing` 合并后开工
-
-2026-10-26 用户提出用 iOS 渠道的 MQTT 设施让多台 Mac 互通（在公司 Mac 上回答家里 Agent 的提问）。经 6 轮问答定稿设计，2026-10-27 写成需求
-[`docs/specs/mac-mesh.md`](specs/mac-mesh.md) 与计划 [`docs/plans/mac-mesh.md`](plans/mac-mesh.md)，同日经用户评审通过（结论见需求 §17）；**目前没有任何代码改动**。
-
-要点：每台 Mac 的 Daemon 新增「答题端」，其他 Mac 的提问进入同一个合并作答窗口（带 Mac 标签、按「Mac + 项目」分组）；双向对称，v1 只回答提问与权限 / Stop 确认；
-对端是「电脑出口」，永远参与，不受 `channels.autoActivation` 与活跃槽管辖；配对用「异步邀请 + 手机 / 本机代批」，新 Mac 经一次批准加入整个圈子
-（两两独立密钥 + 票据转交式引荐）；提问方先发摘要、对端点开才拉正文，不用群密钥广播。依赖 iOS 渠道的 EMQX 与加密设施，不改 iOS App 与中继。
-前置：并行的 `ios-alert-timing`（已批准、实现中，`docs/specs/ios-alert-timing.md`）要先合并——它把手机移出活跃槽，本需求按它落地后的语义写（需求 §6.4）。
-
-下一步：
-- [ ] 等 `ios-alert-timing` 合并（它改同一批代码，需求按它落地后的语义写）；合并前不开工
-- [ ] 开工：先读 `docs/agent-worktree-setup.md`，经 AskHuman 确认 worktree 与渠道预设，再做 P0 预研（计划 §5）；P0.5 需要用户授权对真实 EMQX 跑保留消息检查；P4 之后有用户 gate（评审时已确认保留）
-
 ## 待验收：iOS 通知时机（已实现并装机，真机一轮只验了一部分）
 
 2026-10-26 实现完成：iOS 不再受活跃槽 / `channels.autoActivation` 约束（每个提问和确认都挂到手机收件箱），手机没在看时的推送要等 Mac 键盘 / 鼠标空闲满
@@ -745,24 +728,6 @@ v1 只有「快速添加待办」（不离开当前界面，把一句话记成�
   `AskHumanTodosUITests.testAMacThatPredatesTodosAsksForAnUpdate`（上文已记）与 `testMacsThatBothSyncAreOneICloudSourceWithTheirOwnProjectsAndTheAgentsDots`（`AskHumanTodosUITests.swift:162`，断言「iCloud names its Macs」；与前一条同样走来源菜单，疑似同一个 18.5 上菜单无障碍报法的问题）；
   `AskHumanInputVisibilityUITests.testShortAnswerAndAttachmentFitWithAccessibilityText` 与 `testEachQuestionRevealsItsOwnAttachmentEntryPoint`（都是 `Failed to synthesize event: Neither element nor any descendant has keyboard focus`：点了输入框没拿到键盘焦点；前一条稳定，后一条在基线上 2 次里 1 次失败）。第一条在 iOS 27.0 上通过（上文有记），其余三条没有换别的系统版本试过。
 
-## 待验收：iOS 出包前的变更清单与 TestFlight 测试内容（build 7 已首次走完整条链，等用户在手机上看测试内容的显示）
-
-2026-11-04 用户要求给 `ios-testflight` 技能补一步：出包前列出自上个构建以来的 iOS 提交，让用户确认包里有什么（起因：build 6 带上了用户选过「先不出」的改动）；
-随后又要求把确认过的内容写进 TestFlight 的「测试内容」。需求 [ios-testflight-build-notes](specs/ios-testflight-build-notes.md)，计划与实施记录 [ios-testflight-build-notes](plans/ios-testflight-build-notes.md)。
-
-已完成并验过：`changes.mjs`（基线标签、清单、「被丢掉的集合」校验）、签名 helper 的 `notes` 操作（`read`／`write`／`probe`）与 `helper.py notes`、skill 流程改写；
-本机已装新 helper（换掉的旧版留作 `testflight-helper.previous`）；本地附注标签 `ios-testflight-3/4/5/6` 已补；对 build 6 做过 `read` 与 `probe`（两种语言都「写入→读回→删除」通过，事后没有残留）；
-`status` 与 `upload.py … --check-signing` 在新 helper 下正常；离线测试 19 条（`npm test` 会跑）。
-出包预检已放宽为只认 iPhone＋iPad（设备族 `1,2`，App 与通知扩展都要），并检查 iPad 方向声明，需求与计划 [ios-testflight-ipad-preflight](specs/ios-testflight-ipad-preflight.md)：
-用 build 7 候选归档在本地验过预检与 `--check-signing`，build 6 的仅 iPhone 归档被预检与 helper 拒绝；helper 因此再次重装（换掉的版本留作 `testflight-helper.previous`），另有离线测试 3 条；候选归档已删除，没有上传。
-
-2026-11-04 出 build 7 时整条链首次真用并走通：清单与确认门（走了一次）→ 归档、预检、上传 → Apple `VALID`（也是 Apple 第一次校验 iPad 构建，没有新的校验错误）→
-中英文测试内容写入并读回逐字一致 → 标签 `ios-testflight-7` → 出包记录（见 `docs/plans/ios-channel.md` 的「TestFlight 内部构建 7」）。
-同日用户改规则：今后确认门默认不经——用户要求出包就直接出，清单与测试内容在出包后的汇报里给出，要求先看才确认（规格 T12）。
-
-下一步：
-- [ ] 用户在手机 TestFlight 里看 build 7 的测试内容（简体中文与 English 各一份，多行与「•」）显示是否正常；有问题就改写法（规格「测试内容的写法」）并记进出包记录，没问题就删除本节。
-
 ## 待验收：iOS 大屏适配（iPad 与折叠屏内屏的两栏；已随内测包 0.1.0 (7) 出去，真机一轮未做）
 
 2026-11-04 合并进 main，随内测包 `0.1.0 (7)` 第一次交付：App 设备族是 iPhone＋iPad，iPad 四向旋转、可分屏，仍是单窗口。需求 [specs/ios-large-screen.md](specs/ios-large-screen.md)，
@@ -788,32 +753,6 @@ iPhone 与折叠屏外屏不变。只在 iPad mini 与折叠屏（Duo）模拟�
 - [ ] Duo 真机看一轮：新建任务、添加待办、编辑待办、配对、看图、待办项目页的重排，✕ / ↑ / ✓ 是否都在侧栏、顶栏里还有没有得伸手去点的文字按钮；蓝色 ↑（开始任务）是否看得懂。意见记进 `specs/ios-large-screen.md` §6。
 - [ ] 外屏横屏、内屏竖屏／横屏没有用最终包逐屏复查（早先的探针已经定下规则：内屏竖屏没有侧栏，内屏横屏的 sheet 按钮留在卡片顶栏）；`AskHumanLargeScreenUITests` 也没跑。真机上顺手看一眼。
 - [ ] 未定的小事（用户还没表态）：任务进度页的「关闭」在 iOS 26 起是蓝色 ✕（`.confirmationAction` 位置上的 `.close` 角色），延续了原先蓝色「Close」药丸的样子；觉得抢眼可以换成顶栏右侧的灰色 ✕。
-
-## 待根因：Duo 折叠后整组导航按钮消失（模拟器上能复现，根因未定，尚无修复）
-
-2026-11-08 用户补齐复现：内屏横屏从列表打开提问，再切外屏，返回、前后切题与 More 消失。当时在 Duo 模拟器（iOS 27.1 / SDK 27.2）上复现并修复
-（UIKit 父容器承载稳定的 UITab / UIHostingController 与独立横幅，没有按尺寸重建或延迟强刷），随 TestFlight `0.1.0 (14)` 分发。
-**2026-11-14 用户在 build 24（真机 iOS 27.3 Beta）上仍复现：折叠到外屏后竖条上一个按钮都没有（返回键也没了），只剩五个标签，几乎每次折叠都会。**
-
-同日的经过：
-1. 在模拟器上修了较轻的一档：内屏分栏里选中请求再折叠，页面拿不到「按钮优先」偏好，外屏退回「‹ ‹ …」加完整五个标签（每个 `navigationDestination` 页面自己也挂偏好）。随 build 25 发出。
-2. 对着 build 24 真机的坏状态报告，在模拟器上复现了用户那一档：内屏**转成竖屏、停约 1.2 秒**再折叠，约一半的折叠如此（横屏直接折叠 20 次不出）；
-   系统没有把折叠时新建的导航控制器的按钮登记进竖条。
-3. 做过一个轮询式补登记（`VerticalBarRepair`，随 build 25 发出），用户否决：本项目不打补丁，要根因。已撤回；build 26（2026-11-15）起不再带它
-   （build 25 里带着它的那份还留在 TestFlight 上，helper 没有撤回 / 过期构建的操作，由 build 26 替换）。所以 build 26 上折叠到外屏后仍可能只剩五个标签；诊断信息里不再有自动恢复的记录。
-
-当前没有修复。证据、手法对照与踩过的坑（换 SwiftUI 的按钮组会崩）见[排查记录](investigations/ios-duo-fold-navigation.md)文末「2026-11-14（续）」与「（再续）」，
-规则见 [specs/ios-large-screen.md](specs/ios-large-screen.md) §8。已有 AskHuman 待办 #10（`636dd45b-d512-4946-aa35-6db52918adc6`）。
-
-下一步：
-- [ ] 找根因（用户已确认路线）：用最小程序走「内屏竖屏再折叠」这条路径（原最小程序在本机证据目录 `~/Library/Logs/AskHumanDuoNavigation/Probe/`）：
-  先纯 UIKit，再 SwiftUI 的分栏 / 栈切换，分清是 UIKit 还是 SwiftUI。复现则整理最小复现并选设计级方案（不靠定时和私有类名）；
-  不复现则用同二进制开关对照，逐层加回产品的容器、横幅、分栏与栈的切换，找出触发的那一层，在那一层改结构。
-- [ ] 回答用户的问题「是不是 iOS 版本差异」：模拟器只有 27.1 / 27.2 运行时，真机是 27.3 Beta；手折时内屏是否先转到竖屏、27.3 的行为是否不同，现在分不开。
-  需要时向用户要一份新包（带竖向栏边与优先级字段）的坏状态诊断报告。
-- [ ] 根因修好后真机重走：内屏横屏点开提问 → 外屏，也试「内屏竖屏停一会儿再折叠」；确认后删除本节与待办 #10。
-- [ ] 不加补救手法（轮询、延迟重试、翻转导航项、临时关闭竖向栏、靠私有类名探测坏状态）。永久关闭竖向栏（`.disabled`）属设计取舍，
-  只有在根因查明是系统缺陷、设计上又无法避开时才向用户提。
 
 ## 待验收：iOS「做完 / 出错」通知收窄（Mac 端与 App 端都已实现，真机一轮未做）
 
