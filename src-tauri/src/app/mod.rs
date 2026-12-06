@@ -1312,6 +1312,27 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                                 {
                                                     apply_window_effect_to_all(&app_handle, effect);
                                                 }
+                                                if let Some(always_on_top) = general
+                                                    .get("alwaysOnTop")
+                                                    .and_then(serde_json::Value::as_bool)
+                                                {
+                                                    if let Some(window) =
+                                                        app_handle.get_webview_window("popup")
+                                                    {
+                                                        let _ =
+                                                            window.set_always_on_top(always_on_top);
+                                                    }
+                                                    if !always_on_top {
+                                                        for (label, window) in
+                                                            app_handle.webview_windows()
+                                                        {
+                                                            if gui_host::is_hosted_label(&label) {
+                                                                let _ =
+                                                                    window.set_always_on_top(false);
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 let _ =
                                                     app_handle.emit("settings-updated", general);
                                             }
@@ -1384,7 +1405,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     // Window build only needs general (theme); get_settings() reads secrets later.
                     let config = AppConfig::load_without_secrets();
                     // 独立 --settings 进程内无弹窗 → 不置顶（popup_pin 恒 false）。
-                    create_settings_window(app, &config, popup_pin(app, &config), None)?;
+                    let _ = create_settings_window(app, &config, popup_pin(app, &config), None)?;
                 }
                 View::History { all } => {
                     // History window only needs general (theme); skip keychain.
@@ -1392,14 +1413,21 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     #[cfg(target_os = "linux")]
                     linux_dpi::initialize_page_scale(app)?;
                     // 进程内默认项目（AppState.project = CLI 探测的当前项目）→ 传 None 沿用。
-                    create_history_window(app, &config, all, None, None, popup_pin(app, &config))?;
+                    let _ = create_history_window(
+                        app,
+                        &config,
+                        all,
+                        None,
+                        None,
+                        popup_pin(app, &config),
+                    )?;
                 }
                 View::Todos => {
                     let config = AppConfig::load_without_secrets();
                     // 预选项目在 AppState.project（CLI 探测的 cwd git 根）。
                     let project = app.state::<AppState>().project.clone();
                     let preselect = (!project.is_empty()).then_some(project.as_str());
-                    create_todos_window(app, &config, preselect, popup_pin(app, &config))?;
+                    let _ = create_todos_window(app, &config, preselect, popup_pin(app, &config))?;
                 }
                 View::GuiHost => {
                     let config = AppConfig::load_without_secrets();
@@ -1409,7 +1437,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 }
                 View::Agents => {
                     let config = AppConfig::load_without_secrets();
-                    create_agents_window(app, &config, None,None, false)?;
+                    let _ = create_agents_window(app, &config, None, None, false)?;
                     // 订阅不在此处启动：daemon 一连上就推一帧立即快照，若现在就连，emit 会早于
                     // 前端注册 `agents-updated` 监听（Tauri 事件不缓存）而丢首帧，窗口空等到下一次
                     // 周期推送（15s 内随机）。改由前端挂载、监听就绪后经 `agents_start_subscription`
@@ -2049,7 +2077,37 @@ where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    manager.get_webview_window("popup").is_some() && config.general.always_on_top
+    if !config.general.always_on_top {
+        return false;
+    }
+    if let Some(inbox) = manager.try_state::<popup_inbox::Inbox>() {
+        return inbox.presented();
+    }
+    manager.get_webview_window("popup").is_some()
+}
+
+/// Compute the window label for an interject composer window.
+/// Shared between window creation and GUI Host focus/pin tracking so local and remote targets
+/// always resolve to the exact same label.
+pub(crate) fn interject_window_label(session: &str, target_host: Option<&str>) -> String {
+    crate::gui_host::interject_label(
+        &target_host.map_or_else(|| session.to_string(), |h| format!("{h}/{session}")),
+    )
+}
+
+/// Synchronize `always_on_top`, restore if minimized, and focus an already-open auxiliary window.
+///
+/// Updating `always_on_top` before focusing ensures a window originally opened while idle
+/// (`NSNormalWindowLevel` on macOS) can order in front of a floating popup (`NSFloatingWindowLevel`).
+fn focus_existing_auxiliary_window<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    pin_above_popup: bool,
+) {
+    let _ = window.set_always_on_top(pin_above_popup);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.set_focus();
 }
 
 /// 创建（或聚焦已存在的）设置窗口。供 `--settings` 启动与弹窗导航栏共用。
@@ -2062,19 +2120,19 @@ pub(crate) fn create_settings_window<R, M>(
     config: &AppConfig,
     pin_above_popup: bool,
     initial_tab: Option<&str>,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("settings") {
-        let _ = w.set_focus();
+        focus_existing_auxiliary_window(&w, pin_above_popup);
         // 已开窗：经事件让前端切到目标 tab（前端 mount 时已注册监听）。
         if let Some(tab) = initial_tab {
             use tauri::Emitter;
             let _ = w.emit("settings-goto-tab", tab.to_string());
         }
-        return Ok(());
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2111,7 +2169,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
-    Ok(())
+    Ok(true)
 }
 
 /// Create (or focus) the setup wizard window (docs/specs/onboarding.md): a global singleton with
@@ -2123,19 +2181,19 @@ pub(crate) fn create_setup_window<R, M>(
     config: &AppConfig,
     page: Option<&str>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
     let page = page.filter(|page| !page.is_empty());
     if let Some(w) = manager.get_webview_window("setup") {
-        let _ = w.set_focus();
+        focus_existing_auxiliary_window(&w, pin_above_popup);
         if let Some(page) = page {
             use tauri::Emitter;
             let _ = w.emit("setup-goto-page", page.to_string());
         }
-        return Ok(());
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2163,7 +2221,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
-    Ok(())
+    Ok(true)
 }
 
 /// 创建（或聚焦已存在的）独立历史窗口。供 `--history` 启动与弹窗导航栏共用。
@@ -2178,7 +2236,7 @@ pub(crate) fn create_history_window<R, M>(
     project_override: Option<&str>,
     history_target: Option<&crate::gui_host::HistoryOpenTarget>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
@@ -2193,8 +2251,8 @@ where
                 target: history_target.cloned(),
             },
         );
-        let _ = w.set_focus();
-        return Ok(());
+        focus_existing_auxiliary_window(&w, pin_above_popup);
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2258,7 +2316,7 @@ where
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
     // 监听 history.jsonl 变更 → 通知历史窗口实时重载（写入方在别的进程，靠文件监听跨进程感知）。
     watch_history_file(win);
-    Ok(())
+    Ok(true)
 }
 
 /// 监听历史文件变更并向历史窗口发 `history-updated`（前端据此重载，保留当前选中条目）。
@@ -2332,15 +2390,14 @@ pub(crate) fn create_agents_window<R, M>(
     session: Option<&str>,
     target_host: Option<&str>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
     let session = session.filter(|s| !s.is_empty());
     if let Some(w) = manager.get_webview_window("agents") {
-        let _ = w.set_always_on_top(pin_above_popup);
-        let _ = w.set_focus();
+        focus_existing_auxiliary_window(&w, pin_above_popup);
         if session.is_some() || target_host.is_some() {
             use tauri::Emitter;
             let _ = w.emit(
@@ -2348,7 +2405,7 @@ where
                 serde_json::json!({ "session": session,"targetHost":target_host }),
             );
         }
-        return Ok(());
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2381,7 +2438,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
-    Ok(())
+    Ok(true)
 }
 
 /// 创建（或聚焦已存在的）项目待办窗口（spec todo-whats-next D9）：全局唯一（label `todos`）。
@@ -2392,19 +2449,19 @@ pub(crate) fn create_todos_window<R, M>(
     config: &AppConfig,
     project_override: Option<&str>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("todos") {
-        let _ = w.set_focus();
+        focus_existing_auxiliary_window(&w, pin_above_popup);
         // 已开窗时带新预选项目 → 通知前端切换（与设置窗口 goto-tab 同模式）。
         if let Some(key) = project_override {
             use tauri::Emitter;
             let _ = w.emit("todos-goto-project", key.to_string());
         }
-        return Ok(());
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2437,7 +2494,7 @@ where
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
     watch_todos_file(win);
-    Ok(())
+    Ok(true)
 }
 
 /// 监听 `todos.json` 变更并向目标窗口发 `todos-updated`（待办窗口与提问 Popup 都据此重载；
@@ -2499,13 +2556,13 @@ pub(crate) fn create_new_task_window<R, M>(
     todo_override: Option<&str>,
     target_host: Option<&str>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
     if let Some(w) = manager.get_webview_window("newtask") {
-        let _ = w.set_focus();
+        focus_existing_auxiliary_window(&w, pin_above_popup);
         // 已开窗时带新预选打开 → 通知前端整体重置到新预选（与待办窗口 goto-project 同模式）。
         if project_override.is_some() || todo_override.is_some() || target_host.is_some() {
             use tauri::Emitter;
@@ -2518,7 +2575,7 @@ where
                 }),
             );
         }
-        return Ok(());
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2556,7 +2613,7 @@ where
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
     watch_todos_file(win);
-    Ok(())
+    Ok(true)
 }
 
 /// Create or retarget the global native-session Fork window. It is independent from `newtask`, so
@@ -2566,7 +2623,7 @@ pub(crate) fn create_fork_task_window<R, M>(
     config: &AppConfig,
     source_session_id: &str,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
@@ -2577,8 +2634,8 @@ where
             "forktask-goto",
             serde_json::json!({ "session": source_session_id }),
         );
-        let _ = window.set_focus();
-        return Ok(());
+        focus_existing_auxiliary_window(&window, pin_above_popup);
+        return Ok(false);
     }
     let theme = window_theme(config);
     let window_bg = background_for(resolved_theme(config));
@@ -2604,7 +2661,7 @@ where
     let window = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&window, window_effect, window_bg);
-    Ok(())
+    Ok(true)
 }
 
 /// 创建（或聚焦已存在的）插话 composer 窗口（spec agent-interject D7）：**每 session 全局唯一**
@@ -2617,18 +2674,15 @@ pub(crate) fn create_interject_window<R, M>(
     target: &crate::gui_host::InterjectTarget,
     target_host: Option<&str>,
     pin_above_popup: bool,
-) -> tauri::Result<()>
+) -> tauri::Result<bool>
 where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    let label = crate::gui_host::interject_label(&target_host.map_or_else(
-        || target.session.clone(),
-        |h| format!("{h}/{}", target.session),
-    ));
+    let label = interject_window_label(&target.session, target_host);
     if let Some(w) = manager.get_webview_window(&label) {
-        let _ = w.set_focus();
-        return Ok(());
+        focus_existing_auxiliary_window(&w, pin_above_popup);
+        return Ok(false);
     }
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
@@ -2666,7 +2720,7 @@ where
     let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
     #[cfg(target_os = "macos")]
     set_runtime_window_effect_with_bg(&win, window_effect, window_bg);
-    Ok(())
+    Ok(true)
 }
 
 /// 由前端在 `agents-updated` 监听就绪后经命令触发，确保 daemon 一连上推来的首帧立即快照不会

@@ -381,6 +381,12 @@ impl Inbox {
                 ));
             }
         }
+        // Unpin any auxiliary windows opened via the in-process fallback before the popup hides.
+        for (label, window) in app.webview_windows() {
+            if super::gui_host::is_hosted_label(&label) {
+                let _ = window.set_always_on_top(false);
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             let app = app.clone();
@@ -820,6 +826,21 @@ impl Inbox {
                     .and_then(super::parse_window_effect)
                 {
                     super::apply_window_effect_to_all(app, effect);
+                }
+                if let Some(always_on_top) = general
+                    .get("alwaysOnTop")
+                    .and_then(serde_json::Value::as_bool)
+                {
+                    if let Some(window) = app.get_webview_window("popup") {
+                        let _ = window.set_always_on_top(always_on_top);
+                    }
+                    if !always_on_top {
+                        for (label, window) in app.webview_windows() {
+                            if super::gui_host::is_hosted_label(&label) {
+                                let _ = window.set_always_on_top(false);
+                            }
+                        }
+                    }
                 }
                 let _ = app.emit("settings-updated", general);
             }
