@@ -411,6 +411,14 @@ enum RowCard {
     }()
 }
 
+/// Compact insets for inset-grouped rows inside a 320pt sidebar column so narrow titles and
+/// metadata are not squeezed by default ~20pt phone row margins.
+enum SidebarRowMetrics {
+    static let standard = EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+    /// Leading inset for inbox rows with a leading unread-dot gutter (8pt inset + 7pt dot + 6pt gap = 21pt to badge).
+    static let withUnreadGutter = EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12)
+}
+
 extension View {
     /// A row of the list in a window with columns: a button that picks it, tinted for as long as what
     /// it opened is the one on the right.
@@ -418,8 +426,14 @@ extension View {
     /// Not the selection of the list: the system fills a picked row with the accent colour and fades the
     /// row's own text with it, and rings it for the keyboard. A button with a tint on its card says the
     /// same and keeps the text what it is.
-    func pickable(picked: Bool, card: RowCard = .grouped, action: @escaping () -> Void) -> some View {
-        pickButton(picked: picked, action: action).pickedBackground(picked, card: card)
+    func pickable(
+        picked: Bool,
+        card: RowCard = .grouped,
+        insets: EdgeInsets? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        pickButton(picked: picked, action: action)
+            .pickedBackground(picked, card: card, insets: insets)
     }
 
     /// The button of a row that picks. Apart from `pickedBackground` for a row that holds more than the
@@ -443,16 +457,22 @@ extension View {
     /// card is gone and the tint is not drawn, so that no row looks picked and, where there are two
     /// rows, the one that kept its card looks like it. A background that is a view of ours all along
     /// only changes what it draws, and that is not lost.
-    func pickedBackground(_ picked: Bool, card: RowCard = .grouped) -> some View {
-        listRowBackground(picked ? Color.accentColor.opacity(0.2) : card.color)
+    @ViewBuilder
+    func pickedBackground(_ picked: Bool, card: RowCard = .grouped, insets: EdgeInsets? = nil) -> some View {
+        let base = listRowBackground(picked ? Color.accentColor.opacity(0.2) : card.color)
+        if let appliedInsets = insets ?? (card == .grouped ? SidebarRowMetrics.standard : nil) {
+            base.listRowInsets(appliedInsets)
+        } else {
+            base
+        }
     }
 
     /// For a button that is the whole row already: what a picked row looks and says. Nil where the list
     /// is not a column (the phone's stack), which leaves the row as it was.
     @ViewBuilder
-    func pickedRow(_ picked: Bool?, card: RowCard = .grouped) -> some View {
+    func pickedRow(_ picked: Bool?, card: RowCard = .grouped, insets: EdgeInsets? = nil) -> some View {
         if let picked {
-            pickedBackground(picked, card: card)
+            pickedBackground(picked, card: card, insets: insets)
                 .accessibilityAddTraits(picked ? .isSelected : [])
                 .accessibilityRemoveTraits(picked ? [] : .isSelected)
         } else {

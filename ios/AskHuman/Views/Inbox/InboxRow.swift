@@ -9,6 +9,8 @@ struct InboxRow: View {
     /// The list is a column beside the request (a wide window): the unread dot is where the arrival animation of a new
     /// request lands, so the animation can find it, and it is held back until the bubble has become it (`ArrivalDots`).
     var landsArrival = false
+    /// Compact sidebar density (tighter unread gutter and 34pt badge) when rendered inside a 320pt split column.
+    var compact = false
     var group: RequestPageRow?
     private var memberIDs: Set<String> { group.map { Set($0.members.map(\.id)) } ?? [item.id] }
     private var unread: Bool { group?.unread ?? item.unread }
@@ -24,30 +26,37 @@ struct InboxRow: View {
     }
 
     var body: some View {
+        let dotSize: CGFloat = compact ? 7 : 9
+        let dotGap: CGFloat = compact ? 6 : 10
+        let badgeSize: CGFloat = compact ? 34 : 36
         HStack(alignment: .top, spacing: 10) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 9, height: 9)
-                .opacity(unread && !dotHeld ? 1 : 0)
-                .animation(.easeOut(duration: 0.15), value: dotHeld)
-                // Behind the dot, not behind what is held back: the animation measures the marker.
-                .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
-                .padding(.top, 14)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Unread"))
-                .accessibilityHidden(group == nil || !unread)
-            AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
+            HStack(alignment: .top, spacing: dotGap) {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .opacity(unread && !dotHeld ? 1 : 0)
+                    .animation(.easeOut(duration: 0.15), value: dotHeld)
+                    // Behind the dot, not behind what is held back: the animation measures the marker.
+                    .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
+                    .padding(.top, compact ? 13 : 14)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Unread"))
+                    .accessibilityHidden(group == nil || !unread)
+                AgentBadge(agent: item.summary.agent, size: badgeSize, spoken: item.sessionTitle != nil)
+            }
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     // The session's title names the request; the Agent is told by its logo. Without a title the
                     // Agent's name leads, as before.
                     Text(verbatim: item.displayTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 6)
                     RelativeTimeText(date: item.createdAt)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text(MarkdownParser.plainText(item.summary.preview))
                     .font(.subheadline)
@@ -87,7 +96,7 @@ struct InboxRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 2 : 4)
         .accessibilityElement(children: .combine)
     }
 

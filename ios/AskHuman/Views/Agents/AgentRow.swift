@@ -6,17 +6,18 @@ import AHProtocol
 struct AgentRow: View {
     let item: AgentItem
     let showMac: Bool
+    var compact = false
     @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            AgentBadge(agent: item.badgeAgent)
+            AgentBadge(agent: item.badgeAgent, size: compact ? 34 : 36)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: item.displayTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 6)
                     // Read only: the Mac tells the phone about this Agent's first result.
                     if item.view.followed, !item.isEnded {
                         Image(systemName: "bell.fill")
@@ -29,6 +30,8 @@ struct AgentRow: View {
                         RelativeTimeText(date: item.lastActivity)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 Text(verbatim: subtitle)
@@ -71,7 +74,7 @@ struct AgentRow: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 2 : 4)
         .accessibilityElement(children: .combine)
     }
 
