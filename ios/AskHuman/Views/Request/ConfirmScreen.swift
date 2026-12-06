@@ -72,7 +72,7 @@ struct ConfirmScreen: View {
     private func bar(composer: ConfirmComposer, confirm: ConfirmView) -> some View {
         let sending: Bool = { if case .sending = item.state { return true } else { return false } }()
         let ended = store.endedNotice(for: item.id) != nil
-        let connection = store.state.requestConnection(macId: item.macId)
+        let connection = store.requestConnection(macId: item.macId)
         return GlassGroup(spacing: 4) {
             VStack(spacing: BottomBar.floats ? 8 : 6) {
                 if ended {

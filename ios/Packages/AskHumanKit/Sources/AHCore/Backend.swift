@@ -46,6 +46,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func requestState(id: String) async -> RequestState?
     /// The request was opened in the UI: clears the unread flag and tells the Mac. For a note, also refreshes its reply mode.
     func markSeen(macId: String, requestId: String) async
+    /// Hints that a specific request should be fetched first when an inbox snapshot arrives.
+    func prioritizeRequest(macId: String, requestId: String) async
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
     /// `directive` is the one-shot instruction (away mode on, stop using AskHuman) the user attached;
@@ -150,6 +152,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func prioritizeRequest(macId: String, requestId: String) async {}
+
     func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await download(macId: macId, asset: asset, progress: progress)
     }

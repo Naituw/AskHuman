@@ -59,19 +59,79 @@ extension PhoneEngine {
                 fetch.append(summary.id)
             }
         }
-        for id in fetch { await fetchFull(macId, requestId: id) }
+        // Publish the updated inbox immediately so SwiftUI renders before any outbound PUBACK RTTs.
+        publish()
+        // Prioritize the currently open / notification-tapped request first, then newest-first.
+        let orderedFetch = prioritizedFetchOrder(macId: macId, ids: fetch)
+        let epoch = macs[macId]?.epoch
+        Task { [weak self] in
+            await self?.runPostSnapshotOutbound(
+                macId: macId, epoch: epoch, fetch: orderedFetch, recoveredUpdate: recoveredUpdate
+            )
+        }
+    }
+
+    public func prioritizeRequest(macId: String, requestId: String) async {
+        priorityRequestKey = CachedRequest.key(macId, requestId)
+    }
+
+    private func prioritizedFetchOrder(macId: String, ids: [String]) -> [String] {
+        guard ids.count > 1 else { return ids }
+        let priority = priorityRequestKey
+        return ids.sorted { lhs, rhs in
+            let lhsKey = CachedRequest.key(macId, lhs)
+            let rhsKey = CachedRequest.key(macId, rhs)
+            if lhsKey == priority { return true }
+            if rhsKey == priority { return false }
+            let lhsAt = requests[lhsKey]?.cached.summary.createdAt ?? 0
+            let rhsAt = requests[rhsKey]?.cached.summary.createdAt ?? 0
+            return lhsAt > rhsAt
+        }
+    }
+
+    private func runPostSnapshotOutbound(
+        macId: String, epoch: String?, fetch: [String], recoveredUpdate: Bool
+    ) async {
+        guard let epoch, macs[macId]?.epoch == epoch else { return }
+        let pendingOutbox = outbox.values
+            .filter { $0.macId == macId && timers["ack." + $0.clientMsgId] == nil }
+            .sorted { $0.createdAt < $1.createdAt }
+        let seenIds = requests.values
+            .filter { $0.cached.macId == macId && !$0.cached.unread }
+            .map { $0.cached.requestId }
+        // Pipeline request.get publishes concurrently so N uncached requests do not serialize N PUBACK RTTs.
+        if !fetch.isEmpty {
+            await withTaskGroup(of: Void.self) { group in
+                for id in fetch {
+                    group.addTask { [weak self] in
+                        await self?.fetchFull(macId, requestId: id)
+                    }
+                }
+            }
+        }
+        guard macs[macId]?.epoch == epoch else { return }
         // Submissions nobody is waiting for any more (the app was restarted, or the link dropped)
         // go out again under their original client message ids.
-        for item in outbox.values.sorted(by: { $0.createdAt < $1.createdAt }) where item.macId == macId && timers["ack." + item.clientMsgId] == nil {
+        for item in pendingOutbox {
+            guard macs[macId]?.epoch == epoch else { return }
             await transmit(item)
         }
-        // What the user has read of the Mac's requests is told again (once per session; the Mac takes it
-        // as often as it comes): `request.seen` is what keeps it from pushing a request that was read.
-        for runtime in requests.values where runtime.cached.macId == macId && !runtime.cached.unread {
-            await tellSeen(macId, requestId: runtime.cached.requestId)
+        // Tell the Mac which requests are already read and publish fg:1 presence concurrently.
+        await withTaskGroup(of: Void.self) { group in
+            for requestId in seenIds {
+                group.addTask { [weak self] in
+                    await self?.tellSeen(macId, requestId: requestId)
+                }
+            }
+            if recoveredUpdate {
+                group.addTask { [weak self] in
+                    await self?.resumeTransfers(macId)
+                }
+            }
+            group.addTask { [weak self] in
+                await self?.ensureForegroundPresence()
+            }
         }
-        if recoveredUpdate { await resumeTransfers(macId) }
-        await ensureForegroundPresence()
     }
 
     func fetchFull(_ macId: String, requestId: String) async {
@@ -118,10 +178,16 @@ extension PhoneEngine {
             if foreground { emit(.requestArrived(macId: macId, requestId: view.id)) }
         }
         persistRequest(key)
-        if message.full {
-            await acknowledge(key)
-        } else {
-            await fetchFull(macId, requestId: view.id)
+        // Publish immediately so SwiftUI renders the new request before waiting on outbound PUBACK.
+        publish()
+        let isFull = message.full
+        let reqId = view.id
+        Task { [weak self] in
+            if isFull {
+                await self?.acknowledge(key)
+            } else {
+                await self?.fetchFull(macId, requestId: reqId)
+            }
         }
     }
 
@@ -135,7 +201,11 @@ extension PhoneEngine {
         runtime.cached.summary = summarize(view, size: runtime.cached.summary.size)
         requests[key] = runtime
         persistRequest(key)
-        await acknowledge(key)
+        // Publish full body to SwiftUI immediately before sending request.ack over MQTT.
+        publish()
+        Task { [weak self] in
+            await self?.acknowledge(key)
+        }
     }
 
     func onRequestResolved(_ macId: String, _ message: RequestResolved) async {

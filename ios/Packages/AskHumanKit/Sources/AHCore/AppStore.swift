@@ -124,6 +124,16 @@ public struct Banner: Identifiable, Equatable, Sendable {
 @Observable
 public final class AppStore {
     public private(set) var state = EngineState()
+    // Fine-grained @Observable slices updated only on actual diffs so per-packet traffic updates
+    // never invalidate unrelated SwiftUI screens (InboxList, RequestScreen, AgentsList, MacsScreen).
+    var macsSlice: [MacState] = []
+    var inboxSlice: [InboxItem] = []
+    var agentsSlice: [AgentItem] = []
+    var watchesSlice: [String: WatchState] = [:]
+    var syncStatusSlice: SyncStatus = EngineState().syncStatus
+    var listReadinessSlice: ListReadiness = EngineState().listReadiness
+    var foregroundSlice = false
+    var phaseSlice: ConnectionPhase = .idle
     public private(set) var history: [HistoryEntry] = []
     /// Requests that ended while open, by inbox item id.
     public private(set) var finished: [String: FinishedRequest] = [:]
@@ -421,6 +431,16 @@ public final class AppStore {
         let previousInboxCount = state.inbox.count
         noteDiagnostics(of: next)
         state = next
+        if macsSlice != next.macs { macsSlice = next.macs }
+        if inboxSlice != next.inbox { inboxSlice = next.inbox }
+        if agentsSlice != next.agents { agentsSlice = next.agents }
+        if watchesSlice != next.watches { watchesSlice = next.watches }
+        let nextSync = next.syncStatus
+        if syncStatusSlice != nextSync { syncStatusSlice = nextSync }
+        let nextReadiness = next.listReadiness
+        if listReadinessSlice != nextReadiness { listReadinessSlice = nextReadiness }
+        if foregroundSlice != next.foreground { foregroundSlice = next.foreground }
+        if phaseSlice != next.phase { phaseSlice = next.phase }
         hasState = true
         let wasIdleOnInbox = isIdleOnInbox
         if !next.foreground { pageSubmission?.paused = true }
@@ -478,8 +498,16 @@ public final class AppStore {
             retained[key] = nil
         }
         if next.historyRevision != lastHistoryRevision {
-            lastHistoryRevision = next.historyRevision
-            history = await backend.history()
+            let targetRevision = next.historyRevision
+            lastHistoryRevision = targetRevision
+            let backend = backend
+            // Load history asynchronously so cold push launch never blocks EngineState application
+            // waiting on PhoneEngine to read/decode up to 500 entries from history.json.
+            Task { [weak self] in
+                let loaded = await backend.history()
+                guard let self, self.lastHistoryRevision == targetRevision else { return }
+                self.history = loaded
+            }
         }
         // Drop composers of requests that left the inbox and are not open any more. One that was only taken off the
         // lists "for now" has not left: its form stays, and with it its draft.
@@ -697,16 +725,34 @@ public final class AppStore {
 
     // MARK: inbox
 
-    public var macs: [MacState] { state.macs }
-    public var hasPairedMacs: Bool { !state.macs.isEmpty }
-    public var syncStatus: SyncStatus { state.syncStatus }
+    public var macs: [MacState] { macsSlice }
+    public var hasPairedMacs: Bool { !macsSlice.isEmpty }
+    public var syncStatus: SyncStatus { syncStatusSlice }
     /// Whether an empty inbox or Agents list can be trusted (see `ListReadiness`).
-    public var listReadiness: ListReadiness { state.listReadiness }
+    public var listReadiness: ListReadiness { listReadinessSlice }
+
+    /// Fine-grained connection state for one Mac without subscribing views to unrelated EngineState traffic fields.
+    public func requestConnection(macId: String) -> RequestConnection {
+        guard let mac = macsSlice.first(where: { $0.id == macId }) else { return .unavailable }
+        switch phaseSlice {
+        case .idle, .connecting: return .connecting
+        case .backoff: return .reconnecting
+        case .refused: return .refused
+        case .connected:
+            if mac.isUpdating { return .updating }
+            switch mac.link {
+            case .online: return .ready
+            case .connecting: return .connecting
+            case .macOffline: return .macOffline
+            case .brokerDown: return .reconnecting
+            }
+        }
+    }
 
     /// Pending requests that satisfy the filter, newest first.
     public func inboxItems(filter: InboxFilter? = nil) -> [InboxItem] {
         let active = filter ?? self.filter
-        return state.inbox.filter { item in
+        return inboxSlice.filter { item in
             switch active {
             case .all: return true
             case .mac(let id): return item.macId == id
@@ -742,7 +788,7 @@ public final class AppStore {
     }
 
     public func item(id: String) -> InboxItem? {
-        state.inbox.first { $0.id == id }
+        inboxSlice.first { $0.id == id }
     }
 
     /// The request for a page: the live one, or the last known version of one that just ended.
@@ -880,13 +926,13 @@ public final class AppStore {
         }
     }
 
-    public var pendingCount: Int { state.inbox.count }
-    public var unreadCount: Int { state.inbox.filter(\.unread).count }
+    public var pendingCount: Int { inboxSlice.count }
+    public var unreadCount: Int { inboxSlice.filter(\.unread).count }
 
     public func hasDraft(for item: InboxItem) -> Bool {
         if hasTodoDraft(for: item.id) { return true }
         if let composer = composers[item.id] { return composer.hasContent || composer.directive != nil }
-        return drafts.draft(key: item.id)?.isEmpty == false
+        return drafts.hasDraft(key: item.id)
     }
 
     /// Only live composers can have transient attachment work. A closed card can still have a saved draft.

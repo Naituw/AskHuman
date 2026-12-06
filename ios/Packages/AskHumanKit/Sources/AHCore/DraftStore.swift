@@ -4,16 +4,27 @@ import AHStore
 
 /// Where half-written answers live between visits to a request.
 public protocol DraftStore: AnyObject, Sendable {
+    func hasDraft(key: String) -> Bool
     func draft(key: String) -> Draft?
     func save(_ draft: Draft, key: String)
+    func saveInBackground(_ draft: Draft, key: String)
     func remove(key: String)
+    func removeInBackground(key: String)
     /// Directory holding the files attached to a draft.
     func filesDirectory(key: String) -> URL
 }
 
+public extension DraftStore {
+    func hasDraft(key: String) -> Bool { draft(key: key)?.isEmpty == false }
+    func saveInBackground(_ draft: Draft, key: String) { save(draft, key: key) }
+    func removeInBackground(key: String) { remove(key: key) }
+}
+
 extension LocalStore: DraftStore {
     public func save(_ draft: Draft, key: String) { saveDraft(draft, key: key) }
+    public func saveInBackground(_ draft: Draft, key: String) { saveDraftInBackground(draft, key: key) }
     public func remove(key: String) { removeDraft(key: key) }
+    public func removeInBackground(key: String) { removeDraftInBackground(key: key) }
     public func filesDirectory(key: String) -> URL { draftFiles(key: key) }
 }
 
@@ -27,6 +38,11 @@ public final class MemoryDraftStore: DraftStore, @unchecked Sendable {
     public init() {}
 
     deinit { try? FileManager.default.removeItem(at: root) }
+
+    public func hasDraft(key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return drafts[key]?.isEmpty == false
+    }
 
     public func draft(key: String) -> Draft? {
         lock.lock(); defer { lock.unlock() }

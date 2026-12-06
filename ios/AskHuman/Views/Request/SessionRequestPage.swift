@@ -315,7 +315,7 @@ struct SessionRequestPage: View {
     @ViewBuilder
     private func bar(_ owner: InboxItem, picker: RequestTodoPicker?, sectionCount: Int) -> some View {
         let composer = store.composer(for: owner)!
-        let connection = store.state.requestConnection(macId: owner.macId)
+        let connection = store.requestConnection(macId: owner.macId)
         let mode = store.primaryMode(for: visit, picker: picker, busy: busy, ended: ended)
         // The departing route still draws its own footer after the store has selected a neighboring visit.
         let plan = NotePagePlan(members: visit.notes, composer: store.composer(for:), allowsAnnotations: store.noteAllowsAnnotations)

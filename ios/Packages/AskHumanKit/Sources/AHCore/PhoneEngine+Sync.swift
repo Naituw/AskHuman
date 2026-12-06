@@ -131,17 +131,46 @@ extension PhoneEngine {
         // Every session starts with the Mac getting the handle again: a message sent while the link was
         // going down, or dropped on the way, is otherwise lost for good, and nothing tells the phone.
         pushSent[macId] = nil
-        await sendPushHandle(to: macId)
-        // The Mac forgets who watches its todos with the connection.
-        await reopenTodoWatch(macId)
-        // The ledger goes along with the handshake only when this Mac has not had it for a while (or at all, in this
-        // process); a session inside the interval leaves it pending for the timer.
+        // Reserve traffic flush synchronously before detaching post-hello sends so an arriving
+        // inbox.snapshot does not schedule a duplicate zero-delay TrafficSync timer.
+        let sendTrafficNow: Bool
         if ack.caps.trafficUsage {
             trafficPending.insert(macId)
             if trafficDue(macId) {
-                await flushTraffic(macId)
+                cancelTimer("traffic." + macId)
+                trafficInFlight.insert(macId)
+                sendTrafficNow = true
             } else {
                 scheduleTraffic(macId)
+                sendTrafficNow = false
+            }
+        } else {
+            sendTrafficNow = false
+        }
+        // Dispatch post-hello outbound messages off the eventLoop so incoming inbox.snapshot is not
+        // head-of-line blocked waiting for sequential QoS 1 PUBACKs.
+        let epoch = ack.epoch
+        Task { [weak self] in
+            await self?.runPostHelloOutbound(macId: macId, epoch: epoch, sendTrafficNow: sendTrafficNow)
+        }
+    }
+
+    private func runPostHelloOutbound(macId: String, epoch: String, sendTrafficNow: Bool) async {
+        guard macs[macId]?.epoch == epoch else {
+            if sendTrafficNow { trafficInFlight.remove(macId) }
+            return
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [weak self] in
+                await self?.sendPushHandle(to: macId)
+            }
+            group.addTask { [weak self] in
+                await self?.reopenTodoWatch(macId)
+            }
+            if sendTrafficNow {
+                group.addTask { [weak self] in
+                    await self?.flushTraffic(macId)
+                }
             }
         }
     }
@@ -264,12 +293,14 @@ extension PhoneEngine {
         guard macs[macId] != nil else { return }
         if macs[macId]?.sync == .synced { await send(Unpair(), to: macId) }
         removeMac(macId)
+        flushTrafficLedgerToDisk()
         publish()
     }
 
     /// Back to the first-launch state: every pairing, the broker account and the push handle are
     /// gone (the history of answered requests stays until it is cleared).
     public func forgetAll() async {
+        flushTrafficLedgerToDisk()
         if pairingFlow != nil { await cancelPairing() }
         for macId in Array(macs.keys) {
             if macs[macId]?.sync == .synced { await send(Unpair(), to: macId) }

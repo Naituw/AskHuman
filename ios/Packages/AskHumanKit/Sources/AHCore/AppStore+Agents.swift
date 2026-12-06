@@ -20,7 +20,7 @@ extension AppStore {
 
     public func agentItems(filter: AgentFilter? = nil) -> [AgentItem] {
         let active = filter ?? agentFilter
-        return state.agents.filter { item in
+        return agentsSlice.filter { item in
             switch active {
             case .all: return true
             case .mac(let id): return item.macId == id
@@ -40,7 +40,7 @@ extension AppStore {
     }
 
     public func agent(id: String) -> AgentItem? {
-        state.agents.first { $0.id == id }
+        agentsSlice.first { $0.id == id }
     }
 
     /// The Agent of a page: the live one, or the last known version of one that is gone.
@@ -49,7 +49,7 @@ extension AppStore {
     }
 
     public func watchState(id: String) -> WatchState? {
-        state.watches[id]
+        watchesSlice[id]
     }
 
     /// Whether the row of an Agent shows what it does right now: its tool, its step count and when it last did something.
@@ -58,16 +58,16 @@ extension AppStore {
     /// has open is the one that is watched, and the Mac keeps its row current (docs/specs/ios-traffic-reduction.md §3.2).
     public func showsLiveActivity(of item: AgentItem) -> Bool {
         guard item.view.state == "working",
-              state.macs.first(where: { $0.id == item.macId })?.caps.leanAgents == true
+              macsSlice.first(where: { $0.id == item.macId })?.caps.leanAgents == true
         else { return true }
         return agentPath.contains(item.id)
     }
 
-    public var waitingAgentCount: Int { state.agents.filter { $0.view.state == "waiting" }.count }
+    public var waitingAgentCount: Int { agentsSlice.filter { $0.view.state == "waiting" }.count }
 
     /// Macs a task can be started on (online and told the phone may).
     public var taskMacs: [MacState] {
-        state.macs.filter { $0.link == .online && $0.caps.newTask }
+        macsSlice.filter { $0.link == .online && $0.caps.newTask }
     }
 
     // MARK: opening
@@ -87,6 +87,8 @@ extension AppStore {
             openAgent(macId: macId, agentKey: rid)
         } else {
             if let hint { hints[CachedRequest.key(macId, rid)] = hint }
+            let backend = backend
+            Task { await backend.prioritizeRequest(macId: macId, requestId: rid) }
             open(macId: macId, requestId: rid)
         }
     }

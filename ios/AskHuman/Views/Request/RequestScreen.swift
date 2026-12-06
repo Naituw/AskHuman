@@ -96,7 +96,7 @@ struct RequestScreen: View {
         let cards = visit?.members ?? [store.item(id: id)].compactMap { $0 }
         return cards.map { item in
             Opening(id: item.id,
-                    canRefreshNote: item.view?.ask?.isNote == true && store.state.requestConnection(macId: item.macId) == .ready,
+                    canRefreshNote: item.view?.ask?.isNote == true && store.requestConnection(macId: item.macId) == .ready,
                     wakeQuestionID: visit?.wakeRefreshQuestionID(for: item))
         }
     }
@@ -160,7 +160,7 @@ struct RequestScreen: View {
             titleVisibility: .visible
         ) {
             Button("Remove for now") {
-                guard let item = menuItem, let row = store.requestPages(store.state.inbox).rowByMemberID[item.id] else { return }
+                guard let item = menuItem, let row = store.requestPages(store.inboxItems(filter: .all)).rowByMemberID[item.id] else { return }
                 PageEditing.commit()
                 Task { @MainActor in
                     // Let native editors publish their final composition before the form is saved.
@@ -556,7 +556,7 @@ private struct LoadingRequest: View {
 
     @ViewBuilder
     private var status: some View {
-        let notice = store.state.requestConnection(macId: item.macId).notice(
+        let notice = store.requestConnection(macId: item.macId).notice(
             offlineText: "The Mac is offline. The request loads when it is back.",
             updatingText: "Your Mac is updating. The request loads when it is back.",
             removable: store.canRemoveForNow(item)

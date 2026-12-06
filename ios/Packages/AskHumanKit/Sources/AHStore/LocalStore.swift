@@ -60,6 +60,12 @@ public final class LocalStore: @unchecked Sendable {
     private let trafficLedgerFile: JSONFile<TrafficLedger>
     private let phoneTrafficFile: JSONFile<[String: TrafficStats]>
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.askhuman.localstore.io", qos: .utility)
+    private var draftCache: [String: Draft] = [:]
+    private var draftAbsentKeys: Set<String> = []
+    private var draftExistingFiles: Set<String>?
+    private var cachedHistory: [HistoryEntry]?
+    private var cachedTrafficLedger: TrafficLedger?
 
     public init(root: URL) {
         self.root = root
@@ -81,13 +87,119 @@ public final class LocalStore: @unchecked Sendable {
 
     // MARK: drafts
 
-    public func draft(key: String) -> Draft? { drafts.load(key) }
-    public func saveDraft(_ draft: Draft, key: String) {
-        if draft.isEmpty { removeDraft(key: key) } else { drafts.save(draft, key: key) }
+    private func draftFileName(_ key: String) -> String {
+        Bytes.b64u(Data(key.utf8)) + ".json"
     }
+
+    private func ensureDraftIndexLocked() -> Set<String> {
+        if let existing = draftExistingFiles { return existing }
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: drafts.url.path)) ?? []
+        let set = Set(files.filter { $0.hasSuffix(".json") })
+        draftExistingFiles = set
+        return set
+    }
+
+    /// O(1) in-memory draft presence check so SwiftUI list rendering never performs synchronous disk I/O.
+    public func hasDraft(key: String) -> Bool {
+        lock.lock()
+        if let cached = draftCache[key] {
+            lock.unlock()
+            return !cached.isEmpty
+        }
+        if draftAbsentKeys.contains(key) {
+            lock.unlock()
+            return false
+        }
+        let existing = ensureDraftIndexLocked()
+        if !existing.contains(draftFileName(key)) {
+            draftAbsentKeys.insert(key)
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+        return draft(key: key)?.isEmpty == false
+    }
+
+    public func draft(key: String) -> Draft? {
+        lock.lock()
+        if let cached = draftCache[key] {
+            lock.unlock()
+            return cached
+        }
+        if draftAbsentKeys.contains(key) {
+            lock.unlock()
+            return nil
+        }
+        let existing = ensureDraftIndexLocked()
+        if !existing.contains(draftFileName(key)) {
+            draftAbsentKeys.insert(key)
+            lock.unlock()
+            return nil
+        }
+        lock.unlock()
+        let loaded = drafts.load(key)
+        lock.lock()
+        if let loaded {
+            draftCache[key] = loaded
+            draftAbsentKeys.remove(key)
+        } else {
+            draftAbsentKeys.insert(key)
+        }
+        lock.unlock()
+        return loaded
+    }
+
+    public func saveDraft(_ draft: Draft, key: String) {
+        if draft.isEmpty {
+            removeDraft(key: key)
+            return
+        }
+        lock.lock()
+        draftCache[key] = draft
+        draftAbsentKeys.remove(key)
+        draftExistingFiles?.insert(draftFileName(key))
+        lock.unlock()
+        drafts.save(draft, key: key)
+    }
+
+    /// Updates the in-memory draft cache synchronously for immediate read-your-own-writes consistency,
+    /// then persists the atomic JSON file off the main thread.
+    public func saveDraftInBackground(_ draft: Draft, key: String) {
+        if draft.isEmpty {
+            removeDraftInBackground(key: key)
+            return
+        }
+        lock.lock()
+        draftCache[key] = draft
+        draftAbsentKeys.remove(key)
+        draftExistingFiles?.insert(draftFileName(key))
+        lock.unlock()
+        ioQueue.async { [drafts] in
+            drafts.save(draft, key: key)
+        }
+    }
+
     public func removeDraft(key: String) {
+        lock.lock()
+        draftCache.removeValue(forKey: key)
+        draftAbsentKeys.insert(key)
+        draftExistingFiles?.remove(draftFileName(key))
+        lock.unlock()
         drafts.remove(key)
         try? FileManager.default.removeItem(at: draftFiles(key: key))
+    }
+
+    public func removeDraftInBackground(key: String) {
+        lock.lock()
+        draftCache.removeValue(forKey: key)
+        draftAbsentKeys.insert(key)
+        draftExistingFiles?.remove(draftFileName(key))
+        lock.unlock()
+        let filesDir = draftFiles(key: key)
+        ioQueue.async { [drafts] in
+            drafts.remove(key)
+            try? FileManager.default.removeItem(at: filesDir)
+        }
     }
 
     /// Directory for the attachments of a draft.
@@ -115,7 +227,9 @@ public final class LocalStore: @unchecked Sendable {
         for item in outbox.all() where item.macId == macId { removeOutbox(item.clientMsgId) }
         metas.remove(macId)
         lock.lock()
-        let kept = (historyFile.load() ?? []).filter { $0.macId != macId }
+        let current = cachedHistory ?? historyFile.load() ?? []
+        let kept = current.filter { $0.macId != macId }
+        cachedHistory = kept
         lock.unlock()
         saveHistory(kept)
     }
@@ -124,28 +238,40 @@ public final class LocalStore: @unchecked Sendable {
 
     public func history() -> [HistoryEntry] {
         lock.lock(); defer { lock.unlock() }
-        return (historyFile.load() ?? []).sorted { $0.finishedAt > $1.finishedAt }
+        if let cachedHistory { return cachedHistory }
+        let loaded = (historyFile.load() ?? []).sorted { $0.finishedAt > $1.finishedAt }
+        cachedHistory = loaded
+        return loaded
     }
 
     public func appendHistory(_ entry: HistoryEntry, now: Date = Date()) {
         lock.lock()
-        var all = (historyFile.load() ?? []).filter { $0.id != entry.id }
+        var all = (cachedHistory ?? historyFile.load() ?? []).filter { $0.id != entry.id }
         all.append(entry)
+        let pruned = Self.prune(all, now: now)
+        cachedHistory = pruned
         lock.unlock()
-        saveHistory(Self.prune(all, now: now))
+        saveHistory(pruned)
     }
 
     public func removeHistory(id: String) {
         lock.lock()
-        let kept = (historyFile.load() ?? []).filter { $0.id != id }
+        let kept = (cachedHistory ?? historyFile.load() ?? []).filter { $0.id != id }
+        cachedHistory = kept
         lock.unlock()
         saveHistory(kept)
     }
 
-    public func clearHistory() { saveHistory([]) }
+    public func clearHistory() {
+        lock.lock()
+        cachedHistory = []
+        lock.unlock()
+        saveHistory([])
+    }
 
     private func saveHistory(_ entries: [HistoryEntry]) {
         lock.lock(); defer { lock.unlock() }
+        cachedHistory = entries
         historyFile.save(entries)
     }
 
@@ -160,7 +286,8 @@ public final class LocalStore: @unchecked Sendable {
     public func traffic(month: String, broker: String? = nil, phoneId: String? = nil) -> TrafficStats {
         lock.lock(); defer { lock.unlock() }
         if let broker {
-            let ledger = trafficLedgerFile.load()
+            let ledger = cachedTrafficLedger ?? trafficLedgerFile.load()
+            if cachedTrafficLedger == nil, let ledger { cachedTrafficLedger = ledger }
             if let ledger, let owner = phoneId ?? ledger.localPhoneId,
                let record = ledger.records.first(where: { $0.broker == broker && $0.month == month && $0.kind == "phone" && $0.macId == owner }) {
                 return TrafficStats(month: month, sentBytes: record.bytesOut, receivedBytes: record.bytesIn,
@@ -186,8 +313,24 @@ public final class LocalStore: @unchecked Sendable {
         return phoneTrafficFile.save(saved)
     }
 
-    public func trafficLedger() -> TrafficLedger { trafficLedgerFile.load() ?? TrafficLedger() }
+    public func trafficLedger() -> TrafficLedger {
+        lock.lock(); defer { lock.unlock() }
+        if let cachedTrafficLedger { return cachedTrafficLedger }
+        let loaded = trafficLedgerFile.load() ?? TrafficLedger()
+        cachedTrafficLedger = loaded
+        return loaded
+    }
+
+    /// Updates the in-memory traffic ledger without performing an atomic disk fsync on every packet.
+    public func setTrafficLedgerInMemory(_ ledger: TrafficLedger) {
+        lock.lock(); defer { lock.unlock() }
+        cachedTrafficLedger = ledger
+    }
 
     @discardableResult
-    public func saveTrafficLedger(_ ledger: TrafficLedger) -> Bool { trafficLedgerFile.save(ledger) }
+    public func saveTrafficLedger(_ ledger: TrafficLedger) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        cachedTrafficLedger = ledger
+        return trafficLedgerFile.save(ledger)
+    }
 }
