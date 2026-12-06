@@ -554,14 +554,24 @@ public final class AnswerComposer {
 
     /// Forgets the draft (the request is finished).
     public func discard() {
+        retired = true
         saveTask?.cancel()
         for state in preparationStates.values { state.cancel() }
         drafts.removeInBackground(key: key)
     }
 
+    /// Stops any future draft writes once the request has ended even while its page stays open.
+    public func retire() {
+        retired = true
+        saveTask?.cancel()
+    }
+
     // MARK: saving
 
+    private var retired = false
+
     private func changed() {
+        guard !retired else { return }
         saveTask?.cancel()
         let snapshot = Draft(answers: answers, todoIds: todoIds, annotations: annotations)
         let drafts = drafts
@@ -571,13 +581,14 @@ public final class AnswerComposer {
         // snapshot can never overtake `flush()` or `discard()`, while disk I/O runs on `ioQueue`.
         saveTask = Task {
             try? await Task.sleep(for: debounce)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !retired else { return }
             drafts.saveInBackground(snapshot, key: key)
         }
     }
 
     /// Writes the draft right now (the form is leaving the screen).
     public func flush() {
+        guard !retired else { return }
         saveTask?.cancel()
         drafts.saveInBackground(Draft(answers: answers, todoIds: todoIds, annotations: annotations), key: key)
     }

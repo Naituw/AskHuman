@@ -20,7 +20,8 @@ public final class Vault: @unchecked Sendable {
 
     /// The phone's stable id (26 base32 characters); created on first use. It lives in the keychain, so
     /// it survives reinstalls and the pairings stay valid.
-    public func phoneId() -> String {
+    /// Returns the persisted phone ID, or `nil` if Keychain is transiently unreadable/unwritable.
+    public func stablePhoneId() -> String? {
         lock.lock(); defer { lock.unlock() }
         if let cachedPhoneId { return cachedPhoneId }
         switch secrets.getResult(Account.phone) {
@@ -29,22 +30,22 @@ public final class Vault: @unchecked Sendable {
                 cachedPhoneId = id
                 return id
             }
-            // Stored value is malformed; replace and cache only if persistence succeeds.
             let id = Bytes.newId()
-            if (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil {
-                cachedPhoneId = id
-            }
+            guard (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil else { return nil }
+            cachedPhoneId = id
             return id
         case .notFound:
             let id = Bytes.newId()
-            if (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil {
-                cachedPhoneId = id
-            }
+            guard (try? secrets.set(Data(id.utf8), for: Account.phone)) != nil else { return nil }
+            cachedPhoneId = id
             return id
         case .failed:
-            // Do not overwrite Keychain or permanently pin a fallback ID on a transient Keychain error.
-            return Bytes.newId()
+            return nil
         }
+    }
+
+    public func phoneId() -> String {
+        stablePhoneId() ?? Bytes.newId()
     }
 
     // MARK: broker

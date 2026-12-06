@@ -292,6 +292,7 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
         if intent != super::handoff::Intent::ReplaceOwnBinary {
             return code;
         }
+        prepare_recovery_for_replacement();
         let replacement = super::handoff::replace(&lock, background);
         #[cfg(unix)]
         if replacement != 0 {
@@ -300,6 +301,42 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
             continue;
         }
         return replacement;
+    }
+}
+
+/// If a drained replacement targets a v5 binary (`maxSchema == 5`), transactionally downgrade the
+/// v6 recovery database under the daemon lock before launching the older binary.
+fn prepare_recovery_for_replacement() {
+    let Ok(target) = crate::executable::launch_path() else {
+        return;
+    };
+    let mut command = std::process::Command::new(target);
+    crate::development::clear_client_context(&mut command);
+    let Ok(output) = command
+        .arg("--recovery-capabilities")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let Ok(caps) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return;
+    };
+    if caps["maxSchema"].as_u64() == Some(5) {
+        let db = crate::paths::config_dir().join("state/requests.sqlite3");
+        if db.exists() {
+            if let Err(error) = super::recovery::Store::downgrade_v6_to_v5(&db) {
+                log(&format!(
+                    "failed to downgrade recovery database for v5 replacement: {error}"
+                ));
+            } else {
+                log("downgraded recovery database from schema 6 to 5 for v5 replacement");
+            }
+        }
     }
 }
 

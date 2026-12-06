@@ -472,7 +472,12 @@ public actor PhoneEngine: RemoteBackend {
         if via != .tcp, via.rawValue != active.lastTransport {
             rememberTransport(via.rawValue)
         }
-        let phoneId = vault.phoneId()
+        guard let phoneId = vault.stablePhoneId() else {
+            broker.disconnect()
+            resetConnectionState()
+            scheduleReconnect(reason: "keychain")
+            return
+        }
         var topics = [
             Wire.topicDown(user: active.username, phoneId: phoneId),
             Wire.topicPresenceFilter(user: active.username),

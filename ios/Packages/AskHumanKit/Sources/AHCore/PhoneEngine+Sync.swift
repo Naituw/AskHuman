@@ -270,6 +270,7 @@ extension PhoneEngine {
         macs[macId] = nil
         historyRevision += 1
         if macs.isEmpty, pairingFlow == nil {
+            flushTrafficLedgerToDisk()
             broker.disconnect()
             resetConnectionState()
             phase = .idle
