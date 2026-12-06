@@ -1,0 +1,30 @@
+# Architecture Invariants
+
+Cross-module invariants that cannot be inferred from a single file or enforced purely by static lints:
+
+## Process & IPC topology
+- Single binary (`AskHuman`) switches roles: short-lived CLI, one headless per-user Daemon, one Popup Host, and one GUI Host.
+- CLI `stdout` is strictly structured result blocks; all diagnostics go to `stderr`.
+- Coordinator accepts only the first terminal answer per request, cancels all other channels, and records history at that single convergence point.
+- Daemon `Status`, tray, and shutdown must never block waiting on IM/iOS channel connection slots.
+
+## Keychain & state boundaries
+- Non-secret paths (language, theme, read-only status/list/help commands, window creation) MUST call `AppConfig::load_without_secrets()` — never `AppConfig::load()`, which touches macOS Keychain.
+- Read-only CLI commands like `AskHuman away status` read `~/.askhuman/state/away.json` directly without starting the Daemon or accessing Keychain.
+- `ASKHUMAN_HOME` isolates daemon/state/config paths but does NOT isolate user-level Agent files (`~/.cursor/`, `~/.codex/`, `~/.claude/`); never `export ASKHUMAN_HOME` in a persistent shell.
+
+## Away / mute safety
+- Agents must never disable away mode: `AskHuman away off` is refused when invoked inside an Agent session.
+- Stop, permission, and `AskUserQuestion` hooks read `state/away.json` directly (no IPC) and fail open if missing or unreadable.
+- `AwayEngine` state persistence uses atomic writes and must remain backward-compatible with older `state/away.json` files lacking newly added optional fields.
+
+## iOS & relay security
+- End-to-end encrypted between Mac Gateway and iOS App; MQTT broker and push relay see only ciphertext, and Mac never holds APNs keys.
+- Production push relay (`askhuman-relay`) enforces per-instance concurrency 8 and 256 MB reserved quota (16 concurrent slots); never expose `Environment`/`Variables` or call `GetFunctionAddress`, and never set quota to 128 MB.
+- Cross-language wire fixtures live in `ios/Fixtures/wire-v1/`, `ios/Fixtures/multiplex-v1/`, and `todo-sync-helper/Fixtures/rpc-v1/`; update fixtures before changing wire types and run both Rust and Swift tests.
+
+## Common verification commands
+- Frontend & script lints/tests: `pnpm run typecheck && pnpm test`
+- Rust tests & clippy: `cargo test --manifest-path src-tauri/Cargo.toml` / `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
+- Relay tests: `cd relay && npm test` and `node --test scripts/relay-release-*.node-test.mjs`
+- iOS Swift package tests: `cd ios/Packages/AskHumanKit && swift test`
