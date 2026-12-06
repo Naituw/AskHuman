@@ -44,20 +44,19 @@ function heightFromScrollHeight(
   return Math.max(minHeight, scrollHeight + borderHeight);
 }
 
-function measureTextareaContentHeight(
-  textarea: HTMLTextAreaElement,
-  style: CSSStyleDeclaration
-): number {
-  const mirror = textarea.cloneNode(false) as HTMLTextAreaElement;
-  mirror.value = textarea.value;
-  mirror.removeAttribute("id");
-  mirror.removeAttribute("name");
-  mirror.setAttribute("aria-hidden", "true");
-  mirror.tabIndex = -1;
+// Reuse one cached mirror element and style signature instead of cloning the textarea
+// and copying 27 computed styles on every shrink/wrap keystroke. Keep it detached between
+// measurements so no stray hidden textarea remains in document.body.
+let sharedMirror: HTMLTextAreaElement | null = null;
+let lastMirrorSource: WeakRef<HTMLTextAreaElement> | null = null;
+let lastMirrorSignature = "";
 
-  for (const property of MIRROR_STYLE_PROPERTIES) {
-    mirror.style[property] = style[property];
-  }
+function getSharedMirror(): HTMLTextAreaElement {
+  if (sharedMirror) return sharedMirror;
+  const mirror = document.createElement("textarea");
+  mirror.setAttribute("aria-hidden", "true");
+  mirror.setAttribute("data-autosize-mirror", "true");
+  mirror.tabIndex = -1;
   mirror.style.position = "fixed";
   mirror.style.top = "-10000px";
   mirror.style.left = "0";
@@ -69,7 +68,25 @@ function measureTextareaContentHeight(
   mirror.style.pointerEvents = "none";
   mirror.style.transition = "none";
   mirror.style.resize = "none";
+  sharedMirror = mirror;
+  return mirror;
+}
 
+function measureTextareaContentHeight(
+  textarea: HTMLTextAreaElement,
+  style: CSSStyleDeclaration
+): number {
+  const mirror = getSharedMirror();
+  const signature = `${style.width}|${style.fontSize}|${style.fontFamily}|${style.lineHeight}|${style.paddingLeft}|${style.paddingRight}|${style.boxSizing}`;
+  const sameSource = lastMirrorSource?.deref() === textarea;
+  if (!sameSource || signature !== lastMirrorSignature) {
+    for (const property of MIRROR_STYLE_PROPERTIES) {
+      mirror.style[property] = style[property];
+    }
+    lastMirrorSource = typeof WeakRef !== "undefined" ? new WeakRef(textarea) : null;
+    lastMirrorSignature = signature;
+  }
+  mirror.value = textarea.value;
   document.body.appendChild(mirror);
   const measured = heightFromScrollHeight(mirror.scrollHeight, style);
   mirror.remove();

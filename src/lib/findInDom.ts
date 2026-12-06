@@ -134,11 +134,16 @@ export function clearFindMarks(root: ParentNode): void {
   }
 
   const marks = root.querySelectorAll(`[${MARK_ATTR}]:not([${ATOMIC_PROXY_ATTR}])`);
+  const parents = new Set<Node>();
   for (const mark of Array.from(marks)) {
     const parent = mark.parentNode;
     if (!parent) continue;
     while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
     parent.removeChild(mark);
+    parents.add(parent);
+  }
+  // Normalize each affected parent once instead of per mark (O(M) instead of O(M^2)).
+  for (const parent of parents) {
     parent.normalize();
   }
 }

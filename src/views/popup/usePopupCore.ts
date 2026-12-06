@@ -1,4 +1,5 @@
 import { inboxDropPoint } from "./inboxCoordinates";
+import { acquireSharedClock } from "./sharedClock";
 // 弹窗核心域：请求/确认状态、按题作答、纵向/顺序导航、键盘快捷键、初始化与生命周期。
 // 语音 / 附件 / 自更新三个子域拆在 useSpeech / useAttachments / useUpdateState，由此处接线。
 // 各 UI 区块子组件经 providePopupContext 注入本上下文（见 context.ts）。
@@ -394,7 +395,17 @@ export function usePopupCore(scope?: PopupScope) {
     part: "anchor" | "home"
   ) {
     const old = refs[i];
-    if (old && old !== el) composerResizeObserver?.unobserve(old);
+    if (old === el) {
+      // Skip DOM writes and forced reflow on repeated Vue patches once an element's height is known.
+      if (!el || dockedComposerQ.value === i) return;
+      const known = part === "anchor" ? composerInlineHeights[i] : composerHomeHeights[i];
+      if ((known ?? 0) > 0) return;
+      const height = el.getBoundingClientRect().height;
+      if (part === "anchor") composerInlineHeights[i] = height;
+      else composerHomeHeights[i] = height;
+      return;
+    }
+    if (old) composerResizeObserver?.unobserve(old);
     refs[i] = el;
     if (!el) return;
     el.dataset.composerIndex = String(i);
@@ -500,6 +511,19 @@ export function usePopupCore(scope?: PopupScope) {
     });
   }
 
+  const dockedMaxHeightCache = new WeakMap<HTMLTextAreaElement, number>();
+  function readDockedTextareaMaxHeight(textarea: HTMLTextAreaElement | null): number {
+    if (!textarea) return DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT;
+    const cached = dockedMaxHeightCache.get(textarea);
+    if (cached !== undefined) return cached;
+    const parsed = Number.parseFloat(
+      getComputedStyle(textarea).getPropertyValue("--composer-docked-textarea-max-height")
+    );
+    const value = Number.isFinite(parsed) ? parsed : DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT;
+    dockedMaxHeightCache.set(textarea, value);
+    return value;
+  }
+
   function composerGeometry(i: number): ComposerDockGeometry | null {
     const root = contentRef.value;
     const anchor = composerAnchorRefs.value[i];
@@ -518,18 +542,7 @@ export function usePopupCore(scope?: PopupScope) {
       dockedComposerQ.value === i
         ? 0
         : textarea?.getBoundingClientRect().height ?? 0;
-    const configuredDockedTextareaMaxHeight = textarea
-      ? Number.parseFloat(
-          getComputedStyle(textarea).getPropertyValue(
-            "--composer-docked-textarea-max-height"
-          )
-        )
-      : Number.NaN;
-    const dockedTextareaMaxHeight = Number.isFinite(
-      configuredDockedTextareaMaxHeight
-    )
-      ? configuredDockedTextareaMaxHeight
-      : DEFAULT_DOCKED_TEXTAREA_MAX_HEIGHT;
+    const dockedTextareaMaxHeight = readDockedTextareaMaxHeight(textarea);
     const liveDockedHomeHeight =
       dockedComposerQ.value === i
         ? composerHomeRefs.value[i]?.getBoundingClientRect().height ?? 0
@@ -1220,8 +1233,8 @@ export function usePopupCore(scope?: PopupScope) {
   // 弹窗头部时间：提问创建时刻（epoch ms，daemon 上送；冷/单进程为弹窗构造时刻）。0/缺失=不显示。
   const createdAtMs = ref(0);
   // 每秒 tick，让相对时间随停留时长自动走字（与请求内容解耦）。
-  const nowMs = ref(Date.now());
-  let timeTicker: number | undefined;
+  const sharedClock = acquireSharedClock();
+  const nowMs = sharedClock.nowMs;
   // 相对时间：满一天改绝对时间（Q2 甲）。<5s 刚刚 / <60s N 秒前 / <60min N 分钟前 / <24h N 小时前。
   const popupTimeRel = computed(() => {
     const created = createdAtMs.value;
@@ -1725,7 +1738,15 @@ export function usePopupCore(scope?: PopupScope) {
     nextTick(() => autoGrow(i));
   }
   function onComposerInput(i: number, event: Event) {
-    activateComposer(i);
+    // Avoid re-running full composerGeometry layout on every keystroke when already active inline.
+    if (
+      composerOwnerQ.value !== i ||
+      !ownerManuallyActivated.value ||
+      !ownerSeenInline.value ||
+      dockedComposerQ.value !== null
+    ) {
+      activateComposer(i);
+    }
     autoGrow(i, inputMayShrinkTextarea(event));
   }
   function onComposerMouseDown(i: number) {
@@ -2992,7 +3013,6 @@ export function usePopupCore(scope?: PopupScope) {
     todoChosenIds.value = [];
     todoChosenSnapshots.value = {};
     attach.loadThumbs();
-    attach.loadDragIcons();
     // 纵向模式（实验开关开 且 多题）：不自动聚焦、保持全部折叠、建哨兵观察。
     // 否则（单题 / 旧版顺序模式）：聚焦当前题输入框 + 校正高度。
     const vertical = verticalEnabled.value && n > 1;
@@ -3061,25 +3081,29 @@ export function usePopupCore(scope?: PopupScope) {
   }
 
   onMounted(async () => {
-    // 头部相对时间每秒走字（开销极小；无 createdAt 时 computed 返回空，不渲染）。
-    timeTicker = window.setInterval(() => {
-      nowMs.value = Date.now();
-    }, 1000);
     // 同步窗口监听（开销极小）：放最前，保证粘贴 / 快捷键 / Esc 从首帧即可用。
     window.addEventListener("paste", onPaste);
     window.addEventListener("keydown", onKeydown);
     window.addEventListener("keyup", onKeyup);
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("mouseup", speech.onDocMouseUp);
-    // 方案6：预热弹窗领用唤醒事件——尽早注册以免漏接（冷路径不会收到，无害）。
-    // Subscribe before taking the snapshot; enrichment can arrive while popup_init is pending.
-    unlistenSessionTitle = await listen<{ requestId: string; title: string }>("popup-session-title", ({ payload }) => {
-      const id = scope?.requestId ?? confirmRequest.value?.id ?? request.value?.id;
-      if (disposed || (id && payload.requestId !== id) || !payload.title.trim()) return;
-      earlySessionTitle = payload;
-      if (interactionRendered) agentSessionTitle.value = payload.title;
-    });
-    if (!scope) unlistenShow = await listen("popup-show", () => { void adopt(); });
+    // Register pre-init listeners concurrently to avoid sequential IPC roundtrips before popupInit.
+    const [offTitle, offShow] = await Promise.all([
+      listen<{ requestId: string; title: string }>("popup-session-title", ({ payload }) => {
+        const id = scope?.requestId ?? confirmRequest.value?.id ?? request.value?.id;
+        if (disposed || (id && payload.requestId !== id) || !payload.title.trim()) return;
+        earlySessionTitle = payload;
+        if (interactionRendered) agentSessionTitle.value = payload.title;
+      }),
+      scope ? Promise.resolve(null) : listen("popup-show", () => { void adopt(); }),
+    ]);
+    unlistenSessionTitle = offTitle;
+    unlistenShow = offShow;
+    if (disposed) {
+      unlistenSessionTitle?.();
+      unlistenShow?.();
+      return;
+    }
     // 关键路径：第一步即取请求内容并渲染，尽快上屏；其余初始化全部移到渲染之后（见 initAfterPaint）。
     try {
       const init = await popupInit(scope?.requestId);
@@ -3109,161 +3133,181 @@ export function usePopupCore(scope?: PopupScope) {
   // 放此处是为了不阻塞弹窗首屏（原先这些 await 串在 popupInit 之前，正是「加载中」停留的来源）。
   async function initAfterPaint(init: PopupInit) {
     if (disposed) return;
-    // Any process may update todos.json while the question stays open. The popup host watches
-    // the file and emits this event to refresh the ordinary todo section or whats-next options.
-    if (!isRemote.value) {
-      unlistenTodos = await listen("todos-updated", () => {
-        void loadTodos();
-      });
-    } else {
-      unlistenBodyState = await listen<{ requestId: string; status: "loading" | "ready" | "failed"; error?: string | null }>(
-        "popup-body-state",
-        ({ payload }) => {
-          const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
-          if (disposed || !id || payload.requestId !== id) return;
-          remoteBodyState.value = payload.status;
-          remoteBodyError.value = payload.error ?? null;
-        },
-      );
-    }
     void loadTodos();
-    await attach.initAttachmentPreviewListeners();
-    unlistenNativePreview = await listen<{ requestId: string; index: number; key: string; metaKey: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; selection?: string }>("popup-preview-native-key", event => {
-      if (!acceptsInput()) return;
-      const key = event.payload;
-      if (key.requestId !== request.value?.id || key.index !== attach.previewIndex.value
-          || attach.previewContent.value?.kind !== "native" || showCancelConfirm.value || showConfirmCloseWarning.value) return;
-      find.value.noteFindRegion("attachment");
-      if (key.key === "interaction") return;
-      if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) {
-        find.value.openFind(true, "attachment", key.selection);
-      } else {
-        const keydown = new KeyboardEvent("keydown", { key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true });
-        if (scope?.group?.onPage.value) scope.group.routeNativeKey(keydown);
-        else onKeydown(keydown);
-      }
-      // Native responders do not deliver the matching DOM keyup event.
-      cmdHeld.value = false;
-    });
-    // An inbox page owns the window's drag events (useInboxDrop) and hands the files to this request's receiver.
-    if (!routedByPage) unlistenDrop = await getCurrentWebview().onDragDropEvent((event) => {
-      const payload = event.payload;
-      const refused = !acceptsInput();
-      // 拖出自家附件时不接管（那是往外拖，不是往里放）。
-      const draggingOut = attach.draggingOut.value;
-      if (payload.type === "enter" || payload.type === "over") {
-        dragLog.seen(payload.type, payload.type === "enter" ? payload.paths : undefined,
-          draggingOut ? { outcome: "own_drag_out" } : refused ? { outcome: "busy" } : {});
-      } else if (payload.type === "leave") dragLog.left();
-      if (refused) {
-        if (payload.type === "drop") { dragLog.end(); ignoreDrop("busy", payload.paths); }
-        return;
-      }
-      if (draggingOut) {
-        if (payload.type === "drop") {
-          attach.draggingOut.value = false;
-          dragLog.end();
-          dragLog.send({ action: "drop", paths: payload.paths, outcome: "own_drag_out" });
-        }
-        dropTargetQ.value = null;
-        return;
-      }
-      if (payload.type === "over" || payload.type === "drop") {
-        const pos = payload.position;
-        const point = scope?.layout?.value?.canvas
-          ? inboxDropPoint(pos?.x ?? 0, pos?.y ?? 0, scope.layout.value)
-          : [(pos?.x ?? 0) / window.devicePixelRatio, (pos?.y ?? 0) / window.devicePixelRatio];
-        const element = document.elementFromPoint(point[0], point[1]);
-        if (element?.closest(".attachment-preview, .attachment-preview-divider")) {
-          dropTargetQ.value = null;
-          if (payload.type === "drop") { dragLog.end(); ignoreDrop("on_preview", payload.paths, "preview"); }
-          return;
-        }
-      }
-      if (payload.type === "over") {
-        const pos = payload.position;
-        // 纵向布局下高亮即将落入的那张卡，松手前就能看出附件会进哪一题。
-        dropTargetQ.value = verticalMode.value
-          ? questionAtPoint(pos?.x ?? 0, pos?.y ?? 0)
-          : null;
-        return;
-      }
-      const wasOver = dropTargetQ.value;
-      dropTargetQ.value = null;
-      if (payload.type !== "drop") return;
-      dragLog.end();
-      const pos = payload.position;
-      const qIndex = wasOver ?? questionAtPoint(pos?.x ?? 0, pos?.y ?? 0);
-      dropInto(payload.paths, qIndex, verticalMode.value ? "card" : "body")
-        .catch(() => dragLog.send({ action: "error" }));
-    });
-    if (disposed) unlistenDrop?.();
-    // 设置变更实时生效（同进程内设置窗口保存后广播 general 配置）。
-    unlistenSettings = await listen<{
-      theme?: ThemeMode;
-      language?: string;
-      speechLanguage?: string;
-      speechShortcut?: string;
-      popupSubmitKey?: "cmdEnter" | "enter";
-    }>("settings-updated", (e) => {
-      if (appearance) {
-        if (typeof e.payload.theme === "string") appearance.theme = e.payload.theme;
-        if (typeof e.payload.language === "string") appearance.language = e.payload.language;
-      }
-      // daemon 架构下由 Daemon 经 IPC 下发（独立 GUI Helper 进程）；单进程下由设置窗口同进程广播。
-      if (popupActive.value && typeof e.payload.theme === "string") {
-        applyTheme(e.payload.theme);
-      }
-      if (popupActive.value && typeof e.payload.language === "string") applyLanguage(e.payload.language);
-      if (typeof e.payload.speechLanguage === "string")
-        speech.speechLang.value = e.payload.speechLanguage || "auto";
-      if (typeof e.payload.speechShortcut === "string")
-        speech.speechShortcut.value = e.payload.speechShortcut;
-      if (
-        e.payload.popupSubmitKey === "enter" ||
-        e.payload.popupSubmitKey === "cmdEnter"
-      ) {
-        popupSubmitKey.value = e.payload.popupSubmitKey;
-      }
-    });
-    // 探测语音是否可用（macOS 26+）+ 订阅 speech-* 事件。
-    await speech.initSpeech();
-    // 版本自更新：拉初值 + 订阅实时变更。
-    await update.initUpdateState();
-    // 原生关闭按钮：后端阻止关闭并转发此事件 → 与 ⌘W 一致走二次确认。
-    if (!scope) unlistenCloseReq = await listen("popup-close-requested", () => {
-      if (isConfirm.value) requestConfirmClose();
-      else requestCancel();
-    });
-    // 托盘「待答」子菜单点击本弹窗：后端已聚焦窗口，这里播放边框闪烁。
-    unlistenFlash = await listen("popup-flash", () => {
-      if (popupActive.value) triggerFlash();
-    });
-    // 调用方 agent 信息（家族 + pid）由 daemon 从 caller_pid **异步** walk 得到（方案5/b），经
-    // `agent-resolved` 后推：先 pull 初值（规避事件早于监听的竞态），再监听实时升级。拿到 pid 才把 badge
-    // 升级成「可点 + ↗」（终端类型探测仍要跑进程链 ps，故也在此渲染后异步进行）。旧 daemon 可能随
-    // popup_init 直接带 pid → 一并处理。
-    // A Note's reply mode rides on the same push: listen before the pull, so a mode pushed while the pull is in flight
-    // (the card was activated) is never overwritten by the older value the pull returns.
     if (init.agentPid != null) {
       void applyAgentResolved(init.agentKind, init.agentPid, undefined);
     }
     let modePushed = false;
-    unlistenAgent = await listen<PushedAgent & { requestId?: string }>(
-      "agent-resolved",
-      (e) => {
-        if (scope && e.payload.requestId !== scope.requestId) return;
-        if (e.payload.replyMode !== undefined) {
-          modePushed = true;
-          updateNoteReplyMode(e.payload.replyMode);
+
+    // Register all post-paint listeners and secondary fetches concurrently instead of serially.
+    const [
+      offTodosOrBody,
+      ,
+      offNativePreview,
+      offDrop,
+      offSettings,
+      ,
+      ,
+      offCloseReq,
+      offFlash,
+      offAgent,
+      hint,
+    ] = await Promise.all([
+      !isRemote.value
+        ? listen("todos-updated", () => { void loadTodos(); })
+        : listen<{ requestId: string; status: "loading" | "ready" | "failed"; error?: string | null }>(
+            "popup-body-state",
+            ({ payload }) => {
+              const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
+              if (disposed || !id || payload.requestId !== id) return;
+              remoteBodyState.value = payload.status;
+              remoteBodyError.value = payload.error ?? null;
+            },
+          ),
+      attach.initAttachmentPreviewListeners(),
+      listen<{ requestId: string; index: number; key: string; metaKey: boolean; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; selection?: string }>("popup-preview-native-key", event => {
+        if (!acceptsInput()) return;
+        const key = event.payload;
+        if (key.requestId !== request.value?.id || key.index !== attach.previewIndex.value
+            || attach.previewContent.value?.kind !== "native" || showCancelConfirm.value || showConfirmCloseWarning.value) return;
+        find.value.noteFindRegion("attachment");
+        if (key.key === "interaction") return;
+        if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) {
+          find.value.openFind(true, "attachment", key.selection);
+        } else {
+          const keydown = new KeyboardEvent("keydown", { key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true });
+          if (scope?.group?.onPage.value) scope.group.routeNativeKey(keydown);
+          else onKeydown(keydown);
         }
-        void applyAgentResolved(
-          e.payload.kind,
-          e.payload.pid,
-          e.payload.launchId
-        );
-      },
-    );
+        // Native responders do not deliver the matching DOM keyup event.
+        cmdHeld.value = false;
+      }),
+      routedByPage
+        ? Promise.resolve(null)
+        : getCurrentWebview().onDragDropEvent((event) => {
+            const payload = event.payload;
+            const refused = !acceptsInput();
+            const draggingOut = attach.draggingOut.value;
+            if (payload.type === "enter" || payload.type === "over") {
+              dragLog.seen(payload.type, payload.type === "enter" ? payload.paths : undefined,
+                draggingOut ? { outcome: "own_drag_out" } : refused ? { outcome: "busy" } : {});
+            } else if (payload.type === "leave") dragLog.left();
+            if (refused) {
+              if (payload.type === "drop") { dragLog.end(); ignoreDrop("busy", payload.paths); }
+              return;
+            }
+            if (draggingOut) {
+              if (payload.type === "drop") {
+                attach.draggingOut.value = false;
+                dragLog.end();
+                dragLog.send({ action: "drop", paths: payload.paths, outcome: "own_drag_out" });
+              }
+              dropTargetQ.value = null;
+              return;
+            }
+            if (payload.type === "over" || payload.type === "drop") {
+              const pos = payload.position;
+              const point = scope?.layout?.value?.canvas
+                ? inboxDropPoint(pos?.x ?? 0, pos?.y ?? 0, scope.layout.value)
+                : [(pos?.x ?? 0) / window.devicePixelRatio, (pos?.y ?? 0) / window.devicePixelRatio];
+              const element = document.elementFromPoint(point[0], point[1]);
+              if (element?.closest(".attachment-preview, .attachment-preview-divider")) {
+                dropTargetQ.value = null;
+                if (payload.type === "drop") { dragLog.end(); ignoreDrop("on_preview", payload.paths, "preview"); }
+                return;
+              }
+            }
+            if (payload.type === "over") {
+              const pos = payload.position;
+              dropTargetQ.value = verticalMode.value
+                ? questionAtPoint(pos?.x ?? 0, pos?.y ?? 0)
+                : null;
+              return;
+            }
+            const wasOver = dropTargetQ.value;
+            dropTargetQ.value = null;
+            if (payload.type !== "drop") return;
+            dragLog.end();
+            const pos = payload.position;
+            const qIndex = wasOver ?? questionAtPoint(pos?.x ?? 0, pos?.y ?? 0);
+            dropInto(payload.paths, qIndex, verticalMode.value ? "card" : "body")
+              .catch(() => dragLog.send({ action: "error" }));
+          }),
+      listen<{
+        theme?: ThemeMode;
+        language?: string;
+        speechLanguage?: string;
+        speechShortcut?: string;
+        popupSubmitKey?: "cmdEnter" | "enter";
+      }>("settings-updated", (e) => {
+        if (appearance) {
+          if (typeof e.payload.theme === "string") appearance.theme = e.payload.theme;
+          if (typeof e.payload.language === "string") appearance.language = e.payload.language;
+        }
+        if (popupActive.value && typeof e.payload.theme === "string") {
+          applyTheme(e.payload.theme);
+        }
+        if (popupActive.value && typeof e.payload.language === "string") applyLanguage(e.payload.language);
+        if (typeof e.payload.speechLanguage === "string")
+          speech.speechLang.value = e.payload.speechLanguage || "auto";
+        if (typeof e.payload.speechShortcut === "string")
+          speech.speechShortcut.value = e.payload.speechShortcut;
+        if (
+          e.payload.popupSubmitKey === "enter" ||
+          e.payload.popupSubmitKey === "cmdEnter"
+        ) {
+          popupSubmitKey.value = e.payload.popupSubmitKey;
+        }
+      }),
+      speech.initSpeech(),
+      update.initUpdateState(),
+      scope
+        ? Promise.resolve(null)
+        : listen("popup-close-requested", () => {
+            if (isConfirm.value) requestConfirmClose();
+            else requestCancel();
+          }),
+      listen("popup-flash", () => {
+        if (popupActive.value) triggerFlash();
+      }),
+      listen<PushedAgent & { requestId?: string }>(
+        "agent-resolved",
+        (e) => {
+          if (scope && e.payload.requestId !== scope.requestId) return;
+          if (e.payload.replyMode !== undefined) {
+            modePushed = true;
+            updateNoteReplyMode(e.payload.replyMode);
+          }
+          void applyAgentResolved(
+            e.payload.kind,
+            e.payload.pid,
+            e.payload.launchId
+          );
+        },
+      ),
+      popupSetupHint().catch(() => null),
+    ]);
+    if (!isRemote.value) unlistenTodos = offTodosOrBody;
+    else unlistenBodyState = offTodosOrBody;
+    unlistenNativePreview = offNativePreview;
+    unlistenDrop = offDrop;
+    unlistenSettings = offSettings;
+    unlistenCloseReq = offCloseReq;
+    unlistenFlash = offFlash;
+    unlistenAgent = offAgent;
+    if (disposed) {
+      unlistenTodos?.();
+      unlistenBodyState?.();
+      unlistenNativePreview?.();
+      unlistenDrop?.();
+      unlistenSettings?.();
+      unlistenCloseReq?.();
+      unlistenFlash?.();
+      unlistenAgent?.();
+      return;
+    }
+    if (hint !== null) setupHint.value = hint;
+    // Pull initial agent info after agent-resolved listener is active so a pushed mode is never overwritten.
     try {
       const r = await popupAgentResolved(scope?.requestId);
       if (!modePushed && r.replyMode !== undefined) updateNoteReplyMode(r.replyMode);
@@ -3271,13 +3315,7 @@ export function usePopupCore(scope?: PopupScope) {
         void applyAgentResolved(r.kind, r.pid, r.launchId);
       }
     } catch {
-      /* 无 daemon / 单进程回退：忽略 */
-    }
-    // 设置向导提示条：渠道域未决（没有渠道启用且未被关闭过）时，页脚上方显示一次性提示。
-    try {
-      setupHint.value = await popupSetupHint();
-    } catch {
-      /* 旧后端无此命令：忽略 */
+      /* Ignore when no daemon is running. */
     }
   }
 
@@ -3327,7 +3365,7 @@ export function usePopupCore(scope?: PopupScope) {
     unlistenShow?.();
     unlistenNativePreview?.();
     unlistenBodyState?.();
-    if (timeTicker) window.clearInterval(timeTicker);
+    sharedClock.release();
     if (flashTimer) window.clearTimeout(flashTimer);
     if (copiedTimer) window.clearTimeout(copiedTimer);
     if (dropNoticeTimer) clearTimeout(dropNoticeTimer);

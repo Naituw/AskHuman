@@ -253,15 +253,29 @@ export function useAttachments(deps: {
   }
   async function loadThumbs() {
     let budget = 0;
-    for (const [index, file] of attachments.value.entries()) {
-      if (disposed || budget >= 8 * 1024 * 1024) break;
-      if (thumbs.value[file.path]) continue;
-      try {
-        const url = await invoke<string | null>("popup_preview_thumbnail", { requestId: deps.requestId.value, index });
-        if (disposed) break;
-        if (url && budget + url.length * 2 <= 8 * 1024 * 1024) { thumbs.value[file.path] = url; budget += url.length * 2; }
-      } catch { /* Keep the generic icon. */ }
-    }
+    const pending = attachments.value
+      .map((file, index) => ({ file, index }))
+      .filter(({ file }) => !thumbs.value[file.path]);
+    if (!pending.length) return;
+    // Fetch thumbnails with bounded concurrency (4) instead of a serial IPC waterfall.
+    const concurrency = Math.min(4, pending.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pending.length) {
+        if (disposed || budget >= 8 * 1024 * 1024) return;
+        const { file, index } = pending[cursor++];
+        if (thumbs.value[file.path]) continue;
+        try {
+          const url = await invoke<string | null>("popup_preview_thumbnail", { requestId: deps.requestId.value, index });
+          if (disposed) return;
+          if (url && budget + url.length * 2 <= 8 * 1024 * 1024) {
+            thumbs.value[file.path] = url;
+            budget += url.length * 2;
+          }
+        } catch { /* Keep the generic icon. */ }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
   }
   async function loadDragIcons() {
     if (deps.remote?.value) return;
@@ -285,26 +299,34 @@ export function useAttachments(deps: {
     if (index !== null) return invoke<void>("popup_preview_reveal", { requestId: deps.requestId.value, index });
   }
   async function initAttachmentPreviewListeners() {
-    await preview.initPreviewLayout();
-    const off = await listen<{ requestId: string; index: number }>("popup-preview-show", e => {
-      if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) showQuestionPreview(e.payload.index);
-    });
-    if (disposed) off(); else menuListener = off;
-    const copyOff = await listen<{ requestId: string; index: number }>("popup-preview-copy-path", e => {
-      const file = fileAt(e.payload.index);
-      if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && file)
-        void navigator.clipboard.writeText(file.path).catch(() => {});
-    });
-    if (disposed) copyOff(); else { const previous = menuListener; menuListener = () => { previous?.(); copyOff(); }; }
-    const errorOff = await listen<{ requestId: string; index: number }>("popup-preview-action-failed", e => {
-      if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && e.payload.index === selectedFile.value)
-        previewActionError.value = true;
-    });
-    if (disposed) errorOff(); else { const previous = menuListener; menuListener = () => { previous?.(); errorOff(); }; }
-    const browserOff = await listen<{ requestId: string; index: number }>("popup-preview-open-browser", e => {
-      if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) void openBrowser(e.payload.index);
-    });
-    if (disposed) browserOff(); else { const previous = menuListener; menuListener = () => { previous?.(); browserOff(); }; }
+    const [, off, copyOff, errorOff, browserOff] = await Promise.all([
+      preview.initPreviewLayout(),
+      listen<{ requestId: string; index: number }>("popup-preview-show", e => {
+        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) showQuestionPreview(e.payload.index);
+      }),
+      listen<{ requestId: string; index: number }>("popup-preview-copy-path", e => {
+        const file = fileAt(e.payload.index);
+        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && file)
+          void navigator.clipboard.writeText(file.path).catch(() => {});
+      }),
+      listen<{ requestId: string; index: number }>("popup-preview-action-failed", e => {
+        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && e.payload.index === selectedFile.value)
+          previewActionError.value = true;
+      }),
+      listen<{ requestId: string; index: number }>("popup-preview-open-browser", e => {
+        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) void openBrowser(e.payload.index);
+      }),
+    ]);
+    const offs = [off, copyOff, errorOff, browserOff];
+    if (disposed) {
+      offs.forEach(fn => fn());
+    } else {
+      const previous = menuListener;
+      menuListener = () => {
+        previous?.();
+        offs.forEach(fn => fn());
+      };
+    }
   }
   const stopRequest = watch(deps.requestId, () => {
     if (isReplyPreview.value || isInlineBlockPreview.value) preview.stopPreview(true);
@@ -326,6 +348,12 @@ export function useAttachments(deps: {
     }
     if (missing.value.has(file.path)) { refuseDrag(file); return; }
     draggingOut.value = true;
+    // Warm drag icon cache lazily in the background without blocking startDrag or draggingOut.
+    if (!dragIcons.value[file.path]) {
+      void fileIconDataUrl(file.path)
+        .then(icon => { if (!disposed) dragIcons.value[file.path] = icon; })
+        .catch(() => { /* Use the valid PNG fallback. */ });
+    }
     startDrag({ item: [file.path], icon: dragIcons.value[file.path] || FALLBACK_ICON }, () => {
       suppressClickUntil = Date.now() + 300;
       setTimeout(() => (draggingOut.value = false), 300);

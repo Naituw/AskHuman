@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { popupAgentInfo, popupProjectInfo, popupOpenTerminal } from "../../lib/ipc";
 import type { PopupAgentInfo, PopupProjectInfo } from "../../lib/types";
@@ -119,25 +119,51 @@ const contextText = computed(() => {
   return ctx ? t("sourceInfo.contextValue", { n: Math.round(ctx.remainingPercent), used: tokens(ctx.usedTokens), total: tokens(ctx.windowTokens) }) : "";
 });
 const reported = computed(() => agent.value?.reportedAt ? new Date(agent.value.reportedAt*1000).toLocaleString() : "");
+let openListenersAttached = false;
+function setOpenListeners(attached: boolean) {
+  if (attached === openListenersAttached) return;
+  openListenersAttached = attached;
+  if (attached) {
+    if (typeof ResizeObserver !== "undefined") {
+      layoutObserver = new ResizeObserver(position);
+      const main = trigger()?.closest(".popup-main");
+      if (main) layoutObserver.observe(main);
+    }
+    window.addEventListener("popup-source-open", otherOpen);
+    window.addEventListener("resize", position);
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", hidden);
+  } else {
+    layoutObserver?.disconnect();
+    layoutObserver = undefined;
+    window.removeEventListener("popup-source-open", otherOpen);
+    window.removeEventListener("resize", position);
+    window.removeEventListener("blur", blur);
+    document.removeEventListener("visibilitychange", hidden);
+  }
+}
+
+let activeListenersAttached = false;
+function setActiveListeners(attached: boolean) {
+  if (attached === activeListenersAttached) return;
+  activeListenersAttached = attached;
+  if (attached) {
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("pointerdown", outside, true);
+  } else {
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("pointerdown", outside, true);
+  }
+}
+
+watch(open, value => setOpenListeners(value));
+watch(() => props.active && props.enabled, value => setActiveListeners(value), { immediate: true });
 watch(() => props.active, active => { if (!active) close(); });
 watch(() => props.requestId, () => { close(); agent.value=null;git.value=null;loadedAt=0; });
-onMounted(() => {
-  if (typeof ResizeObserver !== "undefined") {
-    layoutObserver = new ResizeObserver(position);
-    const main = trigger()?.closest(".popup-main");
-    if (main) layoutObserver.observe(main);
-  }
-  window.addEventListener("popup-source-open",otherOpen);
-  window.addEventListener("keydown",key,true); window.addEventListener("pointerdown",outside,true);
-  window.addEventListener("resize",position); window.addEventListener("blur",blur);
-  document.addEventListener("visibilitychange",hidden);
-});
 onBeforeUnmount(() => {
-  disposed=true; close(); clearTimeout(copiedTimer); layoutObserver?.disconnect();
-  window.removeEventListener("popup-source-open",otherOpen);
-  window.removeEventListener("keydown",key,true); window.removeEventListener("pointerdown",outside,true);
-  window.removeEventListener("resize",position); window.removeEventListener("blur",blur);
-  document.removeEventListener("visibilitychange",hidden);
+  disposed=true; close(); clearTimeout(copiedTimer);
+  setOpenListeners(false);
+  setActiveListeners(false);
 });
 </script>
 

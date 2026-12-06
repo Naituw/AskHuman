@@ -97,6 +97,25 @@ describe("applyFindMarks / clearFindMarks", () => {
     expect(root.textContent).toBe("hello world hello");
   });
 
+  it("normalizes each parent at most once when clearing many marks", () => {
+    const root = document.createElement("div");
+    const p = document.createElement("p");
+    p.textContent = "a a a a a a";
+    root.appendChild(p);
+    const marks = applyFindMarks(root, "a", false);
+    expect(marks).toHaveLength(6);
+
+    let normalizeCalls = 0;
+    const orig = p.normalize.bind(p);
+    p.normalize = () => {
+      normalizeCalls += 1;
+      orig();
+    };
+    clearFindMarks(root);
+    expect(normalizeCalls).toBe(1);
+    expect(p.textContent).toBe("a a a a a a");
+  });
+
   it("skips textarea content", () => {
     const root = document.createElement("div");
     root.innerHTML = `<p>visible needle</p><textarea>needle</textarea>`;

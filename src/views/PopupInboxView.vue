@@ -497,11 +497,9 @@ let carrying = false;
 const droppable = computed<Set<string>>(() => new Set(requests.value
   .filter(r => acceptsFiles(r) && !terminals.has(r.requestId) && r.requestId !== drop.source.value)
   .map(r => r.requestId)));
-function droppableRows() {
-  return new Set(projection.value.projects.flatMap(project => project.rows
-    .filter(row => droppable.value.has(pageController.dropMember(row.representativeId)))
-    .map(row => row.representativeId)));
-}
+const droppableRows = computed<ReadonlySet<string>>(() => new Set(projection.value.projects.flatMap(project => project.rows
+  .filter(row => droppable.value.has(pageController.dropMember(row.representativeId)))
+  .map(row => row.representativeId))));
 /** The request one of whose own attachments is being dragged out of the window, if any. */
 function draggingOutOf(): string | null {
   for (const [id, receiver] of receivers) if (receiver.draggingOut()) return id;
@@ -1553,11 +1551,11 @@ function answerShown(visit: InboxVisit) {
     && !loadingInitialSnapshot.value && !shifting.value && !panePhase(visit.key) && motion.value?.phase !== "prepare";
 }
 // The project group that folds away with the request that just ended (its last one), if any.
-function collapsingGroup() {
+const collapsingGroup = computed<string | null>(() => {
   const path = motion.value?.group;
   if (!path || motion.value!.reduced || motion.value!.phase === "waiting") return null;
   return requests.value.some(r => r.project === path && !terminals.has(r.requestId)) ? null : path;
-}
+});
 function consequences(items: PopupInboxRequest[]) {
   const parts = (["ask", "permission", "stop", "note"] as const).map(kind => {
     const n = items.filter(r => inboxKind(r) === kind).length;
@@ -1765,95 +1763,103 @@ function beginResize(event: PointerEvent) {
 onMounted(async () => {
   window.addEventListener("keydown", keydown, true);
   document.addEventListener("visibilitychange", flushArrivals);
-  listeners.push(await listen("popup-inbox-presented", () => { hostPresented = true; void nextTick(flushArrivals); }));
-  listeners.push(await listen<{ requestId: string; title: string }>("popup-session-title", event => {
-    const { requestId, title } = event.payload;
-    if (terminals.has(requestId) || !title.trim()) return;
-    // Keep enrichment that arrives while init or another request's layout is still pending.
-    sessionTitles.set(requestId, title);
-    const request = requests.value.find(request => request.requestId === requestId);
-    if (request) request.agentSessionTitle = title;
-  }));
-  listeners.push(await listen<{ requestId: string; status: string; show?: PopupInboxRequest | null }>("popup-body-state", event => {
-    const { requestId, status, show } = event.payload;
-    if (terminals.has(requestId)) return;
-    const index = requests.value.findIndex(r => r.requestId === requestId);
-    if (index < 0) return;
-    if (show && status === "ready") {
-      if (requests.value[index].origin?.kind === "remote" && requests.value[index].origin.bodyState !== "ready") {
-        scopes.delete(requestId);
-      }
-      requests.value[index] = {
-        ...show,
-        agentSessionTitle: sessionTitles.get(requestId) ?? show.agentSessionTitle ?? requests.value[index].agentSessionTitle,
-      };
-    } else if (requests.value[index].origin?.kind === "remote") {
-      requests.value[index] = {
-        ...requests.value[index],
-        origin: { ...requests.value[index].origin, bodyState: status },
-      };
-    }
-  }));
-  listeners.push(await listen<PopupInboxRequest>("popup-inbox-show", event => {
-    const show = event.payload;
-    if (motion.value && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
-      append(show); earlyArrivals.add(show.requestId);
-      arriving.value.add(show.requestId);
-    }
-    void enqueue(() => add(show));
-  }));
-  listeners.push(await listen<{ requestId: string; winner: string; thisDesktopWon?: boolean; completion?: CompletionFeedback; keepDraft?: boolean }>("popup-inbox-terminal", event => {
-    const { requestId, completion, keepDraft, thisDesktopWon } = event.payload;
-    const winner = thisDesktopWon === undefined ? event.payload.winner
-      : thisDesktopWon ? "popup" : event.payload.winner === "popup" ? "remote" : event.payload.winner;
-    // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
-    if (keepDraft) keepDraftOf(requestId);
-    const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
-    if (batch && !batch.facts.has(requestId)) {
-      batch.facts.set(requestId, { winner, completion });
-      pageController.stopSpeech(requestId);
-      void enqueue(finishPage);
-    }
-    if (terminals.has(requestId)) return;
-    terminals.add(requestId); settleReady(requestId); cancelArrival(requestId);
-    if (motion.value?.incoming === requestId) {
-      motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
-    }
-    if (!batch) {
-      const cancel = pageCancel.value;
-      const kept = cancel?.phase === "confirming" && cancel.plan.id === requestId;
-      if (kept) closePageCancel(false);
-      const failedCancel = cancel?.phase === "partial" && cancel.failures.delete(requestId);
-      if (failedCancel) {
-        if (cancel.failures.size) pageCancel.value = { ...cancel };
-        else closePageCancel(false);
-      }
-      if (kept) void enqueue(async () => {
-        await terminal(requestId, winner, completion);
-        if (active.value !== null && batchVisible(cancel.plan)) restoreFocus(active.value);
-      });
-      else void enqueue(() => terminal(requestId, winner, failedCancel ? undefined : completion));
-    }
-  }));
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
   // before the answer is newer than it.
   let activityHeard = false;
-  listeners.push(await listen<boolean>("popup-app-active", event => { activityHeard = true; appActivity(!!event.payload); }));
+  // Register all inbox Tauri event listeners concurrently before fetching the initial snapshot.
+  const registered = await Promise.all([
+    listen("popup-inbox-presented", () => { hostPresented = true; void nextTick(flushArrivals); }),
+    listen<{ requestId: string; title: string }>("popup-session-title", event => {
+      const { requestId, title } = event.payload;
+      if (terminals.has(requestId) || !title.trim()) return;
+      // Keep enrichment that arrives while init or another request's layout is still pending.
+      sessionTitles.set(requestId, title);
+      const request = requests.value.find(request => request.requestId === requestId);
+      if (request) request.agentSessionTitle = title;
+    }),
+    listen<{ requestId: string; status: string; show?: PopupInboxRequest | null }>("popup-body-state", event => {
+      const { requestId, status, show } = event.payload;
+      if (terminals.has(requestId)) return;
+      const index = requests.value.findIndex(r => r.requestId === requestId);
+      if (index < 0) return;
+      if (show && status === "ready") {
+        if (requests.value[index].origin?.kind === "remote" && requests.value[index].origin.bodyState !== "ready") {
+          scopes.delete(requestId);
+        }
+        requests.value[index] = {
+          ...show,
+          agentSessionTitle: sessionTitles.get(requestId) ?? show.agentSessionTitle ?? requests.value[index].agentSessionTitle,
+        };
+      } else if (requests.value[index].origin?.kind === "remote") {
+        requests.value[index] = {
+          ...requests.value[index],
+          origin: { ...requests.value[index].origin, bodyState: status },
+        };
+      }
+    }),
+    listen<PopupInboxRequest>("popup-inbox-show", event => {
+      const show = event.payload;
+      if (motion.value && !terminals.has(show.requestId) && !requests.value.some(r => r.requestId === show.requestId)) {
+        append(show); earlyArrivals.add(show.requestId);
+        arriving.value.add(show.requestId);
+      }
+      void enqueue(() => add(show));
+    }),
+    listen<{ requestId: string; winner: string; thisDesktopWon?: boolean; completion?: CompletionFeedback; keepDraft?: boolean }>("popup-inbox-terminal", event => {
+      const { requestId, completion, keepDraft, thisDesktopWon } = event.payload;
+      const winner = thisDesktopWon === undefined ? event.payload.winner
+        : thisDesktopWon ? "popup" : event.payload.winner === "popup" ? "remote" : event.payload.winner;
+      // Before anything may drop the event: the host holds on until it is answered, even if only with nothing.
+      if (keepDraft) keepDraftOf(requestId);
+      const batch = paging.value && paging.value.kind !== "notes" && paging.value.ids.includes(requestId) ? paging.value : null;
+      if (batch && !batch.facts.has(requestId)) {
+        batch.facts.set(requestId, { winner, completion });
+        pageController.stopSpeech(requestId);
+        void enqueue(finishPage);
+      }
+      if (terminals.has(requestId)) return;
+      terminals.add(requestId); settleReady(requestId); cancelArrival(requestId);
+      if (motion.value?.incoming === requestId) {
+        motion.value.incoming = null; motion.value.incomingVisit = undefined; motion.value.phase = "prepare";
+      }
+      if (!batch) {
+        const cancel = pageCancel.value;
+        const kept = cancel?.phase === "confirming" && cancel.plan.id === requestId;
+        if (kept) closePageCancel(false);
+        const failedCancel = cancel?.phase === "partial" && cancel.failures.delete(requestId);
+        if (failedCancel) {
+          if (cancel.failures.size) pageCancel.value = { ...cancel };
+          else closePageCancel(false);
+        }
+        if (kept) void enqueue(async () => {
+          await terminal(requestId, winner, completion);
+          if (active.value !== null && batchVisible(cancel.plan)) restoreFocus(active.value);
+        });
+        else void enqueue(() => terminal(requestId, winner, failedCancel ? undefined : completion));
+      }
+    }),
+    listen<boolean>("popup-app-active", event => { activityHeard = true; appActivity(!!event.payload); }),
+    listen("popup-inbox-close", closeInbox),
+    listen<string>("popup-inbox-focus", event => focusInbox(event.payload)),
+    listen<InboxLayout>("popup-inbox-layout", ({ payload }) => {
+      if (payload.revision <= ignoredPreviewResizeRevision || (allocation.value && payload.revision < allocation.value.revision)
+        || (pendingPreviewResize && !pendingPreviewResize())) return;
+      allocation.value = payload;
+      sidebarWidth.value = payload.sidebarWidth;
+    }),
+    listen("popup-inbox-reconcile", () => { void enqueue(() => geometry()); }),
+    // The window's own drag-drop events (C28): one listener routes a drag to any request, instead of each request's core.
+    getCurrentWebview().onDragDropEvent(event => { void drop.onEvent(event.payload); }),
+    listen<boolean>("popup-connection", event => { updating.value = event.payload; }),
+  ]);
+  if (disposed) {
+    registered.forEach(off => off());
+    return;
+  }
+  listeners.push(...registered);
   void invoke<boolean>("popup_app_active")
     .then(active => { if (!activityHeard && typeof active === "boolean") appActive.value = active; })
     .catch(() => {});
-  listeners.push(await listen("popup-inbox-close", closeInbox));
-  listeners.push(await listen<string>("popup-inbox-focus", event => focusInbox(event.payload)));
-  listeners.push(await listen<InboxLayout>("popup-inbox-layout", ({ payload }) => {
-    if (payload.revision <= ignoredPreviewResizeRevision || (allocation.value && payload.revision < allocation.value.revision)
-      || (pendingPreviewResize && !pendingPreviewResize())) return;
-    allocation.value = payload;
-    sidebarWidth.value = payload.sidebarWidth;
-  }));
-  listeners.push(await listen("popup-inbox-reconcile", () => { void enqueue(() => geometry()); }));
-  // The window's own drag-drop events (C28): one listener routes a drag to any request, instead of each request's core.
-  listeners.push(await getCurrentWebview().onDragDropEvent(event => { void drop.onEvent(event.payload); }));
-  listeners.push(await listen<boolean>("popup-connection", event => { updating.value = event.payload; }));
   const snapshot = await popupInboxInit();
   updating.value = snapshot.updating ?? false;
   hostPresented ||= snapshot.presented ?? false;
@@ -1895,8 +1901,8 @@ onBeforeUnmount(() => {
   <div ref="root" class="inbox-root" :class="{ 'inbox-expanded': renderedSidebar, 'inbox-native': nativeCanvas, 'inbox-frozen': frozenCanvas }" :style="rootStyle" :data-completion-phase="motion?.phase"
     :data-view="look" :data-primary="hasPrimary ? 'yes' : 'no'" :data-sidebar="sidebar ? 'on' : 'off'" :data-settled="settled ? 'yes' : 'no'" :data-lights="nativeCanvas ? 'hide' : 'keep'" :data-shifting="shifting ? 'yes' : 'no'"
     :data-dragging="drop.dragging.value ? 'yes' : 'no'">
-    <InboxSidebar v-if="renderedSidebar" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup()"
-      :droppable="droppableRows()" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
+    <InboxSidebar v-if="renderedSidebar" :projects="visibleProjects" :total="requests.length - noteCount" :note-count="noteCount" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+      :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter"
       @choose="choose" @remember="rememberFocus" @mark="markLater" @unmark="unmarkLater" @acknowledge="acknowledgeRow" @expand="expandFromList" @shrink="shrinkWindow" @filter-mac="macFilter = $event" />
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
