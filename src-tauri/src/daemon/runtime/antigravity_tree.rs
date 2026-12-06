@@ -647,34 +647,17 @@ pub(super) struct Found {
     pub tasks_ended: Vec<String>,
 }
 
+#[cfg(test)]
+use crate::agents::activity::ANTIGRAVITY_BG_TASK_STILL_RUNNING as BG_TASK_STILL_RUNNING;
+use crate::agents::activity::{
+    antigravity_normalized_uuid as normalized, antigravity_parse_system_messages,
+    antigravity_started_task as started_task, antigravity_strip_step_timestamps,
+    AntigravitySystemMessage, ANTIGRAVITY_BG_TASK_STARTED as BG_TASK_STARTED,
+    ANTIGRAVITY_SYSTEM_MESSAGE_PREFIX as MESSAGE,
+};
+
 /// The result of an `invoke_subagent` call begins with this line (after the step's timestamps).
 const CREATED: &str = "Created the following subagent:";
-/// A background tool call (`run_command`, `schedule`, …) begins with this line after timestamps.
-const BG_TASK_STARTED: &str = "Tool is running as a background task with task id: ";
-/// A periodic notification from a background command that is still running.
-const BG_TASK_STILL_RUNNING: &str = "Background command is still running after ";
-/// A message reaches a conversation as a system message with one of these headers per message.
-const MESSAGE: &str = "[Message] ";
-
-fn normalized(id: &str) -> Option<String> {
-    uuid::Uuid::parse_str(id.trim())
-        .ok()
-        .map(|id| id.hyphenated().to_string())
-}
-
-/// Validates and normalizes an Antigravity background task id (`<conversation-uuid>/task-<id>`).
-fn normalized_task_id(raw: &str) -> Option<String> {
-    let (conv, suffix) = raw.trim().split_once("/task-")?;
-    let conv = normalized(conv)?;
-    if suffix.is_empty()
-        || !suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
-        return None;
-    }
-    Some(format!("{conv}/task-{suffix}"))
-}
 
 fn step_time(step: &Value) -> Option<SystemTime> {
     let raw = step.get("created_at")?.as_str()?.trim();
@@ -686,19 +669,11 @@ fn step_age(at: Option<SystemTime>, now_sys: SystemTime) -> Option<Duration> {
     Some(now_sys.duration_since(at?).unwrap_or(Duration::ZERO))
 }
 
-/// Strips the leading `Created At:` / `Completed At:` lines Antigravity prepends to tool results.
-fn strip_step_timestamps(content: &str) -> Vec<&str> {
-    content
-        .lines()
-        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
-        .collect()
-}
-
 /// The conversation a finished `invoke_subagent` step created. Only the first line of the result
 /// counts, so a command that merely prints a transcript containing the sentence does not.
 fn created_by(step: &Value) -> Option<String> {
     let content = step.get("content")?.as_str()?;
-    let body = strip_step_timestamps(content).join("\n");
+    let body = antigravity_strip_step_timestamps(content).join("\n");
     let rest = body.strip_prefix(CREATED)?;
     let object = rest.find('{').map(|start| &rest[start..])?;
     let created: Value = serde_json::Deserializer::from_str(object)
@@ -708,40 +683,14 @@ fn created_by(step: &Value) -> Option<String> {
     normalized(created.get("conversationId")?.as_str()?)
 }
 
-/// The task id of a `GENERIC` step that launched a background task. Only the first body line
-/// counts, so a command that prints a transcript containing the phrase is ignored.
-fn started_task(step: &Value) -> Option<String> {
-    let content = step.get("content")?.as_str()?;
-    let first = *strip_step_timestamps(content).first()?;
-    let rest = first.strip_prefix(BG_TASK_STARTED)?;
-    normalized_task_id(rest)
-}
-
 /// Parses `[Message] ` headers from a `SYSTEM_MESSAGE`: bare UUID senders are inter-agent messages
 /// read by this conversation, while `<uuid>/task-<id>` senders are background task notifications.
 fn parse_system_messages(content: &str, found: &mut Found) {
-    for line in content.lines() {
-        let Some(rest) = line.strip_prefix(MESSAGE) else {
-            continue;
-        };
-        // The header (timestamp, sender, priority) comes before `content=`, which may say anything.
-        let Some((header, body)) = rest.split_once(" content=") else {
-            continue;
-        };
-        let Some(sender) = header
-            .split_whitespace()
-            .find_map(|part| part.strip_prefix("sender="))
-        else {
-            continue;
-        };
-        if let Some(conv) = normalized(sender) {
-            found.read.push(conv);
-        } else if let Some(task_id) = normalized_task_id(sender) {
-            if body.starts_with(BG_TASK_STILL_RUNNING) {
-                found.tasks_active.push(task_id);
-            } else {
-                found.tasks_ended.push(task_id);
-            }
+    for message in antigravity_parse_system_messages(content) {
+        match message {
+            AntigravitySystemMessage::Agent(conv) => found.read.push(conv),
+            AntigravitySystemMessage::TaskActive(task_id) => found.tasks_active.push(task_id),
+            AntigravitySystemMessage::TaskEnded(task_id) => found.tasks_ended.push(task_id),
         }
     }
 }

@@ -115,7 +115,7 @@ pub fn resolve_activity(kind: AgentKind, session_id: &str, turn_ended: bool) -> 
     }
     let path = transcript_path(kind, session_id)?;
     let lines = read_tail(&path, MAX_TAIL_BYTES);
-    let mut activity = analyze(kind, &lines)?;
+    let mut activity = analyze_with_turn_state(kind, &lines, turn_ended)?;
     activity.at = file_mtime_secs(&path);
     Some(activity)
 }
@@ -199,10 +199,26 @@ pub(super) enum Ev {
 }
 
 /// 从尾部行序列计算「当前活动」。抽出便于单测（不触盘）。
+#[cfg(test)]
 fn analyze(kind: AgentKind, lines: &[String]) -> Option<Activity> {
+    analyze_with_turn_state(kind, lines, false)
+}
+
+/// Computes current activity from tail lines. When `turn_ended` is false, active Antigravity
+/// background tasks remain visible as running steps even after subsequent assistant prose.
+fn analyze_with_turn_state(
+    kind: AgentKind,
+    lines: &[String],
+    turn_ended: bool,
+) -> Option<Activity> {
     let mut evs: Vec<Ev> = Vec::new();
+    let mut bg_running: Vec<ToolDisplay> = Vec::new();
     if kind == AgentKind::Antigravity {
-        evs = antigravity_events(lines);
+        let (parsed_evs, parsed_bg) = antigravity_events_and_bg_tasks(lines);
+        evs = parsed_evs;
+        if !turn_ended {
+            bg_running = parsed_bg;
+        }
     } else {
         for line in lines {
             let line = line.trim();
@@ -219,7 +235,7 @@ fn analyze(kind: AgentKind, lines: &[String]) -> Option<Activity> {
     // vscdb 源自带真实状态，不走此收敛。
     let latest_text = super::transcript_full::latest_text_from_lines(kind, lines);
     let mut activity = aggregate(&evs, kind == AgentKind::Cursor).or_else(|| {
-        latest_text.as_ref().map(|_| Activity {
+        (latest_text.is_some() || !bg_running.is_empty()).then_some(Activity {
             latest_text: None,
             text: None,
             steps: Vec::new(),
@@ -228,6 +244,23 @@ fn analyze(kind: AgentKind, lines: &[String]) -> Option<Activity> {
             at: None,
         })
     })?;
+    for tool in bg_running {
+        if activity
+            .steps
+            .iter()
+            .any(|step| step.state == StepState::Running && step.tool == tool)
+        {
+            continue;
+        }
+        activity.steps.push(ToolStep {
+            tool,
+            state: StepState::Running,
+        });
+        if activity.steps.len() > MAX_STEPS {
+            activity.steps.remove(0);
+            activity.steps_omitted += 1;
+        }
+    }
     activity.latest_text = latest_text;
     Some(activity)
 }
@@ -393,22 +426,185 @@ fn push_events_antigravity(v: &Value, out: &mut Vec<Ev>) {
     }
 }
 
-/// Antigravity's `transcript_full.jsonl` as events. The file holds one step per line: a
-/// `PLANNER_RESPONSE` carries the model's prose in `content` and its tool calls in `tool_calls`,
-/// and the result of a call is a `GENERIC` step that follows, in the order the calls were made
-/// (`status: ERROR` when it failed). The reasoning (`thinking`) is not an event here: like the
-/// other agents' activity, this view keeps the prose and the tools, and the reasoning reaches the
-/// latest text and the full transcript through `transcript_full`.
-///
-/// A call is reported when its result arrives, so that a failed call is marked failed even when
-/// several calls share one step. A call that never gets a result before the next answer, and the
-/// calls still waiting at the end of the window, are reported last (the final one is running).
-fn antigravity_events(lines: &[String]) -> Vec<Ev> {
-    fn flush(waiting: &mut std::collections::VecDeque<ToolDisplay>, out: &mut Vec<Ev>) {
-        out.extend(waiting.drain(..).map(Ev::Tool));
+/// Prefix of the first body line in a `GENERIC` step that launched a background task.
+pub(crate) const ANTIGRAVITY_BG_TASK_STARTED: &str =
+    "Tool is running as a background task with task id: ";
+/// Prefix of a periodic notification emitted while a background command is still running.
+pub(crate) const ANTIGRAVITY_BG_TASK_STILL_RUNNING: &str =
+    "Background command is still running after ";
+/// Header prefix for each delivered message inside an Antigravity `SYSTEM_MESSAGE`.
+pub(crate) const ANTIGRAVITY_SYSTEM_MESSAGE_PREFIX: &str = "[Message] ";
+const ANTIGRAVITY_TASK_DESCRIPTION_PREFIX: &str = "Task Description: ";
+
+/// Parsed `[Message] ` entry from an Antigravity `SYSTEM_MESSAGE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AntigravitySystemMessage {
+    /// Inter-agent message from a conversation UUID.
+    Agent(String),
+    /// Progress heartbeat from a still-running background task.
+    TaskActive(String),
+    /// Completion, cancellation, or timer-fire notification from a background task.
+    TaskEnded(String),
+}
+
+/// Strips the leading `Created At:` / `Completed At:` lines Antigravity prepends to tool results.
+pub(crate) fn antigravity_strip_step_timestamps(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
+        .collect()
+}
+
+pub(crate) fn antigravity_normalized_uuid(raw: &str) -> Option<String> {
+    uuid::Uuid::parse_str(raw.trim())
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
+/// Validates and normalizes an Antigravity background task id (`<conversation-uuid>/task-<id>`).
+pub(crate) fn antigravity_normalized_task_id(raw: &str) -> Option<String> {
+    let (conv, suffix) = raw.trim().split_once("/task-")?;
+    let conv = antigravity_normalized_uuid(conv)?;
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    Some(format!("{conv}/task-{suffix}"))
+}
+
+/// Returns the task id if `step` is a `GENERIC` background-task launch step. Only the first body
+/// line counts, so a command whose output quotes the phrase is ignored.
+pub(crate) fn antigravity_started_task(step: &Value) -> Option<String> {
+    let content = step.get("content")?.as_str()?;
+    let first = *antigravity_strip_step_timestamps(content).first()?;
+    let rest = first.strip_prefix(ANTIGRAVITY_BG_TASK_STARTED)?;
+    antigravity_normalized_task_id(rest)
+}
+
+/// Parses `[Message] ` headers from an Antigravity `SYSTEM_MESSAGE`.
+pub(crate) fn antigravity_parse_system_messages(content: &str) -> Vec<AntigravitySystemMessage> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let Some(rest) = line.strip_prefix(ANTIGRAVITY_SYSTEM_MESSAGE_PREFIX) else {
+            continue;
+        };
+        // The header (timestamp, sender, priority) comes before `content=`, which may say anything.
+        let Some((header, body)) = rest.split_once(" content=") else {
+            continue;
+        };
+        let Some(sender) = header
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("sender="))
+        else {
+            continue;
+        };
+        if let Some(conv) = antigravity_normalized_uuid(sender) {
+            out.push(AntigravitySystemMessage::Agent(conv));
+        } else if let Some(task_id) = antigravity_normalized_task_id(sender) {
+            if body.starts_with(ANTIGRAVITY_BG_TASK_STILL_RUNNING) {
+                out.push(AntigravitySystemMessage::TaskActive(task_id));
+            } else {
+                out.push(AntigravitySystemMessage::TaskEnded(task_id));
+            }
+        }
+    }
+    out
+}
+
+/// Extracts the `Task Description:` line from a background-task launch step, used as a fallback
+/// display when the originating `PLANNER_RESPONSE` scrolled out of the tail window.
+fn antigravity_task_description(step: &Value) -> Option<&str> {
+    let content = step.get("content")?.as_str()?;
+    antigravity_strip_step_timestamps(content)
+        .into_iter()
+        .skip(1)
+        .take(2)
+        .find_map(|line| line.strip_prefix(ANTIGRAVITY_TASK_DESCRIPTION_PREFIX))
+        .map(str::trim)
+        .filter(|desc| !desc.is_empty())
+}
+
+/// Whether a shell command invokes AskHuman itself (as opposed to merely mentioning "AskHuman" in
+/// arguments such as `xcodebuild -scheme AskHuman`).
+fn is_askhuman_command(command: &str) -> bool {
+    let first_line = command.lines().next().unwrap_or("").trim();
+    if first_line.is_empty() {
+        return false;
+    }
+    // Strip any heredoc payload marker before splitting simple command chains.
+    let head = first_line.split("<<").next().unwrap_or(first_line);
+    for segment in head.split("&&").flat_map(|part| part.split(';')) {
+        let mut tokens = segment.split_whitespace();
+        let Some(cmd_token) = tokens.find(|token| {
+            // Skip leading environment variable assignments (`KEY=VALUE`) and `env`.
+            if *token == "env" {
+                return false;
+            }
+            !matches!(
+                token.split_once('='),
+                Some((key, _))
+                    if !key.is_empty()
+                        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            )
+        }) else {
+            continue;
+        };
+        let unquoted = cmd_token.trim_matches(|c| c == '"' || c == '\'');
+        let base = unquoted.rsplit(['/', '\\']).next().unwrap_or(unquoted);
+        if base == "AskHuman" || base.eq_ignore_ascii_case("askhuman.exe") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_askhuman_tool_call(name: &str, args: Option<&Value>) -> bool {
+    match name {
+        "run_command" => args
+            .and_then(|value| value.get("CommandLine"))
+            .and_then(Value::as_str)
+            .is_some_and(is_askhuman_command),
+        "call_mcp_tool" => args
+            .and_then(|value| value.get("ServerName"))
+            .and_then(Value::as_str)
+            .is_some_and(|server| server.to_ascii_lowercase().contains("askhuman")),
+        _ => false,
+    }
+}
+
+fn fallback_bg_task_display(step: &Value) -> (ToolDisplay, bool) {
+    let desc = antigravity_task_description(step).unwrap_or("");
+    let is_askhuman = is_askhuman_command(desc);
+    let display = if desc.starts_with("Timer:") || desc.starts_with("Cron:") {
+        ToolDisplay {
+            label: ToolLabel::Other("schedule".to_string()),
+            object: Some(truncate(desc, MAX_TOOL_OBJECT_CHARS)),
+        }
+    } else {
+        ToolDisplay {
+            label: ToolLabel::Run,
+            object: (!desc.is_empty()).then(|| truncate(desc, MAX_TOOL_OBJECT_CHARS)),
+        }
+    };
+    (display, is_askhuman)
+}
+
+/// Antigravity's `transcript_full.jsonl` as events plus still-running non-AskHuman background
+/// tasks. The file holds one step per line: a `PLANNER_RESPONSE` carries the model's prose in
+/// `content` and its tool calls in `tool_calls`, and the result of a call is a `GENERIC` step that
+/// follows, in the order the calls were made (`status: ERROR` when it failed). A `GENERIC` step
+/// whose body starts with `Tool is running as a background task with task id:` does not finish the
+/// call; its completion arrives later as a `SYSTEM_MESSAGE` with `sender=<task_id>`.
+fn antigravity_events_and_bg_tasks(lines: &[String]) -> (Vec<Ev>, Vec<ToolDisplay>) {
+    fn flush(waiting: &mut std::collections::VecDeque<(ToolDisplay, bool)>, out: &mut Vec<Ev>) {
+        out.extend(waiting.drain(..).map(|(tool, _)| Ev::Tool(tool)));
     }
     let mut out = Vec::new();
     let mut waiting = std::collections::VecDeque::new();
+    let mut active_bg: Vec<(String, ToolDisplay, bool)> = Vec::new();
     for line in lines {
         let Ok(step) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
@@ -422,21 +618,48 @@ fn antigravity_events(lines: &[String]) -> Vec<Ev> {
                 }
                 for call in antigravity_tool_calls(&step) {
                     let name = call.get("name").and_then(Value::as_str).unwrap_or("");
-                    waiting.push_back(classify_antigravity_tool(name, call.get("args")));
+                    let args = call.get("args");
+                    waiting.push_back((
+                        classify_antigravity_tool(name, args),
+                        is_askhuman_tool_call(name, args),
+                    ));
                 }
             }
             Some("GENERIC") => {
-                // A result whose call lies before the window has nothing to be paired with.
-                if let Some(tool) = waiting.pop_front() {
+                if let Some(task_id) = antigravity_started_task(&step) {
+                    let (tool, is_askhuman) = waiting
+                        .pop_front()
+                        .unwrap_or_else(|| fallback_bg_task_display(&step));
+                    if !active_bg.iter().any(|(id, _, _)| id == &task_id) {
+                        active_bg.push((task_id, tool, is_askhuman));
+                    }
+                } else if let Some((tool, _)) = waiting.pop_front() {
+                    // A result whose call lies before the window has nothing to be paired with.
                     out.push(Ev::Tool(tool));
                     out.push(Ev::ToolResult(antigravity_step_failed(&step)));
+                }
+            }
+            Some("SYSTEM_MESSAGE")
+                if step.get("status").and_then(Value::as_str) == Some("DONE") =>
+            {
+                if let Some(content) = step.get("content").and_then(Value::as_str) {
+                    for msg in antigravity_parse_system_messages(content) {
+                        if let AntigravitySystemMessage::TaskEnded(task_id) = msg {
+                            active_bg.retain(|(id, _, _)| id != &task_id);
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
     flush(&mut waiting, &mut out);
-    out
+    let bg_running = active_bg
+        .into_iter()
+        .filter(|(_, _, is_askhuman)| !is_askhuman)
+        .map(|(_, tool, _)| tool)
+        .collect();
+    (out, bg_running)
 }
 
 /// The tool calls of one `PLANNER_RESPONSE` step.
@@ -1255,6 +1478,235 @@ mod tests {
         assert_eq!(write.label, ToolLabel::Write);
         assert_eq!(write.object.as_deref(), Some("lib.rs"));
         assert_eq!(classify_antigravity_tool("run_command", None).object, None);
+    }
+
+    #[test]
+    fn antigravity_running_background_tasks_stay_visible_after_prose_and_clear_on_end() {
+        const CONV: &str = "354afe4f-702b-42f8-a1cf-590ed4334ecc";
+        let task_cmd = format!("{CONV}/task-1011");
+        let task_timer = format!("{CONV}/task-1012");
+        let call_step = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "",
+            "tool_calls": [
+                {
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "cd ios && xcodebuild -project AskHuman.xcodeproj -scheme AskHuman test-without-building",
+                        "toolSummary": "Run targeted iOS XCUITests"
+                    }
+                },
+                {
+                    "name": "schedule",
+                    "args": {
+                        "DurationSeconds": 360,
+                        "Prompt": "Check completion of XCUITests"
+                    }
+                }
+            ]
+        })
+        .to_string();
+        let bg_cmd = serde_json::json!({
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": format!("Created At: 2026-12-06T21:54:16+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{task_cmd}\nTask Description: cd ios && xcodebuild -scheme AskHuman test")
+        })
+        .to_string();
+        let bg_timer = serde_json::json!({
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": format!("Created At: 2026-12-06T21:54:17+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{task_timer}\nTask Description: Timer: 6m, Prompt: Check completion of XCUITests")
+        })
+        .to_string();
+        let prose = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "Waiting for targeted XCUITests to finish.",
+            "tool_calls": []
+        })
+        .to_string();
+        let heartbeat = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_cmd} priority=P content={ANTIGRAVITY_BG_TASK_STILL_RUNNING}300s: xcodebuild\n</SYSTEM_MESSAGE>")
+        })
+        .to_string();
+        let finished_cmd = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_cmd} priority=P content=Task id \"{task_cmd}\" finished with result:\n</SYSTEM_MESSAGE>")
+        })
+        .to_string();
+        let fired_timer = serde_json::json!({
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={task_timer} priority=P content=Check completion of XCUITests\n</SYSTEM_MESSAGE>")
+        })
+        .to_string();
+
+        // While both are running (even after prose and a 300s progress heartbeat), both show as Running.
+        let running_lines = vec![
+            call_step.clone(),
+            bg_cmd.clone(),
+            bg_timer.clone(),
+            prose.clone(),
+            heartbeat.clone(),
+        ];
+        let active =
+            analyze_with_turn_state(AgentKind::Antigravity, &running_lines, false).unwrap();
+        assert_eq!(
+            active.text.as_deref(),
+            Some("Waiting for targeted XCUITests to finish.")
+        );
+        assert_eq!(active.steps.len(), 2);
+        assert_eq!(active.steps[0].state, StepState::Running);
+        assert_eq!(active.steps[0].tool.label, ToolLabel::Run);
+        assert!(active.steps[0]
+            .tool
+            .object
+            .as_deref()
+            .is_some_and(|obj| obj.starts_with("Run targeted iOS XCUITests")));
+        assert_eq!(active.steps[1].state, StepState::Running);
+        assert_eq!(
+            active.steps[1].tool.label,
+            ToolLabel::Other("schedule".to_string())
+        );
+        assert_eq!(
+            active.steps[1].tool.object.as_deref(),
+            Some("Check completion of XCUITests")
+        );
+
+        // Once the turn has ended (idle/ended), stale background tasks are no longer shown as running.
+        let ended = analyze_with_turn_state(AgentKind::Antigravity, &running_lines, true).unwrap();
+        assert!(ended.steps.is_empty());
+
+        // When the command finishes, only the timer remains running.
+        let mut after_cmd = running_lines.clone();
+        after_cmd.push(finished_cmd);
+        let partial = analyze_with_turn_state(AgentKind::Antigravity, &after_cmd, false).unwrap();
+        assert_eq!(partial.steps.len(), 1);
+        assert_eq!(
+            partial.steps[0].tool.label,
+            ToolLabel::Other("schedule".to_string())
+        );
+
+        // Once the timer also fires, no running steps remain.
+        after_cmd.push(fired_timer);
+        let done = analyze_with_turn_state(AgentKind::Antigravity, &after_cmd, false).unwrap();
+        assert!(done.steps.is_empty());
+    }
+
+    #[test]
+    fn antigravity_filters_askhuman_background_tasks_but_keeps_builds_mentioning_askhuman() {
+        const CONV: &str = "354afe4f-702b-42f8-a1cf-590ed4334ecc";
+        let ask_task = format!("{CONV}/task-10");
+        let build_task = format!("{CONV}/task-11");
+        let lines = vec![
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "AskHuman --whats-next 'done'",
+                            "toolSummary": "Ask human for next task"
+                        }
+                    },
+                    {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": "cd ios && xcodebuild -project AskHuman.xcodeproj -scheme AskHuman test",
+                            "toolSummary": "Build AskHuman iOS"
+                        }
+                    }
+                ]
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-06T21:54:16+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{ask_task}\nTask Description: AskHuman --whats-next")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-06T21:54:17+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{build_task}\nTask Description: cd ios && xcodebuild -scheme AskHuman test")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Waiting.",
+                "tool_calls": []
+            })
+            .to_string(),
+        ];
+
+        let active = analyze_with_turn_state(AgentKind::Antigravity, &lines, false).unwrap();
+        assert_eq!(active.steps.len(), 1);
+        assert_eq!(active.steps[0].state, StepState::Running);
+        assert!(active.steps[0]
+            .tool
+            .object
+            .as_deref()
+            .is_some_and(|obj| obj.starts_with("Build AskHuman iOS")));
+
+        // Verify direct command matching rules.
+        assert!(is_askhuman_command("AskHuman -q hi"));
+        assert!(is_askhuman_command(
+            "\"/Users/u/.local/bin/AskHuman\" --whats-next"
+        ));
+        assert!(is_askhuman_command(
+            "agent-title 't' && AskHuman --whats-next"
+        ));
+        assert!(!is_askhuman_command(
+            "cd ios && xcodebuild -project AskHuman.xcodeproj -scheme AskHuman test"
+        ));
+        assert!(!is_askhuman_command("git log --grep AskHuman"));
+    }
+
+    #[test]
+    fn antigravity_background_task_falls_back_to_task_description_without_planner_call() {
+        const CONV: &str = "354afe4f-702b-42f8-a1cf-590ed4334ecc";
+        let lines = vec![
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-06T21:54:16+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{CONV}/task-90\nTask Description: cargo test --manifest-path src-tauri/Cargo.toml")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-06T21:54:17+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{CONV}/task-91\nTask Description: Timer: 12m, Prompt: Check CI")
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": format!("Created At: 2026-12-06T21:54:18+08:00\n{ANTIGRAVITY_BG_TASK_STARTED}{CONV}/task-92\nTask Description: AskHuman -q 'ok?'")
+            })
+            .to_string(),
+        ];
+        let active = analyze_with_turn_state(AgentKind::Antigravity, &lines, false).unwrap();
+        assert_eq!(active.steps.len(), 2);
+        assert_eq!(active.steps[0].tool.label, ToolLabel::Run);
+        assert_eq!(
+            active.steps[0].tool.object.as_deref(),
+            Some("cargo test --manifest-path src-tauri/Cargo.toml")
+        );
+        assert_eq!(
+            active.steps[1].tool.label,
+            ToolLabel::Other("schedule".to_string())
+        );
+        assert_eq!(
+            active.steps[1].tool.object.as_deref(),
+            Some("Timer: 12m, Prompt: Check CI")
+        );
     }
 
     #[test]
