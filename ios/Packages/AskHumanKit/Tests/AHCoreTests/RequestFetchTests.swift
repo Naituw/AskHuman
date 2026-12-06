@@ -84,6 +84,25 @@ final class RequestFetchTests: XCTestCase {
         await eventually("asked again") { h.mac.count(RequestGet.type) == 2 }
         await eventually("full view") { await h.state().firstInbox?.view != nil }
     }
+
+    func testInboxSnapshotInlineViewsHydrateWithoutRequestGet() async throws {
+        let h = Harness()
+        await h.pair()
+        let request = sampleAsk(id: "req-inline", text: "Inlined body")
+        let summary = RequestSummary(
+            id: request.id, kind: request.kind, project: request.project, agent: request.agent,
+            sessionTitle: request.sessionTitle, createdAt: request.createdAt,
+            preview: "Inlined body", contentHash: request.contentHash, size: 200
+        )
+        let snapshot = InboxSnapshot(epoch: h.mac.epoch, rev: 99, items: [summary], inlineViews: [request])
+        let beforeGets = h.mac.count(RequestGet.type)
+        _ = await h.mac.sendDown(snapshot, to: h.phoneId)
+        await eventually("hydrated from inlineViews") {
+            await h.state().inbox.first(where: { $0.requestId == "req-inline" })?.view?.ask?.message.text == "Inlined body"
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(h.mac.count(RequestGet.type), beforeGets, "inlined snapshot body must not issue request.get")
+    }
 }
 
 /// Counts the publishes a test hook sees.

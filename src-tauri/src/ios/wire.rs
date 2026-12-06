@@ -32,6 +32,13 @@ pub const MIN_COMPRESS_BYTES: usize = 512;
 pub const BLOB_HEADER_MAX_BYTES: usize = 4096;
 /// Requests up to this size are sent in full; larger ones as summaries fetched with `request.get`.
 pub const INLINE_REQUEST_BYTES: usize = 128 * 1024;
+/// Maximum number of newest pending request bodies inlined into `inbox.snapshot` for phones
+/// advertising `Hello::inline_snapshot`.
+pub const SNAPSHOT_INLINE_MAX_COUNT: usize = 3;
+/// Maximum serialized JSON byte size for a single inlined `RequestView` inside `inbox.snapshot`.
+pub const SNAPSHOT_INLINE_VIEW_MAX_BYTES: usize = 32 * 1024;
+/// Total serialized `InboxSnapshot` JSON budget when inlining views (well below envelope/MQTT caps).
+pub const SNAPSHOT_INLINE_TOTAL_MAX_BYTES: usize = 192 * 1024;
 pub const THUMB_MAX_BYTES: usize = 24 * 1024;
 pub const ASSET_CHUNK_BYTES: usize = 192 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
@@ -444,6 +451,9 @@ pub struct Hello {
     /// it (docs/specs/ios-attachment-traffic.md §5). The `hello` itself is always JSON.
     #[serde(default, skip_serializing_if = "is_false")]
     pub binary: bool,
+    /// The phone accepts optional `inlineViews` inside `inbox.snapshot` to skip `request.get` RTTs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline_snapshot: bool,
 }
 msg!(Hello, t::HELLO);
 
@@ -781,6 +791,9 @@ pub struct InboxSnapshot {
     pub epoch: String,
     pub rev: u64,
     pub items: Vec<RequestSummary>,
+    /// Optional newest small pending full request views for phones advertising `Hello::inline_snapshot`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_views: Vec<RequestView>,
 }
 msg!(InboxSnapshot, t::INBOX_SNAPSHOT);
 
@@ -2246,6 +2259,7 @@ mod tests {
             lean_agents: false,
             compression: false,
             binary: false,
+            inline_snapshot: false,
         };
         assert!(serde_json::to_value(hello(false))
             .unwrap()
@@ -2287,6 +2301,7 @@ mod tests {
             lean_agents,
             compression,
             binary: false,
+            inline_snapshot: false,
         };
         let plain = serde_json::to_value(hello(false, false)).unwrap();
         assert!(plain.get("leanAgents").is_none() && plain.get("compression").is_none());

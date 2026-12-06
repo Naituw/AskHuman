@@ -1651,6 +1651,7 @@ impl TestPhone {
             lean_agents: self.lean_agents,
             compression: self.compression,
             binary: self.binary,
+            inline_snapshot: false,
         })
         .await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;

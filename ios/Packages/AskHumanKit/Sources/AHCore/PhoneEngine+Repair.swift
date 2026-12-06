@@ -76,6 +76,38 @@ extension PhoneEngine {
         reconnectNow()
     }
 
+    /// Wakes a stalled reconnect backoff or probes a live connection when the system network path
+    /// changes (e.g. Wi-Fi <-> cellular, VPN toggle, captive portal recovery).
+    public func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async {
+        let previous = lastNetworkPath
+        if let previous, previous.satisfied == satisfied, previous.fingerprint == interfaceFingerprint {
+            return
+        }
+        lastNetworkPath = (satisfied, interfaceFingerprint)
+        guard satisfied, wantsConnection() else { return }
+        switch phase {
+        case .backoff:
+            // Network just came back or switched interfaces: reconnect immediately instead of sitting out backoff.
+            cancelTimer("reconnect")
+            phase = .idle
+            backoff.reset()
+            fastFallbackUsed = false
+            startConnecting()
+            publish()
+        case .idle:
+            fastFallbackUsed = false
+            startConnecting()
+        case .connecting, .refused:
+            break
+        case .connected:
+            guard subscribed, previous != nil, previous?.fingerprint != interfaceFingerprint else { return }
+            // Reuse the existing echo probe so a healthy session survives while a dead socket is replaced fast.
+            if probeToken == nil {
+                probeLink()
+            }
+        }
+    }
+
     /// Drops the connection and builds a new one at once, without back-off: the way out of one that
     /// looks up but carries nothing. What the session learned starts over, as after any reconnect.
     func reconnectNow() {

@@ -48,6 +48,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func markSeen(macId: String, requestId: String) async
     /// Hints that a specific request should be fetched first when an inbox snapshot arrives.
     func prioritizeRequest(macId: String, requestId: String) async
+    /// Wakes reconnect backoff or probes a connected link when the system network path changes.
+    func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
     /// `directive` is the one-shot instruction (away mode on, stop using AskHuman) the user attached;
@@ -178,6 +180,8 @@ extension RemoteBackend {
             directive: directive, annotations: annotations, wake: false
         )
     }
+
+    public func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async {}
 
     /// An answer that picks no todos and carries no directive or notes.
     public func submitAnswer(macId: String, requestId: String, action: String, answers: [AnswerItem]) async throws -> String {

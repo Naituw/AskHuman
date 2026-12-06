@@ -209,6 +209,7 @@ final class AppEnvironment {
     let push: PushCoordinator
     let launch: LaunchOptions
     let mock: MockBackend?
+    private let networkWatcher: NetworkPathWatcher?
     #if DEBUG
     private(set) var sessionPageFixture: SessionPageFixture?
     #endif
@@ -278,6 +279,7 @@ final class AppEnvironment {
             if let hold = launch.todoNoteHold { store.todoNoteHold = .seconds(hold) }
             if let hold = launch.developerToastHold { store.developer.toastHold = hold }
             leftoverPairings = 0
+            networkWatcher = nil
         } else {
             let group = Bundle.main.object(forInfoDictionaryKey: "AHKeychainGroup") as? String
             let secrets = KeychainSecretStore(service: "com.naituw.humaninloop.ios", accessGroup: group)
@@ -305,6 +307,9 @@ final class AppEnvironment {
             mock = nil
             drafts = local
             store = AppStore(backend: engine, drafts: drafts)
+            let watcher = NetworkPathWatcher(backend: engine)
+            watcher.start()
+            networkWatcher = watcher
             // After a reinstall the keychain still holds the pairings but the app has never run.
             leftoverPairings = defaults.bool(forKey: "ah.hasLaunched") ? 0 : vault.pairings().count
         }

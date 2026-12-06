@@ -382,7 +382,14 @@
     }}},
     {"type": "asset.get", "name": "preview", "body": {"assetId": "a1", "from": 0, "count": 4, "variant": "preview"}},
     {"type": "asset.chunk", "name": "preview-first", "body": {"assetId": "a1", "index": 0, "total": 1, "size": 77000, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "variant": "preview", "data": "AAEC"}},
-    {"type": "asset.chunk", "name": "original-instead", "body": {"assetId": "a1", "index": 0, "total": 3, "size": 400000, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "variant": "original", "data": "AAEC"}}
+    {"type": "asset.chunk", "name": "original-instead", "body": {"assetId": "a1", "index": 0, "total": 3, "size": 400000, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "variant": "original", "data": "AAEC"}},
+
+    {"type": "hello", "name": "inline-snapshot", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Wutian iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true, "leanAgents": true, "compression": true, "binary": true, "inlineSnapshot": true}},
+    {"type": "inbox.snapshot", "name": "inline-views", "body": {"epoch": "0123456789abcdef", "rev": 16, "items": [
+      {"id": "req1", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "createdAt": 1792900000000, "preview": "Which approach?", "contentHash": "sha256-inline1", "size": 256}
+    ], "inlineViews": [
+      {"id": "req1", "kind": "ask", "createdAt": 1792900000000, "agent": {"kind": "claude", "label": "Claude Code"}, "project": {"key": "p1", "name": "HumanInLoop"}, "source": "cli", "contentHash": "sha256-inline1", "ask": {"isMarkdown": false, "message": {"text": "Which approach?", "files": []}, "questions": [{"text": "Pick one", "options": [{"text": "A", "recommended": true}]}], "selectOnly": false, "single": true}}
+    ]}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
   "trafficUsageSamples": [

@@ -22,6 +22,7 @@ fn traffic_hello() -> wire::Hello {
         lean_agents: false,
         compression: false,
         binary: false,
+        inline_snapshot: false,
     }
 }
 
@@ -58,6 +59,7 @@ async fn a_capable_phone_merges_owners_and_keeps_the_ledger_after_revocation_and
             lean_agents: false,
             compression: false,
             binary: false,
+            inline_snapshot: false,
         })
         .await;
     let ack: wire::HelloAck = phone.recv_body(wire::t::HELLO_ACK).await;

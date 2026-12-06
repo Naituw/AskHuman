@@ -211,13 +211,16 @@ public struct Hello: WireMessage {
     /// `hello` in the binary envelope and `asset.chunk` as a blob frame, and takes `upload.chunk` as a blob frame from
     /// it (docs/specs/ios-attachment-traffic.md §5). The `hello` itself is always JSON.
     @OmitFalse public var binary: Bool
+    /// The phone accepts optional `inlineViews` inside `inbox.snapshot` to skip `request.get` RTTs.
+    @OmitFalse public var inlineSnapshot: Bool
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, lifecycleResults: Bool = false,
         trafficSync: Bool = false, trafficUsage: Bool = false, leanWatch: Bool = false, leanAgents: Bool = false,
-        compression: Bool = false, binary: Bool = false
+        compression: Bool = false, binary: Bool = false, inlineSnapshot: Bool = false
     ) {
         self.binary = binary
+        self.inlineSnapshot = inlineSnapshot
         self.nonce = nonce
         self.proto = proto
         self.appVer = appVer
@@ -662,6 +665,37 @@ public struct InboxSnapshot: WireMessage {
     public var epoch: String
     public var rev: UInt64
     public var items: [RequestSummary]
+    public var inlineViews: [RequestView]?
+
+    public init(epoch: String, rev: UInt64, items: [RequestSummary], inlineViews: [RequestView]? = nil) {
+        self.epoch = epoch
+        self.rev = rev
+        self.items = items
+        self.inlineViews = (inlineViews?.isEmpty == false) ? inlineViews : nil
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case epoch, rev, items, inlineViews
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        epoch = try c.decode(String.self, forKey: .epoch)
+        rev = try c.decode(UInt64.self, forKey: .rev)
+        items = try c.decode([RequestSummary].self, forKey: .items)
+        let decoded = try c.decodeIfPresent([RequestView].self, forKey: .inlineViews)
+        inlineViews = (decoded?.isEmpty == false) ? decoded : nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(epoch, forKey: .epoch)
+        try c.encode(rev, forKey: .rev)
+        try c.encode(items, forKey: .items)
+        if let inlineViews, !inlineViews.isEmpty {
+            try c.encode(inlineViews, forKey: .inlineViews)
+        }
+    }
 }
 
 public struct RequestNew: WireMessage {

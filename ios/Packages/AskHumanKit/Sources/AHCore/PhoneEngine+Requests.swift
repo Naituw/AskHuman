@@ -25,6 +25,14 @@ extension PhoneEngine {
         let now = clock.now()
 
         let remote = Dictionary(snapshot.items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        // Index any matching inline request bodies carried by the snapshot so newest small cards
+        // hydrate immediately without waiting on `request.get -> request.full` round trips.
+        var inlineById: [String: RequestView] = [:]
+        for view in snapshot.inlineViews ?? [] {
+            if let summary = remote[view.id], summary.kind == view.kind, summary.contentHash == view.contentHash {
+                inlineById[view.id] = view
+            }
+        }
         // Requests that ended while we were away. One we answered stays until the Mac's reply to
         // that answer arrives (its journal knows who won, even for a request that is gone).
         for (key, runtime) in requests where runtime.cached.macId == macId && remote[runtime.cached.requestId] == nil {
@@ -32,31 +40,48 @@ extension PhoneEngine {
             if !hasSubmission { finish(key, outcome: .ended, by: nil) }
         }
         var fetch: [String] = []
+        var inlineAckKeys: [String] = []
         // Snapshots restore inbox state; only ordered request.new deltas announce arrivals.
         for summary in snapshot.items {
             let key = CachedRequest.key(macId, summary.id)
             if var runtime = requests[key] {
                 runtime.cached.summary = summary
+                var dirty = false
                 if runtime.cached.removedForNow {
                     // The Mac is back and the request is still waiting on it: it returns, with the dot of a request
                     // that is new to the list but without an arrival. One that went out meanwhile (a submission is
                     // being sent again) has no dot: nothing is left for the user to read.
                     runtime.cached.removedForNow = false
                     if case .pending = runtime.state { runtime.cached.unread = true }
-                    store.saveRequest(runtime.cached)
+                    dirty = true
                 }
                 // A view an older app stored lost the fields that app did not know (a note's `async` and reply mode), and the
                 // Mac's hash cannot tell: what was stored under an older model is read again, once.
                 if runtime.cached.view?.contentHash != summary.contentHash || runtime.cached.model < CachedRequest.currentModel {
-                    fetch.append(summary.id)
+                    if let inlined = inlineById[summary.id] {
+                        runtime.cached.view = inlined
+                        runtime.cached.model = CachedRequest.currentModel
+                        dirty = true
+                        inlineAckKeys.append(key)
+                    } else {
+                        fetch.append(summary.id)
+                    }
                 }
                 requests[key] = runtime
+                if dirty { store.saveRequest(runtime.cached) }
             } else {
-                var cached = CachedRequest(macId: macId, requestId: summary.id, summary: summary, receivedAt: now)
+                let inlined = inlineById[summary.id]
+                var cached = CachedRequest(
+                    macId: macId, requestId: summary.id, summary: summary, view: inlined, receivedAt: now
+                )
                 cached.unread = true
                 requests[key] = RequestRuntime(cached: cached, state: .pending)
                 store.saveRequest(cached)
-                fetch.append(summary.id)
+                if inlined != nil {
+                    inlineAckKeys.append(key)
+                } else {
+                    fetch.append(summary.id)
+                }
             }
         }
         // Publish the updated inbox immediately so SwiftUI renders before any outbound PUBACK RTTs.
@@ -66,7 +91,7 @@ extension PhoneEngine {
         let epoch = macs[macId]?.epoch
         Task { [weak self] in
             await self?.runPostSnapshotOutbound(
-                macId: macId, epoch: epoch, fetch: orderedFetch, recoveredUpdate: recoveredUpdate
+                macId: macId, epoch: epoch, fetch: orderedFetch, inlineAckKeys: inlineAckKeys, recoveredUpdate: recoveredUpdate
             )
         }
     }
@@ -90,7 +115,7 @@ extension PhoneEngine {
     }
 
     private func runPostSnapshotOutbound(
-        macId: String, epoch: String?, fetch: [String], recoveredUpdate: Bool
+        macId: String, epoch: String?, fetch: [String], inlineAckKeys: [String], recoveredUpdate: Bool
     ) async {
         guard let epoch, macs[macId]?.epoch == epoch else { return }
         // Reserve fetching state and rate-limit slots synchronously in priority order so the
@@ -152,8 +177,13 @@ extension PhoneEngine {
         let seenIds = requests.values
             .filter { $0.cached.macId == macId && !$0.cached.unread }
             .map { $0.cached.requestId }
-        // Tell the Mac which requests are already read and publish fg:1 presence concurrently.
+        // Tell the Mac which requests are already read, ack newly inlined bodies, and publish fg:1 presence concurrently.
         await withTaskGroup(of: Void.self) { group in
+            for ackKey in inlineAckKeys {
+                group.addTask { [weak self] in
+                    await self?.acknowledge(ackKey)
+                }
+            }
             for requestId in seenIds {
                 group.addTask { [weak self] in
                     await self?.tellSeen(macId, requestId: requestId)
@@ -236,6 +266,12 @@ extension PhoneEngine {
         macs[macId]?.fetching.remove(view.id)
         let key = CachedRequest.key(macId, view.id)
         guard var runtime = requests[key] else { return }
+        // Ignore a late stale `request.full` if the request already holds a newer hydrated body.
+        if let existing = runtime.cached.view, existing.contentHash == runtime.cached.summary.contentHash,
+           view.contentHash != runtime.cached.summary.contentHash
+        {
+            return
+        }
         runtime.cached.view = view
         runtime.cached.model = CachedRequest.currentModel
         runtime.cached.summary = summarize(view, size: runtime.cached.summary.size)
