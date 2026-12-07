@@ -92,7 +92,12 @@ struct RootView: View {
 
     @ViewBuilder
     private var rootBackground: some View {
-        ArrivalSceneHost(arrivals: store.requestArrivals, pendingCount: store.pendingCount,
+        let arrivalAgentKinds = Dictionary(
+            uniqueKeysWithValues: store.requestArrivals.compactMap { arrival in
+                store.item(id: arrival.id).map { (arrival.id, $0.summary.agent.kind) }
+            }
+        )
+        ArrivalSceneHost(arrivals: store.requestArrivals, agentKinds: arrivalAgentKinds, pendingCount: store.pendingCount,
                          reduceMotion: reduceMotion || (launch.mock && launch.arrivalReducedMotion),
                          diagnostics: launch.mock && launch.arrivalMotionDiagnostics,
                          slowdown: launch.mock ? launch.arrivalMotionSlowdown : 1,

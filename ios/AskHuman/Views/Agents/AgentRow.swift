@@ -8,10 +8,40 @@ struct AgentRow: View {
     let showMac: Bool
     var compact = false
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isWaiting: Bool { item.view.state == "waiting" }
+
+    private var statusDotColor: Color? {
+        switch item.view.state {
+        case "working": .green
+        case "waiting": .orange
+        case "idle": Color(.systemGray)
+        default: nil
+        }
+    }
 
     var body: some View {
+        let cutoutColor = compact ? Color(.secondarySystemBackground) : Color(.secondarySystemGroupedBackground)
         HStack(alignment: .top, spacing: compact ? 11 : 10) {
-            AgentBadge(agent: item.badgeAgent)
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isWaiting || reduceMotion)) { context in
+                let bounce: CGFloat = isWaiting && !reduceMotion
+                    ? -2.5 * (sin(context.date.timeIntervalSinceReferenceDate * (.pi / 0.65)) * 0.5 + 0.5)
+                    : 0
+                AgentBadge(agent: item.badgeAgent)
+                    .offset(y: bounce)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let statusDotColor {
+                            Circle()
+                                .fill(statusDotColor)
+                                .frame(width: 9, height: 9)
+                                .padding(1.5)
+                                .background(Circle().fill(cutoutColor))
+                                .offset(x: 3, y: 3)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: item.displayTitle)

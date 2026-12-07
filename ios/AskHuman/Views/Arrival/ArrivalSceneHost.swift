@@ -5,6 +5,7 @@ import AHCore
 /// A zero-size attachment to the real scene, with a separate, non-key decorative window.
 struct ArrivalSceneHost: UIViewRepresentable {
     var arrivals: [RequestArrival]
+    var agentKinds: [String: String] = [:]
     var pendingCount: Int
     var reduceMotion: Bool
     var diagnostics = false
@@ -22,7 +23,7 @@ struct ArrivalSceneHost: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ArrivalSceneAttachment, context: Context) {
-        context.coordinator.synchronize(arrivals, pendingCount: pendingCount, reduceMotion: reduceMotion,
+        context.coordinator.synchronize(arrivals, agentKinds: agentKinds, pendingCount: pendingCount, reduceMotion: reduceMotion,
                                        diagnostics: diagnostics, slowdown: slowdown, compositionFixture: compositionFixture, finish: finish)
     }
 
@@ -69,6 +70,7 @@ final class ArrivalSceneController: NSObject {
     private var keyboard = CGRect.null
     private var runs: [String: Run] = [:]
     private var arrivals: [RequestArrival] = []
+    private var agentKinds: [String: String] = [:]
     private var finished = Set<String>()
     /// Bubbles that were already visible when the first frame came to paint them. Whatever the screen showed of such a bubble
     /// before that was not a frame of the motion (a view that is new sits at the corner of its window). The diagnostics
@@ -157,9 +159,10 @@ final class ArrivalSceneController: NSObject {
         run.rowGlow?.removeFromSuperview()
     }
 
-    func synchronize(_ arrivals: [RequestArrival], pendingCount: Int, reduceMotion: Bool,
+    func synchronize(_ arrivals: [RequestArrival], agentKinds: [String: String], pendingCount: Int, reduceMotion: Bool,
                      diagnostics: Bool, slowdown: Double, compositionFixture: Bool, finish: @escaping (String) -> Void) {
         self.arrivals = arrivals
+        self.agentKinds = agentKinds
         self.pendingCount = pendingCount
         self.reduceMotion = reduceMotion || UIAccessibility.isReduceMotionEnabled
         self.diagnostics = diagnostics
@@ -196,7 +199,7 @@ final class ArrivalSceneController: NSObject {
         cachedLayout = layout
         layoutAt = CACurrentMediaTime()
         for request in arrivals where runs[request.id] == nil && !finished.contains(request.id) {
-            let bubble = ArrivalBubbleView()
+            let bubble = ArrivalBubbleView(agentKind: agentKinds[request.id] ?? "")
             bubble.isAccessibilityElement = diagnostics
             bubble.accessibilityIdentifier = "arrival-bubble-" + request.requestId
             bubble.accessibilityLabel = "Incoming request"
@@ -283,7 +286,7 @@ final class ArrivalSceneController: NSObject {
             let state = ArrivalMotion.frame(at: elapsed, origin: .init(x: run.origin.x, y: run.origin.y),
                                             target: .init(x: run.target.x, y: run.target.y))
             let opacity = reduceMotion ? 0 : state.opacity * (1 - smooth((elapsed - ArrivalMotion.landedAt) / 160))
-            run.bubble.paint(state, opacity: opacity)
+            run.bubble.paint(state, opacity: opacity, landingOnRow: row != nil)
             var landing = 0.0
             if reduceMotion { landing = 0.12 }
             else if elapsed >= ArrivalMotion.landedAt {
