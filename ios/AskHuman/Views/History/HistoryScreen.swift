@@ -86,7 +86,7 @@ private struct HistoryList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(isSidebar ? .hidden : .automatic)
-        .overlay {
+        .emptyState {
             if store.history.isEmpty {
                 ContentUnavailableView("No history yet", systemImage: "clock", description: Text("Requests you answer or cancel are listed here. They stay on this phone only."))
             } else if entries.isEmpty {

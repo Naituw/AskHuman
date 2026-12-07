@@ -27,38 +27,40 @@ extension View {
 }
 
 extension View {
-    /// Puts what a list says when it has nothing to list in its middle, and keeps it there.
-    ///
-    /// Keeps the centre stable while the system updates the bottom safe area. The app keeps its tab
-    /// bar visible on detail pages too; transient safe-area changes must not move a list's message.
+    /// Puts what a list says when it has nothing to list in its middle, aligned to the split
+    /// view's shared vertical center in two-column layouts so sidebar and detail empty states
+    /// stay on the same horizontal line.
     func emptyState<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        overlay { SteadyCenter(content: content()) }
+        overlay { EmptyStateCenter { content() } }
     }
 }
 
-private struct SteadyCenter<Content: View>: View {
-    let content: Content
-    /// The most room the bars at the bottom took at this width: the room with the tab bar up.
-    @State private var seen = Room(width: 0, inset: 0)
+/// Centers an empty state in its real safe area, or aligns its vertical midpoint to the enclosing
+/// `ListDetailColumns` safe-area center so the sidebar and detail columns do not sit at different
+/// heights due to column-local bars (navigation bar, search bar, or away strip).
+struct EmptyStateCenter<Content: View>: View {
+    @Environment(\.emptyStateCenterY) private var targetCenterY
+    @State private var localFrame: CGRect = .zero
+    private let content: Content
 
-    private struct Room: Equatable {
-        var width: CGFloat
-        var inset: CGFloat
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    private var verticalOffset: CGFloat {
+        guard let targetCenterY, localFrame.height > 0 else { return 0 }
+        let desired = targetCenterY - localFrame.midY
+        // Clamp when the local safe area is compressed (e.g. search bar plus an open keyboard)
+        // so the empty state is not pushed into the top bar or behind the keyboard.
+        let maxShift = max(0, (localFrame.height - 220) / 2)
+        return max(-maxShift, min(maxShift, desired))
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let room = Room(width: proxy.size.width, inset: proxy.safeAreaInsets.bottom)
-            // What the bar has not taken (yet) is kept free all the same.
-            let steady = seen.width == room.width ? max(seen.inset, room.inset) : room.inset
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.bottom, steady - room.inset)
-                .onChange(of: room, initial: true) { _, room in
-                    // A turn of the device changes the room for good: start over.
-                    if room.width != seen.width { seen = room } else if room.inset > seen.inset { seen.inset = room.inset }
-                }
-        }
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(y: verticalOffset)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { localFrame = $0 }
     }
 }
 

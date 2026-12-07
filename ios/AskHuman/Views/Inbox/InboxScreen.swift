@@ -115,68 +115,69 @@ private struct InboxDetailPlaceholder: View {
         let totalPending = store.pendingCount
         let readiness = store.listReadiness
 
-        ZStack {
-            if matchingCount > 0, let latestRowID {
-                ContentUnavailableView {
-                    Label("\(matchingCount) pending requests", systemImage: "tray.full")
-                } description: {
-                    if isSidebarOverlay {
-                        Text("Show the list or open directly.")
-                    } else {
-                        Text("Pick one from the list to read and answer it.")
-                    }
-                } actions: {
-                    Button {
-                        store.openFromList(latestRowID)
-                    } label: {
-                        if matchingCount == 1 {
-                            Text("Open request")
+        EmptyStateCenter {
+            ZStack {
+                if matchingCount > 0, let latestRowID {
+                    ContentUnavailableView {
+                        Label("\(matchingCount) pending requests", systemImage: "tray.full")
+                    } description: {
+                        if isSidebarOverlay {
+                            Text("Show the list or open directly.")
                         } else {
-                            Text("Open latest")
+                            Text("Pick one from the list to read and answer it.")
+                        }
+                    } actions: {
+                        Button {
+                            store.openFromList(latestRowID)
+                        } label: {
+                            if matchingCount == 1 {
+                                Text("Open request")
+                            } else {
+                                Text("Open latest")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("inbox-placeholder-open-latest")
+
+                        if isSidebarOverlay {
+                            Button("Show list", action: onRevealList)
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("inbox-placeholder-show-list")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("inbox-placeholder-open-latest")
-
-                    if isSidebarOverlay {
-                        Button("Show list", action: onRevealList)
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("inbox-placeholder-show-list")
+                } else if totalPending > 0 {
+                    ContentUnavailableView {
+                        Label("No matching requests", systemImage: "line.3.horizontal.decrease.circle")
+                    } description: {
+                        Text("\(totalPending) pending requests hidden by the current filter.")
+                    } actions: {
+                        Button("Show all") {
+                            store.filter = .all
+                            if isSidebarOverlay { onRevealList() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("inbox-placeholder-clear-filter")
                     }
-                }
-            } else if totalPending > 0 {
-                ContentUnavailableView {
-                    Label("No matching requests", systemImage: "line.3.horizontal.decrease.circle")
-                } description: {
-                    Text("\(totalPending) pending requests hidden by the current filter.")
-                } actions: {
-                    Button("Show all") {
-                        store.filter = .all
-                        if isSidebarOverlay { onRevealList() }
+                } else {
+                    switch readiness {
+                    case .ready:
+                        ContentUnavailableView(
+                            "All caught up",
+                            systemImage: "checkmark.circle",
+                            description: Text("Nothing is waiting for your answer.")
+                        )
+                    case .unreachable:
+                        ContentUnavailableView(
+                            "Your Macs are not reachable",
+                            systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                            description: Text("Requests show up here as soon as a Mac is connected.")
+                        )
+                    case .loading:
+                        ContentUnavailableView("Syncing…", systemImage: "tray")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("inbox-placeholder-clear-filter")
-                }
-            } else {
-                switch readiness {
-                case .ready:
-                    ContentUnavailableView(
-                        "All caught up",
-                        systemImage: "checkmark.circle",
-                        description: Text("Nothing is waiting for your answer.")
-                    )
-                case .unreachable:
-                    ContentUnavailableView(
-                        "Your Macs are not reachable",
-                        systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                        description: Text("Requests show up here as soon as a Mac is connected.")
-                    )
-                case .loading:
-                    ContentUnavailableView("Syncing…", systemImage: "tray")
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("detail-placeholder")
