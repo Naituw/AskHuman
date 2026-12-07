@@ -439,16 +439,15 @@ enum RowCard {
 /// Spacious edge-to-edge insets and separator alignment offsets for native sidebar rows over
 /// the floating glass pane.
 ///
-/// The 20pt horizontal inset aligns the leading edge of every row (including Inbox's unread dot)
-/// with the navigation bar's filter button and section header icons, and aligns the trailing edge
-/// with the sidebar toggle button.
+/// The 24pt horizontal inset gives 14pt of inner breathing room inside the 10pt-inset selection pill
+/// on both leading and trailing sides, matching the 13pt/15pt vertical rhythm around the 16pt corner radius.
 enum SidebarRowMetrics {
-    /// Unified sidebar row insets (10pt pill margin + 10pt inner breathing on both sides; optically balanced 13pt top / 15pt bottom vertical rhythm).
-    static let sidebar = EdgeInsets(top: 13, leading: 20, bottom: 15, trailing: 20)
+    /// Unified sidebar row insets (10pt pill margin + 14pt inner breathing on both sides; optically balanced 13pt top / 15pt bottom vertical rhythm).
+    static let sidebar = EdgeInsets(top: 13, leading: 24, bottom: 15, trailing: 24)
 
     /// Leading offset from each row's content leading edge to its text column start, added to the
     /// row's leading inset in `SidebarRowBackground` so separators align with text.
-    static let inboxSeparatorLeadingOffset: CGFloat = 8 + 8 + 36 + 10
+    static let inboxSeparatorLeadingOffset: CGFloat = 36 + 10
     static let agentSeparatorLeadingOffset: CGFloat = 36 + 11
     static let taskSeparatorLeadingOffset: CGFloat = 36 + 12
     static let todoSeparatorLeadingOffset: CGFloat = 28 + 12
