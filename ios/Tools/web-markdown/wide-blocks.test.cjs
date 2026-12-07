@@ -293,3 +293,34 @@ test('appearance change preserves live annotations and tags height/rendered with
     { height: 180, lease: 7, rev: 3 }
   );
 });
+
+test('fitting tables pin short columns via colgroup and clear on overflow or card mode', t => {
+  const { root, render, resize, messages, window } = page(t);
+  window.HTMLTableCellElement.prototype.getBoundingClientRect = function () {
+    return { width: [180, 56, 256][this.cellIndex] ?? 80 };
+  };
+  render('| Category | Count | Summary |\n| --- | --- | --- |\n| Main | 1 | Long summary text |');
+  const block = root.querySelector('.table-block');
+  const table = block.querySelector('table');
+
+  // Initial viewport is 200px (< 240px scrollWidth), so table overflows with no fit colgroup.
+  assert.ok(block.matches('.has-bar:not(.is-fit-table)'));
+  assert.equal(table.querySelector('colgroup[data-ah-table-cols]'), null);
+
+  // Widening to 900px lets the table fit: short columns pin to natural width and capped col stays auto.
+  resize(900);
+  assert.ok(block.matches('.is-fit-table:not(.has-bar)'));
+  assert.equal(window.getComputedStyle(table).width, '100%');
+  assert.equal(window.getComputedStyle(table.querySelector('td')).maxWidth, 'none');
+  const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
+  assert.deepEqual(cols.map(col => col.style.width), ['180px', '56px', '']);
+
+  // Expanded HTML snapshot remains free of injected colgroup markup.
+  block.querySelector('[aria-label="Expand"]').click();
+  assert.ok(!messages.at(-1).body.html.includes('data-ah-table-cols'));
+
+  // Card mode removes is-fit-table and injected colgroup.
+  block.querySelector('[aria-label="Card"]').click();
+  assert.ok(block.matches('.is-card:not(.is-fit-table)'));
+  assert.equal(table.querySelector('colgroup[data-ah-table-cols]'), null);
+});

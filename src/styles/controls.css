@@ -597,12 +597,25 @@ button.markdown-image-error { cursor: pointer; }
 }
 .markdown-body th,
 .markdown-body td {
-  min-width: 68px;
+  box-sizing: border-box;
+  min-width: 56px;
   max-width: 240px;
   vertical-align: top;
   border: var(--hairline) solid var(--md-table-border);
   padding: 5px 10px;
   text-align: left;
+}
+.table-block.is-measuring table {
+  width: max-content;
+  min-width: 0;
+}
+.table-block.is-fit-table:not(.is-card) table {
+  width: 100%;
+  min-width: 0;
+}
+.table-block.is-fit-table:not(.is-card) th,
+.table-block.is-fit-table:not(.is-card) td {
+  max-width: none;
 }
 .markdown-body th code,
 .markdown-body td code,

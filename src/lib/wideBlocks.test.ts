@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serializeTableToMarkdown, shouldDefaultWrap } from "./wideBlocks";
+import { computeFitTableColumnWidths, serializeTableToMarkdown, shouldDefaultWrap } from "./wideBlocks";
 
 describe("shouldDefaultWrap", () => {
   const quote = "According to the document,\n\n  this paragraph should wrap in a narrow column.";
@@ -53,5 +53,26 @@ describe("serializeTableToMarkdown", () => {
     expect(serializeTableToMarkdown(table)).toBe("| Title |\n| --- |");
     table.innerHTML = "<tr><td>Title</td></tr><tr><td>Body</td></tr>";
     expect(serializeTableToMarkdown(table)).toBe("| Title |\n| --- |\n| Body |");
+  });
+});
+
+describe("computeFitTableColumnWidths", () => {
+  it("pins short columns to natural width while leaving capped long columns auto", () => {
+    expect(computeFitTableColumnWidths([201.2, 56, 240], 930, 240)).toEqual([202, 56, null]);
+    expect(computeFitTableColumnWidths([130, 56, 240, 239.4], 930, 240)).toEqual([130, 56, null, null]);
+  });
+
+  it("applies the 28% soft cap (floor 120px) to short columns in narrower containers", () => {
+    // 560 * 0.28 = 156.8 -> 156px; 360 * 0.28 = 100.8 -> clamped to 120px minimum.
+    expect(computeFitTableColumnWidths([202, 56, 240], 560, 240)).toEqual([156, 56, null]);
+    expect(computeFitTableColumnWidths([150, 240], 360, 240)).toEqual([120, null]);
+  });
+
+  it("returns null when no explicit colgroup is needed or inputs are degenerate", () => {
+    expect(computeFitTableColumnWidths([56, 80, 90], 930, 240)).toBeNull();
+    expect(computeFitTableColumnWidths([240, 240], 930, 240)).toBeNull();
+    expect(computeFitTableColumnWidths([100], 930, 240)).toBeNull();
+    expect(computeFitTableColumnWidths([0, 240], 930, 240)).toBeNull();
+    expect(computeFitTableColumnWidths([100, 240], 0, 240)).toBeNull();
   });
 });

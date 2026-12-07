@@ -387,3 +387,38 @@ it("reveals a panel Find hit obscured by both sticky table headers", async () =>
   expect(body.scrollLeft).toBe(58);
   expect(body.scrollTop).toBeLessThan(200);
 });
+
+it("applies fitting table column widths in the expanded preview panel when the wide panel fits", async () => {
+  const { wrapper } = await popup();
+  // First expand while narrow (message has overflow), then widen the panel so the expanded table fits.
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+    return this.closest(".inline-block-table") ? 800 : 332;
+  });
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) {
+    if (this.closest(".inline-block-table")) return 480;
+    return this.matches("table, pre, .attachment-image-viewport") ? 700 : 332;
+  });
+  const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".inline-block-table thead th")) {
+      const idx = (this as HTMLTableCellElement).cellIndex;
+      const widths = [160, 56, 240];
+      return new DOMRect(0, 0, widths[idx] ?? 100, 32);
+    }
+    return new DOMRect(0, 0, 332, 100);
+  });
+  try {
+    await wrapper.get(".table-block .blk-expand").trigger("click"); await flushPromises();
+    const expanded = wrapper.get(".inline-block-table");
+    expect(expanded.classes()).toContain("is-fit-table");
+    expect(expanded.classes()).not.toContain("has-sticky-col");
+    const cols = Array.from(expanded.element.querySelectorAll("colgroup[data-ah-table-cols] col"));
+    expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["160px", "56px", ""]);
+    // Toggling card mode removes the colgroup and fit class cleanly.
+    await wrapper.get(".block-mode").trigger("click"); await flushPromises();
+    expect(expanded.classes()).toContain("is-card");
+    expect(expanded.classes()).not.toContain("is-fit-table");
+    expect(expanded.element.querySelector("colgroup[data-ah-table-cols]")).toBeNull();
+  } finally {
+    rectSpy.mockRestore();
+  }
+});

@@ -237,10 +237,14 @@ th, td {
   padding: 5px 10px;
   text-align: left;
   vertical-align: top;
-  min-width: 4.5em;
+  min-width: 3.5em;
   max-width: 16em;
   overflow-wrap: anywhere;
 }
+.measure-unwrapped .table-block:not(.is-card) table { width: max-content; min-width: 0; }
+.table-block.is-fit-table:not(.is-card) table { width: 100%; min-width: 0; }
+.table-block.is-fit-table:not(.is-card) th,
+.table-block.is-fit-table:not(.is-card) td { max-width: none; }
 tr > :first-child { border-left: 0.5px solid var(--border); }
 thead th { border-top: 0.5px solid var(--border); background: var(--thead-bg); }
 td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; }

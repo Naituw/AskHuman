@@ -1,4 +1,4 @@
-import { isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } from "./wideBlocks";
+import { computeFitTableColumnWidths, isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } from "./wideBlocks";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type ActivateBlock = (payload: InlineBlockPayload, opener: HTMLButtonElement) => void;
@@ -143,13 +143,90 @@ export function observeStickyBlock(block: HTMLElement): () => void {
   };
 }
 
+const TABLE_COLGROUP_ATTR = "data-ah-table-cols";
+const DEFAULT_TABLE_CELL_CAP_PX = 240;
+
+function removeFitColgroup(table: HTMLTableElement): void {
+  table.querySelector(`:scope > colgroup[${TABLE_COLGROUP_ATTR}]`)?.remove();
+}
+
+function resolveTableCellCapPx(cell: Element | undefined): number {
+  if (!cell) return DEFAULT_TABLE_CELL_CAP_PX;
+  const raw = getComputedStyle(cell).maxWidth;
+  if (raw.endsWith("px")) {
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_TABLE_CELL_CAP_PX;
+}
+
+export interface TableFitMeasurement {
+  naturalWidth: number;
+  overflow: boolean;
+  fits: boolean;
+  fitCols: Array<number | null> | null;
+  sticky: boolean;
+}
+
+/** Reset a table to its capped max-content state so natural column widths can be read in one pass. */
+export function prepareTableFitMeasurement(block: HTMLElement, table: HTMLTableElement): void {
+  block.classList.remove("is-fit-table");
+  block.classList.add("is-measuring");
+  removeFitColgroup(table);
+}
+
+/** Read overflow and short/long column widths while the table is in its `.is-measuring` state. */
+export function measureTableFit(table: HTMLTableElement, containerWidth: number): TableFitMeasurement {
+  const naturalWidth = table.scrollWidth;
+  const overflow = naturalWidth > containerWidth + 1;
+  const fits = !overflow && containerWidth > 0;
+  let fitCols: Array<number | null> | null = null;
+  const cells = table.rows[0]?.cells;
+  if (fits && cells && cells.length >= 2) {
+    const colWidths = Array.from(cells, cell => cell.getBoundingClientRect().width);
+    const cellCap = resolveTableCellCapPx(cells[0]);
+    fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap);
+  }
+  const sticky = overflow && hasStickyFirstColumn(table, containerWidth, naturalWidth);
+  return { naturalWidth, overflow, fits, fitCols, sticky };
+}
+
+/** Commit fitting or overflowing layout state and optional `<colgroup>` widths for a table. */
+export function applyTableFitLayout(
+  block: HTMLElement,
+  table: HTMLTableElement,
+  fitCols: Array<number | null> | null,
+  fits: boolean,
+): void {
+  block.classList.remove("is-measuring");
+  block.classList.toggle("is-fit-table", fits);
+  removeFitColgroup(table);
+  if (!fits || !fitCols) return;
+  const colgroup = table.ownerDocument.createElement("colgroup");
+  colgroup.setAttribute(TABLE_COLGROUP_ATTR, "");
+  for (const colWidth of fitCols) {
+    const col = table.ownerDocument.createElement("col");
+    if (colWidth !== null) col.style.width = `${colWidth}px`;
+    colgroup.append(col);
+  }
+  table.prepend(colgroup);
+}
+
+/** Clear all fitting table classes and injected `<colgroup>` (used in card mode and teardown). */
+export function clearTableFitLayout(block: HTMLElement, table: HTMLTableElement): void {
+  block.classList.remove("is-measuring", "is-fit-table");
+  removeFitColgroup(table);
+}
+
 export function hasStickyFirstColumn(table: HTMLTableElement, width: number, tableWidth = table.scrollWidth): boolean {
-  const header = table.rows[0].cells;
-  return tableWidth > width + 1 && header.length >= 3 && header[0].getBoundingClientRect().width <= width * 0.35;
+  const header = table.rows[0]?.cells;
+  if (!header || header.length < 3) return false;
+  return tableWidth > width + 1 && header[0].getBoundingClientRect().width <= width * 0.35;
 }
 
 function expandedTableHtml(table: HTMLTableElement) {
   const clone = table.cloneNode(true) as HTMLTableElement;
+  clone.querySelector(`:scope > colgroup[${TABLE_COLGROUP_ATTR}]`)?.remove();
   for (const mark of clone.querySelectorAll(".popup-find-hit, .an-mark, .an-draft")) {
     mark.replaceWith(...mark.childNodes);
   }
@@ -278,15 +355,32 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     }
     function updateEdges() { setEdges(scroll.scrollLeft, scroll.clientWidth, scroll.scrollWidth); }
     const measurement: Measurement = {
-      prepare() { block.classList.toggle(mode, !!table && enabled); },
+      prepare() {
+        block.classList.toggle(mode, !!table && enabled);
+        if (table) {
+          if (enabled) clearTableFitLayout(block, table);
+          else prepareTableFitMeasurement(block, table);
+        }
+      },
       read() {
         const width = scroll.clientWidth, scrollWidth = scroll.scrollWidth, left = scroll.scrollLeft;
-        const naturalWidth = table?.scrollWidth ?? scrollWidth;
-        const hasBar = naturalWidth > width + 1 || (!!table && enabled);
-        const sticky = table && !enabled && hasStickyFirstColumn(table, width, naturalWidth);
+        if (table) {
+          const tableFit = enabled ? null : measureTableFit(table, width);
+          const hasBar = enabled || !!tableFit?.overflow;
+          const sticky = !!tableFit?.sticky;
+          const edgeScrollWidth = tableFit?.overflow ? tableFit.naturalWidth : width;
+          return () => {
+            if (enabled) clearTableFitLayout(block, table);
+            else applyTableFitLayout(block, table, tableFit!.fitCols, tableFit!.fits);
+            block.classList.toggle("has-sticky-col", sticky);
+            if (hasBar && !bar) bar = makeBar();
+            block.classList.toggle("has-bar", hasBar);
+            setEdges(left, width, edgeScrollWidth);
+          };
+        }
+        const hasBar = scrollWidth > width + 1;
         return () => {
-          if (table) block.classList.toggle("has-sticky-col", !!sticky);
-          else block.classList.toggle(mode, enabled);
+          block.classList.toggle(mode, enabled);
           if (hasBar && !bar) bar = makeBar();
           block.classList.toggle("has-bar", hasBar);
           setEdges(left, width, scrollWidth);
@@ -296,11 +390,12 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     measurements.set(scroll, measurement);
     if (table) {
       measurements.set(table, measurement);
-      if (cols >= 3) measurements.set(table.rows[0].cells[0], measurement);
+      if (cols >= 3 && table.rows[0]?.cells[0]) measurements.set(table.rows[0].cells[0], measurement);
     }
     scroll.addEventListener("scroll", updateEdges, { passive: true });
     cleanups.push(() => {
       scroll.removeEventListener("scroll", updateEdges);
+      if (table) clearTableFitLayout(block, table);
       sentinel?.remove();
       bar?.remove();
       block.classList.remove("is-stuck");
@@ -325,7 +420,9 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   if (measurements.size) {
     if (typeof ResizeObserver !== "undefined") {
       const widths = new Map<Element, number>();
-      for (const target of measurements.keys()) widths.set(target, target.getBoundingClientRect().width);
+      const syncObservedWidths = (targets: Iterable<Element>) => {
+        for (const target of targets) widths.set(target, target.getBoundingClientRect().width);
+      };
       const observer = new ResizeObserver(entries => {
         const changed = new Set<Measurement>();
         for (const { target, borderBoxSize } of entries) {
@@ -334,16 +431,21 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
           widths.set(target, width);
           changed.add(measurements.get(target)!);
         }
-        if (changed.size) measureChange(() => measureBlocks(changed));
+        if (changed.size) {
+          measureChange(() => measureBlocks(changed));
+          syncObservedWidths(Array.from(measurements.entries()).filter(([, m]) => changed.has(m)).map(([t]) => t));
+        }
       });
+      measureBlocks(measurements.values());
+      syncObservedWidths(measurements.keys());
       measurements.forEach((_, target) => observer.observe(target, { box: "border-box" }));
       cleanups.push(() => observer.disconnect());
     } else {
       const resize = () => measureChange(() => measureBlocks(measurements.values()));
       window.addEventListener("resize", resize);
       cleanups.push(() => window.removeEventListener("resize", resize));
+      measureBlocks(measurements.values());
     }
-    measureBlocks(measurements.values());
   }
   return () => cleanups.forEach(cleanup => cleanup());
 }
