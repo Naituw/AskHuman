@@ -19,6 +19,11 @@ struct QuestionRequestCard: View {
     let inputTarget: (Int) -> InputRevealTarget
     let annotations: AnnotationHost
     let onSettled: () -> Void
+    @Environment(AppStore.self) private var store
+
+    private var allowsAttachmentAnnotations: Bool {
+        store.allowsAttachmentAnnotations(item)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -37,7 +42,9 @@ struct QuestionRequestCard: View {
             MessageCard(
                 ask: ask, macId: item.macId,
                 notes: ask.annotatable ? MessageNotes(composer: composer, host: annotations) : nil,
-                allowsWeb: allowsWeb, onSettled: onSettled
+                allowsWeb: allowsWeb,
+                allowsAttachmentAnnotations: allowsAttachmentAnnotations,
+                onSettled: onSettled
             )
             .endedDimming(ended)
             VStack(spacing: 0) {
@@ -52,7 +59,8 @@ struct QuestionRequestCard: View {
         ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
             QuestionCard(
                 index: index, count: ask.questions.count, ask: ask, question: question, composer: composer,
-                landing: landing, focus: focus, inputReveal: inputTarget(index), picker: picker
+                landing: landing, focus: focus, inputReveal: inputTarget(index), picker: picker,
+                allowsAttachmentAnnotations: allowsAttachmentAnnotations
             )
             .background(FrameReader(.card(index)))
             .disabled(disabled)
@@ -83,6 +91,7 @@ private struct QuestionCard: View {
     /// What's next and the Stop confirmation list the project's whole queue through it (D29, docs/specs/todo-list-actions.md);
     /// other asks have a card of their own.
     var picker: RequestTodoPicker?
+    var allowsAttachmentAnnotations = false
 
     /// The picker that lists the queue in place of the todos the question carries, when this is What's next or the
     /// Stop confirmation and the Mac can give the queue.
@@ -142,7 +151,8 @@ private struct QuestionCard: View {
                 ReplyEditor(
                     composer: composer, index: index,
                     placeholder: question.options.isEmpty ? String(localized: "Your answer") : String(localized: "Add a note (optional)"),
-                    focus: focus, inputReveal: inputReveal
+                    focus: focus, inputReveal: inputReveal,
+                    allowsAttachmentAnnotations: allowsAttachmentAnnotations
                 )
             }
         }

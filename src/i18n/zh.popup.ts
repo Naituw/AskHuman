@@ -319,6 +319,27 @@ export default {
       listTitle: "附注 · {n} 条",
       listHint: "提交时随回答一起发给 Agent",
       unlocated: "找不到原文位置",
+      groupMessage: "消息正文",
+      cancel: "取消",
+    },
+    imageAnnotate: {
+      toolbar: "图片标注工具",
+      tool: {
+        browse: "浏览",
+        box: "框选",
+        arrow: "箭头",
+        pin: "点标",
+      },
+      kind: {
+        box: "框选",
+        arrow: "箭头",
+        pin: "点标",
+      },
+      undo: "撤销",
+      undoShortcut: "撤销 (⌘Z)",
+      notePlaceholder: "选填批注（可留空，回车保存）…",
+      done: "完成",
+      noNote: "无文字批注（已在图上编号标出）",
     },
     quickReply: {
       button: "快捷回复",

@@ -47,6 +47,7 @@ mod history;
 mod hooks;
 mod i18n;
 mod idle;
+mod image_bake;
 mod image_resource;
 mod integrations;
 mod ios;

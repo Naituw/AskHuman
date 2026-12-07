@@ -801,9 +801,14 @@ impl RequestRegistry {
         request.quick_reply = quick_reply;
         // A note is never marked annotatable. Its fallback form is a single-option question, and a popup or
         // phone from before notes would offer annotations on it and send them with "Received", which this side
-        // routes as a reply it cannot wake an idle Agent for. A client that knows notes decides from `async` and
-        // the live reply mode. Ordinary strict-choice questions still accept listed options only.
-        request.annotatable = quick_reply && !request.select_only;
+        // routes as a reply it cannot wake an idle Agent for. Ordinary strict-choice questions still accept
+        // listed options only. Development verification asks (`task.message.development.is_some()`) stay
+        // excluded from `quick_reply` / away-mode interception, while still allowing annotations so features
+        // can be verified end-to-end inside a Dev Instance.
+        let annotatable_ask = !task.r#async
+            && popup_kind == crate::ipc::PopupRequestKind::Ask
+            && task.native_request_id.is_none();
+        request.annotatable = annotatable_ask && !request.select_only;
         request.setup_probe = probe.is_some();
         request.quick_replies = quick_replies_for(
             &request,
@@ -1646,7 +1651,8 @@ mod tests {
         stop.stop_confirmation = true;
         assert!(!annotatable(stop));
 
-        // A development verification request is the build's, not the Agent's.
+        // A development verification request stays excluded from `quick_reply` / away-mode interception
+        // while remaining annotatable so message and attachment annotations can be verified in Dev Instances.
         let mut dev = ask_task(Some("s1"), "dev?");
         dev.message.development = Some(Box::new(
             serde_json::from_value(json!({
@@ -1666,7 +1672,9 @@ mod tests {
             }))
             .unwrap(),
         ));
-        assert!(!annotatable(dev));
+        let (dev_entry, _dev_rx) = registry.create(dev, None);
+        assert!(!dev_entry.request().quick_reply);
+        assert!(dev_entry.request().annotatable);
     }
 
     fn plain_ask() -> AskRequest {

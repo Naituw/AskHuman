@@ -895,6 +895,7 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
                     files: delivery.files.clone(),
                 }],
                 annotations: Vec::new(),
+                attachment_annotations: Vec::new(),
                 draft: None,
                 r#async: false,
                 away_report: false,

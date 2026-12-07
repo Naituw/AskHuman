@@ -113,6 +113,8 @@ public actor MockBackend: RemoteBackend {
         public var directive: AnswerDirective?
         /// Notes written on passages of the message that went with the answer.
         public var annotations: [AnnotationItem] = []
+        /// Notes and visual marks on attachments or reply images.
+        public var attachmentAnnotations: [AttachmentAnnotationGroup] = []
         public var wake = false
     }
 
@@ -590,17 +592,19 @@ public actor MockBackend: RemoteBackend {
 
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String], directive: AnswerDirective?,
-        annotations: [AnnotationItem], wake: Bool
+        annotations: [AnnotationItem], attachmentAnnotations: [AttachmentAnnotationGroup], wake: Bool
     ) async throws -> String {
         let index = try inboxIndex(macId: macId, requestId: requestId, kind: "ask")
         // As on the Mac, a cancellation drops the notes.
         let notes = action == "cancel" ? [] : annotations
+        let attNotes = action == "cancel" ? [] : attachmentAnnotations
         submissions.append(Submission(
             macId: macId, requestId: requestId, action: action, answers: answers, wireIndex: nil, dismiss: false, input: nil,
-            todoIds: todoIds, directive: action == "cancel" ? nil : directive, annotations: notes, wake: wake
+            todoIds: todoIds, directive: action == "cancel" ? nil : directive, annotations: notes,
+            attachmentAnnotations: attNotes, wake: wake
         ))
         if let ask = state.inbox[index].view?.ask, ask.isNote,
-           !notes.isEmpty || answers.contains(where: { $0.text != nil || !$0.images.isEmpty || !$0.files.isEmpty }) {
+           !notes.isEmpty || !attNotes.isEmpty || answers.contains(where: { $0.text != nil || !$0.images.isEmpty || !$0.files.isEmpty }) {
             let rejection: NoteReplyRejection?
             switch ask.noteReplyMode {
             case .off: rejection = .unavailable
@@ -610,6 +614,7 @@ public actor MockBackend: RemoteBackend {
             if let rejection {
                 return try await settle(
                     index: index, outcome: .answered, answers: answers, annotations: notes,
+                    attachmentAnnotations: attNotes,
                     choice: nil, input: nil, refusal: rejection.rawValue, action: action
                 )
             }
@@ -620,6 +625,7 @@ public actor MockBackend: RemoteBackend {
             && !takePickedTodos(macId: macId, projectKey: state.inbox[index].summary.project.key, ids: todoIds)
         return try await settle(
             index: index, outcome: action == "cancel" ? .cancelled : .answered, answers: answers, annotations: notes,
+            attachmentAnnotations: attNotes,
             choice: nil, input: nil, refusal: refused ? Wire.todoGone : nil, action: action
         )
     }
@@ -641,7 +647,8 @@ public actor MockBackend: RemoteBackend {
     }
 
     private func settle(
-        index: Int, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [], choice: String?,
+        index: Int, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [], choice: String?,
         input: String?, refusal: String? = nil, action: String? = nil
     ) async throws -> String {
         let item = state.inbox[index]
@@ -667,14 +674,18 @@ public actor MockBackend: RemoteBackend {
         let delay = latency * 0.7
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            await self?.finish(item.id, outcome: outcome, answers: answers, annotations: annotations, choice: choice, input: input)
+            await self?.finish(
+                item.id, outcome: outcome, answers: answers, annotations: annotations,
+                attachmentAnnotations: attachmentAnnotations, choice: choice, input: input
+            )
         }
         return clientMsgId
     }
 
     /// `by` names the other phone that finished the request; it is `nil` when our own submission did.
     private func finish(
-        _ id: String, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [], choice: String?,
+        _ id: String, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [], choice: String?,
         input: String?, by: String? = nil
     ) {
         guard let index = state.inbox.firstIndex(where: { $0.id == id }), let view = state.inbox[index].view else { return }
@@ -682,7 +693,8 @@ public actor MockBackend: RemoteBackend {
         entries.insert(
             HistoryEntry(
                 id: item.id, macId: item.macId, macName: item.macName, request: view, outcome: outcome, answers: answers,
-                annotations: annotations, confirmChoice: choice, confirmInput: input, receivedAt: item.receivedAt,
+                annotations: annotations, attachmentAnnotations: attachmentAnnotations, confirmChoice: choice,
+                confirmInput: input, receivedAt: item.receivedAt,
                 finishedAt: now()
             ),
             at: 0

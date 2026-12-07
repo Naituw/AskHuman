@@ -387,6 +387,7 @@ extension PhoneEngine {
     /// Moves a request out of the inbox into the local history.
     func finish(
         _ key: String, outcome: HistoryOutcome, by: String?, answers: [AnswerItem] = [], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [],
         confirmChoice: String? = nil, confirmInput: String? = nil
     ) {
         guard let runtime = requests.removeValue(forKey: key) else { return }
@@ -406,7 +407,8 @@ extension PhoneEngine {
         store.appendHistory(
             HistoryEntry(
                 id: key, macId: cached.macId, macName: name, request: view, outcome: outcome, by: by, answers: answers,
-                annotations: annotations, confirmChoice: confirmChoice, confirmInput: confirmInput,
+                annotations: annotations, attachmentAnnotations: attachmentAnnotations,
+                confirmChoice: confirmChoice, confirmInput: confirmInput,
                 receivedAt: cached.receivedAt, finishedAt: clock.now()
             ),
             now: clock.now()
@@ -476,7 +478,8 @@ extension PhoneEngine {
 
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
-        directive: AnswerDirective?, annotations: [AnnotationItem], wake: Bool
+        directive: AnswerDirective?, annotations: [AnnotationItem],
+        attachmentAnnotations: [AttachmentAnnotationGroup], wake: Bool
     ) async throws -> String {
         let key = CachedRequest.key(macId, requestId)
         guard let runtime = requests[key], runtime.cached.view?.ask != nil else { throw BackendError.unknownRequest }
@@ -484,7 +487,7 @@ extension PhoneEngine {
         if case .sending = runtime.state { throw BackendError.invalid("This request is already being sent.") }
         var submit = AnswerSubmit(
             clientMsgId: "", requestId: requestId, action: action, answers: answers, todoIds: todoIds,
-            directive: directive, annotations: annotations, wake: wake
+            directive: directive, annotations: annotations, attachmentAnnotations: attachmentAnnotations, wake: wake
         )
         if runtime.cached.view?.ask?.isNote == true {
             for item in outbox.values where item.macId == macId && item.subject == requestId {
@@ -602,7 +605,8 @@ extension PhoneEngine {
             // The Mac can journal an invalid result. This is a new send and has no wake consent of its own.
             _ = try await submitAnswer(
                 macId: runtime.cached.macId, requestId: rejected.requestId, action: rejected.action, answers: rejected.answers,
-                todoIds: rejected.todoIds, directive: rejected.directive, annotations: rejected.annotations, wake: false
+                todoIds: rejected.todoIds, directive: rejected.directive, annotations: rejected.annotations,
+                attachmentAnnotations: rejected.attachmentAnnotations, wake: false
             )
         }
     }
@@ -637,7 +641,9 @@ extension PhoneEngine {
         }
         resolveSubmission(
             item, status: ack.status, reason: ack.reason, answers: submit?.answers ?? [],
-            annotations: submit?.annotations ?? [], cancelled: submit?.action == "cancel"
+            annotations: submit?.annotations ?? [],
+            attachmentAnnotations: submit?.attachmentAnnotations ?? [],
+            cancelled: submit?.action == "cancel"
         )
     }
 
@@ -657,6 +663,7 @@ extension PhoneEngine {
 
     func resolveSubmission(
         _ item: OutboxItem, status: String, reason: String?, answers: [AnswerItem], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [],
         cancelled: Bool, confirmChoice: String? = nil, confirmInput: String? = nil
     ) {
         cancelTimer("ack." + item.clientMsgId)
@@ -665,6 +672,7 @@ extension PhoneEngine {
         case "accepted":
             finish(
                 key, outcome: cancelled ? .cancelled : .answered, by: nil, answers: answers, annotations: annotations,
+                attachmentAnnotations: attachmentAnnotations,
                 confirmChoice: confirmChoice, confirmInput: confirmInput
             )
         case "lost", "expired":

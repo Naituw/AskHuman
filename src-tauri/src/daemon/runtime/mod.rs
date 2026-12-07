@@ -4320,6 +4320,7 @@ async fn serve_gui(
                         answers,
                         directive,
                         annotations,
+                        attachment_annotations,
                         wake,
                         ..
                     })) => {
@@ -4332,6 +4333,7 @@ async fn serve_gui(
                                 answers,
                                 source_channel_id: "popup".to_string(),
                                 annotations,
+                                attachment_annotations,
                                 interjections: Vec::new(),
                             },
                             ChannelAction::Cancel => ChannelResult::cancel("popup"),

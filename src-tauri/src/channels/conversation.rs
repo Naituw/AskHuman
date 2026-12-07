@@ -503,6 +503,7 @@ pub async fn run_conversation(
         answers: progress.answers,
         source_channel_id,
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         interjections: Vec::new(),
     };
     loop {

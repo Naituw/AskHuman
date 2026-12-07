@@ -1519,6 +1519,10 @@ pub struct PopupSubmission {
     /// Notes written on passages of the message; the daemon cleans them (spec `message-annotations`).
     #[serde(default)]
     annotations: Vec<crate::annotations::UserAnnotation>,
+    /// Notes and visual marks on attachments, linked files, or reply images (spec
+    /// `attachment-annotations`).
+    #[serde(default)]
+    attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
 }
 
 #[tauri::command]
@@ -1539,6 +1543,7 @@ pub async fn submit_popup(
                     answers: submission.answers,
                     directive: submission.directive,
                     annotations: submission.annotations,
+                    attachment_annotations: submission.attachment_annotations,
                     wake: wake.unwrap_or_default(),
                 },
                 crate::app::popup_inbox::CompletionFeedback::Sent,
@@ -1553,6 +1558,7 @@ pub async fn submit_popup(
                 answers: submission.answers,
                 directive: submission.directive,
                 annotations: submission.annotations,
+                attachment_annotations: submission.attachment_annotations,
                 wake: wake.unwrap_or_default(),
             })
             .await;
@@ -1755,6 +1761,7 @@ pub async fn cancel_popup(app: AppHandle, request_id: Option<String>) -> Result<
                 answers: Vec::new(),
                 directive: None,
                 annotations: Vec::new(),
+                attachment_annotations: Vec::new(),
                 wake: false,
             },
             InteractionRequest::Confirm(request) => {

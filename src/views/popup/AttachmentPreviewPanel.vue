@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { desktopPlatform } from "../../lib/platform";
+import { desktopPlatform, primaryModifierPressed } from "../../lib/platform";
 import { openPath } from "../../lib/ipc";
 import { directoryOf, handleMarkdownLinkClick, localFileTarget, resolveMarkdownLink } from "../../lib/markdownLinks";
+import * as annotationsEngine from "../../lib/annotations";
+import {
+  computeRawLineRange,
+  extractDiffSelectionLocation,
+  findNearestHeading,
+  MAX_ATTACHMENT_NOTE_CHARS,
+  targetKey,
+} from "../../lib/attachmentAnnotations";
+import type { AttachmentAnnotationTarget, DiffSide, TextAnnotationViewMode } from "../../lib/types";
 import { useAttachmentPanelContext } from "./attachmentPanelContext";
 import { useNativeAttachmentPreview } from "./useNativeAttachmentPreview";
 import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
@@ -19,10 +28,11 @@ const props = defineProps<{ find?: FindBarState; layoutRevision?: number }>();
 
 const { t } = useI18n();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
-const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
+const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
   popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
-  activeBlock, blockMode, isInlineBlockPreview, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu } = useAttachmentPanelContext();
+  activeBlock, blockMode, isInlineBlockPreview, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
+  attachmentAnnotations } = useAttachmentPanelContext();
 const isRemoteAttachment = computed(() => !!remote?.value);
 const nativeBody = ref<HTMLElement | null>(null);
 const { nativeFailed, syncNativePreview } = useNativeAttachmentPreview({
@@ -89,11 +99,536 @@ const unregisterAttachmentFind = registerAttachmentFind(adapter);
 if (unregisterAttachmentFind) onBeforeUnmount(unregisterAttachmentFind);
 // Capture the departing item's viewport before Vue replaces its body.
 watch(currentReadingState, (_, previous) => saveScroll(previous));
-watch(previewKey, () => { imageFailed.value = false; actionError.value = false; }, { flush: "sync" });
+watch(previewKey, () => {
+  imageFailed.value = false;
+  actionError.value = false;
+  if (attachmentAnnotations) {
+    attachmentAnnotations.activeTool.value = "browse";
+    attachmentAnnotations.activeMarkId.value = null;
+  }
+  docSelection.value = null;
+  docEditor.value = null;
+}, { flush: "sync" });
 watch([body, previewContent], () => { if (popupActive.value) void restoreScroll(); }, { flush: "post" });
 watch(popupActive, value => { if (value) void restoreScroll(); else saveScroll(); }, { flush: "sync" });
 onBeforeUnmount(() => { saveScroll(); restoreVersion++; });
 async function reveal() { actionError.value = false; try { await revealFile(); } catch { actionError.value = true; } }
+
+// ===== Attachment & image annotations (docs/specs/attachment-annotations.md) =====
+const currentTarget = computed<AttachmentAnnotationTarget | null>(() => {
+  if (activeBlock.value) return null;
+  if (isReplyPreview.value) {
+    const qIndex = replyPreviewQuestion?.value ?? null;
+    const imgIndex = selectedReplyImage?.value ?? null;
+    if (qIndex === null || imgIndex === null) return null;
+    return {
+      kind: "replyImage",
+      questionIndex: qIndex,
+      imageIndex: imgIndex,
+      filename: previewName.value || undefined,
+    };
+  }
+  const file = previewFile.value;
+  if (!file) return null;
+  if (isLinkedPreview.value) {
+    return { kind: "linkedFile", path: file.path, name: file.name };
+  }
+  return {
+    kind: "attachment",
+    index: previewIndex.value ?? undefined,
+    path: file.path,
+    name: file.name,
+  };
+});
+const currentTargetKey = computed(() => (currentTarget.value ? targetKey(currentTarget.value) : null));
+const canAnnotateAttachment = computed(
+  () => !!attachmentAnnotations && !attachmentAnnotations.readonly && attachmentAnnotations.enabled.value && !!currentTarget.value,
+);
+const currentImageMarks = computed(() =>
+  attachmentAnnotations && currentTarget.value ? attachmentAnnotations.marksForTarget(currentTarget.value) : [],
+);
+const canUndoCurrentImage = computed(() =>
+  attachmentAnnotations && currentTarget.value ? attachmentAnnotations.canUndoForTarget(currentTarget.value) : false,
+);
+const canAddCurrentTarget = computed(() =>
+  attachmentAnnotations && currentTargetKey.value ? attachmentAnnotations.canAddForKey(currentTargetKey.value) : false,
+);
+const currentDocViewMode = computed<TextAnnotationViewMode>(() => {
+  if (raw.value || previewContent.value?.kind === "text") return "raw";
+  return "rendered";
+});
+const currentDocNotes = computed(() => {
+  if (!attachmentAnnotations || !currentTargetKey.value) return [];
+  return attachmentAnnotations.textNotesFor(currentTargetKey.value, currentDocViewMode.value);
+});
+const diffAnnotatedLines = computed<ReadonlySet<number>>(() => {
+  const set = new Set<number>();
+  if (previewContent.value?.kind !== "diff" || raw.value) return set;
+  for (const n of currentDocNotes.value) {
+    if (n.lineStart && n.lineStart > 0) {
+      const end = n.lineEnd && n.lineEnd >= n.lineStart ? n.lineEnd : n.lineStart;
+      for (let line = n.lineStart; line <= end; line++) set.add(line);
+    }
+  }
+  return set;
+});
+
+interface PendingDocSelection {
+  quote: string;
+  start: number;
+  end: number;
+  lineStart?: number;
+  lineEnd?: number;
+  heading?: string;
+  diffSide?: DiffSide;
+  overlapId: number | null;
+  x: number;
+  y: number;
+  anchorLeft: number;
+  anchorTop: number;
+  anchorBottom: number;
+}
+interface DocEditorState {
+  id: number | null;
+  quote: string;
+  draft: string;
+  start: number;
+  end: number;
+  lineStart?: number;
+  lineEnd?: number;
+  heading?: string;
+  diffSide?: DiffSide;
+  anchorLeft: number;
+  anchorTop: number;
+  anchorBottom: number;
+}
+
+const docSelection = ref<PendingDocSelection | null>(null);
+const docEditor = ref<DocEditorState | null>(null);
+const docEditorCard = ref<HTMLElement | null>(null);
+const docEditorInput = ref<HTMLTextAreaElement | null>(null);
+const docEditorPos = ref<{ x: number; y: number } | null>(null);
+
+function docHighlightRoot(): HTMLElement | null {
+  const host = body.value;
+  if (!host || !previewContent.value || previewContent.value.kind === "diff") return null;
+  if (raw.value || previewContent.value.kind === "text") {
+    return host.querySelector<HTMLElement>("pre.attachment-preview-text");
+  }
+  if (previewContent.value.kind === "markdown") {
+    return host.querySelector<HTMLElement>(".attachment-preview-markdown");
+  }
+  return null;
+}
+
+function reapplyDocHighlights() {
+  const root = docHighlightRoot();
+  if (!root) return;
+  const notes = currentDocNotes.value;
+  const ed = docEditor.value;
+  if (
+    notes.length === 0 &&
+    !ed &&
+    !root.querySelector(`mark[${annotationsEngine.ID_ATTR}], mark[${annotationsEngine.DRAFT_ATTR}]`)
+  ) {
+    return;
+  }
+  if (notes.length > 0) {
+    const relocated = annotationsEngine.relocate(root, notes);
+    for (const found of relocated) {
+      const hit = notes.find((n) => n.id === found.id);
+      if (hit) {
+        hit.start = found.start;
+        hit.end = found.end;
+        hit.anchored = found.located;
+      }
+    }
+  }
+  annotationsEngine.highlight(
+    root,
+    notes.flatMap((n, i) => (n.anchored ? [{ id: n.id, start: n.start, end: n.end, n: i + 1 }] : [])),
+  );
+  if (ed && ed.id === null && ed.end > ed.start) {
+    annotationsEngine.markDraft(root, { start: ed.start, end: ed.end, quote: ed.quote });
+  } else {
+    annotationsEngine.markDraft(root, null);
+  }
+}
+
+function docPassageAnchor(ed: DocEditorState): { left: number; top: number; bottom: number } {
+  const host = body.value;
+  if (!host) return { left: ed.anchorLeft, top: ed.anchorTop, bottom: ed.anchorBottom };
+  const hostRect = host.getBoundingClientRect();
+  const root = docHighlightRoot();
+  if (root) {
+    const marks = ed.id === null ? annotationsEngine.draftMarks(root) : annotationsEngine.marksOf(root, ed.id);
+    const rects = marks.flatMap((m) => Array.from(m.getClientRects())).filter((r) => r.width > 0 || r.height > 0);
+    if (rects.length > 0) {
+      const first = rects[0];
+      const last = rects[rects.length - 1];
+      return {
+        left: first.left - hostRect.left + host.scrollLeft,
+        top: first.top - hostRect.top + host.scrollTop,
+        bottom: last.bottom - hostRect.top + host.scrollTop,
+      };
+    }
+  }
+  if (previewContent.value?.kind === "diff" && !raw.value && ed.lineStart) {
+    const row = host.querySelector<HTMLElement>(
+      `.attachment-diff-line[data-new-line="${ed.lineStart}"], .attachment-diff-line[data-old-line="${ed.lineStart}"]`,
+    );
+    if (row) {
+      const r = row.getBoundingClientRect();
+      return {
+        left: Math.max(12, r.left - hostRect.left + host.scrollLeft + 48),
+        top: r.top - hostRect.top + host.scrollTop,
+        bottom: r.bottom - hostRect.top + host.scrollTop,
+      };
+    }
+  }
+  return { left: ed.anchorLeft, top: ed.anchorTop, bottom: ed.anchorBottom };
+}
+
+function placeDocEditor() {
+  const ed = docEditor.value;
+  const host = body.value;
+  if (!ed || !host) {
+    docEditorPos.value = null;
+    return;
+  }
+  const margin = 12;
+  const gap = 8;
+  const cardW = docEditorCard.value?.offsetWidth || Math.min(320, Math.max(200, host.clientWidth - margin * 2));
+  const cardH = docEditorCard.value?.offsetHeight || 164;
+  const anchor = docPassageAnchor(ed);
+  const viewTop = host.scrollTop;
+  const viewBottom = host.scrollTop + host.clientHeight;
+  const minX = host.scrollLeft + margin;
+  const maxX = Math.max(minX, host.scrollLeft + host.clientWidth - cardW - margin);
+  const x = Math.max(minX, Math.min(maxX, anchor.left));
+  // Place directly below the selected text; flip directly above when near the bottom of the visible viewport.
+  let y = anchor.bottom + gap;
+  if (host.clientHeight > 0 && y + cardH > viewBottom - 8 && anchor.top - gap - cardH >= viewTop + 8) {
+    y = anchor.top - gap - cardH;
+  }
+  y = Math.max(8, y);
+  docEditorPos.value = { x, y };
+}
+
+watch(
+  docEditor,
+  () => {
+    docEditorPos.value = null;
+    void nextTick(() => {
+      reapplyDocHighlights();
+      placeDocEditor();
+    });
+  },
+  { flush: "post" },
+);
+
+watch(
+  [currentDocNotes, previewContent, raw, previewLoading],
+  () => {
+    void nextTick(() => reapplyDocHighlights());
+  },
+  { flush: "post" },
+);
+
+function onBodyContentUpdated() {
+  refreshFind();
+  reapplyDocHighlights();
+}
+
+function refreshDocSelection() {
+  if (!canAnnotateAttachment.value || docEditor.value || !body.value) {
+    docSelection.value = null;
+    return;
+  }
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+    docSelection.value = null;
+    return;
+  }
+  const range = sel.getRangeAt(0);
+  if (!body.value.contains(range.commonAncestorContainer)) {
+    docSelection.value = null;
+    return;
+  }
+  const bodyRect = body.value.getBoundingClientRect();
+  const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+  const rect = range.getBoundingClientRect();
+  const firstRect = clientRects[0] ?? rect;
+  const lastRect = clientRects[clientRects.length - 1] ?? rect;
+  const fabW = 112;
+  const fabH = 26;
+  const gap = 8;
+  const minX = body.value.scrollLeft + 12;
+  const maxX = Math.max(minX, body.value.scrollLeft + bodyRect.width - fabW - 12);
+  const x = Math.max(minX, Math.min(maxX, rect.left + rect.width / 2 - fabW / 2 - bodyRect.left + body.value.scrollLeft));
+  const anchorLeft = firstRect.left - bodyRect.left + body.value.scrollLeft;
+  const anchorTop = firstRect.top - bodyRect.top + body.value.scrollTop;
+  const anchorBottom = lastRect.bottom - bodyRect.top + body.value.scrollTop;
+  const above = anchorTop - fabH - gap;
+  const y = above >= body.value.scrollTop + 4 ? above : anchorBottom + gap;
+
+  if (previewContent.value?.kind === "diff" && !raw.value) {
+    const quote = sel.toString().replace(/\s+/g, " ").trim();
+    if (!quote) {
+      docSelection.value = null;
+      return;
+    }
+    const loc = extractDiffSelectionLocation(body.value, range);
+    docSelection.value = {
+      quote,
+      start: 0,
+      end: 0,
+      lineStart: loc.lineStart,
+      lineEnd: loc.lineEnd,
+      diffSide: loc.diffSide,
+      overlapId: null,
+      x,
+      y,
+      anchorLeft,
+      anchorTop,
+      anchorBottom,
+    };
+    return;
+  }
+
+  const root = docHighlightRoot();
+  if (!root) {
+    docSelection.value = null;
+    return;
+  }
+  const anchor = annotationsEngine.currentAnchor(root);
+  if (!anchor) {
+    docSelection.value = null;
+    return;
+  }
+  const overlapId = annotationsEngine.overlapping(
+    currentDocNotes.value.filter((n) => n.anchored),
+    anchor,
+  );
+  let lineStart: number | undefined;
+  let lineEnd: number | undefined;
+  let heading: string | undefined;
+  if (currentDocViewMode.value === "raw") {
+    const sourceText = previewContent.value && "text" in previewContent.value ? previewContent.value.text : root.textContent ?? "";
+    const lines = computeRawLineRange(sourceText, anchor.start, anchor.end);
+    lineStart = lines.lineStart;
+    lineEnd = lines.lineEnd;
+  } else if (previewContent.value?.kind === "markdown") {
+    heading = findNearestHeading(root, range);
+  }
+  docSelection.value = {
+    quote: anchor.quote,
+    start: anchor.start,
+    end: anchor.end,
+    lineStart,
+    lineEnd,
+    heading,
+    overlapId,
+    x,
+    y,
+    anchorLeft,
+    anchorTop,
+    anchorBottom,
+  };
+}
+
+function startDocAnnotationFromSelection() {
+  const sel = docSelection.value;
+  if (!sel || !canAnnotateAttachment.value) return;
+  if (sel.overlapId !== null) {
+    openDocEditorById(sel.overlapId);
+    return;
+  }
+  if (!canAddCurrentTarget.value) return;
+  docEditor.value = {
+    id: null,
+    quote: sel.quote,
+    draft: "",
+    start: sel.start,
+    end: sel.end,
+    lineStart: sel.lineStart,
+    lineEnd: sel.lineEnd,
+    heading: sel.heading,
+    diffSide: sel.diffSide,
+    anchorLeft: sel.anchorLeft,
+    anchorTop: sel.anchorTop,
+    anchorBottom: sel.anchorBottom,
+  };
+  docSelection.value = null;
+  window.getSelection()?.removeAllRanges();
+  void nextTick(() => docEditorInput.value?.focus({ preventScroll: true }));
+}
+
+function openDocEditorById(noteId: number) {
+  if (!canAnnotateAttachment.value) return;
+  const hit = currentDocNotes.value.find((n) => n.id === noteId);
+  if (!hit) return;
+  docSelection.value = null;
+  docEditor.value = {
+    id: hit.id,
+    quote: hit.quote,
+    draft: hit.note,
+    start: hit.start,
+    end: hit.end,
+    lineStart: hit.lineStart,
+    lineEnd: hit.lineEnd,
+    heading: hit.heading,
+    diffSide: hit.diffSide,
+    anchorLeft: (body.value?.scrollLeft ?? 0) + 12,
+    anchorTop: (body.value?.scrollTop ?? 0) + 12,
+    anchorBottom: (body.value?.scrollTop ?? 0) + 32,
+  };
+  void nextTick(() => docEditorInput.value?.focus({ preventScroll: true }));
+}
+
+function openDiffLineAnnotation(lineNumber: number) {
+  const hit = currentDocNotes.value.find((n) => n.lineStart && lineNumber >= n.lineStart && lineNumber <= (n.lineEnd ?? n.lineStart));
+  if (hit) openDocEditorById(hit.id);
+}
+
+function saveDocEditor() {
+  const ed = docEditor.value;
+  if (!ed || !attachmentAnnotations || !currentTarget.value) return;
+  const text = ed.draft.trim();
+  if (!text) return;
+  if (ed.id !== null) {
+    attachmentAnnotations.updateTextNote(ed.id, text);
+  } else {
+    attachmentAnnotations.addTextNote({
+      target: currentTarget.value,
+      viewMode: currentDocViewMode.value,
+      quote: ed.quote,
+      note: text,
+      lineStart: ed.lineStart,
+      lineEnd: ed.lineEnd,
+      heading: ed.heading,
+      diffSide: ed.diffSide,
+      start: ed.start,
+      end: ed.end,
+    });
+  }
+  docEditor.value = null;
+  void nextTick(() => reapplyDocHighlights());
+}
+
+function deleteDocEditor() {
+  const ed = docEditor.value;
+  if (!ed || ed.id === null || !attachmentAnnotations) return;
+  attachmentAnnotations.removeTextNote(ed.id);
+  docEditor.value = null;
+  void nextTick(() => reapplyDocHighlights());
+}
+
+function onDocEditorKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    docEditor.value = null;
+  } else if (event.key === "Enter" && (primaryModifierPressed(event) || !event.shiftKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    saveDocEditor();
+  }
+}
+
+function onBodyClick(event: MouseEvent) {
+  const target = event.target as Element | null;
+  const markEl = target?.closest<HTMLElement>(`mark[${annotationsEngine.ID_ATTR}]`);
+  if (markEl && canAnnotateAttachment.value) {
+    const id = Number(markEl.getAttribute(annotationsEngine.ID_ATTR));
+    if (Number.isInteger(id)) {
+      event.preventDefault();
+      event.stopPropagation();
+      openDocEditorById(id);
+      return;
+    }
+  }
+  if (docEditor.value && !target?.closest(".doc-an-editor, .doc-an-fab") && !docEditor.value.draft.trim()) {
+    docEditor.value = null;
+  }
+}
+
+// Fulfill jump-to-annotation requests from the unified drawer.
+watch(
+  [() => attachmentAnnotations?.pendingLocate.value, currentTargetKey, previewContent, previewLoading],
+  async ([locate, key, content, loading]) => {
+    if (!locate || !attachmentAnnotations || loading || !content || key !== locate.targetKey) return;
+    if (locate.kind === "image") {
+      if (locate.markId) attachmentAnnotations.pulseMark(locate.markId);
+      attachmentAnnotations.clearPendingLocate(locate.token);
+      return;
+    }
+    if (locate.viewMode && canToggle.value && currentReadingState.value) {
+      const wantRaw = locate.viewMode === "raw";
+      if (currentReadingState.value.raw !== wantRaw) {
+        currentReadingState.value.raw = wantRaw;
+        await nextTick();
+      }
+    }
+    await nextTick();
+    reapplyDocHighlights();
+    const root = docHighlightRoot();
+    if (root && locate.noteId !== undefined) {
+      annotationsEngine.scrollToNote(root, locate.noteId, true);
+    } else if (content.kind === "diff" && !raw.value && locate.lineStart && body.value) {
+      const targetRow = body.value.querySelector<HTMLElement>(
+        `.attachment-diff-line[data-new-line="${locate.lineStart}"], .attachment-diff-line[data-old-line="${locate.lineStart}"]`,
+      );
+      targetRow?.scrollIntoView({ block: "center" });
+    }
+    attachmentAnnotations.clearPendingLocate(locate.token);
+  },
+  { flush: "post" },
+);
+
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  const tag = (event.target as HTMLElement | null)?.tagName;
+  const inInput = tag === "TEXTAREA" || tag === "INPUT";
+  if (event.key === "Escape") {
+    if (docEditor.value) {
+      docEditor.value = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (attachmentAnnotations?.activeMarkId.value) {
+      attachmentAnnotations.activeMarkId.value = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (attachmentAnnotations && attachmentAnnotations.activeTool.value !== "browse") {
+      attachmentAnnotations.activeTool.value = "browse";
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+  if (!inInput && previewContent.value?.kind === "image" && canAnnotateAttachment.value && currentTarget.value && attachmentAnnotations) {
+    if (primaryModifierPressed(event) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+      if (attachmentAnnotations.undoImageMark(currentTarget.value)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      const k = event.key.toLowerCase();
+      if (k === "1" || k === "v") { attachmentAnnotations.activeTool.value = "browse"; event.preventDefault(); }
+      else if (k === "2" || k === "b") { attachmentAnnotations.activeTool.value = "box"; event.preventDefault(); }
+      else if (k === "3" || k === "a") { attachmentAnnotations.activeTool.value = "arrow"; event.preventDefault(); }
+      else if (k === "4" || k === "p") { attachmentAnnotations.activeTool.value = "pin"; event.preventDefault(); }
+    }
+  }
+}
+
 function markdownClick(event: MouseEvent) {
   const anchor = (event.target as Element)?.closest("a"); if (!anchor) return;
   event.preventDefault(); const href = anchor.getAttribute("href") ?? "";
@@ -124,7 +659,7 @@ function markdownContextMenu(event: MouseEvent) {
 }
 </script>
 <template>
-  <aside class="attachment-preview" :aria-label="t('popup.preview.title')">
+  <aside class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
     <!-- Explicit regions preserve the pointer behavior of controls and preview content. -->
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
       <span class="attachment-preview-title" data-tauri-drag-region>
@@ -174,20 +709,105 @@ function markdownContextMenu(event: MouseEvent) {
       </div>
       <p v-if="actionError" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     </div>
-    <AttachmentImagePreview v-else-if="previewContent?.kind === 'image' && currentReadingState" :key="previewKey"
-      v-bind="previewContent" :name="previewName || t('popup.replyImage')" :state="currentReadingState.image" :draggable="!isReplyPreview && !isRemoteAttachment"
-      @drag="!isRemoteAttachment && previewFile && onAttachmentDragStart(previewFile, $event)" @error="imageFailed = true" />
+    <AttachmentImagePreview
+      v-else-if="previewContent?.kind === 'image' && currentReadingState"
+      :key="previewKey"
+      v-bind="previewContent"
+      :name="previewName || t('popup.replyImage')"
+      :state="currentReadingState.image"
+      :draggable="!isReplyPreview && !isRemoteAttachment"
+      :annotatable="canAnnotateAttachment"
+      :readonly-annotations="attachmentAnnotations?.readonly ?? false"
+      :marks="currentImageMarks"
+      :tool="attachmentAnnotations?.activeTool.value ?? 'browse'"
+      :active-mark-id="attachmentAnnotations?.activeMarkId.value ?? null"
+      :flash-mark-id="attachmentAnnotations?.flashMarkId.value ?? null"
+      :can-undo="canUndoCurrentImage"
+      :can-add="canAddCurrentTarget"
+      @update:tool="(tool) => attachmentAnnotations && (attachmentAnnotations.activeTool.value = tool)"
+      @add-mark="(geom) => attachmentAnnotations && currentTarget && attachmentAnnotations.addImageMark(currentTarget, geom)"
+      @update-note="(id, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateImageMarkNote(currentTarget, id, note)"
+      @update-geometry="(id, geom) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateImageMarkGeometry(currentTarget, id, geom)"
+      @delete-mark="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeImageMark(currentTarget, id)"
+      @select-mark="(id) => attachmentAnnotations && (attachmentAnnotations.activeMarkId.value = id)"
+      @undo="() => attachmentAnnotations && currentTarget && attachmentAnnotations.undoImageMark(currentTarget)"
+      @drag="!isRemoteAttachment && previewFile && onAttachmentDragStart(previewFile, $event)"
+      @error="imageFailed = true"
+    />
     <template v-else-if="previewContent?.kind === 'native'">
       <p v-if="previewContent.imageCount" class="attachment-preview-notice">{{ t('popup.preview.multipleImages', { n: previewContent.imageCount }) }}</p>
       <div ref="nativeBody" class="attachment-preview-body attachment-preview-native" :aria-label="t('popup.preview.system')"></div>
     </template>
-    <div v-else ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()" @markdown-content-updated="refreshFind">
+    <div
+      v-else
+      ref="body"
+      class="attachment-preview-body"
+      tabindex="0"
+      @scroll.passive="saveScroll()"
+      @mouseup="refreshDocSelection"
+      @keyup="refreshDocSelection"
+      @click="onBodyClick"
+      @markdown-content-updated="onBodyContentUpdated"
+    >
       <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
       <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" class="attachment-preview-markdown" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" />
       <template v-else-if="previewContent?.kind === 'diff'">
         <p v-if="previewContent.parsed.notice" class="attachment-preview-notice">{{ t('popup.preview.diffPlain') }}</p>
-        <AttachmentDiffPreview :parsed="previewContent.parsed" :viewport="body" :top="top" :query="diffQuery" :case-sensitive="diffCaseSensitive" :current="diffCurrent" />
+        <AttachmentDiffPreview
+          :parsed="previewContent.parsed"
+          :viewport="body"
+          :top="top"
+          :query="diffQuery"
+          :case-sensitive="diffCaseSensitive"
+          :current="diffCurrent"
+          :annotated-lines="diffAnnotatedLines"
+          @click-annotated-line="openDiffLineAnnotation"
+        />
       </template>
+
+      <!-- Floating selection-to-annotate pill inside document preview -->
+      <button
+        v-if="docSelection && canAnnotateAttachment"
+        type="button"
+        class="doc-an-fab"
+        :style="{ left: `${docSelection.x}px`, top: `${docSelection.y}px` }"
+        @mousedown.prevent
+        @click.stop="startDocAnnotationFromSelection"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z" />
+          <path d="M12 8.5v6M9 11.5h6" />
+        </svg>
+        {{ docSelection.overlapId !== null ? t('popup.annotations.edit') : t('popup.annotations.add') }}
+      </button>
+
+      <!-- Inline document annotation editor anchored directly beside the selected passage -->
+      <div
+        v-if="docEditor && canAnnotateAttachment"
+        ref="docEditorCard"
+        class="doc-an-editor"
+        role="dialog"
+        :aria-label="t('popup.annotations.dialog')"
+        :style="docEditorPos ? { left: `${docEditorPos.x}px`, top: `${docEditorPos.y}px` } : { opacity: 0, pointerEvents: 'none' }"
+        @click.stop
+      >
+        <div class="doc-an-editor-quote">{{ docEditor.quote.slice(0, 120) }}</div>
+        <textarea
+          ref="docEditorInput"
+          v-model="docEditor.draft"
+          class="doc-an-editor-input"
+          rows="2"
+          :maxlength="MAX_ATTACHMENT_NOTE_CHARS"
+          :placeholder="t('popup.annotations.placeholder')"
+          @keydown="onDocEditorKeydown"
+        ></textarea>
+        <div class="doc-an-editor-actions">
+          <button v-if="docEditor.id !== null" type="button" class="doc-an-btn-danger" @click="deleteDocEditor">{{ t('popup.annotations.delete') }}</button>
+          <span class="doc-an-spacer"></span>
+          <button type="button" class="doc-an-btn" @click="docEditor = null">{{ t('popup.annotations.cancel') }}</button>
+          <button type="button" class="doc-an-btn-primary" :disabled="!docEditor.draft.trim()" @click="saveDocEditor">{{ t('popup.annotations.save') }}</button>
+        </div>
+      </div>
     </div>
   </aside>
 </template>

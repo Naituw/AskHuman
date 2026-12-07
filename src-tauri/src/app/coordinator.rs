@@ -415,6 +415,7 @@ impl Coordinator {
             // The routed reply already owns its materialized files and cleaned annotations.
             result.answers.clear();
             result.annotations.clear();
+            result.attachment_annotations.clear();
         }
         if request
             .message
@@ -429,11 +430,15 @@ impl Coordinator {
         } else if !persisted {
             crate::todos::apply_todo_deliveries(&request, &mut result, &self.project);
         }
-        // Notes on the message are cleaned once here for every source (popup, phone): a
-        // cancellation and a request that never offered notes carry none.
-        result.annotations = crate::annotations::sanitize(
-            std::mem::take(&mut result.annotations),
-            result.action == ChannelAction::Send && request.annotatable,
+        // Notes on the message and attachments are cleaned once here for every source (popup,
+        // phone): a cancellation and a request that never offered notes carry none.
+        let notes_allowed = result.action == ChannelAction::Send && request.annotatable;
+        result.annotations =
+            crate::annotations::sanitize(std::mem::take(&mut result.annotations), notes_allowed);
+        result.attachment_annotations = crate::annotations::sanitize_attachments(
+            std::mem::take(&mut result.attachment_annotations),
+            notes_allowed,
+            result.annotations.len(),
         );
         let mut interjection_ids = restored_interjection_ids.unwrap_or_default();
         if !persisted || result.action != ChannelAction::Send || request.recovery.is_none() {
@@ -578,6 +583,7 @@ impl Coordinator {
             &inner.request,
             &ChannelResult::cancel(source_channel_id),
             &[],
+            Vec::new(),
             None,
         );
         let reason = Interruption::Cancelled(source);
@@ -657,8 +663,9 @@ impl Coordinator {
                 return;
             }
         }
-        // 渲染一次（图片落盘只发生一次），拿到给 CLI 的文本与各题图片路径。
-        let (outcome, image_paths) = super::render_result(&request, &result, self.lang);
+        // Render once (images and annotated PNG copies are written once) and record history.
+        let (outcome, image_paths, materialized_attachments) =
+            super::render_result(&request, &result, Some(&self.project), self.lang);
         // A failed attachment write renders no answer, so leave its interjections queued.
         if outcome.exit_code == 0 && !result.interjections.is_empty() {
             if let Some(source) = self.interjection_source.get() {
@@ -667,7 +674,13 @@ impl Coordinator {
         }
         // Record reply history before waking the CLI so an immediate `--show-last` sees the
         // completed exchange and daemon exit cannot drop a pending write.
-        self.record_history(&request, &result, &image_paths, note_reply);
+        self.record_history(
+            &request,
+            &result,
+            &image_paths,
+            materialized_attachments,
+            note_reply,
+        );
         self.deliver(outcome);
     }
 
@@ -701,6 +714,7 @@ impl Coordinator {
         request: &AskRequest,
         result: &ChannelResult,
         image_paths: &[Vec<String>],
+        attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
         note_reply: Option<crate::history::NoteReply>,
     ) {
         #[cfg(test)]
@@ -722,6 +736,7 @@ impl Coordinator {
             request,
             result,
             image_paths,
+            attachment_annotations,
             crate::history::now_ms(),
             note_reply,
         );
@@ -738,6 +753,7 @@ impl Coordinator {
         request: &AskRequest,
         result: &ChannelResult,
         image_paths: &[Vec<String>],
+        attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
         timestamp_ms: i64,
         note_reply: Option<crate::history::NoteReply>,
     ) -> crate::history::HistoryEntry {
@@ -772,6 +788,7 @@ impl Coordinator {
             questions: request.questions.clone(),
             answers,
             annotations: result.annotations.clone(),
+            attachment_annotations,
             draft: None,
             r#async: request.r#async,
             away_report: request.away_report,
@@ -880,12 +897,14 @@ mod tests {
             }],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let entry = coordinator.history_entry(
             &request,
             &result,
             &[vec!["/tmp/image.png".into()]],
+            Vec::new(),
             123,
             None,
         );
@@ -898,7 +917,7 @@ mod tests {
         assert_eq!(entry.answers[0].files, ["/tmp/file.txt"]);
 
         coordinator.set_agent_kind("cursor".into());
-        let updated = coordinator.history_entry(&request, &result, &[], 124, None);
+        let updated = coordinator.history_entry(&request, &result, &[], Vec::new(), 124, None);
         assert_eq!(updated.agent_kind.as_deref(), Some("cursor"));
         assert_eq!(updated.agent_session_id.as_deref(), Some("session-1"));
     }
@@ -909,7 +928,7 @@ mod tests {
         let request = coordinator.inner.lock().unwrap().request.clone();
         let mut result = ChannelResult::cancel("popup");
         result.answers.push(QuestionAnswer::default());
-        let entry = coordinator.history_entry(&request, &result, &[], 123, None);
+        let entry = coordinator.history_entry(&request, &result, &[], Vec::new(), 123, None);
         assert_eq!(entry.action, ChannelAction::Cancel);
         assert!(entry.answers.is_empty());
         assert_eq!(entry.agent_session_id.as_deref(), Some("session-1"));
@@ -1209,6 +1228,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations,
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         }
     }
@@ -1264,12 +1284,18 @@ mod tests {
         let request = coordinator.inner.lock().unwrap().request.clone();
         let long = "字".repeat(500);
         let result = answer_with_notes(ChannelAction::Send, vec![note(&long, "kept")]);
-        let entry = coordinator.history_entry(&request, &result, &[vec![]], 1, None);
+        let entry = coordinator.history_entry(&request, &result, &[vec![]], Vec::new(), 1, None);
         assert_eq!(entry.annotations.len(), 1);
         // The history keeps the stored quote; only the text block and show-last shorten it.
         assert_eq!(entry.annotations[0].quote.chars().count(), 500);
-        let cancelled =
-            coordinator.history_entry(&request, &ChannelResult::cancel("popup"), &[], 2, None);
+        let cancelled = coordinator.history_entry(
+            &request,
+            &ChannelResult::cancel("popup"),
+            &[],
+            Vec::new(),
+            2,
+            None,
+        );
         assert!(cancelled.annotations.is_empty());
     }
 
@@ -1279,10 +1305,10 @@ mod tests {
         let mut request = coordinator.inner.lock().unwrap().request.clone();
         request.r#async = true;
         let result = answer_with_notes(ChannelAction::Send, Vec::new());
-        let ordinary = coordinator.history_entry(&request, &result, &[], 1, None);
+        let ordinary = coordinator.history_entry(&request, &result, &[], Vec::new(), 1, None);
         assert!(!ordinary.away_report);
         request.away_report = true;
-        let report = coordinator.history_entry(&request, &result, &[], 1, None);
+        let report = coordinator.history_entry(&request, &result, &[], Vec::new(), 1, None);
         assert!(report.away_report);
     }
 
@@ -1293,7 +1319,7 @@ mod tests {
         let mut request = coordinator.inner.lock().unwrap().request.clone();
         request.r#async = true;
         let result = answer_with_notes(ChannelAction::Send, Vec::new());
-        let ack = coordinator.history_entry(&request, &result, &[], 1, None);
+        let ack = coordinator.history_entry(&request, &result, &[], Vec::new(), 1, None);
         assert!(ack.r#async);
         let wire = serde_json::to_value(ack).unwrap();
         assert_eq!(wire["async"], true);
@@ -1314,7 +1340,14 @@ mod tests {
                 }],
                 annotations: vec![note("original passage", "why?")],
             };
-            let entry = coordinator.history_entry(&request, &result, &[], 1, Some(reply.clone()));
+            let entry = coordinator.history_entry(
+                &request,
+                &result,
+                &[],
+                Vec::new(),
+                1,
+                Some(reply.clone()),
+            );
             let wire = serde_json::to_value(&entry).unwrap();
             assert_eq!(wire["noteReply"]["delivery"], wire_delivery);
             assert_eq!(
@@ -1439,6 +1472,7 @@ mod tests {
                 source_channel_id: "ios".into(),
                 answers: Vec::new(),
                 annotations: Vec::new(),
+                attachment_annotations: Vec::new(),
                 interjections: Vec::new(),
             },
             Some(directive.clone())

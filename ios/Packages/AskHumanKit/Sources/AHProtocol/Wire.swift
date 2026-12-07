@@ -38,6 +38,8 @@ public enum Wire {
     /// Notes on the message (docs/specs/message-annotations.md); mirror `MAX_ANNOTATIONS`, `MAX_NOTE_CHARS` and
     /// `MAX_QUOTE_CHARS` in `src-tauri/src/annotations.rs`. The Mac cleans what it gets to these limits anyway.
     public static let maxAnnotations = 20
+    public static let maxAttachmentAnnotationsPerTarget = 50
+    public static let maxTotalAnnotations = 300
     public static let maxNoteChars = 2000
     public static let maxQuoteChars = 2000
 

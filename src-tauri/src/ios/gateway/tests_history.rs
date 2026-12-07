@@ -57,6 +57,7 @@ fn exchange(
         pictures: Vec::new(),
         qs,
         notes: 0,
+        attachment_annotations: Vec::new(),
         r#async: false,
         away_report: false,
         note_reply: None,

@@ -152,6 +152,31 @@
 
   // ---- what the person selects ----
 
+  function nearestHeading(el) {
+    var sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    var range = sel.getRangeAt(0);
+    var headings = el.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    var best = null;
+    for (var i = 0; i < headings.length; i++) {
+      var h = headings[i];
+      if (h === range.startContainer || h.contains(range.startContainer)) { best = h; break; }
+      var pos = h.compareDocumentPosition(range.startContainer);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) best = h;
+      else if (pos & Node.DOCUMENT_POSITION_PRECEDING) break;
+    }
+    if (!best) return null;
+    var level = parseInt(best.tagName.slice(1), 10);
+    var text = (best.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text || !(level >= 1 && level <= 6)) return null;
+    return '#'.repeat(level) + ' ' + text.slice(0, 120);
+  }
+
+  page.nearestHeading = function () {
+    var el = root();
+    return drawn && el ? nearestHeading(el) : null;
+  };
+
   function reportSelection() {
     selectionFrame = 0;
     var el = root();

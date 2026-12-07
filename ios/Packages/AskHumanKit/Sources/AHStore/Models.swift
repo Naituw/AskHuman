@@ -150,14 +150,18 @@ public struct Draft: Codable, Equatable, Sendable {
     public var todoIds: [String]
     /// Notes written on passages of the message, in reading order. Drafts written before notes have none.
     public var annotations: [DraftAnnotation]
+    /// Notes and visual marks on attachments or reply images. Drafts written before attachment annotations have none.
+    public var attachmentAnnotations: [AttachmentAnnotationGroup]
     public var updatedAt: Date
 
     public init(
-        answers: [DraftAnswer], todoIds: [String] = [], annotations: [DraftAnnotation] = [], updatedAt: Date = Date()
+        answers: [DraftAnswer], todoIds: [String] = [], annotations: [DraftAnnotation] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [], updatedAt: Date = Date()
     ) {
         self.answers = answers
         self.todoIds = todoIds
         self.annotations = annotations
+        self.attachmentAnnotations = attachmentAnnotations
         self.updatedAt = updatedAt
     }
 
@@ -166,10 +170,13 @@ public struct Draft: Codable, Equatable, Sendable {
         answers = try c.decode([DraftAnswer].self, forKey: .answers)
         todoIds = try c.decodeIfPresent([String].self, forKey: .todoIds) ?? []
         annotations = try c.decodeIfPresent([DraftAnnotation].self, forKey: .annotations) ?? []
+        attachmentAnnotations = try c.decodeIfPresent([AttachmentAnnotationGroup].self, forKey: .attachmentAnnotations) ?? []
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 
-    public var isEmpty: Bool { answers.allSatisfy(\.isEmpty) && todoIds.isEmpty && annotations.isEmpty }
+    public var isEmpty: Bool {
+        answers.allSatisfy(\.isEmpty) && todoIds.isEmpty && annotations.isEmpty && attachmentAnnotations.isEmpty
+    }
 }
 
 /// A submission waiting for its acknowledgement. Persisted so that a restart does not lose it;
@@ -226,6 +233,8 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
     public var answers: [AnswerItem]
     /// The notes that went with the answer. History written before notes have none.
     @DefaultEmpty public var annotations: [AnnotationItem]
+    /// Notes and visual marks on attachments or reply images. History written before this field has none.
+    @DefaultEmpty public var attachmentAnnotations: [AttachmentAnnotationGroup]
     public var confirmChoice: String?
     public var confirmInput: String?
     public var receivedAt: Date
@@ -233,7 +242,8 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
 
     public init(
         id: String, macId: String, macName: String, request: RequestView, outcome: HistoryOutcome, by: String? = nil,
-        answers: [AnswerItem] = [], annotations: [AnnotationItem] = [], confirmChoice: String? = nil,
+        answers: [AnswerItem] = [], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [], confirmChoice: String? = nil,
         confirmInput: String? = nil, receivedAt: Date, finishedAt: Date
     ) {
         self.id = id
@@ -244,6 +254,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
         self.by = by
         self.answers = answers
         self.annotations = annotations
+        self.attachmentAnnotations = attachmentAnnotations
         self.confirmChoice = confirmChoice
         self.confirmInput = confirmInput
         self.receivedAt = receivedAt

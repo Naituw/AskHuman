@@ -948,6 +948,7 @@ mod tests {
                 ..Default::default()
             }],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         retain_reply_files(&info, &mut result).unwrap();

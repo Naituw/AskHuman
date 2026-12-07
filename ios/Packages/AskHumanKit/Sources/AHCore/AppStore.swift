@@ -1107,6 +1107,15 @@ public final class AppStore {
         return caps.notes && caps.annotations
     }
 
+    /// Whether attachment & image annotations are supported for this request (spec `attachment-annotations` §8.1).
+    /// Hidden automatically for older Macs that do not advertise `Caps.attachmentAnnotations`.
+    public func allowsAttachmentAnnotations(_ item: InboxItem) -> Bool {
+        guard let ask = item.view?.ask,
+              let caps = macsSlice.first(where: { $0.id == item.macId })?.caps else { return false }
+        guard caps.attachmentAnnotations else { return false }
+        return ask.isNote ? (caps.notes && caps.annotations) : ask.annotatable
+    }
+
     public func composer(for item: InboxItem) -> AnswerComposer? {
         guard let ask = item.view?.ask else { return nil }
         if let existing = composers[item.id] { return existing }
@@ -1342,7 +1351,11 @@ public final class AppStore {
             todoIds: macTakesPickedTodos(item.macId) ? composer.todoIds : [],
             directive: offersDirectives(for: item) ? composer.directive?.wire : nil,
             // Notes are written only where the Mac offered them (`AskView.annotatable`), so they go as they are.
-            annotations: composer.annotationItems
+            annotations: composer.annotationItems,
+            attachmentAnnotations: allowsAttachmentAnnotations(item)
+                ? composer.wireAttachmentAnnotations(uploads: uploads)
+                : [],
+            wake: false
         )
     }
 

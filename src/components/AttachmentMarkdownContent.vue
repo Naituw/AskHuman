@@ -71,6 +71,7 @@ async function hydrate(forceReset = false) {
   });
   domMutated = true;
   dispose = () => { disposeWideBlocks(); diagrams.dispose(); };
+  root.value.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true }));
 }
 onMounted(() => { mounted = true; void hydrate(false); });
 watch([() => props.html, effectiveColorScheme, locale], (next, prev) => {

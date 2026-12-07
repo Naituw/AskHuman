@@ -3,7 +3,21 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { ParsedDiff } from "./useAttachmentContent";
 import { DIFF_ROW_HEIGHT, diffFindLines, type DiffFindMatch } from "./attachmentFind";
 import { findAllRanges } from "../../lib/findInDom";
-const props = defineProps<{ parsed: ParsedDiff; viewport: HTMLElement | null; top: number; query?: string; caseSensitive?: boolean; current?: DiffFindMatch | null }>();
+const props = defineProps<{
+  parsed: ParsedDiff;
+  viewport: HTMLElement | null;
+  top: number;
+  query?: string;
+  caseSensitive?: boolean;
+  current?: DiffFindMatch | null;
+  annotatedLines?: ReadonlySet<number>;
+}>();
+const emit = defineEmits<{ clickAnnotatedLine: [lineNumber: number] }>();
+function lineAnnotated(row?: { kind?: string; old?: string | null; new?: string | null } | null): number | null {
+  if (!row || !props.annotatedLines?.size) return null;
+  const n = Number(row.kind === "delete" ? row.old : row.new || row.old);
+  return Number.isInteger(n) && props.annotatedLines.has(n) ? n : null;
+}
 const ROW = DIFF_ROW_HEIGHT;
 const height = ref(620);
 const container = ref<HTMLElement | null>(null);
@@ -41,7 +55,13 @@ onBeforeUnmount(() => observer?.disconnect());
 <template>
   <div ref="container" class="attachment-diff" :style="{ height: `${lines.length * ROW}px`, minWidth: `${width}px` }">
     <div v-for="(line, i) in visible" :key="start + i" class="attachment-diff-line"
-      :class="line.row?.kind ?? 'file-header'" :data-find-line="start + i" :style="{ top: `${(start + i) * ROW}px` }">
+      :class="[line.row?.kind ?? 'file-header', { 'an-diff-hit': lineAnnotated(line.row) !== null }]"
+      :data-find-line="start + i"
+      :data-diff-side="line.row?.kind === 'delete' ? 'old' : line.row?.kind === 'add' ? 'new' : undefined"
+      :data-old-line="line.row?.old || undefined"
+      :data-new-line="line.row?.new || undefined"
+      :style="{ top: `${(start + i) * ROW}px` }"
+      @click="lineAnnotated(line.row) !== null && emit('clickAnnotatedLine', lineAnnotated(line.row)!)">
       <template v-if="line.row">
         <span class="attachment-diff-number">{{ line.row.old }}</span><span class="attachment-diff-number">{{ line.row.new }}</span>
         <code><span v-for="(part, pi) in parts(line.row.text, start + i)" :key="pi" :class="{ 'popup-find-hit': part.hit, 'popup-find-hit-current': part.current }">{{ part.text }}</span></code>

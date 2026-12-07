@@ -92,6 +92,7 @@ import type { NoteFindMember } from "./noteVisitFind";
 import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
+import { useAttachmentAnnotations } from "./useAttachmentAnnotations";
 import { useDraftLoad } from "./useDraftLoad";
 import { noteAcknowledgement } from "./noteAcknowledgement";
 import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
@@ -1559,6 +1560,7 @@ export function usePopupCore(scope?: PopupScope) {
   function removeImage(qIndex: number, index: number) {
     endOtherComposer(qIndex);
     imagesByQ.value[qIndex]?.splice(index, 1);
+    attachmentAnnotations.onReplyImageRemoved(qIndex, index);
   }
 
   // DOM 级 drop 仅阻止默认（真正落盘走原生 onDragDropEvent，带落点坐标）。
@@ -2112,6 +2114,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (isConfirm.value || !request.value) return null;
     annotations.commitAnnotationDraft();
     const notes = annotations.annotationPayload();
+    const attNotes = attachmentAnnotations.serialize();
     const answers: QuestionAnswer[] = questions.value.map((q, i) => ({
       selectedOptions: q.predefinedOptions
         .map((o) => o.text)
@@ -2123,8 +2126,12 @@ export function usePopupCore(scope?: PopupScope) {
     const typed = answers.some(
       (a) => a.selectedOptions.length > 0 || a.userInput.trim() !== "" || a.images.length > 0 || a.files.length > 0,
     );
-    if (!typed && notes.length === 0) return null;
-    return { answers, ...(notes.length > 0 ? { annotations: notes } : {}) };
+    if (!typed && notes.length === 0 && attNotes.length === 0) return null;
+    return {
+      answers,
+      ...(notes.length > 0 ? { annotations: notes } : {}),
+      ...(attNotes.length > 0 ? { attachmentAnnotations: attNotes } : {}),
+    };
   }
 
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
@@ -2169,6 +2176,7 @@ export function usePopupCore(scope?: PopupScope) {
       // A note still being typed goes out with the answer rather than being lost (Send was clicked, not Enter).
       annotations.commitAnnotationDraft();
       const notes = annotations.annotationPayload();
+      const attNotes = attachmentAnnotations.serialize();
       const acknowledge = isNote.value && !hasAnyContent.value;
       const submission = acknowledge
         ? noteAcknowledgement(request.value!)
@@ -2178,6 +2186,7 @@ export function usePopupCore(scope?: PopupScope) {
               ? mixed.intent.kind === "answer" ? undefined : mixed.intent.directive
               : quickReply.quickReplyDirective.value,
             ...(notes.length > 0 ? { annotations: notes } : {}),
+            ...(attNotes.length > 0 ? { attachmentAnnotations: attNotes } : {}),
           };
       await submitPopup(submission, scope?.requestId, wake);
       return "sent";
@@ -2512,9 +2521,32 @@ export function usePopupCore(scope?: PopupScope) {
     modalOpen: annotationModalOpen,
     keepDraftOnSuspend: () => isNote.value,
   });
+  const attachmentAnnotationsEnabled = computed(
+    () => !isConfirm.value && !noteReplyDisabled.value && (isNote.value || !!request.value?.annotatable),
+  );
+  const attachmentAnnotations = useAttachmentAnnotations({
+    enabled: attachmentAnnotationsEnabled,
+    messageAnnotationCount: () => annotations.annotationNotes.value.length,
+    onOpenTarget: (target) => {
+      if (target.kind === "attachment") {
+        const idx =
+          target.index !== undefined
+            ? target.index
+            : target.path
+              ? attachments.value.findIndex((f) => f.path === target.path)
+              : -1;
+        if (idx >= 0) attach.openAttachment(idx);
+      } else if (target.kind === "linkedFile") {
+        attach.openLinkedFile(target.path);
+      } else if (target.kind === "replyImage" && target.imageIndex !== undefined) {
+        attach.openReplyImage(target.questionIndex, target.imageIndex);
+      }
+    },
+  });
   // Notes count as having something to lose (cancel and close confirm, the shared window's unanswered mark), but not as
   // an answer: they neither fill a question nor satisfy strict choice.
   const hasAnyContent = computed(() => hasAnyAnswer.value || annotations.hasAnnotations.value ||
+    attachmentAnnotations.hasAttachmentAnnotations.value ||
     (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
   const discardReady = ref(false);
   const hasTodoDraft = computed(() => !!todoActions.todoDraft.value.trim());
@@ -2524,7 +2556,10 @@ export function usePopupCore(scope?: PopupScope) {
     return {
       noteReplies: isNote.value ? answers : 0,
       answers: isNote.value ? 0 : answers,
-      annotations: annotations.annotationNotes.value.length + (editor?.id === null && editor.draft.trim() ? 1 : 0),
+      annotations:
+        annotations.annotationNotes.value.length +
+        attachmentAnnotations.attachmentAnnotationCount.value +
+        (editor?.id === null && editor.draft.trim() ? 1 : 0),
       images: imagesByQ.value.reduce((count, images) => count + images.length, 0),
       files: replyFilesByQ.value.reduce((count, files) => count + files.length, 0),
       selectedTodos: selectedTodos + Number(hasTodoDraft.value),
@@ -2544,11 +2579,13 @@ export function usePopupCore(scope?: PopupScope) {
     inputByQ.value[0] = "";
     imagesByQ.value[0] = [];
     replyFilesByQ.value[0] = [];
+    attachmentAnnotations.clearReplyImagesForQuestion(0);
     nextTick(() => autoGrow(0));
   }
   function clearUnavailableReply() {
     clearNoteReply();
     annotations.resetAnnotations();
+    attachmentAnnotations.reset();
     submissionError.value = null;
   }
   function focusNoteReply() {
@@ -2587,6 +2624,10 @@ export function usePopupCore(scope?: PopupScope) {
     imagesByQ,
     replyFilesByQ,
     restoreNotes: annotations.restoreAnnotations,
+    restoreAttachmentAnnotations: (groups) =>
+      attachmentAnnotations.hasAttachmentAnnotations.value
+        ? 0
+        : attachmentAnnotations.restoreFromGroups(groups),
     growInput: (index) => autoGrow(index),
   });
   // The source view swaps the text under the notes; they look for their passages in the new one.
@@ -3016,6 +3057,7 @@ export function usePopupCore(scope?: PopupScope) {
     todoActions.resetTodoActions();
     quickReply.resetQuickReply();
     annotations.resetAnnotations();
+    attachmentAnnotations.reset();
     draftLoad.dismissDraftNotice();
     todoChosenIds.value = [];
     todoChosenSnapshots.value = {};
@@ -3591,6 +3633,7 @@ export function usePopupCore(scope?: PopupScope) {
     pageLink: scope?.group,
     createdAtMs,
     hasAnyContent,
+    attachmentAnnotations,
     noteReplyFilled,
     clearNoteReply,
     clearUnavailableReply,
