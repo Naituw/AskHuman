@@ -4,7 +4,9 @@
 //! The popup host does this itself rather than handing it to the daemon: the draft lives in the
 //! page, the history file is shared by a cross-process lock, and a new `ClientMsg` would move the
 //! protocol number for nothing.
-use crate::annotations::{sanitize, UserAnnotation};
+use crate::annotations::{
+    sanitize, sanitize_attachments, AttachmentAnnotationGroup, UserAnnotation,
+};
 use crate::history::{self, DraftKey, HistoryAnswer, HistoryDraft};
 use crate::i18n::Lang;
 use crate::models::{ImageAttachment, QuestionAnswer};
@@ -20,12 +22,15 @@ pub struct DraftSave {
     pub answers: Vec<QuestionAnswer>,
     #[serde(default)]
     pub annotations: Vec<UserAnnotation>,
+    #[serde(default)]
+    pub attachment_annotations: Vec<AttachmentAnnotationGroup>,
 }
 
 impl DraftSave {
     /// Whether the user typed anything worth keeping, by the same rule the stored draft uses.
     fn is_empty(&self) -> bool {
         self.annotations.is_empty()
+            && self.attachment_annotations.is_empty()
             && self.answers.iter().all(|answer| {
                 answer.selected_options.is_empty()
                     && answer
@@ -57,10 +62,14 @@ pub fn build(
             files: answer.files,
         })
         .collect();
+    let annotations = sanitize(save.annotations, true);
+    let attachment_annotations =
+        sanitize_attachments(save.attachment_annotations, true, annotations.len());
     HistoryDraft {
         key,
         answers,
-        annotations: sanitize(save.annotations, true),
+        annotations,
+        attachment_annotations,
         claimed_by: None,
     }
 }
@@ -72,6 +81,8 @@ pub fn build(
 pub struct DraftLoad {
     pub answers: Vec<LoadedAnswer>,
     pub annotations: Vec<UserAnnotation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<AttachmentAnnotationGroup>,
     /// Pictures the draft had whose files are gone (the system clears its temporary directory
     /// after a while). The card says how many, so the user knows something is missing.
     pub missing_images: usize,
@@ -153,6 +164,7 @@ pub fn load(
     DraftLoad {
         answers,
         annotations: draft.annotations,
+        attachment_annotations: draft.attachment_annotations,
         missing_images,
     }
 }
@@ -201,6 +213,8 @@ fn remote_draft_path(key: &DraftKey) -> Option<std::path::PathBuf> {
 /// Blocking (file locks, image files): call it off the async executor.
 pub fn keep(request_id: &str, key: DraftKey, mut save: DraftSave, lang: Lang) -> bool {
     save.annotations = sanitize(save.annotations, true);
+    save.attachment_annotations =
+        sanitize_attachments(save.attachment_annotations, true, save.annotations.len());
     if save.is_empty() {
         return false;
     }
@@ -278,6 +292,7 @@ mod tests {
         let mut save = DraftSave {
             answers: vec![answer(""), answer("  \n ")],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
         };
         assert!(save.is_empty(), "untouched and blank questions");
         save.answers[1] = answer("text");
@@ -293,6 +308,7 @@ mod tests {
             let one = DraftSave {
                 answers: vec![filled],
                 annotations: Vec::new(),
+                attachment_annotations: Vec::new(),
             };
             assert!(!one.is_empty());
         }
@@ -302,6 +318,7 @@ mod tests {
                 quote: "q".into(),
                 note: "n".into(),
             }],
+            attachment_annotations: Vec::new(),
         };
         assert!(!notes_only.is_empty());
     }
@@ -325,6 +342,7 @@ mod tests {
                 quote: "  the   quoted\npassage ".into(),
                 note: " a note ".into(),
             }],
+            attachment_annotations: Vec::new(),
         };
         let mut asked = Vec::new();
         let draft = build(Some(key()), save, |question, images| {
@@ -365,6 +383,7 @@ mod tests {
                 ..Default::default()
             }],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
         };
         let draft = build(Some(key()), save, |_, _| anyhow::bail!("disk full"));
         assert_eq!(draft.answers[0].user_input.as_deref(), Some("keep me"));
@@ -385,6 +404,7 @@ mod tests {
                 ..Default::default()
             }],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
         };
         assert!(!keep(&id, key(), save, Lang::En));
         assert!(
@@ -399,6 +419,7 @@ mod tests {
         let save = DraftSave {
             answers: vec![answer("   ")],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
         };
         assert!(!keep(&id, key(), save, Lang::En));
     }
@@ -411,6 +432,7 @@ mod tests {
                 quote: "q".into(),
                 note: "n".into(),
             }],
+            attachment_annotations: Vec::new(),
             claimed_by: None,
         }
     }
@@ -495,6 +517,7 @@ mod tests {
                 ..Default::default()
             }],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
         };
         let draft = build(Some(key()), save, |_, images| {
             crate::cli::image_writer::save_into_dir(images, dir.path(), Lang::En)

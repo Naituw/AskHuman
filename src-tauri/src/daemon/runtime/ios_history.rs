@@ -259,6 +259,7 @@ mod tests {
             questions: vec![Question::new("ok?".into(), Vec::new())],
             answers: Vec::new(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
             away_report: false,

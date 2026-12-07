@@ -208,6 +208,7 @@ struct MessageCard: View {
     let notes: MessageNotes?
     var showsNoteChip = true
     var allowsWeb = true
+    var allowsAttachmentAnnotations = false
     /// The message has been laid out (see `WebMarkdownView`); said at once when it needs no page.
     var onSettled: () -> Void = {}
 
@@ -242,7 +243,10 @@ struct MessageCard: View {
                     }
                 }
                 if !ask.message.files.isEmpty {
-                    AssetList(macId: macId, assets: ask.message.files)
+                    AssetList(
+                        macId: macId, assets: ask.message.files,
+                        composer: notes?.composer, allowsAnnotations: allowsAttachmentAnnotations
+                    )
                 }
             }
             .card(tint: ask.isNote ? ask.noteTint : nil)
@@ -259,6 +263,7 @@ struct ReplyEditor: View {
     var focus: Binding<Int?>
     let inputReveal: InputRevealTarget
     var groupedReply = false
+    var allowsAttachmentAnnotations = false
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -278,7 +283,10 @@ struct ReplyEditor: View {
         .padding(10)
         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .background(InputRevealAnchor(target: inputReveal, part: .editor))
-        ReplyAttachmentBar(composer: composer, question: index, revealTarget: inputReveal)
+        ReplyAttachmentBar(
+            composer: composer, question: index, revealTarget: inputReveal,
+            allowsAnnotations: allowsAttachmentAnnotations
+        )
     }
 }
 
@@ -456,7 +464,7 @@ struct SendBar: View {
     let uploadProgress: Double?
     let allowsSend: (RequestPageIntent) -> Bool
     var pageAnnotationCount: Int?
-    private var annotationCount: Int { pageAnnotationCount ?? composer.annotations.count }
+    private var annotationCount: Int { pageAnnotationCount ?? composer.totalAnnotationCount }
     let onPrimary: () -> Void
     let onDiscardTodo: () -> Void
     /// A quick reply of the bar menu: sends the form with it.

@@ -648,6 +648,7 @@ fn decode_result(
         answers,
         source_channel_id: "dev-relay".into(),
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         interjections: Vec::new(),
     })
 }

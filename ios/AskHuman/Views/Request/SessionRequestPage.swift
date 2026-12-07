@@ -54,7 +54,7 @@ struct SessionRequestPage: View {
         let composer = store.composer(for: owner)!
         let preferredPicker = store.todoPicker(for: owner)
         let sections = annotationSections
-        let sectionCount = sections.reduce(0) { $0 + $1.composer.annotations.count }
+        let sectionCount = sections.reduce(0) { $0 + $1.composer.totalAnnotationCount }
         let ids = cards.map(\.id)
         let grants = Set(cards.filter(awaitsWeb).map(\.id))
         let layout = ReadingLayout(members: ids, grants: grants, pending: grants.subtracting(settledIDs))
@@ -183,7 +183,7 @@ struct SessionRequestPage: View {
             let ask = item.view!.ask!
             let allows = ask.isNote ? item.noteMode != .off && store.noteAllowsAnnotations(item) : ask.annotatable
             let composer = store.composer(for: item)!
-            guard allows, !composer.annotations.isEmpty else { return nil }
+            guard allows, composer.totalAnnotationCount > 0 else { return nil }
             return RequestAnnotationSection(item: item, composer: composer, host: hosts[item.id])
         }
     }
@@ -320,7 +320,7 @@ struct SessionRequestPage: View {
         // The departing route still draws its own footer after the store has selected a neighboring visit.
         let plan = NotePagePlan(members: visit.notes, composer: store.composer(for:), allowsAnnotations: store.noteAllowsAnnotations)
         let allows = !composer.ask.isNote || (owner.noteMode != .off && store.noteAllowsAnnotations(owner))
-        let count = visit.isGroup ? sectionCount : composer.annotations.count
+        let count = visit.isGroup ? sectionCount : composer.totalAnnotationCount
         let canList = visit.isGroup ? count > 0 : allows
         if composer.ask.isNote, mode != .addTodo {
             NoteActionBar(

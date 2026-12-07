@@ -298,6 +298,7 @@ impl GuiBridge {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         });
     }
@@ -314,6 +315,7 @@ impl GuiBridge {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         });
     }
@@ -1542,13 +1544,18 @@ pub struct RenderOutcome {
 pub(crate) fn render_result(
     request: &AskRequest,
     result: &ChannelResult,
+    project_dir: Option<&str>,
     lang: Lang,
-) -> (RenderOutcome, Vec<Vec<String>>) {
+) -> (
+    RenderOutcome,
+    Vec<Vec<String>>,
+    Vec<crate::annotations::AttachmentAnnotationGroup>,
+) {
     use crate::models::OutputFormat;
     // whats-next（spec todo-whats-next D3）：stdout 为一段纯文本（任务内容 / 固定结束句），
     // 取消沿用 `[status]`；附件仍落盘并以 `[files]` 附于文本后。
     if request.whats_next {
-        return render_whats_next(request, result, lang);
+        return render_whats_next(request, result, project_dir, lang);
     }
     let json = request.output_format == OutputFormat::Json;
     match result.action {
@@ -1563,9 +1570,10 @@ pub(crate) fn render_result(
                 exit_code: 0,
             },
             Vec::new(),
+            Vec::new(),
         ),
         ChannelAction::Send => {
-            // 逐题落盘图片（按题分子目录避免文件名冲突），再聚合输出。
+            // Save reply images per question so filenames never collide across questions.
             let mut image_paths_per_q: Vec<Vec<String>> = Vec::with_capacity(result.answers.len());
             for (i, answer) in result.answers.iter().enumerate() {
                 let saved = if let Some(info) = request
@@ -1597,13 +1605,49 @@ pub(crate) fn render_result(
                                 exit_code: 1,
                             },
                             Vec::new(),
+                            Vec::new(),
                         );
                     }
                 }
             }
 
+            // Bake annotated image copies locally on the owning machine; annotated reply images
+            // replace their unmarked copy in `[files]` while history retains the clean path.
+            let base_dir = project_dir
+                .filter(|s| !s.is_empty())
+                .map(std::path::Path::new);
+            let (materialized, reply_replacements) =
+                crate::annotations::materialize_attachment_annotations(
+                    request,
+                    &result.attachment_annotations,
+                    &image_paths_per_q,
+                    base_dir,
+                );
+            let output_image_paths_per_q: Vec<Vec<String>> = image_paths_per_q
+                .iter()
+                .enumerate()
+                .map(|(qi, paths)| {
+                    paths
+                        .iter()
+                        .enumerate()
+                        .map(|(ii, path)| {
+                            reply_replacements
+                                .get(&(qi, ii))
+                                .cloned()
+                                .unwrap_or_else(|| path.clone())
+                        })
+                        .collect()
+                })
+                .collect();
+
             let stdout = if json {
-                output::render_json(request, result, &image_paths_per_q, lang)
+                output::render_json_with_attachments(
+                    request,
+                    result,
+                    &output_image_paths_per_q,
+                    &materialized,
+                    lang,
+                )
             } else {
                 let rendered: Vec<output::RenderedAnswer> = result
                     .answers
@@ -1612,14 +1656,15 @@ pub(crate) fn render_result(
                     .map(|(i, answer)| output::RenderedAnswer {
                         selected_options: &answer.selected_options,
                         user_input: answer.user_input.as_deref(),
-                        image_paths: &image_paths_per_q[i],
+                        image_paths: &output_image_paths_per_q[i],
                         file_paths: &answer.files,
                     })
                     .collect();
-                output::aggregate_output(
+                output::aggregate_output_with_attachments(
                     lang,
                     &rendered,
                     &result.annotations,
+                    &materialized,
                     &result.interjections,
                 )
             };
@@ -1631,6 +1676,7 @@ pub(crate) fn render_result(
                     exit_code: 0,
                 },
                 image_paths_per_q,
+                materialized,
             )
         }
     }
@@ -1641,8 +1687,13 @@ pub(crate) fn render_result(
 fn render_whats_next(
     request: &AskRequest,
     result: &ChannelResult,
+    project_dir: Option<&str>,
     lang: Lang,
-) -> (RenderOutcome, Vec<Vec<String>>) {
+) -> (
+    RenderOutcome,
+    Vec<Vec<String>>,
+    Vec<crate::annotations::AttachmentAnnotationGroup>,
+) {
     let reply = output::whats_next_reply(request, result);
     // 落盘图片（仅 Send 路径有回答；取消路径 answers 为空，循环自然跳过）。
     let mut image_paths_per_q: Vec<Vec<String>> = Vec::with_capacity(result.answers.len());
@@ -1661,22 +1712,45 @@ fn render_whats_next(
                         exit_code: 1,
                     },
                     Vec::new(),
+                    Vec::new(),
                 );
             }
         }
     }
+    let base_dir = project_dir
+        .filter(|s| !s.is_empty())
+        .map(std::path::Path::new);
+    let (materialized, reply_replacements) = if result.action == ChannelAction::Send {
+        crate::annotations::materialize_attachment_annotations(
+            request,
+            &result.attachment_annotations,
+            &image_paths_per_q,
+            base_dir,
+        )
+    } else {
+        (Vec::new(), std::collections::HashMap::new())
+    };
+    let replacements = &reply_replacements;
     let files: Vec<String> = image_paths_per_q
         .iter()
-        .flatten()
-        .cloned()
+        .enumerate()
+        .flat_map(|(qi, paths)| {
+            paths.iter().enumerate().map(move |(ii, path)| {
+                replacements
+                    .get(&(qi, ii))
+                    .cloned()
+                    .unwrap_or_else(|| path.clone())
+            })
+        })
         .chain(result.answers.iter().flat_map(|a| a.files.iter().cloned()))
         .collect();
     (
         RenderOutcome {
-            stdout: output::whats_next_output(
+            stdout: output::whats_next_output_with_attachments(
                 &reply,
                 &files,
                 &result.annotations,
+                &materialized,
                 &result.interjections,
                 lang,
             ),
@@ -1684,6 +1758,7 @@ fn render_whats_next(
             exit_code: 0,
         },
         image_paths_per_q,
+        materialized,
     )
 }
 

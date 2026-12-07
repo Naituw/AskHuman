@@ -48,6 +48,7 @@ mod hooks;
 mod html_sandbox;
 mod i18n;
 mod idle;
+mod image_bake;
 mod image_resource;
 mod integrations;
 mod ios;

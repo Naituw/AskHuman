@@ -5,11 +5,13 @@ import { inject, provide, type InjectionKey, type Ref } from "vue";
 import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
 import type { useAttachments } from "./useAttachments";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
+import type { AttachmentAnnotationsController } from "./useAttachmentAnnotations";
 
 type Attachments = ReturnType<typeof useAttachments>;
 
 export type AttachmentPanelContext = Pick<Attachments,
   | "previewFile" | "previewIndex" | "previewName" | "previewCount" | "previewKey" | "isReplyPreview"
+  | "replyPreviewQuestion" | "selectedReplyImage"
   | "showPreview" | "stopPreview" | "openFile" | "openPreviewFile" | "primaryBrowser" | "browserOpening"
   | "browserActionError" | "browserErrorIndex" | "showPreviewMenu" | "revealFile"
   | "panelContent" | "panelLoading" | "panelReadingState" | "readingState"
@@ -35,6 +37,8 @@ export type AttachmentPanelContext = Pick<Attachments,
   openFind: (prefillFromSelection?: boolean, target?: FindScope, nativeSelection?: string) => void;
   refreshFind: () => void;
   registerAttachmentFind: (adapter: AttachmentFindAdapter) => void | (() => void);
+  /** Optional attachment & image annotations controller (editable in Popup, read-only in History). */
+  attachmentAnnotations?: AttachmentAnnotationsController;
 };
 
 export const AttachmentPanelKey: InjectionKey<AttachmentPanelContext> = Symbol("attachment-panel-ctx");

@@ -304,6 +304,11 @@ pub struct Caps {
     /// so the capability sets pinned by the wire fixtures keep their shape.
     #[serde(default, skip_serializing_if = "is_false")]
     pub annotations: bool,
+    /// The Mac takes attachment and image annotations (`answer.submit` `attachmentAnnotations`;
+    /// docs/specs/attachment-annotations.md). Older Macs do not send it, and the phone hides
+    /// attachment/image annotation tools so nothing is dropped silently. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attachment_annotations: bool,
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session
     /// key with its requests (`RequestView::agent_key`; docs/specs/ios-session-history.md). Older Macs do not
     /// send it, and the phone then offers no history. Left out when false, like `annotations`.
@@ -879,7 +884,7 @@ pub struct AnswerItem {
     pub files: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerSubmit {
     pub client_msg_id: String,
@@ -903,6 +908,11 @@ pub struct AnswerSubmit {
     /// absent from older phones and when the user wrote none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    /// Notes and visual marks on attachments, linked files, or reply images
+    /// (docs/specs/attachment-annotations.md). The Mac resolves asset/upload ids and bakes
+    /// annotated copies locally. Additive: absent from older phones and when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
     /// The user confirmed that this reply may start a new Agent turn.
     #[serde(default, skip_serializing_if = "is_false")]
     pub wake: bool,
@@ -1700,7 +1710,7 @@ pub struct SessionQuestion {
 }
 
 /// One entry of the Mac's history: an ask and how it was answered. Its `id` is the request's id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionExchange {
     pub id: String,
@@ -1725,6 +1735,10 @@ pub struct SessionExchange {
     /// Notes written on passages of the message (a count).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub notes: u64,
+    /// Path-free attachment and image annotations for read-only history replay on iOS
+    /// (docs/specs/attachment-annotations.md P4). Never contains Mac disk paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<SessionAttachmentAnnotation>,
     /// A note the Agent did not wait on (docs/specs/agent-notes.md N3). Its `qs` stay the fallback question
     /// (empty, one option "Received") that a phone without notes shows.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1735,6 +1749,33 @@ pub struct SessionExchange {
     /// What the user wrote back to the note; absent when it was only received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_reply: Option<SessionNoteReply>,
+}
+
+/// Path-free projection of an attachment or image annotation group for iOS session history replay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAttachmentAnnotation {
+    /// `"text"` or `"image"`.
+    pub kind: String,
+    /// Basename only (never a Mac disk path).
+    pub name: String,
+    /// Matches `AssetRef::asset_id` (`picture_id`) when the target is a history picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<SessionTextAnnotation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<crate::annotations::ImageMark>,
+}
+
+/// One clipped text annotation entry for iOS session history replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTextAnnotation {
+    pub quote: String,
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// The reply to a note, as the phone shows it: the words and the counts, never a file name or a path.
@@ -1787,7 +1828,7 @@ impl SessionExchange {
 }
 
 /// A page of a session's earlier exchanges, newest first, in answer to `history.session.get`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHistory {
     pub req_id: String,
@@ -1844,7 +1885,7 @@ pub struct HistoryExchangeGet {
 msg!(HistoryExchangeGet, t::HISTORY_EXCHANGE_GET);
 
 /// The exchange asked for, pictures included, in answer to `history.exchange.get`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryExchange {
     pub req_id: String,
@@ -2330,6 +2371,7 @@ mod tests {
             answer_todos: true,
             away: true,
             annotations: false,
+            attachment_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents,
@@ -2442,6 +2484,7 @@ mod tests {
             answer_todos: true,
             away: true,
             annotations,
+            attachment_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents: false,
@@ -2471,6 +2514,7 @@ mod tests {
             todo_ids: Vec::new(),
             directive: None,
             annotations,
+            attachment_annotations: Vec::new(),
             wake: false,
         };
         assert!(submit(Vec::new()).to_value().get("annotations").is_none());
@@ -2598,6 +2642,7 @@ mod tests {
             answer_todos: true,
             away: true,
             annotations: false,
+            attachment_annotations: false,
             session_history,
             history_pictures: false,
             lean_agents: false,
@@ -2663,6 +2708,7 @@ mod tests {
                 pictures: Vec::new(),
             }],
             notes: 0,
+            attachment_annotations: Vec::new(),
             r#async: false,
             away_report: false,
             note_reply: None,
@@ -2759,6 +2805,7 @@ mod tests {
                 pictures: Vec::new(),
             }],
             notes: 0,
+            attachment_annotations: Vec::new(),
             r#async: false,
             away_report: false,
             note_reply: None,
@@ -2849,6 +2896,7 @@ mod tests {
             answer_todos: true,
             away: true,
             annotations: false,
+            attachment_annotations: false,
             session_history: true,
             history_pictures,
             lean_agents: false,
@@ -2996,6 +3044,7 @@ mod tests {
             answer_todos: true,
             away: true,
             annotations: false,
+            attachment_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents: false,

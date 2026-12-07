@@ -50,6 +50,7 @@ const {
   selectedReplyImage,
   replyPreviewQuestion,
   removeReplyFile,
+  attachmentAnnotations,
 } = usePopupContext();
 
 const dockTarget = computed(() => `#${props.dockTargetId ?? composerDockTargetId}`);
@@ -173,6 +174,7 @@ function handlePickFiles() {
           previewable
           :question-index="qIndex"
           :selected-image="replyPreviewQuestion === qIndex ? selectedReplyImage : null"
+          :image-annotation-counts="(imagesByQ[qIndex] ?? []).map((_, idx) => attachmentAnnotations?.countForReplyImage(qIndex, idx) ?? 0)"
           @preview-image="(index, event) => selectReplyImage(qIndex, index, event)"
           @remove-image="removeImage(qIndex, $event)"
           @remove-file="removeReplyFile(qIndex, $event)"

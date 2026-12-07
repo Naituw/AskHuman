@@ -440,6 +440,11 @@ pub struct ChannelResult {
     /// Omitted when empty, so a peer that predates the field never sees it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    /// Notes and visual marks on attachments, linked files, or reply images (spec
+    /// `attachment-annotations`). Cleaned once by `Coordinator::try_submit` and materialized
+    /// (baked) during rendering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interjections: Vec<Interjection>,
 }
@@ -956,6 +961,7 @@ impl ChannelResult {
             answers: Vec::new(),
             source_channel_id: source_channel_id.into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         }
     }

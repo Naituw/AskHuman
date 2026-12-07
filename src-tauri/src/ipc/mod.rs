@@ -757,6 +757,10 @@ pub enum ClientMsg {
         /// same protocol number neither sends nor is sent anything new.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         annotations: Vec<crate::annotations::UserAnnotation>,
+        /// Notes and visual marks on attachments, linked local files, or reply images (spec
+        /// `attachment-annotations`). Omitted when empty so PROTOCOL_VERSION remains compatible.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
         /// The user confirmed starting another Agent turn to deliver a note reply.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wake: bool,
@@ -2119,6 +2123,7 @@ mod tests {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         };
         assert!(!serde_json::to_string(&msg).unwrap().contains("directive"));
@@ -2133,6 +2138,7 @@ mod tests {
                 note: Some("back at 3".into()),
             }),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         };
         let json = serde_json::to_string(&msg).unwrap();
@@ -2161,6 +2167,7 @@ mod tests {
             answers: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         };
         assert!(!serde_json::to_string(&none)
@@ -2176,6 +2183,7 @@ mod tests {
                 quote: "the passage".into(),
                 note: "why?".into(),
             }],
+            attachment_annotations: Vec::new(),
             wake: false,
         };
         let json = serde_json::to_string(&some).unwrap();

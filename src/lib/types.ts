@@ -722,11 +722,84 @@ export interface UserAnnotation {
   note: string;
 }
 
+/** Identifies the attachment, linked local file, or reply image that an annotation group belongs to. */
+export type AttachmentAnnotationTarget =
+  | {
+      kind: "attachment";
+      index?: number;
+      path?: string;
+      assetId?: string;
+      name?: string;
+    }
+  | {
+      kind: "linkedFile";
+      path: string;
+      name?: string;
+    }
+  | {
+      kind: "replyImage";
+      questionIndex: number;
+      imageIndex?: number;
+      imageId?: string;
+      uploadId?: string;
+      filename?: string;
+    };
+
+export type TextAnnotationViewMode = "rendered" | "raw";
+export type DiffSide = "old" | "new";
+
+/** One text-selection annotation inside a Markdown, plain text, code, or diff attachment. */
+export interface TextAttachmentEntry {
+  quote: string;
+  note: string;
+  viewMode?: TextAnnotationViewMode;
+  lineStart?: number;
+  lineEnd?: number;
+  heading?: string;
+  diffSide?: DiffSide;
+  start?: number;
+  end?: number;
+}
+
+/** Normalized EXIF-upright coordinates (`0.0..=1.0`) for one image mark. */
+export type ImageMarkGeometry =
+  | { kind: "box"; x: number; y: number; w: number; h: number }
+  | { kind: "arrow"; x1: number; y1: number; x2: number; y2: number }
+  | { kind: "pin"; x: number; y: number };
+
+/** One numbered visual mark on an image attachment or reply image. */
+export interface ImageMark {
+  number: number;
+  geometry: ImageMarkGeometry;
+  note?: string;
+}
+
+/** Grouped attachment or image annotations carried across IPC, drafts, and history. */
+export type AttachmentAnnotationGroup =
+  | {
+      kind: "text";
+      target: AttachmentAnnotationTarget;
+      entries: TextAttachmentEntry[];
+    }
+  | {
+      kind: "image";
+      target: AttachmentAnnotationTarget;
+      marks: ImageMark[];
+      annotatedPath?: string;
+      originalPath?: string;
+      bakedWidth?: number;
+      bakedHeight?: number;
+      naturalWidth?: number;
+      naturalHeight?: number;
+    };
+
 export interface PopupSubmission {
   answers: QuestionAnswer[];
   directive?: PopupDirective;
   /** In reading order; left out when there are none. The daemon cleans and caps them again. */
   annotations?: UserAnnotation[];
+  /** Notes and visual marks on attachments, linked files, or reply images. */
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
 }
 
 /**
@@ -736,6 +809,7 @@ export interface PopupSubmission {
 export interface DraftSave {
   answers: QuestionAnswer[];
   annotations?: UserAnnotation[];
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
 }
 
 /** One question of a loaded draft, shaped like what the form holds. */
@@ -755,6 +829,7 @@ export interface DraftLoadAnswer {
 export interface DraftLoad {
   answers: DraftLoadAnswer[];
   annotations: UserAnnotation[];
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
   /** Pictures the draft had whose files are gone (the system cleared them); the card says how many. */
   missingImages: number;
 }
@@ -794,6 +869,8 @@ export interface HistoryEntry {
   answers: HistoryAnswer[];
   /** Notes written on the Agent's text with the answer; absent on entries recorded without any. */
   annotations?: UserAnnotation[];
+  /** Notes and visual marks on attachments, linked files, or reply images; absent when none. */
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
   /**
    * What the user had typed when the caller went away (docs/specs/popup-draft-on-cancel.md); only on a cancelled entry
    * that kept one. Never part of `answers`, which keeps meaning "what was sent".
@@ -823,6 +900,7 @@ export interface HistoryDraft {
   /** One per question, same shape as a sent answer (pictures and files are paths). */
   answers: HistoryAnswer[];
   annotations?: UserAnnotation[];
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
   /** The request whose card loaded this draft; a draft is loaded at most once. Absent while it still waits. */
   claimedBy?: string | null;
 }

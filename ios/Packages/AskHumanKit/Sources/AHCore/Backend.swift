@@ -56,7 +56,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// `annotations` are the notes written on passages of the message, in reading order.
     func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
-        directive: AnswerDirective?, annotations: [AnnotationItem], wake: Bool
+        directive: AnswerDirective?, annotations: [AnnotationItem],
+        attachmentAnnotations: [AttachmentAnnotationGroup], wake: Bool
     ) async throws -> String
     func submitConfirm(macId: String, requestId: String, wireIndex: Int?, dismiss: Bool, input: String?) async throws -> String
     /// Sends a failed submission again under the same client message id.
@@ -170,6 +171,17 @@ public extension RemoteBackend {
 }
 
 extension RemoteBackend {
+    /// An answer with wake flag and no attachment annotations.
+    public func submitAnswer(
+        macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
+        directive: AnswerDirective?, annotations: [AnnotationItem], wake: Bool
+    ) async throws -> String {
+        try await submitAnswer(
+            macId: macId, requestId: requestId, action: action, answers: answers, todoIds: todoIds,
+            directive: directive, annotations: annotations, attachmentAnnotations: [], wake: wake
+        )
+    }
+
     /// An answer that does not ask to start a new Agent turn.
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
@@ -177,7 +189,7 @@ extension RemoteBackend {
     ) async throws -> String {
         try await submitAnswer(
             macId: macId, requestId: requestId, action: action, answers: answers, todoIds: todoIds,
-            directive: directive, annotations: annotations, wake: false
+            directive: directive, annotations: annotations, attachmentAnnotations: [], wake: false
         )
     }
 

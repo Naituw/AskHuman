@@ -28,6 +28,10 @@ public struct Caps: Codable, Equatable, Sendable {
     /// none for it. Left out of the wire when false, like on the Mac side, so a Mac and a phone that both
     /// predate it exchange exactly what they always did.
     @OmitFalse public var annotations: Bool
+    /// The Mac takes attachment and image annotations (`answer.submit` `attachmentAnnotations`;
+    /// docs/specs/attachment-annotations.md). Older Macs do not send it, so the phone hides
+    /// attachment/image annotation tools for them. Left out of the wire when false.
+    @OmitFalse public var attachmentAnnotations: Bool
     /// The Mac serves non-blocking notes.
     @OmitFalse public var notes: Bool
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session key
@@ -53,7 +57,8 @@ public struct Caps: Codable, Equatable, Sendable {
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
-        away: Bool = false, annotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
+        away: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
+        liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
         taskSkills: Bool = false
@@ -72,6 +77,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.answerTodos = answerTodos
         self.away = away
         self.annotations = annotations
+        self.attachmentAnnotations = attachmentAnnotations
         self.notes = notes
         self.sessionHistory = sessionHistory
         self.historyPictures = historyPictures
@@ -87,6 +93,7 @@ public struct Caps: Codable, Equatable, Sendable {
         answerTodos = try c.decodeIfPresent(Bool.self, forKey: .answerTodos) ?? false
         away = try c.decodeIfPresent(Bool.self, forKey: .away) ?? false
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
+        attachmentAnnotations = try c.decodeIfPresent(Bool.self, forKey: .attachmentAnnotations) ?? false
         notes = try c.decodeIfPresent(Bool.self, forKey: .notes) ?? false
         trafficUsage = try c.decodeIfPresent(Bool.self, forKey: .trafficUsage) ?? false
         trafficSync = try c.decodeIfPresent(Bool.self, forKey: .trafficSync) ?? false
@@ -774,6 +781,291 @@ public struct AnnotationItem: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Identifies the attachment, linked local file, or reply image an annotation group belongs to
+/// (docs/specs/attachment-annotations.md). Matches `annotations::AttachmentAnnotationTarget` in Rust.
+public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
+    case attachment(index: Int? = nil, path: String? = nil, assetId: String? = nil, name: String? = nil)
+    case linkedFile(path: String, name: String? = nil)
+    case replyImage(questionIndex: Int, imageIndex: Int? = nil, imageId: String? = nil, uploadId: String? = nil, filename: String? = nil)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, index, path, assetId, name, questionIndex, imageIndex, imageId, uploadId, filename
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "attachment":
+            self = .attachment(
+                index: try c.decodeIfPresent(Int.self, forKey: .index),
+                path: try c.decodeIfPresent(String.self, forKey: .path),
+                assetId: try c.decodeIfPresent(String.self, forKey: .assetId),
+                name: try c.decodeIfPresent(String.self, forKey: .name)
+            )
+        case "linkedFile":
+            self = .linkedFile(
+                path: try c.decode(String.self, forKey: .path),
+                name: try c.decodeIfPresent(String.self, forKey: .name)
+            )
+        case "replyImage":
+            self = .replyImage(
+                questionIndex: try c.decode(Int.self, forKey: .questionIndex),
+                imageIndex: try c.decodeIfPresent(Int.self, forKey: .imageIndex),
+                imageId: try c.decodeIfPresent(String.self, forKey: .imageId),
+                uploadId: try c.decodeIfPresent(String.self, forKey: .uploadId),
+                filename: try c.decodeIfPresent(String.self, forKey: .filename)
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown target kind \(kind)")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .attachment(index, path, assetId, name):
+            try c.encode("attachment", forKey: .kind)
+            try c.encodeIfPresent(index, forKey: .index)
+            try c.encodeIfPresent(path, forKey: .path)
+            try c.encodeIfPresent(assetId, forKey: .assetId)
+            try c.encodeIfPresent(name, forKey: .name)
+        case let .linkedFile(path, name):
+            try c.encode("linkedFile", forKey: .kind)
+            try c.encode(path, forKey: .path)
+            try c.encodeIfPresent(name, forKey: .name)
+        case let .replyImage(questionIndex, imageIndex, imageId, uploadId, filename):
+            try c.encode("replyImage", forKey: .kind)
+            try c.encode(questionIndex, forKey: .questionIndex)
+            try c.encodeIfPresent(imageIndex, forKey: .imageIndex)
+            try c.encodeIfPresent(imageId, forKey: .imageId)
+            try c.encodeIfPresent(uploadId, forKey: .uploadId)
+            try c.encodeIfPresent(filename, forKey: .filename)
+        }
+    }
+
+    public var stableKey: String {
+        switch self {
+        case let .attachment(index, path, assetId, _):
+            if let assetId, !assetId.isEmpty { return "att:asset:\(assetId)" }
+            if let path, !path.isEmpty { return "att:path:\(path)" }
+            return "att:idx:\(index ?? 0)"
+        case let .linkedFile(path, _):
+            return "link:\(path)"
+        case let .replyImage(questionIndex, imageIndex, imageId, uploadId, _):
+            if let imageId, !imageId.isEmpty { return "reply:id:\(imageId)" }
+            if let uploadId, !uploadId.isEmpty { return "reply:upload:\(uploadId)" }
+            return "reply:\(questionIndex):\(imageIndex ?? 0)"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case let .attachment(index, path, _, name):
+            if let name, !name.isEmpty { return name }
+            if let path, !path.isEmpty { return (path as NSString).lastPathComponent }
+            return "Attachment \((index ?? 0) + 1)"
+        case let .linkedFile(path, name):
+            if let name, !name.isEmpty { return name }
+            return (path as NSString).lastPathComponent
+        case let .replyImage(_, imageIndex, _, _, filename):
+            if let filename, !filename.isEmpty { return filename }
+            return "Reply image \((imageIndex ?? 0) + 1)"
+        }
+    }
+}
+
+public enum TextAnnotationViewMode: String, Codable, Equatable, Hashable, Sendable {
+    case rendered, raw
+}
+
+public enum DiffSide: String, Codable, Equatable, Hashable, Sendable {
+    case old, new
+}
+
+public struct TextAttachmentEntry: Codable, Equatable, Hashable, Sendable {
+    public var quote: String
+    public var note: String
+    public var viewMode: TextAnnotationViewMode?
+    public var lineStart: Int?
+    public var lineEnd: Int?
+    public var heading: String?
+    public var diffSide: DiffSide?
+    public var start: Int?
+    public var end: Int?
+
+    public init(
+        quote: String, note: String, viewMode: TextAnnotationViewMode? = nil,
+        lineStart: Int? = nil, lineEnd: Int? = nil, heading: String? = nil,
+        diffSide: DiffSide? = nil, start: Int? = nil, end: Int? = nil
+    ) {
+        self.quote = quote
+        self.note = note
+        self.viewMode = viewMode
+        self.lineStart = lineStart
+        self.lineEnd = lineEnd
+        self.heading = heading
+        self.diffSide = diffSide
+        self.start = start
+        self.end = end
+    }
+}
+
+public enum ImageMarkGeometry: Codable, Equatable, Hashable, Sendable {
+    case box(x: Double, y: Double, w: Double, h: Double)
+    case arrow(x1: Double, y1: Double, x2: Double, y2: Double)
+    case pin(x: Double, y: Double)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, x, y, w, h, x1, y1, x2, y2
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "box":
+            self = .box(
+                x: try c.decode(Double.self, forKey: .x),
+                y: try c.decode(Double.self, forKey: .y),
+                w: try c.decode(Double.self, forKey: .w),
+                h: try c.decode(Double.self, forKey: .h)
+            )
+        case "arrow":
+            self = .arrow(
+                x1: try c.decode(Double.self, forKey: .x1),
+                y1: try c.decode(Double.self, forKey: .y1),
+                x2: try c.decode(Double.self, forKey: .x2),
+                y2: try c.decode(Double.self, forKey: .y2)
+            )
+        case "pin":
+            self = .pin(
+                x: try c.decode(Double.self, forKey: .x),
+                y: try c.decode(Double.self, forKey: .y)
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown geometry kind \(kind)")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .box(x, y, w, h):
+            try c.encode("box", forKey: .kind)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+            try c.encode(w, forKey: .w)
+            try c.encode(h, forKey: .h)
+        case let .arrow(x1, y1, x2, y2):
+            try c.encode("arrow", forKey: .kind)
+            try c.encode(x1, forKey: .x1)
+            try c.encode(y1, forKey: .y1)
+            try c.encode(x2, forKey: .x2)
+            try c.encode(y2, forKey: .y2)
+        case let .pin(x, y):
+            try c.encode("pin", forKey: .kind)
+            try c.encode(x, forKey: .x)
+            try c.encode(y, forKey: .y)
+        }
+    }
+
+    public var kindName: String {
+        switch self {
+        case .box: return "box"
+        case .arrow: return "arrow"
+        case .pin: return "pin"
+        }
+    }
+}
+
+public struct ImageMark: Codable, Equatable, Hashable, Sendable {
+    public var number: Int
+    public var geometry: ImageMarkGeometry
+    public var note: String?
+
+    public init(number: Int, geometry: ImageMarkGeometry, note: String? = nil) {
+        self.number = number
+        self.geometry = geometry
+        self.note = note
+    }
+}
+
+public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
+    case text(target: AttachmentAnnotationTarget, entries: [TextAttachmentEntry])
+    case image(
+        target: AttachmentAnnotationTarget,
+        marks: [ImageMark],
+        annotatedPath: String? = nil,
+        originalPath: String? = nil,
+        bakedWidth: Int? = nil,
+        bakedHeight: Int? = nil,
+        naturalWidth: Int? = nil,
+        naturalHeight: Int? = nil
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, target, entries, marks, annotatedPath, originalPath, bakedWidth, bakedHeight, naturalWidth, naturalHeight
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        let target = try c.decode(AttachmentAnnotationTarget.self, forKey: .target)
+        switch kind {
+        case "text":
+            self = .text(target: target, entries: try c.decodeIfPresent([TextAttachmentEntry].self, forKey: .entries) ?? [])
+        case "image":
+            self = .image(
+                target: target,
+                marks: try c.decodeIfPresent([ImageMark].self, forKey: .marks) ?? [],
+                annotatedPath: try c.decodeIfPresent(String.self, forKey: .annotatedPath),
+                originalPath: try c.decodeIfPresent(String.self, forKey: .originalPath),
+                bakedWidth: try c.decodeIfPresent(Int.self, forKey: .bakedWidth),
+                bakedHeight: try c.decodeIfPresent(Int.self, forKey: .bakedHeight),
+                naturalWidth: try c.decodeIfPresent(Int.self, forKey: .naturalWidth),
+                naturalHeight: try c.decodeIfPresent(Int.self, forKey: .naturalHeight)
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown group kind \(kind)")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .text(target, entries):
+            try c.encode("text", forKey: .kind)
+            try c.encode(target, forKey: .target)
+            try c.encode(entries, forKey: .entries)
+        case let .image(target, marks, annotatedPath, originalPath, bakedWidth, bakedHeight, naturalWidth, naturalHeight):
+            try c.encode("image", forKey: .kind)
+            try c.encode(target, forKey: .target)
+            try c.encode(marks, forKey: .marks)
+            try c.encodeIfPresent(annotatedPath, forKey: .annotatedPath)
+            try c.encodeIfPresent(originalPath, forKey: .originalPath)
+            try c.encodeIfPresent(bakedWidth, forKey: .bakedWidth)
+            try c.encodeIfPresent(bakedHeight, forKey: .bakedHeight)
+            try c.encodeIfPresent(naturalWidth, forKey: .naturalWidth)
+            try c.encodeIfPresent(naturalHeight, forKey: .naturalHeight)
+        }
+    }
+
+    public var target: AttachmentAnnotationTarget {
+        switch self {
+        case let .text(target, _), let .image(target, _, _, _, _, _, _, _):
+            return target
+        }
+    }
+
+    public var itemCount: Int {
+        switch self {
+        case let .text(_, entries): return entries.count
+        case let .image(_, marks, _, _, _, _, _, _): return marks.count
+        }
+    }
+}
+
 public struct AnswerSubmit: WireMessage {
     public static let type = "answer.submit"
     public var clientMsgId: String
@@ -792,12 +1084,16 @@ public struct AnswerSubmit: WireMessage {
     /// cleans them when the answer wins. Older Macs would drop them: the phone offers notes only for Macs with
     /// `Caps.annotations`. Absent when the user wrote none.
     @OmitEmpty public var annotations: [AnnotationItem]
+    /// Notes and visual marks on attachments, linked files, or reply images
+    /// (docs/specs/attachment-annotations.md). Absent when empty.
+    @OmitEmpty public var attachmentAnnotations: [AttachmentAnnotationGroup]
     /// The user confirmed that sending the reply may start a new Agent turn.
     @OmitFalse public var wake: Bool
 
     public init(
         clientMsgId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String] = [],
-        directive: AnswerDirective? = nil, annotations: [AnnotationItem] = [], wake: Bool = false
+        directive: AnswerDirective? = nil, annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [], wake: Bool = false
     ) {
         self.clientMsgId = clientMsgId
         self.requestId = requestId
@@ -806,6 +1102,7 @@ public struct AnswerSubmit: WireMessage {
         self.todoIds = todoIds
         self.directive = directive
         self.annotations = annotations
+        self.attachmentAnnotations = attachmentAnnotations
         self.wake = wake
     }
 }
@@ -1849,6 +2146,39 @@ public struct SessionNoteReply: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// One clipped text annotation entry for iOS session history replay (never contains Mac disk paths).
+public struct SessionTextAnnotation: Codable, Equatable, Hashable, Sendable {
+    public var quote: String
+    public var note: String
+    public var location: String?
+
+    public init(quote: String, note: String, location: String? = nil) {
+        self.quote = quote
+        self.note = note
+        self.location = location
+    }
+}
+
+/// Path-free projection of an attachment or image annotation group for iOS session history replay.
+public struct SessionAttachmentAnnotation: Codable, Equatable, Hashable, Sendable {
+    public var kind: String
+    public var name: String
+    public var pictureId: String?
+    @OmitEmpty public var entries: [SessionTextAnnotation]
+    @OmitEmpty public var marks: [ImageMark]
+
+    public init(
+        kind: String, name: String, pictureId: String? = nil,
+        entries: [SessionTextAnnotation] = [], marks: [ImageMark] = []
+    ) {
+        self.kind = kind
+        self.name = name
+        self.pictureId = pictureId
+        self.entries = entries
+        self.marks = marks
+    }
+}
+
 /// One entry of the Mac's history: an ask and how it was answered. Its `id` is the request's id.
 public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: String
@@ -1869,18 +2199,21 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
     public var qs: [SessionQuestion]
     /// Notes written on passages of the message (a count).
     @OmitZero public var notes: UInt64
+    /// Path-free attachment and image annotations for read-only history replay.
+    @OmitEmpty public var attachmentAnnotations: [SessionAttachmentAnnotation]
     @OmitFalse public var isNote: Bool
     @OmitFalse public var awayReport: Bool
     public var noteReply: SessionNoteReply?
 
     private enum CodingKeys: String, CodingKey {
-        case id, at, channel, markdown, message, attachments, pictures, qs, notes, awayReport, noteReply
+        case id, at, channel, markdown, message, attachments, pictures, qs, notes, attachmentAnnotations, awayReport, noteReply
         case isNote = "async"
     }
 
     public init(
         id: String, at: Int64, channel: String, markdown: Bool = false, message: String, attachments: UInt64 = 0,
         pictures: [AssetRef] = [], qs: [SessionQuestion], notes: UInt64 = 0,
+        attachmentAnnotations: [SessionAttachmentAnnotation] = [],
         isNote: Bool = false, awayReport: Bool = false, noteReply: SessionNoteReply? = nil
     ) {
         self.id = id
@@ -1892,6 +2225,7 @@ public struct SessionExchange: Codable, Equatable, Hashable, Sendable, Identifia
         self.pictures = pictures
         self.qs = qs
         self.notes = notes
+        self.attachmentAnnotations = attachmentAnnotations
         self.isNote = isNote
         self.awayReport = awayReport
         self.noteReply = noteReply
