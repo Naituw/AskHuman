@@ -91,6 +91,10 @@ private struct SidebarOverlayKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct EmptyStateCenterYKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
 extension EnvironmentValues {
     /// Repeated taps on this tab request its list, including when no detail is selected.
     var sidebarRevealRequest: Int {
@@ -102,6 +106,13 @@ extension EnvironmentValues {
     var isSidebarOverlay: Bool {
         get { self[SidebarOverlayKey.self] }
         set { self[SidebarOverlayKey.self] = newValue }
+    }
+
+    /// Shared vertical midpoint (in global window coordinates) for empty states in a two-column
+    /// layout, so sidebar and detail placeholders align on the same horizontal line.
+    var emptyStateCenterY: CGFloat? {
+        get { self[EmptyStateCenterYKey.self] }
+        set { self[EmptyStateCenterYKey.self] = newValue }
     }
 }
 
@@ -133,6 +144,9 @@ struct ListDetailColumns<List: View, Detail: View>: View {
     @State private var visibility: NavigationSplitViewVisibility
     /// The width of the window the columns share. Until it was measured, the width it had at the start.
     @State private var width: CGFloat
+    /// The split view's safe-area vertical midpoint in global coordinates, shared by both columns'
+    /// empty states so they align horizontally even when only the sidebar has a nav or search bar.
+    @State private var emptyStateCenterY: CGFloat?
 
     /// Where the window stands: until it is known, nothing is decided.
     private enum Fit { case unknown, tiled, narrow }
@@ -205,6 +219,13 @@ struct ListDetailColumns<List: View, Detail: View>: View {
                 }
         }
         .navigationSplitViewStyle(.balanced)
+        .environment(\.emptyStateCenterY, emptyStateCenterY)
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .global).midY
+                } action: { emptyStateCenterY = $0 }
+        }
         // The rules are applied again whenever what they depend on changes: the window (turned, folded),
         // what the list opened (something picked, or back to the list: a request that was sent or ended)
         // and whether there is a list at all. A pick folds the list away also when it was called back over
@@ -331,10 +352,11 @@ struct DetailPlaceholder: View {
     let message: LocalizedStringKey
 
     var body: some View {
-        ContentUnavailableView(title, systemImage: symbol, description: Text(message))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
-            .accessibilityIdentifier("detail-placeholder")
+        EmptyStateCenter {
+            ContentUnavailableView(title, systemImage: symbol, description: Text(message))
+        }
+        .background(Color(.systemGroupedBackground))
+        .accessibilityIdentifier("detail-placeholder")
     }
 }
 

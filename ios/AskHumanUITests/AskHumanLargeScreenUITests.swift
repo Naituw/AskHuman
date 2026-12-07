@@ -749,4 +749,58 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         _ = require("request-title")
         becomes(require("inbox-row-req-permission"), "isSelected == true")
     }
+
+    /// In tiled split view, the sidebar and detail empty states must align horizontally on the same
+    /// vertical center, and rotating between orientations must not latch stale safe-area padding
+    /// that shifts the sidebar empty state upward.
+    func testSidebarAndDetailEmptyStatesStayHorizontallyAlignedAcrossRotations() throws {
+        try launch(scenario: "caughtUp")
+        try XCTSkipUnless(isTiled, "Tiled split view places both empty states side by side.")
+
+        let titleLabel = language == "en" ? "All caught up" : "已全部处理"
+        let descLabel = language == "en" ? "Nothing is waiting for your answer." : "没有等你回答的请求。"
+        let titles = app.staticTexts.matching(NSPredicate(format: "label == %@", titleLabel))
+        let descs = app.staticTexts.matching(NSPredicate(format: "label == %@", descLabel))
+        let waitTwo = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count >= 2"), object: titles)
+        XCTAssertEqual(XCTWaiter().wait(for: [waitTwo], timeout: 15), .completed, "Both sidebar and detail should show '\(titleLabel)'.")
+
+        func columnBlocks() -> (sidebar: CGRect, detail: CGRect) {
+            let titleFrames = titles.allElementsBoundByIndex.map(\.frame).filter { $0.height > 0 }.sorted { $0.minX < $1.minX }
+            let descFrames = descs.allElementsBoundByIndex.map(\.frame).filter { $0.height > 0 }.sorted { $0.minX < $1.minX }
+            XCTAssertGreaterThanOrEqual(titleFrames.count, 2, "Expected both sidebar and detail titles to be visible: \(titleFrames)")
+            XCTAssertGreaterThanOrEqual(descFrames.count, 2, "Expected both sidebar and detail descriptions to be visible: \(descFrames)")
+            // Combine title and description so wrapping onto two lines in the narrower sidebar
+            // still compares each column's full empty-state block midpoint.
+            return (titleFrames[0].union(descFrames[0]), titleFrames[1].union(descFrames[1]))
+        }
+
+        let initial = columnBlocks()
+        XCTAssertEqual(initial.sidebar.midY, initial.detail.midY, accuracy: 2,
+                       "Sidebar and detail empty states should align horizontally: sidebar=\(initial.sidebar) detail=\(initial.detail)")
+
+        // Derive the starting orientation from the window geometry because XCUIDevice.orientation
+        // can report `.unknown` at launch (assigning `.unknown` back is a no-op).
+        let windowFrame = app.windows.firstMatch.frame
+        let startOrientation: UIDeviceOrientation = windowFrame.width > windowFrame.height ? .landscapeLeft : .portrait
+        let alternateOrientation: UIDeviceOrientation = startOrientation == .portrait ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = startOrientation }
+
+        XCUIDevice.shared.orientation = alternateOrientation
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        if isTiled {
+            let rotated = columnBlocks()
+            XCTAssertEqual(rotated.sidebar.midY, rotated.detail.midY, accuracy: 2,
+                           "Sidebar and detail empty states should align in the alternate orientation: sidebar=\(rotated.sidebar) detail=\(rotated.detail)")
+        }
+
+        XCUIDevice.shared.orientation = startOrientation
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        let afterRotate = columnBlocks()
+        XCTAssertEqual(afterRotate.sidebar.midY, initial.sidebar.midY, accuracy: 2,
+                       "Sidebar empty state must not drift after rotation: before=\(initial.sidebar) after=\(afterRotate.sidebar)")
+        XCTAssertEqual(afterRotate.sidebar.midY, afterRotate.detail.midY, accuracy: 2,
+                       "Sidebar and detail empty states should stay aligned after rotation: sidebar=\(afterRotate.sidebar) detail=\(afterRotate.detail)")
+        windowShot("empty-states-aligned-after-rotation")
+    }
 }
