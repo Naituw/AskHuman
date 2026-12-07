@@ -244,7 +244,10 @@ private struct MarkdownTableView: View {
             }
         } else {
             ViewThatFits(in: .horizontal) {
-                MarkdownTableGrid(table: table).fixedSize(horizontal: true, vertical: false)
+                FittingTableWidth {
+                    MarkdownTableGrid(table: table).hidden()
+                    MarkdownTableGrid(table: table, uncapped: true)
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     controls
                     ScrollView(.horizontal) { MarkdownTableGrid(table: table, viewport: viewport) }
@@ -269,9 +272,27 @@ private struct MarkdownTableView: View {
     }
 }
 
+/// Measures natural width with capped cells so `ViewThatFits` decides whether the table fits
+/// horizontally, then lays out the uncapped grid across the available container width.
+private struct FittingTableWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let natural = subviews[0].sizeThatFits(.unspecified)
+        guard let width = proposal.width else { return natural }
+        return subviews[1].sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        subviews[0].place(at: bounds.origin, proposal: .zero)
+        subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
 struct MarkdownTableGrid: View {
     let table: MarkdownTable
     var viewport: CGFloat = 0
+    var uncapped = false
 
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -296,7 +317,7 @@ struct MarkdownTableGrid: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .frame(minWidth: 64, maxWidth: 240, maxHeight: .infinity, alignment: position)
+                    .frame(minWidth: 64, maxWidth: uncapped ? nil : 240, maxHeight: .infinity, alignment: position)
                     .background(header ? Color(.secondarySystemBackground) : Color(.systemBackground))
                 if column == 0, viewport > 0, table.header.count >= 3 {
                     cell.overlay(alignment: .trailing) { Divider() }.visualEffect { content, geometry in

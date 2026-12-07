@@ -227,6 +227,29 @@ describe("desktop inline wide blocks", () => {
     expect(table.classes()).not.toContain("has-sticky-col");
   });
 
+  it("fills the container width for narrow tables while keeping cell caps for wide tables and resetting card mode", async () => {
+    const style = await loadStyles("src/styles/controls.css");
+    try {
+      const wrapper = await render("| Key | Description |\n| --- | --- |\n| `very/long/path` | [link](https://example.com) |");
+      const table = wrapper.get("table").element;
+      expect(getComputedStyle(table).width).toBe("max-content");
+      expect(getComputedStyle(table).minWidth).toBe("100%");
+      for (const cell of wrapper.findAll("th, td")) {
+        const computed = getComputedStyle(cell.element);
+        expect(computed.minWidth).toBe("68px");
+        expect(computed.maxWidth).toBe("240px");
+      }
+      for (const inline of wrapper.findAll("td code, td a")) {
+        const computed = getComputedStyle(inline.element);
+        expect(computed.overflowWrap).toBe("anywhere");
+        expect(computed.wordBreak).toBe("break-word");
+      }
+      await wrapper.get(".table-block [aria-pressed]").trigger("click");
+      expect(getComputedStyle(table).width).toBe("auto");
+      expect(getComputedStyle(table).minWidth).toBe("0px");
+    } finally { style.remove(); }
+  });
+
   it("copies code and Markdown tables and opens the selected mode with stable per-segment IDs", async () => {
     const clipboard = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
