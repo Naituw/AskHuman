@@ -258,21 +258,105 @@
       tables.push({block: block, table: table, scroll: scroll, cols: headers.length});
     });
 
+    var TABLE_COLGROUP_ATTR = 'data-ah-table-cols';
+    var FIT_SHORT_COL_MAX_RATIO = 0.28;
+    var FIT_SHORT_COL_MIN_CAP_PX = 120;
+
+    function removeTableFitColgroup(table) {
+      var existing = table.querySelector('colgroup[' + TABLE_COLGROUP_ATTR + ']');
+      if (existing && existing.parentNode === table) existing.parentNode.removeChild(existing);
+    }
+
+    function resolveCellCapPx(cell) {
+      if (!cell || typeof window.getComputedStyle !== 'function') return 256;
+      var style = window.getComputedStyle(cell);
+      var raw = style.maxWidth || '';
+      if (/px$/.test(raw)) {
+        var px = parseFloat(raw);
+        if (px > 0) return px;
+      }
+      if (/em$/.test(raw)) {
+        var em = parseFloat(raw);
+        var fontSize = parseFloat(style.fontSize) || 16;
+        if (em > 0) return em * fontSize;
+      }
+      return 256;
+    }
+
+    // Mirror src/lib/wideBlocks.ts computeFitTableColumnWidths: keep short (uncapped) columns
+    // at their natural width up to max(120, 28% * containerWidth) so long columns absorb the rest.
+    function computeFitTableColumnWidths(colWidths, containerWidth, cellCap) {
+      if (colWidths.length < 2 || containerWidth <= 0 || cellCap <= 0) return null;
+      var capThreshold = cellCap - 1;
+      var hasCapped = false;
+      var hasUncapped = false;
+      var capped = [];
+      for (var i = 0; i < colWidths.length; i++) {
+        var width = colWidths[i];
+        if (!(width > 0)) return null;
+        var hit = width >= capThreshold;
+        capped.push(hit);
+        if (hit) hasCapped = true;
+        else hasUncapped = true;
+      }
+      if (!hasCapped || !hasUncapped) return null;
+      var softCap = Math.max(FIT_SHORT_COL_MIN_CAP_PX, Math.floor(containerWidth * FIT_SHORT_COL_MAX_RATIO));
+      return colWidths.map(function (width, index) {
+        return capped[index] ? null : Math.ceil(Math.min(width, softCap));
+      });
+    }
+
+    function applyTableFitColgroup(table, colWidths) {
+      removeTableFitColgroup(table);
+      if (!colWidths) return;
+      var colgroup = document.createElement('colgroup');
+      colgroup.setAttribute(TABLE_COLGROUP_ATTR, '');
+      for (var i = 0; i < colWidths.length; i++) {
+        var col = document.createElement('col');
+        if (colWidths[i] !== null) col.style.width = colWidths[i] + 'px';
+        colgroup.appendChild(col);
+      }
+      table.insertBefore(colgroup, table.firstChild);
+    }
+
     // Read natural widths in one layout pass, including blocks already displaying soft wraps.
     function measureWide() {
+      tables.forEach(function (t) {
+        t.block.classList.remove('is-fit-table');
+        removeTableFitColgroup(t.table);
+      });
       content.classList.add('measure-unwrapped');
       var wide = codes.map(function (c) { return c.pre.scrollWidth > c.pre.clientWidth + 1; });
       var dimensions = tables.map(function (t) {
         var card = t.block.classList.contains('is-card');
-        var overflow = t.scroll.scrollWidth > t.scroll.clientWidth + 1;
-        return {bar: card || overflow, sticky: !card && overflow && t.cols >= 3 &&
-          t.table.tHead.rows[0].cells[0].getBoundingClientRect().width <= t.scroll.clientWidth * 0.35};
+        var containerWidth = t.scroll.clientWidth;
+        var overflow = !card && t.scroll.scrollWidth > containerWidth + 1;
+        var fits = !card && !overflow && containerWidth > 0;
+        var cells = t.table.tHead && t.table.tHead.rows[0] ? t.table.tHead.rows[0].cells : null;
+        var fitCols = null;
+        if (fits && cells && cells.length >= 2) {
+          var colWidths = Array.prototype.map.call(cells, function (cell) {
+            return cell.getBoundingClientRect().width;
+          });
+          fitCols = computeFitTableColumnWidths(colWidths, containerWidth, resolveCellCapPx(cells[0]));
+        }
+        return {
+          bar: card || overflow,
+          fits: fits,
+          fitCols: fitCols,
+          sticky: !card && overflow && t.cols >= 3 && cells && cells.length > 0 &&
+            cells[0].getBoundingClientRect().width <= containerWidth * 0.35
+        };
       });
       content.classList.remove('measure-unwrapped');
       codes.forEach(function (c, i) { c.block.classList.toggle('has-bar', wide[i]); });
       tables.forEach(function (t, i) {
         t.block.classList.toggle('has-bar', dimensions[i].bar);
         t.block.classList.toggle('has-sticky-col', dimensions[i].sticky);
+        t.block.classList.toggle('is-fit-table', dimensions[i].fits);
+        applyTableFitColgroup(t.table, dimensions[i].fits ? dimensions[i].fitCols : null);
+        t.block.measuredWidth = t.block.getBoundingClientRect().width;
+        t.table.measuredWidth = t.table.getBoundingClientRect().width;
       });
       codes.forEach(function (c) { c.edges(); });
       reportHeight();

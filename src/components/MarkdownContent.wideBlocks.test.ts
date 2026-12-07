@@ -227,16 +227,19 @@ describe("desktop inline wide blocks", () => {
     expect(table.classes()).not.toContain("has-sticky-col");
   });
 
-  it("fills the container width for narrow tables while keeping cell caps for wide tables and resetting card mode", async () => {
+  it("fills the container width for narrow tables, pins short columns on fit, keeps caps on overflow, and resets card mode", async () => {
     const style = await loadStyles("src/styles/controls.css");
     try {
       const wrapper = await render("| Key | Description |\n| --- | --- |\n| `very/long/path` | [link](https://example.com) |");
+      const block = wrapper.get(".table-block");
       const table = wrapper.get("table").element;
+      expect(block.classes()).not.toContain("is-fit-table");
       expect(getComputedStyle(table).width).toBe("max-content");
       expect(getComputedStyle(table).minWidth).toBe("100%");
       for (const cell of wrapper.findAll("th, td")) {
         const computed = getComputedStyle(cell.element);
-        expect(computed.minWidth).toBe("68px");
+        expect(computed.boxSizing).toBe("border-box");
+        expect(computed.minWidth).toBe("56px");
         expect(computed.maxWidth).toBe("240px");
       }
       for (const inline of wrapper.findAll("td code, td a")) {
@@ -244,9 +247,36 @@ describe("desktop inline wide blocks", () => {
         expect(computed.overflowWrap).toBe("anywhere");
         expect(computed.wordBreak).toBe("break-word");
       }
+
+      // Widen the container so the table fits: short col (180px) is pinned while capped col (240px) stays auto.
+      const headers = Array.from(table.querySelectorAll("thead th"));
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this === headers[0]) return { width: 180, height: 32 } as DOMRect;
+        if (this === headers[1]) return { width: 240, height: 32 } as DOMRect;
+        return { width: viewport, height: 100 } as DOMRect;
+      });
+      viewport = 930;
+      TestResizeObserver.instances[0].resize();
+      expect(block.classes()).toContain("is-fit-table");
+      expect(block.classes()).not.toContain("is-measuring");
+      expect(getComputedStyle(table).width).toBe("100%");
+      expect(getComputedStyle(table).minWidth).toBe("0px");
+      for (const cell of wrapper.findAll("th, td")) {
+        expect(getComputedStyle(cell.element).maxWidth).toBe("none");
+      }
+      const cols = Array.from(table.querySelectorAll("colgroup[data-ah-table-cols] col"));
+      expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["180px", ""]);
+
+      // Narrow back to overflow: colgroup and is-fit-table are cleared, card mode resets table sizing.
+      viewport = 300;
+      TestResizeObserver.instances[0].resize();
+      expect(block.classes()).not.toContain("is-fit-table");
+      expect(table.querySelector("colgroup[data-ah-table-cols]")).toBeNull();
+
       await wrapper.get(".table-block [aria-pressed]").trigger("click");
       expect(getComputedStyle(table).width).toBe("auto");
       expect(getComputedStyle(table).minWidth).toBe("0px");
+      expect(table.querySelector("colgroup[data-ah-table-cols]")).toBeNull();
     } finally { style.remove(); }
   });
 

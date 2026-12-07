@@ -97,3 +97,33 @@ export function serializeTableToMarkdown(table: HTMLTableElement): string {
   lines.splice(1, 0, rowText(Array.from(rows[0].cells, () => "---")));
   return lines.join("\n");
 }
+
+const FIT_SHORT_COL_MAX_RATIO = 0.28;
+const FIT_SHORT_COL_MIN_CAP_PX = 120;
+
+/**
+ * Compute explicit `<col>` widths (in px, or `null` for `auto`) for a table that fits inside
+ * `containerWidth` when measured under `cellCap`. Short (uncapped) columns keep their natural
+ * width up to `max(120, 28% * containerWidth)` so long (`auto`) columns absorb the remaining
+ * space proportionally to their true uncapped content widths.
+ */
+export function computeFitTableColumnWidths(
+  colWidths: readonly number[],
+  containerWidth: number,
+  cellCap: number,
+): Array<number | null> | null {
+  if (colWidths.length < 2 || containerWidth <= 0 || cellCap <= 0) return null;
+  const capThreshold = cellCap - 1;
+  let hasCapped = false;
+  let hasUncapped = false;
+  const capped = colWidths.map(width => {
+    if (width <= 0) return null;
+    const hit = width >= capThreshold;
+    if (hit) hasCapped = true;
+    else hasUncapped = true;
+    return hit;
+  });
+  if (capped.some(hit => hit === null) || !hasCapped || !hasUncapped) return null;
+  const softCap = Math.max(FIT_SHORT_COL_MIN_CAP_PX, Math.floor(containerWidth * FIT_SHORT_COL_MAX_RATIO));
+  return colWidths.map((width, index) => (capped[index] ? null : Math.ceil(Math.min(width, softCap))));
+}
