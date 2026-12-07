@@ -191,7 +191,7 @@ pre.fade-right { --right-edge: transparent; }
 
 .table-block { max-width: 100%; margin: 10px 0; }
 .table-scroll { overflow-x: auto; }
-table { border-collapse: separate; border-spacing: 0; width: max-content; }
+table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
 th, td {
   box-sizing: border-box;
   border-right: 0.5px solid var(--border);
@@ -221,7 +221,7 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   -webkit-overflow-scrolling: touch;
 }
 .is-card .table-scroll { overflow: visible; }
-.is-card table, .is-card tbody { display: block; width: auto; }
+.is-card table, .is-card tbody { display: block; width: auto; min-width: 0; }
 .is-card thead {
   position: absolute;
   width: 1px;

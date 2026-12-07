@@ -607,6 +607,8 @@ button.markdown-image-error { cursor: pointer; }
 }
 .markdown-body table {
   border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
 }
 .markdown-body th,
 .markdown-body td {
@@ -666,6 +668,8 @@ button.markdown-image-error { cursor: pointer; }
 .table-block.is-card table,
 .table-block.is-card tbody {
   display: block;
+  width: auto;
+  min-width: 0;
 }
 .table-block.is-card tbody tr {
   display: block;
