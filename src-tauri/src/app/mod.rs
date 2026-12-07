@@ -933,6 +933,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             crate::local_image::SCHEME,
             crate::local_image::serve,
         )
+        .register_asynchronous_uri_scheme_protocol(
+            crate::html_sandbox::SCHEME,
+            crate::html_sandbox::serve,
+        )
         .plugin(tauri_plugin_drag::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_liquid_glass::init())
@@ -944,7 +948,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .manage(crate::attachment_preview::NativeGeneration::default())
         .manage(crate::attachment_preview::NativePermits::default())
         .manage(linked_files::LinkedFiles::default())
-        .manage(crate::local_image::Registry::default());
+        .manage(crate::local_image::Registry::default())
+        .manage(crate::html_sandbox::Registry::default());
     #[cfg(target_os = "linux")]
     let builder = builder.manage(linux_dpi::PageScaleState::default());
     let app = builder
@@ -956,6 +961,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 window
                     .app_handle()
                     .state::<crate::local_image::Registry>()
+                    .release_window(window.label());
+                window
+                    .app_handle()
+                    .state::<crate::html_sandbox::Registry>()
                     .release_window(window.label());
             }
             match window.label() {

@@ -5,6 +5,7 @@ export interface DiffRow { text: string; kind: "add" | "delete" | "context" | "m
 export interface ParsedDiff { sections: { title: string | null; rows: DiffRow[] }[]; notice: string | null }
 export type PreviewContent = { kind: "markdown"; text: string; html: string }
   | { kind: "diff"; text: string; parsed: ParsedDiff }
+  | { kind: "html"; text: string }
   | { kind: "text"; text: string }
   | { kind: "image"; url: string; width: number; height: number; resource?: ImageResource }
   | { kind: "native"; imageCount?: number | null }

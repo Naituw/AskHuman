@@ -8,7 +8,24 @@ import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPan
 import { newReadingState } from "./useAttachmentContent";
 import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
 
-vi.mock("../../lib/ipc", () => ({ openPath: vi.fn(async () => {}) }));
+const sandboxDocs = new Map<string, string>();
+let sandboxSeq = 0;
+
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
+  invoke: vi.fn(async () => undefined),
+}));
+vi.mock("../../lib/ipc", () => ({
+  openPath: vi.fn(async () => {}),
+  htmlSandboxRegister: vi.fn(async (html: string) => {
+    const token = `panel-${++sandboxSeq}`;
+    sandboxDocs.set(token, html);
+    return token;
+  }),
+  htmlSandboxRelease: vi.fn(async (token: string) => {
+    sandboxDocs.delete(token);
+  }),
+}));
 // The native view and in-page find talk to the backend; this suite is about what the panel does with links.
 vi.mock("./useNativeAttachmentPreview", async () => {
   const { ref } = await import("vue");
@@ -177,5 +194,32 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     wrapper.get(".attachment-preview-markdown h2").element.dispatchEvent(text);
     expect(text.defaultPrevented).toBe(false);
     expect(showLinkMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders .html attachments in a sandboxed iframe by default and toggles to raw source", async () => {
+    const { wrapper } = setup({
+      previewFile: ref<FileAttachment>({ path: "/project/demo.html", name: "demo.html", size: 24, isImage: false }),
+      previewName: ref("demo.html"),
+      panelContent: ref({ kind: "html", text: "<h1>Live Demo</h1>" }),
+    });
+    await flushPromises();
+
+    const iframe = wrapper.get("iframe.html-sandbox-frame");
+    expect(iframe.attributes("sandbox")).toBe("allow-scripts");
+    expect(iframe.attributes("referrerpolicy")).toBe("no-referrer");
+    const src = iframe.attributes("src") ?? "";
+    expect(src.startsWith("askhuman-html://localhost/")).toBe(true);
+    const token = src.slice("askhuman-html://localhost/".length);
+    expect(sandboxDocs.get(token)).toContain("<h1>Live Demo</h1>");
+
+    const modeBtn = wrapper.get(".attachment-preview-mode");
+    await modeBtn.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find("iframe.html-sandbox-frame").exists()).toBe(false);
+    expect(sandboxDocs.has(token)).toBe(false);
+    expect(wrapper.get(".attachment-preview-text").text()).toBe("<h1>Live Demo</h1>");
+
+    wrapper.unmount();
   });
 });

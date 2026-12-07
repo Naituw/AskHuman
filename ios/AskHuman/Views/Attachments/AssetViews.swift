@@ -245,6 +245,8 @@ private struct AssetContent: View {
             TextFile(url: url) { text in
                 ScrollView { MarkdownView(text: text).pageMargins().padding(.vertical) }
             }
+        case .html:
+            TextFile(url: url) { text in HtmlAttachmentPreview(source: text) }
         case .diff:
             TextFile(url: url) { text in DiffView(text: text) }
         case .text:
@@ -302,6 +304,37 @@ private struct PictureContent: View {
 }
 
 private let textPreviewLimit = 1_000_000
+
+/// Sandboxed preview of an `.html`/`.htm` attachment with a segmented toggle between rendered
+/// output and raw source code.
+private struct HtmlAttachmentPreview: View {
+    let source: String
+    @State private var showSource = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("View mode", selection: $showSource) {
+                Text(String(localized: "Preview")).tag(false)
+                Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            Divider()
+            if showSource {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(source)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding()
+                }
+            } else {
+                SandboxedHtmlWebView(source: source)
+                    .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+    }
+}
 
 /// Reads the start of a text file (large logs are cut with a notice).
 private struct TextFile<Content: View>: View {

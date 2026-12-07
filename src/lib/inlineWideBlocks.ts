@@ -12,7 +12,8 @@ export type BlockIconName =
   | "copy"
   | "check"
   | "alert"
-  | "source";
+  | "source"
+  | "preview";
 
 const ICON_PATHS: Record<BlockIconName, { strokeWidth?: string; markup: string }> = {
   // Lucide-style 24x24 stroke icons matching the desktop popup toolbar.
@@ -42,6 +43,9 @@ const ICON_PATHS: Record<BlockIconName, { strokeWidth?: string; markup: string }
   },
   source: {
     markup: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  },
+  preview: {
+    markup: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   },
 };
 
@@ -258,8 +262,9 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
 export function enhanceWideBlocks(root: HTMLElement, options: {
   t: Translate;
   announceUpdate?: (heightDelta: number) => void;
+  onPreviewHtml?: (block: HTMLElement, button: HTMLButtonElement) => void;
 } & ({ segment: string; activateBlock?: ActivateBlock } | { segment?: never; activateBlock?: never })): () => void {
-  const { t, activateBlock } = options;
+  const { t, activateBlock, onPreviewHtml } = options;
   const blocks = root.querySelectorAll<HTMLElement>(".code-block, .table-block");
   const measurements = new Map<Element, Measurement>();
   const sentinels = new Map<Element, HTMLElement>();
@@ -277,12 +282,13 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   blocks.forEach((block, index) => {
     const id = `block:${root.dataset.findSeg ?? options.segment}:${index}`;
     if (options.segment !== undefined) block.dataset.blockId = id;
-    if (block.classList.contains("mermaid-block")) return;
+    if (block.classList.contains("mermaid-block") || block.classList.contains("html-preview-block")) return;
 
     const table = block.querySelector("table");
     const scroll = table ? table.parentElement! : block.querySelector("pre")!;
     const code = table ? null : scroll.querySelector("code")!;
     const language = block.dataset.lang;
+    const isManualHtml = !table && block.dataset.htmlPreview === "manual";
     const cols = Number(block.dataset.cols);
     const rows = Number(block.dataset.rows);
     const label = table ? t("common.wideBlock.tableSize", { cols, rows }) : language ?? "";
@@ -293,6 +299,9 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       if (table) {
         const title = t("common.wideBlock.tableTitle", { size: label });
         return { id, kind: "table", title, cols, rows, text: text(), html: expandedTableHtml(table), cardView: enabled };
+      }
+      if (isManualHtml && block.classList.contains("is-html-previewing")) {
+        return { id, kind: "html", title: t("common.htmlPreview.title"), language: language || "html", text: text() };
       }
       const title = language && !isTextLanguage(language)
         ? t("common.wideBlock.codeBlock", { language })
@@ -331,6 +340,15 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
         });
         toggle.setAttribute("aria-pressed", String(enabled));
         actions.append(toggle);
+      }
+      if (isManualHtml && onPreviewHtml) {
+        const previewBtn = iconButton("preview", t("common.htmlPreview.preview"), () => {
+          onPreviewHtml(block, previewBtn);
+        });
+        previewBtn.classList.add("blk-html-preview");
+        previewBtn.setAttribute("aria-pressed", "false");
+        previewBtn.setAttribute("data-find-skip", "");
+        actions.append(previewBtn);
       }
       if (activateBlock) actions.append(expandButton(block, t("common.wideBlock.expand"), opener => activateBlock(payload(), opener)));
 
@@ -378,7 +396,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
             setEdges(left, width, edgeScrollWidth);
           };
         }
-        const hasBar = scrollWidth > width + 1;
+        const hasBar = isManualHtml || scrollWidth > width + 1;
         return () => {
           block.classList.toggle(mode, enabled);
           if (hasBar && !bar) bar = makeBar();

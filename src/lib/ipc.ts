@@ -224,6 +224,8 @@ export const localImagePrepare = (scope: string, path: string, requestId?: strin
   invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId });
 export const localImageReleaseScope = (scope: string) => invoke<void>("local_image_release_scope", { scope });
 export const localImageReleaseAsset = (scope: string, token: string) => invoke<void>("local_image_release_asset", { scope, token });
+export const htmlSandboxRegister = (html: string) => invoke<string>("html_sandbox_register", { html });
+export const htmlSandboxRelease = (token: string) => invoke<void>("html_sandbox_release", { token });
 
 export const fileIconDataUrl = (path: string, requestId?: string) =>
   invoke<string>("file_icon_data_url", { path, requestId });

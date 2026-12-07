@@ -4,7 +4,7 @@ import AHProtocol
 
 /// How an attachment is previewed.
 enum AssetKind {
-    case image, markdown, diff, text, other
+    case image, markdown, html, diff, text, other
 
     init(asset: AssetRef) {
         let ext = (asset.name as NSString).pathExtension.lowercased()
@@ -12,6 +12,8 @@ enum AssetKind {
             self = .image
         } else if ["md", "markdown", "mdx"].contains(ext) || asset.mime == "text/markdown" {
             self = .markdown
+        } else if ["html", "htm"].contains(ext) || asset.mime == "text/html" {
+            self = .html
         } else if ["diff", "patch"].contains(ext) || asset.mime == "text/x-diff" {
             self = .diff
         } else if asset.mime.hasPrefix("text/") || Self.textExtensions.contains(ext) || asset.mime == "application/json" {
@@ -22,7 +24,7 @@ enum AssetKind {
     }
 
     static let textExtensions: Set<String> = [
-        "txt", "log", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "csv", "tsv", "xml", "html", "htm", "css", "scss",
+        "txt", "log", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "csv", "tsv", "xml", "css", "scss",
         "js", "jsx", "ts", "tsx", "mjs", "cjs", "swift", "m", "mm", "h", "c", "cc", "cpp", "hpp", "rs", "go", "py", "rb", "php", "java",
         "kt", "kts", "sh", "zsh", "bash", "fish", "sql", "graphql", "proto", "gradle", "lock", "vue", "svelte", "dockerfile", "makefile",
     ]
@@ -31,6 +33,7 @@ enum AssetKind {
         switch self {
         case .image: "photo"
         case .markdown: "doc.richtext"
+        case .html: "globe"
         case .diff: "plusminus"
         case .text: "doc.text"
         case .other: "doc"

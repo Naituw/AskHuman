@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { htmlSandboxRegister, htmlSandboxRelease, openPath } from "../lib/ipc";
+import { effectiveColorScheme } from "../lib/theme";
+import {
+  buildSandboxedHtmlDocument,
+  createSandboxNonce,
+  HTML_INLINE_DEFAULT_HEIGHT,
+  HTML_LINK_COOLDOWN_MS,
+  parseSandboxMessage,
+  registerSandboxUrl,
+} from "../lib/htmlSandbox";
+
+const props = withDefaults(
+  defineProps<{
+    source: string;
+    mode?: "inline" | "panel";
+    title?: string;
+  }>(),
+  { mode: "panel" },
+);
+
+const emit = defineEmits<{
+  heightChange: [height: number];
+}>();
+
+const { t } = useI18n();
+const frame = ref<HTMLIFrameElement | null>(null);
+const documentUrl = ref("");
+const inlineHeight = ref(HTML_INLINE_DEFAULT_HEIGHT);
+
+let activeNonce = "";
+let activeToken: string | null = null;
+let loadSeq = 0;
+let disposed = false;
+let lastLinkOpenedAt = 0;
+
+function releaseCurrentToken() {
+  if (activeToken) {
+    const token = activeToken;
+    activeToken = null;
+    void htmlSandboxRelease(token).catch(() => {});
+  }
+}
+
+async function rebuildDocument() {
+  const seq = ++loadSeq;
+  releaseCurrentToken();
+  const nonce = createSandboxNonce();
+  activeNonce = nonce;
+  if (props.mode === "inline") {
+    inlineHeight.value = HTML_INLINE_DEFAULT_HEIGHT;
+  }
+  const html = buildSandboxedHtmlDocument({
+    source: props.source,
+    theme: effectiveColorScheme.value,
+    nonce,
+    measureHeight: props.mode === "inline",
+  });
+  const { url, token } = await registerSandboxUrl(html, htmlSandboxRegister, convertFileSrc);
+  if (disposed || seq !== loadSeq) {
+    if (token) void htmlSandboxRelease(token).catch(() => {});
+    return;
+  }
+  activeToken = token;
+  documentUrl.value = url;
+}
+
+function onWindowMessage(event: MessageEvent) {
+  const iframe = frame.value;
+  if (!iframe || event.source !== iframe.contentWindow) return;
+  const parsed = parseSandboxMessage(event.data, activeNonce);
+  if (!parsed) return;
+  if (parsed.type === "height" && props.mode === "inline") {
+    if (parsed.height !== inlineHeight.value) {
+      inlineHeight.value = parsed.height;
+      emit("heightChange", parsed.height);
+    }
+    return;
+  }
+  if (parsed.type === "openLink") {
+    if (document.visibilityState === "hidden") return;
+    const now = Date.now();
+    if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;
+    lastLinkOpenedAt = now;
+    void openPath(parsed.href).catch(() => {});
+  }
+}
+
+watch(
+  [() => props.source, () => props.mode, effectiveColorScheme],
+  () => {
+    void rebuildDocument();
+  },
+  { immediate: true },
+);
+
+onMounted(() => {
+  window.addEventListener("message", onWindowMessage);
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  loadSeq += 1;
+  window.removeEventListener("message", onWindowMessage);
+  releaseCurrentToken();
+});
+</script>
+
+<template>
+  <iframe
+    ref="frame"
+    class="html-sandbox-frame"
+    :class="mode === 'inline' ? 'is-inline' : 'is-panel'"
+    sandbox="allow-scripts"
+    referrerpolicy="no-referrer"
+    :title="title || t('common.htmlPreview.title')"
+    :src="documentUrl"
+    :style="mode === 'inline' ? { height: `${inlineHeight}px` } : undefined"
+  />
+</template>
+
+<style scoped>
+.html-sandbox-frame {
+  display: block;
+  width: 100%;
+  border: none;
+  background: transparent;
+}
+.html-sandbox-frame.is-panel {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+.html-sandbox-frame.is-inline {
+  min-height: 80px;
+}
+</style>

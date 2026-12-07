@@ -45,6 +45,7 @@ mod gsettings_schema;
 mod gui_host;
 mod history;
 mod hooks;
+mod html_sandbox;
 mod i18n;
 mod idle;
 mod image_resource;

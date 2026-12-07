@@ -19,12 +19,16 @@ pub fn document_url(config: &Config, route: &str) -> tauri::Result<Url> {
 }
 
 pub fn allows(document: &Url, destination: &Url) -> bool {
-    // Wry also reports subframe navigation on macOS. Mermaid uses sandboxed, script-free
-    // data documents, and empty frames can load about:blank before their final document.
+    // Wry also reports subframe navigation on macOS. Mermaid uses sandboxed, script-free data
+    // documents, HTML previews use the isolated `askhuman-html` custom URI scheme (with its own
+    // offline CSP header), and empty frames can load about:blank before their final document.
     if destination.as_str() == "about:blank"
         || destination
             .as_str()
             .starts_with("data:text/html;charset=UTF-8;base64,")
+        || destination.scheme() == "askhuman-html"
+        || (destination.scheme() == "http"
+            && destination.host_str() == Some("askhuman-html.localhost"))
     {
         return true;
     }
@@ -78,6 +82,8 @@ mod tests {
         for frame in [
             "about:blank",
             "data:text/html;charset=UTF-8;base64,PHN2Zz48L3N2Zz4=",
+            "askhuman-html://localhost/abcdef123456",
+            "http://askhuman-html.localhost/abcdef123456",
         ] {
             assert!(allows(&document, &Url::parse(frame).unwrap()));
         }

@@ -101,6 +101,8 @@ final class WebViewPool {
         configuration.userContentController = controller
         // Nothing the page does is kept: no cookies, no cache on disk.
         configuration.websiteDataStore = .nonPersistent()
+        let htmlScheme = HtmlSandboxSchemeHandler()
+        configuration.setURLSchemeHandler(htmlScheme, forURLScheme: "ah-html")
         let view = AnnotatingWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
@@ -116,7 +118,7 @@ final class WebViewPool {
         #endif
         let navProxy = NavigationProxy()
         view.navigationDelegate = navProxy
-        let entry = PooledWebView(webView: view, scriptProxy: scriptProxy, navProxy: navProxy)
+        let entry = PooledWebView(webView: view, scriptProxy: scriptProxy, navProxy: navProxy, htmlScheme: htmlScheme)
         scriptProxy.entry = entry
         navProxy.entry = entry
         return entry
@@ -128,15 +130,17 @@ final class PooledWebView {
     let webView: AnnotatingWebView
     let scriptProxy: ScriptProxy
     let navProxy: NavigationProxy
+    let htmlScheme: HtmlSandboxSchemeHandler
     var leaseID: UInt64 = 0
     var isReady = false
     var isLoading = false
     var terminated = false
 
-    init(webView: AnnotatingWebView, scriptProxy: ScriptProxy, navProxy: NavigationProxy) {
+    init(webView: AnnotatingWebView, scriptProxy: ScriptProxy, navProxy: NavigationProxy, htmlScheme: HtmlSandboxSchemeHandler) {
         self.webView = webView
         self.scriptProxy = scriptProxy
         self.navProxy = navProxy
+        self.htmlScheme = htmlScheme
     }
 
     func bind(coordinator: WebPage.Coordinator, leaseID: UInt64) {
@@ -163,6 +167,7 @@ final class PooledWebView {
         navProxy.leaseID = nextLeaseID
         webView.offer = nil
         webView.choose = nil
+        htmlScheme.clear()
     }
 
     func loadIndex() {
@@ -181,6 +186,7 @@ final class PooledWebView {
         navProxy.target = nil
         webView.offer = nil
         webView.choose = nil
+        htmlScheme.clear()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
@@ -211,7 +217,7 @@ struct WebPage: UIViewRepresentable {
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
-        "ready", "height", "rendered", "copy", "expand", "failed", "log", "selection", "noteTap", "notes",
+        "ready", "height", "rendered", "copy", "expand", "openLink", "registerHtml", "failed", "log", "selection", "noteTap", "notes",
     ]
 
     /// Passes the page's script errors and policy violations on to the log, from before any of its own
@@ -474,6 +480,23 @@ struct WebPage: UIViewRepresentable {
                 if let page, let item = WideBlockItem(message: body, limit: Self.copyLimit, pageText: page.text) {
                     page.onExpand(item)
                 }
+            case "openLink":
+                if let raw = body as? String,
+                   let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   let scheme = url.scheme?.lowercased(),
+                   ["http", "https", "mailto"].contains(scheme) {
+                    handleLinkActivated(url, lease: lease)
+                }
+            case "registerHtml":
+                if let dict = body as? [String: Any],
+                   let token = dict["token"] as? String,
+                   let html = dict["html"] as? String,
+                   let entry, entry.leaseID == lease,
+                   entry.htmlScheme.store(token: token, html: html),
+                   let jsonTokenData = try? JSONEncoder().encode(token),
+                   let jsonToken = String(data: jsonTokenData, encoding: .utf8) {
+                    entry.webView.evaluateJavaScript("window.AH && window.AH.mountHtml(\(jsonToken));")
+                }
             case "failed":
                 fail("the page said so: \(body)")
             case "log":
@@ -594,6 +617,15 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
             }
             return .cancel
         }
+        // Allow sandboxed HTML preview child iframes loaded via ah-html:, base64 data:, blob:, or about:srcdoc.
+        if let frame = navigationAction.targetFrame, !frame.isMainFrame,
+           let url = navigationAction.request.url,
+           url.scheme == "ah-html"
+               || url.absoluteString.hasPrefix("data:text/html;charset=UTF-8;base64,")
+               || url.scheme == "blob"
+               || url.absoluteString == "about:srcdoc" {
+            return .allow
+        }
         guard let url = navigationAction.request.url, url.isFileURL, url.lastPathComponent == "index.html" else {
             return .cancel
         }
@@ -629,6 +661,89 @@ final class NavigationProxy: NSObject, WKNavigationDelegate {
             WebViewPool.shared.evictIdle(entry)
         }
     }
+}
+
+/// Serves inline sandboxed HTML preview documents over `ah-html://sandbox/<token>` with a
+/// dedicated offline HTTP `Content-Security-Policy` header so inline scripts run inside
+/// `<iframe sandbox="allow-scripts">` without weakening the parent Markdown page's `script-src 'self'`.
+@MainActor
+final class HtmlSandboxSchemeHandler: NSObject, WKURLSchemeHandler {
+    private static let maxEntries = 32
+    private static let maxDocBytes = 512 * 1024
+    private static let offlineCSP =
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
+        "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
+    private var documents: [String: Data] = [:]
+    private var order: [String] = []
+
+    func store(token: String, html: String) -> Bool {
+        guard !token.isEmpty, token.count <= 64,
+              token.unicodeScalars.allSatisfy({
+                  ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") || $0 == "-" || $0 == "_"
+              })
+        else { return false }
+        let data = Data(html.utf8)
+        guard data.count <= Self.maxDocBytes else { return false }
+        if documents[token] == nil {
+            while documents.count >= Self.maxEntries, let oldest = order.first {
+                order.removeFirst()
+                documents.removeValue(forKey: oldest)
+            }
+            order.append(token)
+        }
+        documents[token] = data
+        return true
+    }
+
+    func clear() {
+        documents.removeAll()
+        order.removeAll()
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        let token = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if url.host == "sandbox", let data = documents[token],
+           let response = HTTPURLResponse(
+               url: url,
+               statusCode: 200,
+               httpVersion: "HTTP/1.1",
+               headerFields: [
+                   "Content-Type": "text/html; charset=utf-8",
+                   "Content-Length": "\(data.count)",
+                   "Content-Security-Policy": Self.offlineCSP,
+                   "Referrer-Policy": "no-referrer",
+                   "Cache-Control": "no-store",
+               ]
+           ) {
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(data)
+            urlSchemeTask.didFinish()
+            return
+        }
+        if let notFound = HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": "text/plain; charset=utf-8",
+                "Cache-Control": "no-store",
+            ]
+        ) {
+            urlSchemeTask.didReceive(notFound)
+            urlSchemeTask.didReceive(Data())
+            urlSchemeTask.didFinish()
+        } else {
+            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 }
 
 /// Where the page is in the app.
@@ -676,6 +791,12 @@ enum WebStrings {
             "tooLarge": String(localized: "Diagram exceeds the safety limit; showing source"),
             "failed": String(localized: "Diagram could not be rendered; showing source"),
             "unavailable": String(localized: "Diagrams cannot be drawn here; showing source"),
+            "htmlPreview": String(localized: "HTML preview"),
+            "previewHtml": String(localized: "Preview HTML"),
+            "showHtmlSource": String(localized: "Show HTML source"),
+            "showHtmlPreview": String(localized: "Show HTML preview"),
+            "htmlTooLarge": String(localized: "HTML preview exceeds the 256 KB safety limit; showing source"),
+            "htmlTooMany": String(localized: "Auto-preview limit reached; tap Preview to render"),
         ]
         guard let data = try? JSONEncoder().encode(words), let text = String(data: data, encoding: .utf8) else { return "{}" }
         cachedLocalization = localization

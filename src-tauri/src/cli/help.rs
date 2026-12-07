@@ -142,16 +142,16 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
 fn ask_arg_lines(lang: Lang) -> Vec<String> {
     match lang {
         Lang::En => vec![
-            "  <Message>             Shared description for all questions (optional)".to_string(),
-            "  -f, --file <path>     Attach a file or image to the Message (absolute/relative/~); repeatable".to_string(),
+            "  <Message>             Shared description for all questions (optional; use ```html preview for inline sandboxed HTML visuals, plain ```html stays code)".to_string(),
+            "  -f, --file <path>     Attach a file or image to the Message (absolute/relative/~; self-contained .html/.htm files render live in an offline sandbox); repeatable".to_string(),
             "  -q, --question <text> Ask a question; repeatable".to_string(),
             "  -o, --option <text>   Add a predefined answer option after a question".to_string(),
             "  -o!, --option! <text> Same as -o, and marks that option as your recommended answer".to_string(),
             "  --stdin               Read the <Message> from stdin via a quoted heredoc (write the heredoc last on the command line)".to_string(),
         ],
         Lang::Zh => vec![
-            "  <Message>             所有问题的共享描述（可选）".to_string(),
-            "  -f, --file <path>     为 Message 附带文件或图片（绝对/相对/~），可多次出现".to_string(),
+            "  <Message>             所有问题的共享描述（可选；用 ```html preview 可原地离线沙箱渲染 HTML 预览，普通 ```html 保持代码展示）".to_string(),
+            "  -f, --file <path>     为 Message 附带文件或图片（绝对/相对/~；自包含 .html/.htm 文件支持离线沙箱实时渲染预览），可多次出现".to_string(),
             "  -q, --question <text> 提出问题，可多次出现".to_string(),
             "  -o, --option <text>   跟随在问题后，添加预定义回答选项".to_string(),
             "  -o!, --option! <text> 同 -o，并把该选项标记为你的推荐答案".to_string(),

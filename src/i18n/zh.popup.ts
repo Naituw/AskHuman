@@ -83,6 +83,14 @@ export default {
       showSource: "查看 Mermaid 源码",
       showDiagram: "查看图表",
     },
+    htmlPreview: {
+      title: "HTML 预览",
+      preview: "预览 HTML",
+      showSource: "查看 HTML 源码",
+      showPreview: "查看 HTML 预览",
+      tooLarge: "HTML 预览超出 256 KB 安全上限，已显示源码",
+      tooMany: "已达自动预览上限，点击预览按钮可渲染",
+    },
   },
   popup: {
     inbox: {

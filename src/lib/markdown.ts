@@ -2,6 +2,7 @@ import type MarkdownIt from "markdown-it";
 import { shallowRef } from "vue";
 import { localFileTarget, resolveMarkdownLink } from "./markdownLinks";
 import { shouldDefaultWrap } from "./wideBlocks";
+import { parseHtmlFenceMode } from "./htmlSandbox";
 
 // R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
 // 模块加载时立刻发起动态 import（与主 chunk 剩余执行并行）。渲染器就绪前 renderMarkdown
@@ -65,7 +66,14 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         : self.renderToken(tokens, idx, options);
       const token = tokens[idx];
       const language = token.info.trim().split(/\s+/, 1)[0].toLowerCase();
-      return wrapCodeBlock(md, rendered, env, token.content, language);
+      return wrapCodeBlock(
+        md,
+        rendered,
+        env,
+        token.content,
+        language,
+        parseHtmlFenceMode(token.info),
+      );
     };
 
     const defaultCodeBlock = md.renderer.rules.code_block?.bind(md.renderer);
@@ -133,11 +141,15 @@ function wrapCodeBlock(
   env: unknown,
   content: string,
   language = "",
+  htmlMode: "auto" | "manual" | null = null,
 ): string {
   const attributes = language === "mermaid"
     ? 'class="code-block mermaid-block" data-mermaid-pending'
-    : `class="code-block" data-default-wrap="${shouldDefaultWrap(language, content)}"` +
-      (language ? ` data-lang="${md.utils.escapeHtml(language)}"` : "");
+    : htmlMode === "auto"
+      ? 'class="code-block html-preview-block" data-html-preview="auto" data-lang="html"'
+      : `class="code-block${htmlMode === "manual" ? " html-code-block" : ""}" data-default-wrap="${shouldDefaultWrap(language, content)}"` +
+        (htmlMode === "manual" ? ' data-html-preview="manual"' : "") +
+        (language ? ` data-lang="${md.utils.escapeHtml(language)}"` : "");
   return `<div ${attributes}>${rendered}${codeCopyButtonHtml((env ?? {}) as MarkdownOptions)}</div>`;
 }
 

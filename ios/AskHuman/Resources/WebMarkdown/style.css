@@ -320,6 +320,33 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   font-size: 0.8em;
   padding: 6px 2px 0;
 }
+.html-preview-rendered > .code-copy { display: none; }
+.html-preview-rendered.has-bar > .blk-bar {
+  border: 0.5px solid var(--border);
+}
+.html-preview-block.html-preview-rendered > pre { display: none; }
+.html-preview-block.html-preview-rendered.show-source > pre { display: block; }
+.html-preview-block.html-preview-rendered.show-source > .html-preview-canvas { display: none; }
+.html-code-block.is-html-previewing > pre { display: none; }
+.html-code-block:not(.is-html-previewing) > .html-preview-canvas { display: none; }
+.html-preview-canvas {
+  overflow: hidden;
+  border: 0.5px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+.html-preview-frame {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  border: 0;
+  background: transparent;
+}
+.html-preview-status {
+  color: var(--fg2);
+  font-size: 0.8em;
+  padding: 6px 2px 0;
+}
 /* Notes on passages of the text (annotations.js wraps the text nodes in <mark>; the look is the Mac popup's). */
 mark.an-mark {
   color: inherit;
