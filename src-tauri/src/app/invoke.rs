@@ -206,6 +206,8 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::local_image_prepare,
         crate::local_image::local_image_release_scope,
         crate::local_image::local_image_release_asset,
+        crate::html_sandbox::html_sandbox_register,
+        crate::html_sandbox::html_sandbox_release,
         crate::commands::file_icon_data_url,
         crate::commands::show_attachment_menu,
         crate::commands::get_settings,

@@ -26,9 +26,27 @@ import {
   setBlockButtonIcon,
 } from "../lib/inlineWideBlocks";
 import { loadMermaidAdapter } from "../lib/mermaidLoader";
-import { localImageCreateScope, localImagePrepare, localImageReleaseScope, openPath } from "../lib/ipc";
+import {
+  htmlSandboxRegister,
+  htmlSandboxRelease,
+  localImageCreateScope,
+  localImagePrepare,
+  localImageReleaseScope,
+  openPath,
+} from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { effectiveColorScheme } from "../lib/theme";
+import {
+  buildSandboxedHtmlDocument,
+  createSandboxNonce,
+  HTML_INLINE_DEFAULT_HEIGHT,
+  HTML_LINK_COOLDOWN_MS,
+  HTML_PREVIEW_MAX_AUTO_BLOCKS,
+  HTML_PREVIEW_MAX_BYTES,
+  parseSandboxMessage,
+  registerSandboxUrl,
+  utf8ByteLength,
+} from "../lib/htmlSandbox";
 import { useOptionalAttachmentPanel } from "../views/popup/attachmentPanelContext";
 import type { LinkActivation } from "../views/popup/useLinkedFiles";
 
@@ -470,6 +488,306 @@ async function renderBlock(wrapper: HTMLElement, token: number): Promise<void> {
   }
 }
 
+function installHtmlPreview(
+  wrapper: HTMLElement,
+  pre: HTMLElement,
+  source: string,
+  initialShowSource: boolean,
+  statusNotice?: "tooMany",
+): void {
+  const beforeHeight = rootHeight();
+  const canvas = window.document.createElement("div");
+  canvas.className = "html-preview-canvas";
+  let iframe: HTMLIFrameElement | null = null;
+  let registeredToken: string | null = null;
+  let cleanedUp = false;
+  let nonce = "";
+  let lastLinkOpenedAt = 0;
+
+  const onMessage = (event: MessageEvent): void => {
+    if (!iframe || event.source !== iframe.contentWindow) return;
+    const parsed = parseSandboxMessage(event.data, nonce);
+    if (!parsed) return;
+    if (parsed.type === "height") {
+      const next = `${parsed.height}px`;
+      if (iframe.style.height !== next) {
+        const before = rootHeight();
+        iframe.style.height = next;
+        announceUpdate(rootHeight() - before);
+      }
+      return;
+    }
+    if (parsed.type === "openLink") {
+      if (window.document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;
+      lastLinkOpenedAt = now;
+      void openPath(parsed.href).catch(() => {});
+    }
+  };
+
+  const ensureIframe = (): void => {
+    if (iframe) return;
+    nonce = createSandboxNonce();
+    const doc = buildSandboxedHtmlDocument({
+      source,
+      theme: effectiveColorScheme.value,
+      nonce,
+      measureHeight: true,
+    });
+    const el = window.document.createElement("iframe");
+    el.className = "html-preview-frame";
+    el.setAttribute("sandbox", "allow-scripts");
+    el.setAttribute("referrerpolicy", "no-referrer");
+    el.setAttribute("title", t("common.htmlPreview.title"));
+    el.style.height = `${HTML_INLINE_DEFAULT_HEIGHT}px`;
+    iframe = el;
+    canvas.appendChild(el);
+    window.addEventListener("message", onMessage);
+    void registerSandboxUrl(doc, htmlSandboxRegister, convertFileSrc).then(({ url, token }) => {
+      if (cleanedUp || iframe !== el) {
+        if (token) void htmlSandboxRelease(token).catch(() => {});
+        return;
+      }
+      registeredToken = token;
+      el.src = url;
+    });
+  };
+
+  wrapper.insertBefore(canvas, pre);
+
+  let noticeEl: HTMLElement | null = null;
+  if (statusNotice === "tooMany") {
+    noticeEl = window.document.createElement("div");
+    noticeEl.className = "html-preview-status";
+    noticeEl.setAttribute("data-find-skip", "");
+    noticeEl.setAttribute("role", "status");
+    noticeEl.textContent = t("common.htmlPreview.tooMany");
+    wrapper.appendChild(noticeEl);
+  }
+
+  const bar = window.document.createElement("div");
+  bar.className = "blk-bar";
+  bar.setAttribute("data-find-skip", "");
+  const caption = window.document.createElement("span");
+  caption.className = "blk-caption";
+  caption.textContent = t("common.htmlPreview.title");
+  const actions = window.document.createElement("span");
+  actions.className = "blk-actions";
+  const toggle = window.document.createElement("button");
+  toggle.className = "blk-btn html-source-toggle";
+  toggle.type = "button";
+  toggle.setAttribute("data-find-skip", "");
+  actions.append(toggle);
+  const activate = panel?.activateBlock;
+  if (activate) {
+    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
+      id: wrapper.dataset.blockId!,
+      kind: "html",
+      title: t("common.htmlPreview.title"),
+      language: "html",
+      text: source,
+    }, opener)));
+  }
+  actions.append(
+    copyBlockButton(t, t("common.copyCode"), () => source, diagramCleanups),
+  );
+  bar.append(caption, actions);
+  wrapper.prepend(bar);
+  diagramCleanups.push(observeStickyBlock(wrapper));
+  diagramCleanups.push(() => {
+    cleanedUp = true;
+    window.removeEventListener("message", onMessage);
+    if (registeredToken) {
+      const token = registeredToken;
+      registeredToken = null;
+      void htmlSandboxRelease(token).catch(() => {});
+    }
+    iframe = null;
+    canvas.remove();
+    noticeEl?.remove();
+    bar.remove();
+    wrapper.classList.remove("has-bar", "html-preview-rendered");
+  });
+
+  let showingSource = initialShowSource;
+  const syncMode = (notify = true): void => {
+    const modeBefore = rootHeight();
+    if (!showingSource) {
+      ensureIframe();
+      noticeEl?.remove();
+      noticeEl = null;
+    }
+    pre.hidden = !showingSource;
+    canvas.hidden = showingSource;
+    const toggleText = showingSource
+      ? t("common.htmlPreview.showPreview")
+      : t("common.htmlPreview.showSource");
+    // Keep the source icon constant so aria-pressed="true" unambiguously highlights Source mode.
+    setBlockButtonIcon(toggle, "source", toggleText);
+    toggle.setAttribute("aria-pressed", String(showingSource));
+    if (showingSource) {
+      pre.removeAttribute("data-find-skip");
+    } else {
+      pre.setAttribute("data-find-skip", "");
+    }
+    if (notify) announceUpdate(rootHeight() - modeBefore);
+  };
+
+  toggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    showingSource = !showingSource;
+    syncMode();
+  });
+
+  wrapper.classList.add("html-preview-rendered", "has-bar");
+  syncMode(false);
+  announceUpdate(rootHeight() - beforeHeight);
+}
+
+function hydrateHtmlPreviews(element: HTMLElement): void {
+  const blocks = Array.from(
+    element.querySelectorAll<HTMLElement>('.html-preview-block[data-html-preview="auto"]'),
+  );
+  blocks.forEach((wrapper, index) => {
+    const pre = Array.from(wrapper.children).find(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && child.localName === "pre",
+    );
+    if (!pre) return;
+    const source = pre.querySelector("code")?.textContent ?? pre.textContent ?? "";
+    if (!source.trim()) return;
+    if (utf8ByteLength(source) > HTML_PREVIEW_MAX_BYTES) {
+      const status = window.document.createElement("div");
+      status.className = "html-preview-status html-preview-status-error";
+      status.setAttribute("data-find-skip", "");
+      status.setAttribute("role", "alert");
+      status.textContent = t("common.htmlPreview.tooLarge");
+      wrapper.appendChild(status);
+      diagramCleanups.push(() => status.remove());
+      return;
+    }
+    const overLimit = index >= HTML_PREVIEW_MAX_AUTO_BLOCKS;
+    installHtmlPreview(wrapper, pre, source, overLimit, overLimit ? "tooMany" : undefined);
+  });
+}
+
+function toggleStandaloneManualHtmlPreview(
+  wrapper: HTMLElement,
+  button?: HTMLButtonElement,
+): void {
+  const existing = wrapper.querySelector<HTMLElement>(".html-preview-canvas");
+  const pre = Array.from(wrapper.children).find(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && child.localName === "pre",
+  );
+  if (!pre) return;
+  const syncButton = (previewing: boolean): void => {
+    wrapper.classList.toggle("is-html-previewing", previewing);
+    if (previewing) {
+      pre.setAttribute("data-find-skip", "");
+    } else {
+      pre.removeAttribute("data-find-skip");
+    }
+    if (button) {
+      // Keep the preview icon constant so aria-pressed="true" unambiguously highlights Preview mode.
+      setBlockButtonIcon(
+        button,
+        "preview",
+        t(previewing ? "common.htmlPreview.showSource" : "common.htmlPreview.preview"),
+      );
+      button.setAttribute("aria-pressed", String(previewing));
+    }
+  };
+  if (existing) {
+    const before = rootHeight();
+    const previewing = existing.hidden;
+    existing.hidden = !previewing;
+    pre.hidden = previewing;
+    syncButton(previewing);
+    announceUpdate(rootHeight() - before);
+    return;
+  }
+  const source = pre.querySelector("code")?.textContent ?? pre.textContent ?? "";
+  if (!source.trim()) return;
+  if (utf8ByteLength(source) > HTML_PREVIEW_MAX_BYTES) {
+    if (!wrapper.querySelector(".html-preview-status")) {
+      const status = window.document.createElement("div");
+      status.className = "html-preview-status html-preview-status-error";
+      status.setAttribute("data-find-skip", "");
+      status.setAttribute("role", "alert");
+      status.textContent = t("common.htmlPreview.tooLarge");
+      wrapper.appendChild(status);
+      diagramCleanups.push(() => status.remove());
+      announceUpdate(0);
+    }
+    return;
+  }
+  const before = rootHeight();
+  const nonce = createSandboxNonce();
+  const doc = buildSandboxedHtmlDocument({
+    source,
+    theme: effectiveColorScheme.value,
+    nonce,
+    measureHeight: true,
+  });
+  const canvas = window.document.createElement("div");
+  canvas.className = "html-preview-canvas";
+  canvas.setAttribute("data-find-skip", "");
+  const iframe = window.document.createElement("iframe");
+  iframe.className = "html-preview-frame";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.setAttribute("referrerpolicy", "no-referrer");
+  iframe.setAttribute("title", t("common.htmlPreview.title"));
+  iframe.style.height = `${HTML_INLINE_DEFAULT_HEIGHT}px`;
+  canvas.appendChild(iframe);
+  wrapper.insertBefore(canvas, pre);
+  pre.hidden = true;
+  syncButton(true);
+  let lastLinkOpenedAt = 0;
+  let registeredToken: string | null = null;
+  let disposed = false;
+  void registerSandboxUrl(doc, htmlSandboxRegister, convertFileSrc).then(({ url, token }) => {
+    if (disposed) {
+      if (token) void htmlSandboxRelease(token).catch(() => {});
+      return;
+    }
+    registeredToken = token;
+    iframe.src = url;
+  });
+  const onMessage = (event: MessageEvent): void => {
+    if (event.source !== iframe.contentWindow) return;
+    const parsed = parseSandboxMessage(event.data, nonce);
+    if (!parsed) return;
+    if (parsed.type === "height") {
+      const msgBefore = rootHeight();
+      iframe.style.height = `${parsed.height}px`;
+      announceUpdate(rootHeight() - msgBefore);
+    } else if (parsed.type === "openLink" && window.document.visibilityState !== "hidden") {
+      const now = Date.now();
+      if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;
+      lastLinkOpenedAt = now;
+      void openPath(parsed.href).catch(() => {});
+    }
+  };
+  window.addEventListener("message", onMessage);
+  diagramCleanups.push(() => {
+    disposed = true;
+    window.removeEventListener("message", onMessage);
+    if (registeredToken) {
+      const token = registeredToken;
+      registeredToken = null;
+      void htmlSandboxRelease(token).catch(() => {});
+    }
+    canvas.remove();
+    pre.hidden = false;
+    pre.removeAttribute("data-find-skip");
+    wrapper.classList.remove("is-html-previewing");
+  });
+  announceUpdate(rootHeight() - before);
+}
+
 function scheduleBlock(wrapper: HTMLElement, token: number): void {
   if (!props.lazyMermaid || typeof IntersectionObserver === "undefined") {
     void renderBlock(wrapper, token);
@@ -514,7 +832,14 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
     element.innerHTML = currentHtml;
   }
   lastHydratedHtml = currentHtml;
-  wideBlockCleanup = enhanceWideBlocks(element, { t, segment, activateBlock: panel?.activateBlock, announceUpdate });
+  wideBlockCleanup = enhanceWideBlocks(element, {
+    t,
+    segment,
+    activateBlock: panel?.activateBlock,
+    announceUpdate,
+    onPreviewHtml: toggleStandaloneManualHtmlPreview,
+  });
+  hydrateHtmlPreviews(element);
   applyActiveBlock();
   hydrateImages(element, token);
   applyActiveLinks();
@@ -561,8 +886,12 @@ watch(
       next[2] === prev[2] &&
       next[3] === prev[3] &&
       next[4] === prev[4];
-    // Plain Markdown without Mermaid diagrams does not need a full DOM reset on theme change.
-    if (themeChangedOnly && (!props.enableMermaid || !html.value.includes("mermaid-block"))) {
+    // Plain Markdown without Mermaid diagrams or HTML previews does not need a full DOM reset on theme change.
+    const hasThemedEmbeds =
+      (props.enableMermaid && html.value.includes("mermaid-block")) ||
+      html.value.includes("html-preview-block") ||
+      Boolean(root.value?.querySelector(".html-code-block.is-html-previewing"));
+    if (themeChangedOnly && !hasThemedEmbeds) {
       return;
     }
     void hydrateMermaid(!htmlChanged);

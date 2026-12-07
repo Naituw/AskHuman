@@ -84,7 +84,14 @@ export function useAttachmentFind(deps: {
     clearMarks();
     const content = deps.content.value;
     const failure = deps.failed.value ?? (content.kind === "unavailable" ? content.reason : null);
-    if (failure || content.kind === "image" || (content.kind === "inlineBlock" && content.block.kind === "mermaid" && !deps.raw.value)) {
+    if (
+      failure ||
+      content.kind === "image" ||
+      (content.kind === "html" && !deps.raw.value) ||
+      (content.kind === "inlineBlock" &&
+        (content.block.kind === "mermaid" || content.block.kind === "html") &&
+        !deps.raw.value)
+    ) {
       state.value = { total: 0, current: -1, status: failure === "readFailed" ? "readFailed" : failure === "limit" ? "limit" : "unsupported" };
       pendingNavigation = false; return;
     }

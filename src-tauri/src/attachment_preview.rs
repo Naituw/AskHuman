@@ -64,6 +64,9 @@ pub enum Content {
         text: String,
         parsed: crate::attachment_diff::ParsedDiff,
     },
+    Html {
+        text: String,
+    },
     Text {
         text: String,
     },
@@ -141,6 +144,9 @@ fn ext(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+fn html_extension(ext: &str) -> bool {
+    matches!(ext, "html" | "htm")
 }
 fn image_extension(ext: &str) -> bool {
     matches!(
@@ -367,11 +373,13 @@ fn load_with(path: &str, render: &ImageRenderer<'_>) -> Content {
             return image_content_with(bytes, &extension, render);
         }
         let diff = crate::attachment_diff::supports(path.to_str().unwrap_or(""));
+        let html = html_extension(&extension);
         let source = match text(&bytes, !diff) {
             Ok(text) => text,
             Err(reason)
                 if cfg!(target_os = "macos")
                     && !diff
+                    && !html
                     && !crate::attachment_markdown::supports(path.to_str().unwrap_or(""))
                     && matches!(reason, "unsupported" | "encoding") =>
             {
@@ -385,6 +393,8 @@ fn load_with(path: &str, render: &ImageRenderer<'_>) -> Content {
                 text: source,
                 parsed,
             })
+        } else if html {
+            Ok(Content::Html { text: source })
         } else if crate::attachment_markdown::supports(path.to_str().unwrap_or("")) {
             let html = crate::attachment_markdown::render_popup(&source)?;
             if html.len() > 8 * 1024 * 1024 {
@@ -913,9 +923,24 @@ mod tests {
                 reason: "imageFailed"
             }
         ));
-        // Rich text is explicitly native, while HTML and code remain inert text.
+        // HTML files return Content::Html so the UI renders them in an offline sandbox iframe
+        // (with a source toggle) rather than invoking native Quick Look.
         let path = directory.path().join("page.html");
         std::fs::write(&path, b"<script>active()</script>").unwrap();
-        assert!(matches!(load(path.to_str().unwrap()), Content::Text { .. }));
+        assert!(matches!(load(path.to_str().unwrap()), Content::Html { .. }));
+        let htm_path = directory.path().join("demo.htm");
+        std::fs::write(&htm_path, b"<div>preview</div>").unwrap();
+        assert!(matches!(
+            load(htm_path.to_str().unwrap()),
+            Content::Html { .. }
+        ));
+        let binary_html = directory.path().join("binary.html");
+        std::fs::write(&binary_html, b"\x00\x01\x02").unwrap();
+        assert!(matches!(
+            load(binary_html.to_str().unwrap()),
+            Content::Unavailable {
+                reason: "unsupported"
+            }
+        ));
     }
 }

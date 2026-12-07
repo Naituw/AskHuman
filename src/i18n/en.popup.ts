@@ -83,6 +83,14 @@ export default {
       showSource: "Show Mermaid source",
       showDiagram: "Show diagram",
     },
+    htmlPreview: {
+      title: "HTML preview",
+      preview: "Preview HTML",
+      showSource: "Show HTML source",
+      showPreview: "Show HTML preview",
+      tooLarge: "HTML preview exceeds the 256 KB safety limit; showing source",
+      tooMany: "Auto-preview limit reached; click Preview to render",
+    },
   },
   popup: {
     inbox: {

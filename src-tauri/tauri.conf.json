@@ -14,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: askhuman-image: http://askhuman-image.localhost asset: http://asset.localhost; font-src 'self' data:; media-src 'self' data: blob: askhuman-image: http://askhuman-image.localhost; frame-src data: blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: askhuman-image: http://askhuman-image.localhost asset: http://asset.localhost; font-src 'self' data:; media-src 'self' data: blob: askhuman-image: http://askhuman-image.localhost; frame-src data: blob: askhuman-html: http://askhuman-html.localhost; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]

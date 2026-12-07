@@ -57,6 +57,7 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
         case code(language: String?, text: String, initialWrap: Bool)
         case table(title: String, content: TableContent, initialCard: Bool)
         case mermaid(title: String, source: String, svg: String?, width: CGFloat?, height: CGFloat?)
+        case html(title: String, source: String, initialSource: Bool)
     }
 
     let id = UUID()
@@ -92,6 +93,9 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
             guard let text else { return nil }
             self.init(.mermaid(title: title, source: text, svg: svg,
                                width: fields["width"] as? CGFloat, height: fields["height"] as? CGFloat))
+        case "html":
+            guard let text else { return nil }
+            self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false))
         default:
             return nil
         }
@@ -124,13 +128,13 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
     var title: String {
         switch content {
         case .code(let language, _, _): return language.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Code")
-        case .table(let title, _, _), .mermaid(let title, _, _, _, _): return title
+        case .table(let title, _, _), .mermaid(let title, _, _, _, _), .html(let title, _, _): return title
         }
     }
 
     var text: String {
         switch content {
-        case .code(_, let text, _), .mermaid(_, let text, _, _, _): return text
+        case .code(_, let text, _), .mermaid(_, let text, _, _, _), .html(_, let text, _): return text
         case .table(_, let table, _): return table.markdown
         }
     }
@@ -158,6 +162,7 @@ struct WideBlockViewer: View {
         if case .table(_, _, let card) = item.content { _card = State(initialValue: card) }
         else { _card = State(initialValue: false) }
         if case .mermaid(_, _, nil, _, _) = item.content { _source = State(initialValue: true) }
+        else if case .html(_, _, let initialSource) = item.content { _source = State(initialValue: initialSource) }
         else { _source = State(initialValue: false) }
     }
 
@@ -166,9 +171,14 @@ struct WideBlockViewer: View {
         return false
     }
 
+    private var isRenderedHtml: Bool {
+        if case .html = item.content { return !source }
+        return false
+    }
+
     private var hasModeControls: Bool {
         switch item.content {
-        case .code, .mermaid: return true
+        case .code, .mermaid, .html: return true
         case .table(_, let table, _): return table.hasRows
         }
     }
@@ -185,6 +195,9 @@ struct WideBlockViewer: View {
             ZStack {
                 if isVerticalCardTable {
                     cardTableBody
+                } else if isRenderedHtml, case .html(_, let htmlSource, _) = item.content {
+                    SandboxedHtmlWebView(source: htmlSource)
+                        .ignoresSafeArea(.container, edges: .bottom)
                 } else {
                     GeometryReader { geometry in
                         let width = max(1, geometry.size.width - 24)
@@ -233,6 +246,7 @@ struct WideBlockViewer: View {
         case .code: return "code-\(wrap)"
         case .table: return "table-\(card)"
         case .mermaid: return "mermaid-\(source)"
+        case .html: return "html-\(source)"
         }
     }
 
@@ -294,6 +308,11 @@ struct WideBlockViewer: View {
                 Text("Diagram").tag(false)
                 Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
             }.pickerStyle(.segmented).disabled(svg == nil)
+        case .html:
+            Picker("HTML", selection: $source) {
+                Text(String(localized: "Preview")).tag(false)
+                Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
+            }.pickerStyle(.segmented)
         }
     }
 
@@ -313,6 +332,8 @@ struct WideBlockViewer: View {
             } else {
                 SelectableCode(text: text, wrapWidth: nil)
             }
+        case .html(_, let text, _):
+            SelectableCode(text: text, wrapWidth: nil)
         }
     }
 }
@@ -570,5 +591,99 @@ private struct ZoomableScrollView<Content: View>: UIViewControllerRepresentable 
         let size = CGSize(width: viewport.width / target, height: viewport.height / target)
         scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
                                width: size.width, height: size.height), animated: true)
+    }
+}
+
+/// Offline interactive HTML viewer backed by an ephemeral, opaque-origin `WKWebView`.
+/// Prepends a strict offline CSP so inline JS/CSS/SVG prototypes run safely with zero network or
+/// local file access, while user-activated `http(s):`/`mailto:` link taps open via SwiftUI `openURL`.
+struct SandboxedHtmlWebView: UIViewRepresentable {
+    let source: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+
+    private static let offlineCSP =
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
+        "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
+    func makeCoordinator() -> Coordinator { Coordinator(openURL: openURL) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.navigationDelegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.openURL = openURL
+        let dark = colorScheme == .dark
+        let key = "\(dark ? "d" : "l"):\(source.hashValue):\(source.utf8.count)"
+        guard context.coordinator.loadedKey != key else { return }
+        context.coordinator.loadedKey = key
+        view.loadHTMLString(Self.wrap(source, dark: dark), baseURL: nil)
+    }
+
+    static func wrap(_ source: String, dark: Bool) -> String {
+        let theme = dark ? "dark" : "light"
+        let vars = dark
+            ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
+            : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
+        let css = ":root{color-scheme:\(theme);\(vars)}" +
+            ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
+            ":where(body){margin:0;padding:16px;}:where(a){color:var(--ah-accent);}"
+        let inject = """
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
+        <meta name="referrer" content="no-referrer">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="\(theme)">
+        <style data-ah-sandbox-theme>\(css)</style>
+        <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>
+        """
+        if let range = source.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
+            return String(source[..<range.upperBound]) + "\n" + inject + "\n" + String(source[range.upperBound...])
+        }
+        if let range = source.range(of: #"<html\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
+            return String(source[..<range.upperBound]) + "\n<head>\n" + inject + "\n</head>\n" + String(source[range.upperBound...])
+        }
+        return "<!doctype html>\n<html data-theme=\"\(theme)\">\n<head>\n\(inject)\n</head>\n<body>\n\(source)\n</body>\n</html>"
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var openURL: OpenURLAction
+        var loadedKey: String?
+
+        init(openURL: OpenURLAction) { self.openURL = openURL }
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            if navigationAction.navigationType == .linkActivated,
+               let url = navigationAction.request.url {
+                if url.absoluteString.hasPrefix("about:blank#") {
+                    return .allow
+                }
+                if let scheme = url.scheme?.lowercased(),
+                   ["http", "https", "mailto"].contains(scheme) {
+                    openURL(url)
+                }
+                return .cancel
+            }
+            if navigationAction.navigationType == .other,
+               navigationAction.targetFrame?.isMainFrame == true,
+               let url = navigationAction.request.url,
+               url.absoluteString == "about:blank" {
+                return .allow
+            }
+            return .cancel
+        }
     }
 }

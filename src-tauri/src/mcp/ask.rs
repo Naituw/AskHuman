@@ -335,7 +335,7 @@ pub struct AskParams {
     /// One or more questions to ask the human.
     #[serde(default)]
     pub questions: Option<Vec<AskQuestion>>,
-    /// Optional file paths (images or documents) to attach to what the human sees.
+    /// Optional file paths (images, documents, or self-contained .html/.htm previews) to attach to what the human sees.
     #[serde(default)]
     pub files: Option<Vec<String>>,
     /// Why this request must reach the user now. Use only as instructed by an AskHuman away reply.
@@ -634,8 +634,10 @@ impl AskServer {
         name = "ask",
         description = "Ask the human operator one or more questions and wait (possibly for a long \
 time) until they reply. Use this whenever you need a decision, clarification, review, approval, or \
-any input that only the human can provide. Provide `message` for free-form questions, or \
-`questions` for structured choices. Each `questions` item requires `question`; each nested \
+any input that only the human can provide. Provide `message` for free-form questions (use ```` ```html preview ```` fenced blocks for inline \
+sandboxed HTML visuals; plain ```` ```html ```` stays code; self-contained `.html`/`.htm` files in \
+`files` also render live in an offline sandbox), or `questions` for structured choices. Each \
+`questions` item requires `question`; each nested \
 `options` item requires `text` and may set `recommended` to true. Example: \
 `{\"questions\":[{\"question\":\"Continue?\",\"options\":[{\"text\":\"Yes\",\"recommended\":true}]}]}`. \
 The reply is plain text in labeled blocks: `[selected_options]`, `[user_input]`, `[files]` (paths \

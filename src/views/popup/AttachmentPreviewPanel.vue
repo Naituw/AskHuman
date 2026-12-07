@@ -11,6 +11,7 @@ import InlineBlockMermaidPreview from "./InlineBlockMermaidPreview.vue";
 import InlineBlockTable from "./InlineBlockTable.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
 import AttachmentMarkdownContent from "../../components/AttachmentMarkdownContent.vue";
+import HtmlSandboxFrame from "../../components/HtmlSandboxFrame.vue";
 import FindBar from "./FindBar.vue";
 import type { FindBarState } from "./useFindSession";
 import { useAttachmentFind } from "./useAttachmentFind";
@@ -42,6 +43,7 @@ const blockModeLabel = computed(() => {
     case "code": return t("common.wideBlock.wrap");
     case "table": return t(blockMode.value ? "common.wideBlock.tableView" : "common.wideBlock.cardView");
     case "mermaid": return t(blockMode.value ? "common.mermaid.showDiagram" : "common.mermaid.showSource");
+    case "html": return t(blockMode.value ? "common.htmlPreview.showPreview" : "common.htmlPreview.showSource");
   }
 });
 const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && !isRemoteAttachment.value);
@@ -60,7 +62,12 @@ async function copyBlock() {
   copyTimer = setTimeout(() => { blockCopyLabel.value = ""; }, 1500);
 }
 
-const canToggle = computed(() => previewContent.value?.kind === "markdown" || previewContent.value?.kind === "diff");
+const canToggle = computed(
+  () =>
+    previewContent.value?.kind === "markdown" ||
+    previewContent.value?.kind === "diff" ||
+    previewContent.value?.kind === "html",
+);
 const raw = computed(() => !!(canToggle.value && currentReadingState.value?.raw));
 const reason = computed(() => nativeFailed.value ? "unsupported" : imageFailed.value ? "imageFailed" : previewContent.value?.kind === "unavailable" ? previewContent.value.reason : null);
 let restoreVersion = 0;
@@ -141,7 +148,7 @@ function markdownContextMenu(event: MouseEvent) {
           <button type="button" :disabled="previewIndex === 0" :aria-label="t('popup.prev')" @click="showPreview((previewIndex ?? 0) - 1)">‹</button>
           <button type="button" :disabled="previewIndex === previewCount - 1" :aria-label="t('popup.next')" @click="showPreview((previewIndex ?? 0) + 1)">›</button>
         </template>
-        <button v-if="findSupported && !isReplyPreview && (activeBlock?.kind !== 'mermaid' || blockMode)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
+        <button v-if="findSupported && !isReplyPreview && ((activeBlock?.kind !== 'mermaid' && activeBlock?.kind !== 'html') || blockMode) && (previewContent?.kind !== 'html' || raw)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         </button>
         <template v-if="activeBlock">
@@ -159,7 +166,8 @@ function markdownContextMenu(event: MouseEvent) {
     <p v-if="fileActions && browserActionError && browserErrorIndex === previewIndex" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${browserActionError}`) }} <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.openOriginal') }}</button></p>
     <template v-if="activeBlock">
       <InlineBlockMermaidPreview v-if="activeBlock.kind === 'mermaid' && currentReadingState" :view="currentReadingState.image" v-show="!blockMode" :key="`diagram-${activeBlock.id}`" :source="activeBlock.text" @failed="blockMode = true" />
-      <div v-if="activeBlock.kind !== 'mermaid' || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
+      <HtmlSandboxFrame v-else-if="activeBlock.kind === 'html' && !blockMode" :key="`html-${activeBlock.id}`" :source="activeBlock.text" mode="panel" :title="activeBlock.title" />
+      <div v-if="(activeBlock.kind !== 'mermaid' && activeBlock.kind !== 'html') || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
         <InlineBlockTable v-if="activeBlock.kind === 'table'" :html="activeBlock.html" :card="blockMode"
           @click="markdownClick" @contextmenu="markdownContextMenu" />
         <pre v-else class="attachment-preview-text inline-block-code" :class="{ 'is-wrapped': activeBlock.kind === 'code' && blockMode }">{{ activeBlock.text }}</pre>
@@ -181,6 +189,7 @@ function markdownContextMenu(event: MouseEvent) {
       <p v-if="previewContent.imageCount" class="attachment-preview-notice">{{ t('popup.preview.multipleImages', { n: previewContent.imageCount }) }}</p>
       <div ref="nativeBody" class="attachment-preview-body attachment-preview-native" :aria-label="t('popup.preview.system')"></div>
     </template>
+    <HtmlSandboxFrame v-else-if="previewContent?.kind === 'html' && !raw" :key="`html-file-${previewKey}`" :source="previewContent.text" mode="panel" :title="previewName || t('common.htmlPreview.title')" />
     <div v-else ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()" @markdown-content-updated="refreshFind">
       <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
       <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" class="attachment-preview-markdown" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" />

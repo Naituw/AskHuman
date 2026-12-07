@@ -1,6 +1,6 @@
 export interface InlineBlockPayload {
   id: string;
-  kind: "code" | "table" | "mermaid";
+  kind: "code" | "table" | "mermaid" | "html";
   title: string;
   language?: string;
   text: string;
