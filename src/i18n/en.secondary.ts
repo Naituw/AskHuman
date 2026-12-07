@@ -1119,6 +1119,7 @@ export default {
     sessionUnbound: "No session information ({count})",
     sessionUnboundCompact: "No session information",
     sessionMeta: "Session · {value}",
+    sessionCurrentInline: " (now: {title})",
     cleanup: "Clean up",
     deleteSearchResults: "Delete current search results ({n})",
     clearSelectedSession: "Clear selected session history ({n})",

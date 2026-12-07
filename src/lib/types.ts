@@ -781,6 +781,8 @@ export interface HistoryEntry {
   agentKind?: string | null;
   /** Native Agent conversation/session id; absent on legacy or unbound entries. */
   agentSessionId?: string | null;
+  /** Effective session title captured when this entry was recorded; absent on legacy entries. */
+  sessionTitle?: string | null;
   /** AskHuman MCP server process id; a fallback partition when no native session is known. */
   mcpInstanceId?: string | null;
   /** Channel that submitted / cancelled: popup / dingding / feishu / telegram. */

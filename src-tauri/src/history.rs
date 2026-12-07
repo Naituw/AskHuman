@@ -113,6 +113,10 @@ pub struct HistoryEntry {
     /// client could not provide a trustworthy per-call binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    /// Effective session title captured when this entry was recorded. Preserves task context for
+    /// multi-task sessions whose title changes later; None for legacy entries or untitled sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
     /// Random id owned by one long-lived AskHuman MCP server process. This is only a best-effort
     /// fallback partition when no true Agent session id is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +187,19 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Resolve the effective session title at history-recording time (best-effort).
+pub fn snapshot_session_title(
+    agent_kind: Option<&str>,
+    agent_session_id: Option<&str>,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<String> {
+    let kind = agent_kind.and_then(crate::agents::AgentKind::parse)?;
+    let session_id = agent_session_id.map(str::trim).filter(|s| !s.is_empty())?;
+    crate::agents::title::resolve_title_with_codex_config(kind, session_id, codex_config)
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
 }
 
 // ===== Public API (locks + default file path) =====
@@ -775,6 +792,7 @@ mod tests {
             source: "the Loop".to_string(),
             agent_kind: None,
             agent_session_id: None,
+            session_title: None,
             mcp_instance_id: None,
             channel: "popup".to_string(),
             action: ChannelAction::Send,
@@ -788,6 +806,25 @@ mod tests {
             away_report: false,
             note_reply: None,
         }
+    }
+
+    #[test]
+    fn session_title_field_is_additive() {
+        let legacy = serde_json::json!({"id": "old", "timestampMs": 1, "action": "send"});
+        let parsed: HistoryEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.session_title, None);
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert!(serialized.get("sessionTitle").is_none());
+
+        let mut titled = parsed;
+        titled.session_title = Some("Fix push duplicates".into());
+        let serialized = serde_json::to_value(&titled).unwrap();
+        assert_eq!(serialized["sessionTitle"], "Fix push duplicates");
+        let roundtrip: HistoryEntry = serde_json::from_value(serialized).unwrap();
+        assert_eq!(
+            roundtrip.session_title.as_deref(),
+            Some("Fix push duplicates")
+        );
     }
 
     #[test]

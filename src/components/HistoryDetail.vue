@@ -30,11 +30,33 @@ const agentLabel = computed(() => {
 const customSource = computed(() => customSourceOf(props.entry, agentLabel.value));
 const workspaceName = computed(() => workspaceNameOf(props.entry));
 const sessionRef = computed(() => historySessionOf(props.entry));
+const recordedSessionTitle = computed(() => props.entry.sessionTitle?.trim() ?? "");
+const currentSessionTitle = computed(() => props.sessionTitle?.trim() ?? "");
+const primarySessionTitle = computed(
+  () => recordedSessionTitle.value || currentSessionTitle.value
+);
+const renamedCurrentTitle = computed(() =>
+  recordedSessionTitle.value &&
+  currentSessionTitle.value &&
+  recordedSessionTitle.value !== currentSessionTitle.value
+    ? currentSessionTitle.value
+    : ""
+);
+const shortAgentSessionId = computed(() =>
+  sessionRef.value.type === "agent" ? shortSessionId(sessionRef.value.sessionId) : ""
+);
+const sessionTitleSummary = computed(() => {
+  if (!primarySessionTitle.value) return "";
+  if (!renamedCurrentTitle.value) return primarySessionTitle.value;
+  return `${primarySessionTitle.value}${t("history.sessionCurrentInline", {
+    title: renamedCurrentTitle.value,
+  })}`;
+});
 const sessionLabel = computed(() => {
   const session = sessionRef.value;
   if (session.type === "agent") {
-    const id = shortSessionId(session.sessionId);
-    return props.sessionTitle ? `${props.sessionTitle} · ${id}` : id;
+    const id = shortAgentSessionId.value;
+    return sessionTitleSummary.value ? `${sessionTitleSummary.value} · ${id}` : id;
   }
   if (session.type === "mcp") {
     return t("history.sessionMcpDetail", { id: shortSessionId(session.instanceId) });
@@ -44,7 +66,9 @@ const sessionLabel = computed(() => {
 const sessionTooltip = computed(() => {
   const session = sessionRef.value;
   if (session.type === "agent") {
-    return [agentLabel.value, props.sessionTitle, session.sessionId].filter(Boolean).join(" · ");
+    return [agentLabel.value, sessionTitleSummary.value, session.sessionId]
+      .filter(Boolean)
+      .join(" · ");
   }
   if (session.type === "mcp") {
     return `${t("history.sessionMcpFull")} · ${session.instanceId} · ${session.project}`;
@@ -54,7 +78,7 @@ const sessionTooltip = computed(() => {
 const sessionPlainText = computed(() => {
   const session = sessionRef.value;
   if (session.type === "agent") {
-    return [props.sessionTitle, session.sessionId].filter(Boolean).join(" · ");
+    return [sessionTitleSummary.value, session.sessionId].filter(Boolean).join(" · ");
   }
   if (session.type === "mcp") {
     return `${t("history.sessionMcpFull")} · ${session.instanceId}`;
@@ -359,9 +383,17 @@ const thumbs = images.urls;
       <span
         v-if="sessionLabel"
         class="meta-chip meta-session"
+        :class="{ 'has-current': !!renamedCurrentTitle }"
         :title="sessionTooltip"
       >
-        {{ t("history.sessionMeta", { value: sessionLabel }) }}
+        <template v-if="renamedCurrentTitle">
+          <span class="meta-session-main">{{ t("history.sessionMeta", { value: primarySessionTitle }) }}</span>
+          <span class="meta-session-current">{{ t("history.sessionCurrentInline", { title: renamedCurrentTitle }) }}</span>
+          <span class="meta-session-id"> · {{ shortAgentSessionId }}</span>
+        </template>
+        <template v-else>
+          {{ t("history.sessionMeta", { value: sessionLabel }) }}
+        </template>
       </span>
       <span v-if="customSource" class="meta-chip">{{ customSource }}</span>
       <button
@@ -659,6 +691,29 @@ const thumbs = images.urls;
   max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.meta-session.has-current {
+  gap: 0;
+  max-width: min(520px, 100%);
+}
+.meta-session-main {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta-session-current {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-weight: 500;
+  opacity: 0.72;
+}
+.meta-session-id {
+  flex: 0 0 auto;
+  white-space: pre;
 }
 .meta-workspace {
   cursor: pointer;

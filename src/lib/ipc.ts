@@ -455,10 +455,12 @@ export const deleteHistoryEntries = (ids: string[]) =>
 export const clearAllHistory = () => invoke<number>("clear_all_history");
 
 export const resolveHistorySessionTitles = (
-  requests: HistorySessionTitleRequest[]
+  requests: HistorySessionTitleRequest[],
+  force = false
 ) =>
   invoke<HistorySessionTitleResult[]>("resolve_history_session_titles", {
     requests,
+    force,
   });
 
 export const applyWindowEffect = (effect: WindowEffect) =>
