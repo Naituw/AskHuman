@@ -56,6 +56,7 @@ describe("inbox arrival lifecycle", () => {
       if (row) {
         const index = [...row.parentElement!.parentElement!.querySelectorAll(".inbox-row")].indexOf(row);
         const scroll = row.closest(".inbox-navigation")!.scrollTop;
+        if (this.classList.contains("inbox-avatar")) return rect(376, 110 + index * 72 - scroll, 20, 20);
         if (this.classList.contains("inbox-dot")) return rect(378, 115 + index * 72 - scroll, 6, 6);
         return rect(368, 100 + index * 72 - scroll, 224, 72);
       }
@@ -85,9 +86,11 @@ describe("inbox arrival lifecycle", () => {
     const editor = view.get("textarea").element as HTMLTextAreaElement;
     editor.value = "draftabcdef"; editor.focus(); editor.setSelectionRange(3, 8);
     editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    await emit("popup-inbox-show", request("b", 2)); await step(400);
+    await emit("popup-inbox-show", { ...request("b", 2), agentKind: "claude" }); await step(400);
     await emit("popup-inbox-show", request("c", 3)); await step(800);
     expect(view.findAll(".inbox-arrival-floater")).toHaveLength(2);
+    expect(view.get('[data-arrival-id="b"]').attributes("data-arrival-badge")).toBe("claude");
+    expect(view.get('[data-arrival-id="c"]').attributes("data-arrival-badge")).toBe("askhuman");
     expect(document.activeElement).toBe(editor); expect(editor.value).toBe("draftabcdef");
     expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 8]); expect(mocks.focus).not.toHaveBeenCalled();
     expect(view.get('[data-inbox-row="b"] .inbox-dot').classes()).not.toContain("unread");

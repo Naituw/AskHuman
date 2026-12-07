@@ -11,6 +11,7 @@ import PopupRegions from "./popup/PopupRegions.vue";
 import type { PopupMemberEntry } from "./popup/context";
 import InboxSidebar, { type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
+import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
@@ -408,7 +409,8 @@ function measureArrival(id: string): ArrivalGeometry | null {
   if (!unreadArrival(id) || !root.value) return null;
   const row = arrivalRow(id);
   const nav = row?.closest(".inbox-navigation")?.getBoundingClientRect();
-  const dot = row?.querySelector(".inbox-dot")?.getBoundingClientRect();
+  const targetEl = row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot");
+  const dot = targetEl?.getBoundingClientRect();
   const main = root.value.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`)?.getBoundingClientRect();
   const sidebarBounds = root.value.querySelector(".inbox-sidebar")?.getBoundingClientRect();
   if (!nav || !dot || !main || !sidebarBounds || !dot.width || !main.width) return null;
@@ -433,7 +435,8 @@ function flushArrivals() {
       if (r.top < n.top) nav.scrollTop += r.top - n.top;
       else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom;
     }
-    void arrivalNotice.value.play(id);
+    const req = requests.value.find(r => r.requestId === id);
+    void arrivalNotice.value.play(id, resolveAgentBadgeId(req?.agentKind));
   }
 }
 watch(advancing, () => { void nextTick(flushArrivals); });

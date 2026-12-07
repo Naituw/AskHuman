@@ -6,6 +6,8 @@ import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // docs/specs/todo-list-actions.md。
 import { computed } from "vue";
 import SessionIcon from "../../components/SessionIcon.vue";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "../setup/brandBadges";
 import SourcePopover from "./SourcePopover.vue";
 import { useI18n } from "vue-i18n";
 import { usePopupContext } from "./context";
@@ -22,7 +24,9 @@ const {
   agentInline,
   headerPrefix,
   headerSuffix,
+  agentKind,
   agentLabel,
+  sourceName,
   agentSessionId,
   agentSessionTitle,
   popupRequestId,
@@ -59,6 +63,9 @@ const {
   openSettingsWindow,
 } = usePopupContext();
 
+const sourceBadgeId = computed(() => resolveAgentBadgeId(agentKind?.value));
+const directSourceLabel = computed(() => (!agentLabel?.value ? (sourceName?.value || "").trim() : ""));
+
 // The Agent session title: drawn in the title strip on macOS, written into the native window title elsewhere.
 const sessionTitle = computed(() => {
   const development = request.value?.message.development;
@@ -89,17 +96,18 @@ usePopupWindowTitle(sessionTitle, popupActive);
       >
         <span class="chip-text">{{ remoteHostName }}</span>
       </span>
-      <SourcePopover v-if="agentLabel && !isRemote" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :session-id="agentSessionId" :session-title="agentSessionTitle">
+      <SourcePopover v-if="agentLabel && !isRemote" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :agent-kind="agentKind" :session-id="agentSessionId" :session-title="agentSessionTitle">
       <component
         :is="agentFocusable ? 'button' : 'span'"
         v-if="agentLabel"
-        class="brand-chip brand-agent"
+        class="brand-chip brand-agent has-badge"
         :class="{ clickable: agentFocusable }"
         :type="agentFocusable ? 'button' : undefined"
         :tabindex="agentFocusable ? undefined : 0"
         :title="!agentSessionId && agentFocusable ? t('agents.focusTerminal') : undefined"
         @click="onFocusAgentTerminal"
       >
+        <BrandBadge :id="sourceBadgeId" size="chip" />
         <span class="chip-text">{{ agentLabel }}</span>
         <svg
           v-if="agentFocusable"
@@ -120,9 +128,17 @@ usePopupWindowTitle(sessionTitle, popupActive);
       </SourcePopover>
       <span
         v-else-if="agentLabel"
-        class="brand-chip brand-agent"
+        class="brand-chip brand-agent has-badge"
       >
+        <BrandBadge :id="sourceBadgeId" size="chip" />
         <span class="chip-text">{{ agentLabel }}</span>
+      </span>
+      <span
+        v-else-if="directSourceLabel"
+        class="brand-chip brand-agent has-badge"
+      >
+        <BrandBadge id="askhuman" size="chip" />
+        <span class="chip-text">{{ directSourceLabel }}</span>
       </span>
       <SourcePopover v-if="projectName && !isRemote" kind="project" :request-id="popupRequestId" :active="popupActive" :label="projectName" :project="projectPath" :caller-cwd="callerCwd">
       <button

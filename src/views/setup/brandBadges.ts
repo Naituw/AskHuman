@@ -13,6 +13,7 @@ import codexSvg from "../../../ios/Tools/agent-logos/codex.svg?raw";
 import cursorSvg from "../../../ios/Tools/agent-logos/cursor.svg?raw";
 import grokSvg from "../../../ios/Tools/agent-logos/grok.svg?raw";
 import piSvg from "../../../ios/Tools/agent-logos/pi.svg?raw";
+import askhumanSvg from "./logos/askhuman.svg?raw";
 import dingtalkSvg from "./logos/dingtalk.svg?raw";
 import feishuSvg from "./logos/feishu.svg?raw";
 import phoneSvg from "./logos/phone.svg?raw";
@@ -82,6 +83,12 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
     hairline: DARK_HAIRLINE,
     mark: { svg: antigravitySvg, scale: 0.62 },
   },
+  // Non-Agent / CLI / direct calls: the porcelain tile and blue question-mark bubble shared with the arrival notice.
+  askhuman: {
+    tile: "linear-gradient(145deg, #fff 10%, #f8fbff 47%, #eaf1fb)",
+    hairline: "rgba(84, 114, 150, 0.24)",
+    mark: { svg: askhumanSvg, scale: 0.64 },
+  },
   // Remote channels
   telegram: {
     tile: WHITE,
@@ -117,6 +124,28 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
     mark: { svg: windowSvg, scale: 0.52, paint: WHITE },
   },
 };
+
+/** Known Agent kinds that own a dedicated brand mark. */
+export const KNOWN_AGENT_IDS: ReadonlySet<string> = new Set([
+  "cursor",
+  "claude",
+  "codex",
+  "grok",
+  "pi",
+  "antigravity",
+]);
+
+/** Whether an Agent kind maps to a known brand badge (as opposed to a direct/non-Agent caller). */
+export function hasAgentBadge(kind?: string | null): boolean {
+  const normalized = (kind ?? "").trim().toLowerCase();
+  return KNOWN_AGENT_IDS.has(normalized);
+}
+
+/** Resolve an Agent kind to its brand badge id, falling back to the AskHuman question-bubble badge for non-Agent callers. */
+export function resolveAgentBadgeId(kind?: string | null): string {
+  const normalized = (kind ?? "").trim().toLowerCase();
+  return KNOWN_AGENT_IDS.has(normalized) ? normalized : "askhuman";
+}
 
 /** The tile of an id without an entry. */
 export const FALLBACK_TILE = "linear-gradient(145deg, #6e6e73, #48484a)";

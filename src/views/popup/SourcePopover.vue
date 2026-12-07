@@ -3,8 +3,10 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { popupAgentInfo, popupProjectInfo, popupOpenTerminal } from "../../lib/ipc";
 import type { PopupAgentInfo, PopupProjectInfo } from "../../lib/types";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "../setup/brandBadges";
 const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: string; active: boolean;
-  enabled?: boolean; label: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
+  enabled?: boolean; label: string; agentKind?: string; sessionId?: string; sessionTitle?: string; project?: string; callerCwd?: string }>(), { enabled: true });
 const { t } = useI18n();
 const anchor = ref<HTMLElement | null>(null), card = ref<HTMLElement | null>(null);
 const open = ref(false), agent = ref<PopupAgentInfo | null>(null), git = ref<PopupProjectInfo | null>(null);
@@ -175,7 +177,10 @@ onBeforeUnmount(() => {
     <section v-if="open" ref="card" class="source-info-card" :style="cardStyle" role="dialog" :aria-label="t(kind === 'agent' ? 'sourceInfo.agentDetails' : 'sourceInfo.projectDetails')"
       @mouseenter="stay" @mouseleave="leave" @focusin="stay" @focusout="leave" @click.stop @pointerdown.stop>
       <template v-if="kind === 'agent'">
-        <h2>{{ sessionTitle || label }}</h2>
+        <div class="source-agent-head">
+          <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="detail" />
+          <h2>{{ sessionTitle || label }}</h2>
+        </div>
         <div v-if="sessionId" class="source-info-row source-session-id">
           <span class="source-info-key">{{ t('sourceInfo.sessionId') }}</span>
           <code :title="sessionId">{{ sessionId }}</code>
@@ -210,6 +215,8 @@ onBeforeUnmount(() => {
 .source-popover-anchor { display: contents; }
 .source-info-card { position: fixed; z-index: 250; box-sizing: border-box; padding: 14px; overflow: auto; border: var(--hairline) solid var(--border); border-radius: 10px; background: var(--surface-overlay); color: var(--text-primary); box-shadow: 0 8px 26px #0002, 0 2px 5px #0001; font-family: var(--font-sans); font-size: 12px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
 .source-info-card h2 { font-size: 13px; line-height: 1.5; font-weight: 600; margin: 0 0 10px; overflow-wrap: anywhere; }
+.source-agent-head { display: flex; align-items: center; gap: 9px; margin: 0 0 10px; min-width: 0; }
+.source-agent-head h2 { margin: 0; min-width: 0; flex: 1; }
 .source-info-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; min-width: 0; }
 .source-info-key { flex: 0 0 auto; color: var(--text-secondary); }
 .source-info-value { min-width: 0; overflow-wrap: anywhere; }

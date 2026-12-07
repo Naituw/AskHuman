@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="askhuman-bubble" x1="0" y1="0" x2=".2" y2="1">
+      <stop offset="0" stop-color="#4797eb"/>
+      <stop offset="1" stop-color="#2685e8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#askhuman-bubble)" d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/>
+  <g fill="none" stroke="#f8fbff" stroke-width="2.1" stroke-linecap="round">
+    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+    <path d="M12 17h.01"/>
+  </g>
+</svg>
