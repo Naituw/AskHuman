@@ -45,7 +45,7 @@ struct WebMarkdownView: View {
                 WebPage(
                     text: text, typeSize: typeSize, timeout: launch.webTimeout, height: $height, phase: $phase,
                     onLink: { links.tapped($0) }, onSettled: settle,
-                    notes: notes, noteList: notes?.composer.pageNotes ?? [], pending: notes?.host.pending
+                    notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending
                 )
                 // Scope the fade to opacity alone so phase changes never animate the outer frame height.
                 .opacity(phase == .loading ? 0 : 1)

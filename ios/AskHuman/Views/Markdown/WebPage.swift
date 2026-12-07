@@ -381,7 +381,7 @@ struct WebPage: UIViewRepresentable {
         /// What the selection menu offers for the passage the page last said was selected.
         func menuOffer(for lease: UInt64) -> NotesPage.Offer? {
             guard lease == leaseID, let notes = page?.notes else { return nil }
-            return notes.composer.annotationOffer(for: notes.host.selection)
+            return notes.offer(for: notes.host.selection)
         }
 
         /// The person chose the menu's entry.
@@ -502,14 +502,24 @@ struct WebPage: UIViewRepresentable {
             case "log":
                 logger.notice("page: \(String(describing: body), privacy: .public)")
             case "selection":
-                page?.notes?.host.selection = NotesPage.selection(from: body)
+                let parsed = NotesPage.selection(from: body)
+                page?.notes?.host.selection = parsed
+                if parsed == nil {
+                    page?.notes?.host.selectionHeading = nil
+                } else if let notes = page?.notes, notes.attachmentAssetId != nil, let webView {
+                    webView.evaluateJavaScript("window.AH && window.AH.nearestHeading ? window.AH.nearestHeading() : null") { [weak host = notes.host] result, _ in
+                        Task { @MainActor in
+                            host?.selectionHeading = (result as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        }
+                    }
+                }
             case "noteTap":
                 // A tap on a note's highlight changes that note.
-                if let notes = page?.notes, let id = NotesPage.noteID(from: body), notes.composer.annotation(id: id) != nil {
+                if let notes = page?.notes, let id = NotesPage.noteID(from: body), notes.hasNote(id: id) {
                     notes.host.beginEdit(id)
                 }
             case "notes":
-                page?.notes?.composer.applyAnnotationPositions(NotesPage.positions(from: body))
+                page?.notes?.applyPositions(NotesPage.positions(from: body))
             default:
                 break
             }

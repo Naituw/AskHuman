@@ -126,6 +126,12 @@ struct ImageGalleryViewer: View {
                                             if let added = composer.addImageMark(for: target(for: asset), geometry: geometry) {
                                                 selectedMarkNumber = added.number
                                             }
+                                        },
+                                        onUpdateImageNote: { number, note in
+                                            composer?.updateImageMarkNote(for: target(for: asset), number: number, note: note)
+                                        },
+                                        onDeleteImageMark: { number in
+                                            composer?.removeImageMark(for: target(for: asset), number: number)
                                         }
                                     )
                                     .frame(width: viewport.size.width, height: viewport.size.height)
@@ -173,7 +179,6 @@ struct ImageGalleryViewer: View {
                     )
                 }
             }
-            .ignoresSafeArea(edges: .bottom)
             .modifier(BarOverPicture())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
