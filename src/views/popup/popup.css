@@ -679,6 +679,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Concentric 13px badge inside a 20px chip (3.5px top/left/bottom inset, R6 outer / R2.5 inner). */
+.brand-chip.has-badge {
+  gap: 5px;
+  padding: 0 7px 0 3.5px;
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
 .brand-chip.clickable {
   cursor: pointer;
 }

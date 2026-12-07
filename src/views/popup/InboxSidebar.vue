@@ -4,6 +4,8 @@
 // It doubles as the small window's list: the window is this column alone (docs/specs/popup-inbox-collapse.md §2.4).
 // Its look in each window form is driven by the page's data attributes on `.inbox-root` (see the styles below).
 import SessionIcon from "../../components/SessionIcon.vue";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import InboxRowMenu from "./InboxRowMenu.vue";
@@ -61,6 +63,12 @@ function agentLabel(request: PopupInboxRequest) {
   const key = `agents.kind.${kind}`;
   const label = t(key);
   return label === key ? kind : label;
+}
+function hasKnownAgent(request: PopupInboxRequest) {
+  return hasAgentBadge(request.agentKind);
+}
+function showRowMeta(row: PageRow) {
+  return !hasKnownAgent(row.face) || Boolean(row.sessionTitle) || row.hasDraft;
 }
 function projectName(path: string) { return path.split(/[\\/]/).filter(Boolean).slice(-1)[0] || t("popup.inbox.unknownProject"); }
 
@@ -144,13 +152,20 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
-              <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
+              <span class="inbox-avatar" :class="{ arriving: !isFolded(row) && isArriving(row) }">
+                <BrandBadge
+                  :id="resolveAgentBadgeId(row.face.agentKind)"
+                  size="row"
+                  :title="agentLabel(row.face)"
+                />
+                <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
+              </span>
               <span class="inbox-row-content">
                 <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
-                <span class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
-                  <span class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
+                <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
+                  <span v-if="!hasKnownAgent(row.face)" class="inbox-row-agent" :title="agentLabel(row.face)">{{ agentLabel(row.face) }}</span>
                   <template v-if="row.sessionTitle">
-                    <span class="inbox-source-separator" aria-hidden="true">/</span>
+                    <span v-if="!hasKnownAgent(row.face)" class="inbox-source-separator" aria-hidden="true">/</span>
                     <span class="inbox-session" :title="row.sessionTitle">
                       <SessionIcon />
                       <span class="inbox-session-title" :title="row.sessionTitle">{{ row.sessionTitle }}</span>
@@ -255,11 +270,12 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 .inbox-group-collapse { overflow: hidden; animation: inbox-group-complete 300ms cubic-bezier(.2, 0, .2, 1) both; }
 @keyframes inbox-entry-complete { from { height: var(--completion-row-height); opacity: 1; } to { height: 0; opacity: 0; } }
 @keyframes inbox-group-complete { from { height: var(--completion-group-height); opacity: 1; } to { height: 0; opacity: 0; } }
-.inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .18); position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 10px 8px; border: 0; border-radius: 8px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
+.inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .18); --inbox-cutout: var(--bg, #f5f5f5); position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 8px; border: 0; border-radius: 8px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
 .theme-dark .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); }
 @media (prefers-color-scheme: dark) { :root:not(.theme-light) .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); } }
-.inbox-row.selected { background: color-mix(in srgb, #2685e8 12%, transparent); }
-.inbox-row:hover { background: color-mix(in srgb, #2685e8 8%, transparent); }
+.inbox-row.selected { background: color-mix(in srgb, #2685e8 12%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 12%, var(--bg, #f5f5f5)); }
+.inbox-row:hover { background: color-mix(in srgb, #2685e8 8%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 8%, var(--bg, #f5f5f5)); }
+.inbox-row.selected:hover { background: color-mix(in srgb, #2685e8 14%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 14%, var(--bg, #f5f5f5)); }
 /* Files dragged over the window (docs/specs/popup-inbox-collapse.md C28): every row that takes them reads as a target, and
    the one under the pointer is lit. The row that a wait is about to open (C31) fills a bar along its bottom edge. */
 .inbox-root[data-dragging="yes"] .inbox-row.can-drop { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
@@ -270,8 +286,20 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 }
 @keyframes inbox-dwell { from { width: 0; } to { width: calc(100% - 16px); } }
 .inbox-row.flash { animation: inbox-row-arrival 640ms cubic-bezier(.22, 0, .22, 1); }
-.inbox-dot { position: relative; z-index: 1; flex: 0 0 6px; height: 6px; margin-top: 5px; }
-.inbox-dot.unread::before { content: ''; position: absolute; left: -2px; top: -2px; width: 10px; height: 10px; border-radius: 50%; background: #2685e8; animation: inbox-unread-dot 2.8s cubic-bezier(.4, 0, .2, 1) infinite; }
+.inbox-avatar { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; transition: opacity 140ms ease; }
+.inbox-avatar.arriving { opacity: 0; }
+.inbox-dot {
+  position: absolute; right: -3px; top: -3px; z-index: 2;
+  width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%;
+  pointer-events: none; opacity: 0; transform: scale(0.4);
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1);
+}
+.inbox-dot.unread {
+  opacity: 1; transform: scale(1);
+  background: #2685e8; border: 1.5px solid var(--inbox-cutout);
+  box-shadow: 0 0 6px rgba(38, 133, 232, .45);
+  animation: inbox-unread-dot 2.8s cubic-bezier(.4, 0, .2, 1) infinite;
+}
 .inbox-row-content { position: relative; z-index: 1; min-width: 0; flex: 1; transition: opacity 240ms ease; }
 .inbox-row strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; line-height: 1.45; font-weight: 500; padding-right: 18px; }
 .inbox-kind { display: inline-block; vertical-align: 1px; font-size: 9px; line-height: 1.4; font-weight: 400; padding: 1px 4px; border: 1px solid var(--border); border-radius: 3px; margin-right: 5px; color: var(--text-secondary); }
@@ -374,7 +402,8 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 }
 @keyframes inbox-unread-dot { 0%, 100% { background: #2685e8; } 45% { background: #006dff; } 70% { background: #2685e8; } }
 @media (prefers-reduced-motion: reduce) {
-  .inbox-row.flash, .inbox-dot.unread::before { animation: none; }
+  .inbox-row.flash, .inbox-dot.unread { animation: none; }
+  .inbox-avatar.arriving { opacity: 1; }
   .inbox-row.unread { box-shadow: inset 0 0 0 100px rgba(38, 133, 232, .08); }
 }
 </style>

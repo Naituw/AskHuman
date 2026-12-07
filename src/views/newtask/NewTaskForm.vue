@@ -44,6 +44,8 @@ import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
 import { cursorLaunchDescription } from "../../lib/cursorLaunch";
 import LaunchPermission from "./LaunchPermission.vue";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "../setup/brandBadges";
 import SkillPickerPopover from "./SkillPickerPopover.vue";
 import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
 import { useTaskSettings } from "./useTaskSettings";
@@ -1134,6 +1136,7 @@ onBeforeUnmount(() => {
               @click="selectAgent(item)"
             >
               <span class="nt-radio" :class="{ on: selectedKind === item.kind }" />
+              <BrandBadge :id="resolveAgentBadgeId(item.kind)" size="detail" class="nt-agent-badge" />
               <span class="nt-agent-main">
                 <span class="nt-agent-name">{{ item.label }}</span>
                 <span v-if="item.kind === 'codex' && desktop" class="nt-agent-sub">
@@ -1720,8 +1723,15 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 .nt-agent.disabled .nt-agent-name,
-.nt-agent.disabled .nt-radio {
+.nt-agent.disabled .nt-radio,
+.nt-agent.disabled .nt-agent-badge {
   opacity: 0.45;
+}
+.nt-agent.disabled .nt-agent-badge {
+  filter: grayscale(0.45);
+}
+.nt-agent-badge {
+  margin-top: 1px;
 }
 .nt-agent-main {
   min-width: 0;

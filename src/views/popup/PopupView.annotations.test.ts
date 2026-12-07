@@ -562,7 +562,9 @@ describe("notes on the Agent's text", () => {
       expect(w.find(".question-pane [data-annotation-root]").exists()).toBe(true);
       expect(w.find(".attachments").exists()).toBe(false);
       expect(w.find(".q-header").exists()).toBe(false);
-      expect(w.find(".brand-title").text()).toBe("Question from Codex");
+      expect(w.find(".brand-title").text()).toBe("Question from");
+      expect(w.find(".brand-agent .chip-text").text()).toBe("Codex");
+      expect(w.find(".brand-agent [data-badge='askhuman']").exists()).toBe(true);
       await select("given the 18% slowdown");
       expect(fab(w).exists()).toBe(true);
     });
@@ -591,7 +593,8 @@ describe("notes on the Agent's text", () => {
       expect(w.findAll(".question-pane .option")).toHaveLength(2);
       // It is drawn once, and the window still says "Message from": there are files to speak of.
       expect(w.findAll('[data-find-seg="q-0-msg"]')).toHaveLength(1);
-      expect(w.find(".brand-title").text()).toBe("Message from Codex");
+      expect(w.find(".brand-title").text()).toBe("Message from");
+      expect(w.find(".brand-agent .chip-text").text()).toBe("Codex");
       await select("given the 18% slowdown");
       expect(fab(w).exists()).toBe(true);
       await fab(w).trigger("click");

@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import MarkdownContent from "./MarkdownContent.vue";
 import HistoryAttachments from "./HistoryAttachments.vue";
+import BrandBadge from "../views/setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "../views/setup/brandBadges";
 import { useLocalImageUrls } from "../lib/localImageUrls";
 import { openPath } from "../lib/ipc";
 import type { HistoryAnswer, HistoryEntry } from "../lib/types";
@@ -21,8 +23,9 @@ const props = defineProps<{ entry: HistoryEntry; sessionTitle?: string }>();
 const { t, locale } = useI18n();
 
 // —— 来源 meta（agent 家族 / 自定义来源名 / workspace）——
+const agentKind = computed(() => agentKindOf(props.entry));
 const agentLabel = computed(() => {
-  const k = agentKindOf(props.entry);
+  const k = agentKind.value;
   if (!k) return "";
   const label = t(`agents.kind.${k}`);
   return label === `agents.kind.${k}` ? k : label;
@@ -379,7 +382,10 @@ const thumbs = images.urls;
         <svg v-if="entry.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
         {{ t(entry.awayReport ? "popup.note.awayCardTag" : "history.note") }}
       </span>
-      <span v-if="agentLabel" class="meta-chip">{{ agentLabel }}</span>
+      <span v-if="agentLabel" class="meta-chip meta-agent">
+        <BrandBadge :id="resolveAgentBadgeId(agentKind)" size="chip" />
+        <span>{{ agentLabel }}</span>
+      </span>
       <span
         v-if="sessionLabel"
         class="meta-chip meta-session"
@@ -395,7 +401,10 @@ const thumbs = images.urls;
           {{ t("history.sessionMeta", { value: sessionLabel }) }}
         </template>
       </span>
-      <span v-if="customSource" class="meta-chip">{{ customSource }}</span>
+      <span v-if="customSource" class="meta-chip" :class="{ 'meta-agent': !agentLabel }">
+        <BrandBadge v-if="!agentLabel" id="askhuman" size="chip" />
+        <span>{{ customSource }}</span>
+      </span>
       <button
         v-if="workspaceName"
         type="button"
@@ -686,6 +695,13 @@ const thumbs = images.urls;
   flex: 0 0 auto;
   width: 11px;
   height: 11px;
+}
+.meta-chip.meta-agent {
+  height: 20px;
+  gap: 5px;
+  padding: 0 7px 0 3.5px;
+  border-radius: 6px;
+  color: var(--text-primary);
 }
 .meta-session {
   max-width: 320px;

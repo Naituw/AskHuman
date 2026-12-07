@@ -15,6 +15,8 @@ import {
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AgentKind, ThemeMode } from "../lib/types";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
+import BrandBadge from "./setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { useInterjectAttachments } from "./interject/useInterjectAttachments";
 
 const { t } = useI18n();
@@ -257,7 +259,10 @@ onBeforeUnmount(() => {
     <header class="ij-header" data-tauri-drag-region>
       <span class="ij-title" data-tauri-drag-region>{{ t("interject.title") }}</span>
       <span v-if="isRemote" class="kind-badge" data-testid="interject-target-host">{{ targetHost }}</span>
-      <span v-if="kind" class="kind-badge">{{ kindLabel(kind) }}</span>
+      <span v-if="kind" class="kind-badge has-badge">
+        <BrandBadge :id="resolveAgentBadgeId(kind)" size="chip" />
+        <span>{{ kindLabel(kind) }}</span>
+      </span>
       <span v-if="project" class="ij-project" :title="project">{{ project }}</span>
     </header>
 
@@ -358,6 +363,16 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+.kind-badge.has-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px 0 3.5px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-primary);
 }
 .ij-project {
   flex: 1 1 auto;

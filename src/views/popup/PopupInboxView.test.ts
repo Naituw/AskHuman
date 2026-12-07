@@ -187,8 +187,12 @@ describe("shared popup navigation", () => {
     expect(rows[0].find(".inbox-session-title").text()).toBe("Improve popup navigation");
     expect(rows[0].find(".inbox-session-title").attributes("title")).toBe("Improve popup navigation");
     expect(rows[0].find(".inbox-row-meta .inbox-session-title").exists()).toBe(true);
-    expect(rows[0].find(".inbox-row-agent").text()).toBe("Codex");
+    // Known Agents show their brand badge with tooltip instead of repeating the Agent name in text.
+    expect(rows[0].find('[data-badge="codex"]').attributes("title")).toBe("Codex");
+    expect(rows[0].find(".inbox-row-agent").exists()).toBe(false);
     expect(rows[0].find(".inbox-kind").exists()).toBe(false);
+    expect(rows[1].find('[data-badge="askhuman"]').exists()).toBe(true);
+    expect(rows[1].find(".inbox-row-agent").text()).toBe("Codex");
     expect(rows[1].find(".inbox-session-title").exists()).toBe(false);
     expect(rows[1].find(".inbox-kind").text()).toBe("Finish task");
   });

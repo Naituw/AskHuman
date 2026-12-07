@@ -1204,9 +1204,10 @@ export function usePopupCore(scope?: PopupScope) {
   // "the Loop" 但前端经 AgentResolved 拿到 agentKind，故再判默认值）。
   const agentInline = computed(
     () =>
-      !!agentLabel.value &&
-      (sourceName.value === DEFAULT_SOURCE_NAME ||
-        sourceName.value === agentLabel.value)
+      (!!agentLabel.value &&
+        (sourceName.value === DEFAULT_SOURCE_NAME ||
+          sourceName.value === agentLabel.value)) ||
+      (!agentLabel.value && !!sourceName.value)
   );
   // 内联模式把「Message from {source}」按 {source} 占位切成前后两段，胶囊嵌入中间。
   // 文案强制英文（与默认 "the Loop" 一致）：英文 source 在句尾，故前缀「Message from」、后缀为空，
@@ -3620,7 +3621,9 @@ export function usePopupCore(scope?: PopupScope) {
     questionHeaderLabel,
     headerPrefix,
     headerSuffix,
+    agentKind,
     agentLabel,
+    sourceName,
     agentFocusable,
     agentInline,
     onFocusAgentTerminal,

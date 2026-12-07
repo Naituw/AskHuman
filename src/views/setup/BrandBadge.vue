@@ -9,7 +9,8 @@ const props = withDefaults(
     /** Agent or channel id; unknown ids fall back to the first letter of `label`. */
     id: string;
     label?: string;
-    size?: "md" | "sm";
+    size?: "md" | "sm" | "chip" | "row" | "detail" | "arrival";
+    title?: string;
   }>(),
   { label: "", size: "md" },
 );
@@ -36,9 +37,11 @@ const vars = computed<Record<string, string>>(() => {
 <template>
   <span
     class="brand-badge"
-    :class="[size, { 'own-colours': ownColours }]"
+    :class="[size === 'md' || size === 'sm' ? size : `size-${size}`, { 'own-colours': ownColours }]"
     :style="vars"
     :data-badge="id"
+    :data-size="size"
+    :title="title || undefined"
     aria-hidden="true"
   >
     <span v-if="spec" class="brand-mark" />

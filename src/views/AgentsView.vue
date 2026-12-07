@@ -37,6 +37,8 @@ import type {
 } from "../lib/types";
 import Sidebar from "./console/Sidebar.vue";
 import StatusInd from "./console/StatusInd.vue";
+import BrandBadge from "./setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "./setup/brandBadges";
 import WatchPane from "./console/WatchPane.vue";
 import TranscriptPane from "./console/TranscriptPane.vue";
 import DiffBar from "./console/DiffBar.vue";
@@ -1300,6 +1302,7 @@ onBeforeUnmount(() => {
         <template v-else-if="sel">
           <div class="dt-head">
             <div class="dt-title-row">
+              <BrandBadge :id="resolveAgentBadgeId(sel.kind)" size="detail" class="dt-agent-badge" />
               <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac">{{ sel.hostName }}</span>
               <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
               <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>

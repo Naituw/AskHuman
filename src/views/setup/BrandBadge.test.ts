@@ -11,7 +11,7 @@ import grokSvg from "../../../ios/Tools/agent-logos/grok.svg?raw";
 import piSvg from "../../../ios/Tools/agent-logos/pi.svg?raw";
 import type { AgentId } from "../../lib/types";
 import BrandBadge from "./BrandBadge.vue";
-import { BADGES, svgUrl } from "./brandBadges";
+import { BADGES, hasAgentBadge, resolveAgentBadgeId, svgUrl } from "./brandBadges";
 import { CHANNEL_DEFS } from "./channelDefs";
 
 // Spelling every id out as a record key makes the compiler flag a new Agent that has no badge yet.
@@ -25,8 +25,8 @@ const AGENT_IDS: Record<AgentId, true> = {
 };
 
 describe("badge registry", () => {
-  it("has a badge for every Agent, every guided channel, iOS and the local popup", () => {
-    const ids = [...Object.keys(AGENT_IDS), ...CHANNEL_DEFS.map((def) => def.id), "ios", "popup"];
+  it("has a badge for every Agent, direct AskHuman callers, every guided channel, iOS and the local popup", () => {
+    const ids = [...Object.keys(AGENT_IDS), "askhuman", ...CHANNEL_DEFS.map((def) => def.id), "ios", "popup"];
     for (const id of ids) expect(BADGES[id], id).toBeDefined();
   });
 
@@ -133,11 +133,33 @@ describe("BrandBadge", () => {
     expect(badge.get(".brand-glyph").text()).toBe("Z");
   });
 
+  it("resolves known Agents to their brand id and non-Agent callers to askhuman", () => {
+    expect(hasAgentBadge("claude")).toBe(true);
+    expect(hasAgentBadge(" Antigravity ")).toBe(true);
+    expect(hasAgentBadge("")).toBe(false);
+    expect(hasAgentBadge(null)).toBe(false);
+    expect(hasAgentBadge("custom-cli")).toBe(false);
+
+    expect(resolveAgentBadgeId("codex")).toBe("codex");
+    expect(resolveAgentBadgeId("Claude")).toBe("claude");
+    expect(resolveAgentBadgeId("")).toBe("askhuman");
+    expect(resolveAgentBadgeId(undefined)).toBe("askhuman");
+    expect(resolveAgentBadgeId("custom-cli")).toBe("askhuman");
+  });
+
   it("is decorative: hidden from assistive tech, in the requested size", () => {
     const medium = mount(BrandBadge, { props: { id: "cursor" } });
     expect(medium.attributes("aria-hidden")).toBe("true");
     expect(medium.classes()).toContain("md");
     const small = mount(BrandBadge, { props: { id: "cursor", size: "sm" } });
     expect(small.classes()).toContain("sm");
+    const chip = mount(BrandBadge, { props: { id: "claude", size: "chip", title: "Claude Code" } });
+    expect(chip.classes()).toContain("size-chip");
+    expect(chip.attributes("data-size")).toBe("chip");
+    expect(chip.attributes("title")).toBe("Claude Code");
+    const row = mount(BrandBadge, { props: { id: "askhuman", size: "row" } });
+    expect(row.classes()).toContain("size-row");
+    expect(row.attributes("data-size")).toBe("row");
+    expect(row.classes()).toContain("own-colours");
   });
 });

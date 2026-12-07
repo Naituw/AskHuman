@@ -33,6 +33,8 @@ import {
   workspaceNameOf,
 } from "../lib/history";
 import HistoryDetail from "../components/HistoryDetail.vue";
+import BrandBadge from "./setup/BrandBadge.vue";
+import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
 import { provideAttachmentPanel } from "./popup/attachmentPanelContext";
 import { frozenMainStyle, PREVIEW_DIVIDER_WIDTH, usePreviewDivider } from "./popup/usePreviewDivider";
@@ -1095,53 +1097,61 @@ onBeforeUnmount(() => {
             :class="{ active: e.id === activeId }"
             @click="activeId = e.id"
           >
-            <div class="entry-top">
-              <span class="badge" :class="e.action">{{ channelName(e.channel) }}</span>
-              <span v-if="agentLabelOf(e)" class="agent-badge">{{ agentLabelOf(e) }}</span>
-              <span v-if="e.async" class="note-badge" :data-away-report="e.awayReport || undefined">
-                <svg v-if="e.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
-                {{ t(e.awayReport ? "popup.note.awayCardTag" : "history.note") }}
-              </span>
-              <span
-                v-if="draftOf(e)"
-                class="draft-badge"
-                :class="{ loaded: !!draftOf(e)!.claimedBy }"
-                :title="`${t('history.draftNote')} · ${draftOf(e)!.claimedBy ? t('history.draftLoaded') : t('history.draftNotLoaded')}`"
-              >{{ t("history.draft") }}</span>
-              <span
-                v-if="attachmentTotal(e)"
-                class="entry-attach"
-                :title="attachmentBadgeTitle(e)"
-                :aria-label="t('history.attach.badge', { n: attachmentTotal(e) })"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>{{ attachmentTotal(e) }}
-              </span>
-              <span class="entry-time">{{ relativeTime(e.timestampMs) }}</span>
-            </div>
-            <div class="entry-summary" v-html="highlightedSummary(e)"></div>
-            <div
-              v-if="workspaceNameOf(e) || entrySessionTitleOf(e)"
-              class="entry-workspace"
-              :title="entryFooterTooltip(e)"
-            >
-              <template v-if="workspaceNameOf(e)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
+            <BrandBadge
+              :id="resolveAgentBadgeId(agentKindOf(e))"
+              size="row"
+              class="entry-brand"
+              :title="agentLabelOf(e) || e.source || undefined"
+            />
+            <div class="entry-body">
+              <div class="entry-top">
+                <span class="badge" :class="e.action">{{ channelName(e.channel) }}</span>
+                <span v-if="agentLabelOf(e) && !hasAgentBadge(agentKindOf(e))" class="agent-badge">{{ agentLabelOf(e) }}</span>
+                <span v-if="e.async" class="note-badge" :data-away-report="e.awayReport || undefined">
+                  <svg v-if="e.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+                  {{ t(e.awayReport ? "popup.note.awayCardTag" : "history.note") }}
+                </span>
                 <span
-                  class="ws-name"
-                  :class="{ 'with-title': !!entrySessionTitleOf(e) }"
-                  v-html="highlightText(workspaceNameOf(e))"
+                  v-if="draftOf(e)"
+                  class="draft-badge"
+                  :class="{ loaded: !!draftOf(e)!.claimedBy }"
+                  :title="`${t('history.draftNote')} · ${draftOf(e)!.claimedBy ? t('history.draftLoaded') : t('history.draftNotLoaded')}`"
+                >{{ t("history.draft") }}</span>
+                <span
+                  v-if="attachmentTotal(e)"
+                  class="entry-attach"
+                  :title="attachmentBadgeTitle(e)"
+                  :aria-label="t('history.attach.badge', { n: attachmentTotal(e) })"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>{{ attachmentTotal(e) }}
+                </span>
+                <span class="entry-time">{{ relativeTime(e.timestampMs) }}</span>
+              </div>
+              <div class="entry-summary" v-html="highlightedSummary(e)"></div>
+              <div
+                v-if="workspaceNameOf(e) || entrySessionTitleOf(e)"
+                class="entry-workspace"
+                :title="entryFooterTooltip(e)"
+              >
+                <template v-if="workspaceNameOf(e)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
+                  <span
+                    class="ws-name"
+                    :class="{ 'with-title': !!entrySessionTitleOf(e) }"
+                    v-html="highlightText(workspaceNameOf(e))"
+                  ></span>
+                </template>
+                <span
+                  v-if="workspaceNameOf(e) && entrySessionTitleOf(e)"
+                  class="ws-sep"
+                  aria-hidden="true"
+                >·</span>
+                <span
+                  v-if="entrySessionTitleOf(e)"
+                  class="ws-title"
+                  v-html="highlightText(entrySessionTitleOf(e))"
                 ></span>
-              </template>
-              <span
-                v-if="workspaceNameOf(e) && entrySessionTitleOf(e)"
-                class="ws-sep"
-                aria-hidden="true"
-              >·</span>
-              <span
-                v-if="entrySessionTitleOf(e)"
-                class="ws-title"
-                v-html="highlightText(entrySessionTitleOf(e))"
-              ></span>
+              </div>
             </div>
           </li>
         </ul>
@@ -1645,9 +1655,19 @@ onBeforeUnmount(() => {
   border-right: var(--hairline) solid var(--border);
 }
 .entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   padding: 9px 10px;
   border-radius: var(--radius-sm, 8px);
   cursor: pointer;
+}
+.entry-brand {
+  margin-top: 1px;
+}
+.entry-body {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .entry:hover {
   background: color-mix(in srgb, var(--text-primary) 6%, transparent);

@@ -23,6 +23,7 @@ imports them from there, so a logo exists once and both apps change together.
 | `feishu.svg` | Feishu / Lark | [Semi Design](https://github.com/DouyinFE/semi-design) `feishu_logo` (ByteDance's own icon set), each piece filled with the Feishu brand colors `#00d6b9`, `#163c9a` and `#3370ff` | MIT (below) |
 | `phone.svg` | the iPhone app | drawn for AskHuman | the project license |
 | `window.svg` | the local popup window | drawn for AskHuman | the project license |
+| `askhuman.svg` | direct / non-Agent caller badge | [Lucide](https://lucide.dev) `MessageCircleQuestionMark` (see `src/views/popup/lucide-license.txt`) | ISC |
 
 The sources are otherwise kept as published (only the `1em` size of the SVG Logos files was
 dropped, and the black fill of the one-colour marks was normalized so the tile can paint it through

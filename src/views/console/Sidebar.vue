@@ -4,7 +4,8 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
-import StatusInd from "./StatusInd.vue";
+import BrandBadge from "../setup/BrandBadge.vue";
+import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 
 const { t } = useI18n();
@@ -162,7 +163,20 @@ function forkParentLabel(a: AgentRecord): string {
           :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
           @click="emit('select', recordSelectionKey(a))"
         >
-          <StatusInd :state="indState(a)" />
+          <span class="sess-avatar" :class="indState(a)" :title="kindLabel(a.kind)">
+            <BrandBadge
+              :id="resolveAgentBadgeId(a.kind)"
+              size="row"
+              class="sess-badge"
+            />
+            <span
+              v-if="indState(a) !== 'ended'"
+              class="sess-status-dot"
+              :class="indState(a)"
+              :data-status="indState(a)"
+              aria-hidden="true"
+            />
+          </span>
           <span class="sess-main">
             <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
             <span class="sess-sub">
@@ -170,7 +184,7 @@ function forkParentLabel(a: AgentRecord): string {
                 {{ t("agents.forkedFrom", { id: forkParentLabel(a) }) }}
               </span>
               <span v-if="a.forkedFromSessionId" aria-hidden="true"> · </span>
-              {{ kindLabel(a.kind) }} · {{ rowTime(a) }}
+              <template v-if="!hasAgentBadge(a.kind)">{{ kindLabel(a.kind) }} · </template>{{ rowTime(a) }}
               <span v-if="a.pendingInterject" class="ij-mini" :title="t('agents.pendingInterject')">✉</span>
             </span>
           </span>
@@ -371,21 +385,81 @@ function forkParentLabel(a: AgentRecord): string {
   gap: 1px;
 }
 .sess {
+  --sess-cutout: var(--bg, #f5f5f5);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   padding: 5px 8px;
   border-radius: 7px;
   cursor: pointer;
 }
 .sess:hover {
   background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --sess-cutout: color-mix(in srgb, var(--text-primary) 6%, var(--bg, #f5f5f5));
 }
 .sess.selected {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+  --sess-cutout: color-mix(in srgb, var(--accent) 14%, var(--bg, #f5f5f5));
 }
 .sess.ended {
   opacity: 0.55;
+}
+.sess-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* Gentle bounce on the Agent logo while the session is waiting for a human reply. */
+.sess-avatar.waiting .sess-badge {
+  animation: agent-wait-bounce 1.3s ease-in-out infinite;
+}
+.sess-status-dot {
+  position: absolute;
+  right: -2.5px;
+  bottom: -2.5px;
+  width: 8.5px;
+  height: 8.5px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--sess-cutout);
+}
+.sess-status-dot.working {
+  background: var(--ind-working, #30d158);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--ind-working, #30d158) 50%, transparent);
+  animation: sess-dot-pulse 1.8s ease-in-out infinite;
+}
+.sess-status-dot.waiting {
+  background: var(--accent-orange, #ff9f0a);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent-orange, #ff9f0a) 55%, transparent);
+}
+.sess-status-dot.idle {
+  background: var(--text-tertiary, #8e8e93);
+}
+@keyframes agent-wait-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes sess-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.58;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sess-avatar.waiting .sess-badge,
+  .sess-status-dot.working {
+    animation: none;
+  }
 }
 .sess-main {
   flex: 1 1 auto;

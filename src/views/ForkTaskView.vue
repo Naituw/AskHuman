@@ -9,6 +9,8 @@ import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import type { ForkTaskSource, PopupSubmitKey, ThemeMode } from "../lib/types";
 import LaunchPermission from "./newtask/LaunchPermission.vue";
+import BrandBadge from "./setup/BrandBadge.vue";
+import { resolveAgentBadgeId } from "./setup/brandBadges";
 
 const { t } = useI18n();
 const params = new URLSearchParams(window.location.search);
@@ -135,7 +137,10 @@ onBeforeUnmount(() => {
             <span class="nt-label">{{ t("forkTask.source") }}</span>
             <div class="ft-source">
               <div class="ft-source-title">
-                <span class="ft-badge">{{ source.kind }}</span>
+                <span class="ft-badge">
+                  <BrandBadge :id="resolveAgentBadgeId(source.kind)" size="chip" />
+                  <span>{{ source.kind }}</span>
+                </span>
                 <strong>#{{ source.seq }} {{ source.title || t("agents.untitled") }}</strong>
               </div>
               <span>{{ source.cwd }}</span>
@@ -198,7 +203,7 @@ onBeforeUnmount(() => {
 .ft-source { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: var(--hairline) solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .ft-source-title { display: block; color: var(--text-primary); font-size: 12.5px; }
 .ft-source-title strong { overflow-wrap: anywhere; }
-.ft-badge { display: inline-block; margin-right: 7px; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, #0a84ff 12%, transparent); color: #0a84ff; font-size: 10px; line-height: 1.5; text-transform: uppercase; vertical-align: 1px; white-space: nowrap; }
+.ft-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; margin-right: 7px; padding: 0 7px 0 3.5px; border-radius: 6px; background: color-mix(in srgb, #0a84ff 12%, transparent); color: #0a84ff; font-size: 10.5px; font-weight: 600; line-height: 1; text-transform: uppercase; vertical-align: -2px; white-space: nowrap; }
 .ft-source-note { color: #0a84ff; }
 .ft-input { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; border: var(--hairline) solid var(--control-border); border-radius: 7px; padding: 8px 9px; background: var(--control-bg); color: var(--text-primary); font: inherit; font-size: 12px; line-height: 1.45; box-shadow: var(--clickable-shadow); }
 .ft-input:focus { outline: none; box-shadow: var(--focus-ring), var(--clickable-shadow); }
