@@ -61,6 +61,9 @@ pub struct HistoryDraft {
     /// Notes on passages of the message or the questions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    /// Notes and visual marks on attachments, linked files, or reply images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
     /// The request whose card loaded this draft. A draft is loaded at most once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
@@ -71,6 +74,7 @@ impl HistoryDraft {
     /// file or a note. An empty draft is never stored.
     pub fn has_content(&self) -> bool {
         !self.annotations.is_empty()
+            || !self.attachment_annotations.is_empty()
             || self.answers.iter().any(|answer| {
                 !answer.selected_options.is_empty()
                     || answer
@@ -138,6 +142,10 @@ pub struct HistoryEntry {
     /// not shortened). Omitted when there are none, so older entries and older builds are unaffected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::UserAnnotation>,
+    /// Notes and visual marks on attachments, linked files, or reply images, materialized with
+    /// baked paths and dimensions for `--show-last` and read-only history replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_annotations: Vec<crate::annotations::AttachmentAnnotationGroup>,
     /// What the user had typed when the caller went away (cancel entries only; spec
     /// `popup-draft-on-cancel`). Omitted otherwise, so older entries and older builds are unaffected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +809,7 @@ mod tests {
             questions: Vec::new(),
             answers: Vec::new(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
             away_report: false,

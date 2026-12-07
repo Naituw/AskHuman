@@ -88,6 +88,7 @@ private struct GonePictureCell: View {
 private struct HistoryPictureOpening: ViewModifier {
     let macId: String
     let pictures: [AssetRef]
+    let readonlyMarksByAssetId: [String: [ImageMark]]
     @Binding var tapped: AssetRef?
 
     func body(content: Content) -> some View {
@@ -96,7 +97,12 @@ private struct HistoryPictureOpening: ViewModifier {
                 get: { tapped.flatMap { $0.gone ? nil : $0 } },
                 set: { if $0 == nil { tapped = nil } }
             )) { picture in
-                ImageGalleryViewer(macId: macId, images: pictures.filter { !$0.gone }, start: picture.assetId)
+                ImageGalleryViewer(
+                    macId: macId,
+                    images: pictures.filter { !$0.gone },
+                    start: picture.assetId,
+                    readonlyMarksByAssetId: readonlyMarksByAssetId
+                )
             }
             .alert("No longer on the Mac", isPresented: Binding(
                 get: { tapped?.gone == true },
@@ -111,8 +117,18 @@ private struct HistoryPictureOpening: ViewModifier {
 
 extension View {
     /// Opens the viewer over `pictures` (or the note for a gone one) when `tapped` is set; it is reset when that is over.
-    func historyPictureOpening(macId: String, pictures: [AssetRef], tapped: Binding<AssetRef?>) -> some View {
-        modifier(HistoryPictureOpening(macId: macId, pictures: pictures, tapped: tapped))
+    func historyPictureOpening(
+        macId: String,
+        pictures: [AssetRef],
+        readonlyMarksByAssetId: [String: [ImageMark]] = [:],
+        tapped: Binding<AssetRef?>
+    ) -> some View {
+        modifier(HistoryPictureOpening(
+            macId: macId,
+            pictures: pictures,
+            readonlyMarksByAssetId: readonlyMarksByAssetId,
+            tapped: tapped
+        ))
     }
 }
 

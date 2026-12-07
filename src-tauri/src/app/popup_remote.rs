@@ -49,6 +49,7 @@ impl Inbox {
                             todo_ids: Vec::new(),
                             directive: None,
                             annotations: Vec::new(),
+                            attachment_annotations: Vec::new(),
                             wake: false,
                         },
                         request,
@@ -66,6 +67,7 @@ impl Inbox {
                 answers,
                 directive,
                 annotations,
+                attachment_annotations,
                 wake,
                 ..
             } => {
@@ -138,6 +140,8 @@ impl Inbox {
                     .map(|d| serde_json::from_value(serde_json::json!(d)))
                     .transpose()
                     .map_err(|e| e.to_string())?;
+                let mapped_attachment_annotations =
+                    map_remote_attachment_annotations(&ask, &items, attachment_annotations);
                 DesktopOp::PopupAnswer {
                     submission: wire::AnswerSubmit {
                         client_msg_id: op_id,
@@ -151,6 +155,7 @@ impl Inbox {
                         todo_ids,
                         directive,
                         annotations,
+                        attachment_annotations: mapped_attachment_annotations,
                         wake,
                     },
                     request,
@@ -682,6 +687,102 @@ fn write_private_preview_file(
     Ok(path)
 }
 
+/// Maps local popup attachment/reply-image targets onto wire `assetId` / `uploadId` identifiers
+/// when forwarding a remote console answer to the origin Mac for local baking.
+fn map_remote_attachment_annotations(
+    ask: &wire::AskView,
+    items: &[wire::AnswerItem],
+    groups: Vec<crate::annotations::AttachmentAnnotationGroup>,
+) -> Vec<crate::annotations::AttachmentAnnotationGroup> {
+    use crate::annotations::{AttachmentAnnotationGroup, AttachmentAnnotationTarget};
+
+    let map_target = |target: AttachmentAnnotationTarget| -> AttachmentAnnotationTarget {
+        match target {
+            AttachmentAnnotationTarget::Attachment {
+                index,
+                path,
+                asset_id,
+                name,
+            } => {
+                let resolved_asset = asset_id.or_else(|| {
+                    index
+                        .and_then(|i| ask.message.files.get(i))
+                        .map(|f| f.asset_id.clone())
+                });
+                let resolved_name = name.or_else(|| {
+                    index
+                        .and_then(|i| ask.message.files.get(i))
+                        .map(|f| f.name.clone())
+                });
+                AttachmentAnnotationTarget::Attachment {
+                    index,
+                    path,
+                    asset_id: resolved_asset,
+                    name: resolved_name,
+                }
+            }
+            AttachmentAnnotationTarget::LinkedFile { path, name } => {
+                AttachmentAnnotationTarget::LinkedFile { path, name }
+            }
+            AttachmentAnnotationTarget::ReplyImage {
+                question_index,
+                image_index,
+                image_id,
+                upload_id,
+                filename,
+            } => {
+                let resolved_upload = upload_id.or_else(|| {
+                    image_index.and_then(|idx| {
+                        items
+                            .iter()
+                            .find(|item| item.q == question_index)
+                            .and_then(|item| item.images.get(idx))
+                            .cloned()
+                    })
+                });
+                AttachmentAnnotationTarget::ReplyImage {
+                    question_index,
+                    image_index,
+                    image_id,
+                    upload_id: resolved_upload,
+                    filename,
+                }
+            }
+        }
+    };
+
+    groups
+        .into_iter()
+        .map(|group| match group {
+            AttachmentAnnotationGroup::Text { target, entries } => {
+                AttachmentAnnotationGroup::Text {
+                    target: map_target(target),
+                    entries,
+                }
+            }
+            AttachmentAnnotationGroup::Image {
+                target,
+                marks,
+                annotated_path,
+                original_path,
+                baked_width,
+                baked_height,
+                natural_width,
+                natural_height,
+            } => AttachmentAnnotationGroup::Image {
+                target: map_target(target),
+                marks,
+                annotated_path,
+                original_path,
+                baked_width,
+                baked_height,
+                natural_width,
+                natural_height,
+            },
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,6 +936,7 @@ mod tests {
                     answers: vec![],
                     directive: None,
                     annotations: vec![],
+                    attachment_annotations: vec![],
                     wake: false,
                 },
             )
@@ -854,6 +956,7 @@ mod tests {
                     answers: vec![],
                     directive: None,
                     annotations: vec![],
+                    attachment_annotations: vec![],
                     wake: false,
                 },
             )

@@ -2,6 +2,22 @@ import SwiftUI
 import UIKit
 import QuickLook
 
+/// Computes the exact aspect-fit rectangle of `imageSize` inside `bounds`.
+func aspectFitRect(imageSize: CGSize, in bounds: CGRect) -> CGRect {
+    guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else {
+        return bounds
+    }
+    let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+    let w = imageSize.width * scale
+    let h = imageSize.height * scale
+    return CGRect(
+        x: bounds.minX + (bounds.width - w) / 2,
+        y: bounds.minY + (bounds.height - h) / 2,
+        width: w,
+        height: h
+    )
+}
+
 /// Pinch to zoom, drag to pan, double-tap to toggle.
 ///
 /// The view may run under what lies over it (the bar of the viewer's sheet). `clear` is how far the picture keeps
@@ -15,6 +31,10 @@ struct ZoomableImage: UIViewRepresentable {
     var label: String?
     var identifier: String?
     var dragProvider: (() -> NSItemProvider)?
+    /// False while an annotation drawing tool is active so pan/drag gestures stay isolated (spec A9).
+    var panEnabled: Bool = true
+    /// Reports the displayed image rect in this view's bounds coordinates whenever layout, zoom, or scroll changes.
+    var onDisplayedRectChange: ((CGRect) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -33,9 +53,11 @@ struct ZoomableImage: UIViewRepresentable {
         imageView.image = image
         imageView.isUserInteractionEnabled = true
         let drag = UIDragInteraction(delegate: context.coordinator)
-        drag.isEnabled = true
+        drag.isEnabled = panEnabled
         imageView.addInteraction(drag)
+        context.coordinator.dragInteraction = drag
         context.coordinator.dragProvider = dragProvider
+        context.coordinator.onDisplayedRectChange = onDisplayedRectChange
         imageView.contentMode = .scaleAspectFit
         imageView.isAccessibilityElement = true
         imageView.accessibilityTraits = .image
@@ -44,18 +66,29 @@ struct ZoomableImage: UIViewRepresentable {
         scroll.addSubview(imageView)
         context.coordinator.imageView = imageView
         context.coordinator.scroll = scroll
+        scroll.onLayoutChange = { [weak coordinator = context.coordinator] in
+            coordinator?.reportDisplayedRect()
+        }
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(doubleTap)
+        context.coordinator.doubleTap = doubleTap
+        scroll.panGestureRecognizer.isEnabled = panEnabled
+        doubleTap.isEnabled = panEnabled
         return scroll
     }
 
     func updateUIView(_ scroll: PictureScrollView, context: Context) {
         context.coordinator.dragProvider = dragProvider
+        context.coordinator.onDisplayedRectChange = onDisplayedRectChange
+        context.coordinator.dragInteraction?.isEnabled = panEnabled
+        context.coordinator.doubleTap?.isEnabled = panEnabled
+        scroll.panGestureRecognizer.isEnabled = panEnabled
         scroll.clear = clear
         // Leave the image view alone unless the image itself changed.
         if let imageView = context.coordinator.imageView, imageView.image !== image {
             imageView.image = image
+            context.coordinator.reportDisplayedRect()
         }
     }
 
@@ -63,6 +96,7 @@ struct ZoomableImage: UIViewRepresentable {
     /// the content inset: the picture rests inside the clear area and can be moved out of it only by zooming.
     final class PictureScrollView: UIScrollView {
         let imageView = UIImageView()
+        var onLayoutChange: (() -> Void)?
         var clear = NSDirectionalEdgeInsets.zero {
             didSet { if clear != oldValue { setNeedsLayout() } }
         }
@@ -72,6 +106,7 @@ struct ZoomableImage: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             place()
+            onLayoutChange?()
         }
 
         private func place() {
@@ -100,10 +135,39 @@ struct ZoomableImage: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIScrollViewDelegate, UIDragInteractionDelegate {
         var dragProvider: (() -> NSItemProvider)?
+        var dragInteraction: UIDragInteraction?
+        var doubleTap: UITapGestureRecognizer?
+        var onDisplayedRectChange: ((CGRect) -> Void)?
         var imageView: UIImageView?
         weak var scroll: UIScrollView?
+        private var lastReportedRect: CGRect = .zero
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { reportDisplayedRect() }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { reportDisplayedRect() }
+
+        func reportDisplayedRect() {
+            guard let scroll, let imageView, let img = imageView.image else { return }
+            let localFit = aspectFitRect(imageSize: img.size, in: imageView.bounds)
+            let inScroll = imageView.convert(localFit, to: scroll)
+            let inViewport = CGRect(
+                x: inScroll.origin.x - scroll.contentOffset.x,
+                y: inScroll.origin.y - scroll.contentOffset.y,
+                width: inScroll.width,
+                height: inScroll.height
+            )
+            guard inViewport.width > 0, inViewport.height > 0 else { return }
+            if abs(inViewport.origin.x - lastReportedRect.origin.x) > 0.25
+                || abs(inViewport.origin.y - lastReportedRect.origin.y) > 0.25
+                || abs(inViewport.width - lastReportedRect.width) > 0.25
+                || abs(inViewport.height - lastReportedRect.height) > 0.25 {
+                lastReportedRect = inViewport
+                let callback = onDisplayedRectChange
+                DispatchQueue.main.async { callback?(inViewport) }
+            }
+        }
 
         func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
             dragProvider.map { [UIDragItem(itemProvider: $0())] } ?? []

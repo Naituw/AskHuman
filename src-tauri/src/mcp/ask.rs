@@ -1598,11 +1598,24 @@ fn image_files(text: &str) -> Vec<(PathBuf, &'static str)> {
         .collect()
 }
 
-/// Build an MCP text result and attach any readable images referenced in `[files]` blocks.
+/// Build an MCP text result and attach any readable images referenced in `[files]` blocks plus
+/// baked annotated image copies strictly under `temp/askhuman/<id>/annotated/` referenced inside
+/// `[user_annotations]` headers (deduplicated by canonical path, spec `attachment-annotations` §5.2).
 fn text_result_with_images(text: &str) -> CallToolResult {
     let mut tool_result = CallToolResult::success(vec![ContentBlock::text(text.to_string())]);
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut candidates: Vec<(PathBuf, &'static str)> = image_files(text);
+    for path in crate::annotations::extract_annotated_image_paths(text) {
+        if let Some(mime) = image_mime(&path) {
+            candidates.push((path, mime));
+        }
+    }
     // Non-image files remain as paths in the `[files]` block; images are also inlined as ImageContent.
-    for (path, mime) in image_files(text) {
+    for (path, mime) in candidates {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen.insert(key) {
+            continue;
+        }
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -3113,6 +3126,29 @@ mod tests {
         assert_eq!(imgs.len(), 2);
         assert_eq!(imgs[0].1, "image/png");
         assert_eq!(imgs[1].1, "image/jpeg");
+    }
+
+    #[test]
+    fn text_result_with_images_inlines_baked_annotations_and_deduplicates_files() {
+        let req_id = format!("mcp-inline-test-{}", uuid::Uuid::new_v4());
+        let ann_dir = crate::paths::request_temp_dir(&req_id).join("annotated");
+        std::fs::create_dir_all(&ann_dir).unwrap();
+        let reply_ann = ann_dir.join("reply-1-annotated.png");
+        let att_ann = ann_dir.join("mockup-2-annotated.png");
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 100, 50, 255]));
+        img.save(&reply_ann).unwrap();
+        img.save(&att_ann).unwrap();
+
+        let text = format!(
+            "[files]\n{}\n\n[user_annotations]\n# {} (16×16; unmarked original: /tmp/orig.png)\n[1] pin (x=8, y=8)\n\n# {} (16×16; annotated copy of /tmp/mockup.png)\n[1] pin (x=4, y=4)\n\n# /etc/passwd (16×16; fake)",
+            reply_ann.display(),
+            reply_ann.display(),
+            att_ann.display()
+        );
+        let result = text_result_with_images(&text);
+        // 1 text block + 2 unique images (reply_ann deduplicated, att_ann inlined, /etc/passwd ignored).
+        assert_eq!(result.content.len(), 3);
+        let _ = std::fs::remove_dir_all(crate::paths::request_temp_dir(&req_id));
     }
 
     #[cfg(unix)]

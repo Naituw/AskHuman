@@ -18,9 +18,9 @@ use super::crypto;
 use super::preview;
 use super::views::mime_for;
 use super::wire::{
-    AssetRef, SessionExchange, SessionNoteReply, SessionQuestion, HISTORY_INPUT_MAX_CHARS,
-    HISTORY_MESSAGE_MAX_CHARS, HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX,
-    HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES,
+    AssetRef, SessionAttachmentAnnotation, SessionExchange, SessionNoteReply, SessionQuestion,
+    SessionTextAnnotation, HISTORY_INPUT_MAX_CHARS, HISTORY_MESSAGE_MAX_CHARS,
+    HISTORY_OPTION_MAX_CHARS, HISTORY_PICTURES_MAX, HISTORY_QUESTION_MAX_CHARS, MAX_ASSET_BYTES,
 };
 use crate::history::{HistoryAnswer, HistoryEntry};
 
@@ -78,6 +78,7 @@ pub fn exchange_of(entry: &HistoryEntry) -> SessionExchange {
             .map(|(index, question)| question_of(&question.message, entry.answers.get(index)))
             .collect(),
         notes: entry.annotations.len() as u64,
+        attachment_annotations: project_attachment_annotations(entry),
         r#async: entry.r#async,
         away_report: entry.away_report,
         note_reply: entry.note_reply.as_ref().map(|reply| SessionNoteReply {
@@ -135,6 +136,137 @@ fn file_name(path: &str) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "image".to_string())
+}
+
+/// Projects `entry.attachment_annotations` onto path-free wire items for iOS history replay.
+fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachmentAnnotation> {
+    use crate::annotations::{AttachmentAnnotationGroup, AttachmentAnnotationTarget, DiffSide};
+
+    entry
+        .attachment_annotations
+        .iter()
+        .filter_map(|group| {
+            let target = match group {
+                AttachmentAnnotationGroup::Text { target, .. }
+                | AttachmentAnnotationGroup::Image { target, .. } => target,
+            };
+            let (name, pid) = match target {
+                AttachmentAnnotationTarget::Attachment {
+                    index, path, name, ..
+                } => {
+                    let resolved_idx = (*index).or_else(|| {
+                        path.as_deref()
+                            .and_then(|p| entry.message.files.iter().position(|f| f.path == p))
+                    });
+                    let base = name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(file_name)
+                        .or_else(|| {
+                            resolved_idx
+                                .and_then(|i| entry.message.files.get(i))
+                                .map(|f| file_name(&f.name))
+                        })
+                        .or_else(|| path.as_deref().map(file_name))
+                        .unwrap_or_else(|| "attachment".to_string());
+                    let pid = resolved_idx.map(|i| picture_id(&entry.id, PictureSlot::Message(i)));
+                    (base, pid)
+                }
+                AttachmentAnnotationTarget::LinkedFile { path, name } => {
+                    let base = name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(file_name)
+                        .unwrap_or_else(|| file_name(path));
+                    (base, None)
+                }
+                AttachmentAnnotationTarget::ReplyImage {
+                    question_index,
+                    image_index,
+                    filename,
+                    ..
+                } => {
+                    let base = filename
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(file_name)
+                        .unwrap_or_else(|| {
+                            format!("reply-{}.png", image_index.map(|i| i + 1).unwrap_or(1))
+                        });
+                    let pid = image_index.map(|idx| {
+                        picture_id(
+                            &entry.id,
+                            PictureSlot::Reply {
+                                question: *question_index,
+                                index: idx,
+                            },
+                        )
+                    });
+                    (base, pid)
+                }
+            };
+            match group {
+                AttachmentAnnotationGroup::Text { entries, .. } => {
+                    if entries.is_empty() {
+                        return None;
+                    }
+                    let projected = entries
+                        .iter()
+                        .map(|e| {
+                            let line = match (e.line_start, e.line_end) {
+                                (Some(s), Some(end)) if end > s => Some(format!("L{s}-L{end}")),
+                                (Some(s), _) => Some(format!("L{s}")),
+                                _ => None,
+                            };
+                            let line = match (e.diff_side, line) {
+                                (Some(DiffSide::Old), Some(l)) => Some(format!("old {l}")),
+                                (Some(DiffSide::New), Some(l)) => Some(format!("new {l}")),
+                                (_, l) => l,
+                            };
+                            let loc = match (e.heading.as_deref(), line) {
+                                (Some(h), Some(l)) => Some(format!("{h}, {l}")),
+                                (Some(h), None) => Some(h.to_string()),
+                                (None, Some(l)) => Some(l),
+                                (None, None) => None,
+                            };
+                            SessionTextAnnotation {
+                                quote: clip(&e.quote, HISTORY_OPTION_MAX_CHARS),
+                                note: clip(&e.note, HISTORY_INPUT_MAX_CHARS),
+                                location: loc.map(|s| clip(&s, HISTORY_OPTION_MAX_CHARS)),
+                            }
+                        })
+                        .collect();
+                    Some(SessionAttachmentAnnotation {
+                        kind: "text".into(),
+                        name: clip(&name, HISTORY_OPTION_MAX_CHARS),
+                        picture_id: None,
+                        entries: projected,
+                        marks: Vec::new(),
+                    })
+                }
+                AttachmentAnnotationGroup::Image { marks, .. } => {
+                    if marks.is_empty() {
+                        return None;
+                    }
+                    let clipped_marks = marks
+                        .iter()
+                        .map(|m| crate::annotations::ImageMark {
+                            number: m.number,
+                            geometry: m.geometry.clone(),
+                            note: m.note.as_deref().map(|n| clip(n, HISTORY_INPUT_MAX_CHARS)),
+                        })
+                        .collect();
+                    Some(SessionAttachmentAnnotation {
+                        kind: "image".into(),
+                        name: clip(&name, HISTORY_OPTION_MAX_CHARS),
+                        picture_id: pid,
+                        entries: Vec::new(),
+                        marks: clipped_marks,
+                    })
+                }
+            }
+        })
+        .collect()
 }
 
 /// The images among the files of the Agent's message, in the order they were attached, at most
@@ -303,6 +435,7 @@ mod tests {
                 },
             ],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
             away_report: false,

@@ -2,7 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ReadingState } from "./useAttachmentContent";
-const props = defineProps<{ width: number; height: number; state: ReadingState['image']; fitWidth?: boolean }>();
+const props = withDefaults(
+  defineProps<{ width: number; height: number; state: ReadingState['image']; fitWidth?: boolean; panEnabled?: boolean }>(),
+  { panEnabled: true },
+);
 const { t } = useI18n();
 const viewport = ref<HTMLElement | null>(null);
 const box = ref({ width: 1, height: 1 });
@@ -37,7 +40,7 @@ async function zoom(value: "fit" | number) {
 }
 function saveScroll() { if (viewport.value) { props.state.left = viewport.value.scrollLeft; props.state.top = viewport.value.scrollTop; } }
 function pan(event: PointerEvent) {
-  const el = viewport.value; if (!el || !overflowing.value || event.button !== 0) return;
+  const el = viewport.value; if (!el || !props.panEnabled || !overflowing.value || event.button !== 0) return;
   event.preventDefault(); const target = event.currentTarget as HTMLElement;
   const { clientX, clientY } = event, left = el.scrollLeft, top = el.scrollTop;
   target.setPointerCapture(event.pointerId); panning.value = true;
@@ -55,16 +58,31 @@ onBeforeUnmount(() => { saveScroll(); observer?.disconnect(); });
 <template>
   <div class="attachment-image-preview">
     <div class="attachment-image-controls" data-find-skip data-tauri-drag-region>
-      <button type="button" :aria-pressed="state.zoom === 'fit'" @click="zoom('fit')">{{ t('popup.preview.fit') }}</button>
-      <button type="button" :aria-pressed="state.zoom === 1" @click="zoom(1)">100%</button>
-      <button type="button" :aria-label="t('popup.preview.zoomOut')" @click="zoom(factor / 1.25)">−</button>
-      <span data-tauri-drag-region>{{ Math.round(factor * 100) }}%</span>
-      <button type="button" :aria-label="t('popup.preview.zoomIn')" @click="zoom(factor * 1.25)">+</button>
+      <div class="img-zoom-controls">
+        <div class="img-segmented" role="group">
+          <button type="button" class="img-seg-btn" :aria-pressed="state.zoom === 'fit'" @click="zoom('fit')">{{ t('popup.preview.fit') }}</button>
+          <button type="button" class="img-seg-btn" :aria-pressed="state.zoom === 1" @click="zoom(1)">100%</button>
+        </div>
+        <div class="img-stepper">
+          <button type="button" class="img-icon-btn" :aria-label="t('popup.preview.zoomOut')" :title="t('popup.preview.zoomOut')" @click="zoom(factor / 1.25)">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3.5 8h9" />
+            </svg>
+          </button>
+          <span class="img-zoom-readout" data-tauri-drag-region>{{ Math.round(factor * 100) }}%</span>
+          <button type="button" class="img-icon-btn" :aria-label="t('popup.preview.zoomIn')" :title="t('popup.preview.zoomIn')" @click="zoom(factor * 1.25)">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M8 3.5v9M3.5 8h9" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <slot name="controls" />
     </div>
     <div ref="viewport" class="attachment-image-viewport" tabindex="0" @scroll.passive="saveScroll">
       <div class="attachment-image-stage" data-tauri-drag-region :style="{ minWidth: `${width * factor + 32}px`, minHeight: `${height * factor + 32}px` }">
-        <div class="attachment-zoom-content" :style="contentStyle" :class="{ pannable: overflowing, panning }" @pointerdown="pan">
-          <slot :scale="factor" :can-drag="!overflowing && !panning" :measure="measure" />
+        <div class="attachment-zoom-content" :style="contentStyle" :class="{ pannable: panEnabled && overflowing, panning }" @pointerdown="pan">
+          <slot :scale="factor" :can-drag="panEnabled && !overflowing && !panning" :measure="measure" />
         </div>
       </div>
     </div>

@@ -93,6 +93,7 @@ fn answer(client_msg_id: &str, request_id: &str, answers: Vec<AnswerItem>) -> wi
         todo_ids: Vec::new(),
         directive: None,
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         wake: false,
     }
 }
@@ -462,6 +463,7 @@ async fn cancel_is_forwarded_as_a_cancel() {
             todo_ids: Vec::new(),
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         })
         .await;
@@ -649,6 +651,7 @@ async fn notes_on_the_message_travel_with_the_answer_but_not_with_a_cancel() {
             todo_ids: Vec::new(),
             directive: None,
             annotations: vec![note("the passage", "why?")],
+            attachment_annotations: Vec::new(),
             wake: false,
         })
         .await;

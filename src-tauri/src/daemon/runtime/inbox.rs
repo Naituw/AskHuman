@@ -1204,6 +1204,7 @@ pub(super) async fn handle_popup_host_version<R, W>(
                 answers,
                 directive,
                 annotations,
+                attachment_annotations,
                 wake,
             } => {
                 let entry = state.popup_inbox.lock().unwrap().get(&request_id);
@@ -1224,6 +1225,7 @@ pub(super) async fn handle_popup_host_version<R, W>(
                                 answers,
                                 source_channel_id: "popup".into(),
                                 annotations,
+                                attachment_annotations,
                                 interjections: Vec::new(),
                             },
                             directive,

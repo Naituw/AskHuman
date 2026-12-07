@@ -206,6 +206,7 @@ fn auto_reply_history_entry(
             files: Vec::new(),
         }],
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         draft: None,
         r#async: task.r#async,
         away_report: false,
@@ -310,6 +311,7 @@ mod tests {
             }],
             source_channel_id: "popup".to_string(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         }
     }

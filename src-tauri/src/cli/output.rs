@@ -4,7 +4,7 @@
 //! 共用同一常量，保证「AI 看到的实际输出」与 help 文档一致；仅**值文案**（取消/未作答/确认继续）
 //! 仍随界面语言本地化。结构（分组顺序/`# Qn`/`---`）不随语言变化。
 
-use crate::annotations::{self, UserAnnotation};
+use crate::annotations::{self, AttachmentAnnotationGroup, UserAnnotation};
 use crate::i18n::{tr, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
 use serde::Serialize;
@@ -124,14 +124,26 @@ fn unanswered_output(lang: Lang) -> String {
 ///   全部未答 → 仅输出一次取消提示。
 /// - 附注（spec message-annotations D7）：单题接在其余区块之后；多题放在最后一题之后，用 `---`
 ///   隔开、不带 `# Qn`；回答全空而有附注时只输出附注区块（既不是「未作答」，也不是「取消」）。
+#[cfg(test)]
 pub fn aggregate_output(
     lang: Lang,
     answers: &[RenderedAnswer],
     annotations: &[UserAnnotation],
     interjections: &[Interjection],
 ) -> String {
+    aggregate_output_with_attachments(lang, answers, annotations, &[], interjections)
+}
+
+/// Aggregates the Send output including both message and attachment/image annotations.
+pub fn aggregate_output_with_attachments(
+    lang: Lang,
+    answers: &[RenderedAnswer],
+    annotations: &[UserAnnotation],
+    attachment_annotations: &[AttachmentAnnotationGroup],
+    interjections: &[Interjection],
+) -> String {
     let extras = [
-        annotations::render_block(annotations),
+        annotations::render_combined_block(annotations, attachment_annotations),
         interjection_block(interjections),
     ]
     .into_iter()
@@ -293,7 +305,9 @@ pub enum WhatsNextReply {
 pub fn whats_next_reply(request: &AskRequest, result: &ChannelResult) -> WhatsNextReply {
     let reply = whats_next_task_or_end(request, result);
     let has_notes = result.action == ChannelAction::Send
-        && (!result.annotations.is_empty() || !result.interjections.is_empty());
+        && (!result.annotations.is_empty()
+            || !result.attachment_annotations.is_empty()
+            || !result.interjections.is_empty());
     let has_attachments = result.action == ChannelAction::Send
         && result
             .answers
@@ -376,6 +390,18 @@ pub fn whats_next_output(
     interjections: &[Interjection],
     lang: Lang,
 ) -> String {
+    whats_next_output_with_attachments(reply, file_paths, annotations, &[], interjections, lang)
+}
+
+/// Renders whats-next stdout including both message and attachment/image annotations.
+pub fn whats_next_output_with_attachments(
+    reply: &WhatsNextReply,
+    file_paths: &[String],
+    annotations: &[UserAnnotation],
+    attachment_annotations: &[AttachmentAnnotationGroup],
+    interjections: &[Interjection],
+    lang: Lang,
+) -> String {
     let base = match reply {
         WhatsNextReply::Task(text) => format!("{}\n{}", MARKER_USER_INPUT, text),
         WhatsNextReply::Suggested {
@@ -393,7 +419,7 @@ pub fn whats_next_output(
     if !file_paths.is_empty() {
         sections.push(format!("{}\n{}", MARKER_FILES, file_paths.join("\n")));
     }
-    let notes = annotations::render_block(annotations);
+    let notes = annotations::render_combined_block(annotations, attachment_annotations);
     if !notes.is_empty() {
         sections.push(notes);
     }
@@ -411,6 +437,23 @@ pub fn render_json(
     image_paths_per_q: &[Vec<String>],
     lang: Lang,
 ) -> String {
+    render_json_with_attachments(
+        request,
+        result,
+        image_paths_per_q,
+        &result.attachment_annotations,
+        lang,
+    )
+}
+
+/// Structured JSON output with materialized attachment/image annotations.
+pub fn render_json_with_attachments(
+    request: &AskRequest,
+    result: &ChannelResult,
+    image_paths_per_q: &[Vec<String>],
+    attachment_annotations: &[AttachmentAnnotationGroup],
+    lang: Lang,
+) -> String {
     #[derive(Serialize)]
     struct JsonOutput<'a> {
         action: &'static str,
@@ -426,6 +469,9 @@ pub fn render_json(
         /// notes alone make an `answer` without `answers`.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         user_annotations: Vec<UserAnnotation>,
+        /// Materialized attachment and image annotations (spec `attachment-annotations` §5.3).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        attachment_annotations: Vec<serde_json::Value>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         user_interjections: Vec<JsonInterjection<'a>>,
     }
@@ -515,6 +561,12 @@ pub fn render_json(
         ChannelAction::Send => result.annotations.clone(),
         ChannelAction::Cancel => Vec::new(),
     };
+    let attachment_annotations = match result.action {
+        ChannelAction::Send => {
+            annotations::render_json_attachment_annotations(attachment_annotations)
+        }
+        ChannelAction::Cancel => Vec::new(),
+    };
     let user_interjections = if result.action == ChannelAction::Send {
         result
             .interjections
@@ -540,6 +592,7 @@ pub fn render_json(
         status,
         answers,
         user_annotations,
+        attachment_annotations,
         user_interjections,
     };
     serde_json::to_string_pretty(&out).unwrap_or_default()
@@ -768,6 +821,7 @@ mod tests {
             answers: vec![answered(&["production"], None, &[])],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let json = render_json(&request, &result, &[vec![]], Lang::En);
@@ -796,6 +850,7 @@ mod tests {
             ],
             source_channel_id: "slack".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
@@ -822,6 +877,7 @@ mod tests {
             answers: vec![picked.clone()],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let v: serde_json::Value =
@@ -852,6 +908,7 @@ mod tests {
             answers: vec![answered(&[], Some("note"), &["/tmp/b.md"])],
             source_channel_id: "telegram".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
@@ -896,6 +953,7 @@ mod tests {
             answers: vec![answered(selected, input, &[])],
             source_channel_id: "popup".into(),
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         }
     }
@@ -1169,6 +1227,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations: notes.to_vec(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let v: serde_json::Value = serde_json::from_str(&render_json(
@@ -1214,6 +1273,7 @@ mod tests {
             answers: vec![QuestionAnswer::default()],
             source_channel_id: "popup".into(),
             annotations: two_notes(),
+            attachment_annotations: Vec::new(),
             interjections: Vec::new(),
         };
         let v: serde_json::Value =

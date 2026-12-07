@@ -234,6 +234,7 @@ fn submit(client_msg_id: &str, request_id: &str, items: Vec<AnswerItem>) -> wire
         todo_ids: Vec::new(),
         directive: None,
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         wake: false,
     }
 }

@@ -24,6 +24,22 @@ struct HistoryDetailScreen: View {
     }
     private var isMaxMode: Bool { entry.request.sessionInfo?.maxMode == true }
 
+    private var readonlyMarksByAssetId: [String: [ImageMark]] {
+        var map: [String: [ImageMark]] = [:]
+        for group in exchange?.attachmentAnnotations ?? [] where group.kind == "image" {
+            if let pid = group.pictureId, !group.marks.isEmpty {
+                map[pid] = group.marks
+            }
+        }
+        for group in entry.attachmentAnnotations {
+            if case let .image(target, marks, _, _, _, _, _, _) = group, !marks.isEmpty,
+               case let .attachment(_, _, assetId?, _) = target {
+                map[assetId] = marks
+            }
+        }
+        return map
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -42,7 +58,12 @@ struct HistoryDetailScreen: View {
         .navigationTitle(entry.request.agent.label)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: entry.id) { exchange = await store.historyExchange(for: entry) }
-        .historyPictureOpening(macId: entry.macId, pictures: HistoryPictures(exchange).all, tapped: $tapped)
+        .historyPictureOpening(
+            macId: entry.macId,
+            pictures: HistoryPictures(exchange).all,
+            readonlyMarksByAssetId: readonlyMarksByAssetId,
+            tapped: $tapped
+        )
         .sheet(isPresented: $showSessionInfo) {
             SessionInfoSheet(detail: SessionInfoDetail(entry: entry))
         }
@@ -150,10 +171,16 @@ struct HistoryDetailScreen: View {
         } else {
             questionCards(ask, pictures: pictures)
         }
-        // What was written on the message, as it went with the answer (docs/specs/message-annotations.md D23).
-        if !entry.annotations.isEmpty {
+        // Message and attachment/image annotations (docs/specs/message-annotations.md D23 & attachment-annotations.md P4).
+        let remoteGroups = exchange?.attachmentAnnotations ?? []
+        let localGroups = entry.attachmentAnnotations
+        let attachmentCount = localGroups.isEmpty
+            ? remoteGroups.reduce(0) { $0 + ($1.kind == "text" ? $1.entries.count : $1.marks.count) }
+            : localGroups.reduce(0) { $0 + $1.itemCount }
+        let totalNotes = entry.annotations.count + attachmentCount
+        if totalNotes > 0 {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Annotations · \(entry.annotations.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Annotations · \(totalNotes)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(Array(entry.annotations.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .top, spacing: 12) {
                         AnnotationNumber(number: index + 1)
@@ -162,6 +189,83 @@ struct HistoryDetailScreen: View {
                             Text(verbatim: item.note).font(.body).textSelection(.enabled)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if !localGroups.isEmpty {
+                    ForEach(Array(localGroups.enumerated()), id: \.offset) { _, group in
+                        Divider()
+                        Text(verbatim: group.target.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        switch group {
+                        case let .text(_, entries):
+                            ForEach(Array(entries.enumerated()), id: \.offset) { ei, item in
+                                HStack(alignment: .top, spacing: 12) {
+                                    AnnotationNumber(number: ei + 1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(verbatim: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                        Text(verbatim: item.note).font(.body).textSelection(.enabled)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        case let .image(_, marks, _, _, _, _, _, _):
+                            ForEach(marks, id: \.number) { mark in
+                                HStack(alignment: .top, spacing: 12) {
+                                    Text("\(mark.number)")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mark.geometry.kindName.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                        if let note = mark.note, !note.isEmpty {
+                                            Text(verbatim: note).font(.body).textSelection(.enabled)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                    }
+                } else if !remoteGroups.isEmpty {
+                    ForEach(Array(remoteGroups.enumerated()), id: \.offset) { _, group in
+                        Divider()
+                        Text(verbatim: group.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if group.kind == "text" {
+                            ForEach(Array(group.entries.enumerated()), id: \.offset) { ei, item in
+                                HStack(alignment: .top, spacing: 12) {
+                                    AnnotationNumber(number: ei + 1)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        if let loc = item.location {
+                                            Text(verbatim: loc).font(.caption.monospaced()).foregroundStyle(.purple)
+                                        }
+                                        Text(verbatim: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                        Text(verbatim: item.note).font(.body).textSelection(.enabled)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        } else {
+                            ForEach(group.marks, id: \.number) { mark in
+                                HStack(alignment: .top, spacing: 12) {
+                                    Text("\(mark.number)")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mark.geometry.kindName.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                        if let note = mark.note, !note.isEmpty {
+                                            Text(verbatim: note).font(.body).textSelection(.enabled)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
                     }
                 }
             }

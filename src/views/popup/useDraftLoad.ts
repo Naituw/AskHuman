@@ -7,7 +7,7 @@
 // they typed, so the sidebar's "draft" mark and the close confirmation need no special case.
 import { nextTick, ref, type Ref } from "vue";
 import { popupDraftClaim } from "../../lib/ipc";
-import type { DraftLoad, ImageAttachment, UserAnnotation } from "../../lib/types";
+import type { AttachmentAnnotationGroup, DraftLoad, ImageAttachment, UserAnnotation } from "../../lib/types";
 import { fileName } from "./dropFeedback";
 
 export interface DraftLoadDeps {
@@ -19,6 +19,8 @@ export interface DraftLoadDeps {
   replyFilesByQ: Ref<{ path: string; name: string }[][]>;
   /** Hand the notes to the annotation layer; it places them by their quotes. Returns how many it took. */
   restoreNotes: (notes: ReadonlyArray<UserAnnotation>) => number;
+  /** Restore saved attachment/image annotations when the card still has none. */
+  restoreAttachmentAnnotations?: (groups: ReadonlyArray<AttachmentAnnotationGroup>) => number;
   /** Make a question's text box fit what it now holds. */
   growInput: (index: number) => void;
 }
@@ -49,6 +51,9 @@ export function useDraftLoad(deps: DraftLoadDeps) {
       }
     });
     if (draft.annotations.length > 0) deps.restoreNotes(draft.annotations);
+    if (draft.attachmentAnnotations?.length) {
+      deps.restoreAttachmentAnnotations?.(draft.attachmentAnnotations);
+    }
     draftNotice.value = { missingImages: draft.missingImages };
     void nextTick(() => {
       draft.answers.forEach((answer, index) => {

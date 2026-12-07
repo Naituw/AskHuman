@@ -160,6 +160,19 @@ export function useAttachments(deps: {
     if (isReplyPreview.value && preview.previewOpen.value && reply.questionIndex.value === qIndex && reply.index.value === index) stopPreview();
     else if (reply.select(qIndex, index)) showDirect("reply");
   }
+  /** Non-toggling opener used when jumping from the unified annotations drawer. */
+  function openAttachment(index: number) {
+    if (index >= 0 && index < attachments.value.length) {
+      focusedFile.value = index;
+      showDirect(index);
+    }
+  }
+  function openLinkedFile(path: string) {
+    linked.activate(path, { detail: 1, metaKey: false, ctrlKey: false }, false);
+  }
+  function openReplyImage(qIndex: number, index: number) {
+    if (reply.select(qIndex, index)) showDirect("reply");
+  }
   function openFile(file: FileAttachment) {
     if (deps.remote?.value) return;
     openPath(file.path).catch(() => {});
@@ -365,7 +378,7 @@ export function useAttachments(deps: {
     ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
     fileAt, isLinkedPreview: linked.isLinkedPreview, canGoBack: linked.canGoBack, goBack: linked.goBack,
     activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths: linked.activePaths,
-    isReplyPreview, selectReplyImage, replyPreviewQuestion: reply.questionIndex,
+    isReplyPreview, selectReplyImage, openAttachment, openLinkedFile, openReplyImage, replyPreviewQuestion: reply.questionIndex,
     selectedReplyImage: computed(() => isReplyPreview.value && preview.previewOpen.value ? reply.index.value : null),
     previewName: computed(() => activeBlock.value?.title ?? (isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name)),
     previewCount: computed(() => isReplyPreview.value ? reply.items.value.length : attachments.value.length),

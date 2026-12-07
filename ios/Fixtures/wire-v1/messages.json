@@ -11,6 +11,7 @@
     {"type": "pair.reject", "body": {"reason": "rejected"}},
     {"type": "pair.accept", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true}}},
     {"type": "pair.accept", "name": "annotations", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "annotations": true}}},
+    {"type": "pair.accept", "name": "attachment-annotations", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "annotations": true, "attachmentAnnotations": true}}},
     {"type": "pair.done", "name": "min", "body": {"name": "Wutian iPhone"}},
     {"type": "pair.done", "name": "full", "body": {"name": "Wutian iPhone", "handle": "v1.AAAA", "env": "sandbox", "expiresAt": 1808000000}},
 
@@ -165,6 +166,16 @@
     {"type": "answer.submit", "name": "annotations", "body": {"clientMsgId": "c6", "requestId": "req5", "action": "send", "answers": [{"q": 0, "sel": [0], "images": [], "files": []}], "annotations": [
       {"quote": "Migrate users first", "note": "Why not orders first? \u4e3a\u4ec0\u4e48\u4e0d\u5148\u8fc1\u79fb orders\uff1f"},
       {"quote": "then orders", "note": "Needs a rollback plan."}
+    ]}},
+    {"type": "answer.submit", "name": "attachment-annotations", "body": {"clientMsgId": "c7", "requestId": "req1", "action": "send", "answers": [{"q": 0, "sel": [], "images": ["u1"], "files": []}], "attachmentAnnotations": [
+      {"kind": "text", "target": {"kind": "attachment", "assetId": "a2", "name": "log.txt"}, "entries": [
+        {"quote": "default timeout 60s", "note": "Lower to 30s", "viewMode": "raw", "lineStart": 42, "lineEnd": 45}
+      ]},
+      {"kind": "image", "target": {"kind": "replyImage", "questionIndex": 0, "uploadId": "u1", "filename": "shot.png"}, "marks": [
+        {"number": 1, "geometry": {"kind": "box", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.25}, "note": "Align button"},
+        {"number": 2, "geometry": {"kind": "arrow", "x1": 0.5, "y1": 0.6, "x2": 0.8, "y2": 0.4}, "note": "Move here"},
+        {"number": 3, "geometry": {"kind": "pin", "x": 0.75, "y": 0.8}}
+      ]}
     ]}},
     {"type": "answer.ack", "name": "min", "body": {"clientMsgId": "c1", "requestId": "req1", "status": "accepted"}},
     {"type": "answer.ack", "name": "full", "body": {"clientMsgId": "c1", "requestId": "req1", "status": "invalid", "reason": "question 1 needs an answer"}},

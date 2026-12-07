@@ -201,7 +201,17 @@ private struct SessionExchangeCard: View {
         .onTapGesture { toggle() }
         .modifier(CardSpeech(segmented: segmented, label: spoken, expanded: expanded, toggle: toggle))
         .accessibilityIdentifier("session-exchange")
-        .historyPictureOpening(macId: macId, pictures: pictures.all, tapped: $tapped)
+        .historyPictureOpening(
+            macId: macId,
+            pictures: pictures.all,
+            readonlyMarksByAssetId: Dictionary(
+                uniqueKeysWithValues: exchange.attachmentAnnotations.compactMap { group in
+                    guard group.kind == "image", let pid = group.pictureId, !group.marks.isEmpty else { return nil }
+                    return (pid, group.marks)
+                }
+            ),
+            tapped: $tapped
+        )
     }
 
     private func toggle() {
@@ -399,9 +409,13 @@ private struct SessionExchangeCard: View {
     private func extras(_ pictures: HistoryPictures) -> some View {
         let shown = UInt64(pictures.message.count)
         let unshown = exchange.attachments > shown ? exchange.attachments - shown : 0
+        let attNotes = exchange.attachmentAnnotations.reduce(0) { acc, group in
+            acc + (group.kind == "text" ? group.entries.count : group.marks.count)
+        }
+        let totalNotes = Int(exchange.notes) + attNotes
         let parts = [
             unshown > 0 ? String(localized: "\(Int(unshown)) attachments") : nil,
-            exchange.notes > 0 ? String(localized: "\(Int(exchange.notes)) annotations") : nil,
+            totalNotes > 0 ? String(localized: "\(totalNotes) annotations") : nil,
         ].compactMap { $0 }
         if !parts.isEmpty {
             Text(verbatim: parts.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)

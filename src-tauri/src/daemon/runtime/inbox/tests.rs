@@ -971,6 +971,7 @@ async fn focused_note_refreshes_the_mode_and_returns_exact_rejection_codes() {
         }],
         directive: None,
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         wake: false,
     };
     for (mode, expected) in [
@@ -1099,6 +1100,7 @@ async fn fragmented_answer(external_terminal: bool) {
         }],
         directive: None,
         annotations: Vec::new(),
+        attachment_annotations: Vec::new(),
         wake: false,
     };
     let mut bytes = serde_json::to_vec(&answer).unwrap();
@@ -1161,6 +1163,7 @@ async fn fragmented_answer(external_terminal: bool) {
             }],
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         },
     )

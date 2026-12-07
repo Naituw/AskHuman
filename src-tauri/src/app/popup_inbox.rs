@@ -916,6 +916,7 @@ mod tests {
             answers: vec![],
             directive: None,
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             wake: false,
         }
     }

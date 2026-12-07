@@ -336,6 +336,27 @@ export default {
       listTitle: "Annotations · {n}",
       listHint: "Sent to the Agent with your answer",
       unlocated: "Original text not found",
+      groupMessage: "Message",
+      cancel: "Cancel",
+    },
+    imageAnnotate: {
+      toolbar: "Image annotation tools",
+      tool: {
+        browse: "Browse",
+        box: "Box",
+        arrow: "Arrow",
+        pin: "Pin",
+      },
+      kind: {
+        box: "Box",
+        arrow: "Arrow",
+        pin: "Pin",
+      },
+      undo: "Undo",
+      undoShortcut: "Undo (⌘Z)",
+      notePlaceholder: "Optional note (Enter to save)…",
+      done: "Done",
+      noNote: "No note (marked on image)",
     },
     // The footer's "Quick reply" menu and the armed directive bar (docs/specs/special-replies.md D19–D21).
     quickReply: {
