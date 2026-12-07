@@ -159,15 +159,13 @@ private struct CodeBlock: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topTrailing) { BlockCopyButton(label: Text("Copy code")) { text } }
             VStack(alignment: .leading, spacing: 6) {
-                BlockBar(title: language ?? "", copyLabel: Text("Copy code"), copy: { text }, expand: {
+                BlockBar(title: language ?? "", isMonospaceTitle: true, copyLabel: Text("Copy code"), copy: { text }, expand: {
                     expand(WideBlockItem(.code(language: language, text: text, initialWrap: wrapped)))
                 }) {
                     Button { wrapped.toggle() } label: {
-                        Text("Wrap")
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(wrapped ? Color(.tertiarySystemFill) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                        Label("Wrap", systemImage: "arrow.turn.down.left")
                     }
+                    .modifier(BlockBarIconButton(active: wrapped))
                     .accessibilityAddTraits(wrapped ? .isSelected : [])
                 }
                 if wrapped {
@@ -185,24 +183,51 @@ private struct CodeBlock: View {
 
 private struct BlockBar<Mode: View>: View {
     let title: String
+    var isMonospaceTitle = false
     let copyLabel: Text
     let copy: () -> String
     let expand: () -> Void
     @ViewBuilder let mode: () -> Mode
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(verbatim: title).lineLimit(1)
-            Spacer(minLength: 2)
+        HStack(spacing: 4) {
+            Text(verbatim: title)
+                .font(isMonospaceTitle ? .system(.caption, design: .monospaced).weight(.medium) : .caption.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+            Spacer(minLength: 4)
             mode()
             Button(action: expand) { Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right") }
+                .modifier(BlockBarIconButton())
             BlockCopyButton(label: copyLabel, text: copy)
         }
-        .labelStyle(.iconOnly)
-        .font(.caption)
         .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
-        .frame(minHeight: 28)
+        .frame(minHeight: 32)
+    }
+}
+
+private struct BlockBarIconButton: ViewModifier {
+    var active = false
+    var tint: Color = .accentColor
+
+    func body(content: Content) -> some View {
+        content
+            .labelStyle(.iconOnly)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(active ? tint : .secondary)
+            .frame(width: 28, height: 28)
+            .background(
+                active ? tint.opacity(0.16) : .clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(tint.opacity(0.32), lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
     }
 }
 
@@ -216,10 +241,9 @@ private struct BlockCopyButton: View {
             UIPasteboard.general.string = text()
             copied = true
         } label: {
-            Label { label } icon: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }.labelStyle(.iconOnly)
+            Label { label } icon: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
         }
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
+        .modifier(BlockBarIconButton(active: copied, tint: .green))
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))
@@ -264,8 +288,12 @@ private struct MarkdownTableView: View {
             )))
         }) {
             if !table.rows.isEmpty {
-                Button(card ? String(localized: "Table") : String(localized: "Card")) { card.toggle() }
-                    .accessibilityAddTraits(card ? .isSelected : [])
+                // Keep the Cards symbol constant so the active highlight always matches Card mode.
+                Button { card.toggle() } label: {
+                    Label(card ? String(localized: "Table") : String(localized: "Card"), systemImage: "rectangle.grid.1x2")
+                }
+                .modifier(BlockBarIconButton(active: card))
+                .accessibilityAddTraits(card ? .isSelected : [])
             }
         }
         .padding(.horizontal, 8)

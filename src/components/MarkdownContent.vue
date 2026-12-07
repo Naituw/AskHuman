@@ -18,7 +18,13 @@ import {
 import { clearAtomicFindText, setAtomicFindText } from "../lib/findInDom";
 import { handleMarkdownLinkClick } from "../lib/markdownLinks";
 import { handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
-import { enhanceWideBlocks, expandButton } from "../lib/inlineWideBlocks";
+import {
+  copyBlockButton,
+  enhanceWideBlocks,
+  expandButton,
+  observeStickyBlock,
+  setBlockButtonIcon,
+} from "../lib/inlineWideBlocks";
 import { loadMermaidAdapter } from "../lib/mermaidLoader";
 import { localImageCreateScope, localImagePrepare, localImageReleaseScope, openPath } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -300,7 +306,7 @@ function makeStatus(
 
 function makeToggle(wrapper: HTMLElement): HTMLButtonElement {
   const button = document.createElement("button");
-  button.className = "mermaid-source-toggle";
+  button.className = "blk-btn mermaid-source-toggle";
   button.type = "button";
   button.setAttribute("data-find-skip", "");
   wrapper.appendChild(button);
@@ -346,27 +352,42 @@ function installDiagram(
     makeResponsiveDiagram(canvas, shell, iframe, document, fontSize),
   );
 
-  const tools = window.document.createElement("div");
-  tools.className = "mermaid-tools";
-  tools.setAttribute("data-find-skip", "");
-  wrapper.append(tools);
-  const toggle = makeToggle(tools);
+  const bar = window.document.createElement("div");
+  bar.className = "blk-bar";
+  bar.setAttribute("data-find-skip", "");
+  const caption = window.document.createElement("span");
+  caption.className = "blk-caption";
+  caption.textContent = t("common.wideBlock.mermaidTitle");
+  const actions = window.document.createElement("span");
+  actions.className = "blk-actions";
+  const toggle = makeToggle(actions);
   const activate = panel?.activateBlock;
   if (activate) {
-    tools.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
+    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
       id: wrapper.dataset.blockId!, kind: "mermaid", title: t("common.wideBlock.mermaidTitle"),
       language: "mermaid", text: pre.querySelector("code")!.textContent!,
     }, opener)));
   }
+  actions.append(
+    copyBlockButton(t, t("common.copyCode"), () => pre.querySelector("code")?.textContent ?? "", diagramCleanups),
+  );
+  bar.append(caption, actions);
+  wrapper.prepend(bar);
+  diagramCleanups.push(observeStickyBlock(wrapper));
+  diagramCleanups.push(() => {
+    bar.remove();
+    wrapper.classList.remove("has-bar");
+  });
   let showingSource = false;
   const syncMode = (notify = true): void => {
     const modeBeforeHeight = rootHeight();
     pre.hidden = !showingSource;
     canvas.hidden = showingSource;
-    toggle.textContent = showingSource
+    const toggleText = showingSource
       ? t("common.mermaid.showDiagram")
       : t("common.mermaid.showSource");
-    toggle.title = toggle.textContent;
+    // Keep the source icon constant so aria-pressed="true" unambiguously highlights Source mode.
+    setBlockButtonIcon(toggle, "source", toggleText);
     toggle.setAttribute("aria-pressed", String(showingSource));
     if (showingSource) {
       wrapper.removeAttribute("data-find-atomic");
@@ -387,7 +408,7 @@ function installDiagram(
   });
 
   wrapper.classList.remove("mermaid-loading", "mermaid-error");
-  wrapper.classList.add("mermaid-rendered");
+  wrapper.classList.add("mermaid-rendered", "has-bar");
   wrapper.removeAttribute("data-mermaid-pending");
   wrapper.setAttribute("role", "group");
   wrapper.setAttribute("aria-label", diagramLabel(document));

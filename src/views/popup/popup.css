@@ -850,10 +850,18 @@
   overflow-y: auto;
   /* 切题滑动时面板水平位移会超出宽度，裁剪掉以免出现横向滚动条 */
   overflow-x: hidden;
-  padding: var(--space-4) var(--space-4) var(--space-3);
+  /* Keep padding-top at 0 so WebKit sticky headers (.blk-bar) sit flush with the navbar;
+     initial top breathing room is provided by ::before below. */
+  padding: 0 var(--space-4) var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+.content::before {
+  content: "";
+  flex: 0 0 calc(var(--space-4) - var(--space-3));
+  width: 100%;
+  height: calc(var(--space-4) - var(--space-3));
 }
 
 /* Request-scoped find occupies a temporary row below its pane toolbar. */
@@ -1768,6 +1776,10 @@ mark.popup-find-hit-current,
   justify-content: flex-start;
   row-gap: var(--space-3);
   column-gap: var(--space-2);
+}
+.content.ng-flat::before {
+  flex: 0 0 100%;
+  height: calc(var(--space-4) - var(--space-3));
 }
 .content.ng-flat > * {
   flex: 0 0 100%;

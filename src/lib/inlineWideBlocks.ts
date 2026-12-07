@@ -3,13 +3,75 @@ import { isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } fro
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type ActivateBlock = (payload: InlineBlockPayload, opener: HTMLButtonElement) => void;
 
-function button(label: string, action: () => void, accessibleLabel = label): HTMLButtonElement {
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export type BlockIconName =
+  | "wrap"
+  | "cards"
+  | "expand"
+  | "copy"
+  | "check"
+  | "alert"
+  | "source";
+
+const ICON_PATHS: Record<BlockIconName, { strokeWidth?: string; markup: string }> = {
+  // Lucide-style 24x24 stroke icons matching the desktop popup toolbar.
+  wrap: {
+    markup:
+      '<path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="m16 16-2 2 2 2"/><path d="M3 18h7"/>',
+  },
+  cards: {
+    markup:
+      '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/>',
+  },
+  expand: {
+    markup:
+      '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>',
+  },
+  copy: {
+    markup:
+      '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  },
+  check: {
+    strokeWidth: "2.1",
+    markup: '<path d="M20 6 9 17l-5-5"/>',
+  },
+  alert: {
+    strokeWidth: "1.9",
+    markup: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  },
+  source: {
+    markup: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  },
+};
+
+export function blockIconSvg(name: BlockIconName): SVGSVGElement {
+  const spec = ICON_PATHS[name];
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "blk-ico");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", spec.strokeWidth ?? "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.dataset.icon = name;
+  svg.innerHTML = spec.markup;
+  return svg;
+}
+
+export function setBlockButtonIcon(target: HTMLButtonElement, name: BlockIconName, accessibleLabel: string): void {
+  target.replaceChildren(blockIconSvg(name));
+  target.title = accessibleLabel;
+  target.setAttribute("aria-label", accessibleLabel);
+}
+
+function iconButton(icon: BlockIconName, accessibleLabel: string, action: () => void): HTMLButtonElement {
   const result = document.createElement("button");
   result.type = "button";
   result.className = "blk-btn";
-  result.textContent = label;
-  result.title = accessibleLabel;
-  result.setAttribute("aria-label", accessibleLabel);
+  setBlockButtonIcon(result, icon, accessibleLabel);
   result.addEventListener("click", event => {
     event.stopPropagation();
     action();
@@ -18,35 +80,67 @@ function button(label: string, action: () => void, accessibleLabel = label): HTM
 }
 
 export function expandButton(block: HTMLElement, label: string, activate: (opener: HTMLButtonElement) => void): HTMLButtonElement {
-  const expand = button("⤢", () => activate(expand), label);
+  const expand = iconButton("expand", label, () => activate(expand));
   expand.classList.add("blk-expand");
   expand.setAttribute("aria-expanded", String(block.classList.contains("is-active")));
   expand.setAttribute("data-find-skip", "");
   return expand;
 }
 
-function copyButton(t: Translate, description: string, text: () => string, cleanups: Array<() => void>) {
-  const label = t("common.wideBlock.copy");
+export function copyBlockButton(
+  t: Translate,
+  description: string,
+  text: () => string,
+  cleanups: Array<() => void>,
+): HTMLButtonElement {
   let timer = 0;
   let disposed = false;
-  const copy = button(label, () => {
+  const copy = iconButton("copy", description, () => {
     void navigator.clipboard.writeText(text()).then(
-      () => feedback(t("common.copied")),
-      () => feedback(t("common.wideBlock.copyFailed")),
+      () => feedback("check", "is-copied", t("common.copied")),
+      () => feedback("alert", "is-copy-failed", t("common.wideBlock.copyFailed")),
     );
-  }, description);
-  function feedback(message: string) {
+  });
+  copy.classList.add("blk-copy");
+  function feedback(icon: BlockIconName, stateClass: string, message: string) {
     if (disposed) return;
     window.clearTimeout(timer);
-    copy.textContent = message;
-    copy.setAttribute("aria-label", message);
+    copy.classList.remove("is-copied", "is-copy-failed");
+    copy.classList.add(stateClass);
+    setBlockButtonIcon(copy, icon, message);
     timer = window.setTimeout(() => {
-      copy.textContent = label;
-      copy.setAttribute("aria-label", description);
+      copy.classList.remove("is-copied", "is-copy-failed");
+      setBlockButtonIcon(copy, "copy", description);
     }, 1500);
   }
   cleanups.push(() => { disposed = true; window.clearTimeout(timer); });
   return copy;
+}
+
+/** Attach a sticky-state sentinel to a block with a `.blk-bar` so stuck headers square their top corners. */
+export function observeStickyBlock(block: HTMLElement): () => void {
+  const sentinel = document.createElement("span");
+  sentinel.className = "blk-sentinel";
+  sentinel.setAttribute("aria-hidden", "true");
+  sentinel.setAttribute("data-find-skip", "");
+  block.prepend(sentinel);
+  const scroller = findScrollContainer(block);
+  let observer: IntersectionObserver | undefined;
+  if (scroller && typeof IntersectionObserver !== "undefined") {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const rootTop = entry.rootBounds?.top ?? scroller.getBoundingClientRect().top;
+        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
+        block.classList.toggle("is-stuck", stuck);
+      }
+    }, { root: scroller, threshold: 0 });
+    observer.observe(sentinel);
+  }
+  return () => {
+    observer?.disconnect();
+    sentinel.remove();
+    block.classList.remove("is-stuck");
+  };
 }
 
 export function hasStickyFirstColumn(table: HTMLTableElement, width: number, tableWidth = table.scrollWidth): boolean {
@@ -75,6 +169,14 @@ function measureBlocks(measurements: Iterable<Measurement>) {
   for (const update of updates) update();
 }
 
+function findScrollContainer(element: HTMLElement): HTMLElement | null {
+  for (let current = element.parentElement; current; current = current.parentElement) {
+    const overflowY = getComputedStyle(current).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") return current;
+  }
+  return null;
+}
+
 /** Attach controls to renderer-owned blocks. The content nodes also belong to find and annotations. */
 export function enhanceWideBlocks(root: HTMLElement, options: {
   t: Translate;
@@ -83,6 +185,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   const { t, activateBlock } = options;
   const blocks = root.querySelectorAll<HTMLElement>(".code-block, .table-block");
   const measurements = new Map<Element, Measurement>();
+  const sentinels = new Map<Element, HTMLElement>();
   const cleanups: Array<() => void> = [];
   function measureChange(change: () => void, alwaysAnnounce = false) {
     const before = root.getBoundingClientRect().height;
@@ -121,6 +224,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     }
 
     let bar: HTMLElement | undefined;
+    let sentinel: HTMLElement | undefined;
     function makeBar() {
       const bar = document.createElement("div");
       bar.className = "blk-bar";
@@ -135,11 +239,15 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
           if (!table) return t("common.wideBlock.wrap");
           return t(enabled ? "common.wideBlock.tableView" : "common.wideBlock.cardView");
         };
-        const toggle = button(toggleLabel(), () => {
+        // Keep the button icon tied to the toggled mode (wrap for code, cards for table) so
+        // aria-pressed="true" always highlights the icon of the mode that is currently active.
+        const toggleIcon: BlockIconName = table ? "cards" : "wrap";
+        const toggle = iconButton(toggleIcon, toggleLabel(), () => {
           measureChange(() => {
             enabled = !enabled;
-            toggle.textContent = toggle.title = toggleLabel();
-            toggle.setAttribute("aria-label", toggle.title);
+            const nextLabel = toggleLabel();
+            toggle.title = nextLabel;
+            toggle.setAttribute("aria-label", nextLabel);
             toggle.setAttribute("aria-pressed", String(enabled));
             measureBlocks([measurement]);
           }, true);
@@ -150,9 +258,15 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       if (activateBlock) actions.append(expandButton(block, t("common.wideBlock.expand"), opener => activateBlock(payload(), opener)));
 
       const copyDescription = t(table ? "common.wideBlock.copyTable" : "common.copyCode");
-      actions.append(copyButton(t, copyDescription, text, cleanups));
+      actions.append(copyBlockButton(t, copyDescription, text, cleanups));
       bar.append(caption, actions);
-      block.prepend(bar);
+      sentinel = document.createElement("span");
+      sentinel.className = "blk-sentinel";
+      sentinel.setAttribute("aria-hidden", "true");
+      sentinel.setAttribute("data-find-skip", "");
+      sentinels.set(sentinel, block);
+      stickyObserver?.observe(sentinel);
+      block.prepend(sentinel, bar);
       return bar;
     }
 
@@ -187,9 +301,26 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     scroll.addEventListener("scroll", updateEdges, { passive: true });
     cleanups.push(() => {
       scroll.removeEventListener("scroll", updateEdges);
+      sentinel?.remove();
       bar?.remove();
+      block.classList.remove("is-stuck");
     });
   });
+
+  const scroller = findScrollContainer(root);
+  let stickyObserver: IntersectionObserver | undefined;
+  if (scroller && typeof IntersectionObserver !== "undefined") {
+    stickyObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const block = sentinels.get(entry.target);
+        if (!block) continue;
+        const rootTop = entry.rootBounds?.top ?? scroller.getBoundingClientRect().top;
+        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
+        block.classList.toggle("is-stuck", stuck);
+      }
+    }, { root: scroller, threshold: 0 });
+    cleanups.push(() => stickyObserver?.disconnect());
+  }
 
   if (measurements.size) {
     if (typeof ResizeObserver !== "undefined") {

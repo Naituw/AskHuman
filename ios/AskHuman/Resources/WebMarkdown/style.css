@@ -5,6 +5,7 @@
   --fg: #000;
   --fg2: rgba(60, 60, 67, 0.6);
   --link: #007aff;
+  --ok: #34c759;
   --code-bg: rgba(120, 120, 128, 0.14);
   --border: rgba(60, 60, 67, 0.29);
   --surface: #fff;
@@ -21,6 +22,7 @@
     --fg: #fff;
     --fg2: rgba(235, 235, 245, 0.6);
     --link: #0a84ff;
+    --ok: #30d158;
     --code-bg: rgba(120, 120, 128, 0.28);
     --border: rgba(84, 84, 88, 0.65);
     --surface: #1c1c1e;
@@ -141,15 +143,32 @@ pre code {
   gap: 2px;
   position: sticky;
   top: 0;
-  z-index: 2;
-  min-height: 30px;
-  padding: 3px 5px 3px 10px;
+  z-index: 3;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 2px 4px 2px 10px;
   border-radius: 8px 8px 0 0;
   border-bottom: 0.5px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 94%, var(--fg));
+  background: color-mix(in srgb, var(--surface) 93%, var(--fg));
   color: var(--fg2);
   font: -apple-system-caption1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
+}
+.code-block.has-bar:not(.mermaid-block) > .blk-bar span {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.table-block.has-bar > .blk-bar {
+  border: 0.5px solid var(--border);
+}
+.table-block.has-bar:not(.is-card) thead th {
+  border-top: 0;
+}
+.table-block.has-bar.is-card > .blk-bar {
+  border-radius: 8px;
+  margin-bottom: 6px;
 }
 .blk-bar span {
   flex: 1;
@@ -161,17 +180,36 @@ pre code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg);
-  font: inherit;
-  line-height: 1.2;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--fg2);
   background: transparent;
-  border: 0;
-  border-radius: 5px;
-  height: 22px;
-  min-height: 22px;
-  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  -webkit-tap-highlight-color: transparent;
 }
-.blk-bar button[aria-pressed="true"] { background: var(--code-bg); }
+.blk-bar button:active {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg);
+}
+.blk-bar button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--link) 16%, transparent);
+  border-color: color-mix(in srgb, var(--link) 32%, transparent);
+  color: var(--link);
+}
+.blk-bar button.is-copied {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  color: var(--ok);
+}
+.blk-bar .blk-ico {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
 .has-bar > .code-copy { display: none; }
 .has-bar > pre { border-radius: 0 0 8px 8px; }
 .is-wrapped > pre, .is-wrapped > pre code {
@@ -254,17 +292,10 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   padding-right: 8px;
   color: var(--fg2);
 }
-/* A diagram that fits needs only the actions, without a caption or sticky bar. */
-.mermaid-rendered:not(.has-bar) > .blk-bar {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  font: -apple-system-caption1;
-}
-.mermaid-rendered:not(.has-bar) > .blk-bar span,
 .mermaid-rendered > .code-copy { display: none; }
-.mermaid-rendered .blk-bar .cc-ico { width: 14px; height: 14px; }
-
+.mermaid-rendered.has-bar > .blk-bar {
+  border: 0.5px solid var(--border);
+}
 .mermaid-block.mermaid-rendered > pre { display: none; }
 .mermaid-block.mermaid-rendered.show-source > pre { display: block; }
 .mermaid-block.mermaid-rendered.show-source > .mermaid-canvas { display: none; }
@@ -272,7 +303,8 @@ td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; 
   overflow-x: auto;
   padding: 8px;
   border: 0.5px solid var(--border);
-  border-radius: 10px;
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
 }
 .mermaid-canvas svg {
   display: block;
