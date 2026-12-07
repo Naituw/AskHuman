@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AHCore
+import AHProtocol
 
 /// What a note-taking screen can ask of the message's web page.
 @MainActor
@@ -50,6 +51,8 @@ final class AnnotationHost {
 
     /// What the page last said was selected: the menu builds its entry from it. Not drawn by any view.
     @ObservationIgnored var selection: NotesPage.Selection?
+    /// Nearest Markdown heading above `selection` (populated for attachment Markdown annotations).
+    @ObservationIgnored var selectionHeading: String?
     /// The page of the message, to tell the selection to go.
     @ObservationIgnored weak var page: AnnotationPage?
 
@@ -91,13 +94,58 @@ final class AnnotationHost {
     /// selection it was about is let go of.
     func closed() {
         selection = nil
+        selectionHeading = nil
         page?.clearSelection()
     }
 }
 
-/// What the web page of a message needs of the answer screen it is on, to take notes: the form that keeps them,
+/// What the web page of a message or Markdown attachment needs to take notes: the form that keeps them,
 /// and the screen's state of writing them. A page without it is a page that only shows its text.
+@MainActor
 struct MessageNotes {
     let composer: AnswerComposer
     let host: AnnotationHost
+    /// When set, notes are read from and checked against this text attachment instead of the main message.
+    var attachmentAssetId: String? = nil
+
+    var pageNotes: [NotesPage.Note] {
+        guard let assetId = attachmentAssetId else { return composer.pageNotes }
+        let entries = composer.textAnnotations(forAsset: assetId)
+        return entries.enumerated().compactMap { idx, entry in
+            guard entry.viewMode == .rendered else { return nil }
+            let id = idx + 1
+            let start = entry.start ?? 0
+            let end = entry.end ?? max(start, entry.quote.count)
+            return NotesPage.Note(id: id, start: start, end: end, quote: entry.quote)
+        }
+    }
+
+    func offer(for selection: NotesPage.Selection?) -> NotesPage.Offer? {
+        guard let assetId = attachmentAssetId else {
+            return composer.annotationOffer(for: selection)
+        }
+        guard let selection else { return nil }
+        if let overlap = selection.overlapId, hasNote(id: overlap) {
+            return .edit(id: overlap)
+        }
+        let target = AttachmentAnnotationTarget.attachment(assetId: assetId)
+        if !composer.canAddAttachmentAnnotation(for: target) {
+            return .full
+        }
+        return .add(selection)
+    }
+
+    func hasNote(id: Int) -> Bool {
+        guard let assetId = attachmentAssetId else {
+            return composer.annotation(id: id) != nil
+        }
+        let entries = composer.textAnnotations(forAsset: assetId)
+        let idx = id - 1
+        return entries.indices.contains(idx) && entries[idx].viewMode == .rendered
+    }
+
+    func applyPositions(_ positions: [AnswerComposer.AnnotationPosition]) {
+        guard attachmentAssetId == nil else { return }
+        composer.applyAnnotationPositions(positions)
+    }
 }

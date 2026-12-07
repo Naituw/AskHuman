@@ -9,16 +9,16 @@ enum ImageAnnotationTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .browse: return String(localized: "Browse")
-        case .box: return String(localized: "Box")
-        case .arrow: return String(localized: "Arrow")
-        case .pin: return String(localized: "Pin")
+        case .browse: return String(localized: "image.annotate.browse", defaultValue: "Browse")
+        case .box: return String(localized: "image.annotate.box", defaultValue: "Box")
+        case .arrow: return String(localized: "image.annotate.arrow", defaultValue: "Arrow")
+        case .pin: return String(localized: "image.annotate.pin", defaultValue: "Pin")
         }
     }
 
     var systemImage: String {
         switch self {
-        case .browse: return "hand.draw"
+        case .browse: return "hand.point.up.left"
         case .box: return "rectangle"
         case .arrow: return "arrow.up.right"
         case .pin: return "mappin"
@@ -36,6 +36,8 @@ struct ImageAnnotationOverlayView: View {
     let readonly: Bool
     let canAdd: Bool
     let onAdd: (ImageMarkGeometry) -> Void
+    var onUpdateNote: (Int, String) -> Void = { _, _ in }
+    var onDelete: (Int) -> Void = { _ in }
 
     @State private var draftStart: CGPoint?
     @State private var draftCurrent: CGPoint?
@@ -56,31 +58,7 @@ struct ImageAnnotationOverlayView: View {
                 }
                 .allowsHitTesting(false)
 
-                // Interactive numbered badges (tappable even in Browse and read-only History mode).
-                ForEach(marks, id: \.number) { mark in
-                    let pt = badgeCenter(for: mark.geometry)
-                    Button {
-                        selectedNumber = (selectedNumber == mark.number) ? nil : mark.number
-                    } label: {
-                        Text("\(mark.number)")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(Self.red, in: Circle())
-                            .overlay(
-                                Circle().stroke(
-                                    selectedNumber == mark.number ? Color.yellow : Color.white,
-                                    lineWidth: selectedNumber == mark.number ? 3 : 2
-                                )
-                            )
-                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    }
-                    .buttonStyle(.plain)
-                    .position(x: pt.x, y: pt.y)
-                    .accessibilityLabel("Mark \(mark.number)")
-                }
-
-                // Drawing surface active only when a drawing tool is selected.
+                // Drawing surface sits below badges so existing ①②③ badges stay tappable in every mode.
                 if !readonly && tool != .browse && canAdd {
                     Color.clear
                         .contentShape(Rectangle())
@@ -125,6 +103,54 @@ struct ImageAnnotationOverlayView: View {
                                     }
                                 }
                         )
+                }
+
+                // Interactive numbered badges anchored with native popovers (no full-screen dim scrim).
+                ForEach(marks, id: \.number) { mark in
+                    let pt = badgeCenter(for: mark.geometry)
+                    let isSelected = selectedNumber == mark.number
+                    let popoverBinding = Binding<Bool>(
+                        get: { !readonly && selectedNumber == mark.number },
+                        set: { presented in
+                            if !presented && selectedNumber == mark.number {
+                                selectedNumber = nil
+                            }
+                        }
+                    )
+                    Button {
+                        selectedNumber = isSelected ? nil : mark.number
+                    } label: {
+                        Text("\(mark.number)")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Self.red, in: Circle())
+                            .overlay(
+                                Circle().stroke(Color.white, lineWidth: isSelected ? 2.8 : 2)
+                            )
+                            .scaleEffect(isSelected ? 1.08 : 1)
+                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: popoverBinding) {
+                        ImageMarkNotePopover(
+                            mark: mark,
+                            onSave: { note in
+                                onUpdateNote(mark.number, note)
+                                selectedNumber = nil
+                            },
+                            onDelete: {
+                                onDelete(mark.number)
+                                selectedNumber = nil
+                            },
+                            onCancel: {
+                                selectedNumber = nil
+                            }
+                        )
+                        .presentationCompactAdaptation(.popover)
+                    }
+                    .position(x: pt.x, y: pt.y)
+                    .accessibilityLabel("Mark \(mark.number)")
                 }
             }
         }
@@ -232,7 +258,7 @@ struct ImageAnnotationOverlayView: View {
     }
 }
 
-/// Bottom floating annotation toolbar + inline mark note editor for iOS image viewers.
+/// Bottom floating monochrome Liquid Glass annotation dock for iOS image viewers.
 struct ImageAnnotationToolbar: View {
     @Binding var tool: ImageAnnotationTool
     let selectedMark: ImageMark?
@@ -243,122 +269,245 @@ struct ImageAnnotationToolbar: View {
     let onDismissSelection: () -> Void
     let onUndo: () -> Void
 
-    @State private var noteText = ""
-    @FocusState private var noteFocused: Bool
+    @Namespace private var toolNamespace
 
     var body: some View {
-        VStack(spacing: 10) {
-            if let mark = selectedMark {
-                if readonly {
-                    if let note = mark.note, !note.isEmpty {
-                        HStack(alignment: .top, spacing: 8) {
-                            markBadge(mark.number)
-                            Text(verbatim: note)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button { onDismissSelection() } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                } else {
-                    VStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            markBadge(mark.number)
-                            Text(mark.geometry.kindName.capitalized)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button(role: .destructive) {
-                                onDelete(mark.number)
-                                onDismissSelection()
-                            } label: {
-                                Image(systemName: "trash").font(.footnote)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
-                            .accessibilityLabel("Delete mark")
-                            Button("Done") {
-                                onUpdateNote(mark.number, noteText)
-                                noteFocused = false
-                                onDismissSelection()
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-                        TextField("Optional note…", text: $noteText, axis: .vertical)
-                            .lineLimit(1...4)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($noteFocused)
-                            .onSubmit {
-                                onUpdateNote(mark.number, noteText)
-                                noteFocused = false
-                                onDismissSelection()
-                            }
-                    }
-                    .padding(12)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .onAppear { noteText = mark.note ?? "" }
-                    .onChange(of: mark.number) { _, _ in noteText = mark.note ?? "" }
-                }
-            }
-
-            if !readonly {
-                HStack(spacing: 6) {
-                    ForEach(ImageAnnotationTool.allCases) { item in
-                        Button {
-                            tool = item
-                            if item != .browse { onDismissSelection() }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: item.systemImage).font(.caption)
-                                Text(item.title).font(.caption.weight(.medium))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                tool == item ? Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0) : Color.clear,
-                                in: Capsule()
-                            )
-                            .foregroundStyle(tool == item ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Divider().frame(height: 18)
-                    Button {
-                        onUndo()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 7)
+        VStack(spacing: 12) {
+            if readonly, let mark = selectedMark, let note = mark.note, !note.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    Text("\(mark.number)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                    Text(verbatim: note)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { onDismissSelection() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canUndo)
-                    .opacity(canUndo ? 1 : 0.35)
-                    .accessibilityLabel("Undo")
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .modifier(ImageDockCardSurface())
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if !readonly && selectedMark == nil {
+                dockBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.snappy(duration: 0.22), value: selectedMark == nil)
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
     }
 
-    private func markBadge(_ number: Int) -> some View {
-        Text("\(number)")
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(.white)
-            .frame(width: 20, height: 20)
-            .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+    @ViewBuilder
+    private var dockBar: some View {
+        let segmented = HStack(spacing: 2) {
+            ForEach(ImageAnnotationTool.allCases) { item in
+                let isSelected = tool == item
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        tool = item
+                    }
+                    if item != .browse { onDismissSelection() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item.systemImage)
+                            .font(.footnote.weight(.medium))
+                        Text(item.title)
+                            .font(.footnote.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.16))
+                                .matchedGeometryEffect(id: "image-tool-pill", in: toolNamespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .modifier(ImageDockCapsuleSurface())
+
+        let undoButton = Button {
+            onUndo()
+        } label: {
+            Image(systemName: "arrow.uturn.backward")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(canUndo ? .primary : .tertiary)
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canUndo)
+        .modifier(ImageDockCircleSurface())
+        .accessibilityLabel(String(localized: "image.annotate.undo", defaultValue: "Undo"))
+
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    segmented
+                    undoButton
+                }
+            }
+        } else {
+            HStack(spacing: 10) {
+                segmented
+                undoButton
+            }
+        }
+    }
+}
+
+/// Compact native popover anchored directly to a tapped ①②③ badge (no full-screen dimmed sheet).
+private struct ImageMarkNotePopover: View {
+    let mark: ImageMark
+    let onSave: (String) -> Void
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(
+        mark: ImageMark,
+        onSave: @escaping (String) -> Void,
+        onDelete: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.mark = mark
+        self.onSave = onSave
+        self.onDelete = onDelete
+        self.onCancel = onCancel
+        _text = State(initialValue: mark.note ?? "")
+    }
+
+    private var kindTitle: String {
+        switch mark.geometry {
+        case .box: return String(localized: "image.annotate.box", defaultValue: "Box")
+        case .arrow: return String(localized: "image.annotate.arrow", defaultValue: "Arrow")
+        case .pin: return String(localized: "image.annotate.pin", defaultValue: "Pin")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("\(mark.number)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Color.primary.opacity(0.26), in: Circle())
+                Text(kindTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+            }
+
+            TextField(
+                String(localized: "image.annotate.notePlaceholder", defaultValue: "Optional note…"),
+                text: $text,
+                axis: .vertical
+            )
+            .lineLimit(2...5)
+            .focused($focused)
+            .font(.subheadline)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(.tertiarySystemFill),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .onChange(of: text) { _, new in
+                if new.count > Wire.maxNoteChars { text = String(new.prefix(Wire.maxNoteChars)) }
+            }
+
+            HStack(spacing: 10) {
+                Button(String(localized: "Delete"), role: .destructive) {
+                    onDelete()
+                }
+                .font(.subheadline)
+                .buttonStyle(.plain)
+                .foregroundStyle(.red)
+
+                Spacer()
+
+                Button(String(localized: "Cancel")) {
+                    onCancel()
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+                Button(String(localized: "Done")) {
+                    onSave(text)
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .frame(width: 300)
+        .task { focused = true }
+    }
+}
+
+private struct ImageDockCapsuleSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+        }
+    }
+}
+
+private struct ImageDockCircleSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+        }
+    }
+}
+
+private struct ImageDockCardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: 18))
+        } else {
+            content
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+        }
     }
 }

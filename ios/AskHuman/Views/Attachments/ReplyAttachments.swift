@@ -447,6 +447,12 @@ struct ReplyImageViewer: View {
                                         if let added = composer.addImageMark(for: target, geometry: geometry) {
                                             selectedMarkNumber = added.number
                                         }
+                                    },
+                                    onUpdateNote: { number, note in
+                                        composer.updateImageMarkNote(for: target, number: number, note: note)
+                                    },
+                                    onDelete: { number in
+                                        composer.removeImageMark(for: target, number: number)
                                     }
                                 )
                             }

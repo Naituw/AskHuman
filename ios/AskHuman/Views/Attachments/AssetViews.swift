@@ -172,6 +172,7 @@ struct AssetViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var viewings = AssetViewings()
     @State private var showRaw = false
+    @State private var markdownHost = AnnotationHost()
     @State private var showNoteComposer = false
     @State private var quoteDraft = ""
     @State private var noteDraft = ""
@@ -181,21 +182,26 @@ struct AssetViewer: View {
         allowsAnnotations && composer != nil && (asset.kind == .markdown || asset.kind == .text || asset.kind == .diff)
     }
 
+    private var markdownNotes: MessageNotes? {
+        guard allowsAnnotations, asset.kind == .markdown, let composer else { return nil }
+        return MessageNotes(composer: composer, host: markdownHost, attachmentAssetId: asset.assetId)
+    }
+
     var body: some View {
         let viewing = viewings.viewing(macId: macId, asset: asset)
         let existingNotes = composer?.textAnnotations(forAsset: asset.assetId) ?? []
         NavigationStack {
             VStack(spacing: 0) {
                 if asset.kind == .markdown {
-                    Picker("View", selection: $showRaw) {
-                        Text("Rendered").tag(false)
-                        Text("Source").tag(true)
+                    Picker(String(localized: "asset.view.mode", defaultValue: "View"), selection: $showRaw) {
+                        Text(String(localized: "asset.view.rendered", defaultValue: "Rendered")).tag(false)
+                        Text(String(localized: "asset.view.source", defaultValue: "Source")).tag(true)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                 }
-                AssetPage(viewing: viewing, showRaw: showRaw)
+                AssetPage(viewing: viewing, showRaw: showRaw, markdownNotes: markdownNotes)
             }
             .navigationTitle(asset.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -205,7 +211,7 @@ struct AssetViewer: View {
                         .accessibilityIdentifier("asset-close")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if canAnnotateDocument {
+                    if canAnnotateDocument && (showRaw || asset.kind != .markdown) {
                         Button {
                             quoteDraft = ""
                             noteDraft = ""
@@ -213,7 +219,9 @@ struct AssetViewer: View {
                             showNoteComposer = true
                         } label: {
                             Label(
-                                existingNotes.isEmpty ? "Annotate" : "Annotate (\(existingNotes.count))",
+                                existingNotes.isEmpty
+                                    ? String(localized: "Add annotation")
+                                    : "\(String(localized: "Add annotation")) (\(existingNotes.count))",
                                 systemImage: "text.badge.plus"
                             )
                         }
@@ -225,23 +233,40 @@ struct AssetViewer: View {
                     }
                 }
             }
+            .sheet(item: $markdownHost.editing, onDismiss: { markdownHost.closed() }) { edit in
+                if let composer {
+                    AttachmentMarkdownNoteSheet(
+                        edit: edit,
+                        asset: asset,
+                        composer: composer,
+                        host: markdownHost
+                    )
+                }
+            }
             .sheet(isPresented: $showNoteComposer) {
                 NavigationStack {
                     Form {
-                        Section("Passage") {
-                            TextField("Quoted text from \(asset.name)", text: $quoteDraft, axis: .vertical)
-                                .lineLimit(2...5)
+                        Section(String(localized: "asset.annotate.passage", defaultValue: "Passage")) {
+                            TextField(
+                                String(localized: "asset.annotate.quotePlaceholder", defaultValue: "Quoted text…"),
+                                text: $quoteDraft,
+                                axis: .vertical
+                            )
+                            .lineLimit(2...5)
                             if showRaw || asset.kind != .markdown {
-                                TextField("Line number (optional, e.g. 42 or 42-45)", text: $lineDraft)
-                                    .keyboardType(.numbersAndPunctuation)
+                                TextField(
+                                    String(localized: "asset.annotate.linePlaceholder", defaultValue: "Line number (optional, e.g. 42 or 42-45)"),
+                                    text: $lineDraft
+                                )
+                                .keyboardType(.numbersAndPunctuation)
                             }
                         }
-                        Section("Annotation") {
+                        Section(String(localized: "Add annotation")) {
                             TextField("Write your question or comment…", text: $noteDraft, axis: .vertical)
                                 .lineLimit(3...6)
                         }
                         if !existingNotes.isEmpty {
-                            Section("Existing notes (\(existingNotes.count))") {
+                            Section("\(String(localized: "asset.annotate.existing", defaultValue: "Existing notes")) (\(existingNotes.count))") {
                                 ForEach(Array(existingNotes.enumerated()), id: \.offset) { idx, entry in
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("“\(entry.quote)”").font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -258,14 +283,14 @@ struct AssetViewer: View {
                             }
                         }
                     }
-                    .navigationTitle("Annotate \(asset.name)")
+                    .navigationTitle(asset.name)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showNoteComposer = false }
+                            CancelToolbarButton { showNoteComposer = false }
                         }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") {
+                            ConfirmToolbarButton("Save", systemImage: "checkmark") {
                                 let (lineStart, lineEnd) = Self.parseLineRange(lineDraft)
                                 let viewMode: TextAnnotationViewMode = (showRaw || asset.kind == .text) ? .raw : .rendered
                                 _ = composer?.addTextAttachmentAnnotation(
@@ -308,12 +333,15 @@ struct AssetPage: View {
     /// inside this area and, once zoomed, can be dragged out under the bar; the other states of the page stay inside it.
     var clear = EdgeInsets()
     var showRaw = false
+    var markdownNotes: MessageNotes? = nil
     var imageMarks: [ImageMark] = []
     var imageTool: ImageAnnotationTool = .browse
     var selectedMarkNumber: Binding<Int?> = .constant(nil)
     var readonlyAnnotations = true
     var canAddAnnotation = false
     var onAddImageMark: (ImageMarkGeometry) -> Void = { _ in }
+    var onUpdateImageNote: (Int, String) -> Void = { _, _ in }
+    var onDeleteImageMark: (Int) -> Void = { _ in }
 
     @Environment(AppStore.self) private var store
     @State private var attempt = 0
@@ -334,10 +362,12 @@ struct AssetPage: View {
             case .ready(let shown):
                 if near {
                     AssetContent(
-                        macId: viewing.macId, url: shown.url, asset: asset, clear: clear, showRaw: showRaw,
+                        macId: viewing.macId, url: shown.url, asset: asset, clear: clear,
+                        showRaw: showRaw, markdownNotes: markdownNotes,
                         imageMarks: imageMarks, imageTool: imageTool, selectedMarkNumber: selectedMarkNumber,
                         readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
-                        onAddImageMark: onAddImageMark
+                        onAddImageMark: onAddImageMark, onUpdateImageNote: onUpdateImageNote,
+                        onDeleteImageMark: onDeleteImageMark
                     )
                 } else {
                     waiting(nil).padding(clear)
@@ -380,12 +410,15 @@ private struct AssetContent: View {
     let asset: AssetRef
     var clear = EdgeInsets()
     var showRaw = false
+    var markdownNotes: MessageNotes? = nil
     var imageMarks: [ImageMark] = []
     var imageTool: ImageAnnotationTool = .browse
     var selectedMarkNumber: Binding<Int?> = .constant(nil)
     var readonlyAnnotations = true
     var canAddAnnotation = false
     var onAddImageMark: (ImageMarkGeometry) -> Void = { _ in }
+    var onUpdateImageNote: (Int, String) -> Void = { _, _ in }
+    var onDeleteImageMark: (Int) -> Void = { _ in }
     @Environment(AppStore.self) private var store
 
     @ViewBuilder
@@ -397,11 +430,14 @@ private struct AssetContent: View {
                 url: url, name: asset.name, identifier: "viewer-picture-\(asset.assetId)", clear: clear,
                 marks: imageMarks, tool: imageTool, selectedMarkNumber: selectedMarkNumber,
                 readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
-                onAddImageMark: onAddImageMark
+                onAddImageMark: onAddImageMark, onUpdateImageNote: onUpdateImageNote,
+                onDeleteImageMark: onDeleteImageMark
             ) { AttachmentDrag.provider(store: store, macId: macId, asset: asset) }
                 .accessibilityIdentifier("viewer-zoom-\(asset.assetId)")
         } else {
-            fileContent.contentShape(.rect).attachmentDrag(macId: macId, asset: asset)
+            // Do not wrap full-sheet file content in `attachmentDrag`: a drag recognizer on the
+            // whole page hijacks long-press text selection in Markdown, source, diff, and plain text.
+            fileContent
                 .accessibilityIdentifier("asset-file-preview")
         }
     }
@@ -420,7 +456,11 @@ private struct AssetContent: View {
                             .padding()
                     }
                 } else {
-                    ScrollView { MarkdownView(text: text).pageMargins().padding(.vertical) }
+                    ScrollView {
+                        WebMarkdownView(text: text, notes: markdownNotes)
+                            .pageMargins()
+                            .padding(.vertical)
+                    }
                 }
             }
         case .html:
@@ -458,6 +498,8 @@ private struct PictureContent: View {
     let readonlyAnnotations: Bool
     let canAddAnnotation: Bool
     let onAddImageMark: (ImageMarkGeometry) -> Void
+    let onUpdateImageNote: (Int, String) -> Void
+    let onDeleteImageMark: (Int) -> Void
     let dragProvider: () -> NSItemProvider
 
     init(
@@ -466,6 +508,8 @@ private struct PictureContent: View {
         selectedMarkNumber: Binding<Int?> = .constant(nil),
         readonlyAnnotations: Bool = true, canAddAnnotation: Bool = false,
         onAddImageMark: @escaping (ImageMarkGeometry) -> Void = { _ in },
+        onUpdateImageNote: @escaping (Int, String) -> Void = { _, _ in },
+        onDeleteImageMark: @escaping (Int) -> Void = { _ in },
         dragProvider: @escaping () -> NSItemProvider
     ) {
         _picture = State(initialValue: UIImage(contentsOfFile: url.path))
@@ -479,6 +523,8 @@ private struct PictureContent: View {
         self.readonlyAnnotations = readonlyAnnotations
         self.canAddAnnotation = canAddAnnotation
         self.onAddImageMark = onAddImageMark
+        self.onUpdateImageNote = onUpdateImageNote
+        self.onDeleteImageMark = onDeleteImageMark
         self.dragProvider = dragProvider
     }
 
@@ -501,7 +547,9 @@ private struct PictureContent: View {
                             selectedNumber: selectedMarkNumber,
                             readonly: readonlyAnnotations,
                             canAdd: canAddAnnotation,
-                            onAdd: onAddImageMark
+                            onAdd: onAddImageMark,
+                            onUpdateNote: onUpdateImageNote,
+                            onDelete: onDeleteImageMark
                         )
                     }
                 }
@@ -611,5 +659,152 @@ struct DiffView: View {
         if line.hasPrefix("+") { return Color.green.opacity(0.2) }
         if line.hasPrefix("-") { return Color.red.opacity(0.2) }
         return .clear
+    }
+}
+
+/// Native editor sheet for annotations created by long-press selection inside a Markdown attachment,
+/// matching `AnnotationEditorSheet`'s layout and controls.
+private struct AttachmentMarkdownNoteSheet: View {
+    let edit: AnnotationEdit
+    let asset: AssetRef
+    let composer: AnswerComposer
+    let host: AnnotationHost
+
+    @State private var text: String
+    @State private var confirmDiscard = false
+    @FocusState private var focused: Bool
+
+    init(edit: AnnotationEdit, asset: AssetRef, composer: AnswerComposer, host: AnnotationHost) {
+        self.edit = edit
+        self.asset = asset
+        self.composer = composer
+        self.host = host
+        if case .existing(let id) = edit.target {
+            let entries = composer.textAnnotations(forAsset: asset.assetId)
+            let idx = id - 1
+            _text = State(initialValue: entries.indices.contains(idx) ? entries[idx].note : "")
+        } else {
+            _text = State(initialValue: "")
+        }
+    }
+
+    private var existingIndex: Int? {
+        guard case .existing(let id) = edit.target else { return nil }
+        let idx = id - 1
+        let entries = composer.textAnnotations(forAsset: asset.assetId)
+        return entries.indices.contains(idx) ? idx : nil
+    }
+
+    private var quote: String {
+        switch edit.target {
+        case .new(let selection): return selection.quote
+        case .existing(let id):
+            let entries = composer.textAnnotations(forAsset: asset.assetId)
+            let idx = id - 1
+            return entries.indices.contains(idx) ? entries[idx].quote : ""
+        }
+    }
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var title: LocalizedStringKey { existingIndex == nil ? "Add annotation" : "Edit annotation" }
+    private var discardQuestion: LocalizedStringKey {
+        existingIndex == nil ? "Discard this annotation?" : "Discard your changes?"
+    }
+
+    private var hasUnsavedText: Bool {
+        switch edit.target {
+        case .new:
+            return !trimmed.isEmpty
+        case .existing:
+            guard let idx = existingIndex else { return false }
+            let entries = composer.textAnnotations(forAsset: asset.assetId)
+            return trimmed != entries[idx].note
+        }
+    }
+
+    private var canCommit: Bool {
+        guard !trimmed.isEmpty else { return false }
+        if existingIndex != nil { return true }
+        return composer.canAddAttachmentAnnotation(for: .attachment(assetId: asset.assetId, name: asset.name))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    PassageQuote(text: quote)
+                    TextField("Write your question or comment…", text: $text, axis: .vertical)
+                        .lineLimit(4...10)
+                        .focused($focused)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(.secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                        .onChange(of: text) { _, new in
+                            if new.count > Wire.maxNoteChars { text = String(new.prefix(Wire.maxNoteChars)) }
+                        }
+                    if let idx = existingIndex {
+                        Button("Delete annotation", role: .destructive) {
+                            composer.removeTextAttachmentAnnotation(assetId: asset.assetId, entryIndex: idx)
+                            host.editing = nil
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                }
+                .pageMargins()
+                .padding(.top, 8)
+            }
+            .scrollDismissesKeyboard(.never)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    CancelToolbarButton {
+                        if hasUnsavedText { confirmDiscard = true } else { host.editing = nil }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if existingIndex == nil {
+                        ConfirmToolbarButton("Add", systemImage: "arrow.up", action: commit)
+                            .disabled(!canCommit)
+                    } else {
+                        ConfirmToolbarButton("Save", systemImage: "checkmark", action: commit)
+                            .disabled(!canCommit)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(hasUnsavedText)
+        .confirmationDialog(discardQuestion, isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("Discard", role: .destructive) { host.editing = nil }
+            Button("Keep editing", role: .cancel) {}
+        }
+        .task { focused = true }
+    }
+
+    private func commit() {
+        guard canCommit else { return }
+        switch edit.target {
+        case .new(let selection):
+            _ = composer.addTextAttachmentAnnotation(
+                assetId: asset.assetId,
+                name: asset.name,
+                viewMode: .rendered,
+                quote: selection.quote,
+                note: text,
+                heading: host.selectionHeading,
+                start: selection.start,
+                end: selection.end
+            )
+        case .existing:
+            if let idx = existingIndex {
+                _ = composer.updateTextAttachmentAnnotation(assetId: asset.assetId, entryIndex: idx, note: text)
+            }
+        }
+        host.editing = nil
     }
 }
