@@ -164,11 +164,17 @@ fn record_auto_reply(
     reply: &AutoReply,
     request_id: &str,
 ) {
-    let limit = state.config_snapshot().general.history_limit;
+    let config = state.config_snapshot();
+    let limit = config.general.history_limit;
     if limit == 0 || !task.record_history {
         return;
     }
-    let entry = auto_reply_history_entry(task, reply, request_id, crate::history::now_ms());
+    let mut entry = auto_reply_history_entry(task, reply, request_id, crate::history::now_ms());
+    entry.session_title = crate::history::snapshot_session_title(
+        entry.agent_kind.as_deref(),
+        entry.agent_session_id.as_deref(),
+        &config.codex_desktop,
+    );
     crate::history::record(entry, limit);
 }
 
@@ -186,6 +192,7 @@ fn auto_reply_history_entry(
         source: task.source.clone(),
         agent_kind: task.agent_kind.clone(),
         agent_session_id: task.agent_session_id.clone(),
+        session_title: None,
         mcp_instance_id: task.mcp_instance_id.clone(),
         channel: reply.kind.channel().to_string(),
         action: ChannelAction::Send,

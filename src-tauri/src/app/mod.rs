@@ -2381,24 +2381,35 @@ where
     Ok(true)
 }
 
-/// 监听历史文件变更并向历史窗口发 `history-updated`（前端据此重载，保留当前选中条目）。
-/// 写临时文件 + rename 会换 inode，故监听**配置目录**再按文件名过滤最稳（与 config_watch 同思路）。
+/// Watch `history.jsonl` and `state/session-titles.json` for changes and emit `history-updated` /
+/// `history-titles-updated` to the History window. Watches parent directories so atomic temp-file
+/// renames are caught reliably.
 fn watch_history_file<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
     use tauri::Emitter;
+    #[derive(Clone, Copy)]
+    enum WatchKind {
+        History,
+        Titles,
+    }
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
         use std::sync::mpsc::{channel, RecvTimeoutError};
         use std::time::Duration;
         let dir = crate::paths::config_dir();
+        let state_dir = crate::paths::state_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let (tx, rx) = channel::<()>();
+        let _ = std::fs::create_dir_all(&state_dir);
+        let (tx, rx) = channel::<WatchKind>();
         let mut watcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res {
                     // A read is not a change: the reload reads the file again, so counting reads
                     // would make it re-trigger itself.
                     if crate::daemon::config_watch::is_file_change(&ev, "history.jsonl") {
-                        let _ = tx.send(());
+                        let _ = tx.send(WatchKind::History);
+                    }
+                    if crate::daemon::config_watch::is_file_change(&ev, "session-titles.json") {
+                        let _ = tx.send(WatchKind::Titles);
                     }
                 }
             }) {
@@ -2408,20 +2419,27 @@ fn watch_history_file<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) {
         if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
             return;
         }
-        // 去抖：首个事件后等 300ms 静默再发一次（合并 append / rename 产生的多个事件）。
-        loop {
-            if rx.recv().is_err() {
-                break;
-            }
+        if state_dir != dir {
+            let _ = watcher.watch(&state_dir, RecursiveMode::NonRecursive);
+        }
+        // Debounce bursts (e.g. atomic temp-file write + rename) into one notification.
+        while let Ok(first) = rx.recv() {
+            let mut history_dirty = matches!(first, WatchKind::History);
+            let mut titles_dirty = matches!(first, WatchKind::Titles);
             loop {
                 match rx.recv_timeout(Duration::from_millis(300)) {
-                    Ok(()) => continue,
+                    Ok(WatchKind::History) => history_dirty = true,
+                    Ok(WatchKind::Titles) => titles_dirty = true,
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
-            // 窗口已关闭 → emit 失败 → 退出线程，自动释放 watcher。
-            if window.emit("history-updated", ()).is_err() {
+            // Exit once the History window is closed so the watcher is dropped cleanly.
+            if history_dirty && window.emit("history-updated", ()).is_err() {
+                break;
+            }
+            if titles_dirty && !history_dirty && window.emit("history-titles-updated", ()).is_err()
+            {
                 break;
             }
         }

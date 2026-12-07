@@ -3246,27 +3246,38 @@ struct CachedHistoryTitle {
     checked_at: Instant,
 }
 
+#[derive(Debug, Default)]
+struct HistoryTitleCache {
+    explicit_stamp: Option<crate::agents::session_titles::FileStamp>,
+    entries: HashMap<HistoryTitleKey, CachedHistoryTitle>,
+}
+
 const HISTORY_TITLE_BATCH_MAX: usize = 512;
 const HISTORY_TITLE_CACHE_MAX: usize = 512;
 const HISTORY_TITLE_HIT_TTL: Duration = Duration::from_secs(5 * 60);
 const HISTORY_TITLE_MISS_TTL: Duration = Duration::from_secs(30);
 
-fn history_title_cache() -> &'static std::sync::Mutex<HashMap<HistoryTitleKey, CachedHistoryTitle>>
-{
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<HistoryTitleKey, CachedHistoryTitle>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn history_title_cache() -> &'static std::sync::Mutex<HistoryTitleCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HistoryTitleCache>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HistoryTitleCache::default()))
 }
 
 fn resolve_history_session_titles_with(
     requests: Vec<HistorySessionTitleRequest>,
     now: Instant,
-    cache: &mut HashMap<HistoryTitleKey, CachedHistoryTitle>,
+    force: bool,
+    explicit_stamp: Option<crate::agents::session_titles::FileStamp>,
+    cache: &mut HistoryTitleCache,
     mut resolver: impl FnMut(crate::agents::AgentKind, &str) -> Option<String>,
 ) -> Vec<HistorySessionTitleResult> {
+    if cache.explicit_stamp != explicit_stamp {
+        cache.entries.clear();
+        cache.explicit_stamp = explicit_stamp;
+    }
     let mut output = Vec::new();
     let mut seen_tokens = HashSet::new();
+    let mut refreshed_in_batch = HashSet::new();
     for request in requests.into_iter().take(HISTORY_TITLE_BATCH_MAX) {
         let token = request.token.trim();
         let session_id = request.session_id.trim();
@@ -3280,27 +3291,33 @@ fn resolve_history_session_titles_with(
             kind,
             session_id: session_id.to_string(),
         };
-        let cached = cache.get(&key).filter(|entry| {
-            let ttl = if entry.title.is_some() {
-                HISTORY_TITLE_HIT_TTL
-            } else {
-                HISTORY_TITLE_MISS_TTL
-            };
-            now.saturating_duration_since(entry.checked_at) <= ttl
-        });
+        let use_cache = !force || refreshed_in_batch.contains(&key);
+        let cached = if use_cache {
+            cache.entries.get(&key).filter(|entry| {
+                let ttl = if entry.title.is_some() {
+                    HISTORY_TITLE_HIT_TTL
+                } else {
+                    HISTORY_TITLE_MISS_TTL
+                };
+                now.saturating_duration_since(entry.checked_at) <= ttl
+            })
+        } else {
+            None
+        };
         let title = match cached {
             Some(entry) => entry.title.clone(),
             None => {
                 let resolved = resolver(kind, session_id)
                     .map(|title| title.trim().to_string())
                     .filter(|title| !title.is_empty());
-                cache.insert(
-                    key,
+                cache.entries.insert(
+                    key.clone(),
                     CachedHistoryTitle {
                         title: resolved.clone(),
                         checked_at: now,
                     },
                 );
+                refreshed_in_batch.insert(key);
                 resolved
             }
         };
@@ -3311,15 +3328,16 @@ fn resolve_history_session_titles_with(
             });
         }
     }
-    while cache.len() > HISTORY_TITLE_CACHE_MAX {
+    while cache.entries.len() > HISTORY_TITLE_CACHE_MAX {
         let Some(oldest) = cache
+            .entries
             .iter()
             .min_by_key(|(_, entry)| entry.checked_at)
             .map(|(key, _)| key.clone())
         else {
             break;
         };
-        cache.remove(&oldest);
+        cache.entries.remove(&oldest);
     }
     output
 }
@@ -3328,14 +3346,26 @@ fn resolve_history_session_titles_with(
 #[tauri::command]
 pub async fn resolve_history_session_titles(
     requests: Vec<HistorySessionTitleRequest>,
+    force: Option<bool>,
 ) -> Vec<HistorySessionTitleResult> {
+    let force = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
+        let codex_config = crate::config::AppConfig::load_without_secrets().codex_desktop;
+        let explicit_stamp = crate::agents::session_titles::current_stamp();
         let mut cache = history_title_cache().lock().unwrap();
         resolve_history_session_titles_with(
             requests,
             Instant::now(),
+            force,
+            explicit_stamp,
             &mut cache,
-            crate::agents::title::resolve_title,
+            |kind, session_id| {
+                crate::agents::title::resolve_title_with_codex_config(
+                    kind,
+                    session_id,
+                    &codex_config,
+                )
+            },
         )
     })
     .await
@@ -6869,7 +6899,7 @@ mod tests {
     #[test]
     fn history_title_batch_validates_deduplicates_and_caches() {
         let now = Instant::now();
-        let mut cache = HashMap::new();
+        let mut cache = HistoryTitleCache::default();
         let mut calls = 0;
         let output = resolve_history_session_titles_with(
             vec![
@@ -6880,6 +6910,8 @@ mod tests {
                 title_request("empty", "cursor", "  "),
             ],
             now,
+            false,
+            None,
             &mut cache,
             |_, _| {
                 calls += 1;
@@ -6904,6 +6936,8 @@ mod tests {
         let cached = resolve_history_session_titles_with(
             vec![title_request("c", "codex", "s1")],
             now + Duration::from_secs(1),
+            false,
+            None,
             &mut cache,
             |_, _| panic!("fresh cache entry should be reused"),
         );
@@ -6911,12 +6945,69 @@ mod tests {
     }
 
     #[test]
+    fn force_and_explicit_stamp_change_invalidate_history_title_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+        let now = Instant::now();
+        let mut cache = HistoryTitleCache::default();
+
+        let initial = resolve_history_session_titles_with(
+            vec![title_request("a", "codex", "s1")],
+            now,
+            false,
+            None,
+            &mut cache,
+            |_, _| Some("Old title".into()),
+        );
+        assert_eq!(initial[0].title, "Old title");
+
+        // Force refresh bypasses the TTL and deduplicates within the same batch.
+        let mut force_calls = 0;
+        let forced = resolve_history_session_titles_with(
+            vec![
+                title_request("a", "codex", "s1"),
+                title_request("b", "codex", "s1"),
+            ],
+            now + Duration::from_secs(1),
+            true,
+            None,
+            &mut cache,
+            |_, _| {
+                force_calls += 1;
+                Some("Renamed natively".into())
+            },
+        );
+        assert_eq!(force_calls, 1);
+        assert_eq!(forced.len(), 2);
+        assert_eq!(forced[0].title, "Renamed natively");
+        assert_eq!(forced[1].title, "Renamed natively");
+
+        // A change in the explicit session-titles file stamp clears stale entries even with force=false.
+        std::fs::write(&store, "{}").unwrap();
+        let stamp_after = crate::agents::session_titles::with_test_file(&store, || {
+            crate::agents::session_titles::current_stamp()
+        });
+        assert!(stamp_after.is_some());
+        let after_stamp = resolve_history_session_titles_with(
+            vec![title_request("a", "codex", "s1")],
+            now + Duration::from_secs(2),
+            false,
+            stamp_after,
+            &mut cache,
+            |_, _| Some("Explicit override".into()),
+        );
+        assert_eq!(after_stamp[0].title, "Explicit override");
+    }
+
+    #[test]
     fn missing_history_title_is_retried_after_short_ttl() {
         let now = Instant::now();
-        let mut cache = HashMap::new();
+        let mut cache = HistoryTitleCache::default();
         let missing = resolve_history_session_titles_with(
             vec![title_request("a", "cursor", "s")],
             now,
+            false,
+            None,
             &mut cache,
             |_, _| None,
         );
@@ -6925,6 +7016,8 @@ mod tests {
         let found = resolve_history_session_titles_with(
             vec![title_request("a", "cursor", "s")],
             now + HISTORY_TITLE_MISS_TTL + Duration::from_secs(1),
+            false,
+            None,
             &mut cache,
             |_, _| Some("Now available".into()),
         );

@@ -115,7 +115,35 @@ pub(crate) fn effective_explicit_or_manual(
     Some(entry.title)
 }
 
-/// 解析指定家族某 session 的标题。取不到返回 `None`。
+/// Resolve the display title for `(kind, session_id)` using an explicit `codex_desktop` config.
+/// Used by GUI Host and history recording where `codex_desktop::shared().config` may not be
+/// initialized from `config.json`.
+pub(crate) fn resolve_title_with_codex_config(
+    kind: AgentKind,
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+    if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
+        return Some(clean_title(&title));
+    }
+    if let Some(title) = development_title(kind, session_id) {
+        return title.map(|s| clean_title(&s));
+    }
+    let raw = match kind {
+        AgentKind::Cursor => cursor_title(session_id),
+        AgentKind::Codex => codex_title_with(session_id, codex_config),
+        AgentKind::Claude => claude_title(session_id),
+        AgentKind::Grok => grok_title(session_id),
+        AgentKind::Pi => pi_title(session_id),
+        AgentKind::Antigravity => antigravity_title(session_id),
+    }?;
+    Some(clean_title(&raw))
+}
+
+/// Resolve the display title for `(kind, session_id)`. Returns `None` if unavailable.
 pub fn resolve_title(kind: AgentKind, session_id: &str) -> Option<String> {
     if session_id.trim().is_empty() {
         return None;
@@ -125,21 +153,7 @@ pub fn resolve_title(kind: AgentKind, session_id: &str) -> Option<String> {
         .lock()
         .unwrap()
         .clone();
-    if let Some(title) = effective_explicit_or_manual(kind, session_id, &codex_config) {
-        return Some(clean_title(&title));
-    }
-    if let Some(title) = development_title(kind, session_id) {
-        return title.map(|s| clean_title(&s));
-    }
-    let raw = match kind {
-        AgentKind::Cursor => cursor_title(session_id),
-        AgentKind::Codex => codex_title(session_id),
-        AgentKind::Claude => claude_title(session_id),
-        AgentKind::Grok => grok_title(session_id),
-        AgentKind::Pi => pi_title(session_id),
-        AgentKind::Antigravity => antigravity_title(session_id),
-    }?;
-    Some(clean_title(&raw))
+    resolve_title_with_codex_config(kind, session_id, &codex_config)
 }
 
 /// Refresh native names once per popup presentation, retaining cached titles if metadata is absent.
@@ -246,22 +260,19 @@ fn cursor_title(session_id: &str) -> Option<String> {
 
 // ── Codex ──
 
-fn codex_title(session_id: &str) -> Option<String> {
-    let codex_config = crate::codex_desktop::shared()
-        .config
-        .lock()
-        .unwrap()
-        .clone();
-    if let Some(manual) = crate::codex_desktop::session_manual_title(&codex_config, session_id) {
-        return Some(manual);
+fn codex_title_with(
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<String> {
+    if let Some(title) = crate::codex_desktop::session_title(codex_config, session_id) {
+        return Some(title);
     }
     let file = transcript_path(AgentKind::Codex, session_id)?;
-    // 优先：`event_msg{payload.type=="user_message"}` 的 message——这是用户真正键入的内容，
-    // 绕开会话开头作为 role=user 注入的 AGENTS.md 指令块与 `<environment_context>` 等。
+    // Prefer `event_msg{payload.type=="user_message"}` over injected prompt wrappers.
     if let Some(t) = codex_user_message(&file) {
         return Some(t);
     }
-    // 回退：response_item 首条真实用户消息（已跳过注入块）。
+    // Fallback to the first real user message in response_item.
     first_user_message(&file)
 }
 
@@ -1581,6 +1592,12 @@ mod tests {
         .unwrap();
 
         super::super::session_titles::with_test_file(&store, || {
+            // Codex: without explicit override, resolve_title_with_codex_config reads threads.title.
+            assert_eq!(
+                resolve_title_with_codex_config(AgentKind::Codex, "codex-lww", &codex_cfg)
+                    .as_deref(),
+                Some("First prompt")
+            );
             // Codex: baseline is None while threads.name is NULL.
             assert_eq!(
                 manual_native_title(AgentKind::Codex, "codex-lww", &codex_cfg),
@@ -1600,6 +1617,11 @@ mod tests {
             .unwrap();
             assert_eq!(
                 resolve_popup_title(AgentKind::Codex, "codex-lww", None, &codex_cfg).as_deref(),
+                Some("Agent Task 1")
+            );
+            assert_eq!(
+                resolve_title_with_codex_config(AgentKind::Codex, "codex-lww", &codex_cfg)
+                    .as_deref(),
                 Some("Agent Task 1")
             );
             // User manually renames via threads.name: MUST supersede.

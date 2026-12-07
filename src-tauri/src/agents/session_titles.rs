@@ -49,7 +49,7 @@ struct Persisted {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     path: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
@@ -268,6 +268,12 @@ pub fn manual_title_supersedes(
 /// Look up an explicit title override together with its native-title baseline.
 pub fn get_entry(kind: AgentKind, session_id: &str) -> Option<ExplicitTitle> {
     get_entry_at(&store_path(), kind, session_id, now_ms())
+}
+
+/// Return the current filesystem stamp of the explicit session-titles store so cross-process
+/// caches (such as the History window) can detect external updates immediately.
+pub(crate) fn current_stamp() -> Option<FileStamp> {
+    file_stamp(&store_path())
 }
 
 /// Look up an explicit title override for `(kind, session_id)`.

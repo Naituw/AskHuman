@@ -58,8 +58,9 @@ const activeId = ref<string | null>(null);
 const loading = ref(false);
 const query = ref("");
 const sessionTitles = ref<Record<string, string>>({});
-const sessionTitleRequestedAt = new Map<string, number>();
-const SESSION_TITLE_RETRY_MS = 30_000;
+let sessionTitleLoadSeq = 0;
+let lastForcedTitleRefreshAt = 0;
+const FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS = 2_000;
 
 const confirmKind = ref<null | "scope" | "all">(null);
 const pendingDeleteIds = ref<string[]>([]);
@@ -153,6 +154,8 @@ function haystackOf(e: HistoryEntry): string {
   const token = historySessionToken(session);
   if (session.type === "agent") parts.push(session.sessionId, session.agentKind);
   if (session.type === "mcp") parts.push(session.instanceId, session.project, "mcp");
+  const recordedTitle = e.sessionTitle?.trim();
+  if (recordedTitle) parts.push(recordedTitle);
   if (sessionTitles.value[token]) parts.push(sessionTitles.value[token]);
   if (e.source) parts.push(e.source);
   parts.push(e.channel, channelName(e.channel));
@@ -455,6 +458,17 @@ function highlightText(value: string): string {
   }
 }
 
+function entrySessionTitleOf(e: HistoryEntry): string {
+  const recorded = e.sessionTitle?.trim() ?? "";
+  if (recorded) return recorded;
+  const token = historySessionToken(historySessionOf(e));
+  return sessionTitles.value[token] ?? "";
+}
+
+function entryFooterTooltip(e: HistoryEntry): string {
+  return [e.project, entrySessionTitleOf(e)].filter(Boolean).join(" · ");
+}
+
 function highlightedSummary(entry: HistoryEntry): string {
   return highlightText(summaryOf(entry) || t("history.noReply"));
 }
@@ -526,15 +540,21 @@ watch(projectOptions, (options) => {
   }
 });
 
-async function refreshSessionTitles(list: HistoryEntry[]) {
+async function refreshSessionTitles(
+  list: HistoryEntry[],
+  options: { force?: boolean; throttleMs?: number } = {}
+) {
+  const force = options.force ?? false;
   const now = Date.now();
+  if (
+    force &&
+    options.throttleMs &&
+    now - lastForcedTitleRefreshAt < options.throttleMs
+  ) {
+    return;
+  }
   const requests = groupHistorySessions(list)
-    .filter(
-      (group) =>
-        group.ref.type === "agent" &&
-        !sessionTitles.value[group.token] &&
-        now - (sessionTitleRequestedAt.get(group.token) ?? 0) >= SESSION_TITLE_RETRY_MS
-    )
+    .filter((group) => group.ref.type === "agent")
     .map((group) => {
       const ref = group.ref as Extract<HistorySessionRef, { type: "agent" }>;
       return {
@@ -543,12 +563,22 @@ async function refreshSessionTitles(list: HistoryEntry[]) {
         sessionId: ref.sessionId,
       };
     });
-  if (!requests.length) return;
-  for (const request of requests) sessionTitleRequestedAt.set(request.token, now);
+  if (!requests.length) {
+    if (Object.keys(sessionTitles.value).length) {
+      sessionTitles.value = {};
+    }
+    return;
+  }
+  if (force) lastForcedTitleRefreshAt = now;
+  const seq = ++sessionTitleLoadSeq;
   try {
-    const results = await resolveHistorySessionTitles(requests);
-    const next = { ...sessionTitles.value };
-    for (const result of results) next[result.token] = result.title;
+    const results = await resolveHistorySessionTitles(requests, force);
+    if (seq !== sessionTitleLoadSeq) return;
+    const next: Record<string, string> = {};
+    for (const result of results) {
+      const title = result.title.trim();
+      if (title) next[result.token] = title;
+    }
     sessionTitles.value = next;
   } catch {
     // Titles are a best-effort enhancement; identity and filtering remain available.
@@ -563,7 +593,7 @@ function acceptEntries(list: HistoryEntry[]) {
   if (!list.some((entry) => entry.id === activeId.value)) {
     activeId.value = filteredEntries.value[0]?.id ?? null;
   }
-  void refreshSessionTitles(list);
+  void refreshSessionTitles(list, { force: true });
 }
 
 async function reload() {
@@ -606,6 +636,12 @@ function toggleScopeMenu() {
   menuOpen.value = false;
   scopeMenuProject.value = selected.value;
   scopeMenuOpen.value = !scopeMenuOpen.value;
+  if (scopeMenuOpen.value) {
+    void refreshSessionTitles(entries.value, {
+      force: true,
+      throttleMs: FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS,
+    });
+  }
 }
 
 function selectScope(projectToken: string, sessionToken: string) {
@@ -768,6 +804,13 @@ function onWindowBlur() {
   scopeMenuOpen.value = false;
 }
 
+function onWindowFocus() {
+  void refreshSessionTitles(entries.value, {
+    force: true,
+    throttleMs: FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS,
+  });
+}
+
 async function doClear() {
   const kind = confirmKind.value;
   if (!kind || deleteBusy.value) return;
@@ -795,12 +838,14 @@ async function doClear() {
 }
 
 let unlistenUpdated: UnlistenFn | null = null;
+let unlistenTitlesUpdated: UnlistenFn | null = null;
 let unlistenSettings: UnlistenFn | null = null;
 let unlistenOpenTarget: UnlistenFn | null = null;
 
 onMounted(async () => {
   window.addEventListener("pointerdown", onWindowPointerDown);
   window.addEventListener("blur", onWindowBlur);
+  window.addEventListener("focus", onWindowFocus);
   const init = await historyInit();
   applyTheme(init.theme);
   applyLanguage(init.lang);
@@ -815,6 +860,9 @@ onMounted(async () => {
 
   unlistenUpdated = await listen("history-updated", () => {
     void refreshAfterHistoryUpdate();
+  });
+  unlistenTitlesUpdated = await listen("history-titles-updated", () => {
+    void refreshSessionTitles(entries.value, { force: true });
   });
   unlistenOpenTarget = await listen<HistoryOpenRequest>(
     "history-open-target",
@@ -847,8 +895,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", onWindowPointerDown);
   window.removeEventListener("blur", onWindowBlur);
+  window.removeEventListener("focus", onWindowFocus);
   scopeIntent.dispose();
   unlistenUpdated?.();
+  unlistenTitlesUpdated?.();
   unlistenSettings?.();
   unlistenOpenTarget?.();
   if (noticeTimer) clearTimeout(noticeTimer);
@@ -1070,12 +1120,28 @@ onBeforeUnmount(() => {
             </div>
             <div class="entry-summary" v-html="highlightedSummary(e)"></div>
             <div
-              v-if="workspaceNameOf(e)"
+              v-if="workspaceNameOf(e) || entrySessionTitleOf(e)"
               class="entry-workspace"
-              :title="e.project"
+              :title="entryFooterTooltip(e)"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
-              <span class="ws-name" v-html="highlightText(workspaceNameOf(e))"></span>
+              <template v-if="workspaceNameOf(e)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
+                <span
+                  class="ws-name"
+                  :class="{ 'with-title': !!entrySessionTitleOf(e) }"
+                  v-html="highlightText(workspaceNameOf(e))"
+                ></span>
+              </template>
+              <span
+                v-if="workspaceNameOf(e) && entrySessionTitleOf(e)"
+                class="ws-sep"
+                aria-hidden="true"
+              >·</span>
+              <span
+                v-if="entrySessionTitleOf(e)"
+                class="ws-title"
+                v-html="highlightText(entrySessionTitleOf(e))"
+              ></span>
             </div>
           </li>
         </ul>
@@ -1696,6 +1762,22 @@ onBeforeUnmount(() => {
   height: 11px;
 }
 .entry-workspace .ws-name {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entry-workspace .ws-name.with-title {
+  flex: 0 0 auto;
+  max-width: 46%;
+}
+.entry-workspace .ws-sep {
+  flex: 0 0 auto;
+  opacity: 0.65;
+}
+.entry-workspace .ws-title {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

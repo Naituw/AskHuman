@@ -250,6 +250,7 @@ mod tests {
             source: "Codex".into(),
             agent_kind: Some("codex".into()),
             agent_session_id: Some("s:1".into()),
+            session_title: None,
             mcp_instance_id: None,
             channel: "popup".into(),
             action: ChannelAction::Send,

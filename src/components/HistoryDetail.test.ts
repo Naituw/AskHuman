@@ -50,13 +50,17 @@ function baseEntry(over: Partial<HistoryEntry>): HistoryEntry {
 
 // The detail lives under HistoryView, which owns the window's single preview controller.
 let mounted: VueWrapper[] = [];
-function mountDetail(entry: HistoryEntry, stubs: Record<string, Component> = {}) {
+function mountDetail(
+  entry: HistoryEntry,
+  stubs: Record<string, Component> = {},
+  sessionTitle = ""
+) {
   const current = shallowRef(entry);
   let preview!: HistoryPreview;
   const wrapper = mount(defineComponent({
     setup() {
       preview = provideHistoryPreview(useHistoryPreview({ entry: current, blocked: ref(false) }));
-      return () => h(HistoryDetail, { entry: current.value, key: current.value.id });
+      return () => h(HistoryDetail, { entry: current.value, sessionTitle, key: current.value.id });
     },
   }), { attachTo: document.body, global: { plugins: [i18n], stubs } });
   mounted.push(wrapper);
@@ -428,6 +432,35 @@ describe("HistoryDetail", () => {
     await flushPromises();
     expect(wrapper.find(".attachment-browser-error").exists()).toBe(false);
     expect(wrapper.get(".attachment").classes()).not.toContain("missing");
+    wrapper.unmount();
+  });
+
+  it("shows inline current session title when renamed and includes both in tooltip and copy", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const entry = baseEntry({
+      id: "renamed-entry",
+      agentKind: "codex",
+      agentSessionId: "session-abcdef1234",
+      sessionTitle: "Fix push duplicates",
+      message: { text: "Check push queue", files: [] },
+    });
+    const { wrapper } = mountDetail(entry, {}, "Audit history titles");
+
+    const chip = wrapper.get(".meta-session");
+    expect(chip.classes()).toContain("has-current");
+    expect(chip.text()).toBe("Session · Fix push duplicates (now: Audit history titles) · session-…");
+    expect(chip.attributes("title")).toBe(
+      "Codex · Fix push duplicates (now: Audit history titles) · session-abcdef1234"
+    );
+
+    await wrapper.get(".copy-btn").trigger("click");
+    expect(writeText).toHaveBeenCalledOnce();
+    const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(copied).toContain("Session: Fix push duplicates (now: Audit history titles) · session-abcdef1234");
     wrapper.unmount();
   });
 });

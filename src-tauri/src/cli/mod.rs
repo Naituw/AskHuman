@@ -855,15 +855,19 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
         crate::todo_attachments::cleanup_delivery(&delivery_request_id);
         return false;
     };
-    let limit = crate::config::AppConfig::load_without_secrets()
-        .general
-        .history_limit;
+    let config = crate::config::AppConfig::load_without_secrets();
+    let limit = config.general.history_limit;
     if limit > 0 {
         let context = caller_context();
         let resolved = context
             .agent_kind
             .as_deref()
             .and_then(crate::agents::AgentKind::parse);
+        let session_title = crate::history::snapshot_session_title(
+            context.agent_kind.as_deref(),
+            context.agent_session_id.as_deref(),
+            &config.codex_desktop,
+        );
         let prefix = i18n::tr(lang, "whatsNext.todoPrefix");
         crate::history::record(
             crate::history::HistoryEntry {
@@ -874,6 +878,7 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
                 source: crate::models::source_name_for_agent(resolved),
                 agent_kind: context.agent_kind,
                 agent_session_id: context.agent_session_id,
+                session_title,
                 mcp_instance_id: context.mcp_instance_id,
                 channel: "auto".to_string(),
                 action: crate::models::ChannelAction::Send,

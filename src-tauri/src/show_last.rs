@@ -676,6 +676,7 @@ mod tests {
             source: "Codex".into(),
             agent_kind: Some("codex".into()),
             agent_session_id: Some("s".into()),
+            session_title: None,
             mcp_instance_id: Some("m".into()),
             channel: "popup".into(),
             action: ChannelAction::Send,

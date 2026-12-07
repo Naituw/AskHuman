@@ -712,19 +712,23 @@ impl Coordinator {
         {
             return;
         }
-        // 仅需 history_limit（general）；用 load_without_secrets() 避免每条回答落历史都读钥匙串。
-        let limit = crate::config::AppConfig::load_without_secrets()
-            .general
-            .history_limit;
+        // Load only non-secret config to avoid Keychain access on every recorded reply.
+        let config = crate::config::AppConfig::load_without_secrets();
+        let limit = config.general.history_limit;
         if limit == 0 {
             return;
         }
-        let entry = self.history_entry(
+        let mut entry = self.history_entry(
             request,
             result,
             image_paths,
             crate::history::now_ms(),
             note_reply,
+        );
+        entry.session_title = crate::history::snapshot_session_title(
+            entry.agent_kind.as_deref(),
+            entry.agent_session_id.as_deref(),
+            &config.codex_desktop,
         );
         crate::history::record(entry, limit);
     }
@@ -759,6 +763,7 @@ impl Coordinator {
             source: self.source.clone(),
             agent_kind: self.agent_kind.lock().unwrap().clone(),
             agent_session_id: self.agent_session_id.clone(),
+            session_title: None,
             mcp_instance_id: self.mcp_instance_id.clone(),
             channel: result.source_channel_id.clone(),
             action: result.action,
