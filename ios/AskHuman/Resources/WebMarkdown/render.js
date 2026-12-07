@@ -40,9 +40,21 @@
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
 
   var COPY_ICON =
-    '<svg class="cc-ico cc-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    '<svg class="cc-ico cc-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   var CHECK_ICON =
-    '<svg class="cc-ico cc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    '<svg class="cc-ico cc-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  var WRAP_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><path d="m16 16-2 2 2 2"/><path d="M3 18h7"/></svg>';
+  var CARDS_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/></svg>';
+  var EXPAND_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>';
+  var SOURCE_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
+  var BAR_COPY_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  var BAR_CHECK_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 
   // BMP East_Asian_Width W/F ranges (the ICU character property used by WideBlockHeuristic).
   // Supplementary CJK already takes two UTF-16 columns. ES5 regular expressions have no EAW property.
@@ -149,13 +161,28 @@
     return bar;
   }
 
-  function button(bar, label, glyph, action) {
+  function iconButton(bar, label, svg, action) {
     var el = document.createElement('button');
     el.type = 'button';
-    el.textContent = glyph || label;
+    el.innerHTML = svg;
     el.setAttribute('aria-label', label);
     el.addEventListener('click', action);
     bar.appendChild(el);
+    return el;
+  }
+
+  function copyBarButton(bar, getText) {
+    var timer = 0;
+    var el = iconButton(bar, word('copy'), BAR_COPY_ICON, function () {
+      post('copy', getText());
+      clearTimeout(timer);
+      el.classList.add('is-copied');
+      el.innerHTML = BAR_CHECK_ICON;
+      timer = setTimeout(function () {
+        el.classList.remove('is-copied');
+        el.innerHTML = BAR_COPY_ICON;
+      }, 1500);
+    });
     return el;
   }
 
@@ -171,16 +198,16 @@
         pre.classList.toggle('fade-left', !wrapped() && pre.scrollLeft > 1);
         pre.classList.toggle('fade-right', !wrapped() && pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 1);
       }
-      var toggle = button(bar, word('wrap'), '', function () {
+      var toggle = iconButton(bar, word('wrap'), WRAP_ICON, function () {
         toggle.setAttribute('aria-pressed', block.classList.toggle('is-wrapped'));
         edges();
         reportHeight();
       });
       toggle.setAttribute('aria-pressed', wrapped());
-      button(bar, word('expand'), '⤢', function () {
+      iconButton(bar, word('expand'), EXPAND_ICON, function () {
         post('expand', {kind: 'code', title: lang || word('code'), language: lang, text: pre.textContent, wrapped: wrapped()});
       });
-      button(bar, word('copy'), '', function () { post('copy', pre.textContent); });
+      copyBarButton(bar, function () { return pre.textContent; });
       pre.addEventListener('scroll', edges, {passive: true});
       codes.push({block: block, pre: pre, edges: edges});
     }
@@ -203,17 +230,16 @@
       var size = word('tableSize').replace('%lld', headers.length).replace('%lld', rows);
       var bar = blockBar(block, size);
       if (rows > 0) {
-        var toggle = button(bar, word('card'), '', function () {
+        // Keep the Cards icon constant so aria-pressed="true" highlights Card mode unambiguously.
+        var toggle = iconButton(bar, word('card'), CARDS_ICON, function () {
           var card = block.classList.toggle('is-card');
-          var next = word(card ? 'table' : 'card');
-          toggle.textContent = next;
-          toggle.setAttribute('aria-label', next);
+          toggle.setAttribute('aria-label', word(card ? 'table' : 'card'));
           toggle.setAttribute('aria-pressed', card);
           measureWide();
         });
         toggle.setAttribute('aria-pressed', false);
       }
-      button(bar, word('expand'), '⤢', function () {
+      iconButton(bar, word('expand'), EXPAND_ICON, function () {
         var payload = {kind: 'table', title: word('table'), cols: headers.length, rows: rows,
           cardView: block.classList.contains('is-card')};
         var remaining = limit - payload.title.length - source.markdown.length;
@@ -225,7 +251,7 @@
         }
         post('expand', payload);
       });
-      button(bar, word('copy'), '', function () { post('copy', source.markdown); });
+      copyBarButton(bar, function () { return source.markdown; });
       scroll.addEventListener('scroll', function () {
         block.classList.toggle('scrolled', scroll.scrollLeft > 1);
       }, {passive: true});
@@ -335,7 +361,6 @@
     // Shrink to the width, but not below 75% (about 12 px text): wider diagrams scroll sideways.
     var scale = Math.max(Math.min(1, avail / natural.w), 0.75);
     var width = Math.ceil(natural.w * scale);
-    canvas.parentNode.classList.toggle('has-bar', width > avail + 1);
     svg.setAttribute('width', width);
     svg.setAttribute('height', Math.ceil(natural.h * scale));
     svg.style.maxWidth = 'none';
@@ -377,19 +402,20 @@
       }
     }
     var bar = blockBar(block, 'Mermaid');
-    var toggle = button(bar, word('showSource'), '', function () {
+    block.classList.add('has-bar');
+    var toggle = iconButton(bar, word('showSource'), SOURCE_ICON, function () {
       var showing = block.classList.toggle('show-source');
-      toggle.textContent = word(showing ? 'showDiagram' : 'showSource');
-      toggle.setAttribute('aria-label', toggle.textContent);
+      toggle.setAttribute('aria-label', word(showing ? 'showDiagram' : 'showSource'));
+      toggle.setAttribute('aria-pressed', showing);
       reportHeight();
     });
+    toggle.setAttribute('aria-pressed', false);
     var source = block.querySelector('pre').textContent;
-    button(bar, word('expand'), '⤢', function () {
+    iconButton(bar, word('expand'), EXPAND_ICON, function () {
       post('expand', {kind: 'mermaid', title: 'Mermaid', text: source, svg: svgText,
         width: natural.w, height: natural.h});
     });
-    var copy = button(bar, word('copy'), '', function () { post('copy', source); });
-    copy.innerHTML = COPY_ICON;
+    copyBarButton(bar, function () { return source; });
     reportHeight();
   }
 

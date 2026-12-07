@@ -258,9 +258,18 @@ describe("desktop inline wide blocks", () => {
     const table = wrapper.get(".table-block");
     const code = wrapper.get(".code-block");
     await table.get("[aria-pressed]").trigger("click");
+    // In card view, the highlighted toggle keeps the "cards" icon so the active state matches the displayed view.
+    expect(table.get("[aria-pressed='true'] svg.blk-ico").attributes("data-icon")).toBe("cards");
     await table.get('[aria-label="Copy table as Markdown"]').trigger("click");
     expect(clipboard).toHaveBeenLastCalledWith(expect.stringContaining('| Name | `Path & "id"` | [State](/state) |\n| --- | --- | --- |'));
-    expect(table.get('[aria-label="Copied"]').text()).toBe("Copied");
+    const copied = table.get('[aria-label="Copied"]');
+    expect(copied.classes()).toContain("is-copied");
+    expect(copied.text()).toBe("");
+    expect(copied.get("svg.blk-ico").attributes("data-icon")).toBe("check");
+    for (const btn of [...table.findAll(".blk-btn"), ...code.findAll(".blk-btn")]) {
+      expect(btn.text()).toBe("");
+      expect(btn.find("svg.blk-ico").exists()).toBe(true);
+    }
     await table.get('[aria-label="Expand"]').trigger("click");
     const payload = activateBlock.mock.calls[0][0];
     expect(payload).toMatchObject({ id: "block:message:0", kind: "table", title: "Table · 3 × 2", cols: 3, rows: 2, cardView: true, text: clipboard.mock.calls[0][0] });
@@ -280,7 +289,33 @@ describe("desktop inline wide blocks", () => {
     await nextTick();
     expect(mermaid.classes()).toContain("is-active");
     expect(table.classes()).not.toContain("is-active");
-    expect(mermaid.find(".blk-bar").exists()).toBe(false);
+    expect(mermaid.classes()).toContain("has-bar");
+    expect(mermaid.find(".blk-bar").exists()).toBe(true);
+    for (const btn of mermaid.findAll(".blk-bar .blk-btn")) {
+      expect(btn.text()).toBe("");
+      expect(btn.find("svg.blk-ico").exists()).toBe(true);
+    }
+  });
+
+  it("keeps popup .content free of padding-top so WebKit sticky .blk-bar sits flush with the navbar", async () => {
+    const popupStyle = await loadStyles("src/views/popup/popup.css");
+    const controlsStyle = await loadStyles("src/styles/controls.css");
+    const content = document.createElement("div");
+    content.className = "content";
+    const bar = document.createElement("div");
+    bar.className = "blk-bar";
+    content.append(bar);
+    document.body.append(content);
+    try {
+      expect(parseFloat(getComputedStyle(content).paddingTop)).toBe(0);
+      expect(getComputedStyle(bar).position).toBe("sticky");
+      expect(parseFloat(getComputedStyle(bar).top)).toBe(0);
+      expect(Number(getComputedStyle(bar).zIndex)).toBeGreaterThanOrEqual(3);
+    } finally {
+      content.remove();
+      controlsStyle.remove();
+      popupStyle.remove();
+    }
   });
 
   it("uses the same localized controls for rendered notes and sanitized attachment HTML", async () => {

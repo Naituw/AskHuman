@@ -361,9 +361,11 @@ describe("MarkdownContent", () => {
     i18n.global.locale.value = "zh";
     await waitForRenderCount(2);
 
-    expect(wrapper.find(".mermaid-source-toggle").text()).toBe(
-      "查看 Mermaid 源码",
-    );
+    const toggle = wrapper.find(".mermaid-source-toggle");
+    expect(toggle.attributes("aria-label")).toBe("查看 Mermaid 源码");
+    expect(toggle.attributes("title")).toBe("查看 Mermaid 源码");
+    expect(toggle.text()).toBe("");
+    expect(toggle.find("svg.blk-ico").exists()).toBe(true);
   });
 });
 
