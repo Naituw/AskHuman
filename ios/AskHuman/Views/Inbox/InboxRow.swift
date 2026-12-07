@@ -26,24 +26,28 @@ struct InboxRow: View {
     }
 
     var body: some View {
-        let dotSize: CGFloat = compact ? 8 : 9
-        let dotGap: CGFloat = compact ? 8 : 10
-        let textGap: CGFloat = compact ? 10 : 10
-        HStack(alignment: .top, spacing: textGap) {
-            HStack(alignment: .top, spacing: dotGap) {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: dotSize, height: dotSize)
-                    .opacity(unread && !dotHeld ? 1 : 0)
-                    .animation(.easeOut(duration: 0.15), value: dotHeld)
-                    // Behind the dot, not behind what is held back: the animation measures the marker.
-                    .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
-                    .padding(.top, 14)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text("Unread"))
-                    .accessibilityHidden(group == nil || !unread)
-                AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
-            }
+        let dotSize: CGFloat = compact ? 8.5 : 9.5
+        let cutoutColor = compact ? Color(.secondarySystemBackground) : Color(.secondarySystemGroupedBackground)
+        HStack(alignment: .top, spacing: compact ? 10 : 12) {
+            AgentBadge(agent: item.summary.agent, spoken: item.sessionTitle != nil)
+                .opacity(dotHeld && group == nil ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: dotHeld)
+                // Behind the badge, not behind what is held back: the arrival animation lands on the badge center.
+                .background { if landsArrival { ArrivalDotMarker(keys: memberIDs) } }
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: dotSize, height: dotSize)
+                        .padding(1.5)
+                        .background(Circle().fill(cutoutColor))
+                        .offset(x: 3.5, y: -3.5)
+                        .opacity(unread && !dotHeld ? 1 : 0)
+                        .scaleEffect(unread && !dotHeld ? 1 : 0.4)
+                        .animation(.easeOut(duration: 0.16), value: dotHeld)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("Unread"))
+                        .accessibilityHidden(group == nil || !unread)
+                }
             VStack(alignment: .leading, spacing: compact ? 5 : 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     // The session's title names the request; the Agent is told by its logo. Without a title the

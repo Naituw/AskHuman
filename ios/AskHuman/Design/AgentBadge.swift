@@ -1,7 +1,9 @@
 import SwiftUI
+import UIKit
 import AHProtocol
 
-/// The mark of an Agent on a rounded tile in its brand color; an unknown kind gets a plain terminal tile.
+/// The mark of an Agent on a rounded tile in its brand color; non-Agent / unknown kinds use AskHuman's porcelain
+/// question-bubble tile so the static badge matches the arrival animation across desktop and iOS.
 struct AgentBadge: View {
     let agent: AgentRef
     var size: CGFloat = 36
@@ -34,9 +36,20 @@ struct AgentBadge: View {
                 .foregroundStyle(style.markPaint)
                 .frame(width: size * style.markScale, height: size * style.markScale)
         } else {
-            Image(systemName: "terminal.fill")
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(.white)
+            // AskHuman's signature blue question-mark speech bubble (Lucide MessageCircleQuestionMark).
+            ZStack {
+                Image("arrival-body")
+                    .resizable()
+                    .renderingMode(.template)
+                    .scaledToFit()
+                    .foregroundStyle(AgentStyle.askHumanBlue)
+                Image("arrival-hole")
+                    .resizable()
+                    .renderingMode(.template)
+                    .scaledToFit()
+                    .foregroundStyle(Color(red: 248 / 255, green: 251 / 255, blue: 1))
+            }
+            .frame(width: size * style.markScale, height: size * style.markScale)
         }
     }
 }
@@ -44,7 +57,7 @@ struct AgentBadge: View {
 /// How an Agent kind looks: the logo in the asset catalog (`AgentLogos`, see `ios/Tools/agent-logos`)
 /// and the tile behind it.
 struct AgentStyle {
-    /// Asset name of the logo; `nil` for a kind without one.
+    /// Asset name of the logo; `nil` for non-Agent / unknown kinds (rendered with the AskHuman question bubble).
     let logo: String?
     let tile: AnyShapeStyle
     /// The logo is a one-color shape painted with `markPaint`; otherwise it keeps its own colors.
@@ -56,6 +69,29 @@ struct AgentStyle {
     let hairline: Color
     /// Width of the logo relative to the tile.
     let markScale: CGFloat
+
+    static let knownKinds: Set<String> = ["claude", "cursor", "codex", "grok", "pi", "antigravity"]
+
+    static func isKnownAgent(_ kind: String) -> Bool {
+        knownKinds.contains(kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    fileprivate static let askHumanBlue = LinearGradient(
+        colors: [
+            Color(red: 71 / 255, green: 151 / 255, blue: 235 / 255),
+            Color(red: 38 / 255, green: 133 / 255, blue: 232 / 255),
+        ],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+
+    private static let porcelain = LinearGradient(
+        stops: [
+            .init(color: .white, location: 0.1),
+            .init(color: Color(red: 248 / 255, green: 251 / 255, blue: 1), location: 0.47),
+            .init(color: Color(red: 234 / 255, green: 241 / 255, blue: 251 / 255), location: 1),
+        ],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
 
     private static let night = LinearGradient(
         colors: [Color(red: 0.23, green: 0.23, blue: 0.25), Color(red: 0.09, green: 0.09, blue: 0.10)],
@@ -73,7 +109,7 @@ struct AgentStyle {
     )
 
     init(kind: String) {
-        switch kind {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "claude":
             self.init(logo: "agent-claude", tile: Color(red: 0.85, green: 0.47, blue: 0.34).gradient, markScale: 0.56)
         case "cursor":
@@ -101,7 +137,13 @@ struct AgentStyle {
                 markScale: 0.62
             )
         default:
-            self.init(logo: nil, tile: Color.gray.gradient, markScale: 0.5)
+            self.init(
+                logo: nil,
+                tile: Self.porcelain,
+                tintsLogo: false,
+                hairline: Color(red: 84 / 255, green: 114 / 255, blue: 150 / 255).opacity(0.24),
+                markScale: 0.64
+            )
         }
     }
 
@@ -119,5 +161,80 @@ struct AgentStyle {
         self.markPaint = markPaint
         self.hairline = hairline
         self.markScale = markScale
+    }
+}
+
+/// CoreGraphics / UIKit counterpart of `AgentStyle` for the arrival decoration window.
+struct AgentTileAppearance {
+    let logo: String
+    let tileColors: [CGColor]
+    let hairlineColor: CGColor
+    let tintsLogo: Bool
+    let markGradientColors: [CGColor]?
+    let markScale: CGFloat
+
+    init?(kind: String) {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude":
+            logo = "agent-claude"
+            tileColors = [
+                UIColor(red: 0.863, green: 0.518, blue: 0.396, alpha: 1).cgColor,
+                UIColor(red: 0.851, green: 0.471, blue: 0.341, alpha: 1).cgColor,
+            ]
+            hairlineColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            tintsLogo = true
+            markGradientColors = nil
+            markScale = 0.56
+        case "cursor":
+            logo = "agent-cursor"
+            tileColors = [
+                UIColor(red: 0.23, green: 0.23, blue: 0.25, alpha: 1).cgColor,
+                UIColor(red: 0.09, green: 0.09, blue: 0.10, alpha: 1).cgColor,
+            ]
+            hairlineColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            tintsLogo = true
+            markGradientColors = nil
+            markScale = 0.52
+        case "codex":
+            logo = "agent-codex"
+            tileColors = [UIColor.white.cgColor, UIColor.white.cgColor]
+            hairlineColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            tintsLogo = true
+            markGradientColors = [
+                UIColor(red: 0.694, green: 0.655, blue: 1, alpha: 1).cgColor,
+                UIColor(red: 0.478, green: 0.616, blue: 1, alpha: 1).cgColor,
+                UIColor(red: 0.224, green: 0.255, blue: 1, alpha: 1).cgColor,
+            ]
+            markScale = 0.68
+        case "grok":
+            logo = "agent-grok"
+            tileColors = [
+                UIColor(red: 0.11, green: 0.11, blue: 0.11, alpha: 1).cgColor,
+                UIColor(red: 0.03, green: 0.03, blue: 0.03, alpha: 1).cgColor,
+            ]
+            hairlineColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            tintsLogo = true
+            markGradientColors = nil
+            markScale = 0.52
+        case "pi":
+            logo = "agent-pi"
+            tileColors = [
+                UIColor(red: 0.23, green: 0.23, blue: 0.25, alpha: 1).cgColor,
+                UIColor(red: 0.09, green: 0.09, blue: 0.10, alpha: 1).cgColor,
+            ]
+            hairlineColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            tintsLogo = false
+            markGradientColors = nil
+            markScale = 0.48
+        case "antigravity":
+            logo = "agent-antigravity"
+            tileColors = [UIColor.white.cgColor, UIColor.white.cgColor]
+            hairlineColor = UIColor.black.withAlphaComponent(0.12).cgColor
+            tintsLogo = false
+            markGradientColors = nil
+            markScale = 0.62
+        default:
+            return nil
+        }
     }
 }
