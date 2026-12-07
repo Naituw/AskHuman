@@ -12,12 +12,21 @@ struct ReplyAttachmentBar: View {
     let composer: AnswerComposer
     let question: Int
     var revealTarget: InputRevealTarget?
+    var allowsAnnotations: Bool = false
+
+    @State private var previewAttachment: DraftAttachment?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             let attachments = composer.answers.indices.contains(question) ? composer.answers[question].attachments : []
             ForEach(attachments) { attachment in
-                ReplyAttachmentRow(attachment: attachment, url: composer.url(of: attachment)) {
+                let count = allowsAnnotations ? composer.annotationCount(forReplyAttachment: attachment.id) : 0
+                ReplyAttachmentRow(
+                    attachment: attachment,
+                    url: composer.url(of: attachment),
+                    annotationCount: count,
+                    onTap: attachment.isImage ? { previewAttachment = attachment } : nil
+                ) {
                     composer.removeAttachment(id: attachment.id, question: question)
                 }
             }
@@ -28,6 +37,15 @@ struct ReplyAttachmentBar: View {
                     try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: question)
                 }
             }
+        }
+        .sheet(item: $previewAttachment) { attachment in
+            ReplyImageViewer(
+                composer: composer,
+                question: question,
+                attachment: attachment,
+                url: composer.url(of: attachment),
+                annotatable: allowsAnnotations
+            )
         }
     }
 }
@@ -311,6 +329,8 @@ struct AttachmentPreparationView: View {
 struct ReplyAttachmentRow: View {
     let attachment: DraftAttachment
     let url: URL
+    var annotationCount: Int = 0
+    var onTap: (() -> Void)? = nil
     let onRemove: () -> Void
     @State private var thumbnail: UIImage?
 
@@ -326,6 +346,17 @@ struct ReplyAttachmentRow: View {
             .frame(width: 40, height: 40)
             .background(Color(.tertiarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(alignment: .topTrailing) {
+                if annotationCount > 0 {
+                    Text("\(annotationCount)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.purple, in: Capsule())
+                        .offset(x: 4, y: -4)
+                }
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(attachment.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
                 Text(attachment.size.formatted(.file)).font(.caption).foregroundStyle(.secondary)
@@ -339,6 +370,8 @@ struct ReplyAttachmentRow: View {
         }
         .padding(8)
         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { onTap?() }
         .task(id: attachment.id) {
             guard attachment.isImage else { return }
             let url = url
@@ -355,6 +388,107 @@ struct ReplyAttachmentRow: View {
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Full-screen preview & vector annotation editor for a user-attached reply image on iOS.
+struct ReplyImageViewer: View {
+    let composer: AnswerComposer
+    let question: Int
+    let attachment: DraftAttachment
+    let url: URL
+    let annotatable: Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var picture: UIImage?
+    @State private var displayedRect: CGRect = .zero
+    @State private var tool: ImageAnnotationTool = .browse
+    @State private var selectedMarkNumber: Int?
+
+    private var target: AttachmentAnnotationTarget {
+        .replyImage(questionIndex: question, imageId: attachment.id, filename: attachment.name)
+    }
+
+    private var marks: [ImageMark] {
+        composer.imageMarks(for: target)
+    }
+
+    private var selectedMark: ImageMark? {
+        guard let num = selectedMarkNumber else { return nil }
+        return marks.first { $0.number == num }
+    }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { edges in
+                let clear = NSDirectionalEdgeInsets(
+                    top: edges.safeAreaInsets.top, leading: edges.safeAreaInsets.leading,
+                    bottom: 0, trailing: edges.safeAreaInsets.trailing
+                )
+                Group {
+                    if let picture {
+                        ZoomableImage(
+                            image: picture,
+                            clear: clear,
+                            label: attachment.name,
+                            panEnabled: !annotatable || tool == .browse,
+                            onDisplayedRectChange: { rect in displayedRect = rect }
+                        )
+                        .overlay {
+                            if annotatable || !marks.isEmpty {
+                                ImageAnnotationOverlayView(
+                                    imageRect: displayedRect,
+                                    marks: marks,
+                                    tool: annotatable ? tool : .browse,
+                                    selectedNumber: $selectedMarkNumber,
+                                    readonly: !annotatable,
+                                    canAdd: annotatable && composer.canAddAttachmentAnnotation(for: target),
+                                    onAdd: { geometry in
+                                        if let added = composer.addImageMark(for: target, geometry: geometry) {
+                                            selectedMarkNumber = added.number
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        ContentUnavailableView("Not a readable image", systemImage: "photo.badge.exclamationmark")
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .bottom) {
+                if annotatable || !marks.isEmpty {
+                    ImageAnnotationToolbar(
+                        tool: $tool,
+                        selectedMark: selectedMark,
+                        canUndo: annotatable && composer.canUndoImageMark(for: target),
+                        readonly: !annotatable,
+                        onUpdateNote: { number, note in
+                            composer.updateImageMarkNote(for: target, number: number, note: note)
+                        },
+                        onDelete: { number in
+                            composer.removeImageMark(for: target, number: number)
+                        },
+                        onDismissSelection: { selectedMarkNumber = nil },
+                        onUndo: {
+                            _ = composer.undoImageMark(for: target)
+                            selectedMarkNumber = nil
+                        }
+                    )
+                }
+            }
+            .navigationTitle(attachment.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    CloseToolbarButton { dismiss() }
+                }
+            }
+            .onAppear {
+                picture = UIImage(contentsOfFile: url.path)
+            }
+        }
     }
 }
 

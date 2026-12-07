@@ -17,6 +17,7 @@ defineProps<{
   previewable?: boolean;
   selectedImage?: number | null;
   questionIndex?: number;
+  imageAnnotationCounts?: number[];
 }>();
 
 const emit = defineEmits<{
@@ -50,6 +51,13 @@ function setImageContainerRef(element: unknown): void {
           <img :src="image.data" alt="" decoding="async" draggable="false" @error="emit('imageError', index, $event)" />
         </button>
         <img v-else :src="image.data" alt="" :loading="image.lazy ? 'lazy' : undefined" decoding="async" @error="emit('imageError', index, $event)" />
+        <span
+          v-if="imageAnnotationCounts && (imageAnnotationCounts[index] ?? 0) > 0"
+          class="thumb-an-badge"
+          :title="t('popup.annotations.listTitle', { n: imageAnnotationCounts[index] })"
+        >
+          {{ imageAnnotationCounts[index] }}
+        </span>
         <button
           class="remove"
           type="button"

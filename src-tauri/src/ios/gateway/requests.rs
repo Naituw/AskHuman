@@ -449,10 +449,146 @@ fn answer_hash(submit: &AnswerSubmit) -> String {
     if !submit.annotations.is_empty() {
         canonical["annotations"] = json!(submit.annotations);
     }
+    if !submit.attachment_annotations.is_empty() {
+        canonical["attachmentAnnotations"] = json!(submit.attachment_annotations);
+    }
     if submit.wake {
         canonical["wake"] = json!(true);
     }
     short_hash(&serde_json::to_vec(&canonical).expect("answer serializes"))
+}
+
+/// Resolves iOS/remote wire attachment annotations (`assetId` and reply `uploadId`) onto the
+/// owning Mac's `AskRequest` attachments and question reply image indices so local baking and
+/// `# <path>` output work identically across Desktop, iOS, and remote Console.
+fn resolve_wire_attachment_annotations(
+    ask: &AskRequest,
+    pending_assets: &[AssetSource],
+    submit: &AnswerSubmit,
+    answers: &[QuestionAnswer],
+) -> Vec<crate::annotations::AttachmentAnnotationGroup> {
+    use crate::annotations::{AttachmentAnnotationGroup, AttachmentAnnotationTarget};
+
+    let resolve_target = |target: &AttachmentAnnotationTarget| -> AttachmentAnnotationTarget {
+        match target {
+            AttachmentAnnotationTarget::Attachment {
+                index,
+                path,
+                asset_id,
+                name,
+            } => {
+                if let Some(aid) = asset_id.as_deref() {
+                    if let Some(asset) = pending_assets.iter().find(|a| a.asset_id == aid) {
+                        let asset_path = asset.path.to_string_lossy().into_owned();
+                        let matched_index = ask
+                            .message
+                            .files
+                            .iter()
+                            .position(|f| f.path == asset_path)
+                            .or(*index);
+                        return AttachmentAnnotationTarget::Attachment {
+                            index: matched_index,
+                            path: Some(asset_path),
+                            asset_id: asset_id.clone(),
+                            name: Some(asset.name.clone()),
+                        };
+                    }
+                }
+                if let Some(idx) = *index {
+                    if let Some(file) = ask.message.files.get(idx) {
+                        return AttachmentAnnotationTarget::Attachment {
+                            index: Some(idx),
+                            path: Some(file.path.clone()),
+                            asset_id: asset_id.clone(),
+                            name: Some(file.name.clone()),
+                        };
+                    }
+                }
+                AttachmentAnnotationTarget::Attachment {
+                    index: *index,
+                    path: path.clone(),
+                    asset_id: asset_id.clone(),
+                    name: name.clone(),
+                }
+            }
+            AttachmentAnnotationTarget::LinkedFile { path, name } => {
+                AttachmentAnnotationTarget::LinkedFile {
+                    path: path.clone(),
+                    name: name.clone(),
+                }
+            }
+            AttachmentAnnotationTarget::ReplyImage {
+                question_index,
+                image_index,
+                image_id,
+                upload_id,
+                filename,
+            } => {
+                let resolved_idx = upload_id
+                    .as_deref()
+                    .and_then(|uid| {
+                        submit
+                            .answers
+                            .iter()
+                            .find(|item| item.q == *question_index)
+                            .and_then(|item| item.images.iter().position(|id| id == uid))
+                    })
+                    .or(*image_index)
+                    .filter(|idx| {
+                        answers
+                            .get(*question_index)
+                            .is_some_and(|ans| *idx < ans.images.len())
+                    });
+                let resolved_name = resolved_idx
+                    .and_then(|idx| {
+                        answers
+                            .get(*question_index)
+                            .and_then(|ans| ans.images.get(idx))
+                            .and_then(|img| img.filename.clone())
+                    })
+                    .or_else(|| filename.clone());
+                AttachmentAnnotationTarget::ReplyImage {
+                    question_index: *question_index,
+                    image_index: resolved_idx,
+                    image_id: image_id.clone(),
+                    upload_id: upload_id.clone(),
+                    filename: resolved_name,
+                }
+            }
+        }
+    };
+
+    submit
+        .attachment_annotations
+        .iter()
+        .map(|group| match group {
+            AttachmentAnnotationGroup::Text { target, entries } => {
+                AttachmentAnnotationGroup::Text {
+                    target: resolve_target(target),
+                    entries: entries.clone(),
+                }
+            }
+            AttachmentAnnotationGroup::Image {
+                target,
+                marks,
+                annotated_path,
+                original_path,
+                baked_width,
+                baked_height,
+                natural_width,
+                natural_height,
+            } => AttachmentAnnotationGroup::Image {
+                target: resolve_target(target),
+                marks: marks.clone(),
+                annotated_path: annotated_path.clone(),
+                original_path: original_path.clone(),
+                baked_width: *baked_width,
+                baked_height: *baked_height,
+                natural_width: *natural_width,
+                natural_height: *natural_height,
+            },
+        })
+        .collect()
 }
 
 /// Puts the picked todos into the answers the way the popup does (`collectAnswers` in
@@ -1379,20 +1515,29 @@ impl Actor {
         let (Sink::Ask(sink), Some(ask)) = (&pending.sink, &pending.ask) else {
             return Err(("invalid", Some("not a question".into())));
         };
-        let (sink, ask) = (sink.clone(), ask.clone());
+        let (sink, ask, pending_assets) = (sink.clone(), ask.clone(), pending.assets.clone());
         let project_key = pending.view.project.key.clone();
         let directive = directive_of(submit).map_err(|reason| ("invalid", Some(reason)))?;
         let result = match submit.action.as_str() {
             "cancel" => ChannelResult::cancel("ios"),
             "send" => match self.build_answers(phone_id, &ask, &project_key, submit) {
-                Ok(answers) => ChannelResult {
-                    action: ChannelAction::Send,
-                    answers,
-                    source_channel_id: "ios".into(),
-                    // Cleaned for every source by `Coordinator::try_submit`.
-                    annotations: submit.annotations.clone(),
-                    interjections: Vec::new(),
-                },
+                Ok(answers) => {
+                    let attachment_annotations = resolve_wire_attachment_annotations(
+                        &ask,
+                        &pending_assets,
+                        submit,
+                        &answers,
+                    );
+                    ChannelResult {
+                        action: ChannelAction::Send,
+                        answers,
+                        source_channel_id: "ios".into(),
+                        // Cleaned for every source by `Coordinator::try_submit`.
+                        annotations: submit.annotations.clone(),
+                        attachment_annotations,
+                        interjections: Vec::new(),
+                    }
+                }
                 Err(reason) => return Err(("invalid", Some(reason))),
             },
             _ => return Err(("invalid", Some("unknown action".into()))),
@@ -1816,6 +1961,7 @@ mod tests {
             todo_ids: Vec::new(),
             directive: None,
             annotations,
+            attachment_annotations: Vec::new(),
             wake: false,
         }
     }

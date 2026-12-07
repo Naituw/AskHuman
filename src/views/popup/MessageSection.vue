@@ -42,6 +42,7 @@ const {
   onAttachmentContextMenu,
   formatBytes,
   findPrefix,
+  attachmentAnnotations,
 } = ctx;
 </script>
 
@@ -129,6 +130,14 @@ const {
           <span class="att-meta">
             <span class="att-name" :data-find-seg="`${findPrefix}att-${i}`">{{ file.name }}</span>
             <span class="att-size" data-find-skip>{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
+          </span>
+          <span
+            v-if="attachmentAnnotations && attachmentAnnotations.countForAttachment(i, file.path) > 0"
+            class="att-an-badge"
+            data-find-skip
+            :title="t('popup.annotations.listTitle', { n: attachmentAnnotations.countForAttachment(i, file.path) })"
+          >
+            {{ attachmentAnnotations.countForAttachment(i, file.path) }}
           </span>
         </div>
       </div>

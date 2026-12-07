@@ -12,6 +12,7 @@ import { shownReplies } from "../../lib/history";
 import type { FindScope } from "../popup/attachmentFind";
 import type { AttachmentPanelContext } from "../popup/attachmentPanelContext";
 import { HISTORY_LAYOUT_EVENT } from "../popup/useAttachmentPreview";
+import { useAttachmentAnnotations } from "../popup/useAttachmentAnnotations";
 import { useAttachments } from "../popup/useAttachments";
 
 /** Owner ids of history entries start with this; the backend tells them from Popup request ids by it. */
@@ -73,6 +74,35 @@ export function useHistoryPreview(deps: {
     replyImageElement: (q, i) => document.querySelector<HTMLElement>(`.thumb-preview[data-question-index="${q}"][data-image-index="${i}"]`),
   });
 
+  // Read-only replay controller for attachment/image annotations recorded in History (spec P4).
+  const attachmentAnnotations = useAttachmentAnnotations({
+    enabled: ref(false),
+    readonly: true,
+    onOpenTarget: (target) => {
+      if (target.kind === "attachment") {
+        const idx =
+          target.index !== undefined
+            ? target.index
+            : target.path
+              ? attachments.value.findIndex((f) => f.path === target.path)
+              : -1;
+        if (idx >= 0) attach.openAttachment(idx);
+      } else if (target.kind === "linkedFile") {
+        attach.openLinkedFile(target.path);
+      } else if (target.kind === "replyImage" && target.imageIndex !== undefined) {
+        attach.openReplyImage(target.questionIndex, target.imageIndex);
+      }
+    },
+  });
+  function syncEntryAnnotations(entry: HistoryEntry | null) {
+    attachmentAnnotations.reset();
+    const groups = entry?.attachmentAnnotations?.length
+      ? entry.attachmentAnnotations
+      : entry?.draft?.attachmentAnnotations;
+    if (groups?.length) attachmentAnnotations.restoreFromGroups(groups);
+  }
+  syncEntryAnnotations(owner.value);
+
   // Another entry means another owner id. Collapse first, while the panel still belongs to the old owner, so
   // that the window releases its layout under the id it was opened with; the new entry always starts closed.
   // (A reloaded copy of the same entry just swaps the record: the open preview stays where it is.)
@@ -84,6 +114,7 @@ export function useHistoryPreview(deps: {
       loader.reset();
     } else owner.value = next;
     replyImages.value = replyImagesOf(next, replyCache);
+    syncEntryAnnotations(next);
   }, { flush: "sync" });
 
   function onKeydown(e: KeyboardEvent) {
@@ -131,9 +162,10 @@ export function useHistoryPreview(deps: {
     openFind: () => {},
     refreshFind: () => {},
     registerAttachmentFind: () => {},
+    attachmentAnnotations,
   };
 
-  return { attach, panel, ownerId };
+  return { attach, panel, ownerId, attachmentAnnotations };
 }
 
 export type HistoryPreview = ReturnType<typeof useHistoryPreview>;

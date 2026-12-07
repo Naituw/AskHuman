@@ -7,7 +7,12 @@ import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
 import { useLocalImageUrls } from "../lib/localImageUrls";
 import { openPath } from "../lib/ipc";
-import type { HistoryAnswer, HistoryEntry } from "../lib/types";
+import {
+  formatAttachmentGroupsPlainText,
+  formatTextLocation,
+  targetLabel,
+} from "../lib/attachmentAnnotations";
+import type { AttachmentAnnotationGroup, AttachmentAnnotationTarget, HistoryAnswer, HistoryEntry } from "../lib/types";
 import {
   agentKindOf,
   customSourceOf,
@@ -110,6 +115,12 @@ const isNote = computed(() => props.entry.async === true);
 const noteReply = computed(() => noteReplyOf(props.entry));
 const shownQuestions = computed(() => (isNote.value ? [] : props.entry.questions));
 const shownAnnotations = computed(() => (isNote.value ? noteReply.value?.annotations : props.entry.annotations) ?? []);
+const shownAttachmentAnnotations = computed<AttachmentAnnotationGroup[]>(() =>
+  isNote.value ? [] : (props.entry.attachmentAnnotations ?? [])
+);
+const draftAttachmentAnnotations = computed<AttachmentAnnotationGroup[]>(() =>
+  draft.value?.attachmentAnnotations ?? []
+);
 
 const showMessage = computed(
   () =>
@@ -154,7 +165,9 @@ function draftAnswerOf(i: number): HistoryAnswer | null {
   const answer = draft.value?.answers[i] ?? null;
   return isAnswerEmpty(answer) ? null : answer;
 }
-const hasDraftNotes = computed(() => (draft.value?.annotations?.length ?? 0) > 0);
+const hasDraftNotes = computed(
+  () => (draft.value?.annotations?.length ?? 0) > 0 || draftAttachmentAnnotations.value.length > 0
+);
 
 // —— 复制整条记录为纯文本（便于直接粘贴给 agent）——
 const copied = ref(false);
@@ -208,9 +221,13 @@ function buildPlainText(): string {
     lines.push(...replyLines(a));
   });
 
-  if (shownAnnotations.value.length) {
+  if (shownAnnotations.value.length || shownAttachmentAnnotations.value.length) {
     lines.push("", t("history.copyAnnotations"));
-    lines.push(...annotationLines(shownAnnotations.value));
+    if (shownAnnotations.value.length) lines.push(...annotationLines(shownAnnotations.value));
+    if (shownAttachmentAnnotations.value.length) {
+      if (shownAnnotations.value.length) lines.push("");
+      lines.push(formatAttachmentGroupsPlainText(shownAttachmentAnnotations.value));
+    }
   }
 
   if (draft.value) lines.push("", ...draftLines());
@@ -325,6 +342,22 @@ function open(path: string) {
 const { attach: preview } = useHistoryPreviewContext();
 const attachments = computed(() => props.entry.message.files);
 const { selectReplyImage, replyPreviewQuestion, selectedReplyImage } = preview;
+
+function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
+  if (target.kind === "attachment") {
+    const idx =
+      target.index !== undefined
+        ? target.index
+        : target.path
+          ? attachments.value.findIndex((f) => f.path === target.path)
+          : -1;
+    if (idx >= 0) preview.openAttachment(idx);
+  } else if (target.kind === "linkedFile") {
+    preview.openLinkedFile(target.path);
+  } else if (target.kind === "replyImage" && target.imageIndex !== undefined) {
+    preview.openReplyImage(target.questionIndex, target.imageIndex);
+  }
+}
 
 onMounted(() => {
   void preview.loadDragIcons();
@@ -578,27 +611,76 @@ const thumbs = images.urls;
       </div>
     </div>
 
-    <!-- Notes written on the Agent's text together with this reply (docs/specs/message-annotations.md D23) -->
-    <div v-if="shownAnnotations.length" class="q-block with-divider annotations">
+    <!-- Notes written on the Agent's text or attachments together with this reply (spec P4) -->
+    <div v-if="shownAnnotations.length || shownAttachmentAnnotations.length" class="q-block with-divider annotations">
       <div class="q-header"><span class="annotations-label">{{ t("history.annotations") }}</span></div>
-      <div v-for="(note, i) in shownAnnotations" :key="i" class="annotation">
+      <div v-for="(note, i) in shownAnnotations" :key="`m-${i}`" class="annotation">
         <span class="annotation-num">{{ i + 1 }}</span>
         <div class="annotation-body">
           <div class="annotation-quote">{{ note.quote }}</div>
           <pre class="reply-text">{{ note.note }}</pre>
         </div>
       </div>
+      <div v-for="(group, gi) in shownAttachmentAnnotations" :key="`att-${gi}`" class="att-annotation-group">
+        <button type="button" class="att-annotation-head" @click="openAnnotatedTarget(group.target)">
+          <span>{{ targetLabel(group.target) }}</span>
+          <span class="att-annotation-open">↗</span>
+        </button>
+        <template v-if="group.kind === 'text'">
+          <div v-for="(entry, ei) in group.entries" :key="ei" class="annotation">
+            <span class="annotation-num">{{ ei + 1 }}</span>
+            <div class="annotation-body">
+              <div v-if="formatTextLocation(entry)" class="annotation-loc">{{ formatTextLocation(entry) }}</div>
+              <div class="annotation-quote">{{ entry.quote }}</div>
+              <pre class="reply-text">{{ entry.note }}</pre>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div v-for="mark in group.marks" :key="mark.number" class="annotation" @click="openAnnotatedTarget(group.target)">
+            <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
+            <div class="annotation-body">
+              <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
+              <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
+              <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+            </div>
+          </div>
+        </template>
+      </div>
     </div>
 
-    <!-- Notes of the draft: written on the Agent's text but never sent -->
+    <!-- Notes of the draft: written on the Agent's text or attachments but never sent -->
     <div v-if="hasDraftNotes" class="q-block with-divider annotations" data-draft-annotations>
       <div class="q-header"><span class="annotations-label">{{ t("history.annotations") }}</span> <span class="draft-tag">{{ t("history.draft") }}</span></div>
-      <div v-for="(note, i) in draft!.annotations" :key="i" class="annotation">
+      <div v-for="(note, i) in draft?.annotations ?? []" :key="`dm-${i}`" class="annotation">
         <span class="annotation-num">{{ i + 1 }}</span>
         <div class="annotation-body">
           <div class="annotation-quote">{{ note.quote }}</div>
           <pre class="reply-text">{{ note.note }}</pre>
         </div>
+      </div>
+      <div v-for="(group, gi) in draftAttachmentAnnotations" :key="`datt-${gi}`" class="att-annotation-group">
+        <div class="att-annotation-head"><span>{{ targetLabel(group.target) }}</span></div>
+        <template v-if="group.kind === 'text'">
+          <div v-for="(entry, ei) in group.entries" :key="ei" class="annotation">
+            <span class="annotation-num">{{ ei + 1 }}</span>
+            <div class="annotation-body">
+              <div v-if="formatTextLocation(entry)" class="annotation-loc">{{ formatTextLocation(entry) }}</div>
+              <div class="annotation-quote">{{ entry.quote }}</div>
+              <pre class="reply-text">{{ entry.note }}</pre>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div v-for="mark in group.marks" :key="mark.number" class="annotation">
+            <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
+            <div class="annotation-body">
+              <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
+              <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
+              <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -632,6 +714,51 @@ const thumbs = images.urls;
   border-radius: 50%;
   background: #30d158;
   flex: 0 0 auto;
+}
+.att-annotation-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: var(--hairline, 1px) solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.att-annotation-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.att-annotation-head:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+.att-annotation-open {
+  font-size: 11px;
+  opacity: 0.7;
+}
+.annotation-loc {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-annotation);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.annotation-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+.annotation-num-img {
+  background: #ff3b30 !important;
+  color: #fff !important;
 }
 .status-banner.cancel .status-dot {
   background: #ff453a;

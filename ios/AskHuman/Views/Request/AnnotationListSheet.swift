@@ -1,28 +1,35 @@
 import SwiftUI
 import AHCore
+import AHProtocol
 
-/// The list of the notes written on the message (docs/specs/message-annotations.md D18), opened by the bar's round
-/// "Annotations" button. Each row is the note's number, the passage in short and what was written. A tap goes back to
-/// the passage in the message, which flashes; a swipe to the left edits or deletes.
-///
-/// A row that leads somewhere (the passage, or the editor) closes the sheet first and tells the screen where it is
-/// going (`AnnotationHost.leaveTheList(for:)`): the screen carries on once this sheet is gone, as one sheet cannot
-/// hand over to the next while it is still leaving.
+/// Unified list of annotations on the message, attachments, and reply images
+/// (docs/specs/message-annotations.md D18 & docs/specs/attachment-annotations.md A8).
 struct AnnotationListSheet: View {
     let composer: AnswerComposer
     let host: AnnotationHost
 
     var body: some View {
         let rows = composer.annotationRows
+        let attachmentGroups = composer.attachmentAnnotations
+        let total = composer.totalAnnotationCount
         NavigationStack {
             List {
-                Section {
-                    AnnotationListRows(composer: composer, leave: host.leaveTheList(for:))
-                } footer: {
-                    Text("Tap a note to see its passage. Swipe left to edit or delete. Annotations are sent to the Agent with your answer.")
+                if !rows.isEmpty {
+                    Section {
+                        AnnotationListRows(composer: composer, leave: host.leaveTheList(for:))
+                    } header: {
+                        if !attachmentGroups.isEmpty {
+                            Text("Message")
+                        }
+                    } footer: {
+                        if attachmentGroups.isEmpty {
+                            Text("Tap a note to see its passage. Swipe left to edit or delete. Annotations are sent to the Agent with your answer.")
+                        }
+                    }
                 }
+                AttachmentAnnotationSections(composer: composer)
             }
-            .navigationTitle(Text("Annotations · \(rows.count)"))
+            .navigationTitle(Text("Annotations · \(total)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -30,12 +37,105 @@ struct AnnotationListSheet: View {
                         .accessibilityIdentifier("annotation-list-done")
                 }
             }
-            // The last note was deleted from here: there is nothing left to list.
-            .onChange(of: rows.isEmpty) { _, empty in
+            .onChange(of: total == 0) { _, empty in
                 if empty { host.listing = false }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct AttachmentAnnotationSections: View {
+    let composer: AnswerComposer
+
+    var body: some View {
+        ForEach(Array(composer.attachmentAnnotations.enumerated()), id: \.offset) { _, group in
+            Section {
+                switch group {
+                case let .text(target, entries):
+                    ForEach(Array(entries.enumerated()), id: \.offset) { entryIndex, entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let loc = Self.locationLabel(entry) {
+                                Text(verbatim: loc)
+                                    .font(.caption.monospaced().weight(.semibold))
+                                    .foregroundStyle(.purple)
+                            }
+                            Text(verbatim: "“\(entry.quote)”")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Text(verbatim: entry.note)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .lineLimit(6)
+                        }
+                        .padding(.vertical, 2)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if case let .attachment(_, _, assetId?, _) = target {
+                                Button(role: .destructive) {
+                                    composer.removeTextAttachmentAnnotation(assetId: assetId, entryIndex: entryIndex)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                case let .image(target, marks, _, _, _, _, _, _):
+                    ForEach(marks, id: \.number) { mark in
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("\(mark.number)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mark.geometry.kindName.capitalized)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                if let note = mark.note, !note.isEmpty {
+                                    Text(verbatim: note)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(6)
+                                } else {
+                                    Text("No note (marked on image)")
+                                        .font(.footnote)
+                                        .italic()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                composer.removeImageMark(for: target, number: mark.number)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(verbatim: group.target.displayName)
+            }
+        }
+    }
+
+    private static func locationLabel(_ entry: TextAttachmentEntry) -> String? {
+        var linePart: String?
+        if let s = entry.lineStart, s > 0 {
+            if let e = entry.lineEnd, e > s { linePart = "L\(s)-L\(e)" }
+            else { linePart = "L\(s)" }
+        }
+        if let side = entry.diffSide, let lp = linePart {
+            linePart = "\(side.rawValue) \(lp)"
+        }
+        switch (entry.heading, linePart) {
+        case let (h?, l?): return "\(h), \(l)"
+        case let (h?, nil): return h
+        case let (nil, l?): return l
+        case (nil, nil): return nil
+        }
     }
 }
 
@@ -50,7 +150,6 @@ private struct AnnotationListRows: View {
             Button { leave(row.number != nil && canReveal ? .reveal(row.id) : .edit(row.id)) } label: { AnnotationRowLabel(row: row) }
                 .buttonStyle(.plain)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    // The first one is the outermost, under the thumb: the one that takes something away.
                     Button(role: .destructive) {
                         composer.removeAnnotation(id: row.id)
                     } label: {
@@ -115,17 +214,22 @@ struct GroupAnnotationListSheet: View {
             List {
                 ForEach(sections) { section in
                     let item = section.item
-                    Section {
-                        AnnotationListRows(composer: section.composer, prefix: "annotation-row-\(item.requestId)", canReveal: section.host.page != nil) { destination in
-                            section.host.leaveTheList(for: destination)
-                            close()
+                    if !section.composer.annotations.isEmpty {
+                        Section {
+                            AnnotationListRows(composer: section.composer, prefix: "annotation-row-\(item.requestId)", canReveal: section.host.page != nil) { destination in
+                                section.host.leaveTheList(for: destination)
+                                close()
+                            }
+                        } header: {
+                            Group {
+                                if item.view!.ask!.isNote { Text(verbatim: item.noteTime) }
+                                else { Text("Question · \(item.noteTime)") }
+                            }
+                            .accessibilityIdentifier("annotation-section-\(item.requestId)")
                         }
-                    } header: {
-                        Group {
-                            if item.view!.ask!.isNote { Text(verbatim: item.noteTime) }
-                            else { Text("Question · \(item.noteTime)") }
-                        }
-                        .accessibilityIdentifier("annotation-section-\(item.requestId)")
+                    }
+                    if !section.composer.attachmentAnnotations.isEmpty {
+                        AttachmentAnnotationSections(composer: section.composer)
                     }
                 }
             }

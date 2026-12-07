@@ -20,6 +20,10 @@ public final class AnswerComposer {
     /// They are not an answer: they count as content of the form (N8), but answer no question and change nothing
     /// about what Send requires.
     public private(set) var annotations: [DraftAnnotation]
+    /// Notes and visual marks on attachments or reply images (docs/specs/attachment-annotations.md).
+    public private(set) var attachmentAnnotations: [AttachmentAnnotationGroup]
+    /// Per-target undo snapshots for image marks (in-memory only).
+    @ObservationIgnored private var imageUndoStacks: [String: [[ImageMark]]] = [:]
     /// Notes the message page could not find in the message as it is drawn now: the text changed since the note
     /// was written. Not saved, the page finds out again each time it draws.
     public private(set) var unlocatedAnnotations: Set<Int> = []
@@ -71,6 +75,7 @@ public final class AnswerComposer {
         // Notes belong to a request that offered them: the Mac would drop them from any other.
         let restored = ask.annotatable || ask.isNote ? Self.restoredAnnotations(draft?.annotations ?? []) : []
         annotations = restored
+        attachmentAnnotations = ask.annotatable || ask.isNote ? (draft?.attachmentAnnotations ?? []) : []
         nextAnnotationId = (restored.map(\.id).max() ?? 0) + 1
         answers = ask.questions.indices.map { index in
             guard index < stored.count else { return DraftAnswer() }
@@ -189,7 +194,9 @@ public final class AnswerComposer {
 
     /// Whether the form holds anything the user wrote or chose, notes included (they are kept in the draft, N8).
     /// Notes alone do not make a question answered, though: see `isAnswered`.
-    public var hasContent: Bool { !todoIds.isEmpty || !annotations.isEmpty || answers.contains { !$0.isEmpty } }
+    public var hasContent: Bool {
+        !todoIds.isEmpty || !annotations.isEmpty || !attachmentAnnotations.isEmpty || answers.contains { !$0.isEmpty }
+    }
 
     /// Whether a note's reply editor itself holds text, marked IME text, attachments, or in-flight attachment preparation.
     /// Excludes passage annotations on the message body so an untouched empty reply box still folds when a question joins.
@@ -318,6 +325,13 @@ public final class AnswerComposer {
               let at = answers[question].attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = answers[question].attachments.remove(at: at)
         try? FileManager.default.removeItem(at: url(of: removed))
+        // Prune any image marks attached to the removed reply image.
+        attachmentAnnotations.removeAll { group in
+            if case let .replyImage(qIdx, _, imgId, _, _) = group.target {
+                return qIdx == question && imgId == id
+            }
+            return false
+        }
         noteEdit(question: question)
         changed()
     }
@@ -426,6 +440,274 @@ public final class AnswerComposer {
     /// The notes as the wire carries them, in reading order.
     public var annotationItems: [AnnotationItem] {
         annotations.map { AnnotationItem(quote: $0.quote, note: $0.note) }
+    }
+
+    // MARK: attachment & image annotations (docs/specs/attachment-annotations.md)
+
+    /// Total attachment text notes + image marks across all targets.
+    public var attachmentAnnotationCount: Int {
+        attachmentAnnotations.reduce(0) { $0 + $1.itemCount }
+    }
+
+    /// Combined message + attachment/image annotation count.
+    public var totalAnnotationCount: Int {
+        annotations.count + attachmentAnnotationCount
+    }
+
+    public func annotationCount(forAsset assetId: String) -> Int {
+        attachmentAnnotations.reduce(0) { acc, group in
+            if case let .attachment(_, _, aid, _) = group.target, aid == assetId {
+                return acc + group.itemCount
+            }
+            return acc
+        }
+    }
+
+    public func annotationCount(forReplyAttachment attachmentId: String) -> Int {
+        attachmentAnnotations.reduce(0) { acc, group in
+            if case let .replyImage(_, _, imgId, _, _) = group.target, imgId == attachmentId {
+                return acc + group.itemCount
+            }
+            return acc
+        }
+    }
+
+    public func imageMarks(for target: AttachmentAnnotationTarget) -> [ImageMark] {
+        let key = target.stableKey
+        for group in attachmentAnnotations {
+            if case let .image(t, marks, _, _, _, _, _, _) = group, t.stableKey == key {
+                return marks
+            }
+        }
+        return []
+    }
+
+    public func textAnnotations(forAsset assetId: String, viewMode: TextAnnotationViewMode? = nil) -> [TextAttachmentEntry] {
+        for group in attachmentAnnotations {
+            if case let .text(target, entries) = group,
+               case let .attachment(_, _, aid, _) = target, aid == assetId {
+                guard let viewMode else { return entries }
+                return entries.filter { ($0.viewMode ?? .rendered) == viewMode }
+            }
+        }
+        return []
+    }
+
+    public func canAddAttachmentAnnotation(for target: AttachmentAnnotationTarget) -> Bool {
+        guard ask.annotatable || ask.isNote else { return false }
+        guard totalAnnotationCount < Wire.maxTotalAnnotations else { return false }
+        let key = target.stableKey
+        let existing = attachmentAnnotations.first(where: { $0.target.stableKey == key })?.itemCount ?? 0
+        return existing < Wire.maxAttachmentAnnotationsPerTarget
+    }
+
+    public func canUndoImageMark(for target: AttachmentAnnotationTarget) -> Bool {
+        !(imageUndoStacks[target.stableKey]?.isEmpty ?? true)
+    }
+
+    @discardableResult
+    public func addImageMark(
+        for target: AttachmentAnnotationTarget, geometry: ImageMarkGeometry, note: String? = nil
+    ) -> ImageMark? {
+        guard canAddAttachmentAnnotation(for: target), Self.isValidGeometry(geometry) else { return nil }
+        let key = target.stableKey
+        let cleanedNote = note.map(Self.cleanNote).flatMap { $0.isEmpty ? nil : $0 }
+        if let idx = attachmentAnnotations.firstIndex(where: {
+            if case .image = $0 { return $0.target.stableKey == key }
+            return false
+        }), case let .image(existingTarget, existingMarks, _, _, _, _, _, _) = attachmentAnnotations[idx] {
+            pushUndo(existingMarks, forKey: key)
+            let mark = ImageMark(number: existingMarks.count + 1, geometry: geometry, note: cleanedNote)
+            attachmentAnnotations[idx] = .image(target: existingTarget, marks: existingMarks + [mark])
+            changed()
+            return mark
+        }
+        pushUndo([], forKey: key)
+        let mark = ImageMark(number: 1, geometry: geometry, note: cleanedNote)
+        attachmentAnnotations.append(.image(target: target, marks: [mark]))
+        changed()
+        return mark
+    }
+
+    public func updateImageMarkNote(for target: AttachmentAnnotationTarget, number: Int, note: String?) {
+        let key = target.stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .image = $0 { return $0.target.stableKey == key }
+            return false
+        }), case .image(let t, var marks, _, _, _, _, _, _) = attachmentAnnotations[idx],
+              let mIdx = marks.firstIndex(where: { $0.number == number }) else { return }
+        let cleaned = note.map(Self.cleanNote).flatMap { $0.isEmpty ? nil : $0 }
+        if marks[mIdx].note != cleaned {
+            marks[mIdx].note = cleaned
+            attachmentAnnotations[idx] = .image(target: t, marks: marks)
+            changed()
+        }
+    }
+
+    public func updateImageMarkGeometry(for target: AttachmentAnnotationTarget, number: Int, geometry: ImageMarkGeometry) {
+        guard Self.isValidGeometry(geometry) else { return }
+        let key = target.stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .image = $0 { return $0.target.stableKey == key }
+            return false
+        }), case .image(let t, var marks, _, _, _, _, _, _) = attachmentAnnotations[idx],
+              let mIdx = marks.firstIndex(where: { $0.number == number }) else { return }
+        pushUndo(marks, forKey: key)
+        marks[mIdx].geometry = geometry
+        attachmentAnnotations[idx] = .image(target: t, marks: marks)
+        changed()
+    }
+
+    public func removeImageMark(for target: AttachmentAnnotationTarget, number: Int) {
+        let key = target.stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .image = $0 { return $0.target.stableKey == key }
+            return false
+        }), case let .image(t, marks, _, _, _, _, _, _) = attachmentAnnotations[idx] else { return }
+        let remaining = marks.filter { $0.number != number }
+        guard remaining.count != marks.count else { return }
+        pushUndo(marks, forKey: key)
+        let renumbered = Self.renumber(remaining)
+        if renumbered.isEmpty {
+            attachmentAnnotations.remove(at: idx)
+        } else {
+            attachmentAnnotations[idx] = .image(target: t, marks: renumbered)
+        }
+        changed()
+    }
+
+    @discardableResult
+    public func undoImageMark(for target: AttachmentAnnotationTarget) -> Bool {
+        let key = target.stableKey
+        guard var stack = imageUndoStacks[key], let previous = stack.popLast() else { return false }
+        imageUndoStacks[key] = stack
+        let renumbered = Self.renumber(previous)
+        if let idx = attachmentAnnotations.firstIndex(where: {
+            if case .image = $0 { return $0.target.stableKey == key }
+            return false
+        }) {
+            if renumbered.isEmpty {
+                attachmentAnnotations.remove(at: idx)
+            } else {
+                attachmentAnnotations[idx] = .image(target: target, marks: renumbered)
+            }
+        } else if !renumbered.isEmpty {
+            attachmentAnnotations.append(.image(target: target, marks: renumbered))
+        }
+        changed()
+        return true
+    }
+
+    @discardableResult
+    public func addTextAttachmentAnnotation(
+        assetId: String, name: String, viewMode: TextAnnotationViewMode, quote: String, note: String,
+        heading: String? = nil, lineStart: Int? = nil, lineEnd: Int? = nil, start: Int? = nil, end: Int? = nil
+    ) -> Bool {
+        let target = AttachmentAnnotationTarget.attachment(assetId: assetId, name: name)
+        let cleanQ = Self.cleanQuote(quote)
+        let cleanN = Self.cleanNote(note)
+        guard canAddAttachmentAnnotation(for: target), !cleanQ.isEmpty, !cleanN.isEmpty else { return false }
+        let entry = TextAttachmentEntry(
+            quote: cleanQ, note: cleanN, viewMode: viewMode,
+            lineStart: lineStart, lineEnd: lineEnd, heading: heading, start: start, end: end
+        )
+        let key = target.stableKey
+        if let idx = attachmentAnnotations.firstIndex(where: {
+            if case .text = $0 { return $0.target.stableKey == key }
+            return false
+        }), case let .text(existingTarget, existingEntries) = attachmentAnnotations[idx] {
+            attachmentAnnotations[idx] = .text(target: existingTarget, entries: existingEntries + [entry])
+        } else {
+            attachmentAnnotations.append(.text(target: target, entries: [entry]))
+        }
+        changed()
+        return true
+    }
+
+    @discardableResult
+    public func updateTextAttachmentAnnotation(assetId: String, entryIndex: Int, note: String) -> Bool {
+        let key = AttachmentAnnotationTarget.attachment(assetId: assetId).stableKey
+        let cleanN = Self.cleanNote(note)
+        guard !cleanN.isEmpty,
+              let idx = attachmentAnnotations.firstIndex(where: {
+                  if case .text = $0 { return $0.target.stableKey == key }
+                  return false
+              }),
+              case .text(let target, var entries) = attachmentAnnotations[idx],
+              entries.indices.contains(entryIndex) else { return false }
+        entries[entryIndex].note = cleanN
+        attachmentAnnotations[idx] = .text(target: target, entries: entries)
+        changed()
+        return true
+    }
+
+    public func removeTextAttachmentAnnotation(assetId: String, entryIndex: Int) {
+        let key = AttachmentAnnotationTarget.attachment(assetId: assetId).stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .text = $0 { return $0.target.stableKey == key }
+            return false
+        }), case .text(let target, var entries) = attachmentAnnotations[idx],
+              entries.indices.contains(entryIndex) else { return }
+        entries.remove(at: entryIndex)
+        if entries.isEmpty {
+            attachmentAnnotations.remove(at: idx)
+        } else {
+            attachmentAnnotations[idx] = .text(target: target, entries: entries)
+        }
+        changed()
+    }
+
+    /// Builds wire `AttachmentAnnotationGroup` payloads, resolving reply-image `imageId` to the
+    /// uploaded `uploadId` and question-scoped `imageIndex`.
+    public func wireAttachmentAnnotations(uploads: [String: String]) -> [AttachmentAnnotationGroup] {
+        attachmentAnnotations.compactMap { group in
+            switch group {
+            case let .text(target, entries):
+                return entries.isEmpty ? nil : .text(target: target, entries: entries)
+            case let .image(target, marks, _, _, _, _, _, _):
+                guard !marks.isEmpty else { return nil }
+                let renumbered = Self.renumber(marks)
+                if case let .replyImage(qIdx, _, imageId, uploadId, filename) = target {
+                    let resolvedUpload = uploadId ?? imageId.flatMap { uploads[$0] }
+                    let resolvedIndex: Int? = {
+                        guard answers.indices.contains(qIdx), let imageId else { return nil }
+                        let imgOnly = answers[qIdx].attachments.filter(\.isImage)
+                        return imgOnly.firstIndex { $0.id == imageId }
+                    }()
+                    guard resolvedUpload != nil || resolvedIndex != nil else { return nil }
+                    let mapped = AttachmentAnnotationTarget.replyImage(
+                        questionIndex: qIdx, imageIndex: resolvedIndex, imageId: nil,
+                        uploadId: resolvedUpload, filename: filename
+                    )
+                    return .image(target: mapped, marks: renumbered)
+                }
+                return .image(target: target, marks: renumbered)
+            }
+        }
+    }
+
+    private func pushUndo(_ marks: [ImageMark], forKey key: String) {
+        var stack = imageUndoStacks[key] ?? []
+        if stack.count >= 30 { stack.removeFirst() }
+        stack.append(marks)
+        imageUndoStacks[key] = stack
+    }
+
+    private static func renumber(_ marks: [ImageMark]) -> [ImageMark] {
+        marks.enumerated().map { idx, m in
+            ImageMark(number: idx + 1, geometry: m.geometry, note: m.note)
+        }
+    }
+
+    private static func isValidGeometry(_ geom: ImageMarkGeometry) -> Bool {
+        switch geom {
+        case let .box(x, y, w, h):
+            return x.isFinite && y.isFinite && w.isFinite && h.isFinite && w > 0.002 && h > 0.002
+        case let .arrow(x1, y1, x2, y2):
+            return x1.isFinite && y1.isFinite && x2.isFinite && y2.isFinite && hypot(x2 - x1, y2 - y1) > 0.005
+        case let .pin(x, y):
+            return x.isFinite && y.isFinite
+        }
     }
 
     /// Notes with a place by position, then the ones without (stable: notes at one position keep their order).
@@ -573,7 +855,10 @@ public final class AnswerComposer {
     private func changed() {
         guard !retired else { return }
         saveTask?.cancel()
-        let snapshot = Draft(answers: answers, todoIds: todoIds, annotations: annotations)
+        let snapshot = Draft(
+            answers: answers, todoIds: todoIds, annotations: annotations,
+            attachmentAnnotations: attachmentAnnotations
+        )
         let drafts = drafts
         let key = key
         let debounce = debounce
@@ -590,7 +875,13 @@ public final class AnswerComposer {
     public func flush() {
         guard !retired else { return }
         saveTask?.cancel()
-        drafts.saveInBackground(Draft(answers: answers, todoIds: todoIds, annotations: annotations), key: key)
+        drafts.saveInBackground(
+            Draft(
+                answers: answers, todoIds: todoIds, annotations: annotations,
+                attachmentAnnotations: attachmentAnnotations
+            ),
+            key: key
+        )
     }
 
     private static func safeFileName(_ name: String) -> String {

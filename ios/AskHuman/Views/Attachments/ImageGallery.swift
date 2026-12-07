@@ -12,6 +12,10 @@ struct ImageGalleryViewer: View {
     let images: [AssetRef]
     /// The `assetId` of the picture the sheet opens on.
     let start: String
+    var composer: AnswerComposer? = nil
+    var annotatable: Bool = false
+    /// Read-only marks keyed by `assetId` (used by History replay).
+    var readonlyMarksByAssetId: [String: [ImageMark]] = [:]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -22,12 +26,46 @@ struct ImageGalleryViewer: View {
     @State private var viewings = AssetViewings()
     /// The `assetId` of the picture that is being fetched to be shared: the share sheet opens when it has come.
     @State private var sharing: String?
+    @State private var tool: ImageAnnotationTool = .browse
+    @State private var selectedMarkNumber: Int?
 
-    init(macId: String, images: [AssetRef], start: String) {
+    init(
+        macId: String, images: [AssetRef], start: String,
+        composer: AnswerComposer? = nil, annotatable: Bool = false,
+        readonlyMarksByAssetId: [String: [ImageMark]] = [:]
+    ) {
         self.macId = macId
         self.images = images
         self.start = start
+        self.composer = composer
+        self.annotatable = annotatable
+        self.readonlyMarksByAssetId = readonlyMarksByAssetId
         _current = State(initialValue: start)
+    }
+
+    private func target(for asset: AssetRef) -> AttachmentAnnotationTarget {
+        .attachment(assetId: asset.assetId, name: asset.name)
+    }
+
+    private func marks(for asset: AssetRef) -> [ImageMark] {
+        if let composer, annotatable {
+            return composer.imageMarks(for: target(for: asset))
+        }
+        return readonlyMarksByAssetId[asset.assetId] ?? []
+    }
+
+    private var currentAsset: AssetRef? {
+        images.indices.contains(position) ? images[position] : nil
+    }
+
+    private var currentMarks: [ImageMark] {
+        guard let asset = currentAsset else { return [] }
+        return marks(for: asset)
+    }
+
+    private var selectedMark: ImageMark? {
+        guard let num = selectedMarkNumber else { return nil }
+        return currentMarks.first { $0.number == num }
     }
 
     private var position: Int { images.firstIndex { $0.assetId == current } ?? 0 }
@@ -72,24 +110,68 @@ struct ImageGalleryViewer: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 0) {
                                 ForEach(Array(images.enumerated()), id: \.element.assetId) { index, asset in
-                                    AssetPage(viewing: viewing(asset), near: abs(index - position) <= 1, clear: clear)
-                                        .frame(width: viewport.size.width, height: viewport.size.height)
-                                        .id(asset.assetId)
+                                    let assetMarks = marks(for: asset)
+                                    let isEditable = annotatable && composer != nil
+                                    AssetPage(
+                                        viewing: viewing(asset),
+                                        near: abs(index - position) <= 1,
+                                        clear: clear,
+                                        imageMarks: assetMarks,
+                                        imageTool: isEditable && asset.assetId == current ? tool : .browse,
+                                        selectedMarkNumber: asset.assetId == current ? $selectedMarkNumber : .constant(nil),
+                                        readonlyAnnotations: !isEditable,
+                                        canAddAnnotation: isEditable && (composer?.canAddAttachmentAnnotation(for: target(for: asset)) ?? false),
+                                        onAddImageMark: { geometry in
+                                            guard let composer, isEditable else { return }
+                                            if let added = composer.addImageMark(for: target(for: asset), geometry: geometry) {
+                                                selectedMarkNumber = added.number
+                                            }
+                                        }
+                                    )
+                                    .frame(width: viewport.size.width, height: viewport.size.height)
+                                    .id(asset.assetId)
                                 }
                             }
                             .scrollTargetLayout()
                         }
+                        .scrollDisabled(annotatable && tool != .browse)
                         .scrollTargetBehavior(.paging)
                         .scrollPosition(id: page)
                         .scrollIndicators(.hidden)
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         // The binding alone does not move a stack that is not lazy to its first value.
                         .onAppear { proxy.scrollTo(start, anchor: .leading) }
+                        .onChange(of: current) { _, _ in
+                            tool = .browse
+                            selectedMarkNumber = nil
+                        }
                     }
                 }
                 // The whole sheet, under the bars and under a keyboard alike, so nothing over it moves a page.
                 .ignoresSafeArea()
                 .accessibilityIdentifier("image-gallery")
+            }
+            .overlay(alignment: .bottom) {
+                if let asset = currentAsset, (annotatable && composer != nil) || !currentMarks.isEmpty {
+                    let isEditable = annotatable && composer != nil
+                    ImageAnnotationToolbar(
+                        tool: $tool,
+                        selectedMark: selectedMark,
+                        canUndo: isEditable && (composer?.canUndoImageMark(for: target(for: asset)) ?? false),
+                        readonly: !isEditable,
+                        onUpdateNote: { number, note in
+                            composer?.updateImageMarkNote(for: target(for: asset), number: number, note: note)
+                        },
+                        onDelete: { number in
+                            composer?.removeImageMark(for: target(for: asset), number: number)
+                        },
+                        onDismissSelection: { selectedMarkNumber = nil },
+                        onUndo: {
+                            _ = composer?.undoImageMark(for: target(for: asset))
+                            selectedMarkNumber = nil
+                        }
+                    )
+                }
             }
             .ignoresSafeArea(edges: .bottom)
             .modifier(BarOverPicture())

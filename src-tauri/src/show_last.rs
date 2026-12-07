@@ -403,9 +403,12 @@ fn render_exchange_body(
         parts.push(qa.trim_end().to_string());
     }
 
-    // Notes the user wrote on passages of the message come last, in the same indented style
-    // (spec message-annotations D23); quotes are shortened like in the answer block.
-    let notes = crate::annotations::render_show_last(&entry.annotations);
+    // Notes the user wrote on passages of the message or attachments come last, in the same
+    // indented style (spec message-annotations D23 & attachment-annotations §5.3).
+    let notes = crate::annotations::render_show_last_combined(
+        &entry.annotations,
+        &entry.attachment_annotations,
+    );
     if !notes.is_empty() {
         parts.push(notes);
     }
@@ -693,6 +696,7 @@ mod tests {
                 files: vec!["/tmp/file.txt".into()],
             }],
             annotations: Vec::new(),
+            attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
             away_report: false,

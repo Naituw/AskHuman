@@ -8,6 +8,8 @@ import AHProtocol
 struct AssetList: View {
     let macId: String
     let assets: [AssetRef]
+    var composer: AnswerComposer? = nil
+    var allowsAnnotations: Bool = false
     @State private var shown: Shown?
 
     /// What the sheet holds.
@@ -23,6 +25,11 @@ struct AssetList: View {
         }
     }
 
+    private func badgeCount(for asset: AssetRef) -> Int {
+        guard allowsAnnotations, let composer else { return 0 }
+        return composer.annotationCount(forAsset: asset.assetId)
+    }
+
     var body: some View {
         let images = assets.filter { $0.kind == .image }
         let files = assets.filter { $0.kind != .image }
@@ -30,25 +37,37 @@ struct AssetList: View {
             if !images.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
                     ForEach(images, id: \.assetId) { asset in
-                        Button { shown = .pictures(from: asset.assetId) } label: { ImageThumbnail(asset: asset) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(asset.name)
-                            .accessibilityIdentifier("asset-picture-\(asset.assetId)")
-                            .attachmentDrag(macId: macId, asset: asset)
+                        Button { shown = .pictures(from: asset.assetId) } label: {
+                            ImageThumbnail(asset: asset, annotationCount: badgeCount(for: asset))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(asset.name)
+                        .accessibilityIdentifier("asset-picture-\(asset.assetId)")
+                        .attachmentDrag(macId: macId, asset: asset)
                     }
                 }
             }
             ForEach(files, id: \.assetId) { asset in
-                Button { shown = .file(asset) } label: { FileRow(asset: asset) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("asset-file-\(asset.assetId)")
-                    .attachmentDrag(macId: macId, asset: asset)
+                Button { shown = .file(asset) } label: {
+                    FileRow(asset: asset, annotationCount: badgeCount(for: asset))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("asset-file-\(asset.assetId)")
+                .attachmentDrag(macId: macId, asset: asset)
             }
         }
         .sheet(item: $shown) { shown in
             switch shown {
-            case .pictures(let start): ImageGalleryViewer(macId: macId, images: images, start: start)
-            case .file(let asset): AssetViewer(macId: macId, asset: asset)
+            case .pictures(let start):
+                ImageGalleryViewer(
+                    macId: macId, images: images, start: start,
+                    composer: composer, annotatable: allowsAnnotations
+                )
+            case .file(let asset):
+                AssetViewer(
+                    macId: macId, asset: asset,
+                    composer: composer, allowsAnnotations: allowsAnnotations
+                )
             }
         }
     }
@@ -65,6 +84,7 @@ struct ImageThumbnail: View {
     var cornerRadius: CGFloat = 10
     /// A small cell (the strip of a history card) has room for the sign only: no words on its "Too large" mark.
     var compact = false
+    var annotationCount: Int = 0
 
     var body: some View {
         Color(.tertiarySystemFill)
@@ -80,6 +100,17 @@ struct ImageThumbnail: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(alignment: .topTrailing) {
+                if annotationCount > 0 {
+                    Text("\(annotationCount)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.purple, in: Capsule())
+                        .padding(4)
+                }
+            }
             .overlay(alignment: .bottomLeading) {
                 if asset.tooLarge {
                     if compact {
@@ -94,6 +125,7 @@ struct ImageThumbnail: View {
 
 struct FileRow: View {
     let asset: AssetRef
+    var annotationCount: Int = 0
 
     var body: some View {
         HStack(spacing: 10) {
@@ -108,6 +140,14 @@ struct FileRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if annotationCount > 0 {
+                Text("\(annotationCount)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.purple, in: Capsule())
+            }
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 12)
@@ -126,27 +166,134 @@ extension Int {
 struct AssetViewer: View {
     let macId: String
     let asset: AssetRef
+    var composer: AnswerComposer? = nil
+    var allowsAnnotations: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var viewings = AssetViewings()
+    @State private var showRaw = false
+    @State private var showNoteComposer = false
+    @State private var quoteDraft = ""
+    @State private var noteDraft = ""
+    @State private var lineDraft = ""
+
+    private var canAnnotateDocument: Bool {
+        allowsAnnotations && composer != nil && (asset.kind == .markdown || asset.kind == .text || asset.kind == .diff)
+    }
 
     var body: some View {
         let viewing = viewings.viewing(macId: macId, asset: asset)
+        let existingNotes = composer?.textAnnotations(forAsset: asset.assetId) ?? []
         NavigationStack {
-            AssetPage(viewing: viewing)
-                .navigationTitle(asset.name)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        CloseToolbarButton { dismiss() }
-                            .accessibilityIdentifier("asset-close")
+            VStack(spacing: 0) {
+                if asset.kind == .markdown {
+                    Picker("View", selection: $showRaw) {
+                        Text("Rendered").tag(false)
+                        Text("Source").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                AssetPage(viewing: viewing, showRaw: showRaw)
+            }
+            .navigationTitle(asset.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    CloseToolbarButton { dismiss() }
+                        .accessibilityIdentifier("asset-close")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if canAnnotateDocument {
+                        Button {
+                            quoteDraft = ""
+                            noteDraft = ""
+                            lineDraft = ""
+                            showNoteComposer = true
+                        } label: {
+                            Label(
+                                existingNotes.isEmpty ? "Annotate" : "Annotate (\(existingNotes.count))",
+                                systemImage: "text.badge.plus"
+                            )
+                        }
+                        .accessibilityIdentifier("asset-add-annotation")
                     }
                     // The file once it is on the phone.
                     if let file = viewing.file {
-                        ToolbarItem(placement: .primaryAction) { ShareLink(item: file) }
+                        ShareLink(item: file)
                     }
                 }
+            }
+            .sheet(isPresented: $showNoteComposer) {
+                NavigationStack {
+                    Form {
+                        Section("Passage") {
+                            TextField("Quoted text from \(asset.name)", text: $quoteDraft, axis: .vertical)
+                                .lineLimit(2...5)
+                            if showRaw || asset.kind != .markdown {
+                                TextField("Line number (optional, e.g. 42 or 42-45)", text: $lineDraft)
+                                    .keyboardType(.numbersAndPunctuation)
+                            }
+                        }
+                        Section("Annotation") {
+                            TextField("Write your question or comment…", text: $noteDraft, axis: .vertical)
+                                .lineLimit(3...6)
+                        }
+                        if !existingNotes.isEmpty {
+                            Section("Existing notes (\(existingNotes.count))") {
+                                ForEach(Array(existingNotes.enumerated()), id: \.offset) { idx, entry in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("“\(entry.quote)”").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                        Text(entry.note).font(.subheadline)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        Button(role: .destructive) {
+                                            composer?.removeTextAttachmentAnnotation(assetId: asset.assetId, entryIndex: idx)
+                                        } label: {
+                                            Label("Delete", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Annotate \(asset.name)")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showNoteComposer = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") {
+                                let (lineStart, lineEnd) = Self.parseLineRange(lineDraft)
+                                let viewMode: TextAnnotationViewMode = (showRaw || asset.kind == .text) ? .raw : .rendered
+                                _ = composer?.addTextAttachmentAnnotation(
+                                    assetId: asset.assetId, name: asset.name, viewMode: viewMode,
+                                    quote: quoteDraft, note: noteDraft,
+                                    lineStart: lineStart, lineEnd: lineEnd
+                                )
+                                showNoteComposer = false
+                            }
+                            .disabled(quoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
         }
+    }
+
+    private static func parseLineRange(_ raw: String) -> (Int?, Int?) {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "L", with: "")
+            .replacingOccurrences(of: "l", with: "")
+        guard !cleaned.isEmpty else { return (nil, nil) }
+        let parts = cleaned.split(separator: "-", maxSplits: 1).compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard let first = parts.first, first > 0 else { return (nil, nil) }
+        if parts.count == 2, parts[1] >= first { return (first, parts[1]) }
+        return (first, first)
     }
 }
 
@@ -160,6 +307,13 @@ struct AssetPage: View {
     /// How far the page keeps clear of the top and the sides: the bar of a viewer lies over those edges. A picture rests
     /// inside this area and, once zoomed, can be dragged out under the bar; the other states of the page stay inside it.
     var clear = EdgeInsets()
+    var showRaw = false
+    var imageMarks: [ImageMark] = []
+    var imageTool: ImageAnnotationTool = .browse
+    var selectedMarkNumber: Binding<Int?> = .constant(nil)
+    var readonlyAnnotations = true
+    var canAddAnnotation = false
+    var onAddImageMark: (ImageMarkGeometry) -> Void = { _ in }
 
     @Environment(AppStore.self) private var store
     @State private var attempt = 0
@@ -179,7 +333,12 @@ struct AssetPage: View {
                 waiting(fraction).padding(clear)
             case .ready(let shown):
                 if near {
-                    AssetContent(macId: viewing.macId, url: shown.url, asset: asset, clear: clear)
+                    AssetContent(
+                        macId: viewing.macId, url: shown.url, asset: asset, clear: clear, showRaw: showRaw,
+                        imageMarks: imageMarks, imageTool: imageTool, selectedMarkNumber: selectedMarkNumber,
+                        readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
+                        onAddImageMark: onAddImageMark
+                    )
                 } else {
                     waiting(nil).padding(clear)
                 }
@@ -220,6 +379,13 @@ private struct AssetContent: View {
     let url: URL
     let asset: AssetRef
     var clear = EdgeInsets()
+    var showRaw = false
+    var imageMarks: [ImageMark] = []
+    var imageTool: ImageAnnotationTool = .browse
+    var selectedMarkNumber: Binding<Int?> = .constant(nil)
+    var readonlyAnnotations = true
+    var canAddAnnotation = false
+    var onAddImageMark: (ImageMarkGeometry) -> Void = { _ in }
     @Environment(AppStore.self) private var store
 
     @ViewBuilder
@@ -228,7 +394,10 @@ private struct AssetContent: View {
             // `viewer-picture-<id>` is the picture itself (its frame moves and grows with the zoom); `viewer-zoom-<id>` is the
             // area it can be moved in, which runs under the bar of the viewer.
             PictureContent(
-                url: url, name: asset.name, identifier: "viewer-picture-\(asset.assetId)", clear: clear
+                url: url, name: asset.name, identifier: "viewer-picture-\(asset.assetId)", clear: clear,
+                marks: imageMarks, tool: imageTool, selectedMarkNumber: selectedMarkNumber,
+                readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
+                onAddImageMark: onAddImageMark
             ) { AttachmentDrag.provider(store: store, macId: macId, asset: asset) }
                 .accessibilityIdentifier("viewer-zoom-\(asset.assetId)")
         } else {
@@ -243,7 +412,16 @@ private struct AssetContent: View {
             EmptyView()
         case .markdown:
             TextFile(url: url) { text in
-                ScrollView { MarkdownView(text: text).pageMargins().padding(.vertical) }
+                if showRaw {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(text)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding()
+                    }
+                } else {
+                    ScrollView { MarkdownView(text: text).pageMargins().padding(.vertical) }
+                }
             }
         case .html:
             TextFile(url: url) { text in HtmlAttachmentPreview(source: text) }
@@ -269,18 +447,38 @@ private struct AssetContent: View {
 /// replaced by another (a preview by the original), the picture is swapped in the same view, which keeps its zoom.
 private struct PictureContent: View {
     @State private var picture: UIImage?
+    @State private var displayedRect: CGRect = .zero
     let url: URL
     let name: String
     let identifier: String
     let clear: EdgeInsets
+    let marks: [ImageMark]
+    let tool: ImageAnnotationTool
+    let selectedMarkNumber: Binding<Int?>
+    let readonlyAnnotations: Bool
+    let canAddAnnotation: Bool
+    let onAddImageMark: (ImageMarkGeometry) -> Void
     let dragProvider: () -> NSItemProvider
 
-    init(url: URL, name: String, identifier: String, clear: EdgeInsets, dragProvider: @escaping () -> NSItemProvider) {
+    init(
+        url: URL, name: String, identifier: String, clear: EdgeInsets,
+        marks: [ImageMark] = [], tool: ImageAnnotationTool = .browse,
+        selectedMarkNumber: Binding<Int?> = .constant(nil),
+        readonlyAnnotations: Bool = true, canAddAnnotation: Bool = false,
+        onAddImageMark: @escaping (ImageMarkGeometry) -> Void = { _ in },
+        dragProvider: @escaping () -> NSItemProvider
+    ) {
         _picture = State(initialValue: UIImage(contentsOfFile: url.path))
         self.url = url
         self.name = name
         self.identifier = identifier
         self.clear = clear
+        self.marks = marks
+        self.tool = tool
+        self.selectedMarkNumber = selectedMarkNumber
+        self.readonlyAnnotations = readonlyAnnotations
+        self.canAddAnnotation = canAddAnnotation
+        self.onAddImageMark = onAddImageMark
         self.dragProvider = dragProvider
     }
 
@@ -290,8 +488,23 @@ private struct PictureContent: View {
                 ZoomableImage(
                     image: picture,
                     clear: NSDirectionalEdgeInsets(top: clear.top, leading: clear.leading, bottom: clear.bottom, trailing: clear.trailing),
-                    label: name, identifier: identifier, dragProvider: dragProvider
+                    label: name, identifier: identifier, dragProvider: dragProvider,
+                    panEnabled: readonlyAnnotations || tool == .browse,
+                    onDisplayedRectChange: { rect in displayedRect = rect }
                 )
+                .overlay {
+                    if !readonlyAnnotations || !marks.isEmpty {
+                        ImageAnnotationOverlayView(
+                            imageRect: displayedRect,
+                            marks: marks,
+                            tool: readonlyAnnotations ? .browse : tool,
+                            selectedNumber: selectedMarkNumber,
+                            readonly: readonlyAnnotations,
+                            canAdd: canAddAnnotation,
+                            onAdd: onAddImageMark
+                        )
+                    }
+                }
                 .ignoresSafeArea(edges: .bottom)
             } else {
                 ContentUnavailableView("Not a readable image", systemImage: "photo.badge.exclamationmark")
