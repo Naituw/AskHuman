@@ -286,8 +286,14 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 }
 @keyframes inbox-dwell { from { width: 0; } to { width: calc(100% - 16px); } }
 .inbox-row.flash { animation: inbox-row-arrival 640ms cubic-bezier(.22, 0, .22, 1); }
-.inbox-avatar { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; transition: opacity 140ms ease; }
-.inbox-avatar.arriving { opacity: 0; }
+.inbox-avatar { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; border-radius: 6px; }
+.inbox-avatar .brand-badge { transition: opacity 140ms ease; }
+/* Soft rounded placeholder socket while the incoming Agent logo is still bouncing/flying in. */
+.inbox-avatar.arriving {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+.inbox-avatar.arriving .brand-badge { opacity: 0; }
 .inbox-dot {
   position: absolute; right: -3px; top: -3px; z-index: 2;
   width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%;
@@ -403,7 +409,8 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 @keyframes inbox-unread-dot { 0%, 100% { background: #2685e8; } 45% { background: #006dff; } 70% { background: #2685e8; } }
 @media (prefers-reduced-motion: reduce) {
   .inbox-row.flash, .inbox-dot.unread { animation: none; }
-  .inbox-avatar.arriving { opacity: 1; }
+  .inbox-avatar.arriving { background: transparent; box-shadow: none; }
+  .inbox-avatar.arriving .brand-badge { opacity: 1; }
   .inbox-row.unread { box-shadow: inset 0 0 0 100px rgba(38, 133, 232, .08); }
 }
 </style>
