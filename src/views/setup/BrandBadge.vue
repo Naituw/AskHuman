@@ -9,7 +9,7 @@ const props = withDefaults(
     /** Agent or channel id; unknown ids fall back to the first letter of `label`. */
     id: string;
     label?: string;
-    size?: "md" | "sm" | "chip" | "row" | "detail" | "arrival";
+    size?: "md" | "sm" | "chip" | "row" | "list" | "detail" | "arrival";
     title?: string;
   }>(),
   { label: "", size: "md" },

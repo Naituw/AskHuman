@@ -155,7 +155,7 @@ function chooseFromMenu(act: (row: PageRow) => void) {
               <span class="inbox-avatar" :class="{ arriving: !isFolded(row) && isArriving(row) }">
                 <BrandBadge
                   :id="resolveAgentBadgeId(row.face.agentKind)"
-                  size="row"
+                  size="list"
                   :title="agentLabel(row.face)"
                 />
                 <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>

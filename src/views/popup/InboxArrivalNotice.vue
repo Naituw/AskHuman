@@ -3,9 +3,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { arrivalAnimator, type ArrivalEnd, type ArrivalFrame, type ArrivalGeometry } from "./inboxArrival";
 
-// Matches the landing scale emitted by arrivalFrame so we can map flight easing cleanly to a 64px -> 20px badge shrink.
+// Matches the landing scale emitted by arrivalFrame so we can map flight easing cleanly to a 64px -> 22px badge shrink.
 const LEGACY_LAND_SCALE = 10 / (88 * 20 / 24);
-const BADGE_LAND_SCALE = 20 / 64;
+const BADGE_LAND_SCALE = 22 / 64;
 
 const props = defineProps<{ measure: (id: string) => ArrivalGeometry | null }>();
 const emit = defineEmits<{ settled: [id: string, reason: ArrivalEnd] }>();
