@@ -78,6 +78,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         NSCameraUsageDescription: Scan the pairing QR code shown by AskHuman on your Mac, or take a photo to attach to a reply.
         NSFaceIDUsageDescription: Confirm that it is you before a new Agent task is started on your Mac.
+        NSPhotoLibraryAddUsageDescription: Save image attachments from AskHuman to your photo library.
         AHKeychainGroup: $(AppIdentifierPrefix)com.naituw.humaninloop.ios.shared
         AHPushEnvironment: $(AH_PUSH_ENV)
     settings:
