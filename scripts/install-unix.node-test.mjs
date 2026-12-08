@@ -190,6 +190,18 @@ chmod 0755 "$out"
   executable(path.join(stubs, "codesign"), `#!/bin/sh
 set -eu
 for target; do :; done
+if [ "\${1:-}" = "-d" ] || [ "\${1:-}" = "-dvvv" ]; then
+  if [ "\${2:-}" = "-r-" ]; then
+    if [ -e "$TEST_INSTALL_TARGET" ] && [ "$target" -ef "$TEST_INSTALL_TARGET" ] && [ -n "\${TEST_INSTALLED_DR:-}" ]; then
+      printf 'designated => %s\\n' "$TEST_INSTALLED_DR"
+    elif { [ ! -e "$TEST_INSTALL_TARGET" ] || [ ! "$target" -ef "$TEST_INSTALL_TARGET" ]; } && [ -n "\${TEST_STAGED_DR:-}" ]; then
+      printf 'designated => %s\\n' "$TEST_STAGED_DR"
+    fi
+  elif [ -e "$TEST_INSTALL_TARGET" ] && [ "$target" -ef "$TEST_INSTALL_TARGET" ] && [ -n "\${TEST_INSTALLED_CODESIGN_INFO:-}" ]; then
+    printf '%s\\n' "$TEST_INSTALLED_CODESIGN_INFO"
+  fi
+  exit 0
+fi
 [ "$target" != "$TEST_INSTALL_TARGET" ]
 if [ -f "$TEST_OLD_COPY" ]; then
   cmp "$TEST_INSTALL_TARGET" "$TEST_OLD_COPY"
@@ -200,6 +212,15 @@ if [ "$1" = "--verify" ]; then
   [ "\${TEST_FAIL_VERIFY:-0}" != "1" ]
 else
   [ "\${TEST_FAIL_SIGN:-0}" != "1" ]
+  prev=""
+  sign_id=""
+  for arg in "$@"; do
+    if [ "$prev" = "--sign" ]; then sign_id="$arg"; fi
+    prev="$arg"
+  done
+  if [ -n "\${TEST_CODESIGN_LOG:-}" ]; then
+    printf '%s\\n' "$sign_id" >> "$TEST_CODESIGN_LOG"
+  fi
   printf '# signed\\n' >> "$target"
 fi
 `);
@@ -630,4 +651,114 @@ test("install.sh aborts before compiling when machine-health exits 2 and honors 
 
   const bypassed = f.run({ CI: "", ASKHUMAN_SKIP_MACHINE_HEALTH: "1" });
   assertSuccess(bypassed);
+});
+
+const securityStub = `#!/bin/sh
+set -eu
+case "\${1:-}" in
+  find-identity)
+    printf '%s\\n' "\${TEST_FIND_IDENTITY_OUT:-}"
+    ;;
+  find-certificate)
+    printf '%s\\n' "\${TEST_FIND_CERTIFICATE_OUT:-}"
+    ;;
+  *)
+    echo "unexpected security command: $*" >&2
+    exit 2
+    ;;
+esac
+`;
+
+test("Darwin: codesign prefers the exact certificate of the already-installed binary", unixOnly, t => {
+  const corpHash = "AAAA1111AAAA1111AAAA1111AAAA1111AAAA1111";
+  const personalDevHash = "CCCC3333CCCC3333CCCC3333CCCC3333CCCC3333";
+  const f = fixture(t, { os: "Darwin", stubs: { security: securityStub } });
+  const signLog = path.join(f.repo, "codesign.log");
+  const result = f.run({
+    CODESIGN_IDENTITY: "",
+    TEST_CODESIGN_LOG: signLog,
+    TEST_INSTALLED_CODESIGN_INFO: [
+      "Authority=Apple Development: Maintainer (DEV0000001)",
+      "Authority=Apple Worldwide Developer Relations Certification Authority",
+      "TeamIdentifier=DMJXDB9H6Q",
+    ].join("\n"),
+    TEST_FIND_IDENTITY_OUT: [
+      `  1) DDDD4444DDDD4444DDDD4444DDDD4444DDDD4444 "Apple Development: Revoked User (REV0000001)" (CSSMERR_TP_CERT_REVOKED)`,
+      `  2) ${corpHash} "Developer ID Application: Example Corp Technology Inc. (CORP000001)"`,
+      `  3) ${personalDevHash} "Apple Development: Maintainer (DEV0000001)"`,
+    ].join("\n"),
+  });
+  assertSuccess(result);
+  assert.equal(readFileSync(signLog, "utf8").trim(), personalDevHash);
+});
+
+test("Darwin: codesign falls back to same TeamIdentifier as installed binary instead of unrelated Developer ID", unixOnly, t => {
+  const corpHash = "AAAA1111AAAA1111AAAA1111AAAA1111AAAA1111";
+  const colleagueHash = "BBBB2222BBBB2222BBBB2222BBBB2222BBBB2222";
+  const personalDevHash = "CCCC3333CCCC3333CCCC3333CCCC3333CCCC3333";
+  const f = fixture(t, { os: "Darwin", stubs: { security: securityStub } });
+  const signLog = path.join(f.repo, "codesign.log");
+  const result = f.run({
+    CODESIGN_IDENTITY: "",
+    TEST_CODESIGN_LOG: signLog,
+    // Installed binary is an official Developer ID release whose private key is not present locally.
+    TEST_INSTALLED_CODESIGN_INFO: [
+      "Authority=Developer ID Application: Maintainer (DMJXDB9H6Q)",
+      "TeamIdentifier=DMJXDB9H6Q",
+    ].join("\n"),
+    TEST_FIND_IDENTITY_OUT: [
+      `  1) DDDD4444DDDD4444DDDD4444DDDD4444DDDD4444 "Apple Development: Revoked User (REV0000001)" (CSSMERR_TP_CERT_REVOKED)`,
+      `  2) ${colleagueHash} "Apple Development: Alex Chen (DEV0000002)"`,
+      `  3) ${corpHash} "Developer ID Application: Example Corp Technology Inc. (CORP000001)"`,
+      `  4) ${personalDevHash} "Apple Development: Maintainer (DEV0000001)"`,
+    ].join("\n"),
+    TEST_FIND_CERTIFICATE_OUT: [
+      `SHA-1 hash: ${colleagueHash}`,
+      "OU=CORP000001",
+      `SHA-1 hash: ${corpHash}`,
+      "OU=CORP000001",
+      `SHA-1 hash: ${personalDevHash}`,
+      "OU=DMJXDB9H6Q",
+    ].join("\n"),
+    TEST_INSTALLED_DR: 'identifier "com.naituw.humaninloop" and certificate leaf[subject.OU] = DMJXDB9H6Q',
+    TEST_STAGED_DR: 'identifier "com.naituw.humaninloop" and certificate leaf[subject.CN] = "Apple Development: Maintainer (DEV0000001)"',
+  });
+  assertSuccess(result);
+  assert.equal(readFileSync(signLog, "utf8").trim(), personalDevHash);
+  assert.match(result.stderr, /Designated Requirement 已变更/);
+});
+
+test("Darwin: fresh install ignores revoked identities and prefers AskHuman team before foreign Developer ID", unixOnly, t => {
+  const corpHash = "AAAA1111AAAA1111AAAA1111AAAA1111AAAA1111";
+  const personalDevHash = "CCCC3333CCCC3333CCCC3333CCCC3333CCCC3333";
+  const f = fixture(t, { os: "Darwin", fresh: true, stubs: { security: securityStub } });
+  const signLog = path.join(f.repo, "codesign.log");
+  const result = f.run({
+    CODESIGN_IDENTITY: "",
+    TEST_CODESIGN_LOG: signLog,
+    TEST_FIND_IDENTITY_OUT: [
+      `  1) DDDD4444DDDD4444DDDD4444DDDD4444DDDD4444 "Developer ID Application: Revoked (DMJXDB9H6Q)" (CSSMERR_TP_CERT_REVOKED)`,
+      `  2) ${corpHash} "Developer ID Application: Example Corp Technology Inc. (CORP000001)"`,
+      `  3) ${personalDevHash} "Apple Development: Maintainer (DEV0000001)"`,
+    ].join("\n"),
+    TEST_FIND_CERTIFICATE_OUT: [
+      `SHA-1 hash: ${corpHash}`,
+      "OU=CORP000001",
+      `SHA-1 hash: ${personalDevHash}`,
+      "OU=DMJXDB9H6Q",
+    ].join("\n"),
+  });
+  assertSuccess(result);
+  assert.equal(readFileSync(signLog, "utf8").trim(), personalDevHash);
+
+  // When only revoked identities exist, fall back cleanly to ad-hoc ("-").
+  const adhoc = fixture(t, { os: "Darwin", fresh: true, stubs: { security: securityStub } });
+  const adhocLog = path.join(adhoc.repo, "codesign.log");
+  assertSuccess(adhoc.run({
+    CODESIGN_IDENTITY: "",
+    TEST_CODESIGN_LOG: adhocLog,
+    TEST_FIND_IDENTITY_OUT:
+      '  1) DDDD4444DDDD4444DDDD4444DDDD4444DDDD4444 "Apple Development: Revoked (REV0000001)" (CSSMERR_TP_CERT_REVOKED)',
+  }));
+  assert.equal(readFileSync(adhocLog, "utf8").trim(), "-");
 });

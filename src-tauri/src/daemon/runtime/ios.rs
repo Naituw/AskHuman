@@ -796,12 +796,11 @@ async fn reconcile_ios_gateway(
         }
         None => {}
     }
-    // Requests the retired gateway handed back are delivered again by the new one.
-    if replaced && current.is_some() {
-        let active = state.active_channel.lock().unwrap().clone();
-        if active.as_deref() == Some("ios") {
-            backfill_inflight(state, "ios", &config).await;
-        }
+    // iOS and Mac multiplex delivery do not depend on the active IM slot (`with_ios`): deliver any
+    // eligible in-flight requests that arrived before this gateway instance became ready, as well
+    // as requests handed back by a retired gateway on configuration change.
+    if current.is_some() {
+        backfill_inflight(state, "ios", &config).await;
     }
     current
 }
@@ -869,6 +868,10 @@ pub(super) async fn handle_ios_op(
             allow,
         } => {
             gateway.mac_decide(&ticket_id, &claim_id, allow).await?;
+            if allow {
+                let config = state.config_snapshot();
+                backfill_inflight(state, "ios", &config).await;
+            }
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::MacSetReceivePaused { host_id, paused } => {
@@ -904,6 +907,11 @@ pub(super) async fn handle_ios_op(
         }
         ipc::IosOp::PairDecision { ticket_id, allow } => {
             gateway.pair_decision(&ticket_id, allow);
+            if allow {
+                let _ = gateway.state().await;
+                let config = state.config_snapshot();
+                backfill_inflight(state, "ios", &config).await;
+            }
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::Revoke { phone_id } => Ok(ipc::IosResult::Done {
@@ -1395,5 +1403,127 @@ mod tests {
                 auto_activation: false
             }
         );
+    }
+
+    #[tokio::test]
+    async fn initial_gateway_startup_backfills_inflight_requests_while_popup_is_active() {
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "broker-a");
+        *state.active_channel.lock().unwrap() = Some("popup".into());
+
+        // Accepted before `reconcile_ios_gateway` finishes (e.g. startup race or keychain prompt).
+        let ordinary: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "What should we do next?"},
+            "questions": [],
+            "isMarkdown": true,
+            "project": "AskHuman",
+            "source": "Antigravity",
+            "lang": "zh"
+        }))
+        .unwrap();
+        let (ordinary_entry, _rx) = state.registry.create(ordinary, None);
+
+        // Popup-only probe and local-only dev verification requests must stay off iOS/Multiplex.
+        let popup_probe: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Popup self-test"},
+            "questions": [],
+            "isMarkdown": false,
+            "source": "AskHuman",
+            "lang": "en",
+            "nativeRequestId": crate::onboarding::probe::native_id(
+                crate::onboarding::probe::ProbeTarget::Popup,
+                "nonce1"
+            )
+        }))
+        .unwrap();
+        let (probe_entry, _probe_rx) = state.registry.create(popup_probe, None);
+
+        let mut local_dev: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Local dev check"},
+            "questions": [],
+            "isMarkdown": false,
+            "source": "AskHuman",
+            "lang": "en"
+        }))
+        .unwrap();
+        local_dev.message.development = Some(Box::new(
+            crate::development::verification::VerificationInfo {
+                id: "v-local".into(),
+                worktree: fx.dir.path().to_path_buf(),
+                delivery: crate::development::verification::Delivery::Local,
+                relay: false,
+                test_profile: None,
+                diagnostics: None,
+                build: crate::development::build::BuildInfo {
+                    version: 1,
+                    worktree: fx.dir.path().to_path_buf(),
+                    binary: fx.dir.path().join("AskHuman"),
+                    source_fingerprint: "source".into(),
+                    binary_fingerprint: "binary".into(),
+                    git_commit: None,
+                    created_at_ms: 1,
+                },
+            },
+        ));
+        let (local_entry, _local_rx) = state.registry.create(local_dev, None);
+
+        assert!(!ordinary_entry.coordinator.has_channel("ios"));
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .expect("gateway started");
+
+        assert!(ordinary_entry.coordinator.has_channel("ios"));
+        assert!(!probe_entry.coordinator.has_channel("ios"));
+        assert!(!local_entry.coordinator.has_channel("ios"));
+
+        let arrival: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(arrival.request.id, ordinary_entry.request_id);
+    }
+
+    #[tokio::test]
+    async fn replacing_gateway_backfills_inflight_requests_even_when_popup_is_active() {
+        let first_fx = Fixture::new().await;
+        let mut first_phone = first_fx.live_phone().await;
+        let second_fx = Fixture::new().await;
+        let mut second_phone = second_fx.live_phone().await;
+
+        let state = super::super::test_state(first_fx.dir.path());
+        configure(&state, true, "broker-a");
+        *state.active_channel.lock().unwrap() = Some("popup".into());
+
+        reconcile_ios_gateway(&state, |_, _| Arc::new(first_fx.gateway.clone()))
+            .await
+            .expect("first gateway started");
+
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Pending handoff"},
+            "questions": [],
+            "isMarkdown": true,
+            "source": "Codex",
+            "lang": "en"
+        }))
+        .unwrap();
+        let (entry, _rx) = state.registry.create(task, None);
+        let session = ios_session_ref(&state, None, None);
+        let ch = ios_channel_for(&state, &entry, session).unwrap();
+        assert!(entry.coordinator.register(ch.clone()));
+        ch.start(
+            entry.request(),
+            &im_conversation_origin(&entry, None),
+            entry.coordinator.clone(),
+        );
+        let first_arrival: wire::RequestNew = first_phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(first_arrival.request.id, entry.request_id);
+
+        configure(&state, true, "broker-b");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(second_fx.gateway.clone()))
+            .await
+            .expect("second gateway replaced first");
+
+        assert!(entry.coordinator.has_channel("ios"));
+        let arrival: wire::RequestNew = second_phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(arrival.request.id, entry.request_id);
     }
 }
