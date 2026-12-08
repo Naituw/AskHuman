@@ -126,6 +126,43 @@ struct SavedAskState {
     directive: Option<crate::daemon::away::Directive>,
 }
 
+/// Native window frame and layout-anchor geometry captured right before reload.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReloadWindowGeometry {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_y: Option<f64>,
+    #[serde(default)]
+    pub drift: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_main_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_main_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_sidebar: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_preview: Option<f64>,
+    #[serde(default)]
+    pub focused: bool,
+}
+
+impl ReloadWindowGeometry {
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= 1.0
+            && self.height >= 1.0
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedHandoff {
@@ -138,6 +175,8 @@ struct PersistedHandoff {
     confirms: HashMap<String, ConfirmReloadState>,
     #[serde(default)]
     view: ReloadViewState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<ReloadWindowGeometry>,
 }
 
 /// Ask or note draft restored in memory for the replacement Popup Host.
@@ -169,6 +208,7 @@ pub enum ReloadDraftPayload {
 #[derive(Debug, Default)]
 pub struct LoadedHandoff {
     pub view: ReloadViewState,
+    pub window: Option<ReloadWindowGeometry>,
     asks: HashMap<String, LoadedAskReload>,
     confirms: HashMap<String, ConfirmReloadState>,
 }
@@ -258,15 +298,17 @@ fn set_private_file(_path: &Path) {}
 pub fn write_handoff(
     handoff_id: &str,
     snapshot: ReloadSnapshotInput,
+    window: Option<ReloadWindowGeometry>,
     lang: Lang,
 ) -> Result<(), String> {
-    write_handoff_in(&base_dir(), handoff_id, snapshot, lang, now_ms())
+    write_handoff_in(&base_dir(), handoff_id, snapshot, window, lang, now_ms())
 }
 
 fn write_handoff_in(
     base: &Path,
     handoff_id: &str,
     snapshot: ReloadSnapshotInput,
+    window: Option<ReloadWindowGeometry>,
     lang: Lang,
     created_at_ms: u64,
 ) -> Result<(), String> {
@@ -354,6 +396,7 @@ fn write_handoff_in(
         asks,
         confirms,
         view: snapshot.view,
+        window: window.filter(ReloadWindowGeometry::is_valid),
     };
     let bytes =
         serde_json::to_vec(&persisted).map_err(|e| format!("cannot encode reload handoff: {e}"))?;
@@ -433,6 +476,7 @@ fn load_and_consume_in(base: &Path, handoff_id: &str, now: u64) -> Option<Loaded
         }
         Some(LoadedHandoff {
             view: persisted.view,
+            window: persisted.window.filter(ReloadWindowGeometry::is_valid),
             asks,
             confirms: persisted.confirms,
         })
@@ -499,10 +543,33 @@ mod tests {
         }))
         .unwrap();
 
-        write_handoff_in(&base, &handoff_id, input, Lang::En, 10_000).unwrap();
+        let window = ReloadWindowGeometry {
+            x: 420.0,
+            y: 180.0,
+            width: 886.0,
+            height: 700.0,
+            anchor_x: Some(666.0),
+            anchor_y: Some(180.0),
+            drift: 12.0,
+            preferred_main_width: Some(640.0),
+            preferred_main_height: Some(700.0),
+            preferred_sidebar: Some(240.0),
+            preferred_preview: Some(460.0),
+            focused: true,
+        };
+        write_handoff_in(
+            &base,
+            &handoff_id,
+            input,
+            Some(window.clone()),
+            Lang::En,
+            10_000,
+        )
+        .unwrap();
         assert!(base.join(&handoff_id).join("snapshot.json").is_file());
 
         let mut loaded = load_and_consume_in(&base, &handoff_id, 10_500).unwrap();
+        assert_eq!(loaded.window, Some(window));
         assert!(
             !base.join(&handoff_id).exists(),
             "handoff directory must be purged immediately after loading"
@@ -554,6 +621,7 @@ mod tests {
             &base,
             "../escape",
             ReloadSnapshotInput::default(),
+            None,
             Lang::En,
             1000
         )
@@ -564,6 +632,7 @@ mod tests {
             &base,
             &stale_id,
             ReloadSnapshotInput::default(),
+            None,
             Lang::En,
             1_000,
         )
