@@ -16,6 +16,7 @@ pub mod install_check;
 pub mod ios_cmd;
 pub mod ios_guide;
 pub mod output;
+pub mod popup_cmd;
 pub mod setup_cmd;
 pub mod todo_cmd;
 pub mod todo_sync_cmd;
@@ -434,7 +435,11 @@ pub fn dispatch() {
                 .find(|args| args[0] == "--token")
                 .map(|args| args[1].clone())
                 .unwrap_or_default();
-            crate::app::run_popup_host(token);
+            let handoff_id = argv
+                .windows(2)
+                .find(|args| args[0] == "--reload-handoff")
+                .map(|args| args[1].clone());
+            crate::app::run_popup_host(token, handoff_id);
         }
         // 隐藏的 GUI Helper 角色：由 Daemon spawn（`--popup --endpoint <sock> --token <tok>`）。
         "--popup" => {
@@ -471,6 +476,9 @@ pub fn dispatch() {
         // 极端歧义（问题正好是 "daemon"）可用 `AskHuman -q daemon` 规避。
         "daemon" => {
             crate::daemon::dispatch(&argv[2..]);
+        }
+        "popup" => {
+            popup_cmd::dispatch(&argv[2..], lang);
         }
         // Manual Windows update preparation: gracefully drain the daemon and close the GUI Host
         // so the user can replace the running executable from their terminal.

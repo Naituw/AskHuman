@@ -37,6 +37,7 @@ pub(super) async fn host_hello(token: &str, known_ids: Vec<String>) -> (ClientMs
             token: token.into(),
             pid: std::process::id(),
             known_ids,
+            reload_handoff: true,
         })
     } else {
         ClientMsg::PopupHostHelloV7 {
@@ -105,6 +106,7 @@ pub(super) fn bridge(
         let mut pending = HashMap::<String, ClientMsg>::new();
         let mut ready = HashMap::<String, Vec<ClientMsg>>::new();
         let mut updating = false;
+        let mut reloading = false;
         let mut retry = tokio::time::interval(Duration::from_secs(1));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -145,7 +147,7 @@ pub(super) fn bridge(
             let message = match incoming {
                 Ok(Some(message)) => message,
                 Ok(None) | Err(_) => {
-                    if !supported || !updating || known.is_empty() {
+                    if !supported || !updating || reloading || known.is_empty() {
                         return;
                     }
                     let mut delay = Duration::from_millis(100);
@@ -166,6 +168,7 @@ pub(super) fn bridge(
                                             token: token.clone(),
                                             pid: std::process::id(),
                                             known_ids: known.iter().cloned().collect(),
+                                            reload_handoff: true,
                                         })
                                     }
                                     Kind::Independent {
@@ -229,6 +232,8 @@ pub(super) fn bridge(
                 } => match serde_json::from_value::<Event>(event.clone()) {
                     Ok(Event::Updating) => updating = true,
                     Ok(Event::Updated) => updating = false,
+                    Ok(Event::HostReload { .. }) => reloading = true,
+                    Ok(Event::HostReloadResult { .. }) => reloading = false,
                     Ok(Event::PopupLease { token }) => {
                         if let Kind::Independent { token: current, .. } = &mut kind {
                             *current = Some(token);

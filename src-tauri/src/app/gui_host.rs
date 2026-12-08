@@ -109,6 +109,10 @@ pub struct TrayData {
     pub away: Option<crate::daemon::away::AwaySnapshot>,
     /// Paired remote Mac peers for the tray Macs submenu and cross-Mac actions.
     pub mac_peers: Vec<ipc::TrayMacPeerInfo>,
+    /// True when the active Popup Host was kept across a live update (older binary).
+    pub popup_host_adopted: bool,
+    /// True when the active Popup Host supports lossless draft-preserving reload.
+    pub popup_host_reloadable: bool,
 }
 
 impl TrayData {
@@ -916,7 +920,7 @@ fn menu_signature(
         .map(|g| fmt_away_for(g.since_ms, lang))
         .unwrap_or_default();
     format!(
-        "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
         lang,
         up as u8,
         data.version,
@@ -946,6 +950,8 @@ fn menu_signature(
         away,
         setup_pending as u8,
         macs,
+        data.popup_host_adopted as u8,
+        data.popup_host_reloadable as u8,
     )
 }
 
@@ -1579,6 +1585,13 @@ fn build_specs(
             available_update_action(crate::update::apply_mode(), lang, &data.update_latest);
         nodes.push(Node::item(id, text, !update_busy));
     }
+    if up && data.popup_host_adopted && data.popup_host_reloadable {
+        nodes.push(Node::item(
+            "reload_popup_host",
+            i18n::tr(lang, "tray.reloadPopup").to_string(),
+            true,
+        ));
+    }
     // 盘上二进制已换新但窗口开着（自动换新被挡）→ 用户可主动重启宿主完成更新（B2）。
     if stale {
         nodes.push(Node::item(
@@ -2074,6 +2087,27 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             None,
             None,
         ),
+        "reload_popup_host" => {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let err = match crate::client::reload_popup_host(false).await {
+                    Ok(outcome) if outcome.status == "reloaded" || outcome.status == "noHost" => {
+                        None
+                    }
+                    Ok(outcome) => Some(outcome.message.unwrap_or(outcome.status)),
+                    Err(e) => Some(e),
+                };
+                if let Some(error) = err {
+                    use tauri_plugin_dialog::DialogExt;
+                    let lang = handle.state::<HostState>().lang();
+                    handle
+                        .dialog()
+                        .message(i18n::tr(lang, "tray.reloadPopupFailed").replace("{e}", &error))
+                        .title("AskHuman")
+                        .show(|_| {});
+                }
+            });
+        }
         // B2：用户主动重启宿主完成二进制换新（窗口开着也重启——用户已知情选择）。
         "host_restart" => {
             restart_host(app);
@@ -2766,6 +2800,8 @@ fn start_status_subscription(app: AppHandle) {
                                 channel_issues,
                                 away,
                                 mac_peers,
+                                popup_host_adopted,
+                                popup_host_reloadable,
                             })) => {
                                 let persisted = crate::update::state::load();
                                 let (update_available, update_latest, pending) =
@@ -2793,6 +2829,8 @@ fn start_status_subscription(app: AppHandle) {
                                         channel_issues,
                                         away,
                                         mac_peers,
+                                        popup_host_adopted,
+                                        popup_host_reloadable,
                                     };
                                 }
                                 if active_requests == 0 {
@@ -4283,5 +4321,53 @@ mod tests {
         assert_ne!(local, remote);
         assert_eq!(local, crate::gui_host::interject_label("sess-1"));
         assert_eq!(remote, crate::gui_host::interject_label("mac-a/sess-1"));
+    }
+
+    #[test]
+    fn tray_shows_reload_popup_only_when_adopted_and_reloadable() {
+        let mut data = TrayData {
+            version: "0.20.0".into(),
+            ..TrayData::default()
+        };
+        let has_reload = |up: bool, d: &TrayData| {
+            build_specs(
+                up,
+                Lang::En,
+                d,
+                &[],
+                false,
+                false,
+                &UpdateActionState::Idle,
+                false,
+            )
+            .iter()
+            .any(|node| matches!(node, Node::Item { key, .. } if key == "reload_popup_host"))
+        };
+        let sig = |d: &TrayData| {
+            menu_signature(
+                true,
+                Lang::En,
+                d,
+                &[],
+                false,
+                false,
+                &UpdateActionState::Idle,
+                false,
+                false,
+            )
+        };
+        assert!(!has_reload(true, &data));
+        let sig_before = sig(&data);
+
+        // Older pre-feature adopted host must not advertise lossless tray reload.
+        data.popup_host_adopted = true;
+        data.popup_host_reloadable = false;
+        assert!(!has_reload(true, &data));
+
+        // Reloadable adopted host exposes the menu item and changes the menu signature.
+        data.popup_host_reloadable = true;
+        assert!(has_reload(true, &data));
+        assert!(!has_reload(false, &data));
+        assert_ne!(sig_before, sig(&data));
     }
 }

@@ -45,6 +45,56 @@ pub enum Launch {
     Refused,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReloadOutcome {
+    pub status: String,
+    pub message: Option<String>,
+    pub pending_count: usize,
+}
+
+pub enum ReloadStart {
+    WaitHandoff {
+        generation: u64,
+        handoff_id: String,
+        tx: UnboundedSender<ServerMsg>,
+    },
+    ForceRestart {
+        old_tx: UnboundedSender<ServerMsg>,
+        next: Lease,
+        pending_count: usize,
+    },
+    RetireEmpty {
+        old_tx: UnboundedSender<ServerMsg>,
+    },
+    Coalesced,
+    Immediate(ReloadOutcome),
+}
+
+pub enum ReloadComplete {
+    Stale,
+    Aborted {
+        waiters: Vec<tokio::sync::oneshot::Sender<ReloadOutcome>>,
+        pending_count: usize,
+    },
+    Restart {
+        old_tx: Option<UnboundedSender<ServerMsg>>,
+        next: Lease,
+        handoff_id: String,
+        waiters: Vec<tokio::sync::oneshot::Sender<ReloadOutcome>>,
+        pending_count: usize,
+    },
+    Idle {
+        old_tx: Option<UnboundedSender<ServerMsg>>,
+        waiters: Vec<tokio::sync::oneshot::Sender<ReloadOutcome>>,
+    },
+}
+
+struct PendingReload {
+    generation: u64,
+    handoff_id: String,
+    waiters: Vec<tokio::sync::oneshot::Sender<ReloadOutcome>>,
+}
+
 /// Hosts that may fail in a row within [`FAILURE_WINDOW`] before no more are started.
 const FAILURE_BUDGET: usize = 2;
 const FAILURE_WINDOW: Duration = Duration::from_secs(30);
@@ -75,6 +125,10 @@ pub struct Host<T> {
     /// ([`Host::restore`]), so it was started by an older build than this daemon. Cleared when the
     /// next lease begins.
     adopted: bool,
+    /// True when the connected host advertised draft-preserving reload handoff support.
+    reload_handoff: bool,
+    /// Active reload waiting for the retiring host to persist its draft snapshot.
+    reloading: Option<PendingReload>,
     /// Ends the host process this daemon holds for the lease that is still `Starting`; fired when
     /// the daemon gives that lease up before the host authenticated, dropped when it does. Present
     /// only while `phase` is `Starting` with a host this daemon owns: one it started itself, or a
@@ -96,6 +150,8 @@ impl<T> Default for Host<T> {
             recovery_pid: None,
             recovery_birth: None,
             adopted: false,
+            reload_handoff: false,
+            reloading: None,
             owned_child: None,
         }
     }
@@ -118,6 +174,151 @@ impl<T: Clone> Host<T> {
     /// than this daemon, so once it is idle it is replaced instead of kept warm.
     pub fn adopted(&self) -> bool {
         self.adopted && !matches!(self.phase, Phase::Absent)
+    }
+
+    pub fn set_reload_handoff(&mut self, supported: bool) {
+        self.reload_handoff = supported;
+    }
+
+    pub fn reloadable(&self) -> bool {
+        matches!(self.phase, Phase::Connected(_, _)) && self.reload_handoff
+    }
+
+    pub fn is_reloading(&self) -> bool {
+        self.reloading.is_some()
+    }
+
+    pub fn request_reload(
+        &mut self,
+        force: bool,
+        reply: Option<tokio::sync::oneshot::Sender<ReloadOutcome>>,
+    ) -> ReloadStart {
+        if let Some(pending) = &mut self.reloading {
+            if let Some(tx) = reply {
+                pending.waiters.push(tx);
+            }
+            return ReloadStart::Coalesced;
+        }
+        match &self.phase {
+            Phase::Absent => ReloadStart::Immediate(ReloadOutcome {
+                status: "noHost".into(),
+                message: None,
+                pending_count: 0,
+            }),
+            Phase::Starting(_) => ReloadStart::Immediate(ReloadOutcome {
+                status: "starting".into(),
+                message: Some("popup host is already starting".into()),
+                pending_count: self.requests.len(),
+            }),
+            Phase::Connected(lease, tx) => {
+                let generation = lease.generation;
+                let tx = tx.clone();
+                if self.requests.is_empty() {
+                    self.abandon_owned();
+                    self.phase = Phase::Absent;
+                    self.recovered = false;
+                    self.legacy_forms = None;
+                    self.reload_handoff = false;
+                    self.failures.clear();
+                    return ReloadStart::RetireEmpty { old_tx: tx };
+                }
+                if self.reload_handoff {
+                    let handoff_id = uuid::Uuid::new_v4().to_string();
+                    self.reloading = Some(PendingReload {
+                        generation,
+                        handoff_id: handoff_id.clone(),
+                        waiters: reply.into_iter().collect(),
+                    });
+                    return ReloadStart::WaitHandoff {
+                        generation,
+                        handoff_id,
+                        tx,
+                    };
+                }
+                if force {
+                    let pending_count = self.requests.len();
+                    self.abandon_owned();
+                    self.phase = Phase::Absent;
+                    self.recovered = false;
+                    self.legacy_forms = None;
+                    self.reload_handoff = false;
+                    self.failures.clear();
+                    let next = self.begin().expect("forced reload host is absent");
+                    return ReloadStart::ForceRestart {
+                        old_tx: tx,
+                        next,
+                        pending_count,
+                    };
+                }
+                ReloadStart::Immediate(ReloadOutcome {
+                    status: "unsupported".into(),
+                    message: Some(
+                        "the running popup host predates draft-preserving reload; finish active cards or pass --force".into(),
+                    ),
+                    pending_count: self.requests.len(),
+                })
+            }
+        }
+    }
+
+    pub fn complete_reload(
+        &mut self,
+        generation: u64,
+        handoff_id: &str,
+        ok: bool,
+    ) -> ReloadComplete {
+        let matches = self
+            .reloading
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.handoff_id == handoff_id);
+        if !matches || self.generation() != Some(generation) {
+            return ReloadComplete::Stale;
+        }
+        let pending = self.reloading.take().unwrap();
+        let pending_count = self.requests.len();
+        if !ok {
+            return ReloadComplete::Aborted {
+                waiters: pending.waiters,
+                pending_count,
+            };
+        }
+        let old_tx = self.sender();
+        self.abandon_owned();
+        self.phase = Phase::Absent;
+        self.recovered = false;
+        self.legacy_forms = None;
+        self.reload_handoff = false;
+        self.failures.clear();
+        if self.requests.is_empty() {
+            return ReloadComplete::Idle {
+                old_tx,
+                waiters: pending.waiters,
+            };
+        }
+        let next = self.begin().expect("reloading host is absent");
+        ReloadComplete::Restart {
+            old_tx,
+            next,
+            handoff_id: pending.handoff_id,
+            waiters: pending.waiters,
+            pending_count,
+        }
+    }
+
+    pub fn abort_reload(
+        &mut self,
+        generation: u64,
+        handoff_id: &str,
+    ) -> Option<(Vec<tokio::sync::oneshot::Sender<ReloadOutcome>>, usize)> {
+        let matches = self
+            .reloading
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.handoff_id == handoff_id);
+        if !matches {
+            return None;
+        }
+        let pending = self.reloading.take()?;
+        Some((pending.waiters, self.requests.len()))
     }
 
     /// Makes giving up the restored lease end its host process, by running `end`. For a host that
@@ -182,6 +383,8 @@ impl<T: Clone> Host<T> {
         self.recovery_pid = None;
         self.recovery_birth = None;
         self.adopted = false;
+        self.reload_handoff = false;
+        self.reloading = None;
         self.legacy_forms = None;
         self.owned_child = Some(Owned::Spawned(Default::default()));
         Some(lease)
@@ -381,6 +584,8 @@ impl<T: Clone> Host<T> {
         self.phase = Phase::Absent;
         self.recovered = false;
         self.legacy_forms = None;
+        self.reload_handoff = false;
+        self.reloading = None;
         self.failures.clear();
         true
     }
@@ -396,6 +601,17 @@ impl<T: Clone> Host<T> {
         // A host that never authenticated is still running somewhere; it must not outlive its lease.
         self.abandon_owned();
         self.phase = Phase::Absent;
+        self.reload_handoff = false;
+        if let Some(pending) = self.reloading.take() {
+            let outcome = ReloadOutcome {
+                status: "disconnected".into(),
+                message: Some("popup host disconnected during reload".into()),
+                pending_count: self.requests.len(),
+            };
+            for waiter in pending.waiters {
+                let _ = waiter.send(outcome.clone());
+            }
+        }
         if self.requests.is_empty() && !prewarm {
             return Recovery::Idle;
         }
@@ -444,6 +660,8 @@ impl<T: Clone> Host<T> {
         let tx = self.sender();
         self.abandon_owned();
         self.phase = Phase::Absent;
+        self.reload_handoff = false;
+        self.reloading = None;
         tx
     }
 }
@@ -1004,5 +1222,142 @@ mod tests {
         };
         assert_eq!(requests[0].id, "r");
         assert!(host.requests().is_empty());
+    }
+
+    #[test]
+    fn reload_handoff_preserves_requests_without_burning_failure_budget_or_setting_recovered() {
+        let mut host = Host::<()>::restore(SavedHost {
+            lease: Lease {
+                generation: 7,
+                token: "old".into(),
+            },
+            pid: std::process::id(),
+            birth: None,
+        });
+        host.enqueue("r1".into(), 1, ());
+        host.enqueue("r2".into(), 2, ());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(host.connect("old", tx), Some((7, false)));
+        host.set_reload_handoff(true);
+        assert!(host.adopted());
+        assert!(host.reloadable());
+
+        let (w1, _rx1) = tokio::sync::oneshot::channel();
+        let ReloadStart::WaitHandoff {
+            generation,
+            handoff_id,
+            ..
+        } = host.request_reload(false, Some(w1))
+        else {
+            panic!("expected WaitHandoff");
+        };
+        assert_eq!(generation, 7);
+        assert!(host.is_reloading());
+
+        // Concurrent reload request coalesces onto the same in-flight handoff.
+        let (w2, _rx2) = tokio::sync::oneshot::channel();
+        assert!(matches!(
+            host.request_reload(false, Some(w2)),
+            ReloadStart::Coalesced
+        ));
+
+        // A request arriving mid-reload is queued for the replacement host.
+        assert!(host.enqueue("r3".into(), 3, ()));
+
+        let ReloadComplete::Restart {
+            next,
+            handoff_id: completed_id,
+            waiters,
+            pending_count,
+            ..
+        } = host.complete_reload(7, &handoff_id, true)
+        else {
+            panic!("expected Restart");
+        };
+        assert_eq!(completed_id, handoff_id);
+        assert_eq!(waiters.len(), 2);
+        assert_eq!(pending_count, 3);
+        assert!(!host.adopted());
+        assert!(!host.is_reloading());
+
+        let (tx_new, _rx_new) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            host.connect(&next.token, tx_new),
+            Some((next.generation, false)),
+            "intentional reload must not trigger the unexpected-exit recovered notice"
+        );
+        assert_eq!(
+            host.requests()
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["r1", "r2", "r3"]
+        );
+        assert!(!host.would_refuse(Instant::now()));
+    }
+
+    #[test]
+    fn reload_refuses_older_host_without_force_and_allows_force_restart() {
+        let mut host = Host::<()>::restore(SavedHost {
+            lease: Lease {
+                generation: 3,
+                token: "legacy".into(),
+            },
+            pid: std::process::id(),
+            birth: None,
+        });
+        host.enqueue("r1".into(), 1, ());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        host.connect("legacy", tx).unwrap();
+        assert!(host.adopted());
+        assert!(!host.reloadable());
+
+        let ReloadStart::Immediate(outcome) = host.request_reload(false, None) else {
+            panic!("expected Immediate refusal for older host");
+        };
+        assert_eq!(outcome.status, "unsupported");
+        assert_eq!(host.generation(), Some(3));
+
+        let ReloadStart::ForceRestart {
+            next,
+            pending_count,
+            ..
+        } = host.request_reload(true, None)
+        else {
+            panic!("expected ForceRestart");
+        };
+        assert_eq!(pending_count, 1);
+        assert_eq!(next.generation, 4);
+        assert!(!host.adopted());
+        assert_eq!(host.requests().len(), 1);
+    }
+
+    #[test]
+    fn reload_abort_or_timeout_keeps_existing_host_and_requests_intact() {
+        let mut host = Host::<()>::restore(SavedHost {
+            lease: Lease {
+                generation: 9,
+                token: "tok".into(),
+            },
+            pid: std::process::id(),
+            birth: None,
+        });
+        host.enqueue("r1".into(), 1, ());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        host.connect("tok", tx).unwrap();
+        host.set_reload_handoff(true);
+
+        let (w1, _rx1) = tokio::sync::oneshot::channel();
+        let ReloadStart::WaitHandoff { handoff_id, .. } = host.request_reload(false, Some(w1))
+        else {
+            panic!("expected WaitHandoff");
+        };
+        let (waiters, pending) = host.abort_reload(9, &handoff_id).unwrap();
+        assert_eq!(waiters.len(), 1);
+        assert_eq!(pending, 1);
+        assert!(!host.is_reloading());
+        assert_eq!(host.generation(), Some(9));
+        assert!(host.sender().is_some());
+        assert_eq!(host.requests().len(), 1);
     }
 }

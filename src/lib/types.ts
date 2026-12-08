@@ -643,8 +643,55 @@ export interface PopupInboxRequest {
   createdAtMs: number;
   kind?: "ask" | "permission" | "stop";
 }
+export interface ReloadViewState {
+  activeRequestId?: string | null;
+  lastBrowsed?: string | null;
+  visited: string[];
+  secondary: string[];
+  view: "expanded" | "collapsed";
+  macFilter?: string | null;
+  groupOrder: string[];
+}
+
+export interface AskReloadInput {
+  answers: QuestionAnswer[];
+  annotations?: UserAnnotation[];
+  attachmentAnnotations?: AttachmentAnnotationGroup[];
+  currentQuestion?: number;
+  todoChosenIds?: string[];
+  directive?: PopupDirective;
+}
+
+export interface ConfirmReloadState {
+  choiceIndex: number | null;
+  variantLevel?: number | null;
+  comment: string;
+}
+
+export interface ReloadSnapshotInput {
+  asks: Record<string, AskReloadInput>;
+  confirms: Record<string, ConfirmReloadState>;
+  view: ReloadViewState;
+}
+
+export type ReloadCardSnapshot =
+  | { kind: "ask"; state: AskReloadInput }
+  | { kind: "confirm"; state: ConfirmReloadState };
+
+export type ReloadDraftPayload =
+  | ({
+      kind: "ask";
+      currentQuestion?: number;
+      todoChosenIds?: string[];
+      directive?: PopupDirective;
+    } & DraftLoad)
+  | ({ kind: "confirm" } & ConfirmReloadState);
+
 export interface PopupInboxSnapshot {
   updating?: boolean;
+  outdated?: boolean;
+  reloaded?: boolean;
+  reloadView?: ReloadViewState;
   requests: PopupInboxRequest[];
   recovered: boolean;
   presented?: boolean;

@@ -95,6 +95,10 @@ export default {
   popup: {
     inbox: {
       updating: "Updating AskHuman. Your input stays here, and submissions resume automatically.",
+      hostOutdated: "A new version is installed. Reload the popup to apply (drafts are preserved).",
+      reloadNow: "Reload",
+      reloading: "Reloading popup and preserving drafts…",
+      reloaded: "Popup reloaded. Your drafts were preserved.",
       sending: "Sending…", submitting: "Submitting…",
       batchMemberUnavailable: "This card is not ready to send.",
       batchAnswerChanged: "Answer the question before sending.",

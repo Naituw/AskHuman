@@ -34,6 +34,7 @@ import {
   todosList,
   popupRemoteRetryBody,
   popupRemoteTodosGet,
+  popupReloadDraftTake,
 } from "../../lib/ipc";
 import { isFocusableTerminal } from "../../lib/terminals";
 import {
@@ -63,6 +64,7 @@ import type {
   PermissionDiffModel,
   PermissionEditIntent,
   Question,
+  ReloadCardSnapshot,
   QuestionAnswer,
   SetupHint,
   ThemeMode,
@@ -185,6 +187,10 @@ export interface PopupScope {
    * The page reads it when the request ends because its caller went away, while the form still exists.
    */
   draftReader?: (reader: (() => DraftSave | null) | null) => void;
+  /** Full in-progress card snapshot for lossless Popup Host reload (asks, notes, and confirms). */
+  reloadReader?: (reader: (() => ReloadCardSnapshot | null) | null) => void;
+  /** True when the Popup Host booted from a reload handoff and may hold request-scoped drafts. */
+  reloaded?: Readonly<Ref<boolean>>;
   updateNoteReplyMode?: (mode: NoteReplyMode) => void;
   failed?: (error: string) => void;
   sending?: () => void;
@@ -2153,6 +2159,73 @@ export function usePopupCore(scope?: PopupScope) {
     };
   }
 
+  /**
+   * Collect complete in-progress card state for an explicit Popup Host reload handoff. Unlike
+   * `collectDraft`, this includes confirm cards, selected todos, current question index, and
+   * armed directives, and never depends on `session_key`.
+   */
+  function collectReloadState(): ReloadCardSnapshot | null {
+    if (isConfirm.value && confirmRequest.value) {
+      const changed =
+        confirmComment.value !== "" ||
+        confirmChoiceIndex.value !== initialConfirmChoice.value ||
+        confirmVariantLevel.value > 0;
+      if (!changed) return null;
+      return {
+        kind: "confirm",
+        state: {
+          choiceIndex: confirmChoiceIndex.value,
+          variantLevel: confirmVariantLevel.value,
+          comment: confirmComment.value,
+        },
+      };
+    }
+    if (!request.value) return null;
+    annotations.commitAnnotationDraft();
+    const notes = annotations.annotationPayload();
+    const attNotes = attachmentAnnotations.serialize();
+    const answers: QuestionAnswer[] = questions.value.map((q, i) => ({
+      selectedOptions: q.predefinedOptions
+        .map((o) => o.text)
+        .filter((o) => (chosenByQ.value[i] ?? []).includes(o)),
+      userInput: inputByQ.value[i] ?? "",
+      images: imagesByQ.value[i] ?? [],
+      files: (replyFilesByQ.value[i] ?? []).map((f) => f.path),
+    }));
+    const directive = armedDirective.value
+      ? {
+          kind: armedDirective.value.kind,
+          scope: armedDirective.value.scope,
+          ...(armedDirective.value.note ? { note: armedDirective.value.note } : {}),
+        }
+      : undefined;
+    const hasContent =
+      answers.some(
+        (a) =>
+          a.selectedOptions.length > 0 ||
+          a.userInput !== "" ||
+          a.images.length > 0 ||
+          a.files.length > 0,
+      ) ||
+      notes.length > 0 ||
+      attNotes.length > 0 ||
+      current.value > 0 ||
+      todoChosenIds.value.length > 0 ||
+      !!directive;
+    if (!hasContent) return null;
+    return {
+      kind: "ask",
+      state: {
+        answers,
+        ...(notes.length > 0 ? { annotations: notes } : {}),
+        ...(attNotes.length > 0 ? { attachmentAnnotations: attNotes } : {}),
+        ...(current.value > 0 ? { currentQuestion: current.value } : {}),
+        ...(todoChosenIds.value.length > 0 ? { todoChosenIds: [...todoChosenIds.value] } : {}),
+        ...(directive ? { directive } : {}),
+      },
+    };
+  }
+
   /** Sends the popup. A template binds this straight to `@click`, so it must not take the event as an argument. */
   function submit() {
     if (mixedSend.value) return requestSendIntent(defaultSendIntent());
@@ -3126,12 +3199,64 @@ export function usePopupCore(scope?: PopupScope) {
         });
       });
     };
-    // A card of the shared window may take what an abandoned ask of the same session and question left behind
-    // (docs/specs/popup-draft-on-cancel.md D6). Once the card is in the DOM, so the notes find their passages.
-    if (scope && req) {
+    // Restore request-scoped state from an explicit Popup Host reload handoff before falling back
+    // to abandoned-ask draft recovery.
+    if (scope && (req || confirmRequest.value)) {
+      const targetConfirmId = confirmRequest.value?.id ?? null;
+      const stillMatches = () =>
+        !disposed &&
+        (req ? request.value?.id === req.id : confirmRequest.value?.id === targetConfirmId);
       void nextTick(async () => {
-        await draftLoad.claimDraft(requestId, () => !disposed && request.value?.id === req.id);
-        discardReady.value = true;
+        let restoredFromReload = false;
+        if (scope.reloaded?.value) {
+          try {
+            const handoff = await popupReloadDraftTake(requestId);
+            if (handoff && stillMatches()) {
+              restoredFromReload = true;
+              if (handoff.kind === "ask" && req) {
+                draftLoad.applyDraft(handoff, { silent: true });
+                if (
+                  typeof handoff.currentQuestion === "number" &&
+                  handoff.currentQuestion >= 0 &&
+                  handoff.currentQuestion < req.questions.length
+                ) {
+                  current.value = handoff.currentQuestion;
+                  visited.value[handoff.currentQuestion] = true;
+                }
+                if (handoff.todoChosenIds?.length) {
+                  todoChosenIds.value = [...handoff.todoChosenIds];
+                }
+                if (handoff.directive) {
+                  armedDirective.value = {
+                    kind: handoff.directive.kind,
+                    scope: handoff.directive.scope,
+                    note: handoff.directive.note ?? "",
+                  };
+                }
+              } else if (handoff.kind === "confirm" && confirmRequest.value) {
+                if (
+                  handoff.choiceIndex !== null &&
+                  handoff.choiceIndex >= 0 &&
+                  handoff.choiceIndex < confirmRequest.value.choices.length
+                ) {
+                  confirmChoiceIndex.value = handoff.choiceIndex;
+                }
+                if (typeof handoff.variantLevel === "number") {
+                  confirmVariantLevel.value = handoff.variantLevel;
+                }
+                if (handoff.comment) {
+                  confirmComment.value = handoff.comment;
+                }
+              }
+            }
+          } catch {
+            // Best-effort restore: continue normal card initialization on any IPC mismatch.
+          }
+        }
+        if (!restoredFromReload && req) {
+          await draftLoad.claimDraft(requestId, stillMatches);
+        }
+        if (req) discardReady.value = true;
       });
     }
     // Hidden windows have no display link, so readiness must not wait for rAF. nextTick is enough
@@ -3448,6 +3573,7 @@ export function usePopupCore(scope?: PopupScope) {
     disposed = true;
     scope?.restoreFocus?.(null);
     scope?.draftReader?.(null);
+    scope?.reloadReader?.(null);
     scope?.dropReceiver?.(null);
     window.removeEventListener("paste", onPaste);
     window.removeEventListener("keydown", onKeydown);
@@ -3492,6 +3618,7 @@ export function usePopupCore(scope?: PopupScope) {
     }
   });
   scope?.draftReader?.(collectDraft);
+  scope?.reloadReader?.(collectReloadState);
   // A note group page reaches this core through this port for modal keys, paste, and the attachment panel.
   const groupPort = {
     modalKeydown: (e: KeyboardEvent) => annotations.handleAnnotationKeydown(e),

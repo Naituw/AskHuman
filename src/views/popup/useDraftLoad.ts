@@ -30,7 +30,7 @@ export function useDraftLoad(deps: DraftLoadDeps) {
   const draftNotice = ref<{ missingImages: number } | null>(null);
 
   /** Put a claimed draft into the form, filling only what is still empty. */
-  function applyDraft(draft: DraftLoad): void {
+  function applyDraft(draft: DraftLoad, options?: { silent?: boolean }): void {
     const known = deps.questions.value;
     draft.answers.forEach((answer, index) => {
       const question = known[index];
@@ -54,7 +54,9 @@ export function useDraftLoad(deps: DraftLoadDeps) {
     if (draft.attachmentAnnotations?.length) {
       deps.restoreAttachmentAnnotations?.(draft.attachmentAnnotations);
     }
-    draftNotice.value = { missingImages: draft.missingImages };
+    if (!options?.silent || draft.missingImages > 0) {
+      draftNotice.value = { missingImages: draft.missingImages };
+    }
     void nextTick(() => {
       draft.answers.forEach((answer, index) => {
         if (answer.userInput !== "") deps.growInput(index);

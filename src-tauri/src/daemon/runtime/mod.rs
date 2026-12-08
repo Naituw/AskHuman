@@ -2243,6 +2243,10 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 }
             }
             ClientMsg::Status => {
+                let (popup_host_adopted, popup_host_reloadable) = {
+                    let host = state.popup_inbox.lock().unwrap();
+                    (host.adopted(), host.reloadable())
+                };
                 let info = StatusInfo {
                     system_fixture: crate::development::routing::fixture().ok().flatten(),
                     recovery_version: state
@@ -2279,6 +2283,8 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             client_pid: hold.peer.pid,
                         }
                     }),
+                    popup_host_adopted,
+                    popup_host_reloadable,
                 };
                 let _ = ipc::write_msg(w, &ServerMsg::Status(info)).await;
             }

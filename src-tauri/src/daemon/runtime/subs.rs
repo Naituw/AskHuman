@@ -240,6 +240,10 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.host_id.cmp(&b.host_id))
     });
+    let (popup_host_adopted, popup_host_reloadable) = {
+        let host = state.popup_inbox.lock().unwrap();
+        (host.adopted(), host.reloadable())
+    };
     ServerMsg::TrayState {
         running: true,
         version: version(),
@@ -259,6 +263,8 @@ pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
         channel_issues: channel_issue_infos(),
         away: (!away_picture.is_empty()).then_some(away_picture),
         mac_peers,
+        popup_host_adopted,
+        popup_host_reloadable,
     }
 }
 

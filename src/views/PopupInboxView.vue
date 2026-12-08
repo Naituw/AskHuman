@@ -14,8 +14,8 @@ import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
-import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest } from "../lib/types";
-import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
+import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
+import { cancelPopup, confirmPopupReady, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupRemoteSeen, popupShowWindow, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -93,6 +93,11 @@ const shownArrivals = new Set<string>();
 let hostPresented = false;
 const recovered = ref(false);
 const updating = ref(false);
+const hostOutdated = ref(false);
+const outdatedDismissed = ref(false);
+const reloading = ref(false);
+const reloadBusy = ref(false);
+const reloadedFromHandoff = ref(false);
 const error = ref("");
 const notice = ref("");
 // A warning (files that did not get attached, and why) stays longer and is marked; a plain notice just informs.
@@ -120,6 +125,8 @@ const readyWaiters = new Map<string, Set<() => void>>();
 const focusRestorers = new Map<string, () => void>();
 // What each form holds, readable while the form exists (spec popup-draft-on-cancel D5).
 const draftReaders = new Map<string, () => DraftSave | null>();
+// Complete card snapshot readers for explicit lossless Popup Host reloads.
+const reloadReaders = new Map<string, () => ReloadCardSnapshot | null>();
 const earlyArrivals = new Set<string>();
 const motion = ref<(InboxMotion & { fromVisit: string; incomingVisit: string | undefined }) | null>(null);
 // Switching between requests in an expanded window (C17): the body being left fades out, then the next one fades in.
@@ -359,7 +366,7 @@ function usesVisitFind(request: PopupInboxRequest) {
   return kind === "note" || (kind === "ask" && projection.value.byMember.get(request.requestId)!.sessionKey !== null);
 }
 watch([mounted, projection], () => reconcilePresentation({ kind: "registry" }), { immediate: true });
-const ordinaryBlocked = computed(() => !!modal.value || (cancelBusy.value && pageCancel.value?.phase !== "executing")
+const ordinaryBlocked = computed(() => !!modal.value || reloading.value || (cancelBusy.value && pageCancel.value?.phase !== "executing")
   || advancing.value || shifting.value || (!!swap.value && swap.value.phase !== "in"));
 const blocked = computed(() => ordinaryBlocked.value || pageCancelCovered.value);
 const cancelTargets = computed(() => {
@@ -716,6 +723,8 @@ function scopeFor(id: string): PopupScope {
       shrinkWindow,
       restoreFocus: restore => { if (restore) focusRestorers.set(id, restore); else focusRestorers.delete(id); },
       draftReader: reader => { if (reader) draftReaders.set(id, reader); else draftReaders.delete(id); },
+      reloadReader: reader => { if (reader) reloadReaders.set(id, reader); else reloadReaders.delete(id); },
+      reloaded: reloadedFromHandoff,
       updateNoteReplyMode: mode => {
         const interaction = requests.value.find(r => r.requestId === id)?.interaction;
         if (interaction?.type === "ask") interaction.request.replyMode = mode;
@@ -1128,7 +1137,7 @@ function removeLocal(id: string) {
   secondary.value.delete(id);
   reconcilePresentation({ kind: "removed", id });
   readyIds.delete(id); scopes.delete(id); pageController.forget(id); receivers.delete(id); nativePreviewSync.delete(id);
-  failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
+  failedIds.delete(id); preparedIds.value.delete(id); focusRestorers.delete(id); draftReaders.delete(id); reloadReaders.delete(id); earlyArrivals.delete(id); settleReady(id);
 }
 
 async function removeAndReconcile(ids: readonly string[]) {
@@ -1148,11 +1157,61 @@ function keepDraftOf(id: string) {
   try { draft = draftReaders.get(id)?.() ?? null; } catch { draft = null; }
   void popupInboxDraft(id, draft).catch(() => {});
 }
+async function requestHostReload() {
+  if (reloadBusy.value || reloading.value) return;
+  reloadBusy.value = true;
+  error.value = "";
+  try {
+    await popupInboxReload();
+  } catch (e) {
+    reloadBusy.value = false;
+    error.value = String(e);
+  }
+}
+async function handleHostReload(handoffId: string) {
+  if (reloading.value) return;
+  reloading.value = true;
+  reloadBusy.value = true;
+  error.value = "";
+  const asks: ReloadSnapshotInput["asks"] = {};
+  const confirms: ReloadSnapshotInput["confirms"] = {};
+  for (const [id, reader] of reloadReaders) {
+    if (terminals.has(id)) continue;
+    try {
+      const card = reader();
+      if (!card) continue;
+      if (card.kind === "ask") asks[id] = card.state;
+      else confirms[id] = card.state;
+    } catch {
+      // Skip a broken reader instead of aborting the other cards' drafts.
+    }
+  }
+  const snapshot: ReloadSnapshotInput = {
+    asks,
+    confirms,
+    view: {
+      activeRequestId: active.value,
+      lastBrowsed: lastBrowsed.value,
+      visited: [...visited.value],
+      secondary: [...secondary.value],
+      view: view.value,
+      macFilter: macFilter.value,
+      groupOrder: [...groupOrder.value],
+    },
+  };
+  try {
+    await popupInboxReloadCommit(handoffId, snapshot);
+  } catch (e) {
+    reloading.value = false;
+    reloadBusy.value = false;
+    error.value = String(e);
+  }
+}
 async function finishRound() {
   pendingArrivals.clear(); shownArrivals.clear(); arriving.value.clear(); arrivalNotice.value?.clear(); hostPresented = false;
   reconcilePresentation({ kind: "idle" });
   sidebar.value = false; sidebarWidth.value = 0; groupOrder.value = [];
-  recovered.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
+  recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
   secondary.value.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
@@ -1861,6 +1920,18 @@ onMounted(async () => {
     // The window's own drag-drop events (C28): one listener routes a drag to any request, instead of each request's core.
     getCurrentWebview().onDragDropEvent(event => { void drop.onEvent(event.payload); }),
     listen<boolean>("popup-connection", event => { updating.value = event.payload; }),
+    listen<boolean>("popup-host-outdated", event => {
+      hostOutdated.value = !!event.payload;
+      if (event.payload) outdatedDismissed.value = false;
+    }),
+    listen<{ handoffId: string }>("popup-host-reload", event => {
+      if (event.payload?.handoffId) void handleHostReload(event.payload.handoffId);
+    }),
+    listen<string | null>("popup-host-reload-aborted", event => {
+      reloading.value = false;
+      reloadBusy.value = false;
+      if (event.payload) say(event.payload, "warn");
+    }),
   ]);
   if (disposed) {
     registered.forEach(off => off());
@@ -1872,13 +1943,26 @@ onMounted(async () => {
     .catch(() => {});
   const snapshot = await popupInboxInit();
   updating.value = snapshot.updating ?? false;
+  hostOutdated.value = snapshot.outdated ?? false;
+  reloadedFromHandoff.value = snapshot.reloaded ?? false;
   hostPresented ||= snapshot.presented ?? false;
   recovered.value = snapshot.recovered;
   await enqueue(async () => {
     // A fresh cold host may receive a burst before its WebView subscribes. Restored
     // or already-presented snapshots keep their unread state without replaying it.
-    const initialArrival = !snapshot.recovered && !hostPresented;
-    const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: snapshot.focusedRequestId,
+    const initialArrival = !snapshot.recovered && !snapshot.reloaded && !hostPresented;
+    const liveIds = new Set(snapshot.requests.map(r => r.requestId));
+    const rv = snapshot.reloadView;
+    if (rv) {
+      if (rv.groupOrder?.length) groupOrder.value = [...rv.groupOrder];
+      visited.value = new Set((rv.visited ?? []).filter(id => liveIds.has(id)));
+      secondary.value = new Set((rv.secondary ?? []).filter(id => liveIds.has(id)));
+      if (rv.macFilter) macFilter.value = rv.macFilter;
+    }
+    const preferredFocus = snapshot.focusedRequestId
+      ?? (rv?.activeRequestId && liveIds.has(rv.activeRequestId) ? rv.activeRequestId : null)
+      ?? (rv?.lastBrowsed && liveIds.has(rv.lastBrowsed) ? rv.lastBrowsed : null);
+    const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: preferredFocus,
       open: async (pending, id, explicit) => {
         pending.forEach(append);
         await select(id, explicit);
@@ -1892,8 +1976,14 @@ onMounted(async () => {
     if (opening) await opening;
     else for (const request of snapshot.requests) await add(request, initialArrival);
     loadingInitialSnapshot.value = false;
-    if (!opening && snapshot.focusedRequestId) {
-      await reconcilePresentation({ kind: "snapshotFocus", id: snapshot.focusedRequestId, open: id => select(id, true) });
+    if (!opening && preferredFocus) {
+      await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, true) });
+    }
+    if (rv?.view === "collapsed" && requests.value.length > 0 && view.value === "expanded") {
+      await shrink(active.value);
+    }
+    if (snapshot.reloaded && requests.value.length > 0) {
+      say(t("popup.inbox.reloaded"), "info");
     }
   });
 });
@@ -1921,6 +2011,14 @@ onBeforeUnmount(() => {
     <main class="inbox-body" :inert="blocked || view === 'collapsed'">
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
       <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
+      <div v-else-if="reloading" class="inbox-recovery" role="status">{{ t('popup.inbox.reloading') }}</div>
+      <div v-else-if="hostOutdated && !outdatedDismissed" class="inbox-recovery inbox-outdated" role="status">
+        <span class="inbox-recovery-text">{{ t('popup.inbox.hostOutdated') }}</span>
+        <div class="inbox-recovery-actions">
+          <button type="button" class="inbox-reload-btn" :disabled="reloadBusy" @click="requestHostReload">{{ t('popup.inbox.reloadNow') }}</button>
+          <button type="button" class="inbox-dismiss-btn" :disabled="reloadBusy" @click="outdatedDismissed = true" :aria-label="t('popup.inbox.dismiss')">×</button>
+        </div>
+      </div>
       <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
         <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
@@ -2057,8 +2155,15 @@ onBeforeUnmount(() => {
 .inbox-request { flex: 1; min-height: 0; height: 100%; }
 .inbox-request.inbox-preparing { position: absolute; inset: 0; visibility: hidden; }
 .inbox-request .popup-shell, .inbox-request .popup-status { height: 100%; width: 100%; }
-.inbox-recovery { padding: 10px 14px; font-size: 12px; background: #ffe7a880; display: flex; gap: 12px; }
+.inbox-recovery { padding: 10px 14px; font-size: 12px; background: #ffe7a880; display: flex; align-items: center; gap: 12px; }
 .inbox-recovery button { margin-left: auto; background: transparent; border: none; color: inherit; cursor: pointer; }
+.inbox-outdated { background: color-mix(in srgb, var(--accent) 12%, transparent); border-bottom: var(--hairline, 1px) solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.inbox-recovery-text { flex: 1; min-width: 0; }
+.inbox-recovery-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+.inbox-recovery .inbox-reload-btn { margin-left: 0; padding: 3px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; background: var(--accent, #2685e8); color: #fff; }
+.inbox-recovery .inbox-reload-btn:disabled { opacity: .55; cursor: default; }
+.inbox-recovery .inbox-dismiss-btn { margin-left: 0; padding: 2px 6px; font-size: 14px; line-height: 1; opacity: .7; }
+.inbox-recovery .inbox-dismiss-btn:hover { opacity: 1; }
 .inbox-notice, .inbox-error { position: absolute; z-index: 110; bottom: 30px; left: 50%; transform: translateX(-50%); padding: 10px 18px; border-radius: 12px; background: var(--surface-overlay, #fff); box-shadow: 0 4px 24px #0002; font-size: 13px; }
 /* A notice only informs: it must not catch clicks meant for the footer under it, nor wrap at half the window's width. */
 .inbox-notice { pointer-events: none; width: max-content; max-width: min(420px, 80%); }

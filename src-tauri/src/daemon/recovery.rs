@@ -163,11 +163,25 @@ pub enum ClientOperation {
         known_ids: Vec<String>,
         known_refs: Vec<crate::ipc::PopupRef>,
         pending_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reload_handoff: bool,
     },
     PopupHost {
         token: String,
         pid: u32,
         known_ids: Vec<String>,
+    },
+    /// Request a lossless reload of the currently connected Popup Host.
+    PopupHostReload {
+        #[serde(default)]
+        force: bool,
+    },
+    /// Sent by a retiring Popup Host once its reload handoff snapshot is written to disk.
+    PopupHostReloadReady {
+        generation: u64,
+        handoff_id: String,
+        #[serde(default = "default_true")]
+        ok: bool,
     },
     WarmPopup {
         pid: u32,
@@ -187,6 +201,10 @@ pub enum ClientOperation {
     },
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "event",
@@ -194,12 +212,32 @@ pub enum ClientOperation {
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
-    PopupLease { token: String },
+    PopupLease {
+        token: String,
+    },
     Updating,
-    Accepted { request_id: String },
-    Final { outcome: Outcome },
+    Accepted {
+        request_id: String,
+    },
+    Final {
+        outcome: Outcome,
+    },
     Updated,
     Unavailable,
+    /// The connected Popup Host was kept across a daemon live update and runs an older build.
+    HostOutdated,
+    /// Instruct the connected Popup Host to persist its drafts and view state under `handoff_id`.
+    HostReload {
+        handoff_id: String,
+    },
+    /// Outcome of a `ClientOperation::PopupHostReload` request from CLI, tray, or popup UI.
+    HostReloadResult {
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default)]
+        pending_count: usize,
+    },
 }
 
 /// The original presentation is stored so restoration cannot change the question's meaning.

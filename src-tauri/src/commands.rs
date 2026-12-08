@@ -571,6 +571,70 @@ pub async fn popup_draft_claim(
 }
 
 #[tauri::command]
+pub fn popup_inbox_reload(app: AppHandle) -> Result<(), String> {
+    app.try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .request_reload()
+}
+
+#[tauri::command]
+pub async fn popup_inbox_reload_commit(
+    app: AppHandle,
+    handoff_id: String,
+    snapshot: Option<crate::app::popup_reload::ReloadSnapshotInput>,
+) -> Result<(), String> {
+    let inbox = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.pending_reload(&handoff_id) {
+        return Ok(());
+    }
+    crate::app::popup_size::flush_pending_geometry();
+    let ok = match snapshot {
+        Some(snapshot) => {
+            let id = handoff_id.clone();
+            let lang = crate::i18n::Lang::current();
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::app::popup_reload::write_handoff(&id, snapshot, lang)
+            })
+            .await
+            {
+                Ok(Ok(())) => true,
+                Ok(Err(error)) => {
+                    crate::daemon::lifecycle::log_runtime_event(
+                        "popup_host",
+                        "reload_handoff_write_failed",
+                        Some(&error),
+                    );
+                    false
+                }
+                Err(error) => {
+                    crate::daemon::lifecycle::log_runtime_event(
+                        "popup_host",
+                        "reload_handoff_task_failed",
+                        Some(&error.to_string()),
+                    );
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    inbox.finish_reload_commit(handoff_id, ok)
+}
+
+#[tauri::command]
+pub fn popup_reload_draft_take(
+    app: AppHandle,
+    request_id: String,
+) -> Result<Option<crate::app::popup_reload::ReloadDraftPayload>, String> {
+    let inbox = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    Ok(inbox.take_reload_draft(&request_id))
+}
+
+#[tauri::command]
 pub async fn enrich_permission_diff(
     app: AppHandle,
     state: State<'_, AppState>,

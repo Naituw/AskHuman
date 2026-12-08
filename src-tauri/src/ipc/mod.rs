@@ -116,6 +116,12 @@ pub struct StatusInfo {
     /// (`docs/specs/daemon-graceful-drain.md` §6; older daemons omit it → `None`).
     #[serde(default)]
     pub binary_conflict: Option<BinaryConflictInfo>,
+    /// True when the active Popup Host was kept across a live update (older binary).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popup_host_adopted: bool,
+    /// True when the active Popup Host supports lossless draft-preserving reload.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub popup_host_reloadable: bool,
 }
 
 /// Two differently built AskHuman binaries keep replacing each other's daemon, so the daemon now
@@ -1190,6 +1196,12 @@ pub enum ServerMsg {
         /// Paired remote Mac peers shown in the tray's Macs submenu.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mac_peers: Vec<TrayMacPeerInfo>,
+        /// True when the active Popup Host was kept across a live update (older binary).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        popup_host_adopted: bool,
+        /// True when the active Popup Host supports lossless draft-preserving reload.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        popup_host_reloadable: bool,
     },
     /// 聚焦并闪烁某请求的弹窗（daemon→该请求的 GUI Helper）。弹窗进程据此 `set_focus` + 通知前端闪烁。
     FocusPopup {
@@ -1492,6 +1504,8 @@ mod tests {
                 client_path: "/old/AskHuman".into(),
                 client_pid: 11,
             }),
+            popup_host_adopted: false,
+            popup_host_reloadable: false,
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains(r#""exePath":"/bin/AskHuman""#));
@@ -1692,6 +1706,8 @@ mod tests {
                 escalated_waiting: 1,
             }),
             mac_peers: Vec::new(),
+            popup_host_adopted: false,
+            popup_host_reloadable: false,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"trayState""#));

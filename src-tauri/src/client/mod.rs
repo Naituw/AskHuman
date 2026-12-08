@@ -446,6 +446,51 @@ pub async fn away_op(
     }
 }
 
+/// Request a lossless reload of the currently connected Popup Host (preserving open drafts).
+/// Does not start the daemon when it is not running.
+pub async fn reload_popup_host(
+    force: bool,
+) -> Result<crate::daemon::popup_inbox::ReloadOutcome, String> {
+    let (mut reader, mut writer) = connect_split()
+        .await
+        .map_err(|_| "daemon is not running".to_string())?;
+    let op = crate::daemon::recovery::ClientOperation::PopupHostReload { force };
+    let msg = ClientMsg::Recover {
+        version: crate::daemon::recovery::VERSION,
+        operation: serde_json::to_value(op).map_err(|e| e.to_string())?,
+    };
+    ipc::write_msg(&mut writer, &msg)
+        .await
+        .map_err(|e| e.to_string())?;
+    loop {
+        match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
+            Ok(Some(ServerMsg::Recovery {
+                version: crate::daemon::recovery::VERSION,
+                event,
+            })) => match serde_json::from_value::<crate::daemon::recovery::Event>(event) {
+                Ok(crate::daemon::recovery::Event::HostReloadResult {
+                    status,
+                    message,
+                    pending_count,
+                }) => {
+                    return Ok(crate::daemon::popup_inbox::ReloadOutcome {
+                        status,
+                        message,
+                        pending_count,
+                    });
+                }
+                Ok(crate::daemon::recovery::Event::Unavailable) => {
+                    return Err("daemon does not support popup reload".to_string());
+                }
+                _ => continue,
+            },
+            Ok(Some(ServerMsg::Error { message })) => return Err(message),
+            Ok(Some(_)) => continue,
+            _ => return Err("daemon connection lost".to_string()),
+        }
+    }
+}
+
 /// Apply an away-mode operation across a negotiated v7 target scope (`Local`, `Host`, `AllOnline`).
 pub async fn target_away_op(
     scope: ipc::AwayScope,
