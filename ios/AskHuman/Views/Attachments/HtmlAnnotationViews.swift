@@ -1,8 +1,11 @@
 import AHCore
 import AHProtocol
+import os
 import SwiftUI
 import UIKit
 import WebKit
+
+private let htmlAnnotatorLogger = Logger(subsystem: "com.naituw.humaninloop.ios", category: "html-annotator")
 
 /// Explicit four-segment toolbar modes for HTML preview & attachment annotations (spec H5).
 enum HtmlAnnotationTool: String, CaseIterable, Identifiable {
@@ -126,41 +129,33 @@ struct HtmlAnnotationWorkspaceView: View {
                     )
                     .ignoresSafeArea(.container, edges: .bottom)
 
-                    if let current = editor {
-                        let clampedX = min(max(current.anchor.midX, 24), max(24, geo.size.width - 24))
-                        let clampedY = min(max(current.anchor.midY, 24), max(24, geo.size.height - 24))
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .position(x: clampedX, y: clampedY)
-                            .popover(
-                                isPresented: Binding(
-                                    get: { editor != nil },
-                                    set: { shown in if !shown { editor = nil } }
-                                ),
-                                arrowEdge: .bottom
-                            ) {
-                                HtmlAnnotationNotePopover(
-                                    number: current.number,
-                                    payload: current.payload,
-                                    initialNote: current.note,
-                                    readonly: !isEditable,
-                                    isExisting: !current.isNew,
-                                    onSave: { savedText in
-                                        saveEditor(current, text: savedText)
-                                    },
-                                    onDelete: {
-                                        if !current.isNew {
-                                            composer?.removeHtmlAnnotation(for: target, number: current.number)
-                                        }
-                                        editor = nil
-                                    },
-                                    onCancel: {
-                                        editor = nil
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .popover(
+                            item: $editor,
+                            attachmentAnchor: .rect(.rect(popoverAnchorRect(in: geo.size)))
+                        ) { current in
+                            HtmlAnnotationNotePopover(
+                                number: current.number,
+                                payload: current.payload,
+                                initialNote: current.note,
+                                readonly: !isEditable,
+                                isExisting: !current.isNew,
+                                onSave: { savedText in
+                                    saveEditor(current, text: savedText)
+                                },
+                                onDelete: {
+                                    if !current.isNew {
+                                        composer?.removeHtmlAnnotation(for: target, number: current.number)
                                     }
-                                )
-                                .presentationCompactAdaptation(.popover)
-                            }
-                    }
+                                    editor = nil
+                                },
+                                onCancel: {
+                                    editor = nil
+                                }
+                            )
+                            .presentationCompactAdaptation(.popover)
+                        }
                 }
             }
 
@@ -181,8 +176,27 @@ struct HtmlAnnotationWorkspaceView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .interactiveDismissDisabled(isEditable && (tool == .area || editor != nil))
         .animation(.snappy(duration: 0.22), value: editor == nil)
         .animation(.snappy(duration: 0.2), value: hintBanner?.code)
+    }
+
+    private func popoverAnchorRect(in size: CGSize) -> CGRect {
+        guard let current = editor, size.width > 1, size.height > 1 else {
+            return CGRect(x: max(16, size.width / 2), y: max(16, size.height / 2), width: 1, height: 1)
+        }
+        // Anchor to a compact 24x24 badge point (like ImageAnnotationOverlayView) so UIKit can
+        // place the popover beside wide elements with full vertical height above the keyboard.
+        let anchor = current.anchor
+        let rawX: CGFloat
+        if case .text = current.payload {
+            rawX = anchor.left + anchor.width
+        } else {
+            rawX = anchor.left
+        }
+        let cx = min(max(rawX, 20), max(20, size.width - 20))
+        let cy = min(max(anchor.top, 20), max(20, size.height - 20))
+        return CGRect(x: cx - 12, y: cy - 12, width: 24, height: 24)
     }
 
     @ViewBuilder
@@ -341,6 +355,7 @@ private struct HtmlAnnotationDock: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("html-tool-\(item.rawValue)")
             }
         }
         .padding(4)
@@ -403,9 +418,10 @@ private struct HtmlAnnotationNotePopover: View {
         case let .element(label, _, _, _):
             return label
         case let .area(bbox, _, elements, totalElements):
-            if elements.isEmpty { return "Area (\(bbox.w)×\(bbox.h))" }
+            let areaWord = HtmlAnnotationTool.area.title
+            if elements.isEmpty { return "\(areaWord) (\(bbox.w)×\(bbox.h))" }
             let names = elements.prefix(2).map(\.label).joined(separator: ", ")
-            return "Area (\(totalElements)): \(names)"
+            return "\(areaWord) (\(totalElements)): \(names)"
         case let .text(quote, _, _, _, _, _):
             return "“\(quote)”"
         }
@@ -420,7 +436,7 @@ private struct HtmlAnnotationNotePopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Text("\(number)")
                     .font(.caption2.weight(.bold))
@@ -430,7 +446,7 @@ private struct HtmlAnnotationNotePopover: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: titleText)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
+                        .lineLimit(1)
                     if let subtitleText, !subtitleText.isEmpty {
                         Text(verbatim: subtitleText)
                             .font(.caption2.monospaced())
@@ -460,21 +476,23 @@ private struct HtmlAnnotationNotePopover: View {
                     text: $text,
                     axis: .vertical
                 )
-                .font(.body)
-                .lineLimit(2...5)
+                .font(.subheadline)
+                .lineLimit(1...4)
                 .focused($focused)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("html-note-field")
 
                 HStack(spacing: 10) {
                     if isExisting {
-                        Button(role: .destructive) {
+                        Button(String(localized: "Delete"), role: .destructive) {
                             onDelete()
-                        } label: {
-                            Text(String(localized: "Delete"))
                         }
                         .font(.subheadline)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("html-note-delete")
                     }
                     Spacer()
                     Button(String(localized: "Cancel")) {
@@ -482,16 +500,23 @@ private struct HtmlAnnotationNotePopover: View {
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("html-note-cancel")
                     Button(String(localized: "Done")) {
                         onSave(text)
                     }
                     .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(.purple)
                     .disabled(!canSave)
+                    .accessibilityIdentifier("html-note-save")
                 }
+                .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
         .frame(width: 296)
         .onAppear {
             if !readonly {
@@ -501,17 +526,18 @@ private struct HtmlAnnotationNotePopover: View {
     }
 }
 
-/// Custom WKWebView that exposes an "Add Note" item in the native iOS text-selection edit menu
-/// when HTML text annotation mode is active.
+/// Custom WKWebView that exposes an "Add annotation" item in the native iOS text-selection edit menu
+/// when HTML text annotation mode is active and a non-empty text range is selected.
 final class AnnotatableHtmlWKWebView: WKWebView {
     var allowsTextNoteMenu = false
+    var hasTextSelection = false
     var onAnnotateSelection: (() -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard allowsTextNoteMenu else { return }
+        guard builder.system == UIMenuSystem.context, allowsTextNoteMenu, hasTextSelection else { return }
         let title = String(localized: "Add annotation")
-        let action = UIAction(title: title, image: UIImage(systemName: "text.badge.plus")) { [weak self] _ in
+        let action = UIAction(title: title, image: UIImage(systemName: "text.bubble")) { [weak self] _ in
             self?.onAnnotateSelection?()
         }
         let menu = UIMenu(title: "", options: .displayInline, children: [action])
@@ -540,8 +566,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
     private static let annotatorScriptSource: String = {
-        guard let url = Bundle.main.url(forResource: "annotator", withExtension: "js", subdirectory: "HtmlAnnotator"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else {
+        let url = Bundle.main.url(forResource: "annotator", withExtension: "js", subdirectory: "HtmlAnnotator")
+            ?? Bundle.main.url(forResource: "annotator", withExtension: "js")
+        guard let url, let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
+            htmlAnnotatorLogger.error("HtmlAnnotator/annotator.js missing from app bundle")
             return ""
         }
         return text
@@ -561,6 +589,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
+        view.allowsLinkPreview = false
+        #if DEBUG
+        view.isInspectable = true
+        #endif
         view.navigationDelegate = context.coordinator
         view.onAnnotateSelection = { [weak coordinator = context.coordinator] in
             coordinator?.captureSelection()
@@ -573,14 +605,26 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         let coord = context.coordinator
         coord.openURL = openURL
         coord.onEvent = onEvent
-        view.allowsTextNoteMenu = enableAnnotator && !readonly && tool == .text
-        view.scrollView.isScrollEnabled = !(enableAnnotator && !readonly && tool == .area)
+        let textMenuAllowed = enableAnnotator && !readonly && tool == .text
+        view.allowsTextNoteMenu = textMenuAllowed
+        if !textMenuAllowed {
+            view.hasTextSelection = false
+        }
+        let blockScroll = enableAnnotator && !readonly && tool == .area
+        view.scrollView.isScrollEnabled = !blockScroll
+        view.scrollView.panGestureRecognizer.isEnabled = !blockScroll
+        let bottomInset: CGFloat = (enableAnnotator && !readonly) ? 80 : 0
+        if view.scrollView.contentInset.bottom != bottomInset {
+            view.scrollView.contentInset.bottom = bottomInset
+            view.scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
 
         let dark = colorScheme == .dark
         let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p"):\(source.hashValue):\(source.utf8.count)"
         if coord.loadedKey != key {
             coord.loadedKey = key
             coord.isReady = false
+            view.hasTextSelection = false
             let nonce = UUID().uuidString
             coord.nonce = nonce
             view.loadHTMLString(
@@ -607,18 +651,22 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         let vars = dark
             ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
             : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
+        let bodyPadding = enableAnnotator ? "16px 16px 88px" : "16px"
         let css = ":root{color-scheme:\(theme);\(vars)}" +
             ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
-            ":where(body){margin:0;padding:16px;}:where(a){color:var(--ah-accent);}"
+            ":where(body){margin:0;padding:\(bodyPadding);}:where(a){color:var(--ah-accent);}"
         var annotatorTag = ""
         if enableAnnotator, !annotatorScriptSource.isEmpty {
             let safeNonce = (try? String(data: JSONEncoder().encode(nonce), encoding: .utf8)) ?? "\"\""
             let boot = """
             (function(){
             "use strict";
-            \(annotatorScriptSource)
+            var N=\(safeNonce);
             var post=function(msg){try{window.webkit.messageHandlers.\(handlerName).postMessage(msg);}catch(e){}};
-            initAskHumanHtmlAnnotator({nonce:\(safeNonce),post:post,isIos:true});
+            window.addEventListener("error",function(e){post({type:"ah-html-log",nonce:N,message:"JS error: "+e.message+" (line "+e.lineno+")"});});
+            \(annotatorScriptSource)
+            var api=initAskHumanHtmlAnnotator({nonce:N,post:post,isIos:true});
+            document.addEventListener("ah-cmd-"+N,function(ev){if(api&&typeof api.handleCommand==="function"){api.handleCommand(ev.detail);}});
             })();
             """
             annotatorTag = "\n<script data-ah-sandbox-annotator>\(boot)</script>"
@@ -723,8 +771,14 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         private func sendCommand(_ dict: [String: Any]) {
             guard let webView,
                   let data = try? JSONSerialization.data(withJSONObject: dict),
-                  let json = String(data: data, encoding: .utf8) else { return }
-            webView.evaluateJavaScript("window.postMessage(\(json), '*');")
+                  let json = String(data: data, encoding: .utf8),
+                  let eventNameData = try? JSONEncoder().encode("ah-cmd-" + nonce),
+                  let eventName = String(data: eventNameData, encoding: .utf8) else { return }
+            webView.evaluateJavaScript("document.dispatchEvent(new CustomEvent(\(eventName), { detail: \(json) }));") { _, error in
+                if let error {
+                    htmlAnnotatorLogger.error("sendCommand failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
         }
 
         func receive(_ body: Any) {
@@ -738,6 +792,13 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
                 isReady = true
                 syncIfReady()
                 onEvent(.ready(viewport: Self.parseViewport(dict["viewport"])))
+            case "ah-html-selection-state":
+                let hasSelection = (dict["hasSelection"] as? Bool) ?? false
+                webView?.hasTextSelection = hasSelection && (webView?.allowsTextNoteMenu ?? false)
+            case "ah-html-log":
+                if let msg = dict["message"] as? String {
+                    htmlAnnotatorLogger.error("sandbox: \(msg, privacy: .public)")
+                }
             case "ah-html-pick-element":
                 guard let label = dict["label"] as? String,
                       let selector = dict["selector"] as? String,

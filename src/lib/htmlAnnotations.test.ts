@@ -8,7 +8,7 @@ import {
   summarizeHtmlEntry,
 } from "./htmlAnnotations";
 
-function loadAnnotator(nonce = "test-nonce") {
+function loadAnnotator(nonce = "test-nonce", isIos = false) {
   const factory = new Function(`${desktopScript}\nreturn initAskHumanHtmlAnnotator;`) as () => (
     cfg: { nonce: string; post: (msg: unknown) => void; isIos: boolean },
   ) => {
@@ -34,7 +34,7 @@ function loadAnnotator(nonce = "test-nonce") {
   const api = factory()({
     nonce,
     post: (msg) => posted.push(msg),
-    isIos: false,
+    isIos,
   });
   return { api, posted };
 }
@@ -249,5 +249,45 @@ describe("htmlAnnotatorScript runtime DOM behavior", () => {
     expect(document.documentElement.getAttribute("data-ah-tool")).toBe("text");
 
     document.removeEventListener("selectstart", authorBlocked);
+  });
+
+  it("picks non-interactive elements via single-finger touch tap on iOS and deduplicates trailing click", () => {
+    document.body.innerHTML = `<section class="hero"><h3 id="title">Pricing</h3></section>`;
+    const heading = document.getElementById("title")!;
+    mockRect(heading, { left: 20, top: 40, width: 160, height: 32 });
+    const origEfp = document.elementsFromPoint;
+    Object.defineProperty(document, "elementsFromPoint", {
+      configurable: true,
+      value: () => [heading, document.body, document.documentElement],
+    });
+
+    try {
+      const { api, posted } = loadAnnotator("n-ios-tap", true);
+      api.handleCommand({ type: "ah-html-set-tool", nonce: "n-ios-tap", tool: "element", readonly: false });
+
+      const ts = new Event("touchstart", { bubbles: true, cancelable: true }) as Event & {
+        touches: Array<{ clientX: number; clientY: number }>;
+      };
+      Object.defineProperty(ts, "touches", { value: [{ clientX: 50, clientY: 50 }] });
+      heading.dispatchEvent(ts);
+
+      const te = new Event("touchend", { bubbles: true, cancelable: true }) as Event & {
+        changedTouches: Array<{ clientX: number; clientY: number }>;
+      };
+      Object.defineProperty(te, "changedTouches", { value: [{ clientX: 52, clientY: 51 }] });
+      heading.dispatchEvent(te);
+
+      // Trailing synthetic click right after touchend must be deduplicated.
+      heading.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 52, clientY: 51 }));
+
+      const picks = posted.filter((m) => (m as { type?: string }).type === "ah-html-pick-element");
+      expect(picks).toHaveLength(1);
+      expect(picks[0]).toMatchObject({
+        label: 'h3 "Pricing"',
+        selector: "h3#title",
+      });
+    } finally {
+      Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: origEfp });
+    }
   });
 });

@@ -262,7 +262,8 @@ function applyActiveBlock(): void {
     const expandEl = block.querySelector(".blk-expand");
     if (expandEl) {
       expandEl.setAttribute("aria-expanded", String(active));
-      expandEl.setAttribute("aria-pressed", String(active && !annotating));
+      if (active && !annotating) expandEl.setAttribute("aria-pressed", "true");
+      else expandEl.removeAttribute("aria-pressed");
     }
     const annEl = block.querySelector(".html-annotate-btn");
     if (annEl) {

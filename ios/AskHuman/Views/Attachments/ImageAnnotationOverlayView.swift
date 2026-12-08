@@ -411,7 +411,7 @@ private struct ImageMarkNotePopover: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
-                    .background(Color.primary.opacity(0.26), in: Circle())
+                    .background(Color.purple, in: Circle())
                 Text(kindTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -460,6 +460,7 @@ private struct ImageMarkNotePopover: View {
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.small)
+                .tint(.purple)
             }
             .padding(.top, 2)
         }
