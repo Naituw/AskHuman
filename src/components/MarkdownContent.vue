@@ -251,10 +251,23 @@ function applyActiveLinks(): void {
 
 function applyActiveBlock(): void {
   if (!panel?.activeBlockId || !root.value) return;
+  const ann = panel.attachmentAnnotations;
+  const htmlTool = ann?.activeHtmlTool.value ?? "browse";
   for (const block of root.value.querySelectorAll<HTMLElement>("[data-block-id]")) {
     const active = block.dataset.blockId === panel.activeBlockId.value;
+    const isHtmlBlock = block.hasAttribute("data-html-preview");
+    const annotating = active && isHtmlBlock && htmlTool !== "browse";
     block.classList.toggle("is-active", active);
-    block.querySelector(".blk-expand")?.setAttribute("aria-expanded", String(active));
+    block.classList.toggle("is-annotating", annotating);
+    const expandEl = block.querySelector(".blk-expand");
+    if (expandEl) {
+      expandEl.setAttribute("aria-expanded", String(active));
+      expandEl.setAttribute("aria-pressed", String(active && !annotating));
+    }
+    const annEl = block.querySelector(".html-annotate-btn");
+    if (annEl) {
+      annEl.setAttribute("aria-pressed", String(annotating));
+    }
   }
 }
 
@@ -614,6 +627,16 @@ function installHtmlPreview(
     annBtn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      const blockId = wrapper.dataset.blockId;
+      const isCurrentlyActive = !!blockId && panel?.activeBlockId?.value === blockId;
+      if (isCurrentlyActive) {
+        if (!ann.readonly && ann.enabled.value && ann.activeHtmlTool.value === "browse") {
+          ann.activeHtmlTool.value = "element";
+          return;
+        }
+        activate(blockPayload(), annBtn);
+        return;
+      }
       activate(blockPayload(), annBtn);
       if (!ann.readonly && ann.enabled.value) {
         ann.activeHtmlTool.value = "element";
@@ -622,7 +645,16 @@ function installHtmlPreview(
     actions.append(annBtn);
   }
   if (activate) {
-    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate(blockPayload(), opener)));
+    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => {
+      const blockId = wrapper.dataset.blockId;
+      const isCurrentlyActive = !!blockId && panel?.activeBlockId?.value === blockId;
+      if (isCurrentlyActive && ann && ann.activeHtmlTool.value !== "browse") {
+        ann.activeHtmlTool.value = "browse";
+        return;
+      }
+      activate(blockPayload(), opener);
+      if (ann) ann.activeHtmlTool.value = "browse";
+    }));
   }
   actions.append(
     copyBlockButton(t, t("common.copyCode"), () => source, diagramCleanups),
@@ -937,7 +969,11 @@ watch(
   { flush: "post" },
 );
 watch(() => panel?.activeLinkPaths.value, () => { if (mounted.value) applyActiveLinks(); }, { flush: "post" });
-watch(() => panel?.activeBlockId?.value, applyActiveBlock, { flush: "post" });
+watch(
+  [() => panel?.activeBlockId?.value, () => panel?.attachmentAnnotations?.activeHtmlTool.value],
+  applyActiveBlock,
+  { flush: "post" },
+);
 
 onBeforeUnmount(() => {
   mounted.value = false;

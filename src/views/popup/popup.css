@@ -2970,7 +2970,7 @@ mark.an-draft {
   font-style: italic;
 }
 .an-num.an-num-img {
-  background: #ff3b30;
+  background: var(--accent-annotation);
   color: #fff;
 }
 
@@ -2984,7 +2984,7 @@ mark.an-draft {
   opacity: 1;
 }
 .attachment-image-controls .img-an-tool-btn.is-markup[aria-pressed=true] .img-an-tool-ico {
-  color: #ff453a;
+  color: var(--accent-annotation);
 }
 .img-an-tool-label {
   white-space: nowrap;
@@ -3028,7 +3028,7 @@ mark.an-draft {
 }
 .img-an-stroke {
   fill: none;
-  stroke: #ff3b30;
+  stroke: var(--accent-annotation);
   stroke-width: 2.5px;
 }
 .img-an-preview-shape {
@@ -3036,13 +3036,13 @@ mark.an-draft {
 }
 .img-an-arrow-head,
 .img-an-pin-tip {
-  fill: #ff3b30;
+  fill: var(--accent-annotation);
   stroke: #ffffff;
   stroke-width: 1.5px;
   stroke-linejoin: round;
 }
 .img-an-badge-bg {
-  fill: #ff3b30;
+  fill: var(--accent-annotation);
   stroke: #ffffff;
   stroke-width: 2.2px;
   filter: drop-shadow(0 1.5px 3px rgba(0, 0, 0, 0.32));
@@ -3092,7 +3092,7 @@ mark.an-draft {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #ff3b30;
+  background: var(--accent-annotation);
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -3165,14 +3165,14 @@ mark.an-draft {
   padding: 4px 10px;
   border: 0;
   border-radius: 6px;
-  background: var(--accent);
+  background: var(--accent-annotation);
   color: #fff;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 .attachment-preview .img-an-popover-save:hover:not(:disabled) {
-  background: var(--accent);
+  background: var(--accent-annotation);
   filter: brightness(1.08);
 }
 .img-an-save-kbd {

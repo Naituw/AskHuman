@@ -791,7 +791,7 @@ const thumbs = images.urls;
   font-style: italic;
 }
 .annotation-num-img {
-  background: #ff3b30 !important;
+  background: var(--accent-annotation) !important;
   color: #fff !important;
 }
 .status-banner.cancel .status-dot {

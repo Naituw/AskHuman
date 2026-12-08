@@ -855,6 +855,14 @@ button.markdown-image-error { cursor: pointer; }
 .blk-btn.html-annotate-btn.has-count {
   color: var(--accent-annotation);
 }
+.blk-btn.html-annotate-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent-annotation) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent-annotation) 34%, transparent);
+  color: var(--accent-annotation);
+}
+.blk-btn.html-annotate-btn[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent-annotation) 22%, transparent);
+}
 .blk-btn-badge {
   position: absolute;
   top: -3px;
@@ -901,6 +909,8 @@ button.markdown-image-error { cursor: pointer; }
 .mermaid-block.is-active,
 .html-preview-block.is-active,
 .html-code-block.is-active { outline: 2px solid var(--accent); outline-offset: 1px; }
+.html-preview-block.is-active.is-annotating,
+.html-code-block.is-active.is-annotating { outline-color: var(--accent-annotation); }
 
 /* Styled native scrollbars keep overflowing Markdown discoverable at rest. */
 .markdown-body .table-scroll::-webkit-scrollbar,
