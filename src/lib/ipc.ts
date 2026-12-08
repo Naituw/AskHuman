@@ -66,6 +66,8 @@ import type {
   DraftLoad,
   DraftSave,
   DropLogEntry,
+  ReloadDraftPayload,
+  ReloadSnapshotInput,
   ImageAttachment,
   LinkedFile,
   TodoDoneEntry,
@@ -101,6 +103,16 @@ export const popupInboxDraft = (requestId: string, draft: DraftSave | null) =>
  */
 export const popupDraftClaim = (requestId: string) =>
   invoke<DraftLoad | null>("popup_draft_claim", { requestId });
+
+export const popupInboxReload = () => invoke<void>("popup_inbox_reload");
+
+export const popupInboxReloadCommit = (
+  handoffId: string,
+  snapshot: ReloadSnapshotInput | null,
+) => invoke<void>("popup_inbox_reload_commit", { handoffId, snapshot });
+
+export const popupReloadDraftTake = (requestId: string) =>
+  invoke<ReloadDraftPayload | null>("popup_reload_draft_take", { requestId });
 
 export const enrichPermissionDiff = (requestId: string) =>
   invoke<PermissionDiffModel>("enrich_permission_diff", { requestId });

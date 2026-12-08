@@ -21,6 +21,7 @@ pub mod popup_preview;
 pub mod popup_preview_actions;
 pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
+pub mod popup_reload;
 mod popup_remote;
 pub(crate) mod popup_size;
 pub(crate) mod popup_title;
@@ -94,6 +95,8 @@ enum View {
 pub struct PopupIpc {
     pub recoverable: bool,
     pub host: Option<(u64, bool)>,
+    /// One-shot draft/view snapshot loaded at startup after an explicit reload handoff.
+    pub reload_handoff: Option<popup_reload::LoadedHandoff>,
     /// 向 Daemon 发送 `answer` 等消息（写任务已在 `run_gui_helper` 中起好）。
     pub gui_tx: tokio::sync::mpsc::UnboundedSender<crate::ipc::ClientMsg>,
     /// Daemon 分配的 request_id（回带在 `answer` 中）。预热（warm）模式领用前为空，收到 `Show` 时填入。
@@ -693,9 +696,12 @@ pub fn run_gui_host(config: AppConfig) -> ! {
 ///
 /// 流程：连 Daemon → 出示一次性 token → 收 `show` → 本进程主线程跑 Tauri 弹窗；
 /// 用户作答 / 取消经 IPC `answer` 回 Daemon；收到 `cancel` 或连接断开即退出。
-pub fn run_popup_host(token: String) -> ! {
+pub fn run_popup_host(token: String, handoff_id: Option<String>) -> ! {
     use crate::ipc::{self, ServerMsg};
     use tokio::io::BufReader;
+    let reload_handoff = handoff_id
+        .as_deref()
+        .and_then(popup_reload::load_and_consume);
     let reconnect_token = token.clone();
     let connected = tauri::async_runtime::block_on(async move {
         let stream = crate::client::connect_stream().await?;
@@ -751,6 +757,7 @@ pub fn run_popup_host(token: String) -> ! {
     let ipc = PopupIpc {
         recoverable: supported,
         host: Some((generation, recovered)),
+        reload_handoff,
         gui_tx: tx,
         request_id: String::new(),
         reader,
@@ -825,6 +832,7 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
         let popup_ipc = PopupIpc {
             recoverable: supported,
             host: None,
+            reload_handoff: None,
             gui_tx,
             request_id: String::new(),
             reader,
@@ -901,6 +909,7 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
     let popup_ipc = PopupIpc {
         recoverable: supported,
         host: None,
+        reload_handoff: None,
         gui_tx,
         request_id,
         reader,
@@ -1198,6 +1207,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                     reader,
                                     warm: _,
                                     host: _,
+                                    reload_handoff: _,
                                 } = ipc;
                                 app.manage(GuiBridge {
                                     recoverable,

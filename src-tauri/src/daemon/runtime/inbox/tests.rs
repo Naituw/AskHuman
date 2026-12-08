@@ -1823,3 +1823,117 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
         .remote_by_origin("office", "original")
         .is_some());
 }
+
+#[tokio::test]
+async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
+    let state = state();
+    let (ask, _) = request(&state);
+    *state.popup_inbox.lock().unwrap() = Host::restore(SavedHost {
+        lease: Lease {
+            generation: 7,
+            token: "adopted-v7".into(),
+        },
+        pid: std::process::id(),
+        birth: None,
+    });
+    assert!(state.popup_inbox.lock().unwrap().enqueue(
+        ask.request_id.clone(),
+        ask.seq,
+        InteractionEntry::Ask(ask.clone())
+    ));
+
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let (r, mut w) = tokio::io::split(client);
+    let mut reader = ipc::MessageReader::new(tokio::io::BufReader::new(r));
+    let (r, w2) = tokio::io::split(server);
+    let known_ids = vec![ask.request_id.clone()];
+    let cloned = state.clone();
+    let task = tokio::spawn(async move {
+        handle_popup_host_v7(
+            "adopted-v7".into(),
+            Some(std::process::id()),
+            (known_ids, vec![]),
+            ipc::PROTOCOL_VERSION,
+            true,
+            tokio::io::BufReader::new(r),
+            w2,
+            &cloned,
+        )
+        .await;
+    });
+
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupHostAccepted {
+            protocol_version: ipc::PROTOCOL_VERSION,
+            generation: 7,
+            recovered: false,
+        }
+    ));
+    assert!(
+        matches!(next(&mut reader).await, ServerMsg::Show(s) if s.request_id == ask.request_id)
+    );
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::UpdateState { .. }
+    ));
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::Recovery { version: crate::daemon::recovery::VERSION, event }
+        if matches!(serde_json::from_value::<crate::daemon::recovery::Event>(event.clone()), Ok(crate::daemon::recovery::Event::HostOutdated))
+    ));
+    assert!(state.popup_inbox.lock().unwrap().adopted());
+    assert!(state.popup_inbox.lock().unwrap().reloadable());
+
+    // Request a lossless reload; the daemon sends Event::HostReload to the connected host.
+    let reload_state = state.clone();
+    let reload_wait = tokio::spawn(async move { request_popup_reload(&reload_state, false).await });
+    let handoff_id = match next(&mut reader).await {
+        ServerMsg::Recovery {
+            version: crate::daemon::recovery::VERSION,
+            event,
+        } => match serde_json::from_value::<crate::daemon::recovery::Event>(event) {
+            Ok(crate::daemon::recovery::Event::HostReload { handoff_id }) => handoff_id,
+            other => panic!("expected HostReload event, got {other:?}"),
+        },
+        other => panic!("expected Recovery frame, got {other:?}"),
+    };
+
+    // Prevent spawning a real GUI subprocess while verifying lease transition and shutdown.
+    state.closing.store(true, Ordering::SeqCst);
+    ipc::write_msg(
+        &mut w,
+        &ClientMsg::Recover {
+            version: crate::daemon::recovery::VERSION,
+            operation: serde_json::to_value(
+                crate::daemon::recovery::ClientOperation::PopupHostReloadReady {
+                    generation: 7,
+                    handoff_id,
+                    ok: true,
+                },
+            )
+            .unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        next(&mut reader).await,
+        ServerMsg::PopupHostShutdown
+    ));
+    let outcome = tokio::time::timeout(Duration::from_secs(2), reload_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.status, "reloaded");
+    assert_eq!(outcome.pending_count, 1);
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let host = state.popup_inbox.lock().unwrap();
+    assert!(!host.adopted());
+    assert_eq!(host.generation(), Some(8));
+    assert_eq!(host.requests().len(), 1);
+}

@@ -1641,6 +1641,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "⚠ Update failed: {e}",
             "⚠ 更新失败：{e}",
         ),
+        "tray.reloadPopup" => pick(
+            lang,
+            "Reload Popup Window (Keep Drafts)",
+            "重新加载弹窗（保留草稿）",
+        ),
+        "tray.reloadPopupFailed" => pick(
+            lang,
+            "Could not reload the popup window: {e}",
+            "无法重新加载弹窗：{e}",
+        ),
         // 盘上二进制已换新但窗口开着（自动换新被挡）时的宿主重启项（B2）。
         "tray.restartHost" => pick(
             lang,

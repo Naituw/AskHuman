@@ -50,6 +50,11 @@ struct Terminal {
 #[derive(Default)]
 struct Inner {
     updating: bool,
+    outdated: bool,
+    reloading: Option<String>,
+    reload_handoff: Option<super::popup_reload::LoadedHandoff>,
+    reloaded_from_handoff: bool,
+    suppress_next_arrival_sound: bool,
     requests: HashMap<String, ShowPayload>,
     terminal: HashSet<String>,
     active: Option<String>,
@@ -201,6 +206,12 @@ impl Drop for Inbox {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     updating: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    outdated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reloaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reload_view: Option<super::popup_reload::ReloadViewState>,
     pub requests: Vec<ShowPayload>,
     recovered: bool,
     presented: bool,
@@ -232,6 +243,15 @@ impl Inbox {
         self.recoverable = recoverable;
         self
     }
+    fn with_reload_handoff(self, handoff: Option<super::popup_reload::LoadedHandoff>) -> Self {
+        if let Some(handoff) = handoff {
+            let mut state = self.inner.lock().unwrap();
+            state.reload_handoff = Some(handoff);
+            state.reloaded_from_handoff = true;
+            state.suppress_next_arrival_sound = true;
+        }
+        self
+    }
     pub fn snapshot(&self) -> Snapshot {
         let state = self.inner.lock().unwrap();
         let mut requests: Vec<_> = state.requests.values().cloned().collect();
@@ -241,13 +261,66 @@ impl Inbox {
                 .then_with(|| a.request_id.cmp(&b.request_id))
         });
         let recovered = self.recovered && !requests.is_empty();
+        let reloaded = state.reloaded_from_handoff && !requests.is_empty();
+        let reload_view = state
+            .reload_handoff
+            .as_ref()
+            .filter(|_| !requests.is_empty())
+            .map(|h| h.view.clone());
         Snapshot {
             updating: state.updating,
+            outdated: state.outdated,
+            reloaded,
+            reload_view,
             requests,
             recovered,
             presented: state.presented,
             focused_request_id: state.focus.clone(),
         }
+    }
+    pub fn request_reload(&self) -> Result<(), String> {
+        let message = ClientMsg::Recover {
+            version: crate::daemon::recovery::VERSION,
+            operation: serde_json::to_value(
+                crate::daemon::recovery::ClientOperation::PopupHostReload { force: false },
+            )
+            .map_err(|e| e.to_string())?,
+        };
+        self.send(message)
+    }
+    pub fn pending_reload(&self, handoff_id: &str) -> bool {
+        self.inner.lock().unwrap().reloading.as_deref() == Some(handoff_id)
+    }
+    pub fn finish_reload_commit(&self, handoff_id: String, ok: bool) -> Result<(), String> {
+        if !ok {
+            let mut state = self.inner.lock().unwrap();
+            if state.reloading.as_deref() == Some(handoff_id.as_str()) {
+                state.reloading = None;
+            }
+        }
+        let message = ClientMsg::Recover {
+            version: crate::daemon::recovery::VERSION,
+            operation: serde_json::to_value(
+                crate::daemon::recovery::ClientOperation::PopupHostReloadReady {
+                    generation: self.generation,
+                    handoff_id,
+                    ok,
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        };
+        self.send(message)
+    }
+    pub fn take_reload_draft(
+        &self,
+        request_id: &str,
+    ) -> Option<super::popup_reload::ReloadDraftPayload> {
+        self.inner
+            .lock()
+            .unwrap()
+            .reload_handoff
+            .as_mut()
+            .and_then(|handoff| handoff.take_draft(request_id))
     }
     pub fn request(&self, id: &str) -> Result<ShowPayload, String> {
         self.inner
@@ -370,6 +443,9 @@ impl Inbox {
         state.active = None;
         state.page.clear();
         state.presented = false;
+        state.reload_handoff = None;
+        state.reloaded_from_handoff = false;
+        state.suppress_next_arrival_sound = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.clear_all_remote_assets();
@@ -568,13 +644,42 @@ impl Inbox {
                 event,
             } => {
                 use crate::daemon::recovery::Event;
-                let updating = match serde_json::from_value::<Event>(event) {
-                    Ok(Event::Updating) => true,
-                    Ok(Event::Updated) => false,
-                    _ => return,
-                };
-                self.inner.lock().unwrap().updating = updating;
-                let _ = app.emit("popup-connection", updating);
+                match serde_json::from_value::<Event>(event) {
+                    Ok(Event::Updating) => {
+                        self.inner.lock().unwrap().updating = true;
+                        let _ = app.emit("popup-connection", true);
+                    }
+                    Ok(Event::Updated) => {
+                        self.inner.lock().unwrap().updating = false;
+                        let _ = app.emit("popup-connection", false);
+                    }
+                    Ok(Event::HostOutdated) => {
+                        self.inner.lock().unwrap().outdated = true;
+                        let _ = app.emit("popup-host-outdated", true);
+                    }
+                    Ok(Event::HostReload { handoff_id }) => {
+                        let accepted = {
+                            let mut state = self.inner.lock().unwrap();
+                            if state.reloading.is_some() {
+                                false
+                            } else {
+                                state.reloading = Some(handoff_id.clone());
+                                true
+                            }
+                        };
+                        if accepted {
+                            let _ = app.emit(
+                                "popup-host-reload",
+                                serde_json::json!({ "handoffId": handoff_id }),
+                            );
+                        }
+                    }
+                    Ok(Event::HostReloadResult { message, .. }) => {
+                        self.inner.lock().unwrap().reloading = None;
+                        let _ = app.emit("popup-host-reload-aborted", message);
+                    }
+                    _ => {}
+                }
             }
             ServerMsg::Show(show) => {
                 let mut state = self.inner.lock().unwrap();
@@ -855,11 +960,15 @@ impl Inbox {
         state.presented && state.cycle == cycle && !state.requests.is_empty()
     }
     pub fn notify_arrival(&self, window: &tauri::WebviewWindow) {
-        let (cycle, arrival) = {
+        let (cycle, arrival, suppressed) = {
             let mut state = self.inner.lock().unwrap();
+            let suppressed = std::mem::take(&mut state.suppress_next_arrival_sound);
             state.arrival = state.arrival.wrapping_add(1);
-            (state.cycle, state.arrival)
+            (state.cycle, state.arrival, suppressed)
         };
+        if suppressed {
+            return;
+        }
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
             // A burst produces one sound after the final geometry transaction.
@@ -876,7 +985,11 @@ impl Inbox {
 
 pub(super) fn setup(app: &mut tauri::App, ipc: super::PopupIpc) -> tauri::Result<()> {
     let (generation, recovered) = ipc.host.expect("shared popup requires a host lease");
-    app.manage(Inbox::new(ipc.gui_tx, generation, recovered).with_recovery(ipc.recoverable));
+    app.manage(
+        Inbox::new(ipc.gui_tx, generation, recovered)
+            .with_recovery(ipc.recoverable)
+            .with_reload_handoff(ipc.reload_handoff),
+    );
     let app = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         let mut reader = ipc.reader;

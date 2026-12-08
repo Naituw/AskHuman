@@ -768,16 +768,33 @@ pub(super) async fn handle(
     mut writer: Writer,
     state: &Arc<ServerState>,
 ) {
-    let Some(runtime) = state.recovery.clone().filter(|_| version == VERSION) else {
+    if version != VERSION {
         let _ = send(&mut writer, Event::Unavailable).await;
         return;
-    };
+    }
     let operation = match serde_json::from_value::<ClientOperation>(operation) {
         Ok(operation) => operation,
         Err(_) => {
             let _ = send(&mut writer, Event::Unavailable).await;
             return;
         }
+    };
+    if let ClientOperation::PopupHostReload { force } = operation {
+        let outcome = inbox::request_popup_reload(state, force).await;
+        let _ = send(
+            &mut writer,
+            Event::HostReloadResult {
+                status: outcome.status,
+                message: outcome.message,
+                pending_count: outcome.pending_count,
+            },
+        )
+        .await;
+        return;
+    }
+    let Some(runtime) = state.recovery.clone() else {
+        let _ = send(&mut writer, Event::Unavailable).await;
+        return;
     };
     let (call, subscribed) = match operation {
         ClientOperation::Popup {
@@ -794,20 +811,26 @@ pub(super) async fn handle(
             pid,
             known_ids,
             known_refs,
+            reload_handoff,
             ..
         } => {
             if desktop_protocol == ipc::PROTOCOL_VERSION {
-                inbox::handle_popup_host_version(
+                inbox::handle_popup_host_v7(
                     token,
                     Some(pid),
                     (known_ids, known_refs),
                     desktop_protocol,
+                    reload_handoff,
                     reader,
                     writer,
                     state,
                 )
                 .await;
             }
+            return;
+        }
+        ClientOperation::PopupHostReload { .. } | ClientOperation::PopupHostReloadReady { .. } => {
+            let _ = send(&mut writer, Event::Unavailable).await;
             return;
         }
         ClientOperation::PopupHost {

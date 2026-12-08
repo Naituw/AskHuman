@@ -1,6 +1,8 @@
 //! Shared Popup Host dispatch, authenticated request routing, and bounded recovery.
 use super::*;
-use crate::daemon::popup_inbox::{Host, Launch, Lease, Recovery, SavedHost};
+use crate::daemon::popup_inbox::{
+    Host, Launch, Lease, Recovery, ReloadComplete, ReloadOutcome, ReloadStart, SavedHost,
+};
 use inherited::{Ending, Inherited};
 use std::collections::HashSet;
 
@@ -583,6 +585,7 @@ pub(super) fn fail_surface(entry: &InteractionEntry) {
 fn spawn_inbox_process(
     exe: &std::path::Path,
     token: &str,
+    handoff_id: Option<&str>,
     abandon: Arc<tokio::sync::Notify>,
 ) -> std::io::Result<u32> {
     use std::process::{Command, Stdio};
@@ -592,10 +595,11 @@ fn spawn_inbox_process(
     let runtime = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
     let mut command = Command::new(exe);
     crate::executable::inherit_launch_entry(&mut command)?;
+    command.arg("--popup-host").arg("--token").arg(token);
+    if let Some(id) = handoff_id {
+        command.arg("--reload-handoff").arg(id);
+    }
     command
-        .arg("--popup-host")
-        .arg("--token")
-        .arg(token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -614,6 +618,14 @@ fn spawn_inbox_process(
 const HOST_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn spawn_inbox_host(lease: Lease, state: &Arc<ServerState>) -> bool {
+    spawn_inbox_host_with_handoff(lease, None, state)
+}
+
+fn spawn_inbox_host_with_handoff(
+    lease: Lease,
+    handoff_id: Option<&str>,
+    state: &Arc<ServerState>,
+) -> bool {
     if state.closing.load(Ordering::SeqCst) {
         return false;
     }
@@ -627,13 +639,14 @@ fn spawn_inbox_host(lease: Lease, state: &Arc<ServerState>) -> bool {
     else {
         return false;
     };
-    let result =
-        std::env::current_exe().and_then(|exe| spawn_inbox_process(&exe, &lease.token, abandon));
+    let result = std::env::current_exe()
+        .and_then(|exe| spawn_inbox_process(&exe, &lease.token, handoff_id, abandon));
     match result {
         Ok(pid) => log(&format!(
-            "popup host started generation={} pid={pid} pending={}",
+            "popup host started generation={} pid={pid} pending={} handoff={}",
             lease.generation,
-            state.popup_inbox.lock().unwrap().requests().len()
+            state.popup_inbox.lock().unwrap().requests().len(),
+            handoff_id.is_some()
         )),
         Err(error) => {
             log(&format!("failed to start popup host: {error}"));
@@ -845,7 +858,9 @@ pub(super) fn dispatch_inbox_popup(entry: InteractionEntry, state: &Arc<ServerSt
             Launch::Running
         };
         (
-            if matches!(entry, InteractionEntry::Remote(_)) {
+            if host.is_reloading() {
+                None
+            } else if matches!(entry, InteractionEntry::Remote(_)) {
                 host.v7_sender()
             } else {
                 host.sender().filter(|_| host.visible(entry.request_id()))
@@ -936,11 +951,146 @@ pub(super) async fn handle_popup_host_supported<R, W>(
     handle_popup_host_version(token, pid, (known_ids, vec![]), 6, reader, writer, state).await
 }
 
+pub(super) async fn request_popup_reload(state: &Arc<ServerState>, force: bool) -> ReloadOutcome {
+    prune_inbox(state);
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    let start = state
+        .popup_inbox
+        .lock()
+        .unwrap()
+        .request_reload(force, Some(reply_tx));
+    match start {
+        ReloadStart::Immediate(outcome) => outcome,
+        ReloadStart::Coalesced => reply_rx.await.unwrap_or(ReloadOutcome {
+            status: "disconnected".into(),
+            message: Some("popup reload did not complete".into()),
+            pending_count: 0,
+        }),
+        ReloadStart::RetireEmpty { old_tx } => {
+            let _ = old_tx.send(ServerMsg::PopupHostShutdown);
+            prewarm_inbox(state);
+            broadcast_tray_state(state);
+            ReloadOutcome {
+                status: "reloaded".into(),
+                message: None,
+                pending_count: 0,
+            }
+        }
+        ReloadStart::ForceRestart {
+            old_tx,
+            next,
+            pending_count,
+        } => {
+            log(&format!(
+                "forcing popup host reload without draft handoff pending={pending_count}"
+            ));
+            let _ = old_tx.send(ServerMsg::PopupHostShutdown);
+            spawn_inbox_host_with_handoff(next, None, state);
+            broadcast_tray_state(state);
+            ReloadOutcome {
+                status: "reloaded".into(),
+                message: None,
+                pending_count,
+            }
+        }
+        ReloadStart::WaitHandoff {
+            generation,
+            handoff_id,
+            tx,
+        } => {
+            let msg = ServerMsg::Recovery {
+                version: crate::daemon::recovery::VERSION,
+                event: serde_json::to_value(crate::daemon::recovery::Event::HostReload {
+                    handoff_id: handoff_id.clone(),
+                })
+                .unwrap(),
+            };
+            if tx.send(msg).is_err() {
+                let aborted = state
+                    .popup_inbox
+                    .lock()
+                    .unwrap()
+                    .abort_reload(generation, &handoff_id);
+                if let Some((waiters, pending_count)) = aborted {
+                    let outcome = ReloadOutcome {
+                        status: "disconnected".into(),
+                        message: Some("popup host connection closed before reload started".into()),
+                        pending_count,
+                    };
+                    for waiter in waiters {
+                        let _ = waiter.send(outcome.clone());
+                    }
+                }
+            } else {
+                let state_timeout = state.clone();
+                let timeout_id = handoff_id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let (aborted, sender) = {
+                        let mut host = state_timeout.popup_inbox.lock().unwrap();
+                        let aborted = host.abort_reload(generation, &timeout_id);
+                        let sender = aborted.as_ref().and_then(|_| host.sender());
+                        (aborted, sender)
+                    };
+                    if let Some((waiters, pending_count)) = aborted {
+                        log(&format!(
+                            "popup host reload timed out waiting for draft snapshot generation={generation}"
+                        ));
+                        let outcome = ReloadOutcome {
+                            status: "timeout".into(),
+                            message: Some("popup host did not finish saving drafts in time".into()),
+                            pending_count,
+                        };
+                        if let Some(sender) = sender {
+                            let _ = sender.send(ServerMsg::Recovery {
+                                version: crate::daemon::recovery::VERSION,
+                                event: serde_json::to_value(
+                                    crate::daemon::recovery::Event::HostReloadResult {
+                                        status: outcome.status.clone(),
+                                        message: outcome.message.clone(),
+                                        pending_count: outcome.pending_count,
+                                    },
+                                )
+                                .unwrap(),
+                            });
+                        }
+                        for waiter in waiters {
+                            let _ = waiter.send(outcome.clone());
+                        }
+                    }
+                });
+            }
+            reply_rx.await.unwrap_or(ReloadOutcome {
+                status: "disconnected".into(),
+                message: Some("popup reload did not complete".into()),
+                pending_count: 0,
+            })
+        }
+    }
+}
+
 pub(super) async fn handle_popup_host_version<R, W>(
     token: String,
     pid: Option<u32>,
     known: (Vec<String>, Vec<ipc::PopupRef>),
     protocol: u32,
+    reader: R,
+    writer: W,
+    state: &Arc<ServerState>,
+) where
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    handle_popup_host_v7(token, pid, known, protocol, false, reader, writer, state).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn handle_popup_host_v7<R, W>(
+    token: String,
+    pid: Option<u32>,
+    known: (Vec<String>, Vec<ipc::PopupRef>),
+    protocol: u32,
+    reload_handoff: bool,
     reader: R,
     writer: W,
     state: &Arc<ServerState>,
@@ -967,13 +1117,17 @@ pub(super) async fn handle_popup_host_version<R, W>(
     // independent requests provide liveness, including while the host is recovering.
     state.active.fetch_sub(1, Ordering::SeqCst);
     let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
-    let accepted = {
+    let (accepted, is_adopted) = {
         let mut host = state.popup_inbox.lock().unwrap();
         let accepted = host.connect_protocol(&token, tx.clone(), protocol);
-        if accepted.is_some() && host.adopted() && protocol == 6 {
-            host.restrict_legacy_forms(&known_ids);
+        let is_adopted = accepted.is_some() && host.adopted();
+        if accepted.is_some() {
+            host.set_reload_handoff(reload_handoff);
+            if is_adopted && protocol == 6 {
+                host.restrict_legacy_forms(&known_ids);
+            }
         }
-        accepted
+        (accepted, is_adopted)
     };
     let Some((generation, recovered)) = accepted else {
         state.active.fetch_add(1, Ordering::SeqCst);
@@ -1091,10 +1245,18 @@ pub(super) async fn handle_popup_host_version<R, W>(
             pending: update.pending,
         });
     }
+    if is_adopted && reload_handoff {
+        let _ = tx.send(ServerMsg::Recovery {
+            version: crate::daemon::recovery::VERSION,
+            event: serde_json::to_value(crate::daemon::recovery::Event::HostOutdated).unwrap(),
+        });
+    }
+    broadcast_tray_state(state);
     if let Some(id) = state.popup_inbox.lock().unwrap().take_focus() {
         let _ = tx.send(ServerMsg::FocusPopup { request_id: id });
     }
     let mut retired = false;
+    let mut reloaded = false;
     let mut reader = ipc::MessageReader::new(reader);
     let mut terminals = tokio::time::interval(Duration::from_millis(100));
     terminals.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1384,6 +1546,135 @@ pub(super) async fn handle_popup_host_version<R, W>(
                     refresh_note_mode(state, &entry, &tx);
                 }
             }
+            ClientMsg::Recover {
+                version: crate::daemon::recovery::VERSION,
+                operation,
+            } => {
+                use crate::daemon::recovery::ClientOperation;
+                match serde_json::from_value::<ClientOperation>(operation) {
+                    Ok(ClientOperation::PopupHostReload { force }) => {
+                        let state = state.clone();
+                        tokio::spawn(async move {
+                            let outcome = request_popup_reload(&state, force).await;
+                            if outcome.status != "reloaded" {
+                                let sender = {
+                                    let host = state.popup_inbox.lock().unwrap();
+                                    (host.generation() == Some(generation))
+                                        .then(|| host.sender())
+                                        .flatten()
+                                };
+                                if let Some(sender) = sender {
+                                    let _ = sender.send(ServerMsg::Recovery {
+                                        version: crate::daemon::recovery::VERSION,
+                                        event: serde_json::to_value(
+                                            crate::daemon::recovery::Event::HostReloadResult {
+                                                status: outcome.status,
+                                                message: outcome.message,
+                                                pending_count: outcome.pending_count,
+                                            },
+                                        )
+                                        .unwrap(),
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    Ok(ClientOperation::PopupHostReloadReady {
+                        generation: requested,
+                        handoff_id,
+                        ok,
+                    }) if requested == generation => {
+                        prune_inbox(state);
+                        let outcome = state.popup_inbox.lock().unwrap().complete_reload(
+                            generation,
+                            &handoff_id,
+                            ok,
+                        );
+                        match outcome {
+                            ReloadComplete::Restart {
+                                old_tx,
+                                next,
+                                handoff_id,
+                                waiters,
+                                pending_count,
+                            } => {
+                                log(&format!(
+                                    "popup host generation={generation} saved handoff; replacing with generation={} pending={pending_count}",
+                                    next.generation
+                                ));
+                                if let Some(old_tx) = old_tx {
+                                    let _ = old_tx.send(ServerMsg::PopupHostShutdown);
+                                }
+                                spawn_inbox_host_with_handoff(next, Some(&handoff_id), state);
+                                let result = ReloadOutcome {
+                                    status: "reloaded".into(),
+                                    message: None,
+                                    pending_count,
+                                };
+                                for waiter in waiters {
+                                    let _ = waiter.send(result.clone());
+                                }
+                                reloaded = true;
+                                break "reload_handoff".to_owned();
+                            }
+                            ReloadComplete::Idle { old_tx, waiters } => {
+                                if let Some(old_tx) = old_tx {
+                                    let _ = old_tx.send(ServerMsg::PopupHostShutdown);
+                                }
+                                prewarm_inbox(state);
+                                let result = ReloadOutcome {
+                                    status: "reloaded".into(),
+                                    message: None,
+                                    pending_count: 0,
+                                };
+                                for waiter in waiters {
+                                    let _ = waiter.send(result.clone());
+                                }
+                                reloaded = true;
+                                break "reload_handoff".to_owned();
+                            }
+                            ReloadComplete::Aborted {
+                                waiters,
+                                pending_count,
+                            } => {
+                                let result = ReloadOutcome {
+                                    status: "failed".into(),
+                                    message: Some("popup host failed to save drafts".into()),
+                                    pending_count,
+                                };
+                                let _ = tx.send(ServerMsg::Recovery {
+                                    version: crate::daemon::recovery::VERSION,
+                                    event: serde_json::to_value(
+                                        crate::daemon::recovery::Event::HostReloadResult {
+                                            status: result.status.clone(),
+                                            message: result.message.clone(),
+                                            pending_count: result.pending_count,
+                                        },
+                                    )
+                                    .unwrap(),
+                                });
+                                for waiter in waiters {
+                                    let _ = waiter.send(result.clone());
+                                }
+                            }
+                            ReloadComplete::Stale => {
+                                let _ = tx.send(ServerMsg::Recovery {
+                                    version: crate::daemon::recovery::VERSION,
+                                    event: serde_json::to_value(
+                                        crate::daemon::recovery::Event::HostReloadResult {
+                                            status: "stale".into(),
+                                            message: None,
+                                            pending_count: 0,
+                                        },
+                                    )
+                                    .unwrap(),
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             ClientMsg::PopupDismissed { .. } => {}
             _ => {}
         }
@@ -1402,7 +1693,9 @@ pub(super) async fn handle_popup_host_version<R, W>(
         detach_entry(&request.value, &tx);
     }
     drop(tx);
-    if retired {
+    if reloaded {
+        let _ = write_task.await;
+    } else if retired {
         let _ = write_task.await;
         // A host retired while warm mode is on was a kept one (see the idle report above): the
         // next one comes from this image. Cold mode and draining start none.
@@ -1427,6 +1720,7 @@ pub(super) async fn handle_popup_host_version<R, W>(
         write_task.abort();
         recover_inbox(state, generation);
     }
+    broadcast_tray_state(state);
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -1450,7 +1744,7 @@ mod spawn_tests {
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let pid = spawn_inbox_process(&exe, "token with spaces", Default::default()).unwrap();
+        let pid = spawn_inbox_process(&exe, "token with spaces", None, Default::default()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if unsafe { libc::kill(pid as libc::pid_t, 0) } == -1 {
@@ -1486,6 +1780,7 @@ mod spawn_tests {
         let error = spawn_inbox_process(
             &dir.path().join("missing-popup-host"),
             "token",
+            None,
             Default::default(),
         )
         .expect_err("missing host executable must fail");
@@ -1523,7 +1818,7 @@ mod spawn_tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let abandon = std::sync::Arc::new(tokio::sync::Notify::new());
-        let pid = spawn_inbox_process(&exe, "token", abandon.clone()).unwrap();
+        let pid = spawn_inbox_process(&exe, "token", None, abandon.clone()).unwrap();
         let start_deadline = Instant::now() + Duration::from_secs(5);
         while !ready.exists() {
             assert!(

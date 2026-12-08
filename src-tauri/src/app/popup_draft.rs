@@ -89,7 +89,7 @@ pub struct DraftLoad {
 }
 
 /// One question of a loaded draft, shaped like what the form holds.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedAnswer {
     pub selected_options: Vec<String>,

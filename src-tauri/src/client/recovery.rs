@@ -281,7 +281,12 @@ async fn run_call(
                                     }
                                     Ok(Event::Unavailable) | Err(_) => break,
                                     Ok(
-                                        Event::Updated | Event::Updating | Event::PopupLease { .. },
+                                        Event::Updated
+                                        | Event::Updating
+                                        | Event::PopupLease { .. }
+                                        | Event::HostOutdated
+                                        | Event::HostReload { .. }
+                                        | Event::HostReloadResult { .. },
                                     ) => {}
                                 }
                             }

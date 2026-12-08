@@ -95,6 +95,10 @@ export default {
   popup: {
     inbox: {
       updating: "正在更新 AskHuman，输入已保留，提交会自动继续。",
+      hostOutdated: "已安装新版本，重新加载弹窗以生效（将保留当前草稿）。",
+      reloadNow: "重新加载",
+      reloading: "正在保留草稿并重新加载弹窗…",
+      reloaded: "弹窗已重新加载，当前草稿已保留。",
       sending: "发送中…", submitting: "提交中…",
       batchMemberUnavailable: "这张卡暂时无法发送。",
       batchAnswerChanged: "请先作答再发送。",
