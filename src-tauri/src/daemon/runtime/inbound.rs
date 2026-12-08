@@ -2108,6 +2108,32 @@ pub(super) async fn backfill_inflight(
         if entry.coordinator.is_finalizing() || entry.coordinator.has_channel(channel_id) {
             continue;
         }
+        let direct_delivery = entry
+            .request()
+            .message
+            .development
+            .as_ref()
+            .is_none_or(|info| {
+                info.relay || info.delivery == crate::development::verification::Delivery::Channels
+            });
+        if !direct_delivery {
+            continue;
+        }
+        let probe_policy = crate::onboarding::probe::policy(entry.probe);
+        if channel_id == "ios" {
+            if !probe_policy.im.reaches_ios() {
+                continue;
+            }
+        } else {
+            if matches!(probe_policy.im, crate::onboarding::probe::ImScope::Nothing) {
+                continue;
+            }
+            if let Some(only) = probe_policy.im.only() {
+                if only != channel_id {
+                    continue;
+                }
+            }
+        }
         if let Some(ch) = build_im_channel(channel_id, &entry, config, state).await {
             if !entry.coordinator.register(ch.clone()) {
                 continue;
@@ -2119,6 +2145,12 @@ pub(super) async fn backfill_inflight(
     }
     for entry in state.registry.in_flight_confirm_entries() {
         if entry.coordinator.is_terminal() || entry.has_delivery(channel_id) {
+            continue;
+        }
+        let direct_delivery = entry.development.as_ref().is_none_or(|info| {
+            info.relay || info.delivery == crate::development::verification::Delivery::Channels
+        });
+        if !direct_delivery {
             continue;
         }
         let popup_available = popup_should_dispatch(config, has_display());

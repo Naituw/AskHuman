@@ -112,7 +112,7 @@ impl Sink {
         }
     }
 
-    fn surface_lost(&self, reason: &str) {
+    pub(super) fn surface_lost(&self, reason: &str) {
         match self {
             Sink::Ask(s) => s.surface_lost(reason),
             Sink::Confirm(s) | Sink::PairingApproval(s) => s.surface_lost(reason),

@@ -79,6 +79,121 @@ run_installed() (
   "$INSTALL_DIR/AskHuman" "$@"
 )
 
+_codesign_designated_req() {
+  local target="$1"
+  [ -f "$target" ] || return 0
+  codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p' | head -n1 || true
+}
+
+_select_macos_codesign_identity() {
+  local installed_target="$1"
+  ASKHUMAN_CODESIGN_INSTALLED_TARGET="$installed_target" node <<'NODE'
+const { spawnSync } = require("node:child_process");
+const { X509Certificate } = require("node:crypto");
+const fs = require("node:fs");
+
+const installedTarget = process.env.ASKHUMAN_CODESIGN_INSTALLED_TARGET || "";
+const expectedTeamId = "DMJXDB9H6Q";
+
+const findOut = spawnSync("security", ["find-identity", "-v", "-p", "codesigning"], {
+  encoding: "utf8",
+});
+const rawList = (findOut.stdout || "") + "\n" + (findOut.stderr || "");
+const identities = [];
+const seenHashes = new Set();
+for (const line of rawList.split(/\r?\n/)) {
+  // Valid non-revoked identities end at the closing quote without trailing (CSSMERR_...) flags.
+  const match = line.match(/^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"\s*$/);
+  if (!match) continue;
+  const hash = match[1].toUpperCase();
+  const label = match[2];
+  if (seenHashes.has(hash)) continue;
+  seenHashes.add(hash);
+  identities.push({ hash, label, isDevId: label.startsWith("Developer ID Application:") });
+}
+
+if (identities.length === 0) {
+  process.stdout.write("-");
+  process.exit(0);
+}
+
+let installedAuthority = "";
+let installedTeam = "";
+if (installedTarget && fs.existsSync(installedTarget)) {
+  const cs = spawnSync("codesign", ["-dvvv", installedTarget], { encoding: "utf8" });
+  const info = (cs.stdout || "") + "\n" + (cs.stderr || "");
+  for (const line of info.split(/\r?\n/)) {
+    if (!installedAuthority && line.startsWith("Authority=")) {
+      installedAuthority = line.slice("Authority=".length).trim();
+    } else if (!installedTeam && line.startsWith("TeamIdentifier=")) {
+      const team = line.slice("TeamIdentifier=".length).trim();
+      if (team && team !== "not set") installedTeam = team;
+    }
+  }
+}
+
+// 1. Exact leaf certificate match with the installed binary keeps its Designated Requirement unchanged.
+if (installedAuthority) {
+  const exact = identities.find((id) => id.label === installedAuthority);
+  if (exact) {
+    process.stdout.write(exact.hash);
+    process.exit(0);
+  }
+}
+
+const certCache = new Map();
+function teamIdOf(identity) {
+  let blocks = certCache.get(identity.label);
+  if (!blocks) {
+    const certOut = spawnSync("security", ["find-certificate", "-a", "-Z", "-p", "-c", identity.label], {
+      encoding: "utf8",
+    });
+    const text = (certOut.stdout || "") + "\n" + (certOut.stderr || "");
+    blocks = text.split(/(?=^SHA-(?:256|1) hash:)/m);
+    certCache.set(identity.label, blocks);
+  }
+  for (const block of blocks) {
+    const shaMatch = block.match(/^SHA-1 hash:\s*([0-9A-Fa-f]{40})/m);
+    if (!shaMatch || shaMatch[1].toUpperCase() !== identity.hash) continue;
+    const ouStub = block.match(/^OU=([A-Za-z0-9]+)\s*$/m);
+    if (ouStub) return ouStub[1];
+    const pem = block.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/);
+    if (pem) {
+      try {
+        const subject = new X509Certificate(pem[0]).subject;
+        const ouLine = subject.split(/\r?\n/).find((l) => l.startsWith("OU="));
+        if (ouLine) return ouLine.slice(3).trim();
+      } catch {}
+    }
+  }
+  return "";
+}
+
+for (const id of identities) {
+  id.teamId = teamIdOf(id);
+}
+
+function pickForTeam(teamId) {
+  if (!teamId) return null;
+  return (
+    identities.find((id) => id.teamId === teamId && id.isDevId) ||
+    identities.find((id) => id.teamId === teamId) ||
+    null
+  );
+}
+
+// 2. Same TeamIdentifier as the installed binary (e.g. official Developer ID release -> same-team Apple Development).
+// 3. Fallback for fresh installs: prefer AskHuman's own team, then any Developer ID Application, then first valid identity.
+const chosen =
+  pickForTeam(installedTeam) ||
+  pickForTeam(expectedTeamId) ||
+  identities.find((id) => id.isDevId) ||
+  identities[0];
+
+process.stdout.write(chosen ? chosen.hash : "-");
+NODE
+}
+
 sign_via_gui_launchd() {
   local identity="$1"
   local target="$2"
@@ -332,21 +447,16 @@ if [ "$SKIP_COPY" -eq 0 ]; then
     # Remove quarantine before signing the unpublished file.
     xattr -d com.apple.quarantine "$STAGED_BIN" 2>/dev/null || true
     # Sign with a stable identity + fixed identifier so the OS keychain trusts the binary across
-    # rebuilds (its designated requirement is cdhash-independent) → secret reads stay prompt-free.
-    # Identity: $CODESIGN_IDENTITY if set, else prefer a "Developer ID Application" cert, else the
-    # first available codesigning cert, else ad-hoc (per-build keychain prompts).
-    #
-    # Prefer Developer ID *deterministically*: `find-identity` order is not stable, and when both a
-    # "Developer ID Application" and an "Apple Development" cert exist, picking whichever lands first
-    # flips the binary's designated requirement between installs → the keychain ACL stops trusting it
-    # → silent secret reads break (esp. for the background daemon). Developer ID's DR is also cdhash-
-    # independent and non-expiring, so pinning it keeps the ACL valid across rebuilds.
+    # rebuilds -> secret reads stay prompt-free, especially for the background daemon.
+    # Priority when $CODESIGN_IDENTITY is unset:
+    #   1. Exact leaf certificate match with the currently installed binary (preserves DR verbatim).
+    #   2. Same TeamIdentifier as the installed binary (avoids crossing into unrelated corporate certs).
+    #   3. AskHuman's own TeamIdentifier (DMJXDB9H6Q), then any valid Developer ID Application,
+    #      then the first valid non-revoked codesigning cert, else ad-hoc ("-").
+    PREV_DR="$(_codesign_designated_req "$INSTALL_TARGET")"
     IDENTITY="${CODESIGN_IDENTITY:-}"
     if [ -z "$IDENTITY" ]; then
-      IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/{print $2; exit}')"
-    fi
-    if [ -z "$IDENTITY" ]; then
-      IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/^[[:space:]]*[0-9]+\)/{print $2; exit}')"
+      IDENTITY="$(_select_macos_codesign_identity "$INSTALL_TARGET")"
     fi
     [ -z "$IDENTITY" ] && IDENTITY="-"
     if [ "$IDENTITY" = "-" ]; then
@@ -363,6 +473,10 @@ if [ "$SKIP_COPY" -eq 0 ]; then
       fi
     fi
     codesign --verify --strict "$STAGED_BIN"
+    NEW_DR="$(_codesign_designated_req "$STAGED_BIN")"
+    if [ -n "$PREV_DR" ] && [ -n "$NEW_DR" ] && [ "$PREV_DR" != "$NEW_DR" ]; then
+      echo "提示: 代码签名 Designated Requirement 已变更；后台 daemon 首次读取 macOS 钥匙串时可能需要在本机屏幕确认授权。" >&2
+    fi
   fi
 
   # Hash the unpublished artifact after signing, then let both platforms publish the

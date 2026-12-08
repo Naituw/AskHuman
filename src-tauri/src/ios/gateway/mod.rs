@@ -659,7 +659,11 @@ impl IosGateway {
 
     /// Hands a request to the gateway for delivery to the paired phones.
     pub fn deliver(&self, request: DeliverRequest) {
-        let _ = self.cmd.send(Cmd::Deliver(Box::new(request)));
+        if let Err(err) = self.cmd.send(Cmd::Deliver(Box::new(request))) {
+            if let Cmd::Deliver(request) = err.0 {
+                request.sink.surface_lost("iOS gateway retired");
+            }
+        }
     }
 
     /// An Agent session reported a lifecycle event (drives the Follow notifications).

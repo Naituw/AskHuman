@@ -77,6 +77,8 @@ pub struct RequestEntry {
     is_note: bool,
     /// Feedback for an already handled click is visible in the inbox without another push.
     pub quiet_feedback: bool,
+    /// Setup wizard self-test scope, if this request is a setup probe.
+    pub probe: Option<crate::onboarding::probe::ProbeTarget>,
     /// CLI 断开 / 请求结束时通知 GUI 连接处理器收尾。
     pub cancel: Arc<Notify>,
 }
@@ -905,6 +907,7 @@ impl RequestRegistry {
             held,
             is_note,
             quiet_feedback,
+            probe,
             cancel: Arc::new(Notify::new()),
         });
 
