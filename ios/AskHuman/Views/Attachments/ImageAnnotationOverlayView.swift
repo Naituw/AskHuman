@@ -42,7 +42,7 @@ struct ImageAnnotationOverlayView: View {
     @State private var draftStart: CGPoint?
     @State private var draftCurrent: CGPoint?
 
-    private static let red = Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0)
+    private static let accent = Color(red: 175.0 / 255.0, green: 82.0 / 255.0, blue: 222.0 / 255.0)
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -124,7 +124,7 @@ struct ImageAnnotationOverlayView: View {
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 24, height: 24)
-                            .background(Self.red, in: Circle())
+                            .background(Self.accent, in: Circle())
                             .overlay(
                                 Circle().stroke(Color.white, lineWidth: isSelected ? 2.8 : 2)
                             )
@@ -196,7 +196,7 @@ struct ImageAnnotationOverlayView: View {
             )
             let path = RoundedRectangle(cornerRadius: 6, style: .continuous).path(in: rect)
             context.stroke(path, with: .color(.white.opacity(0.92)), style: StrokeStyle(lineWidth: 5.5))
-            context.stroke(path, with: .color(Self.red), style: StrokeStyle(lineWidth: 2.5))
+            context.stroke(path, with: .color(Self.accent), style: StrokeStyle(lineWidth: 2.5))
         case let .arrow(x1, y1, x2, y2):
             let p1 = denormalize(x: x1, y: y1)
             let p2 = denormalize(x: x2, y: y2)
@@ -210,7 +210,7 @@ struct ImageAnnotationOverlayView: View {
             tri.addLine(to: CGPoint(x: center.x + 6, y: center.y + 8))
             tri.closeSubpath()
             context.stroke(tri, with: .color(.white), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-            context.fill(tri, with: .color(Self.red))
+            context.fill(tri, with: .color(Self.accent))
         }
     }
 
@@ -223,7 +223,7 @@ struct ImageAnnotationOverlayView: View {
             )
             let path = RoundedRectangle(cornerRadius: 6).path(in: rect)
             context.stroke(path, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 5, dash: [6, 4]))
-            context.stroke(path, with: .color(Self.red), style: StrokeStyle(lineWidth: 2.5, dash: [6, 4]))
+            context.stroke(path, with: .color(Self.accent), style: StrokeStyle(lineWidth: 2.5, dash: [6, 4]))
         case .arrow:
             drawArrow(from: start, to: curr, in: &context)
         case .pin, .browse:
@@ -236,7 +236,7 @@ struct ImageAnnotationOverlayView: View {
         line.move(to: p1)
         line.addLine(to: p2)
         context.stroke(line, with: .color(.white.opacity(0.92)), style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
-        context.stroke(line, with: .color(Self.red), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+        context.stroke(line, with: .color(Self.accent), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
         let dx = p2.x - p1.x
         let dy = p2.y - p1.y
         let len = hypot(dx, dy)
@@ -254,7 +254,7 @@ struct ImageAnnotationOverlayView: View {
         head.addLine(to: CGPoint(x: bx - px, y: by - py))
         head.closeSubpath()
         context.stroke(head, with: .color(.white), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-        context.fill(head, with: .color(Self.red))
+        context.fill(head, with: .color(Self.accent))
     }
 }
 
@@ -279,7 +279,7 @@ struct ImageAnnotationToolbar: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.white)
                         .frame(width: 20, height: 20)
-                        .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                        .background(Color.purple, in: Circle())
                     Text(verbatim: note)
                         .font(.subheadline)
                         .foregroundStyle(.primary)

@@ -26,8 +26,8 @@ const MAX_SOURCE_DIM: u32 = 32_768;
 /// Maximum decoder allocation ceiling.
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
-/// Primary annotation stroke and badge fill (`#FF3B30`).
-const MARK_RED: Rgba<u8> = Rgba([255, 59, 48, 255]);
+/// Primary annotation stroke and badge fill (`#AF52DE`, unified annotation purple).
+const MARK_ACCENT: Rgba<u8> = Rgba([175, 82, 222, 255]);
 /// Outer halo and badge text/border color for readability on both dark and light screenshots.
 const MARK_WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
 
@@ -237,7 +237,7 @@ fn draw_marks(canvas: &mut RgbaImage, marks: &[ImageMark]) {
                 let radius = (stroke * 1.5).min((x1 - x0) * 0.25).min((y1 - y0) * 0.25);
                 let rect = RectF { x0, y0, x1, y1 };
                 draw_rounded_rect_stroke(canvas, rect, radius, stroke + halo * 2.0, MARK_WHITE);
-                draw_rounded_rect_stroke(canvas, rect, radius, stroke, MARK_RED);
+                draw_rounded_rect_stroke(canvas, rect, radius, stroke, MARK_ACCENT);
             }
             ImageMarkGeometry::Arrow { x1, y1, x2, y2 } => {
                 let sx = (x1 as f32 * w).clamp(0.0, w - 1.0);
@@ -464,9 +464,9 @@ fn draw_arrow(canvas: &mut RgbaImage, x1: f32, y1: f32, x2: f32, y2: f32, stroke
         MARK_WHITE,
     );
     draw_filled_triangle(canvas, (x2, y2), left, right, halo, MARK_WHITE);
-    // Primary red pass
-    draw_capsule(canvas, x1, y1, base_x, base_y, stroke * 0.5, MARK_RED);
-    draw_filled_triangle(canvas, (x2, y2), left, right, 0.0, MARK_RED);
+    // Primary accent pass
+    draw_capsule(canvas, x1, y1, base_x, base_y, stroke * 0.5, MARK_ACCENT);
+    draw_filled_triangle(canvas, (x2, y2), left, right, 0.0, MARK_ACCENT);
 }
 
 fn draw_pin_pointer(canvas: &mut RgbaImage, px: f32, py: f32, badge_r: f32, halo: f32) {
@@ -475,7 +475,7 @@ fn draw_pin_pointer(canvas: &mut RgbaImage, px: f32, py: f32, badge_r: f32, halo
     let left = (px - badge_r * 0.52, cy + badge_r * 0.35);
     let right = (px + badge_r * 0.52, cy + badge_r * 0.35);
     draw_filled_triangle(canvas, tip, left, right, halo, MARK_WHITE);
-    draw_filled_triangle(canvas, tip, left, right, 0.0, MARK_RED);
+    draw_filled_triangle(canvas, tip, left, right, 0.0, MARK_ACCENT);
 }
 
 fn draw_circle(canvas: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgba<u8>) {
@@ -500,7 +500,7 @@ fn draw_circle(canvas: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgb
 
 fn draw_badge(canvas: &mut RgbaImage, cx: f32, cy: f32, badge_r: f32, halo: f32, number: u32) {
     draw_circle(canvas, cx, cy, badge_r + halo, MARK_WHITE);
-    draw_circle(canvas, cx, cy, badge_r, MARK_RED);
+    draw_circle(canvas, cx, cy, badge_r, MARK_ACCENT);
 
     let digits = number.to_string();
     let count = digits.len() as f32;
@@ -702,18 +702,21 @@ mod tests {
         assert_eq!((baked.baked_width, baked.baked_height), (600, 400));
 
         let decoded = image::load_from_memory(&baked.png).unwrap().to_rgba8();
-        // Verify red stroke pixels and white halo pixels exist on the dark background.
-        let mut red_count = 0usize;
+        // Verify purple accent stroke pixels and white halo pixels exist on the dark background.
+        let mut accent_count = 0usize;
         let mut white_count = 0usize;
         for px in decoded.pixels() {
-            if px[0] > 230 && px[1] < 90 && px[2] < 90 {
-                red_count += 1;
+            if px[0] > 150 && px[1] < 110 && px[2] > 190 {
+                accent_count += 1;
             }
             if px[0] > 230 && px[1] > 230 && px[2] > 230 {
                 white_count += 1;
             }
         }
-        assert!(red_count > 500, "expected red mark pixels, got {red_count}");
+        assert!(
+            accent_count > 500,
+            "expected purple accent mark pixels, got {accent_count}"
+        );
         assert!(
             white_count > 200,
             "expected white halo/digit pixels, got {white_count}"
