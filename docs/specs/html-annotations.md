@@ -72,8 +72,8 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 - **桌面端**：继续使用 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（无 `allow-same-origin`、`allow-top-navigation`、`allow-popups`、`allow-forms`、`allow-modals`），继续使用离线 CSP（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; ...`）。
 - **iOS 端**：
   - `.html` 附件与全屏内联 HTML（`WideBlockViewer`）：继续使用 `.nonPersistent()` `WKWebView` + 离线 CSP + `baseURL: nil`（opaque origin）。
-  - 消息流内联 ```` ```html preview ```` 卡片：内联卡片保持紧凑只读浏览，右上角显示「标注（N）」角标与按钮，点击即打开全屏 `WideBlockViewer`（全功能四段工具栏 + 原生 `.popover`），退出后角标与高亮立即同步回消息流卡片（避免在嵌套 `WKWebView` + `iframe` 里与外层消息滚动手势打架）。
-- **标注编辑器在宿主渲染（Host-Rendered Popover）**：输入批注的浮窗（桌面端 macOS 毛玻璃气泡 / iOS 端原生 `.popover`）**严格渲染在沙箱外部的宿主视图树中**。沙箱内只上报高亮锚点矩形（相对于 iframe/WebView 视口的 `{ x, y, width, height }`），由宿主计算避让摆放并承载输入框。作者 HTML 的 CSS/JS 永远看不到、也无法伪造批注输入框。
+  - 消息流内联 ```` ```html preview ```` 卡片：内联卡片保持紧凑只读浏览，顶栏显示「标注」图标按钮与紫色数量角标（`N`），点击即以「元素」模式直接打开全屏 `WideBlockViewer`（全功能四段 Liquid Glass 工具栏 + 键盘上方悬浮 Liquid Glass 输入卡），退出后角标立即同步回消息流卡片（避免在嵌套 `WKWebView` + `iframe` 里与外层消息滚动手势打架）。
+- **标注编辑器在宿主渲染（Host-Rendered Editor）**：输入批注的浮窗（桌面端 macOS 毛玻璃气泡 / iOS 端键盘上方悬浮 Monochrome Liquid Glass 输入卡）**严格渲染在沙箱外部的宿主视图树中**。沙箱内只上报高亮锚点矩形与文档坐标，由宿主计算避让摆放或平滑滚动避让并承载输入框。作者 HTML 的 CSS/JS 永远看不到、也无法伪造批注输入框。
 
 ### 3.2 抗作者脚本篡改的注入层
 
@@ -81,7 +81,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 
 1. **闭包快照原生 API**：在作者脚本运行前，于 IIFE 私有闭包中捕获 `window.parent.postMessage`（iOS 为 `window.webkit.messageHandlers.ahHtmlAnnotate.postMessage`）、`Element.prototype.attachShadow`、`document.elementsFromPoint`、`window.getSelection`、`Range`、`NodeFilter`、`TreeWalker`、`DOMRect`、`MutationObserver` 等引用，防止作者脚本 monkey-patch 破坏桥接或伪造消息。
 2. **每渲染随机 `nonce` 鉴权**：沿用现有 `createSandboxNonce()`，宿主只接收携带精确 `nonce` 且 `event.source === iframe.contentWindow` 的消息；沙箱内也只处理宿主发来且携带同一 `nonce` 的控制指令（`set-tool` / `sync-annotations` / `focus-annotation` / `clear-draft` / `set-theme`）。
-3. **Closed ShadowRoot 视觉覆盖层**：所有悬停框、区域虚线框、元素高亮边框、①②③ 编号徽章均挂载在附加于 `document.documentElement` 下的一个 `<ah-annotator-root>` 的 **closed ShadowRoot**（`mode: "closed"`）内，使用 `position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;`（仅徽章本身在标注态或点击查看时 `pointer-events: auto`）：
+3. **Closed ShadowRoot 视觉覆盖层**：所有悬停框、区域虚线框、元素高亮边框、①②③ 编号徽章均挂载在附加于 `document.documentElement` 下的一个 `<ah-annotator-root>` 的 **closed ShadowRoot**（`mode: "closed"`）内，使用基于 `overlayHost` 文档原点的 `position: absolute; top: 0; left: 0; pointer-events: none; z-index: 2147483647;`（仅徽章本身 `pointer-events: auto`），确保在桌面与 iOS `WKWebView` 滚动时 1:1 锁死跟随不漂移：
    - 作者页面的 `* { margin: 0; all: unset; }` 无法污染覆盖层样式；
    - 作者脚本执行 `document.body.innerHTML = ...` 不会抹掉覆盖层；
    - 覆盖层宿主带私有 WeakSet/Symbol 标记，在 `elementsFromPoint`、区域框选和 `TreeWalker` 中被无条件排除。
@@ -514,16 +514,17 @@ user_annotations:
 
 严格遵循我们在 `v0.20.0` 刚刚打磨定型的 **iOS 26 Monochrome Liquid Glass** 视觉与交互规范：
 
-- **`.html` 附件（`AssetViews.swift`）**：
-  - 顶部增加 **`[ 预览 | 源码 ]`** 分段控件（与 Markdown 附件一致），源码态支持既有行号/划词附注，预览态进入 `SandboxedHtmlWebView` 标注画布。
-  - 底部悬浮 **Monochrome Liquid Glass Dock**：`[ 浏览 | 选元素 | 框选 | 划字 ]`（图标 + 短文字，`.fixedSize(horizontal: true, vertical: false)` 永不出现 `...` 截断）。
+- **`.html` 附件（`AssetViews.swift` + `HtmlAnnotationViews.swift`）**：
+  - 顶部增加 **`[ 预览 | 源码 ]`** 分段控件（与 Markdown 附件一致），源码态支持既有行号/划词附注，预览态进入 `HtmlAnnotationWorkspaceView` 标注画布；全端标注色统一为系统紫（`#AF52DE` / `#BF5AF2` / `Color.purple`）。
+  - 底部悬浮 **Monochrome Liquid Glass Dock**：`[ 浏览 | 元素 | 框选 | 划字 ]`（图标 + 短文字，`.fixedSize(horizontal: true, vertical: false)` 永不出现 `...` 截断）；`WKWebView.scrollView` 预留底部 `contentInset` 防止页面底端内容被悬浮坞遮挡。
+  - **宿主悬浮 Liquid Glass 输入卡 + 自动滚动避让**：选中目标或点击已有徽章/已标注元素后，底部工具栏切换为贴键盘上方悬浮的 **Monochrome Liquid Glass 输入卡**（`.glassEffect(.regular, in: .rect(cornerRadius: 22))`，四边对称圆角，避免 iOS 26/27 `.popover` 箭头压扁圆角与键盘裁切）；宿主监听 `UIResponder.keyboardWillChangeFrameNotification` 动态扩展 `scrollView.contentInset.bottom` 并将目标元素平滑滚到卡片上方的无遮挡可视区，编辑期间仍允许自由滚动查看上下文。
   - **各工具触控手势设计**：
     - `浏览`：`scrollView.isScrollEnabled = true`，页面原生点击/滚动 100% 保留。
-    - `选元素`：`scrollView.isScrollEnabled = true`（允许滚动找元素），**单指轻点**即命中目标元素高亮并落标 `①`，立即在徽章旁弹出 iOS 原生 `.popover`（`20/18pt` 同心圆角留白），弹出期间自动隐藏底部 Dock 防遮挡。
-    - `框选`：临时设 `scrollView.isScrollEnabled = false`，**单指拖曳**即可流畅画虚线框（双指仍可平移/缩放页面），松手即弹出原生 `.popover`；切回其他工具立即恢复单指滚动。
-    - `划字`：`scrollView.isScrollEnabled = true`，激活 `user-select: text !important` + `selectstart` 捕获拦截；用户长按唤起 iOS 原生选字放大镜与手柄，选定后通过自定义 `UIMenuController` / `WKWebView` `editMenu` 菜单项 **「添加附注」**（复用 `WebMarkdownView` 既有 `choose` 菜单模式）或松手悬浮操作条触发 `.popover`。
-- **内联 ```` ```html preview ```` 块（`WebPage.swift` + `render.js` + `WideBlockViewer.swift`）**：
-  - 消息流内联卡片的顶栏显示「标注」按钮及紫色数字角标（`N`）；点按即拉起全屏 `WideBlockViewer(.html(title, source, blockIndex, allowsAnnotations))`，在全屏 `SandboxedHtmlWebView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与原生 `.popover`；关闭全屏返回消息流，内联卡片角标与底部附注汇总自动更新。
+    - `元素`：`scrollView.isScrollEnabled = true`（允许滚动找元素），**单指轻点**（通过 `touchstart`/`touchend` 直接拾取，兼容 Mobile WebKit 非交互节点）命中目标元素高亮并弹出底部输入卡；再次轻点已标注元素或点按 `①②③` 徽章（44pt 触控热区 + `touchend` 直连）直接重开该条编辑/删除卡。
+    - `框选`：临时锁滚动（禁用 `isScrollEnabled` 与 `panGestureRecognizer`）并启用 `.interactiveDismissDisabled`，**单指拖曳**即可流畅画虚线框，松手即弹出底部输入卡；编辑态或切回其他工具立即恢复滚动。
+    - `划字`：`scrollView.isScrollEnabled = true`，激活 `user-select: text !important` + `selectstart` 捕获拦截并监听 `selectionchange` 同步 `hasTextSelection`；用户长按唤起 iOS 原生选字放大镜与手柄，选定后通过自定义 `AnnotatableHtmlWKWebView.buildMenu` 菜单项 **「添加附注」** 触发底部输入卡并自动清空选区。
+- **内联 ```` ```html preview ```` 块（`WebMarkdownView.swift` + `WebPage.swift` + `render.js` + `WideBlockViewer.swift`）**：
+  - 消息流内联卡片顶栏显示「标注」图标按钮及实时紫色数量角标（`N`）；点按「标注」图标以「元素」模式直接拉起全屏 `WideBlockViewer`（点「展开」仍默认「浏览」模式），在全屏 `HtmlAnnotationWorkspaceView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与底部输入卡；关闭全屏返回消息流，内联卡片角标与底部「附注」列表（含每行一键删除图标与左滑删除）自动更新。
 
 ### 7.3 底部「附注」汇总抽屉与历史只读回放
 
@@ -565,12 +566,12 @@ user_annotations:
   - 底部「附注」抽屉联动聚焦 + 历史窗口只读回放 + 本地草稿恢复。
 
 ### P4：iOS 端全表面集成（附件查看器 + 全屏内联阅读器 + 历史）
-- **文件**：`ios/AskHuman/Views/Markdown/WideBlockViewer.swift`（`SandboxedHtmlWebView`）、`ios/AskHuman/Views/Attachments/AssetViews.swift`、`ios/AskHuman/Views/Markdown/WebPage.swift`、`ios/AskHuman/Resources/WebMarkdown/render.js`、`ios/AskHuman/Models/AnswerComposer.swift`、`ios/AskHuman/Views/History/`
+- **文件**：`ios/AskHuman/Views/Attachments/HtmlAnnotationViews.swift`、`ios/AskHuman/Views/Markdown/WideBlockViewer.swift`、`ios/AskHuman/Views/Attachments/AssetViews.swift`、`ios/AskHuman/Views/Markdown/WebMarkdownView.swift`、`ios/AskHuman/Views/Markdown/WebPage.swift`、`ios/AskHuman/Resources/WebMarkdown/render.js`、`ios/AskHuman/Views/Request/AnnotationListSheet.swift`、`ios/Packages/AskHumanKit/Sources/AHCore/AnswerComposer.swift`、`ios/AskHuman/Views/History/HistoryDetailScreen.swift`
 - **内容**：
-  - 复用 P2 同源 `annotator.js` 通过 `WKUserScript(.atDocumentStart)` + `WKScriptMessageHandler` 注入 `SandboxedHtmlWebView`；
-  - `.html` 附件 `预览 | 源码` 切换 + Monochrome Liquid Glass Dock（`浏览 | 选元素 | 框选 | 划字`）+ 原生 `.popover` + `框选` 模式自动锁滚动 + `划字` 原生选区菜单「添加附注」；
-  - 内联 ```` ```html preview ```` 卡片角标与全屏 `WideBlockViewer` 标注同步 + 历史只读回放；
-  - 真机/模拟器（含 `user-select: none` 页面与 Canvas/SVG 原型）端到端验收。
+  - 复用 P2 同源 `annotator.js` 注入 `AnnotatableHtmlWKWebView`（nonce 鉴权 `WKScriptMessageHandler` + 同步 `CustomEvent` 宿主命令派发）；
+  - `.html` 附件 `预览 | 源码` 切换 + Monochrome Liquid Glass Dock（`浏览 | 元素 | 框选 | 划字`）+ 键盘上方悬浮 Liquid Glass 输入卡与自动滚动避让 + `框选` 自动锁滚动与禁下拉关闭 + `划字` 原生选区菜单「添加附注」；
+  - 内联 ```` ```html preview ```` 卡片「标注」按钮与实时紫色角标 + 全屏 `WideBlockViewer` 标注同步 + 附注列表一键删除 + 历史只读回放；
+  - iPhone Duo 模拟器与真机（含 `user-select: none` 页面、`<canvas>` 框选、端到端 MQTT 回传）全链路验收通过。
 
 ### 验证矩阵
 1. **自动化单测**：
