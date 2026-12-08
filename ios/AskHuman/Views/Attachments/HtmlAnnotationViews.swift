@@ -64,7 +64,7 @@ enum HtmlSandboxEvent {
 }
 
 /// Interactive HTML annotation workspace combining an offline sandboxed WKWebView, monochrome iOS 26
-/// Liquid Glass dock, and host-rendered native `.popover` note editor (spec `html-annotations` §7.2).
+/// Liquid Glass dock, and host-rendered keyboard-docked Liquid Glass note card with auto-scroll avoidance.
 struct HtmlAnnotationWorkspaceView: View {
     let source: String
     let target: AttachmentAnnotationTarget
@@ -76,6 +76,7 @@ struct HtmlAnnotationWorkspaceView: View {
     @State private var tool: HtmlAnnotationTool
     @State private var editor: EditorState?
     @State private var hintBanner: (code: String, fallback: HtmlSandboxEvent.TextFallback?)?
+    @State private var cardHeight: CGFloat = 132
 
     init(
         source: String,
@@ -102,6 +103,14 @@ struct HtmlAnnotationWorkspaceView: View {
         let viewport: HtmlViewport?
         var note: String
         let anchor: HtmlAnchorRect
+
+        var docRect: HtmlRect? {
+            switch payload {
+            case let .element(_, _, _, bbox): return bbox
+            case let .area(bbox, _, _, _): return bbox
+            case let .text(_, _, _, _, _, bbox): return bbox
+            }
+        }
     }
 
     private var entries: [HtmlAnnotationEntry] {
@@ -133,49 +142,23 @@ struct HtmlAnnotationWorkspaceView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    AnnotatableHtmlWebView(
-                        source: source,
-                        enableAnnotator: isEditable || !entries.isEmpty,
-                        tool: isEditable ? tool : .browse,
-                        readonly: !isEditable,
-                        entries: entries,
-                        activeNumber: activeNumber,
-                        draft: draftHighlight,
-                        onEvent: handleEvent
-                    )
-                    .ignoresSafeArea(.container, edges: .bottom)
-
-                    Color.clear
-                        .allowsHitTesting(false)
-                        .popover(
-                            item: $editor,
-                            attachmentAnchor: .rect(.rect(popoverAnchorRect(in: geo.size)))
-                        ) { current in
-                            HtmlAnnotationNotePopover(
-                                number: current.number,
-                                payload: current.payload,
-                                initialNote: current.note,
-                                readonly: !isEditable,
-                                isExisting: !current.isNew,
-                                onSave: { savedText in
-                                    saveEditor(current, text: savedText)
-                                },
-                                onDelete: {
-                                    if !current.isNew {
-                                        composer?.removeHtmlAnnotation(for: target, number: current.number)
-                                    }
-                                    editor = nil
-                                },
-                                onCancel: {
-                                    editor = nil
-                                }
-                            )
-                            .presentationCompactAdaptation(.popover)
-                        }
-                }
-            }
+            AnnotatableHtmlWebView(
+                source: source,
+                enableAnnotator: isEditable || !entries.isEmpty,
+                tool: isEditable ? tool : .browse,
+                readonly: !isEditable,
+                isEditing: editor != nil,
+                entries: entries,
+                activeNumber: activeNumber,
+                draft: draftHighlight,
+                cardHeight: editor != nil ? cardHeight : 0,
+                revealTarget: editor.flatMap { ed in
+                    ed.docRect.map { RevealRequest(id: ed.id, docRect: $0) }
+                },
+                onEvent: handleEvent
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
 
             if let hint = hintBanner, isEditable {
                 VStack {
@@ -187,7 +170,35 @@ struct HtmlAnnotationWorkspaceView: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if isEditable && editor == nil {
+            if let current = editor {
+                HtmlAnnotationNoteCard(
+                    number: current.number,
+                    payload: current.payload,
+                    initialNote: current.note,
+                    readonly: !isEditable,
+                    isExisting: !current.isNew,
+                    onSave: { savedText in
+                        saveEditor(current, text: savedText)
+                    },
+                    onDelete: {
+                        if !current.isNew {
+                            composer?.removeHtmlAnnotation(for: target, number: current.number)
+                        }
+                        editor = nil
+                    },
+                    onCancel: {
+                        editor = nil
+                    }
+                )
+                .id(current.id)
+                .frame(maxWidth: 420)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    if h > 40 { cardHeight = h }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isEditable {
                 HtmlAnnotationDock(tool: $tool)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
@@ -195,26 +206,8 @@ struct HtmlAnnotationWorkspaceView: View {
             }
         }
         .interactiveDismissDisabled(isEditable && (tool == .area || editor != nil))
-        .animation(.snappy(duration: 0.22), value: editor == nil)
+        .animation(.snappy(duration: 0.24), value: editor?.id)
         .animation(.snappy(duration: 0.2), value: hintBanner?.code)
-    }
-
-    private func popoverAnchorRect(in size: CGSize) -> CGRect {
-        guard let current = editor, size.width > 1, size.height > 1 else {
-            return CGRect(x: max(16, size.width / 2), y: max(16, size.height / 2), width: 1, height: 1)
-        }
-        // Anchor to a compact 24x24 badge point (like ImageAnnotationOverlayView) so UIKit can
-        // place the popover beside wide elements with full vertical height above the keyboard.
-        let anchor = current.anchor
-        let rawX: CGFloat
-        if case .text = current.payload {
-            rawX = anchor.left + anchor.width
-        } else {
-            rawX = anchor.left
-        }
-        let cx = min(max(rawX, 20), max(20, size.width - 20))
-        let cy = min(max(anchor.top, 20), max(20, size.height - 20))
-        return CGRect(x: cx - 12, y: cy - 12, width: 24, height: 24)
     }
 
     @ViewBuilder
@@ -389,8 +382,9 @@ private struct HtmlAnnotationDock: View {
     }
 }
 
-/// Compact native popover anchored directly to a tapped/picked HTML annotation rect.
-private struct HtmlAnnotationNotePopover: View {
+/// Floating monochrome Liquid Glass note card docked above the keyboard so corners stay symmetrical
+/// and the selected element remains clearly visible above the card via automatic scroll avoidance.
+private struct HtmlAnnotationNoteCard: View {
     let number: Int
     let payload: HtmlAnnotationKind
     let readonly: Bool
@@ -454,16 +448,17 @@ private struct HtmlAnnotationNotePopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Text("\(number)")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 22, height: 22)
                     .background(Color.purple, in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: titleText)
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let subtitleText, !subtitleText.isEmpty {
                         Text(verbatim: subtitleText)
@@ -473,13 +468,25 @@ private struct HtmlAnnotationNotePopover: View {
                     }
                 }
                 Spacer(minLength: 4)
+                if readonly {
+                    Button {
+                        onCancel()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("html-note-cancel")
+                }
             }
 
             if readonly {
                 if !text.isEmpty {
                     Text(verbatim: text)
-                        .font(.body)
+                        .font(.subheadline)
                         .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(String(localized: "html.annotate.noNote", defaultValue: "No note (marked on page)"))
                         .font(.footnote)
@@ -497,12 +504,12 @@ private struct HtmlAnnotationNotePopover: View {
                 .font(.subheadline)
                 .lineLimit(1...4)
                 .focused($focused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .accessibilityIdentifier("html-note-field")
 
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     if isExisting {
                         Button(String(localized: "Delete"), role: .destructive) {
                             onDelete()
@@ -530,16 +537,31 @@ private struct HtmlAnnotationNotePopover: View {
                     .disabled(!canSave)
                     .accessibilityIdentifier("html-note-save")
                 }
-                .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(width: 296)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .modifier(HtmlDockCardSurface())
         .onAppear {
             if !readonly {
                 focused = true
             }
+        }
+    }
+}
+
+private struct HtmlDockCardSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: 22))
+        } else {
+            content
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.20), radius: 14, y: 4)
         }
     }
 }
@@ -563,15 +585,23 @@ final class AnnotatableHtmlWKWebView: WKWebView {
     }
 }
 
+struct RevealRequest: Equatable {
+    let id: UUID
+    let docRect: HtmlRect
+}
+
 /// Ephemeral, opaque-origin offline `WKWebView` with optional nonce-authenticated HTML annotator bridge.
 struct AnnotatableHtmlWebView: UIViewRepresentable {
     let source: String
     let enableAnnotator: Bool
     let tool: HtmlAnnotationTool
     let readonly: Bool
+    let isEditing: Bool
     let entries: [HtmlAnnotationEntry]
     let activeNumber: Int?
     let draft: (kind: String, bbox: HtmlRect)?
+    let cardHeight: CGFloat
+    let revealTarget: RevealRequest?
     let onEvent: (HtmlSandboxEvent) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -628,13 +658,15 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         if !textMenuAllowed {
             view.hasTextSelection = false
         }
-        let blockScroll = enableAnnotator && !readonly && tool == .area
+        let blockScroll = enableAnnotator && !readonly && tool == .area && !isEditing
         view.scrollView.isScrollEnabled = !blockScroll
         view.scrollView.panGestureRecognizer.isEnabled = !blockScroll
-        let bottomInset: CGFloat = (enableAnnotator && !readonly) ? 80 : 0
-        if view.scrollView.contentInset.bottom != bottomInset {
-            view.scrollView.contentInset.bottom = bottomInset
-            view.scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
+        coord.dockInset = (enableAnnotator && !readonly) ? 80 : 0
+        coord.cardHeight = isEditing ? cardHeight : 0
+        coord.pendingReveal = revealTarget
+        coord.updateInsetsAndReveal(forceReveal: revealTarget != nil && coord.lastRevealedId != revealTarget?.id)
+        if revealTarget == nil {
+            coord.lastRevealedId = nil
         }
 
         let dark = colorScheme == .dark
@@ -659,6 +691,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: AnnotatableHtmlWKWebView, coordinator: Coordinator) {
+        coordinator.stopKeyboardObservers()
         view.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
         view.navigationDelegate = nil
         coordinator.webView = nil
@@ -730,10 +763,115 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         var pendingEntries: [HtmlAnnotationEntry] = []
         var pendingActiveNumber: Int?
         var pendingDraft: (kind: String, bbox: HtmlRect)?
+        var dockInset: CGFloat = 0
+        var cardHeight: CGFloat = 0
+        var keyboardOverlap: CGFloat = 0
+        var pendingReveal: RevealRequest?
+        var lastRevealedId: UUID?
+        private var keyboardObservers: [NSObjectProtocol] = []
 
         init(openURL: OpenURLAction, onEvent: @escaping (HtmlSandboxEvent) -> Void) {
             self.openURL = openURL
             self.onEvent = onEvent
+            super.init()
+            startKeyboardObservers()
+        }
+
+        private func startKeyboardObservers() {
+            let center = NotificationCenter.default
+            let changeObs = center.addObserver(
+                forName: UIResponder.keyboardWillChangeFrameNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                Task { @MainActor [weak self] in
+                    self?.handleKeyboardFrame(endFrame)
+                }
+            }
+            let hideObs = center.addObserver(
+                forName: UIResponder.keyboardWillHideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleKeyboardFrame(nil)
+                }
+            }
+            keyboardObservers = [changeObs, hideObs]
+        }
+
+        func stopKeyboardObservers() {
+            for obs in keyboardObservers {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            keyboardObservers.removeAll()
+        }
+
+        private func handleKeyboardFrame(_ screenFrame: CGRect?) {
+            guard let webView else { return }
+            let newOverlap: CGFloat
+            if let screenFrame, let window = webView.window {
+                let kbInWindow = window.convert(screenFrame, from: nil)
+                let webFrameInWindow = webView.convert(webView.bounds, to: window)
+                newOverlap = max(0, webFrameInWindow.maxY - kbInWindow.minY)
+            } else {
+                newOverlap = 0
+            }
+            if abs(newOverlap - keyboardOverlap) > 1 {
+                keyboardOverlap = newOverlap
+                updateInsetsAndReveal(forceReveal: pendingReveal != nil)
+            }
+        }
+
+        func updateInsetsAndReveal(forceReveal: Bool) {
+            guard let webView else { return }
+            let scroll = webView.scrollView
+            let effectiveBottom: CGFloat = cardHeight > 0
+                ? (keyboardOverlap + cardHeight + 36)
+                : dockInset
+            if abs(scroll.contentInset.bottom - effectiveBottom) > 0.5 {
+                scroll.contentInset.bottom = effectiveBottom
+                scroll.verticalScrollIndicatorInsets.bottom = effectiveBottom
+                scroll.layoutIfNeeded()
+            }
+            guard forceReveal, isReady, let reveal = pendingReveal else { return }
+            lastRevealedId = reveal.id
+            let clearHeight = max(64, webView.bounds.height - keyboardOverlap - cardHeight - 20)
+            scrollDocRectIntoClearArea(reveal, clearHeight: clearHeight, effectiveBottomInset: effectiveBottom, in: webView)
+        }
+
+        private func scrollDocRectIntoClearArea(
+            _ reveal: RevealRequest,
+            clearHeight: CGFloat,
+            effectiveBottomInset: CGFloat,
+            in webView: WKWebView
+        ) {
+            let scroll = webView.scrollView
+            let topInset = scroll.adjustedContentInset.top
+            let bottomInset = max(scroll.adjustedContentInset.bottom, effectiveBottomInset)
+            let minOffset = -topInset
+            let contentH = max(scroll.contentSize.height, CGFloat(reveal.docRect.y + reveal.docRect.h) + 24)
+            let maxOffset = max(minOffset, contentH + bottomInset - scroll.bounds.height)
+            let rectTop = CGFloat(reveal.docRect.y)
+            let rectHeight = CGFloat(reveal.docRect.h)
+            let rectBottom = rectTop + rectHeight
+            let visibleTop = scroll.contentOffset.y + topInset
+            let visibleBottom = visibleTop + clearHeight
+            let margin: CGFloat = 10
+            guard rectTop < visibleTop + margin || rectBottom > visibleBottom - margin else { return }
+
+            let desiredTop: CGFloat
+            if rectHeight <= clearHeight - margin * 2 {
+                // Keep the selected element comfortably centered in the unobstructed area above the note card.
+                desiredTop = rectTop - max(margin, (clearHeight - rectHeight) * 0.45)
+            } else {
+                desiredTop = rectTop - margin
+            }
+            let targetY = min(maxOffset, max(minOffset, desiredTop - topInset))
+            if abs(scroll.contentOffset.y - targetY) > 1 {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: targetY), animated: true)
+            }
         }
 
         func captureSelection() {
@@ -809,6 +947,9 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             case "ah-html-ready":
                 isReady = true
                 syncIfReady()
+                if pendingReveal != nil {
+                    updateInsetsAndReveal(forceReveal: true)
+                }
                 onEvent(.ready(viewport: Self.parseViewport(dict["viewport"])))
             case "ah-html-selection-state":
                 let hasSelection = (dict["hasSelection"] as? Bool) ?? false
