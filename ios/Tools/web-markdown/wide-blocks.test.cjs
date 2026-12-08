@@ -242,17 +242,19 @@ test('a failed Mermaid draw gets the same overflow tools and resize behavior as 
   assert.ok(!block.matches('.has-bar'));
 });
 
-test('a fitting Mermaid diagram offers Expand without the wide toolbar', async t => {
+test('a rendered Mermaid diagram always shows the persistent header bar with source, expand, and copy', async t => {
   const { root, render, window, resize } = page(t);
   window.mermaid = { initialize() {}, render: async () => ({ svg: '<svg viewBox="0 0 120 100"></svg>' }) };
   render('```mermaid\ngraph LR; A-->B\n```');
   window.document.querySelector('script[src="mermaid.min.js"]').onload();
   await new Promise(resolve => setImmediate(resolve));
   const block = root.querySelector('.mermaid-rendered');
-  assert.ok(!block.matches('.has-bar'));
+  assert.ok(block.matches('.has-bar'));
   assert.equal(window.getComputedStyle(block.querySelector('.blk-bar')).display, 'flex');
-  assert.equal(window.getComputedStyle(block.querySelector('.blk-bar span')).display, 'none');
+  assert.equal(block.querySelector('.blk-bar > span').textContent, 'Mermaid');
+  assert.equal(block.querySelector('[aria-label="Show Mermaid source"]').getAttribute('aria-pressed'), 'false');
   assert.ok(block.querySelector('[aria-label="Expand"]'));
+  assert.ok(block.querySelector('.blk-bar [aria-label="Copy"]'));
   resize(80);
   assert.ok(block.matches('.has-bar'));
 });
