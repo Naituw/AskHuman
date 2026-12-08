@@ -365,21 +365,35 @@ defineExpose({ focusAnnotation, closeEditor });
 
 <template>
   <div class="html-ann-surface">
-    <div v-if="annotatable && !readonly" class="html-ann-toolbar" role="toolbar" :aria-label="t('popup.htmlAnnotate.toolbar')">
-      <div class="html-ann-segmented" role="radiogroup">
-        <button
-          v-for="item in tools"
-          :key="item.id"
-          type="button"
-          class="html-ann-seg-btn"
-          :class="{ active: tool === item.id }"
-          role="radio"
-          :aria-checked="tool === item.id"
-          :title="`${t(`popup.htmlAnnotate.tool.${item.id}`)} (${item.keyHint})`"
-          @click="emit('update:tool', item.id)"
-        >
-          {{ t(`popup.htmlAnnotate.tool.${item.id}`) }}
-        </button>
+    <div v-if="annotatable && !readonly" class="attachment-image-controls html-ann-controls" role="toolbar" :aria-label="t('popup.htmlAnnotate.toolbar')">
+      <div class="img-an-controls">
+        <div class="img-segmented img-an-segmented" role="group" :aria-label="t('popup.htmlAnnotate.toolbar')">
+          <button
+            v-for="item in tools"
+            :key="item.id"
+            type="button"
+            class="img-seg-btn img-an-tool-btn html-an-tool-btn"
+            :class="{ active: tool === item.id, 'is-html-markup': item.id !== 'browse' }"
+            :aria-pressed="tool === item.id"
+            :title="`${t(`popup.htmlAnnotate.tool.${item.id}`)} (${item.keyHint})`"
+            @click="emit('update:tool', item.id)"
+          >
+            <svg v-if="item.id === 'browse'" class="img-an-tool-ico" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.2 2.4v10.2l2.8-2.6 1.9 3.6 1.5-.8-1.9-3.6h3.5L4.2 2.4Z" />
+            </svg>
+            <svg v-else-if="item.id === 'element'" class="img-an-tool-ico" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 5.5V4a1 1 0 0 1 1-1H6M10 3h1.5a1 1 0 0 1 1 1v1.5M12.5 10v1.5a1 1 0 0 1-1 1H10M6 12.5H4.5a1 1 0 0 1-1-1V10" />
+              <circle cx="8" cy="8" r="1.6" />
+            </svg>
+            <svg v-else-if="item.id === 'area'" class="img-an-tool-ico" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2.4 2" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="11" height="9" rx="1.8" />
+            </svg>
+            <svg v-else class="img-an-tool-ico" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 3h4M8 3v10M6 13h4" />
+            </svg>
+            <span class="img-an-tool-label">{{ t(`popup.htmlAnnotate.tool.${item.id}`) }}</span>
+          </button>
+        </div>
       </div>
       <span v-if="entries.length > 0" class="html-ann-count-badge">{{ entries.length }}</span>
     </div>
@@ -432,11 +446,11 @@ defineExpose({ focusAnnotation, closeEditor });
         @annotator-event="onAnnotatorEvent"
       />
 
-      <!-- Host-rendered frosted glass popover strictly outside the sandboxed iframe -->
+      <!-- Host-rendered frosted glass popover matching ImageAnnotationOverlay & doc-an-editor -->
       <div
         v-if="editor && editorSummary"
         ref="popoverEl"
-        class="html-ann-popover"
+        class="img-an-popover html-ann-popover"
         role="dialog"
         :aria-label="t('popup.annotations.dialog')"
         :style="popoverPos ? { left: `${popoverPos.x}px`, top: `${popoverPos.y}px` } : { opacity: 0, pointerEvents: 'none' }"
@@ -463,32 +477,33 @@ defineExpose({ focusAnnotation, closeEditor });
           <textarea
             ref="noteInputEl"
             v-model="editor.noteDraft"
-            class="html-ann-pop-input"
+            class="img-an-popover-input"
             rows="2"
             :maxlength="MAX_ATTACHMENT_NOTE_CHARS"
             :placeholder="noteRequired ? t('popup.annotations.placeholder') : t('popup.htmlAnnotate.optionalPlaceholder')"
             @keydown="onEditorKeydown"
           ></textarea>
-          <div class="html-ann-pop-actions">
+          <div class="img-an-popover-foot">
             <button
               v-if="editor.mode === 'edit'"
               type="button"
-              class="html-ann-btn-danger"
+              class="img-an-popover-delete"
               @click="deleteEditor"
             >
               {{ t("popup.annotations.delete") }}
             </button>
-            <span class="html-ann-pop-spacer"></span>
-            <button type="button" class="html-ann-btn" @click="closeEditor">
+            <span class="img-an-popover-spacer"></span>
+            <button type="button" class="img-an-popover-cancel" @click="closeEditor">
               {{ t("popup.annotations.cancel") }}
             </button>
             <button
               type="button"
-              class="html-ann-btn-primary"
+              class="img-an-popover-save html-ann-save"
               :disabled="!canSaveEditor"
               @click="saveEditor"
             >
-              {{ t("popup.annotations.save") }}
+              <span>{{ t("popup.annotations.save") }}</span>
+              <kbd class="img-an-save-kbd">↵</kbd>
             </button>
           </div>
         </template>
@@ -506,62 +521,27 @@ defineExpose({ focusAnnotation, closeEditor });
   position: relative;
 }
 
-.html-ann-toolbar {
-  display: flex;
-  align-items: center;
+.html-ann-controls {
   justify-content: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.16));
-  background: var(--surface-secondary, rgba(128, 128, 128, 0.06));
-  flex: 0 0 auto;
 }
 
-.html-ann-segmented {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(128, 128, 128, 0.14);
-  gap: 2px;
+.html-ann-controls:has(.html-ann-count-badge) {
+  justify-content: space-between;
 }
 
-.html-ann-seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-secondary, inherit);
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
-}
-
-.html-ann-seg-btn:hover {
-  color: var(--text-primary, inherit);
-}
-
-.html-ann-seg-btn.active {
-  background: var(--surface-elevated, #ffffff);
-  color: var(--text-primary, #1d1d1f);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
-}
-
-:global([data-theme="dark"]) .html-ann-seg-btn.active {
-  background: rgba(255, 255, 255, 0.16);
-  color: rgba(255, 255, 255, 0.96);
+.html-ann-controls .html-an-tool-btn.is-html-markup[aria-pressed="true"] .img-an-tool-ico {
+  color: var(--accent-annotation);
 }
 
 .html-ann-count-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: 19px;
+  height: 19px;
   padding: 0 6px;
   border-radius: 999px;
-  background: #ff3b30;
+  background: var(--accent-annotation);
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -572,11 +552,11 @@ defineExpose({ focusAnnotation, closeEditor });
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 6px 12px;
   font-size: 12px;
-  background: rgba(255, 59, 48, 0.08);
-  border-bottom: 1px solid rgba(255, 59, 48, 0.22);
-  color: var(--text-primary, inherit);
+  background: color-mix(in srgb, var(--accent-annotation) 10%, transparent);
+  border-bottom: var(--hairline) solid color-mix(in srgb, var(--accent-annotation) 28%, transparent);
+  color: var(--text-primary);
 }
 
 .html-ann-hint-text {
@@ -584,14 +564,18 @@ defineExpose({ focusAnnotation, closeEditor });
 }
 
 .html-ann-hint-action {
-  border: 1px solid rgba(255, 59, 48, 0.36);
+  border: var(--hairline) solid color-mix(in srgb, var(--accent-annotation) 42%, transparent);
   background: transparent;
-  color: inherit;
+  color: var(--accent-annotation);
   border-radius: 6px;
   padding: 2px 8px;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+}
+
+.html-ann-hint-action:hover {
+  background: color-mix(in srgb, var(--accent-annotation) 14%, transparent);
 }
 
 .html-ann-stage {
@@ -604,32 +588,16 @@ defineExpose({ focusAnnotation, closeEditor });
 }
 
 .html-ann-popover {
-  position: absolute;
-  z-index: 40;
   width: 304px;
   max-width: calc(100% - 20px);
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(128, 128, 128, 0.24);
-  background: var(--surface-popover, rgba(255, 255, 255, 0.92));
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-:global([data-theme="dark"]) .html-ann-popover {
-  background: rgba(34, 34, 38, 0.92);
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  z-index: 40;
 }
 
 .html-ann-pop-head {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  margin-bottom: 8px;
 }
 
 .html-ann-pop-num {
@@ -637,11 +605,11 @@ defineExpose({ focusAnnotation, closeEditor });
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: 19px;
+  height: 19px;
   padding: 0 5px;
   border-radius: 999px;
-  background: #ff3b30;
+  background: var(--accent-annotation);
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -655,6 +623,7 @@ defineExpose({ focusAnnotation, closeEditor });
 .html-ann-pop-title {
   font-size: 12.5px;
   font-weight: 600;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -662,8 +631,8 @@ defineExpose({ focusAnnotation, closeEditor });
 
 .html-ann-pop-sub {
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  opacity: 0.65;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -672,87 +641,43 @@ defineExpose({ focusAnnotation, closeEditor });
 .html-ann-pop-close {
   border: none;
   background: transparent;
-  color: inherit;
-  opacity: 0.65;
+  color: var(--text-secondary);
   cursor: pointer;
   font-size: 15px;
   line-height: 1;
   padding: 0 2px;
 }
 
-.html-ann-pop-input {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  min-height: 52px;
-  max-height: 140px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  background: rgba(128, 128, 128, 0.08);
-  color: inherit;
-  font: inherit;
-  font-size: 12.5px;
-  line-height: 1.45;
-  outline: none;
+.html-ann-pop-close:hover {
+  color: var(--text-primary);
 }
 
-.html-ann-pop-input:focus {
-  border-color: var(--accent, #007aff);
+.html-ann-popover .html-ann-save {
+  background: var(--accent-annotation);
 }
 
-.html-ann-pop-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.html-ann-popover .html-ann-save:hover:not(:disabled) {
+  background: var(--accent-annotation);
+  filter: brightness(1.08);
 }
 
-.html-ann-pop-spacer {
-  flex: 1 1 auto;
-}
-
-.html-ann-btn,
-.html-ann-btn-primary,
-.html-ann-btn-danger {
-  border: none;
-  border-radius: 7px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.html-ann-btn {
-  background: rgba(128, 128, 128, 0.14);
-  color: inherit;
-}
-
-.html-ann-btn-primary {
-  background: var(--accent, #007aff);
-  color: #fff;
-}
-
-.html-ann-btn-primary:disabled {
-  opacity: 0.45;
+.html-ann-popover .html-ann-save:disabled {
+  opacity: 0.42;
   cursor: default;
-}
-
-.html-ann-btn-danger {
-  background: transparent;
-  color: #ff3b30;
 }
 
 .html-ann-pop-readonly-note {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.45;
+  color: var(--text-primary);
   white-space: pre-wrap;
 }
 
 .html-ann-pop-readonly-empty {
   margin: 0;
   font-size: 12px;
-  opacity: 0.6;
+  color: var(--text-tertiary);
   font-style: italic;
 }
 </style>

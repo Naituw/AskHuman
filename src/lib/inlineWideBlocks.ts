@@ -13,7 +13,8 @@ export type BlockIconName =
   | "check"
   | "alert"
   | "source"
-  | "preview";
+  | "preview"
+  | "annotate";
 
 const ICON_PATHS: Record<BlockIconName, { strokeWidth?: string; markup: string }> = {
   // Lucide-style 24x24 stroke icons matching the desktop popup toolbar.
@@ -46,6 +47,10 @@ const ICON_PATHS: Record<BlockIconName, { strokeWidth?: string; markup: string }
   },
   preview: {
     markup: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  },
+  annotate: {
+    markup:
+      '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/><path d="M12 8.5v6M9 11.5h6"/>',
   },
 };
 

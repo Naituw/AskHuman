@@ -231,7 +231,7 @@ function onLocateHtmlEntry(target: Parameters<NonNullable<typeof attachmentAnnot
             tabindex="0"
             @click="onLocateHtmlEntry(group.target, entry.id)"
           >
-            <span class="an-num an-num-img">{{ entry.number }}</span>
+            <span class="an-num">{{ entry.number }}</span>
             <span class="an-row-body">
               <span class="an-row-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ excerpt(summarizeHtmlEntry(entry).title, 48) }}</span>
               <span v-if="entry.note" class="an-row-text">{{ entry.note }}</span>

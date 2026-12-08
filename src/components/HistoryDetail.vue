@@ -662,7 +662,7 @@ const thumbs = images.urls;
         </template>
         <template v-else>
           <div v-for="entry in group.entries" :key="entry.number" class="annotation" @click="openAnnotatedTarget(group.target)">
-            <span class="annotation-num annotation-num-img">{{ entry.number }}</span>
+            <span class="annotation-num">{{ entry.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
               <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>
@@ -707,7 +707,7 @@ const thumbs = images.urls;
         </template>
         <template v-else>
           <div v-for="entry in group.entries" :key="entry.number" class="annotation">
-            <span class="annotation-num annotation-num-img">{{ entry.number }}</span>
+            <span class="annotation-num">{{ entry.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
               <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>

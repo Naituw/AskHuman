@@ -595,9 +595,16 @@ function installHtmlPreview(
     annBtn.className = "blk-btn html-annotate-btn";
     annBtn.type = "button";
     annBtn.setAttribute("data-find-skip", "");
+    const badgeEl = window.document.createElement("span");
+    badgeEl.className = "blk-btn-badge";
     const updateAnnLabel = () => {
       const n = ann.countForInlineHtml(htmlBlockIndex);
-      annBtn.textContent = n > 0 ? `${t("popup.htmlAnnotate.annotate")} (${n})` : t("popup.htmlAnnotate.annotate");
+      const label = n > 0 ? `${t("popup.htmlAnnotate.annotate")} (${n})` : t("popup.htmlAnnotate.annotate");
+      setBlockButtonIcon(annBtn, "annotate", label);
+      if (n > 0) {
+        badgeEl.textContent = String(n);
+        annBtn.appendChild(badgeEl);
+      }
       annBtn.classList.toggle("has-count", n > 0);
       annBtn.hidden = ann.readonly && n === 0;
     };
