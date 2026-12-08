@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import AHCore
 import AHProtocol
 
@@ -175,8 +176,13 @@ final class AssetViewing {
             .appendingPathComponent("ah-preview", isDirectory: true)
             .appendingPathComponent(asset.assetId, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let name = asset.name.replacingOccurrences(of: "/", with: "_")
-        let target = directory.appendingPathComponent(name.isEmpty ? "file" : name)
+        var name = asset.name.replacingOccurrences(of: "/", with: "_")
+        if name.isEmpty { name = "file" }
+        if (name as NSString).pathExtension.isEmpty,
+           let ext = UTType(mimeType: asset.mime)?.preferredFilenameExtension, !ext.isEmpty {
+            name += ".\(ext)"
+        }
+        let target = directory.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: target.path) {
             try FileManager.default.copyItem(at: cached, to: target)
         }

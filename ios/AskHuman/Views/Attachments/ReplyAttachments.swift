@@ -495,6 +495,16 @@ struct ReplyImageViewer: View {
                 ToolbarItem(placement: .cancellationAction) {
                     CloseToolbarButton { dismiss() }
                 }
+                if picture != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            SharePanel.present(url)
+                        } label: {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("reply-image-share")
+                    }
+                }
             }
             .onAppear {
                 picture = UIImage(contentsOfFile: url.path)

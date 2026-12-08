@@ -232,20 +232,20 @@ struct ImageGalleryViewer: View {
     }
 
     /// What is shared is the file itself, never the preview: when the phone has only the preview, the share sheet opens once
-    /// the file has come.
-    @ViewBuilder private func shareButton(_ viewing: AssetViewing) -> some View {
-        if let file = viewing.file {
-            ShareLink(item: file)
-                .accessibilityIdentifier("gallery-share")
-        } else {
-            Button {
+    /// the file has come. Presenting through `SharePanel` avoids SwiftUI's `ShareLink` dismissing the enclosing viewer sheet
+    /// after completing an activity such as "Save Image".
+    private func shareButton(_ viewing: AssetViewing) -> some View {
+        Button {
+            if let file = viewing.file {
+                SharePanel.present(file)
+            } else {
                 sharing = viewing.asset.assetId
-            } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
             }
-            .disabled(sharing != nil || viewing.isFetchingOriginal)
-            .accessibilityIdentifier("gallery-share")
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
         }
+        .disabled(viewing.file == nil && (sharing != nil || viewing.isFetchingOriginal))
+        .accessibilityIdentifier("gallery-share")
     }
 
     /// Fetches the picture that was asked to be shared and opens the share sheet, if that is still the picture on show.

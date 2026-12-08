@@ -178,4 +178,63 @@ final class AskHumanAttachmentDropPasteUITests: XCTestCase {
         reveal(remove)
         XCTAssertTrue(remove.exists)
     }
+
+    func testShareSheetOffersSaveImageInGalleryAndReplyViewer() {
+        launch(scenario: "demo", open: "req-migration")
+
+        // 1. Received image attachment in `ImageGalleryViewer`.
+        let picture = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'asset-picture-'"))
+            .firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 15))
+        picture.tap()
+
+        let share = app.buttons["gallery-share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 15))
+        share.tap()
+
+        let saveImage = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'Save Image'"))
+            .firstMatch
+        if !saveImage.waitForExistence(timeout: 10) {
+            // Scroll the activity sheet up in case "Save Image" sits below the fold.
+            app.otherElements["ActivityListView"].firstMatch.swipeUp()
+        }
+        XCTAssertTrue(saveImage.waitForExistence(timeout: 10), "Expected 'Save Image' in gallery share sheet")
+        saveImage.tap()
+
+        // Allow Photos add-only permission if prompted on a fresh simulator.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+
+        let closeGallery = app.buttons["gallery-close"].firstMatch
+        XCTAssertTrue(closeGallery.waitForExistence(timeout: 10))
+        closeGallery.tap()
+
+        // 2. Reply image attachment in `ReplyImageViewer`.
+        let field = app.textViews["answer-text-0"]
+        reveal(field)
+        UIPasteboard.general.image = makeTestImage(color: .systemIndigo)
+        tapPasteMenu(on: field)
+        waitForRemoveButtons(1)
+
+        let replyRow = app.staticTexts
+            .matching(NSPredicate(format: "label ENDSWITH '.jpg'"))
+            .firstMatch
+        reveal(replyRow)
+        replyRow.tap()
+
+        let replyShare = app.buttons["reply-image-share"].firstMatch
+        XCTAssertTrue(replyShare.waitForExistence(timeout: 10))
+        replyShare.tap()
+
+        if !saveImage.waitForExistence(timeout: 10) {
+            app.otherElements["ActivityListView"].firstMatch.swipeUp()
+        }
+        XCTAssertTrue(saveImage.waitForExistence(timeout: 10), "Expected 'Save Image' in reply image share sheet")
+        saveImage.tap()
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(app.state == .runningForeground)
+    }
 }
