@@ -24,6 +24,7 @@ async fn explicit_dev_relay_pushes_at_once_without_accelerating_daily_requests()
             worktree: root.clone(),
             delivery: crate::development::verification::Delivery::Remote,
             relay: true,
+            local_popup: false,
             test_profile: None,
             diagnostics: None,
             build: crate::development::build::BuildInfo {
@@ -52,6 +53,68 @@ async fn explicit_dev_relay_pushes_at_once_without_accelerating_daily_requests()
     );
     tokio::time::sleep(SECOND).await;
     assert_eq!(fx.pusher.count(), 1, "the daily question keeps waiting");
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_dev_relay_waits_for_mac_idle_before_pushing() {
+    let fx = Fixture::new().await;
+    fx.host.set_alert_after(900);
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    fx.host.touch_input();
+    let (mut ask, view) = sample_ask("dev-parallel");
+    let root = std::path::PathBuf::from("/fixture/worktree");
+    Arc::make_mut(&mut ask).message.development = Some(Box::new(
+        crate::development::verification::VerificationInfo {
+            id: uuid::Uuid::new_v4().to_string(),
+            worktree: root.clone(),
+            delivery: crate::development::verification::Delivery::Local,
+            relay: true,
+            local_popup: true,
+            test_profile: None,
+            diagnostics: None,
+            build: crate::development::build::BuildInfo {
+                version: 1,
+                worktree: root.clone(),
+                binary: root.join("AskHuman"),
+                source_fingerprint: "source".into(),
+                binary_fingerprint: "binary".into(),
+                git_commit: None,
+                created_at_ms: 0,
+            },
+        },
+    ));
+    fx.gateway.deliver(DeliverRequest {
+        view,
+        sink: Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: Vec::new(),
+    });
+    tokio::time::sleep(14 * MINUTE).await;
+    assert_eq!(
+        fx.pusher.count(),
+        0,
+        "a parallel Dev popup + relay must wait for the normal Mac idle policy"
+    );
+
+    // The request is already in the phone's inbox if the user opens the app early.
+    phone.clear_queue();
+    phone.set_presence(true, true).await;
+    phone.hello().await;
+    let inbox: wire::InboxSnapshot = phone.recv_body(t::INBOX_SNAPSHOT).await;
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].id, "dev-parallel");
+
+    // Once the phone goes back to background and Mac idle reaches alertAfterSecs, the push fires.
+    phone.set_presence(true, false).await;
+    tokio::time::sleep(2 * MINUTE).await;
+    assert_eq!(
+        fx.pusher.count(),
+        1,
+        "after Mac idle exceeds alertAfterSecs, the parallel Dev relay pushes"
+    );
+    assert_eq!(fx.pusher.last().unwrap().collapse_id, "rq-dev-parallel");
 }
 
 // The iOS card's test question (docs/specs/ios-setup-experience.md §9) exists to prove the push, so

@@ -316,7 +316,7 @@ export interface DevVerificationInfo {
   id: string;
   worktree: string;
   build: DevBuildInfo;
-  delivery: "local" | "remote" | "channels";
+  delivery: "local" | "local-only" | "remote" | "channels";
   relay: boolean;
   testProfile?: string | null;
 }
@@ -336,7 +336,7 @@ export interface DevWorktreeInfo {
   enabled: boolean;
   build: DevBuildInfo | null;
   error: string | null;
-  preferences: { delivery: "local" | "remote" | "channels" };
+  preferences: { delivery: "local" | "local-only" | "remote" | "channels" };
 }
 
 export interface DevAgentSupport {

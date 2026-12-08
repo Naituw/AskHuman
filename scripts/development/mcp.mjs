@@ -14,7 +14,7 @@ const inputSchema = z.object({
   message: z.string().optional(),
   questions: z.array(question).min(1).optional(),
   files: z.array(z.string()).optional(),
-  delivery: z.enum(["local", "remote", "channels"]).optional(),
+  delivery: z.enum(["local", "local-only", "remote", "channels"]).optional(),
   resume: z.string().optional(),
 });
 
@@ -69,7 +69,7 @@ export function startMcp(root) {
       instructions: "This connection belongs only to the AskHuman development worktree. Ordinary discussion and end-of-task handoff continue through the normal AskHuman connection. For explicit verification after installing this worktree, call this connection's dev_ask tool and wait for its answer. This project-only verification exception does not transfer daily native session credentials, permissions, Stop hooks, history or todos to Dev.",
     });
     server.registerTool("dev_ask", {
-      description: `Verify the actual installed AskHuman development build at ${root}, then return the human's answer here. This tool is only for explicit development verification; ordinary discussion uses the normal AskHuman connection. Default delivery uses the formal remote relay. Resume retrieves an existing result without asking again.`,
+      description: `Verify the actual installed AskHuman development build at ${root}, then return the human's answer here. This tool is only for explicit development verification; ordinary discussion uses the normal AskHuman connection. Default delivery ("local") opens the Dev popup on this computer and attaches the formal remote relay in parallel (degrading to local popup when unavailable); use "local-only" for strictly offline popup tests, "remote" for relay-only without a local Dev popup, or "channels" for Dev's own test channels. Resume retrieves an existing result without asking again.`,
       inputSchema,
       annotations: { destructiveHint: false, openWorldHint: false },
     }, async (input, context) => {

@@ -886,8 +886,9 @@ impl Actor {
                     && (pending.approval_phone_only || !self.is_looking(phone_id))
                     && self.can_push(phone_id, now)
                 {
-                    // The development relay and a setup check (the iOS card's test question,
-                    // whose point is to prove the push) notify at once, not after the idle wait.
+                    // A development relay without a local Dev popup and a setup check (the iOS
+                    // card's test question, whose point is to prove the push) notify at once; a
+                    // parallel Dev popup + relay waits for the normal Mac idle policy.
                     let immediate = pending.approval_phone_only
                         || pending.ask.as_ref().is_some_and(|ask| {
                             ask.setup_probe
@@ -895,7 +896,7 @@ impl Actor {
                                     .message
                                     .development
                                     .as_ref()
-                                    .is_some_and(|info| info.relay)
+                                    .is_some_and(|info| info.relay && !info.local_popup)
                         })
                         || matches!(&pending.sink, Sink::Confirm(sink) if sink.immediate_notification());
                     waiting.push((

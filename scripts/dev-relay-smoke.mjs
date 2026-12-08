@@ -197,7 +197,50 @@ try {
   failSend=true;
   const failed=await frame(devHome,askTask(interaction()),v=>v.type==="final");
   assert.notEqual(failed.at(-1).exit_code,0,"send failure cannot become local success");
-  console.log("PASS: fresh project MCP ask and retained result; actual relay asks, native Stop/todo ownership, permission memory ownership, daemon-owned final failure and duplicate suppression, daily active slot preserved, cancellation and send failure");
+  failSend=false;
+  autoReply=true;
+
+  // Parallel local Dev popup + formal relay: with `localPopup: true`, the formal daemon respects
+  // `autoActivation` (active slot is "popup") and does not blast unactivated Telegram.
+  const cardsBeforeParallel=cards;
+  const parallelInfo={...interaction("local"),relay:true,localPopup:true};
+  const parallelFormal=await frame(formalHome,askTask(parallelInfo),v=>v.type==="final");
+  assert.notEqual(parallelFormal.at(-1).exit_code,0,"parallel relay with localPopup=true and active slot=popup must not fall back to unactivated Telegram");
+  assert.equal(cards,cardsBeforeParallel,"no Telegram card sent when localPopup=true and active slot=popup");
+
+  // Same `autoActivation` guarantee for parallel permission Confirm cards.
+  const parallelConfirmInfo={...interaction("local"),relay:true,localPopup:true};
+  const parallelConfirm=await frame(formalHome,{...confirmation,development:parallelConfirmInfo,memory:null},v=>v.type==="confirmFinal"||v.type==="confirmFallback");
+  assert.equal(parallelConfirm.at(-1).type,"confirmFallback",JSON.stringify(parallelConfirm));
+  assert.equal(cards,cardsBeforeParallel,"no Telegram confirm card sent when localPopup=true and active slot=popup");
+
+  // When the Dev popup did not open (`localPopup: false`, e.g. headless), Delivery::Local still
+  // delivers through the formal relay and ignores the popup active slot.
+  const headlessLocal=await frame(devHome,askTask(interaction("local")),v=>v.type==="final");
+  assert.equal(headlessLocal.at(-1).exit_code,0,JSON.stringify(headlessLocal));
+  assert.match(headlessLocal.at(-1).stdout,/fixture work/);
+
+  // Delivery::LocalOnly must never create a formal relay grant or touch Telegram.
+  const grantsDir=path.join(formalHome,"state/development-relay/relay-grants");
+  const grantsBeforeLocalOnly=fs.existsSync(grantsDir)?fs.readdirSync(grantsDir).length:0;
+  const cardsBeforeLocalOnly=cards;
+  const localOnlyOut=spawnSync(system,[...prefix,"dev","ask","--worktree",root,"--delivery","local-only","--","offline local only"],{cwd:temp,env,encoding:"utf8",timeout:15000});
+  assert.notEqual(localOnlyOut.status,0,"headless fixture has popup disabled so local-only must exit with no channel");
+  assert.equal(cards,cardsBeforeLocalOnly,"local-only must never send to formal Telegram");
+  assert.equal(fs.existsSync(grantsDir)?fs.readdirSync(grantsDir).length:0,grantsBeforeLocalOnly,"local-only must not create formal relay grants");
+
+  // Graceful degradation: when the formal daemon is stopped, default Delivery::Local warns and
+  // continues to Dev (failing only because popup is disabled in this headless fixture), while
+  // explicit Delivery::Remote hard-fails at preflight.
+  children[0].kill();
+  await new Promise(resolve=>{if(children[0].exitCode!==null)return resolve();children[0].once("exit",resolve);setTimeout(resolve,3000).unref();});
+  const degradedLocal=spawnSync(system,[...prefix,"dev","ask","--worktree",root,"--delivery","local","--","degraded local ask"],{cwd:temp,env,encoding:"utf8",timeout:15000});
+  assert.match(degradedLocal.stderr,/formal remote relay unavailable \(continuing with local Dev popup\)/);
+  const strictRemote=spawnSync(system,[...prefix,"dev","ask","--worktree",root,"--delivery","remote","--","strict remote ask"],{cwd:temp,env,encoding:"utf8",timeout:15000});
+  assert.notEqual(strictRemote.status,0);
+  assert.match(strictRemote.stderr,/formal relay is unavailable|formal daemon is not running/);
+  assert.doesNotMatch(strictRemote.stderr,/continuing with local Dev popup/);
+  console.log("PASS: fresh project MCP ask and retained result; actual relay asks, parallel localPopup autoActivation gating, local-only isolation, graceful degradation, native Stop/todo ownership, permission memory ownership, daemon-owned final failure and duplicate suppression, daily active slot preserved, cancellation and send failure");
 } catch(error) {
   for(const name of fs.readdirSync(temp).filter(name=>name.endsWith(".log"))) console.error(fs.readFileSync(path.join(temp,name),"utf8").slice(-5000));
   throw error;
