@@ -152,7 +152,7 @@ export async function runAsk(root, input, signal) {
   }
   const args = ["dev", "ask", "--worktree", root];
   if (input.delivery) {
-    if (!["local", "remote", "channels"].includes(input.delivery)) throw new Error("unsupported development delivery");
+    if (!["local", "local-only", "remote", "channels"].includes(input.delivery)) throw new Error("unsupported development delivery");
     args.push("--delivery", input.delivery);
   }
   if (input.resume) args.push("--resume", id);

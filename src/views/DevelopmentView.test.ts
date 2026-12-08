@@ -56,6 +56,12 @@ describe('development workbench isolation', () => {
     expect(invoke).toHaveBeenCalledWith('development_open_window', { worktree: '/work/tree-a', kind: 'history' });
     invoke.mockRejectedValueOnce(new Error('cannot save'));
     const delivery = wrapper.findAll('select')[0]!;
+    expect(delivery.findAll('option').map((option) => option.attributes('value'))).toEqual([
+      'local',
+      'local-only',
+      'remote',
+      'channels',
+    ]);
     await delivery.setValue('remote');
     await flushPromises();
     expect((delivery.element as HTMLSelectElement).value).toBe('local');

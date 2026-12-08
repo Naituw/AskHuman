@@ -13,9 +13,15 @@ pub const VERIFICATION_ENV: &str = "ASKHUMAN_DEV_VERIFICATION_ID";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Delivery {
+    /// Local Dev popup plus best-effort formal remote relay in parallel.
     #[default]
     Local,
+    /// Strictly local Dev popup with no formal remote relay.
+    #[serde(rename = "local-only", alias = "localOnly")]
+    LocalOnly,
+    /// Formal remote relay only (no local Dev popup).
     Remote,
+    /// Dev's own configured test channels only (no local Dev popup or formal relay).
     Channels,
 }
 
@@ -23,10 +29,23 @@ impl Delivery {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw {
             "local" => Ok(Self::Local),
+            "local-only" | "localOnly" => Ok(Self::LocalOnly),
             "remote" => Ok(Self::Remote),
             "channels" => Ok(Self::Channels),
-            _ => Err("delivery must be local, remote, or channels".into()),
+            _ => Err("delivery must be local, local-only, remote, or channels".into()),
         }
+    }
+
+    pub fn opens_dev_popup(self) -> bool {
+        matches!(self, Self::Local | Self::LocalOnly)
+    }
+
+    pub fn uses_formal_relay(self) -> bool {
+        matches!(self, Self::Local | Self::Remote)
+    }
+
+    pub fn requires_formal_relay(self) -> bool {
+        matches!(self, Self::Remote)
     }
 }
 
@@ -56,10 +75,20 @@ pub struct VerificationInfo {
     pub delivery: Delivery,
     #[serde(default)]
     pub relay: bool,
+    /// True when the Dev daemon opened a local Dev popup alongside this formal relay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_popup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Diagnostics>,
+}
+
+impl VerificationInfo {
+    /// Formal-side relay running in parallel with a live Dev popup on this computer.
+    pub fn is_parallel_relay(&self) -> bool {
+        self.relay && self.local_popup
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,11 +132,7 @@ pub fn preferences(root: &Path) -> Result<Preferences, String> {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|e| format!("invalid Dev verification preferences: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Preferences {
-            delivery: if super::workspace::is_project(root) {
-                Delivery::Remote
-            } else {
-                Delivery::Local
-            },
+            delivery: Delivery::Local,
         }),
         Err(e) => Err(e.to_string()),
     }
@@ -295,6 +320,19 @@ pub(crate) fn decorate_native_task(
     Ok(())
 }
 
+fn authorize_relay_if_needed(info: &VerificationInfo) -> Result<(), String> {
+    if info.delivery.requires_formal_relay() {
+        super::relay::authorize(info)?;
+    } else if info.delivery.uses_formal_relay() {
+        if let Err(error) = super::relay::authorize(info) {
+            eprintln!(
+                "AskHuman: formal remote relay unavailable (continuing with local Dev popup): {error}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A native test interaction has its own lifetime and grant, just like a one-shot ask.
 fn profile_record(
     profile: &super::session::Profile,
@@ -312,14 +350,13 @@ fn profile_record(
         build: actual,
         delivery: preferences(&profile.worktree)?.delivery,
         relay: false,
+        local_popup: false,
         test_profile: Some(profile.id.clone()),
         diagnostics: Some(Diagnostics::from_target(&routing::dev_target(
             &profile.worktree,
         )?)),
     };
-    if info.delivery == Delivery::Remote {
-        super::relay::authorize(&info)?;
-    }
+    authorize_relay_if_needed(&info)?;
     write_record(&Record {
         version: 1,
         info: info.clone(),
@@ -599,6 +636,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
             build,
             delivery: delivery.unwrap_or(preferences(root)?.delivery),
             relay: false,
+            local_popup: false,
             test_profile: None,
             diagnostics: Some(Diagnostics::from_target(&target)),
         },
@@ -619,9 +657,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         created_at_ms: now,
         updated_at_ms: now,
     };
-    if record.info.delivery == Delivery::Remote {
-        super::relay::authorize(&record.info)?;
-    }
+    authorize_relay_if_needed(&record.info)?;
     write_record(&record)?;
     drop(_lock);
     eprintln!(
@@ -835,6 +871,7 @@ mod tests {
             worktree: root.clone(),
             delivery: Delivery::Local,
             relay: false,
+            local_popup: false,
             test_profile: None,
             diagnostics: None,
             build: build::BuildInfo {
@@ -876,6 +913,7 @@ mod tests {
                 worktree: root.clone(),
                 delivery: Delivery::Local,
                 relay: false,
+                local_popup: false,
                 test_profile: None,
                 diagnostics: None,
                 build: build::BuildInfo {
@@ -926,6 +964,7 @@ mod tests {
             worktree: root.clone(),
             delivery: Delivery::Local,
             relay: false,
+            local_popup: false,
             test_profile: None,
             diagnostics: None,
             build: build::BuildInfo {
@@ -965,5 +1004,41 @@ mod tests {
         let images = save_reply_images(&info, &[image], 0, crate::i18n::Lang::En).unwrap();
         assert!(Path::new(&images[0]).starts_with(crate::dev_instance::instance_home(&root)));
         assert_eq!(std::fs::read(&images[0]).unwrap(), b"image");
+    }
+
+    #[test]
+    fn delivery_modes_parse_serialize_and_default_to_parallel_local() {
+        assert_eq!(Delivery::parse("local").unwrap(), Delivery::Local);
+        assert_eq!(Delivery::parse("local-only").unwrap(), Delivery::LocalOnly);
+        assert_eq!(Delivery::parse("localOnly").unwrap(), Delivery::LocalOnly);
+        assert_eq!(Delivery::parse("remote").unwrap(), Delivery::Remote);
+        assert_eq!(Delivery::parse("channels").unwrap(), Delivery::Channels);
+        assert!(Delivery::parse("invalid").is_err());
+
+        assert_eq!(
+            serde_json::to_value(Delivery::LocalOnly).unwrap(),
+            serde_json::json!("local-only")
+        );
+        assert_eq!(
+            serde_json::from_value::<Delivery>(serde_json::json!("localOnly")).unwrap(),
+            Delivery::LocalOnly
+        );
+
+        assert!(Delivery::Local.opens_dev_popup());
+        assert!(Delivery::Local.uses_formal_relay());
+        assert!(!Delivery::Local.requires_formal_relay());
+        assert!(Delivery::LocalOnly.opens_dev_popup());
+        assert!(!Delivery::LocalOnly.uses_formal_relay());
+        assert!(!Delivery::Remote.opens_dev_popup());
+        assert!(Delivery::Remote.uses_formal_relay());
+        assert!(Delivery::Remote.requires_formal_relay());
+        assert!(!Delivery::Channels.opens_dev_popup());
+        assert!(!Delivery::Channels.uses_formal_relay());
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(crate::dev_instance::DEV_DIR)).unwrap();
+        std::fs::write(super::super::workspace::path(root), "{}").unwrap();
+        assert_eq!(preferences(root).unwrap().delivery, Delivery::Local);
     }
 }

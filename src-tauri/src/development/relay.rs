@@ -113,13 +113,23 @@ fn read_grant(path: &Path) -> Result<Grant, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid relay grant: {e}"))
 }
 
+pub fn has_grant(id: &str) -> bool {
+    grant_path(id).is_ok_and(|path| path.is_file())
+}
+
+fn valid_relay_delivery(info: &verification::VerificationInfo) -> bool {
+    info.relay
+        && info.delivery.uses_formal_relay()
+        && (!info.local_popup || info.delivery == verification::Delivery::Local)
+}
+
 pub fn validate(task: &mut crate::ipc::TaskRequest) -> Result<(), String> {
     let info = task
         .message
         .development
         .as_ref()
         .ok_or("relay metadata is missing")?;
-    if !info.relay || info.delivery != verification::Delivery::Remote {
+    if !valid_relay_delivery(info) {
         return Err("request is not a remote development relay".into());
     }
     let target = routing::inherited()?.ok_or("relay daemon has no resolved target")?;
@@ -170,7 +180,7 @@ fn strip_todos(questions: &mut [crate::models::Question]) {
 }
 
 fn validate_grant(info: &verification::VerificationInfo, request: &[u8]) -> Result<(), String> {
-    if !info.relay || info.delivery != verification::Delivery::Remote {
+    if !valid_relay_delivery(info) {
         return Err("invalid relay metadata".into());
     }
     let target = routing::inherited()?.ok_or("relay target is missing")?;
@@ -284,8 +294,15 @@ fn claim(
     fingerprint: String,
     now: u64,
 ) -> Result<(), String> {
+    if !valid_relay_delivery(info) || !grant.info.delivery.uses_formal_relay() {
+        return Err("invalid relay metadata".into());
+    }
     let mut original = info.clone();
     original.relay = false;
+    if grant.info.delivery == verification::Delivery::Local {
+        // Whether the Dev popup actually opened is decided at runtime by the Dev daemon.
+        original.local_popup = grant.info.local_popup;
+    }
     if grant.version != 1
         || grant.expires_at_ms <= now
         || serde_json::to_value(&grant.info).map_err(|e| e.to_string())?
@@ -360,12 +377,14 @@ pub fn run_cli(root: &Path, id: &str) -> Result<(), String> {
 
 pub struct RelayChannel {
     cancel: CancellationToken,
+    local_popup: bool,
 }
 
 impl RelayChannel {
-    pub fn new() -> Arc<Self> {
+    pub fn new(local_popup: bool) -> Arc<Self> {
         Arc::new(Self {
             cancel: CancellationToken::new(),
+            local_popup,
         })
     }
 }
@@ -378,8 +397,9 @@ impl Channel for RelayChannel {
     fn start(&self, request: &AskRequest, _origin: &ConversationOrigin, sink: ResultSink) {
         let request = request.clone();
         let cancel = self.cancel.clone();
+        let local_popup = self.local_popup;
         tokio::spawn(async move {
-            if let Err(error) = forward(request, cancel.clone(), sink.clone()).await {
+            if let Err(error) = forward(request, local_popup, cancel.clone(), sink.clone()).await {
                 if !cancel.is_cancelled() {
                     sink.surface_lost("dev-relay", &error);
                 }
@@ -409,6 +429,7 @@ async fn report_interrupted(cancel: &CancellationToken, sink: &ResultSink) {
 
 async fn forward(
     request: AskRequest,
+    local_popup: bool,
     cancel: CancellationToken,
     sink: ResultSink,
 ) -> Result<(), String> {
@@ -418,6 +439,7 @@ async fn forward(
         .clone()
         .ok_or("Dev relay metadata missing")?;
     info.relay = true;
+    info.local_popup = local_popup && info.delivery == verification::Delivery::Local;
     let system = system_target_for(&info.worktree)?;
     let mut message = request.message.clone();
     message.development = Some(info.clone());
@@ -502,12 +524,14 @@ async fn forward(
 pub fn start_confirm(
     entry: Arc<crate::daemon::request::ConfirmEntry>,
     mut task: crate::ipc::ConfirmTask,
+    local_popup: bool,
 ) {
     entry.start_delivery("dev-relay");
     tokio::spawn(async move {
         let result = async {
             let info = task.development.as_mut().ok_or("permission relay metadata missing")?;
             info.relay = true;
+            info.local_popup = local_popup && info.delivery == verification::Delivery::Local;
             let info = info.clone();
             let system = system_target_for(&info.worktree)?;
             task.memory = None;
@@ -543,12 +567,163 @@ pub fn start_confirm(
         }.await;
         if let Err(error) = result {
             eprintln!("AskHuman: {error}");
-            entry.mark_failed("dev-relay", error);
-            entry
-                .coordinator
-                .fallback(crate::models::ConfirmFallbackReason::NoAvailableChannel);
+            if entry.mark_failed("dev-relay", error) {
+                entry
+                    .coordinator
+                    .fallback(crate::models::ConfirmFallbackReason::NoAvailableChannel);
+            }
         }
     });
+}
+
+fn decode_attachment_annotations(
+    value: &serde_json::Value,
+    request: &AskRequest,
+) -> (
+    Vec<crate::annotations::AttachmentAnnotationGroup>,
+    std::collections::HashMap<String, PathBuf>,
+) {
+    use crate::annotations::{
+        AttachmentAnnotationGroup, AttachmentAnnotationTarget, HtmlAnnotationEntry, HtmlViewport,
+        ImageMark, TextAttachmentEntry,
+    };
+    let mut groups = Vec::new();
+    let mut reply_originals = std::collections::HashMap::new();
+    let Some(items) = value
+        .get("attachment_annotations")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return (groups, reply_originals);
+    };
+    let attachment_target = |target_kind: &str, path: &str| -> AttachmentAnnotationTarget {
+        if target_kind == "linkedFile" {
+            AttachmentAnnotationTarget::LinkedFile {
+                path: path.to_string(),
+                name: None,
+            }
+        } else {
+            let index = request
+                .message
+                .files
+                .iter()
+                .position(|file| file.path == path || file.name == path);
+            AttachmentAnnotationTarget::Attachment {
+                index,
+                path: Some(path.to_string()),
+                asset_id: None,
+                name: None,
+            }
+        }
+    };
+    for item in items {
+        let Some(kind) = item.get("kind").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let target_kind = item
+            .get("targetKind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("attachment");
+        match kind {
+            "text" => {
+                let Some(path) = item.get("path").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let Ok(entries) = serde_json::from_value::<Vec<TextAttachmentEntry>>(
+                    item.get("entries").cloned().unwrap_or_default(),
+                ) else {
+                    continue;
+                };
+                if !entries.is_empty() {
+                    groups.push(AttachmentAnnotationGroup::Text {
+                        target: attachment_target(target_kind, path),
+                        entries,
+                    });
+                }
+            }
+            "image" => {
+                let Ok(marks) = serde_json::from_value::<Vec<ImageMark>>(
+                    item.get("marks").cloned().unwrap_or_default(),
+                ) else {
+                    continue;
+                };
+                if marks.is_empty() {
+                    continue;
+                }
+                let target = if target_kind == "replyImage" {
+                    let Some(question_index) = item
+                        .get("questionIndex")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize)
+                    else {
+                        continue;
+                    };
+                    let image_index = item
+                        .get("imageIndex")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize);
+                    if let (Some(annotated), Some(original)) = (
+                        item.get("annotatedPath")
+                            .and_then(serde_json::Value::as_str),
+                        item.get("originalPath").and_then(serde_json::Value::as_str),
+                    ) {
+                        // Prefer the clean unbaked source so the Dev daemon bakes marks once.
+                        reply_originals.insert(annotated.to_string(), PathBuf::from(original));
+                    }
+                    AttachmentAnnotationTarget::ReplyImage {
+                        question_index,
+                        image_index,
+                        image_id: None,
+                        upload_id: None,
+                        filename: None,
+                    }
+                } else {
+                    let Some(path) = item
+                        .get("originalPath")
+                        .or_else(|| item.get("path"))
+                        .and_then(serde_json::Value::as_str)
+                    else {
+                        continue;
+                    };
+                    attachment_target(target_kind, path)
+                };
+                groups.push(AttachmentAnnotationGroup::Image {
+                    target,
+                    marks,
+                    annotated_path: None,
+                    original_path: None,
+                    baked_width: None,
+                    baked_height: None,
+                    natural_width: None,
+                    natural_height: None,
+                });
+            }
+            "html" => {
+                let Ok(target) = serde_json::from_value::<AttachmentAnnotationTarget>(
+                    item.get("target").cloned().unwrap_or_default(),
+                ) else {
+                    continue;
+                };
+                let viewport = item
+                    .get("viewport")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<HtmlViewport>(v).ok());
+                let Ok(entries) = serde_json::from_value::<Vec<HtmlAnnotationEntry>>(
+                    item.get("entries").cloned().unwrap_or_default(),
+                ) else {
+                    continue;
+                };
+                if !entries.is_empty() {
+                    groups.push(AttachmentAnnotationGroup::Html {
+                        target,
+                        viewport,
+                        entries,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (groups, reply_originals)
 }
 
 fn decode_result(
@@ -564,6 +739,20 @@ fn decode_result(
         Some("answer") => ChannelAction::Send,
         Some("cancel") => ChannelAction::Cancel,
         _ => return Err("relay returned no human decision".into()),
+    };
+    let annotations: Vec<crate::annotations::UserAnnotation> = if action == ChannelAction::Send {
+        value
+            .get("user_annotations")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let (attachment_annotations, reply_originals) = if action == ChannelAction::Send {
+        decode_attachment_annotations(&value, request)
+    } else {
+        (Vec::new(), std::collections::HashMap::new())
     };
     let mut answers = vec![QuestionAnswer::default(); request.questions.len()];
     let mut attachment_bytes = 0u64;
@@ -589,8 +778,12 @@ fn decode_result(
                     return Err("relay returned too many attachments".into());
                 }
                 for (file_index, file) in files.iter().enumerate() {
-                    let path =
-                        PathBuf::from(file.as_str().ok_or("relay attachment is not a path")?);
+                    let raw = file.as_str().ok_or("relay attachment is not a path")?;
+                    let path = reply_originals
+                        .get(raw)
+                        .filter(|candidate| candidate.is_absolute() && candidate.is_file())
+                        .cloned()
+                        .unwrap_or_else(|| PathBuf::from(raw));
                     let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
                     if !path.is_absolute()
                         || !metadata.is_file()
@@ -647,8 +840,8 @@ fn decode_result(
         action,
         answers,
         source_channel_id: "dev-relay".into(),
-        annotations: Vec::new(),
-        attachment_annotations: Vec::new(),
+        annotations,
+        attachment_annotations,
         interjections: Vec::new(),
     })
 }
@@ -670,6 +863,7 @@ mod tests {
             worktree: root.into(),
             delivery: verification::Delivery::Remote,
             relay: false,
+            local_popup: false,
             test_profile: None,
             diagnostics: None,
             build: super::super::build::BuildInfo {
@@ -739,7 +933,7 @@ mod tests {
             crate::app::coordinator::HistoryBinding::default(),
             false,
         );
-        let relay = RelayChannel::new();
+        let relay = RelayChannel::new(false);
         coordinator.register(relay.clone());
         // The coordinator interrupts the relay and starts counting the surfaces it must wait for.
         coordinator.cancel_request("Caller".into(), "caller");
@@ -783,5 +977,153 @@ mod tests {
         presented = info;
         presented.worktree = root.path().join("other");
         assert!(claim(&mut grant, &presented, "same question".into(), 51).is_err());
+    }
+
+    #[test]
+    fn parallel_local_relay_grants_allow_runtime_local_popup_flag_only_for_local_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, mut info) = fixture(root.path());
+        info.delivery = verification::Delivery::Local;
+        let mut grant = Grant {
+            version: 1,
+            info: info.clone(),
+            expires_at_ms: 100,
+            request_fingerprint: None,
+        };
+        let mut with_popup = info.clone();
+        with_popup.relay = true;
+        with_popup.local_popup = true;
+        claim(&mut grant, &with_popup, "same question".into(), 50).unwrap();
+        let mut without_popup = info.clone();
+        without_popup.relay = true;
+        without_popup.local_popup = false;
+        claim(&mut grant, &without_popup, "same question".into(), 51).unwrap();
+
+        // A Remote grant must never claim a local Dev popup is open.
+        let (_, remote_info) = fixture(root.path());
+        let mut remote_grant = Grant {
+            version: 1,
+            info: remote_info.clone(),
+            expires_at_ms: 100,
+            request_fingerprint: None,
+        };
+        let mut spoofed = remote_info;
+        spoofed.relay = true;
+        spoofed.local_popup = true;
+        assert!(claim(&mut remote_grant, &spoofed, "q".into(), 50).is_err());
+
+        // LocalOnly and Channels grants are never valid for formal relay.
+        for disallowed in [
+            verification::Delivery::LocalOnly,
+            verification::Delivery::Channels,
+        ] {
+            let (_, mut bad) = fixture(root.path());
+            bad.delivery = disallowed;
+            let mut bad_grant = Grant {
+                version: 1,
+                info: bad.clone(),
+                expires_at_ms: 100,
+                request_fingerprint: None,
+            };
+            bad.relay = true;
+            assert!(claim(&mut bad_grant, &bad, "q".into(), 50).is_err());
+        }
+    }
+
+    #[test]
+    fn decode_result_preserves_user_and_attachment_annotations() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut request, info) = fixture(temp.path());
+        let doc = temp.path().join("notes.md");
+        std::fs::write(&doc, "# Doc\nhello").unwrap();
+        let orig_img = temp.path().join("clean.png");
+        let baked_img = temp.path().join("baked.png");
+        std::fs::write(&orig_img, b"clean bytes").unwrap();
+        std::fs::write(&baked_img, b"baked bytes").unwrap();
+        request.message.files.push(crate::models::FileAttachment {
+            path: doc.to_string_lossy().to_string(),
+            name: "notes.md".into(),
+            size: 11,
+            is_image: false,
+        });
+        let rendered_groups = crate::annotations::render_json_attachment_annotations(&[
+            crate::annotations::AttachmentAnnotationGroup::Text {
+                target: crate::annotations::AttachmentAnnotationTarget::Attachment {
+                    index: Some(0),
+                    path: Some(doc.to_string_lossy().to_string()),
+                    asset_id: None,
+                    name: Some("notes.md".into()),
+                },
+                entries: vec![crate::annotations::TextAttachmentEntry {
+                    quote: "hello".into(),
+                    note: "doc note".into(),
+                    view_mode: Some(crate::annotations::TextAnnotationViewMode::Rendered),
+                    line_start: None,
+                    line_end: None,
+                    heading: None,
+                    diff_side: None,
+                    start: None,
+                    end: None,
+                }],
+            },
+            crate::annotations::AttachmentAnnotationGroup::Image {
+                target: crate::annotations::AttachmentAnnotationTarget::ReplyImage {
+                    question_index: 0,
+                    image_index: Some(0),
+                    image_id: None,
+                    upload_id: None,
+                    filename: None,
+                },
+                marks: vec![crate::annotations::ImageMark {
+                    number: 1,
+                    geometry: crate::annotations::ImageMarkGeometry::Pin { x: 0.5, y: 0.5 },
+                    note: Some("here".into()),
+                }],
+                annotated_path: Some(baked_img.to_string_lossy().to_string()),
+                original_path: Some(orig_img.to_string_lossy().to_string()),
+                baked_width: Some(100),
+                baked_height: Some(100),
+                natural_width: Some(100),
+                natural_height: Some(100),
+            },
+            crate::annotations::AttachmentAnnotationGroup::Html {
+                target: crate::annotations::AttachmentAnnotationTarget::InlineHtml {
+                    block_index: 0,
+                    label: Some("Card".into()),
+                },
+                viewport: Some(crate::annotations::HtmlViewport {
+                    width: 800,
+                    height: 600,
+                }),
+                entries: vec![crate::annotations::HtmlAnnotationEntry {
+                    number: 1,
+                    payload: crate::annotations::HtmlAnnotationKind::Text {
+                        quote: "Card".into(),
+                        prefix: None,
+                        suffix: None,
+                        label: "h1".into(),
+                        selector: "h1".into(),
+                        bbox: None,
+                    },
+                    note: Some("align".into()),
+                }],
+            },
+        ]);
+        let value = serde_json::json!({
+            "action": "answer",
+            "answers": [{"question_index": 0, "user_input": "checked", "files": [baked_img]}],
+            "user_annotations": [{"quote": "hello", "note": "fix typo"}],
+            "attachment_annotations": rendered_groups,
+        });
+        let result = decode_result(&serde_json::to_vec(&value).unwrap(), &request, &info).unwrap();
+        assert_eq!(result.annotations.len(), 1);
+        assert_eq!(result.annotations[0].note, "fix typo");
+        assert_eq!(result.attachment_annotations.len(), 3);
+        // Reply image copied the clean original rather than the already-baked file.
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&result.answers[0].images[0].data)
+            .unwrap();
+        assert_eq!(decoded, b"clean bytes");
     }
 }

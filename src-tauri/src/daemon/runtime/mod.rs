@@ -3123,23 +3123,25 @@ async fn handle_submit_confirm_recoverable(
     // 缓存快照（密钥已解析）：零钥匙串、零磁盘读，见 `config_snapshot`。
     let config = state.config_snapshot();
     let development = entry.development.as_deref();
-    let remote = development.is_some_and(|info| {
-        !info.relay && info.delivery == crate::development::verification::Delivery::Remote
-    });
     let popup_enabled = development_popup_enabled(&config, development, has_display());
+    let remote = development.is_some_and(|info| {
+        !info.relay
+            && info.delivery.uses_formal_relay()
+            && (info.delivery.requires_formal_relay()
+                || crate::development::relay::has_grant(&info.id))
+    });
     let im_candidates = if remote
-        || development
-            .is_some_and(|info| info.delivery == crate::development::verification::Delivery::Local)
+        || development.is_some_and(|info| !info.relay && info.delivery.opens_dev_popup())
     {
         vec![]
     } else {
         confirm_im_candidates(&entry, state, &config, popup_enabled)
     };
-    if remote {
-        crate::development::relay::start_confirm(entry.clone(), relay_task);
-    }
     if popup_enabled {
         entry.start_delivery("popup");
+    }
+    if remote {
+        entry.start_delivery("dev-relay");
     }
     for channel in &im_candidates {
         entry.declare_delivery(*channel);
@@ -3150,13 +3152,22 @@ async fn handle_submit_confirm_recoverable(
             .fallback(ConfirmFallbackReason::NoAvailableChannel);
     }
 
-    if popup_enabled
-        && !dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false)
-        && entry.mark_failed("popup", "failed to spawn popup helper")
-    {
-        entry
-            .coordinator
-            .fallback(ConfirmFallbackReason::NoAvailableChannel);
+    let popup_ok = if popup_enabled {
+        if dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false) {
+            true
+        } else {
+            if entry.mark_failed("popup", "failed to spawn popup helper") {
+                entry
+                    .coordinator
+                    .fallback(ConfirmFallbackReason::NoAvailableChannel);
+            }
+            false
+        }
+    } else {
+        false
+    };
+    if remote {
+        crate::development::relay::start_confirm(entry.clone(), relay_task, popup_ok);
     }
     if !popup_enabled
         && config.channels.auto_activation
@@ -3814,23 +3825,27 @@ async fn handle_submit_recoverable(
     // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
     // 的渠道表跟踪（会话打不开 / 送达失败会自行退出），这里的返回值只用于埋点。
     let im_attached = match entry.request().message.development.as_ref() {
-        Some(info)
-            if !info.relay
-                && info.delivery == crate::development::verification::Delivery::Remote =>
-        {
-            let channel: Arc<dyn Channel> = crate::development::relay::RelayChannel::new();
-            let origin = im_conversation_origin(&entry, None);
-            attach_channel(
-                &entry,
-                channel,
-                entry.request(),
-                &origin,
-                &entry.coordinator,
-            )
+        Some(info) if !info.relay && info.delivery.uses_formal_relay() => {
+            if info.delivery.requires_formal_relay()
+                || crate::development::relay::has_grant(&info.id)
+            {
+                let channel: Arc<dyn Channel> =
+                    crate::development::relay::RelayChannel::new(popup_ok);
+                let origin = im_conversation_origin(&entry, None);
+                attach_channel(
+                    &entry,
+                    channel,
+                    entry.request(),
+                    &origin,
+                    &entry.coordinator,
+                )
+            } else {
+                false
+            }
         }
         Some(info)
             if !info.relay
-                && info.delivery == crate::development::verification::Delivery::Local =>
+                && info.delivery == crate::development::verification::Delivery::LocalOnly =>
         {
             false
         }
@@ -4929,7 +4944,7 @@ fn development_popup_enabled(
         {
             false
         }
-        Some(info) if info.delivery == Delivery::Local => display,
+        Some(info) if info.delivery.opens_dev_popup() => popup_should_dispatch(config, display),
         _ => popup_should_dispatch(config, display),
     }
 }
@@ -5073,7 +5088,18 @@ async fn attach_im_channels(
         None => Vec::new(),
     };
     let available = available_im_channels(&config);
+    let parallel_dev_relay = request
+        .message
+        .development
+        .as_ref()
+        .is_some_and(|info| info.is_parallel_relay());
+    let relay_without_popup = request
+        .message
+        .development
+        .as_ref()
+        .is_some_and(|info| info.relay && !info.local_popup);
     let popup_available = popup_available
+        || parallel_dev_relay
         || (only.is_none()
             && config.channels.auto_activation
             && !available.is_empty()
@@ -5086,12 +5112,7 @@ async fn attach_im_channels(
         Some(id) => scoped_candidates(id, &available),
         None => with_ios(
             select_im_delivery_candidates(
-                config.channels.auto_activation
-                    && !request
-                        .message
-                        .development
-                        .as_ref()
-                        .is_some_and(|info| info.relay),
+                config.channels.auto_activation && !relay_without_popup,
                 &available,
                 active.as_deref(),
                 &watching,
@@ -5309,14 +5330,21 @@ fn confirm_im_candidates(
         .map(|watch| watch.channel.clone())
         .collect();
     let available = available_im_channels(config);
+    let parallel_dev_relay = entry
+        .development
+        .as_ref()
+        .is_some_and(|info| info.is_parallel_relay());
+    let relay_without_popup = entry
+        .development
+        .as_ref()
+        .is_some_and(|info| info.relay && !info.local_popup);
     let mut candidates = with_ios(
         select_im_delivery_candidates(
-            config.channels.auto_activation
-                && !entry.development.as_ref().is_some_and(|info| info.relay),
+            config.channels.auto_activation && !relay_without_popup,
             &available,
             active.as_deref(),
             &watching,
-            popup_available,
+            popup_available || parallel_dev_relay,
         ),
         ios_can_deliver(state, config),
     );
@@ -6488,6 +6516,7 @@ mod tests {
             worktree: root.clone(),
             delivery: Delivery::Channels,
             relay: false,
+            local_popup: false,
             test_profile: None,
             diagnostics: None,
             build: BuildInfo {
@@ -6505,6 +6534,20 @@ mod tests {
         assert!(!development_popup_enabled(&config, Some(&info), true));
         info.delivery = Delivery::Local;
         assert!(development_popup_enabled(&config, Some(&info), true));
+        assert!(!development_popup_enabled(&config, Some(&info), false));
+        // On the formal daemon (`relay: true`), a relayed Dev ask must never open a second popup.
+        info.relay = true;
+        info.local_popup = true;
+        assert!(!development_popup_enabled(&config, Some(&info), true));
+        info.relay = false;
+        info.local_popup = false;
+        info.delivery = Delivery::LocalOnly;
+        assert!(development_popup_enabled(&config, Some(&info), true));
+        let mut no_popup = AppConfig::default();
+        no_popup.channels.popup.enabled = false;
+        assert!(!development_popup_enabled(&no_popup, Some(&info), true));
+        info.delivery = Delivery::Local;
+        assert!(!development_popup_enabled(&no_popup, Some(&info), true));
         info.delivery = Delivery::Remote;
         assert!(!development_popup_enabled(&config, Some(&info), true));
     }

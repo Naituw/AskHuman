@@ -973,7 +973,7 @@ impl crate::ios::gateway::requests::ConfirmSink for IosConfirmSink {
         self.entry
             .development
             .as_ref()
-            .is_some_and(|info| info.relay)
+            .is_some_and(|info| info.relay && !info.local_popup)
     }
     fn decide(&self, wire_index: usize, comment: Option<String>) -> Result<bool, String> {
         self.entry

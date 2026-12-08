@@ -132,7 +132,7 @@ fn print_usage() {
   AskHuman dev disable [--purge]
   AskHuman dev status
   AskHuman dev ui [--worktree <path>]
-  AskHuman dev ask [--worktree <path>] [--delivery local|remote|channels] -- <question>
+  AskHuman dev ask [--worktree <path>] [--delivery local|local-only|remote|channels] -- <question>
   AskHuman dev ask --worktree <path> --resume <verification-id>
   AskHuman dev session <agent> [--worktree <path>] [--task <text>] [--prepare-only|--stdio]
   AskHuman --instance system dev target
@@ -346,7 +346,7 @@ fn cmd_enable(args: &[String]) {
     println!("  home       {}", home.display());
     println!("  bin        {}", bin.display());
     if presets.is_empty() {
-        println!("  delivery   formal remote relay (no dedicated channel preset)");
+        println!("  delivery   Dev popup + formal remote relay (no dedicated channel preset)");
     } else {
         println!("  presets    {}", presets.join(", "));
     }
@@ -394,6 +394,20 @@ fn print_verification_readiness(root: &Path) {
         Ok(preferences) => {
             use crate::development::verification::Delivery;
             match preferences.delivery {
+                Delivery::Local => {
+                    println!("  delivery   Dev popup + formal remote relay");
+                    match crate::development::relay::preflight(root) {
+                        Ok(()) => println!(
+                            "  remote     compatible formal daemon and remote outlet available"
+                        ),
+                        Err(error) => println!(
+                            "  remote     unavailable (local Dev popup still works): {error}"
+                        ),
+                    }
+                }
+                Delivery::LocalOnly => {
+                    println!("  delivery   local Dev popup only (no remote relay)")
+                }
                 Delivery::Remote => {
                     println!("  delivery   formal remote relay");
                     match crate::development::relay::preflight(root) {
@@ -406,7 +420,6 @@ fn print_verification_readiness(root: &Path) {
                         }
                     }
                 }
-                Delivery::Local => println!("  delivery   local Dev popup (explicit preference)"),
                 Delivery::Channels => {
                     println!("  delivery   Dev test channels (no relay or popup fallback)")
                 }
