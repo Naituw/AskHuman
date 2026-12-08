@@ -56,7 +56,7 @@ describe("inbox arrival lifecycle", () => {
       if (row) {
         const index = [...row.parentElement!.parentElement!.querySelectorAll(".inbox-row")].indexOf(row);
         const scroll = row.closest(".inbox-navigation")!.scrollTop;
-        if (this.classList.contains("inbox-avatar")) return rect(376, 110 + index * 72 - scroll, 20, 20);
+        if (this.classList.contains("inbox-avatar")) return rect(376, 110 + index * 72 - scroll, 22, 22);
         if (this.classList.contains("inbox-dot")) return rect(378, 115 + index * 72 - scroll, 6, 6);
         return rect(368, 100 + index * 72 - scroll, 224, 72);
       }

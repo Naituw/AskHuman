@@ -161,5 +161,8 @@ describe("BrandBadge", () => {
     expect(row.classes()).toContain("size-row");
     expect(row.attributes("data-size")).toBe("row");
     expect(row.classes()).toContain("own-colours");
+    const list = mount(BrandBadge, { props: { id: "claude", size: "list" } });
+    expect(list.classes()).toContain("size-list");
+    expect(list.attributes("data-size")).toBe("list");
   });
 });

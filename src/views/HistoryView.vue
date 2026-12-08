@@ -1099,7 +1099,7 @@ onBeforeUnmount(() => {
           >
             <BrandBadge
               :id="resolveAgentBadgeId(agentKindOf(e))"
-              size="row"
+              size="list"
               class="entry-brand"
               :title="agentLabelOf(e) || e.source || undefined"
             />
