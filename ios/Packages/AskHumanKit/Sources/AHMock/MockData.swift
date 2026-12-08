@@ -22,7 +22,8 @@ public enum MockData {
     /// message (`caps.annotations`), as only the newest Macs do.
     public static func macs(
         now: Date = Date(), link: MacLink = .online, knowTodos: Bool = true, pickTodos: Bool = false, awayMode: Bool = false,
-        annotations: Bool = false, sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
+        annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
+        sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true
     ) -> [MacState] {
         [
@@ -30,7 +31,8 @@ public enum MockData {
                 id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, link: link,
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
-                    away: awayMode, annotations: annotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
+                    away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
+                    htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
                     notes: notes, taskSkills: taskSkills
                 ),
@@ -753,6 +755,8 @@ public enum MockData {
 
             [附件里的链接](https://example.com/attachment)
             """.utf8)
+        case "pricing-demo.html":
+            return Data(htmlAnnotationDemoDocument.utf8)
         default:
             return Data("""
             # 迁移评估

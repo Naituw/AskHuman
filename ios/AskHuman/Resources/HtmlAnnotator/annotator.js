@@ -65,11 +65,14 @@ function initAskHumanHtmlAnnotator(config) {
   var marksLayer = null;
   var rafScheduled = false;
 
-  // Drag state for "area" tool.
+  // Drag state for "area" tool and touch-tap state for "element" tool on iOS.
   var dragActive = false;
   var dragStart = null;
   var dragCurrent = null;
   var lastAreaSampleAt = 0;
+  var elementTouch = null;
+  var lastTouchPickAt = 0;
+  var lastReportedHasSelection = false;
 
   var SEMANTIC_TAGS = {
     BUTTON: 1, A: 1, INPUT: 1, SELECT: 1, TEXTAREA: 1, IMG: 1, SVG: 1, CANVAS: 1,
@@ -324,11 +327,27 @@ function initAskHumanHtmlAnnotator(config) {
     };
   }
 
-  function toDocRect(clientRect) {
+  function overlayOrigin() {
+    if (overlayHost && overlayHost.getBoundingClientRect) {
+      var r = overlayHost.getBoundingClientRect();
+      if (isFinite(r.left) && isFinite(r.top)) {
+        return { x: r.left, y: r.top };
+      }
+    }
     var sc = scrollOffset();
+    return { x: -sc.x, y: -sc.y };
+  }
+
+  function toOverlayPos(clientLeft, clientTop) {
+    var o = overlayOrigin();
+    return { left: clientLeft - o.x, top: clientTop - o.y };
+  }
+
+  function toDocRect(clientRect) {
+    var pos = toOverlayPos(clientRect.left, clientRect.top);
     return {
-      x: Math.round(clientRect.left + sc.x),
-      y: Math.round(clientRect.top + sc.y),
+      x: Math.round(pos.left),
+      y: Math.round(pos.top),
       w: Math.max(1, Math.round(clientRect.width)),
       h: Math.max(1, Math.round(clientRect.height))
     };
@@ -646,9 +665,11 @@ function initAskHumanHtmlAnnotator(config) {
       'html[' + TOOL_ATTR + '="text"], html[' + TOOL_ATTR + '="text"] *, html[' + TOOL_ATTR + '="text"] *::before, html[' + TOOL_ATTR + '="text"] *::after {',
       '  user-select: text !important; -webkit-user-select: text !important; -webkit-touch-callout: default !important;',
       '}',
-      'html[' + TOOL_ATTR + '="element"] * { cursor: crosshair !important; }',
+      IS_IOS
+        ? 'html[' + TOOL_ATTR + '="element"] * { cursor: pointer !important; -webkit-tap-highlight-color: transparent !important; }'
+        : 'html[' + TOOL_ATTR + '="element"] * { cursor: crosshair !important; }',
       'html[' + TOOL_ATTR + '="area"], html[' + TOOL_ATTR + '="area"] * {',
-      '  user-select: none !important; -webkit-user-select: none !important; cursor: crosshair !important;',
+      '  user-select: none !important; -webkit-user-select: none !important; -webkit-touch-callout: none !important; touch-action: none !important; cursor: crosshair !important;',
       '}',
       '::highlight(ah-html-text) { background-color: rgba(175, 82, 222, 0.22); }',
       '::highlight(ah-html-text-active) { background-color: rgba(175, 82, 222, 0.40); }'
@@ -662,7 +683,7 @@ function initAskHumanHtmlAnnotator(config) {
     if (!root) return false;
     overlayHost = doc.createElement(OVERLAY_TAG);
     overlayHost.setAttribute("aria-hidden", "true");
-    overlayHost.style.cssText = "position:fixed;inset:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483647;";
+    overlayHost.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483647;";
     if (nativeAttachShadow) {
       shadow = nativeAttachShadow.call(overlayHost, { mode: "closed" });
     } else {
@@ -670,22 +691,23 @@ function initAskHumanHtmlAnnotator(config) {
     }
     var css = doc.createElement("style");
     css.textContent = [
-      ":host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;--ann:var(--ah-ann,#af52de);}",
-      ".layer{position:fixed;inset:0;pointer-events:none;overflow:visible;}",
-      ".hover-box{position:fixed;display:none;box-sizing:border-box;border:1.5px solid var(--ann);background:rgba(175,82,222,0.10);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);pointer-events:none;}",
-      ".hover-label{position:fixed;display:none;max-width:260px;padding:2px 7px;border-radius:5px;background:rgba(24,24,27,0.92);color:#fff;font:600 11px/1.4 -apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px rgba(0,0,0,0.22);pointer-events:none;}",
-      ".drag-box{position:fixed;display:none;box-sizing:border-box;border:1.5px dashed var(--ann);background:rgba(175,82,222,0.12);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.75);pointer-events:none;}",
-      ".drag-count{position:fixed;display:none;padding:2px 7px;border-radius:999px;background:var(--ann);color:#fff;font:600 11px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.24);pointer-events:none;}",
-      ".drag-leaf{position:fixed;box-sizing:border-box;border:1px solid rgba(175,82,222,0.58);background:rgba(175,82,222,0.08);border-radius:3px;pointer-events:none;}",
-      ".text-rect{position:fixed;background:rgba(175,82,222,0.22);border-radius:2px;pointer-events:none;}",
+      ":host{all:initial;position:absolute;top:0;left:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483647;--ann:var(--ah-ann,#af52de);}",
+      ".layer{position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;overflow:visible;}",
+      ".hover-box{position:absolute;display:none;box-sizing:border-box;border:1.5px solid var(--ann);background:rgba(175,82,222,0.10);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);pointer-events:none;}",
+      ".hover-label{position:absolute;display:none;max-width:260px;padding:2px 7px;border-radius:5px;background:rgba(24,24,27,0.92);color:#fff;font:600 11px/1.4 -apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px rgba(0,0,0,0.22);pointer-events:none;}",
+      ".drag-box{position:absolute;display:none;box-sizing:border-box;border:1.5px dashed var(--ann);background:rgba(175,82,222,0.12);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.75);pointer-events:none;}",
+      ".drag-count{position:absolute;display:none;padding:2px 7px;border-radius:999px;background:var(--ann);color:#fff;font:600 11px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.24);pointer-events:none;}",
+      ".drag-leaf{position:absolute;box-sizing:border-box;border:1px solid rgba(175,82,222,0.58);background:rgba(175,82,222,0.08);border-radius:3px;pointer-events:none;}",
+      ".text-rect{position:absolute;background:rgba(175,82,222,0.22);border-radius:2px;pointer-events:none;}",
       ".text-rect.is-active{background:rgba(175,82,222,0.40);}",
-      ".mark-box{position:fixed;box-sizing:border-box;border:1.5px solid var(--ann);background:rgba(175,82,222,0.08);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);pointer-events:none;transition:box-shadow 140ms ease;}",
+      ".mark-box{position:absolute;box-sizing:border-box;border:1.5px solid var(--ann);background:rgba(175,82,222,0.08);border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,0.85);pointer-events:none;transition:box-shadow 140ms ease;}",
       ".mark-box.is-area{border-style:dashed;background:rgba(175,82,222,0.07);}",
       ".mark-box.is-draft{border-style:dashed;background:rgba(175,82,222,0.16);}",
       ".mark-box.is-active{border-width:2px;background:rgba(175,82,222,0.16);box-shadow:0 0 0 2px rgba(255,255,255,0.95),0 0 0 4px rgba(175,82,222,0.38);}",
       ".mark-box.is-pulse{animation:ah-pulse 1.1s ease-out 1;}",
       "@keyframes ah-pulse{0%{box-shadow:0 0 0 2px #fff,0 0 0 10px rgba(175,82,222,0.55);}100%{box-shadow:0 0 0 1px rgba(255,255,255,0.85),0 0 0 0 rgba(175,82,222,0);}}",
-      ".badge{position:fixed;display:flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:999px;border:1.5px solid #fff;background:var(--ann);color:#fff;font:700 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.28);pointer-events:auto;cursor:pointer;transform:translate(-50%,-50%);}",
+      ".badge{position:absolute;display:flex;align-items:center;justify-content:center;min-width:" + (IS_IOS ? "22px" : "20px") + ";height:" + (IS_IOS ? "22px" : "20px") + ";padding:0 5px;box-sizing:border-box;border-radius:999px;border:1.5px solid #fff;background:var(--ann);color:#fff;font:700 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.28);pointer-events:auto;cursor:pointer;transform:translate(-50%,-50%);}",
+      ".badge::after{content:'';position:absolute;inset:-8px;}",
       ".badge.is-active{transform:translate(-50%,-50%) scale(1.14);box-shadow:0 0 0 3px rgba(175,82,222,0.38),0 2px 8px rgba(0,0,0,0.32);}"
     ].join("");
     shadow.appendChild(css);
@@ -730,10 +752,10 @@ function initAskHumanHtmlAnnotator(config) {
   }
 
   function docRectToClient(rect) {
-    var sc = scrollOffset();
+    var o = overlayOrigin();
     return {
-      left: rect.x - sc.x,
-      top: rect.y - sc.y,
+      left: rect.x + o.x,
+      top: rect.y + o.y,
       width: rect.w,
       height: rect.h
     };
@@ -778,10 +800,11 @@ function initAskHumanHtmlAnnotator(config) {
     var activeRanges = [];
 
     function appendBox(rect, cls) {
+      var pos = toOverlayPos(rect.left, rect.top);
       var box = doc.createElement("div");
       box.className = "mark-box " + cls;
-      box.style.left = rect.left + "px";
-      box.style.top = rect.top + "px";
+      box.style.left = pos.left + "px";
+      box.style.top = pos.top + "px";
       box.style.width = Math.max(2, rect.width) + "px";
       box.style.height = Math.max(2, rect.height) + "px";
       marksLayer.appendChild(box);
@@ -803,10 +826,11 @@ function initAskHumanHtmlAnnotator(config) {
           for (var j = 0; j < rects.length; j++) {
             var rr = rects[j];
             if (rr.width <= 0 || rr.height <= 0) continue;
+            var rpos = toOverlayPos(rr.left, rr.top);
             var tr = doc.createElement("div");
             tr.className = "text-rect" + (isActive ? " is-active" : "");
-            tr.style.left = rr.left + "px";
-            tr.style.top = rr.top + "px";
+            tr.style.left = rpos.left + "px";
+            tr.style.top = rpos.top + "px";
             tr.style.width = rr.width + "px";
             tr.style.height = rr.height + "px";
             textRectLayer.appendChild(tr);
@@ -823,23 +847,29 @@ function initAskHumanHtmlAnnotator(config) {
       badge.type = "button";
       badge.className = "badge" + (isActive ? " is-active" : "");
       badge.textContent = String(entry.number || (i + 1));
-      var bx = entry.kind === "text" ? (resolved.left + resolved.width) : resolved.left;
-      var by = resolved.top;
-      var vp = viewportSize();
-      badge.style.left = Math.max(12, Math.min(vp.width - 12, bx)) + "px";
-      badge.style.top = Math.max(12, Math.min(vp.height - 12, by)) + "px";
-      (function (capturedEntry, capturedRect) {
+      var bpos = toOverlayPos(
+        entry.kind === "text" ? (resolved.left + resolved.width) : resolved.left,
+        resolved.top
+      );
+      var docW = Math.max(viewportSize().width, doc.documentElement ? doc.documentElement.scrollWidth : 0);
+      badge.style.left = Math.max(12, Math.min(docW - 12, bpos.left)) + "px";
+      badge.style.top = Math.max(12, bpos.top) + "px";
+      (function (capturedEntry) {
+        badge.addEventListener("touchstart", function (ev) {
+          ev.stopPropagation();
+        }, { passive: true });
         badge.addEventListener("click", function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
+          var fresh = resolveEntryClientRect(capturedEntry);
           post({
             type: "ah-html-badge-click",
             nonce: NONCE,
             id: capturedEntry.id,
-            anchorRect: toAnchorRect(capturedRect)
+            anchorRect: toAnchorRect(fresh || { left: 20, top: 20, width: 20, height: 20 })
           });
         });
-      })(entry, resolved);
+      })(entry);
       marksLayer.appendChild(badge);
     }
 
@@ -850,26 +880,21 @@ function initAskHumanHtmlAnnotator(config) {
 
     if (useCssHighlight) {
       try {
-        if (normalRanges.length) CSS.highlights.set("ah-html-text", new Highlight.apply(null, normalRanges));
-        else CSS.highlights.delete("ah-html-text");
-      } catch (_) {
-        try {
-          if (normalRanges.length) {
-            var h1 = new Highlight();
-            for (var n1 = 0; n1 < normalRanges.length; n1++) h1.add(normalRanges[n1]);
-            CSS.highlights.set("ah-html-text", h1);
-          } else {
-            CSS.highlights.delete("ah-html-text");
-          }
-          if (activeRanges.length) {
-            var h2 = new Highlight();
-            for (var n2 = 0; n2 < activeRanges.length; n2++) h2.add(activeRanges[n2]);
-            CSS.highlights.set("ah-html-text-active", h2);
-          } else {
-            CSS.highlights.delete("ah-html-text-active");
-          }
-        } catch (__) {}
-      }
+        if (normalRanges.length) {
+          var h1 = new Highlight();
+          for (var n1 = 0; n1 < normalRanges.length; n1++) h1.add(normalRanges[n1]);
+          CSS.highlights.set("ah-html-text", h1);
+        } else {
+          CSS.highlights.delete("ah-html-text");
+        }
+        if (activeRanges.length) {
+          var h2 = new Highlight();
+          for (var n2 = 0; n2 < activeRanges.length; n2++) h2.add(activeRanges[n2]);
+          CSS.highlights.set("ah-html-text-active", h2);
+        } else {
+          CSS.highlights.delete("ah-html-text-active");
+        }
+      } catch (_) {}
     }
   }
 
@@ -880,6 +905,7 @@ function initAskHumanHtmlAnnotator(config) {
   }
 
   function setTool(tool, readonly) {
+    var prevTool = currentTool;
     currentTool = readonly ? "browse" : (tool || "browse");
     isReadonly = !!readonly;
     ensureStyle();
@@ -890,11 +916,19 @@ function initAskHumanHtmlAnnotator(config) {
         doc.documentElement.setAttribute(TOOL_ATTR, currentTool);
       }
     }
+    if (IS_IOS && prevTool === "text" && currentTool !== "text") {
+      try {
+        var sel = nativeGetSelection();
+        if (sel && !sel.isCollapsed) sel.removeAllRanges();
+      } catch (_) {}
+    }
     hideHover();
     hideDrag();
     dragActive = false;
     dragStart = null;
     dragCurrent = null;
+    elementTouch = null;
+    reportSelectionState();
   }
 
   function focusAnnotation(id) {
@@ -933,7 +967,30 @@ function initAskHumanHtmlAnnotator(config) {
     }
   }
 
-  function emitTextSelectionIfAny() {
+  function hasValidTextSelection() {
+    var sel = nativeGetSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+    var quote = foldWs(sel.toString());
+    if (!quote) return false;
+    var range = sel.getRangeAt(0);
+    if (isOverlayNode(range.commonAncestorContainer)) return false;
+    return true;
+  }
+
+  function reportSelectionState() {
+    if (!IS_IOS) return;
+    var hasSel = currentTool === "text" && !isReadonly && hasValidTextSelection();
+    if (hasSel !== lastReportedHasSelection) {
+      lastReportedHasSelection = hasSel;
+      post({
+        type: "ah-html-selection-state",
+        nonce: NONCE,
+        hasSelection: hasSel
+      });
+    }
+  }
+
+  function emitTextSelectionIfAny(clearAfter) {
     var sel = nativeGetSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
     var quote = foldWs(sel.toString());
@@ -958,10 +1015,35 @@ function initAskHumanHtmlAnnotator(config) {
       anchorRect: toAnchorRect(rect),
       viewport: viewportSize()
     });
+    if (clearAfter) {
+      try { sel.removeAllRanges(); } catch (_) {}
+      reportSelectionState();
+    }
+    return true;
+  }
+
+  function pickAndEmitElement(clientX, clientY) {
+    var el = pickElementAtPoint(clientX, clientY);
+    if (!el) return false;
+    hideHover();
+    var rect = el.getBoundingClientRect();
+    post({
+      type: "ah-html-pick-element",
+      nonce: NONCE,
+      label: identifyElementLabel(el),
+      selector: buildSemanticSelector(el),
+      htmlSnippet: buildInlineHtmlSnippet(el),
+      bbox: toDocRect(rect),
+      anchorRect: toAnchorRect(rect),
+      viewport: viewportSize()
+    });
     return true;
   }
 
   // Capture-phase event handlers registered before author scripts.
+  doc.addEventListener("selectionchange", function () {
+    if (IS_IOS) reportSelectionState();
+  });
   doc.addEventListener("selectstart", function (event) {
     if (currentTool === "text" && !isReadonly) {
       // Stop author scripts from blocking text selection while allowing browser default selection.
@@ -985,16 +1067,18 @@ function initAskHumanHtmlAnnotator(config) {
         return;
       }
       var r = el.getBoundingClientRect();
+      var hpos = toOverlayPos(r.left, r.top);
       hoverBox.style.display = "block";
-      hoverBox.style.left = r.left + "px";
-      hoverBox.style.top = r.top + "px";
+      hoverBox.style.left = hpos.left + "px";
+      hoverBox.style.top = hpos.top + "px";
       hoverBox.style.width = r.width + "px";
       hoverBox.style.height = r.height + "px";
       hoverLabel.style.display = "block";
       hoverLabel.textContent = identifyElementLabel(el) + " \u00b7 " + Math.round(r.width) + "\u00d7" + Math.round(r.height);
       var labelTop = r.top >= 26 ? (r.top - 24) : (r.bottom + 6);
-      hoverLabel.style.left = Math.max(6, Math.min(viewportSize().width - 200, r.left)) + "px";
-      hoverLabel.style.top = Math.max(6, labelTop) + "px";
+      var lpos = toOverlayPos(Math.max(6, Math.min(viewportSize().width - 200, r.left)), Math.max(6, labelTop));
+      hoverLabel.style.left = lpos.left + "px";
+      hoverLabel.style.top = lpos.top + "px";
       return;
     }
     if (currentTool === "area" && dragActive && dragStart) {
@@ -1022,9 +1106,10 @@ function initAskHumanHtmlAnnotator(config) {
       hideDrag();
       return;
     }
+    var dpos = toOverlayPos(left, top);
     dragBox.style.display = "block";
-    dragBox.style.left = left + "px";
-    dragBox.style.top = top + "px";
+    dragBox.style.left = dpos.left + "px";
+    dragBox.style.top = dpos.top + "px";
     dragBox.style.width = w + "px";
     dragBox.style.height = h + "px";
 
@@ -1035,10 +1120,11 @@ function initAskHumanHtmlAnnotator(config) {
     dragLeavesLayer.innerHTML = "";
     for (var i = 0; i < res.leaves.length && i < 12; i++) {
       var lr = res.leaves[i].rect;
+      var lp = toOverlayPos(lr.left, lr.top);
       var hl = doc.createElement("div");
       hl.className = "drag-leaf";
-      hl.style.left = lr.left + "px";
-      hl.style.top = lr.top + "px";
+      hl.style.left = lp.left + "px";
+      hl.style.top = lp.top + "px";
       hl.style.width = lr.width + "px";
       hl.style.height = lr.height + "px";
       dragLeavesLayer.appendChild(hl);
@@ -1047,8 +1133,9 @@ function initAskHumanHtmlAnnotator(config) {
     dragCount.textContent = res.leaves.length > 0
       ? res.leaves.length + (res.leaves.length === 1 ? " element" : " elements")
       : "Empty area";
-    dragCount.style.left = Math.min(viewportSize().width - 96, right + 6) + "px";
-    dragCount.style.top = Math.max(6, bottom + 6) + "px";
+    var cpos = toOverlayPos(Math.min(viewportSize().width - 96, right + 6), Math.max(6, bottom + 6));
+    dragCount.style.left = cpos.left + "px";
+    dragCount.style.top = cpos.top + "px";
   }
 
   function finishAreaDrag(x, y) {
@@ -1141,33 +1228,83 @@ function initAskHumanHtmlAnnotator(config) {
     }
   }, true);
 
-  // Touch drag support for "area" tool on iOS.
+  // Touch support on iOS: marquee drag for "area" tool and direct tap picking for "element" tool
+  // (Mobile WebKit does not dispatch synthetic `click` on non-interactive elements like div/p/h3/svg).
   doc.addEventListener("touchstart", function (event) {
-    if (isReadonly || currentTool !== "area" || isOverlayNode(event.target)) return;
-    if (event.touches.length !== 1) return;
-    var t = event.touches[0];
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    startAreaDrag(t.clientX, t.clientY);
+    if (isReadonly || isOverlayNode(event.target)) return;
+    if (currentTool === "area") {
+      if (event.touches.length !== 1) return;
+      var t = event.touches[0];
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      startAreaDrag(t.clientX, t.clientY);
+      return;
+    }
+    if (currentTool === "element") {
+      if (event.touches.length === 1) {
+        var et = event.touches[0];
+        elementTouch = { x: et.clientX, y: et.clientY, time: Date.now(), moved: false };
+      } else {
+        elementTouch = null;
+      }
+    }
   }, { capture: true, passive: false });
 
   doc.addEventListener("touchmove", function (event) {
-    if (!dragActive || currentTool !== "area" || event.touches.length !== 1) return;
-    var t = event.touches[0];
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    updateAreaDrag(t.clientX, t.clientY);
+    if (dragActive && currentTool === "area") {
+      if (event.touches.length !== 1) return;
+      var t = event.touches[0];
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      updateAreaDrag(t.clientX, t.clientY);
+      return;
+    }
+    if (elementTouch && currentTool === "element") {
+      if (event.touches.length !== 1) {
+        elementTouch.moved = true;
+        return;
+      }
+      var mt = event.touches[0];
+      if (Math.abs(mt.clientX - elementTouch.x) > 10 || Math.abs(mt.clientY - elementTouch.y) > 10) {
+        elementTouch.moved = true;
+      }
+    }
   }, { capture: true, passive: false });
 
   doc.addEventListener("touchend", function (event) {
-    if (!dragActive || currentTool !== "area") return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    var pt = event.changedTouches && event.changedTouches[0]
-      ? { x: event.changedTouches[0].clientX, y: event.changedTouches[0].clientY }
-      : (dragCurrent || dragStart);
-    finishAreaDrag(pt.x, pt.y);
+    if (dragActive && currentTool === "area") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      var pt = event.changedTouches && event.changedTouches[0]
+        ? { x: event.changedTouches[0].clientX, y: event.changedTouches[0].clientY }
+        : (dragCurrent || dragStart);
+      finishAreaDrag(pt.x, pt.y);
+      return;
+    }
+    if (elementTouch && currentTool === "element" && !isReadonly) {
+      var started = elementTouch;
+      elementTouch = null;
+      if (!started.moved && (Date.now() - started.time) < 500) {
+        var ct = event.changedTouches && event.changedTouches[0];
+        var px = ct ? ct.clientX : started.x;
+        var py = ct ? ct.clientY : started.y;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        lastTouchPickAt = Date.now();
+        pickAndEmitElement(px, py);
+      }
+    }
   }, { capture: true, passive: false });
+
+  doc.addEventListener("touchcancel", function () {
+    elementTouch = null;
+    if (dragActive) {
+      dragActive = false;
+      dragStart = null;
+      dragCurrent = null;
+      hideDrag();
+    }
+  }, { capture: true, passive: true });
 
   doc.addEventListener("click", function (event) {
     if (isOverlayNode(event.target)) return;
@@ -1175,20 +1312,8 @@ function initAskHumanHtmlAnnotator(config) {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (isReadonly || currentTool !== "element") return;
-    var el = pickElementAtPoint(event.clientX, event.clientY);
-    if (!el) return;
-    hideHover();
-    var rect = el.getBoundingClientRect();
-    post({
-      type: "ah-html-pick-element",
-      nonce: NONCE,
-      label: identifyElementLabel(el),
-      selector: buildSemanticSelector(el),
-      htmlSnippet: buildInlineHtmlSnippet(el),
-      bbox: toDocRect(rect),
-      anchorRect: toAnchorRect(rect),
-      viewport: viewportSize()
-    });
+    if (Date.now() - lastTouchPickAt < 600) return;
+    pickAndEmitElement(event.clientX, event.clientY);
   }, true);
 
   doc.addEventListener("mouseleave", function () {
@@ -1248,7 +1373,7 @@ function initAskHumanHtmlAnnotator(config) {
       return;
     }
     if (msg.type === "ah-html-capture-selection") {
-      emitTextSelectionIfAny();
+      emitTextSelectionIfAny(IS_IOS);
     }
   }
 

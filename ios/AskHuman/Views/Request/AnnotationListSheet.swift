@@ -161,9 +161,10 @@ private struct AttachmentAnnotationSections: View {
         case let .element(label, selector, _, _):
             return "\(label) · \(selector)"
         case let .area(bbox, _, elements, total):
-            if elements.isEmpty { return "Area (\(bbox.w)×\(bbox.h))" }
+            let areaWord = HtmlAnnotationTool.area.title
+            if elements.isEmpty { return "\(areaWord) (\(bbox.w)×\(bbox.h))" }
             let names = elements.prefix(2).map(\.label).joined(separator: ", ")
-            return "Area (\(total)): \(names)"
+            return "\(areaWord) (\(total)): \(names)"
         case let .text(quote, _, _, _, selector, _):
             return "“\(quote)” · \(selector)"
         }
