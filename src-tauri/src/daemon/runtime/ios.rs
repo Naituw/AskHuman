@@ -1455,6 +1455,7 @@ mod tests {
                 worktree: fx.dir.path().to_path_buf(),
                 delivery: crate::development::verification::Delivery::Local,
                 relay: false,
+                local_popup: false,
                 test_profile: None,
                 diagnostics: None,
                 build: crate::development::build::BuildInfo {
