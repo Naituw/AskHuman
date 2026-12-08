@@ -170,7 +170,7 @@ pre code {
   border-radius: 8px;
   margin-bottom: 6px;
 }
-.blk-bar span {
+.blk-bar > span {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -203,6 +203,32 @@ pre code {
   background: color-mix(in srgb, var(--ok) 15%, transparent);
   border-color: color-mix(in srgb, var(--ok) 32%, transparent);
   color: var(--ok);
+}
+.blk-bar button.html-annotate-btn {
+  position: relative;
+}
+.blk-bar button.html-annotate-btn.has-count {
+  color: var(--note);
+}
+.blk-bar .blk-btn-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--note);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.html-code-block:not(.is-html-previewing) > .blk-bar > .html-annotate-btn {
+  display: none;
 }
 .blk-bar .blk-ico {
   width: 15px;

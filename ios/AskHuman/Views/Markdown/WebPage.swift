@@ -215,6 +215,8 @@ struct WebPage: UIViewRepresentable {
     /// change of either draws the view again).
     var noteList: [NotesPage.Note] = []
     var pending: NotesPage.Anchor?
+    var allowsHtmlAnnotations: Bool = false
+    var htmlAnnotationCounts: [String: Int] = [:]
 
     /// What the page may tell the app (see `render.js` and `notes.js`); `log` only ever lands in the system log.
     fileprivate static let messages = [
@@ -270,6 +272,8 @@ struct WebPage: UIViewRepresentable {
         /// loaded again knows neither.
         private var sentNotes: [NotesPage.Note] = []
         private var sentPending: NotesPage.Anchor?
+        private var sentAllowsHtmlAnnotations = false
+        private var sentHtmlAnnotationCounts: [String: Int] = [:]
 
         private var webView: WKWebView? { entry?.webView }
 
@@ -333,6 +337,8 @@ struct WebPage: UIViewRepresentable {
             drawn = nil
             sentNotes = []
             sentPending = nil
+            sentAllowsHtmlAnnotations = false
+            sentHtmlAnnotationCounts = [:]
             guard WebAssets.directory != nil else {
                 fail("the page is not part of the app")
                 return
@@ -353,10 +359,13 @@ struct WebPage: UIViewRepresentable {
             // Pass notes and pending anchor alongside the text so the first measurement belongs to this request.
             sentNotes = page.noteList
             sentPending = page.pending
+            sentAllowsHtmlAnnotations = page.allowsHtmlAnnotations
+            sentHtmlAnnotationCounts = page.htmlAnnotationCounts
             let notesJSON = WebStrings.jsonLiteral(page.noteList, fallback: "[]")
             let pendingJSON = page.pending.map { WebStrings.jsonLiteral($0, fallback: "null") } ?? "null"
+            let htmlCountsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
             logger.notice("drawing \(page.text.count) characters")
-            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON)})"
+            let script = "AH.render(\(WebStrings.literal(page.text)), {strings: \(WebStrings.words), blockLimit: \(Self.copyLimit), lease: \(expectedLease), rev: \(rev), notes: \(notesJSON), pending: \(pendingJSON), allowsHtmlAnnotations: \(page.allowsHtmlAnnotations ? "true" : "false"), htmlAnnotationCounts: \(htmlCountsJSON)})"
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 guard let self, self.leaseID == expectedLease, self.renderRevision == rev else { return }
                 if let error { self.fail("the page could not be told the text: \(error.localizedDescription)") }
@@ -376,6 +385,13 @@ struct WebPage: UIViewRepresentable {
             if sentPending != page.pending {
                 sentPending = page.pending
                 webView.evaluateJavaScript(NotesPage.setPending(page.pending), completionHandler: nil)
+            }
+            if sentAllowsHtmlAnnotations != page.allowsHtmlAnnotations || sentHtmlAnnotationCounts != page.htmlAnnotationCounts {
+                sentAllowsHtmlAnnotations = page.allowsHtmlAnnotations
+                sentHtmlAnnotationCounts = page.htmlAnnotationCounts
+                let countsJSON = WebStrings.jsonLiteral(page.htmlAnnotationCounts, fallback: "{}")
+                let allows = page.allowsHtmlAnnotations ? "true" : "false"
+                webView.evaluateJavaScript("window.AH && window.AH.setHtmlAnnotationState && window.AH.setHtmlAnnotationState(\(allows), \(countsJSON))", completionHandler: nil)
             }
         }
 
@@ -809,6 +825,7 @@ enum WebStrings {
             "failed": String(localized: "Diagram could not be rendered; showing source"),
             "unavailable": String(localized: "Diagrams cannot be drawn here; showing source"),
             "htmlPreview": String(localized: "HTML preview"),
+            "annotateHtml": String(localized: "html.annotate.useLabel", defaultValue: "Annotate"),
             "previewHtml": String(localized: "Preview HTML"),
             "showHtmlSource": String(localized: "Show HTML source"),
             "showHtmlPreview": String(localized: "Show HTML preview"),

@@ -69,7 +69,7 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
         case code(language: String?, text: String, initialWrap: Bool)
         case table(title: String, content: TableContent, initialCard: Bool)
         case mermaid(title: String, source: String, svg: String?, width: CGFloat?, height: CGFloat?)
-        case html(title: String, source: String, initialSource: Bool, blockIndex: Int? = nil)
+        case html(title: String, source: String, initialSource: Bool, blockIndex: Int? = nil, initialTool: HtmlAnnotationTool = .browse)
     }
 
     let id = UUID()
@@ -108,7 +108,9 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
         case "html":
             guard let text else { return nil }
             let blockIndex = (fields["blockIndex"] as? NSNumber)?.intValue
-            self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false, blockIndex: blockIndex))
+            let rawTool = fields["initialTool"] as? String
+            let initialTool = rawTool.flatMap(HtmlAnnotationTool.init(rawValue:)) ?? .browse
+            self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false, blockIndex: blockIndex, initialTool: initialTool))
         default:
             return nil
         }
@@ -141,13 +143,13 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
     var title: String {
         switch content {
         case .code(let language, _, _): return language.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Code")
-        case .table(let title, _, _), .mermaid(let title, _, _, _, _), .html(let title, _, _, _): return title
+        case .table(let title, _, _), .mermaid(let title, _, _, _, _), .html(let title, _, _, _, _): return title
         }
     }
 
     var text: String {
         switch content {
-        case .code(_, let text, _), .mermaid(_, let text, _, _, _), .html(_, let text, _, _): return text
+        case .code(_, let text, _), .mermaid(_, let text, _, _, _), .html(_, let text, _, _, _): return text
         case .table(_, let table, _): return table.markdown
         }
     }
@@ -179,7 +181,7 @@ struct WideBlockViewer: View {
         if case .table(_, _, let card) = item.content { _card = State(initialValue: card) }
         else { _card = State(initialValue: false) }
         if case .mermaid(_, _, nil, _, _) = item.content { _source = State(initialValue: true) }
-        else if case .html(_, _, let initialSource, _) = item.content { _source = State(initialValue: initialSource) }
+        else if case .html(_, _, let initialSource, _, _) = item.content { _source = State(initialValue: initialSource) }
         else { _source = State(initialValue: false) }
     }
 
@@ -212,13 +214,14 @@ struct WideBlockViewer: View {
             ZStack {
                 if isVerticalCardTable {
                     cardTableBody
-                } else if isRenderedHtml, case .html(let htmlTitle, let htmlSource, _, let blockIndex) = item.content {
+                } else if isRenderedHtml, case .html(let htmlTitle, let htmlSource, _, let blockIndex, let initialTool) = item.content {
                     if let blockIndex, let htmlComposer {
                         HtmlAnnotationWorkspaceView(
                             source: htmlSource,
                             target: .inlineHtml(blockIndex: blockIndex, label: htmlTitle),
                             composer: htmlComposer,
-                            allowsAnnotations: allowsHtmlAnnotations
+                            allowsAnnotations: allowsHtmlAnnotations,
+                            initialTool: initialTool
                         )
                     } else {
                         SandboxedHtmlWebView(source: htmlSource)
@@ -358,7 +361,7 @@ struct WideBlockViewer: View {
             } else {
                 SelectableCode(text: text, wrapWidth: nil)
             }
-        case .html(_, let text, _, _):
+        case .html(_, let text, _, _, _):
             SelectableCode(text: text, wrapWidth: nil)
         }
     }
