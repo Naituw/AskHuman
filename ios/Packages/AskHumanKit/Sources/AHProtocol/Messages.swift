@@ -32,6 +32,10 @@ public struct Caps: Codable, Equatable, Sendable {
     /// docs/specs/attachment-annotations.md). Older Macs do not send it, so the phone hides
     /// attachment/image annotation tools for them. Left out of the wire when false.
     @OmitFalse public var attachmentAnnotations: Bool
+    /// The Mac takes rendered HTML attachment and inline HTML preview annotations
+    /// (`docs/specs/html-annotations.md`). Older Macs do not send it, so the phone hides HTML
+    /// annotation tools instead of silently dropping marks. Left out of the wire when false.
+    @OmitFalse public var htmlAnnotations: Bool
     /// The Mac serves non-blocking notes.
     @OmitFalse public var notes: Bool
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session key
@@ -58,7 +62,7 @@ public struct Caps: Codable, Equatable, Sendable {
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
         away: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
-        liveUpdate: Bool = false, sessionHistory: Bool = false,
+        htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, notes: Bool = false,
         taskSkills: Bool = false
@@ -78,6 +82,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.away = away
         self.annotations = annotations
         self.attachmentAnnotations = attachmentAnnotations
+        self.htmlAnnotations = htmlAnnotations
         self.notes = notes
         self.sessionHistory = sessionHistory
         self.historyPictures = historyPictures
@@ -94,6 +99,7 @@ public struct Caps: Codable, Equatable, Sendable {
         away = try c.decodeIfPresent(Bool.self, forKey: .away) ?? false
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
         attachmentAnnotations = try c.decodeIfPresent(Bool.self, forKey: .attachmentAnnotations) ?? false
+        htmlAnnotations = try c.decodeIfPresent(Bool.self, forKey: .htmlAnnotations) ?? false
         notes = try c.decodeIfPresent(Bool.self, forKey: .notes) ?? false
         trafficUsage = try c.decodeIfPresent(Bool.self, forKey: .trafficUsage) ?? false
         trafficSync = try c.decodeIfPresent(Bool.self, forKey: .trafficSync) ?? false
@@ -787,9 +793,10 @@ public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
     case attachment(index: Int? = nil, path: String? = nil, assetId: String? = nil, name: String? = nil)
     case linkedFile(path: String, name: String? = nil)
     case replyImage(questionIndex: Int, imageIndex: Int? = nil, imageId: String? = nil, uploadId: String? = nil, filename: String? = nil)
+    case inlineHtml(blockIndex: Int, label: String? = nil)
 
     private enum CodingKeys: String, CodingKey {
-        case kind, index, path, assetId, name, questionIndex, imageIndex, imageId, uploadId, filename
+        case kind, index, path, assetId, name, questionIndex, imageIndex, imageId, uploadId, filename, blockIndex, label
     }
 
     public init(from decoder: Decoder) throws {
@@ -816,6 +823,11 @@ public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
                 uploadId: try c.decodeIfPresent(String.self, forKey: .uploadId),
                 filename: try c.decodeIfPresent(String.self, forKey: .filename)
             )
+        case "inlineHtml":
+            self = .inlineHtml(
+                blockIndex: try c.decode(Int.self, forKey: .blockIndex),
+                label: try c.decodeIfPresent(String.self, forKey: .label)
+            )
         default:
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown target kind \(kind)")
         }
@@ -841,6 +853,10 @@ public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
             try c.encodeIfPresent(imageId, forKey: .imageId)
             try c.encodeIfPresent(uploadId, forKey: .uploadId)
             try c.encodeIfPresent(filename, forKey: .filename)
+        case let .inlineHtml(blockIndex, label):
+            try c.encode("inlineHtml", forKey: .kind)
+            try c.encode(blockIndex, forKey: .blockIndex)
+            try c.encodeIfPresent(label, forKey: .label)
         }
     }
 
@@ -856,6 +872,8 @@ public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
             if let imageId, !imageId.isEmpty { return "reply:id:\(imageId)" }
             if let uploadId, !uploadId.isEmpty { return "reply:upload:\(uploadId)" }
             return "reply:\(questionIndex):\(imageIndex ?? 0)"
+        case let .inlineHtml(blockIndex, _):
+            return "inline-html:\(blockIndex)"
         }
     }
 
@@ -871,6 +889,9 @@ public enum AttachmentAnnotationTarget: Codable, Equatable, Hashable, Sendable {
         case let .replyImage(_, imageIndex, _, _, filename):
             if let filename, !filename.isEmpty { return filename }
             return "Reply image \((imageIndex ?? 0) + 1)"
+        case let .inlineHtml(blockIndex, label):
+            if let label, !label.isEmpty { return label }
+            return "HTML preview #\(blockIndex + 1)"
         }
     }
 }
@@ -991,6 +1012,132 @@ public struct ImageMark: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct HtmlRect: Codable, Equatable, Hashable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var w: Int
+    public var h: Int
+
+    public init(x: Int, y: Int, w: Int, h: Int) {
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    }
+}
+
+public struct HtmlViewport: Codable, Equatable, Hashable, Sendable {
+    public var width: Int
+    public var height: Int
+
+    public init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct HtmlAreaElement: Codable, Equatable, Hashable, Sendable {
+    public var label: String
+    public var selector: String
+
+    public init(label: String, selector: String) {
+        self.label = label
+        self.selector = selector
+    }
+}
+
+public enum HtmlAnnotationKind: Equatable, Hashable, Sendable {
+    case element(label: String, selector: String, htmlSnippet: String? = nil, bbox: HtmlRect)
+    case area(bbox: HtmlRect, container: String? = nil, elements: [HtmlAreaElement] = [], totalElements: Int = 0)
+    case text(quote: String, prefix: String? = nil, suffix: String? = nil, label: String, selector: String, bbox: HtmlRect? = nil)
+
+    public var kindName: String {
+        switch self {
+        case .element: return "element"
+        case .area: return "area"
+        case .text: return "text"
+        }
+    }
+}
+
+public struct HtmlAnnotationEntry: Codable, Equatable, Hashable, Sendable {
+    public var number: Int
+    public var payload: HtmlAnnotationKind
+    public var note: String?
+
+    public init(number: Int, payload: HtmlAnnotationKind, note: String? = nil) {
+        self.number = number
+        self.payload = payload
+        self.note = note
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case number, kind, note, label, selector, htmlSnippet, bbox, container, elements, totalElements, quote, prefix, suffix
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        number = try c.decode(Int.self, forKey: .number)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "element":
+            payload = .element(
+                label: try c.decode(String.self, forKey: .label),
+                selector: try c.decode(String.self, forKey: .selector),
+                htmlSnippet: try c.decodeIfPresent(String.self, forKey: .htmlSnippet),
+                bbox: try c.decode(HtmlRect.self, forKey: .bbox)
+            )
+        case "area":
+            payload = .area(
+                bbox: try c.decode(HtmlRect.self, forKey: .bbox),
+                container: try c.decodeIfPresent(String.self, forKey: .container),
+                elements: try c.decodeIfPresent([HtmlAreaElement].self, forKey: .elements) ?? [],
+                totalElements: try c.decodeIfPresent(Int.self, forKey: .totalElements) ?? 0
+            )
+        case "text":
+            payload = .text(
+                quote: try c.decode(String.self, forKey: .quote),
+                prefix: try c.decodeIfPresent(String.self, forKey: .prefix),
+                suffix: try c.decodeIfPresent(String.self, forKey: .suffix),
+                label: try c.decode(String.self, forKey: .label),
+                selector: try c.decode(String.self, forKey: .selector),
+                bbox: try c.decodeIfPresent(HtmlRect.self, forKey: .bbox)
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown html annotation kind \(kind)")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(number, forKey: .number)
+        switch payload {
+        case let .element(label, selector, htmlSnippet, bbox):
+            try c.encode("element", forKey: .kind)
+            try c.encode(label, forKey: .label)
+            try c.encode(selector, forKey: .selector)
+            try c.encodeIfPresent(htmlSnippet, forKey: .htmlSnippet)
+            try c.encode(bbox, forKey: .bbox)
+        case let .area(bbox, container, elements, totalElements):
+            try c.encode("area", forKey: .kind)
+            try c.encode(bbox, forKey: .bbox)
+            try c.encodeIfPresent(container, forKey: .container)
+            if !elements.isEmpty { try c.encode(elements, forKey: .elements) }
+            try c.encode(totalElements, forKey: .totalElements)
+        case let .text(quote, prefix, suffix, label, selector, bbox):
+            try c.encode("text", forKey: .kind)
+            try c.encode(quote, forKey: .quote)
+            try c.encodeIfPresent(prefix, forKey: .prefix)
+            try c.encodeIfPresent(suffix, forKey: .suffix)
+            try c.encode(label, forKey: .label)
+            try c.encode(selector, forKey: .selector)
+            try c.encodeIfPresent(bbox, forKey: .bbox)
+        }
+        try c.encodeIfPresent(note, forKey: .note)
+    }
+}
+
 public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
     case text(target: AttachmentAnnotationTarget, entries: [TextAttachmentEntry])
     case image(
@@ -1003,9 +1150,14 @@ public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
         naturalWidth: Int? = nil,
         naturalHeight: Int? = nil
     )
+    case html(
+        target: AttachmentAnnotationTarget,
+        viewport: HtmlViewport? = nil,
+        entries: [HtmlAnnotationEntry]
+    )
 
     private enum CodingKeys: String, CodingKey {
-        case kind, target, entries, marks, annotatedPath, originalPath, bakedWidth, bakedHeight, naturalWidth, naturalHeight
+        case kind, target, entries, marks, viewport, annotatedPath, originalPath, bakedWidth, bakedHeight, naturalWidth, naturalHeight
     }
 
     public init(from decoder: Decoder) throws {
@@ -1025,6 +1177,12 @@ public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
                 bakedHeight: try c.decodeIfPresent(Int.self, forKey: .bakedHeight),
                 naturalWidth: try c.decodeIfPresent(Int.self, forKey: .naturalWidth),
                 naturalHeight: try c.decodeIfPresent(Int.self, forKey: .naturalHeight)
+            )
+        case "html":
+            self = .html(
+                target: target,
+                viewport: try c.decodeIfPresent(HtmlViewport.self, forKey: .viewport),
+                entries: try c.decodeIfPresent([HtmlAnnotationEntry].self, forKey: .entries) ?? []
             )
         default:
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown group kind \(kind)")
@@ -1048,12 +1206,17 @@ public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
             try c.encodeIfPresent(bakedHeight, forKey: .bakedHeight)
             try c.encodeIfPresent(naturalWidth, forKey: .naturalWidth)
             try c.encodeIfPresent(naturalHeight, forKey: .naturalHeight)
+        case let .html(target, viewport, entries):
+            try c.encode("html", forKey: .kind)
+            try c.encode(target, forKey: .target)
+            try c.encodeIfPresent(viewport, forKey: .viewport)
+            try c.encode(entries, forKey: .entries)
         }
     }
 
     public var target: AttachmentAnnotationTarget {
         switch self {
-        case let .text(target, _), let .image(target, _, _, _, _, _, _, _):
+        case let .text(target, _), let .image(target, _, _, _, _, _, _, _), let .html(target, _, _):
             return target
         }
     }
@@ -1062,6 +1225,7 @@ public enum AttachmentAnnotationGroup: Codable, Equatable, Hashable, Sendable {
         switch self {
         case let .text(_, entries): return entries.count
         case let .image(_, marks, _, _, _, _, _, _): return marks.count
+        case let .html(_, _, entries): return entries.count
         }
     }
 }
@@ -2164,18 +2328,25 @@ public struct SessionAttachmentAnnotation: Codable, Equatable, Hashable, Sendabl
     public var kind: String
     public var name: String
     public var pictureId: String?
+    public var blockIndex: Int?
+    public var viewport: HtmlViewport?
     @OmitEmpty public var entries: [SessionTextAnnotation]
     @OmitEmpty public var marks: [ImageMark]
+    @OmitEmpty public var htmlEntries: [HtmlAnnotationEntry]
 
     public init(
-        kind: String, name: String, pictureId: String? = nil,
-        entries: [SessionTextAnnotation] = [], marks: [ImageMark] = []
+        kind: String, name: String, pictureId: String? = nil, blockIndex: Int? = nil,
+        viewport: HtmlViewport? = nil, entries: [SessionTextAnnotation] = [],
+        marks: [ImageMark] = [], htmlEntries: [HtmlAnnotationEntry] = []
     ) {
         self.kind = kind
         self.name = name
         self.pictureId = pictureId
+        self.blockIndex = blockIndex
+        self.viewport = viewport
         self.entries = entries
         self.marks = marks
+        self.htmlEntries = htmlEntries
     }
 }
 

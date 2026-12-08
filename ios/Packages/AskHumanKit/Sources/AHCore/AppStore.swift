@@ -1116,6 +1116,19 @@ public final class AppStore {
         return ask.isNote ? (caps.notes && caps.annotations) : ask.annotatable
     }
 
+    /// Whether rendered HTML attachment & inline HTML preview annotations are supported for this request
+    /// (spec `html-annotations` §5.3). Hidden automatically for older Macs without `Caps.htmlAnnotations`.
+    public func allowsHtmlAnnotations(macId: String, ask: AskView) -> Bool {
+        guard let caps = macsSlice.first(where: { $0.id == macId })?.caps,
+              caps.attachmentAnnotations && caps.htmlAnnotations else { return false }
+        return ask.isNote ? (caps.notes && caps.annotations) : ask.annotatable
+    }
+
+    public func allowsHtmlAnnotations(_ item: InboxItem) -> Bool {
+        guard let ask = item.view?.ask else { return false }
+        return allowsHtmlAnnotations(macId: item.macId, ask: ask)
+    }
+
     public func composer(for item: InboxItem) -> AnswerComposer? {
         guard let ask = item.view?.ask else { return nil }
         if let existing = composers[item.id] { return existing }

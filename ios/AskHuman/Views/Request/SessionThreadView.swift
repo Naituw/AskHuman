@@ -410,7 +410,7 @@ private struct SessionExchangeCard: View {
         let shown = UInt64(pictures.message.count)
         let unshown = exchange.attachments > shown ? exchange.attachments - shown : 0
         let attNotes = exchange.attachmentAnnotations.reduce(0) { acc, group in
-            acc + (group.kind == "text" ? group.entries.count : group.marks.count)
+            acc + (group.kind == "text" ? group.entries.count : (group.kind == "html" ? group.htmlEntries.count : group.marks.count))
         }
         let totalNotes = Int(exchange.notes) + attNotes
         let parts = [

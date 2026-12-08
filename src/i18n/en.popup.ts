@@ -367,6 +367,26 @@ export default {
       done: "Done",
       noNote: "No note (marked on image)",
     },
+    htmlAnnotate: {
+      toolbar: "HTML annotation tools",
+      annotate: "Annotate",
+      tool: {
+        browse: "Browse",
+        element: "Element",
+        area: "Area",
+        text: "Text",
+      },
+      kind: {
+        element: "Element",
+        area: "Area",
+        text: "Text",
+      },
+      optionalPlaceholder: "Optional note (Enter to keep numbered mark)…",
+      noNote: "No note (marked on page)",
+      hintCanvas: "This region has no selectable text. Switch to Element or Area instead.",
+      hintButtonText: "Text drag is restricted on this control. Annotate its label directly or pick Element.",
+      annotateButtonText: "Annotate label text",
+    },
     // The footer's "Quick reply" menu and the armed directive bar (docs/specs/special-replies.md D19–D21).
     quickReply: {
       button: "Quick reply",

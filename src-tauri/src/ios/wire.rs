@@ -309,6 +309,11 @@ pub struct Caps {
     /// attachment/image annotation tools so nothing is dropped silently. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub attachment_annotations: bool,
+    /// The Mac takes rendered HTML attachment and inline HTML preview annotations
+    /// (`docs/specs/html-annotations.md`). Older Macs do not send it, so the phone hides HTML
+    /// annotation tools instead of silently dropping marks. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub html_annotations: bool,
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session
     /// key with its requests (`RequestView::agent_key`; docs/specs/ios-session-history.md). Older Macs do not
     /// send it, and the phone then offers no history. Left out when false, like `annotations`.
@@ -1755,17 +1760,26 @@ pub struct SessionExchange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAttachmentAnnotation {
-    /// `"text"` or `"image"`.
+    /// `"text"`, `"image"`, or `"html"`.
     pub kind: String,
     /// Basename only (never a Mac disk path).
     pub name: String,
     /// Matches `AssetRef::asset_id` (`picture_id`) when the target is a history picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture_id: Option<String>,
+    /// 0-based inline HTML fenced block index when the target is an inline HTML preview block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_index: Option<usize>,
+    /// Rendered HTML viewport dimensions when `kind == "html"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::annotations::HtmlViewport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<SessionTextAnnotation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<crate::annotations::ImageMark>,
+    /// Rendered HTML annotation entries when `kind == "html"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub html_entries: Vec<crate::annotations::HtmlAnnotationEntry>,
 }
 
 /// One clipped text annotation entry for iOS session history replay.
@@ -2372,6 +2386,7 @@ mod tests {
             away: true,
             annotations: false,
             attachment_annotations: false,
+            html_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents,
@@ -2485,6 +2500,7 @@ mod tests {
             away: true,
             annotations,
             attachment_annotations: false,
+            html_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents: false,
@@ -2643,6 +2659,7 @@ mod tests {
             away: true,
             annotations: false,
             attachment_annotations: false,
+            html_annotations: false,
             session_history,
             history_pictures: false,
             lean_agents: false,
@@ -2897,6 +2914,7 @@ mod tests {
             away: true,
             annotations: false,
             attachment_annotations: false,
+            html_annotations: false,
             session_history: true,
             history_pictures,
             lean_agents: false,
@@ -3045,6 +3063,7 @@ mod tests {
             away: true,
             annotations: false,
             attachment_annotations: false,
+            html_annotations: false,
             session_history: false,
             history_pictures: false,
             lean_agents: false,

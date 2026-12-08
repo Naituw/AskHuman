@@ -657,6 +657,87 @@ public final class AnswerComposer {
         changed()
     }
 
+    public func htmlAnnotations(for target: AttachmentAnnotationTarget) -> [HtmlAnnotationEntry] {
+        let key = target.stableKey
+        for group in attachmentAnnotations {
+            if case let .html(t, _, entries) = group, t.stableKey == key { return entries }
+        }
+        return []
+    }
+
+    public func htmlAnnotationCount(for target: AttachmentAnnotationTarget) -> Int {
+        htmlAnnotations(for: target).count
+    }
+
+    @discardableResult
+    public func addHtmlAnnotation(
+        for target: AttachmentAnnotationTarget,
+        payload: HtmlAnnotationKind,
+        viewport: HtmlViewport? = nil,
+        note: String? = nil
+    ) -> HtmlAnnotationEntry? {
+        guard canAddAttachmentAnnotation(for: target) else { return nil }
+        let cleanedNote = note.map { Self.cleanNote($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        if case .text = payload, cleanedNote == nil { return nil }
+        let key = target.stableKey
+        if let idx = attachmentAnnotations.firstIndex(where: {
+            if case .html = $0 { return $0.target.stableKey == key }
+            return false
+        }), case let .html(existingTarget, existingViewport, existingEntries) = attachmentAnnotations[idx] {
+            let entry = HtmlAnnotationEntry(number: existingEntries.count + 1, payload: payload, note: cleanedNote)
+            attachmentAnnotations[idx] = .html(
+                target: existingTarget,
+                viewport: viewport ?? existingViewport,
+                entries: existingEntries + [entry]
+            )
+            changed()
+            return entry
+        }
+        let entry = HtmlAnnotationEntry(number: 1, payload: payload, note: cleanedNote)
+        attachmentAnnotations.append(.html(target: target, viewport: viewport, entries: [entry]))
+        changed()
+        return entry
+    }
+
+    @discardableResult
+    public func updateHtmlAnnotationNote(
+        for target: AttachmentAnnotationTarget,
+        number: Int,
+        note: String?
+    ) -> Bool {
+        let key = target.stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .html = $0 { return $0.target.stableKey == key }
+            return false
+        }), case .html(let existingTarget, let viewport, var entries) = attachmentAnnotations[idx],
+              let entryIdx = entries.firstIndex(where: { $0.number == number }) else { return false }
+        let cleanedNote = note.map { Self.cleanNote($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        if case .text = entries[entryIdx].payload, cleanedNote == nil { return false }
+        entries[entryIdx].note = cleanedNote
+        attachmentAnnotations[idx] = .html(target: existingTarget, viewport: viewport, entries: entries)
+        changed()
+        return true
+    }
+
+    public func removeHtmlAnnotation(for target: AttachmentAnnotationTarget, number: Int) {
+        let key = target.stableKey
+        guard let idx = attachmentAnnotations.firstIndex(where: {
+            if case .html = $0 { return $0.target.stableKey == key }
+            return false
+        }), case let .html(existingTarget, viewport, entries) = attachmentAnnotations[idx] else { return }
+        let remaining = entries.filter { $0.number != number }
+        if remaining.isEmpty {
+            attachmentAnnotations.remove(at: idx)
+        } else {
+            attachmentAnnotations[idx] = .html(
+                target: existingTarget,
+                viewport: viewport,
+                entries: Self.renumberHtml(remaining)
+            )
+        }
+        changed()
+    }
+
     /// Builds wire `AttachmentAnnotationGroup` payloads, resolving reply-image `imageId` to the
     /// uploaded `uploadId` and question-scoped `imageIndex`.
     public func wireAttachmentAnnotations(uploads: [String: String]) -> [AttachmentAnnotationGroup] {
@@ -682,6 +763,9 @@ public final class AnswerComposer {
                     return .image(target: mapped, marks: renumbered)
                 }
                 return .image(target: target, marks: renumbered)
+            case let .html(target, viewport, entries):
+                guard !entries.isEmpty else { return nil }
+                return .html(target: target, viewport: viewport, entries: Self.renumberHtml(entries))
             }
         }
     }
@@ -696,6 +780,12 @@ public final class AnswerComposer {
     private static func renumber(_ marks: [ImageMark]) -> [ImageMark] {
         marks.enumerated().map { idx, m in
             ImageMark(number: idx + 1, geometry: m.geometry, note: m.note)
+        }
+    }
+
+    private static func renumberHtml(_ entries: [HtmlAnnotationEntry]) -> [HtmlAnnotationEntry] {
+        entries.enumerated().map { idx, e in
+            HtmlAnnotationEntry(number: idx + 1, payload: e.payload, note: e.note)
         }
     }
 

@@ -5,6 +5,13 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { htmlSandboxRegister, htmlSandboxRelease, openPath } from "../lib/ipc";
 import { effectiveColorScheme } from "../lib/theme";
 import {
+  parseAnnotatorSandboxMessage,
+  type HtmlAnnotationTool,
+  type HtmlSandboxAnnotatorMessage,
+  type SandboxDraftHighlight,
+  type SandboxRenderEntry,
+} from "../lib/htmlAnnotations";
+import {
   buildSandboxedHtmlDocument,
   createSandboxNonce,
   HTML_INLINE_DEFAULT_HEIGHT,
@@ -18,12 +25,27 @@ const props = withDefaults(
     source: string;
     mode?: "inline" | "panel";
     title?: string;
+    enableAnnotator?: boolean;
+    tool?: HtmlAnnotationTool;
+    readonly?: boolean;
+    entries?: SandboxRenderEntry[];
+    activeId?: string | null;
+    draft?: SandboxDraftHighlight | null;
   }>(),
-  { mode: "panel" },
+  {
+    mode: "panel",
+    enableAnnotator: false,
+    tool: "browse",
+    readonly: false,
+    entries: () => [],
+    activeId: null,
+    draft: null,
+  },
 );
 
 const emit = defineEmits<{
   heightChange: [height: number];
+  annotatorEvent: [event: HtmlSandboxAnnotatorMessage];
 }>();
 
 const { t } = useI18n();
@@ -36,6 +58,38 @@ let activeToken: string | null = null;
 let loadSeq = 0;
 let disposed = false;
 let lastLinkOpenedAt = 0;
+let annotatorReady = false;
+
+function postToFrame(payload: Record<string, unknown>) {
+  const win = frame.value?.contentWindow;
+  if (!win || !activeNonce || !annotatorReady) return;
+  win.postMessage({ ...payload, nonce: activeNonce }, "*");
+}
+
+function syncTool() {
+  if (!props.enableAnnotator) return;
+  postToFrame({
+    type: "ah-html-set-tool",
+    tool: props.readonly ? "browse" : props.tool,
+    readonly: props.readonly,
+  });
+}
+
+function syncEntries() {
+  if (!props.enableAnnotator) return;
+  postToFrame({
+    type: "ah-html-sync-annotations",
+    entries: props.entries.map((e) => ({ ...e, bbox: e.bbox ? { ...e.bbox } : undefined })),
+    activeId: props.activeId ?? null,
+    draft: props.draft ? { kind: props.draft.kind, bbox: { ...props.draft.bbox } } : null,
+  });
+}
+
+function focusAnnotation(id: string) {
+  postToFrame({ type: "ah-html-focus-annotation", id });
+}
+
+defineExpose({ focusAnnotation });
 
 function releaseCurrentToken() {
   if (activeToken) {
@@ -48,6 +102,7 @@ function releaseCurrentToken() {
 async function rebuildDocument() {
   const seq = ++loadSeq;
   releaseCurrentToken();
+  annotatorReady = false;
   const nonce = createSandboxNonce();
   activeNonce = nonce;
   if (props.mode === "inline") {
@@ -58,6 +113,7 @@ async function rebuildDocument() {
     theme: effectiveColorScheme.value,
     nonce,
     measureHeight: props.mode === "inline",
+    enableAnnotator: props.enableAnnotator,
   });
   const { url, token } = await registerSandboxUrl(html, htmlSandboxRegister, convertFileSrc);
   if (disposed || seq !== loadSeq) {
@@ -72,29 +128,52 @@ function onWindowMessage(event: MessageEvent) {
   const iframe = frame.value;
   if (!iframe || event.source !== iframe.contentWindow) return;
   const parsed = parseSandboxMessage(event.data, activeNonce);
-  if (!parsed) return;
-  if (parsed.type === "height" && props.mode === "inline") {
-    if (parsed.height !== inlineHeight.value) {
-      inlineHeight.value = parsed.height;
-      emit("heightChange", parsed.height);
+  if (parsed) {
+    if (parsed.type === "height" && props.mode === "inline") {
+      if (parsed.height !== inlineHeight.value) {
+        inlineHeight.value = parsed.height;
+        emit("heightChange", parsed.height);
+      }
+      return;
+    }
+    if (parsed.type === "openLink") {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;
+      lastLinkOpenedAt = now;
+      void openPath(parsed.href).catch(() => {});
     }
     return;
   }
-  if (parsed.type === "openLink") {
-    if (document.visibilityState === "hidden") return;
-    const now = Date.now();
-    if (now - lastLinkOpenedAt < HTML_LINK_COOLDOWN_MS) return;
-    lastLinkOpenedAt = now;
-    void openPath(parsed.href).catch(() => {});
+  if (!props.enableAnnotator) return;
+  const annotatorEvent = parseAnnotatorSandboxMessage(event.data, activeNonce);
+  if (!annotatorEvent) return;
+  if (annotatorEvent.type === "ready") {
+    annotatorReady = true;
+    syncTool();
+    syncEntries();
   }
+  emit("annotatorEvent", annotatorEvent);
 }
 
 watch(
-  [() => props.source, () => props.mode, effectiveColorScheme],
+  [() => props.source, () => props.mode, () => props.enableAnnotator, effectiveColorScheme],
   () => {
     void rebuildDocument();
   },
   { immediate: true },
+);
+
+watch([() => props.tool, () => props.readonly], () => {
+  syncTool();
+});
+
+watch(
+  [() => props.entries, () => props.activeId, () => props.draft],
+  () => {
+    syncEntries();
+  },
+  { deep: true },
 );
 
 onMounted(() => {

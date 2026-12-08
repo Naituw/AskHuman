@@ -1,0 +1,856 @@
+import AHCore
+import AHProtocol
+import SwiftUI
+import UIKit
+import WebKit
+
+/// Explicit four-segment toolbar modes for HTML preview & attachment annotations (spec H5).
+enum HtmlAnnotationTool: String, CaseIterable, Identifiable {
+    case browse
+    case element
+    case area
+    case text
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .browse: return String(localized: "html.annotate.tool.browse", defaultValue: "Browse")
+        case .element: return String(localized: "html.annotate.tool.element", defaultValue: "Element")
+        case .area: return String(localized: "html.annotate.tool.area", defaultValue: "Area")
+        case .text: return String(localized: "html.annotate.tool.text", defaultValue: "Text")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .browse: return "hand.tap"
+        case .element: return "cursorarrow.rays"
+        case .area: return "rectangle.dashed"
+        case .text: return "text.cursor"
+        }
+    }
+}
+
+struct HtmlAnchorRect: Equatable {
+    var left: CGFloat
+    var top: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+
+    var midX: CGFloat { left + width / 2 }
+    var midY: CGFloat { top + height / 2 }
+}
+
+enum HtmlSandboxEvent {
+    case ready(viewport: HtmlViewport)
+    case pickElement(label: String, selector: String, htmlSnippet: String?, bbox: HtmlRect, anchor: HtmlAnchorRect, viewport: HtmlViewport)
+    case pickArea(bbox: HtmlRect, container: String?, elements: [HtmlAreaElement], totalElements: Int, anchor: HtmlAnchorRect, viewport: HtmlViewport)
+    case pickText(quote: String, prefix: String?, suffix: String?, label: String, selector: String, bbox: HtmlRect, anchor: HtmlAnchorRect, viewport: HtmlViewport)
+    case badgeClick(number: Int, anchor: HtmlAnchorRect)
+    case hint(code: String, fallback: TextFallback?)
+
+    struct TextFallback {
+        let quote: String
+        let label: String
+        let selector: String
+        let bbox: HtmlRect
+        let anchor: HtmlAnchorRect
+        let viewport: HtmlViewport
+    }
+}
+
+/// Interactive HTML annotation workspace combining an offline sandboxed WKWebView, monochrome iOS 26
+/// Liquid Glass dock, and host-rendered native `.popover` note editor (spec `html-annotations` §7.2).
+struct HtmlAnnotationWorkspaceView: View {
+    let source: String
+    let target: AttachmentAnnotationTarget
+    var composer: AnswerComposer? = nil
+    var allowsAnnotations: Bool = false
+    var readonlyEntries: [HtmlAnnotationEntry] = []
+
+    @State private var tool: HtmlAnnotationTool = .browse
+    @State private var editor: EditorState?
+    @State private var hintBanner: (code: String, fallback: HtmlSandboxEvent.TextFallback?)?
+
+    private struct EditorState: Identifiable, Equatable {
+        let id = UUID()
+        let isNew: Bool
+        let number: Int
+        let payload: HtmlAnnotationKind
+        let viewport: HtmlViewport?
+        var note: String
+        let anchor: HtmlAnchorRect
+    }
+
+    private var entries: [HtmlAnnotationEntry] {
+        if let composer {
+            return composer.htmlAnnotations(for: target)
+        }
+        return readonlyEntries
+    }
+
+    private var isEditable: Bool {
+        allowsAnnotations && composer != nil
+    }
+
+    private var activeNumber: Int? {
+        guard let editor, !editor.isNew else { return nil }
+        return editor.number
+    }
+
+    private var draftHighlight: (kind: String, bbox: HtmlRect)? {
+        guard let editor, editor.isNew else { return nil }
+        switch editor.payload {
+        case let .element(_, _, _, bbox): return ("element", bbox)
+        case let .area(bbox, _, _, _): return ("area", bbox)
+        case let .text(_, _, _, _, _, bbox):
+            if let bbox { return ("text", bbox) }
+            return nil
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    AnnotatableHtmlWebView(
+                        source: source,
+                        enableAnnotator: isEditable || !entries.isEmpty,
+                        tool: isEditable ? tool : .browse,
+                        readonly: !isEditable,
+                        entries: entries,
+                        activeNumber: activeNumber,
+                        draft: draftHighlight,
+                        onEvent: handleEvent
+                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
+
+                    if let current = editor {
+                        let clampedX = min(max(current.anchor.midX, 24), max(24, geo.size.width - 24))
+                        let clampedY = min(max(current.anchor.midY, 24), max(24, geo.size.height - 24))
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .position(x: clampedX, y: clampedY)
+                            .popover(
+                                isPresented: Binding(
+                                    get: { editor != nil },
+                                    set: { shown in if !shown { editor = nil } }
+                                ),
+                                arrowEdge: .bottom
+                            ) {
+                                HtmlAnnotationNotePopover(
+                                    number: current.number,
+                                    payload: current.payload,
+                                    initialNote: current.note,
+                                    readonly: !isEditable,
+                                    isExisting: !current.isNew,
+                                    onSave: { savedText in
+                                        saveEditor(current, text: savedText)
+                                    },
+                                    onDelete: {
+                                        if !current.isNew {
+                                            composer?.removeHtmlAnnotation(for: target, number: current.number)
+                                        }
+                                        editor = nil
+                                    },
+                                    onCancel: {
+                                        editor = nil
+                                    }
+                                )
+                                .presentationCompactAdaptation(.popover)
+                            }
+                    }
+                }
+            }
+
+            if let hint = hintBanner, isEditable {
+                VStack {
+                    hintBar(code: hint.code, fallback: hint.fallback)
+                    Spacer()
+                }
+                .padding(.top, 8)
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if isEditable && editor == nil {
+                HtmlAnnotationDock(tool: $tool)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.22), value: editor == nil)
+        .animation(.snappy(duration: 0.2), value: hintBanner?.code)
+    }
+
+    @ViewBuilder
+    private func hintBar(code: String, fallback: HtmlSandboxEvent.TextFallback?) -> some View {
+        HStack(spacing: 8) {
+            Text(
+                code == "non_selectable_canvas"
+                    ? String(localized: "html.annotate.hintCanvas", defaultValue: "No selectable text here. Use Element or Area.")
+                    : String(localized: "html.annotate.hintButton", defaultValue: "Text drag restricted on this control.")
+            )
+            .font(.caption)
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+            Spacer(minLength: 4)
+            if let fallback {
+                Button(String(localized: "html.annotate.useLabel", defaultValue: "Annotate")) {
+                    hintBanner = nil
+                    editor = EditorState(
+                        isNew: true,
+                        number: entries.count + 1,
+                        payload: .text(
+                            quote: fallback.quote, prefix: nil, suffix: nil,
+                            label: fallback.label, selector: fallback.selector, bbox: fallback.bbox
+                        ),
+                        viewport: fallback.viewport,
+                        note: "",
+                        anchor: fallback.anchor
+                    )
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            Button(HtmlAnnotationTool.element.title) {
+                hintBanner = nil
+                tool = .element
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func saveEditor(_ state: EditorState, text: String) {
+        guard let composer else {
+            editor = nil
+            return
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if state.isNew {
+            _ = composer.addHtmlAnnotation(
+                for: target,
+                payload: state.payload,
+                viewport: state.viewport,
+                note: trimmed.isEmpty ? nil : trimmed
+            )
+        } else {
+            _ = composer.updateHtmlAnnotationNote(
+                for: target,
+                number: state.number,
+                note: trimmed.isEmpty ? nil : trimmed
+            )
+        }
+        editor = nil
+    }
+
+    private func handleEvent(_ event: HtmlSandboxEvent) {
+        switch event {
+        case .ready:
+            break
+        case let .pickElement(label, selector, htmlSnippet, bbox, anchor, viewport):
+            guard isEditable, composer?.canAddAttachmentAnnotation(for: target) == true else { return }
+            hintBanner = nil
+            editor = EditorState(
+                isNew: true,
+                number: entries.count + 1,
+                payload: .element(label: label, selector: selector, htmlSnippet: htmlSnippet, bbox: bbox),
+                viewport: viewport,
+                note: "",
+                anchor: anchor
+            )
+        case let .pickArea(bbox, container, elements, totalElements, anchor, viewport):
+            guard isEditable, composer?.canAddAttachmentAnnotation(for: target) == true else { return }
+            hintBanner = nil
+            editor = EditorState(
+                isNew: true,
+                number: entries.count + 1,
+                payload: .area(bbox: bbox, container: container, elements: elements, totalElements: totalElements),
+                viewport: viewport,
+                note: "",
+                anchor: anchor
+            )
+        case let .pickText(quote, prefix, suffix, label, selector, bbox, anchor, viewport):
+            guard isEditable, composer?.canAddAttachmentAnnotation(for: target) == true else { return }
+            hintBanner = nil
+            editor = EditorState(
+                isNew: true,
+                number: entries.count + 1,
+                payload: .text(quote: quote, prefix: prefix, suffix: suffix, label: label, selector: selector, bbox: bbox),
+                viewport: viewport,
+                note: "",
+                anchor: anchor
+            )
+        case let .badgeClick(number, anchor):
+            guard let existing = entries.first(where: { $0.number == number }) else { return }
+            hintBanner = nil
+            editor = EditorState(
+                isNew: false,
+                number: existing.number,
+                payload: existing.payload,
+                viewport: nil,
+                note: existing.note ?? "",
+                anchor: anchor
+            )
+        case let .hint(code, fallback):
+            hintBanner = (code, fallback)
+        }
+    }
+}
+
+/// Bottom floating monochrome Liquid Glass dock matching `ImageAnnotationToolbar` (spec §7.2).
+private struct HtmlAnnotationDock: View {
+    @Binding var tool: HtmlAnnotationTool
+    @Namespace private var pillNamespace
+
+    var body: some View {
+        let bar = HStack(spacing: 2) {
+            ForEach(HtmlAnnotationTool.allCases) { item in
+                let isSelected = tool == item
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        tool = item
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item.systemImage)
+                            .font(.footnote.weight(.medium))
+                        Text(item.title)
+                            .font(.footnote.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.16))
+                                .matchedGeometryEffect(id: "html-tool-pill", in: pillNamespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+
+        if #available(iOS 26.0, *) {
+            bar.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            bar
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        }
+    }
+}
+
+/// Compact native popover anchored directly to a tapped/picked HTML annotation rect.
+private struct HtmlAnnotationNotePopover: View {
+    let number: Int
+    let payload: HtmlAnnotationKind
+    let readonly: Bool
+    let isExisting: Bool
+    let onSave: (String) -> Void
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(
+        number: Int,
+        payload: HtmlAnnotationKind,
+        initialNote: String,
+        readonly: Bool,
+        isExisting: Bool,
+        onSave: @escaping (String) -> Void,
+        onDelete: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.number = number
+        self.payload = payload
+        self.readonly = readonly
+        self.isExisting = isExisting
+        self.onSave = onSave
+        self.onDelete = onDelete
+        self.onCancel = onCancel
+        _text = State(initialValue: initialNote)
+    }
+
+    private var requiresNote: Bool {
+        if case .text = payload { return true }
+        return false
+    }
+
+    private var canSave: Bool {
+        !requiresNote || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var titleText: String {
+        switch payload {
+        case let .element(label, _, _, _):
+            return label
+        case let .area(bbox, _, elements, totalElements):
+            if elements.isEmpty { return "Area (\(bbox.w)×\(bbox.h))" }
+            let names = elements.prefix(2).map(\.label).joined(separator: ", ")
+            return "Area (\(totalElements)): \(names)"
+        case let .text(quote, _, _, _, _, _):
+            return "“\(quote)”"
+        }
+    }
+
+    private var subtitleText: String? {
+        switch payload {
+        case let .element(_, selector, _, _): return selector
+        case let .area(_, container, _, _): return container
+        case let .text(_, _, _, _, selector, _): return selector
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(number)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: titleText)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                    if let subtitleText, !subtitleText.isEmpty {
+                        Text(verbatim: subtitleText)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+
+            if readonly {
+                if !text.isEmpty {
+                    Text(verbatim: text)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                } else {
+                    Text(String(localized: "html.annotate.noNote", defaultValue: "No note (marked on page)"))
+                        .font(.footnote)
+                        .italic()
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                TextField(
+                    requiresNote
+                        ? String(localized: "Write your question or comment…")
+                        : String(localized: "html.annotate.optionalPlaceholder", defaultValue: "Optional note…"),
+                    text: $text,
+                    axis: .vertical
+                )
+                .font(.body)
+                .lineLimit(2...5)
+                .focused($focused)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 10) {
+                    if isExisting {
+                        Button(role: .destructive) {
+                            onDelete()
+                        } label: {
+                            Text(String(localized: "Delete"))
+                        }
+                        .font(.subheadline)
+                    }
+                    Spacer()
+                    Button(String(localized: "Cancel")) {
+                        onCancel()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    Button(String(localized: "Done")) {
+                        onSave(text)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .disabled(!canSave)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .frame(width: 296)
+        .onAppear {
+            if !readonly {
+                focused = true
+            }
+        }
+    }
+}
+
+/// Custom WKWebView that exposes an "Add Note" item in the native iOS text-selection edit menu
+/// when HTML text annotation mode is active.
+final class AnnotatableHtmlWKWebView: WKWebView {
+    var allowsTextNoteMenu = false
+    var onAnnotateSelection: (() -> Void)?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard allowsTextNoteMenu else { return }
+        let title = String(localized: "Add annotation")
+        let action = UIAction(title: title, image: UIImage(systemName: "text.badge.plus")) { [weak self] _ in
+            self?.onAnnotateSelection?()
+        }
+        let menu = UIMenu(title: "", options: .displayInline, children: [action])
+        builder.insertChild(menu, atStartOfMenu: .standardEdit)
+    }
+}
+
+/// Ephemeral, opaque-origin offline `WKWebView` with optional nonce-authenticated HTML annotator bridge.
+struct AnnotatableHtmlWebView: UIViewRepresentable {
+    let source: String
+    let enableAnnotator: Bool
+    let tool: HtmlAnnotationTool
+    let readonly: Bool
+    let entries: [HtmlAnnotationEntry]
+    let activeNumber: Int?
+    let draft: (kind: String, bbox: HtmlRect)?
+    let onEvent: (HtmlSandboxEvent) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+
+    private static let handlerName = "ahHtmlAnnotate"
+    private static let offlineCSP =
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+        "img-src data:; font-src data:; connect-src 'none'; media-src 'none'; " +
+        "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
+    private static let annotatorScriptSource: String = {
+        guard let url = Bundle.main.url(forResource: "annotator", withExtension: "js", subdirectory: "HtmlAnnotator"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return ""
+        }
+        return text
+    }()
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(openURL: openURL, onEvent: onEvent)
+    }
+
+    func makeUIView(context: Context) -> AnnotatableHtmlWKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let proxy = WeakMessageProxy(target: context.coordinator)
+        config.userContentController.add(proxy, name: Self.handlerName)
+        let view = AnnotatableHtmlWKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.navigationDelegate = context.coordinator
+        view.onAnnotateSelection = { [weak coordinator = context.coordinator] in
+            coordinator?.captureSelection()
+        }
+        context.coordinator.webView = view
+        return view
+    }
+
+    func updateUIView(_ view: AnnotatableHtmlWKWebView, context: Context) {
+        let coord = context.coordinator
+        coord.openURL = openURL
+        coord.onEvent = onEvent
+        view.allowsTextNoteMenu = enableAnnotator && !readonly && tool == .text
+        view.scrollView.isScrollEnabled = !(enableAnnotator && !readonly && tool == .area)
+
+        let dark = colorScheme == .dark
+        let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p"):\(source.hashValue):\(source.utf8.count)"
+        if coord.loadedKey != key {
+            coord.loadedKey = key
+            coord.isReady = false
+            let nonce = UUID().uuidString
+            coord.nonce = nonce
+            view.loadHTMLString(
+                Self.wrap(source, dark: dark, enableAnnotator: enableAnnotator, nonce: nonce),
+                baseURL: nil
+            )
+        }
+        coord.pendingTool = readonly ? .browse : tool
+        coord.pendingReadonly = readonly
+        coord.pendingEntries = entries
+        coord.pendingActiveNumber = activeNumber
+        coord.pendingDraft = draft
+        coord.syncIfReady()
+    }
+
+    static func dismantleUIView(_ view: AnnotatableHtmlWKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
+        view.navigationDelegate = nil
+        coordinator.webView = nil
+    }
+
+    static func wrap(_ source: String, dark: Bool, enableAnnotator: Bool, nonce: String) -> String {
+        let theme = dark ? "dark" : "light"
+        let vars = dark
+            ? "--ah-bg:#1e1e20;--ah-surface:#28282c;--ah-text:rgba(255,255,255,0.92);--ah-muted:rgba(255,255,255,0.58);--ah-border:rgba(255,255,255,0.12);--ah-accent:#0a84ff;"
+            : "--ah-bg:#ffffff;--ah-surface:#f5f5f7;--ah-text:rgba(29,29,31,0.92);--ah-muted:rgba(29,29,31,0.58);--ah-border:rgba(0,0,0,0.10);--ah-accent:#007aff;"
+        let css = ":root{color-scheme:\(theme);\(vars)}" +
+            ":where(html,body){background:transparent;color:var(--ah-text);font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",sans-serif;line-height:1.5;}" +
+            ":where(body){margin:0;padding:16px;}:where(a){color:var(--ah-accent);}"
+        var annotatorTag = ""
+        if enableAnnotator, !annotatorScriptSource.isEmpty {
+            let safeNonce = (try? String(data: JSONEncoder().encode(nonce), encoding: .utf8)) ?? "\"\""
+            let boot = """
+            (function(){
+            "use strict";
+            \(annotatorScriptSource)
+            var post=function(msg){try{window.webkit.messageHandlers.\(handlerName).postMessage(msg);}catch(e){}};
+            initAskHumanHtmlAnnotator({nonce:\(safeNonce),post:post,isIos:true});
+            })();
+            """
+            annotatorTag = "\n<script data-ah-sandbox-annotator>\(boot)</script>"
+        }
+        let inject = """
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="\(offlineCSP)">
+        <meta name="referrer" content="no-referrer">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="\(theme)">
+        <style data-ah-sandbox-theme>\(css)</style>
+        <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>\(annotatorTag)
+        """
+        if let range = source.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
+            return String(source[..<range.upperBound]) + "\n" + inject + "\n" + String(source[range.upperBound...])
+        }
+        if let range = source.range(of: #"<html\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
+            return String(source[..<range.upperBound]) + "\n<head>\n" + inject + "\n</head>\n" + String(source[range.upperBound...])
+        }
+        return "<!doctype html>\n<html data-theme=\"\(theme)\">\n<head>\n\(inject)\n</head>\n<body>\n\(source)\n</body>\n</html>"
+    }
+
+    private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
+        weak var target: Coordinator?
+        init(target: Coordinator) { self.target = target }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            Task { @MainActor [weak target] in
+                target?.receive(message.body)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var openURL: OpenURLAction
+        var onEvent: (HtmlSandboxEvent) -> Void
+        weak var webView: AnnotatableHtmlWKWebView?
+        var loadedKey: String?
+        var nonce: String = ""
+        var isReady = false
+        var pendingTool: HtmlAnnotationTool = .browse
+        var pendingReadonly = false
+        var pendingEntries: [HtmlAnnotationEntry] = []
+        var pendingActiveNumber: Int?
+        var pendingDraft: (kind: String, bbox: HtmlRect)?
+
+        init(openURL: OpenURLAction, onEvent: @escaping (HtmlSandboxEvent) -> Void) {
+            self.openURL = openURL
+            self.onEvent = onEvent
+        }
+
+        func captureSelection() {
+            sendCommand(["type": "ah-html-capture-selection", "nonce": nonce])
+        }
+
+        func syncIfReady() {
+            guard isReady else { return }
+            sendCommand([
+                "type": "ah-html-set-tool",
+                "nonce": nonce,
+                "tool": pendingReadonly ? "browse" : pendingTool.rawValue,
+                "readonly": pendingReadonly,
+            ])
+            let serializedEntries: [[String: Any]] = pendingEntries.map { entry in
+                var item: [String: Any] = [
+                    "id": String(entry.number),
+                    "number": entry.number,
+                    "kind": entry.payload.kindName,
+                ]
+                switch entry.payload {
+                case let .element(_, selector, _, bbox):
+                    item["selector"] = selector
+                    item["bbox"] = ["x": bbox.x, "y": bbox.y, "w": bbox.w, "h": bbox.h]
+                case let .area(bbox, _, _, _):
+                    item["bbox"] = ["x": bbox.x, "y": bbox.y, "w": bbox.w, "h": bbox.h]
+                case let .text(quote, prefix, suffix, _, selector, bbox):
+                    item["quote"] = quote
+                    if let prefix { item["prefix"] = prefix }
+                    if let suffix { item["suffix"] = suffix }
+                    item["selector"] = selector
+                    if let bbox { item["bbox"] = ["x": bbox.x, "y": bbox.y, "w": bbox.w, "h": bbox.h] }
+                }
+                return item
+            }
+            var syncPayload: [String: Any] = [
+                "type": "ah-html-sync-annotations",
+                "nonce": nonce,
+                "entries": serializedEntries,
+            ]
+            if let active = pendingActiveNumber {
+                syncPayload["activeId"] = String(active)
+            }
+            if let draft = pendingDraft {
+                syncPayload["draft"] = [
+                    "kind": draft.kind,
+                    "bbox": ["x": draft.bbox.x, "y": draft.bbox.y, "w": draft.bbox.w, "h": draft.bbox.h],
+                ]
+            }
+            sendCommand(syncPayload)
+        }
+
+        private func sendCommand(_ dict: [String: Any]) {
+            guard let webView,
+                  let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            webView.evaluateJavaScript("window.postMessage(\(json), '*');")
+        }
+
+        func receive(_ body: Any) {
+            guard let dict = body as? [String: Any],
+                  let msgNonce = dict["nonce"] as? String,
+                  msgNonce == nonce,
+                  let type = dict["type"] as? String else { return }
+
+            switch type {
+            case "ah-html-ready":
+                isReady = true
+                syncIfReady()
+                onEvent(.ready(viewport: Self.parseViewport(dict["viewport"])))
+            case "ah-html-pick-element":
+                guard let label = dict["label"] as? String,
+                      let selector = dict["selector"] as? String,
+                      let bbox = Self.parseRect(dict["bbox"]),
+                      let anchor = Self.parseAnchor(dict["anchorRect"]) else { return }
+                let snippet = (dict["htmlSnippet"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                onEvent(.pickElement(
+                    label: label, selector: selector, htmlSnippet: snippet,
+                    bbox: bbox, anchor: anchor, viewport: Self.parseViewport(dict["viewport"])
+                ))
+            case "ah-html-pick-area":
+                guard let bbox = Self.parseRect(dict["bbox"]),
+                      let anchor = Self.parseAnchor(dict["anchorRect"]) else { return }
+                let container = (dict["container"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let rawEls = (dict["elements"] as? [[String: Any]]) ?? []
+                let els = rawEls.prefix(5).compactMap { item -> HtmlAreaElement? in
+                    guard let l = item["label"] as? String, let s = item["selector"] as? String else { return nil }
+                    return HtmlAreaElement(label: l, selector: s)
+                }
+                let total = max(els.count, (dict["totalElements"] as? NSNumber)?.intValue ?? els.count)
+                onEvent(.pickArea(
+                    bbox: bbox, container: container, elements: els, totalElements: total,
+                    anchor: anchor, viewport: Self.parseViewport(dict["viewport"])
+                ))
+            case "ah-html-pick-text":
+                guard let quote = dict["quote"] as? String, !quote.isEmpty,
+                      let label = dict["label"] as? String,
+                      let selector = dict["selector"] as? String,
+                      let bbox = Self.parseRect(dict["bbox"]),
+                      let anchor = Self.parseAnchor(dict["anchorRect"]) else { return }
+                let prefix = (dict["prefix"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let suffix = (dict["suffix"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                onEvent(.pickText(
+                    quote: quote, prefix: prefix, suffix: suffix, label: label,
+                    selector: selector, bbox: bbox, anchor: anchor,
+                    viewport: Self.parseViewport(dict["viewport"])
+                ))
+            case "ah-html-badge-click":
+                guard let idStr = dict["id"] as? String,
+                      let number = Int(idStr),
+                      let anchor = Self.parseAnchor(dict["anchorRect"]) else { return }
+                onEvent(.badgeClick(number: number, anchor: anchor))
+            case "ah-html-hint":
+                guard let code = dict["code"] as? String else { return }
+                var fb: HtmlSandboxEvent.TextFallback?
+                if let fp = dict["fallbackPayload"] as? [String: Any],
+                   let quote = fp["quote"] as? String,
+                   let label = fp["label"] as? String,
+                   let selector = fp["selector"] as? String,
+                   let bbox = Self.parseRect(fp["bbox"]),
+                   let anchor = Self.parseAnchor(fp["anchorRect"]) {
+                    fb = .init(
+                        quote: quote, label: label, selector: selector,
+                        bbox: bbox, anchor: anchor, viewport: Self.parseViewport(fp["viewport"])
+                    )
+                }
+                onEvent(.hint(code: code, fallback: fb))
+            default:
+                break
+            }
+        }
+
+        private static func parseRect(_ raw: Any?) -> HtmlRect? {
+            guard let d = raw as? [String: Any],
+                  let x = (d["x"] as? NSNumber)?.intValue,
+                  let y = (d["y"] as? NSNumber)?.intValue,
+                  let w = (d["w"] as? NSNumber)?.intValue,
+                  let h = (d["h"] as? NSNumber)?.intValue,
+                  w > 0, h > 0 else { return nil }
+            return HtmlRect(x: x, y: y, w: w, h: h)
+        }
+
+        private static func parseAnchor(_ raw: Any?) -> HtmlAnchorRect? {
+            guard let d = raw as? [String: Any],
+                  let left = (d["left"] as? NSNumber)?.doubleValue,
+                  let top = (d["top"] as? NSNumber)?.doubleValue,
+                  let width = (d["width"] as? NSNumber)?.doubleValue,
+                  let height = (d["height"] as? NSNumber)?.doubleValue else { return nil }
+            return HtmlAnchorRect(left: left, top: top, width: max(1, width), height: max(1, height))
+        }
+
+        private static func parseViewport(_ raw: Any?) -> HtmlViewport {
+            if let d = raw as? [String: Any],
+               let w = (d["width"] as? NSNumber)?.intValue,
+               let h = (d["height"] as? NSNumber)?.intValue,
+               w > 0, h > 0 {
+                return HtmlViewport(width: w, height: h)
+            }
+            return HtmlViewport(width: 390, height: 640)
+        }
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            if navigationAction.navigationType == .linkActivated,
+               let url = navigationAction.request.url {
+                if url.absoluteString.hasPrefix("about:blank#") {
+                    return .allow
+                }
+                if pendingTool == .browse,
+                   let scheme = url.scheme?.lowercased(),
+                   ["http", "https", "mailto"].contains(scheme) {
+                    openURL(url)
+                }
+                return .cancel
+            }
+            if navigationAction.navigationType == .other,
+               navigationAction.targetFrame?.isMainFrame == true,
+               let url = navigationAction.request.url,
+               url.absoluteString == "about:blank" {
+                return .allow
+            }
+            return .cancel
+        }
+    }
+}

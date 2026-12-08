@@ -580,14 +580,42 @@ function installHtmlPreview(
   toggle.setAttribute("data-find-skip", "");
   actions.append(toggle);
   const activate = panel?.activateBlock;
+  const htmlBlockIndex = Number(wrapper.dataset.htmlBlockIndex ?? 0);
+  const blockPayload = () => ({
+    id: wrapper.dataset.blockId!,
+    kind: "html" as const,
+    title: t("common.htmlPreview.title"),
+    language: "html",
+    text: source,
+    blockIndex: Number.isInteger(htmlBlockIndex) ? htmlBlockIndex : 0,
+  });
+  const ann = panel?.attachmentAnnotations;
+  if (activate && ann && (!ann.readonly || ann.countForInlineHtml(htmlBlockIndex) > 0)) {
+    const annBtn = window.document.createElement("button");
+    annBtn.className = "blk-btn html-annotate-btn";
+    annBtn.type = "button";
+    annBtn.setAttribute("data-find-skip", "");
+    const updateAnnLabel = () => {
+      const n = ann.countForInlineHtml(htmlBlockIndex);
+      annBtn.textContent = n > 0 ? `${t("popup.htmlAnnotate.annotate")} (${n})` : t("popup.htmlAnnotate.annotate");
+      annBtn.classList.toggle("has-count", n > 0);
+      annBtn.hidden = ann.readonly && n === 0;
+    };
+    updateAnnLabel();
+    const stopWatch = watch(() => ann.countForInlineHtml(htmlBlockIndex), updateAnnLabel);
+    diagramCleanups.push(stopWatch);
+    annBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      activate(blockPayload(), annBtn);
+      if (!ann.readonly && ann.enabled.value) {
+        ann.activeHtmlTool.value = "element";
+      }
+    });
+    actions.append(annBtn);
+  }
   if (activate) {
-    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate({
-      id: wrapper.dataset.blockId!,
-      kind: "html",
-      title: t("common.htmlPreview.title"),
-      language: "html",
-      text: source,
-    }, opener)));
+    actions.append(expandButton(wrapper, t("common.wideBlock.expand"), opener => activate(blockPayload(), opener)));
   }
   actions.append(
     copyBlockButton(t, t("common.copyCode"), () => source, diagramCleanups),
@@ -832,6 +860,9 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
     element.innerHTML = currentHtml;
   }
   lastHydratedHtml = currentHtml;
+  Array.from(element.querySelectorAll<HTMLElement>("[data-html-preview]")).forEach((node, idx) => {
+    node.dataset.htmlBlockIndex = String(idx);
+  });
   wideBlockCleanup = enhanceWideBlocks(element, {
     t,
     segment,

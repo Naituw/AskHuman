@@ -474,6 +474,7 @@ impl Host for TestHost {
             away: true,
             annotations: true,
             attachment_annotations: true,
+            html_annotations: true,
             session_history: true,
             history_pictures: true,
             lean_agents: true,

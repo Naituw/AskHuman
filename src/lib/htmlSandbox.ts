@@ -12,6 +12,8 @@
  *   using a per-render random nonce captured in a private closure before author scripts run.
  */
 
+import { buildAnnotatorBootstrap } from "./htmlAnnotations";
+
 export const HTML_PREVIEW_MAX_BYTES = 256 * 1024;
 export const HTML_PREVIEW_MAX_AUTO_BLOCKS = 4;
 export const HTML_INLINE_MIN_HEIGHT = 80;
@@ -33,6 +35,7 @@ export interface SandboxBuildOptions {
   theme: HtmlTheme;
   nonce: string;
   measureHeight: boolean;
+  enableAnnotator?: boolean;
 }
 
 export type ParsedSandboxMessage =
@@ -173,7 +176,10 @@ function headInjection(options: SandboxBuildOptions): string {
   const schemeMeta = `<meta name="color-scheme" content="${options.theme}">`;
   const themeStyle = `<style data-ah-sandbox-theme>${baseThemeCss(options.theme, options.measureHeight)}</style>`;
   const bridge = `<script data-ah-sandbox-bridge>${bridgeScript(options.nonce, options.theme, options.measureHeight)}</script>`;
-  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}\n${themeStyle}\n${bridge}`;
+  const annotator = options.enableAnnotator
+    ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce)}</script>`
+    : "";
+  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}\n${themeStyle}\n${bridge}${annotator}`;
 }
 
 /**

@@ -208,6 +208,7 @@ struct WebPage: UIViewRepresentable {
     /// The text was laid out for the first time.
     let onSettled: () -> Void
     @Environment(\.expandMarkdownBlock) var onExpand
+    @Environment(AppStore.self) var store: AppStore?
     /// Set for the message of a request that takes notes (see `notes.js`); `nil` is a page that only shows its text.
     var notes: MessageNotes?
     /// The notes the page draws, and the passage a note is being written on (read by `WebMarkdownView`, so that a
@@ -478,7 +479,13 @@ struct WebPage: UIViewRepresentable {
                 copy(body)
             case "expand":
                 if let page, let item = WideBlockItem(message: body, limit: Self.copyLimit, pageText: page.text) {
-                    page.onExpand(item)
+                    let composer = page.notes?.attachmentAssetId == nil ? page.notes?.composer : nil
+                    let allowsHtml: Bool = {
+                        guard let composer, let store = page.store,
+                              let item = store.item(id: composer.key) else { return false }
+                        return store.allowsHtmlAnnotations(item)
+                    }()
+                    page.onExpand(item, composer, allowsHtml)
                 }
             case "openLink":
                 if let raw = body as? String,

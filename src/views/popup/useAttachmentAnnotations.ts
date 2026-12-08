@@ -12,6 +12,12 @@ import {
   type ImageAnnotationTool,
 } from "../../lib/attachmentAnnotations";
 import type {
+  HtmlAnnotationEntry,
+  HtmlAnnotationKind,
+  HtmlAnnotationTool,
+  HtmlViewport,
+} from "../../lib/htmlAnnotations";
+import type {
   AttachmentAnnotationGroup,
   AttachmentAnnotationTarget,
   DiffSide,
@@ -41,25 +47,37 @@ export interface LocalImageMarkSet {
   undoStack: LocalImageMark[][];
 }
 
+export type LocalHtmlAnnotationEntry = HtmlAnnotationEntry & {
+  id: string;
+};
+
+export interface LocalHtmlAnnotationSet {
+  target: AttachmentAnnotationTarget;
+  viewport?: HtmlViewport;
+  entries: LocalHtmlAnnotationEntry[];
+}
+
 export interface PendingLocateRequest {
   token: number;
   target: AttachmentAnnotationTarget;
   targetKey: string;
-  kind: "text" | "image";
+  kind: "text" | "image" | "html";
   viewMode?: TextAnnotationViewMode;
   noteId?: number;
   markId?: string;
+  htmlEntryId?: string;
   lineStart?: number;
   quote?: string;
 }
 
 export interface DrawerAttachmentGroup {
   key: string;
-  kind: "text" | "image";
+  kind: "text" | "image" | "html";
   target: AttachmentAnnotationTarget;
   label: string;
   textNotes: LocalTextAttachmentNote[];
   imageMarks: LocalImageMark[];
+  htmlEntries: LocalHtmlAnnotationEntry[];
 }
 
 export interface AttachmentAnnotationsOptions {
@@ -77,13 +95,17 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
   const readonly = !!options.readonly;
   const textNotes = ref<LocalTextAttachmentNote[]>([]);
   const imageSets = ref<Record<string, LocalImageMarkSet>>({});
+  const htmlSets = ref<Record<string, LocalHtmlAnnotationSet>>({});
   const activeTool = ref<ImageAnnotationTool>("browse");
+  const activeHtmlTool = ref<HtmlAnnotationTool>("browse");
   const activeMarkId = ref<string | null>(null);
+  const activeHtmlEntryId = ref<string | null>(null);
   const flashMarkId = ref<string | null>(null);
   const pendingLocate = ref<PendingLocateRequest | null>(null);
 
   let nextTextId = 1;
   let nextMarkSeq = 1;
+  let nextHtmlSeq = 1;
   let locateToken = 0;
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -94,6 +116,9 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     for (const set of Object.values(imageSets.value)) {
       count += set.marks.length;
     }
+    for (const set of Object.values(htmlSets.value)) {
+      count += set.entries.length;
+    }
     return count;
   });
 
@@ -102,7 +127,8 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
   function countForKey(key: string): number {
     const textCount = textNotes.value.filter((n) => n.targetKey === key).length;
     const imgCount = imageSets.value[key]?.marks.length ?? 0;
-    return textCount + imgCount;
+    const htmlCount = htmlSets.value[key]?.entries.length ?? 0;
+    return textCount + imgCount + htmlCount;
   }
 
   function countForAttachment(index: number, path?: string): number {
@@ -123,7 +149,20 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
         count += set.marks.length;
       }
     }
+    for (const set of Object.values(htmlSets.value)) {
+      if (
+        set.target.kind === "attachment" &&
+        ((path && set.target.path === path) || set.target.index === index)
+      ) {
+        count += set.entries.length;
+      }
+    }
     return count;
+  }
+
+  function countForInlineHtml(blockIndex: number): number {
+    const key = targetKey({ kind: "inlineHtml", blockIndex });
+    return htmlSets.value[key]?.entries.length ?? 0;
   }
 
   function countForReplyImage(questionIndex: number, imageIndex: number): number {
@@ -372,34 +411,145 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     imageSets.value = next;
   }
 
+  // ===== Rendered HTML annotations (docs/specs/html-annotations.md) =====
+
+  function htmlEntriesForTarget(target: AttachmentAnnotationTarget | null): LocalHtmlAnnotationEntry[] {
+    if (!target) return [];
+    return htmlSets.value[targetKey(target)]?.entries ?? [];
+  }
+
+  function addHtmlEntry(
+    target: AttachmentAnnotationTarget,
+    payload: HtmlAnnotationKind,
+    viewport?: HtmlViewport,
+    note?: string,
+  ): LocalHtmlAnnotationEntry | null {
+    const key = targetKey(target);
+    if (!canAddForKey(key)) return null;
+    const trimmed = note?.trim().slice(0, MAX_ATTACHMENT_NOTE_CHARS) || undefined;
+    if (payload.kind === "text" && (!payload.quote.trim() || !trimmed)) return null;
+    const existing = htmlSets.value[key];
+    const entry: LocalHtmlAnnotationEntry = {
+      ...payload,
+      id: `h-${nextHtmlSeq++}`,
+      number: (existing?.entries.length ?? 0) + 1,
+      ...(trimmed ? { note: trimmed } : {}),
+    };
+    htmlSets.value = {
+      ...htmlSets.value,
+      [key]: {
+        target: { ...target },
+        viewport: viewport ?? existing?.viewport,
+        entries: [...(existing?.entries ?? []), entry],
+      },
+    };
+    activeHtmlEntryId.value = entry.id;
+    return entry;
+  }
+
+  function updateHtmlEntryNote(
+    target: AttachmentAnnotationTarget,
+    entryId: string,
+    note: string,
+  ): boolean {
+    if (readonly) return false;
+    const key = targetKey(target);
+    const set = htmlSets.value[key];
+    if (!set) return false;
+    const existing = set.entries.find((e) => e.id === entryId);
+    if (!existing) return false;
+    const trimmed = note.trim().slice(0, MAX_ATTACHMENT_NOTE_CHARS);
+    if (existing.kind === "text" && !trimmed) return false;
+    htmlSets.value = {
+      ...htmlSets.value,
+      [key]: {
+        ...set,
+        entries: set.entries.map((e) =>
+          e.id === entryId ? { ...e, note: trimmed || undefined } : e,
+        ),
+      },
+    };
+    return true;
+  }
+
+  function removeHtmlEntry(target: AttachmentAnnotationTarget, entryId: string): void {
+    if (readonly) return;
+    const key = targetKey(target);
+    const set = htmlSets.value[key];
+    if (!set) return;
+    const remaining = set.entries.filter((e) => e.id !== entryId);
+    if (remaining.length === set.entries.length) return;
+    if (activeHtmlEntryId.value === entryId) activeHtmlEntryId.value = null;
+    if (remaining.length === 0) {
+      const next = { ...htmlSets.value };
+      delete next[key];
+      htmlSets.value = next;
+    } else {
+      htmlSets.value = {
+        ...htmlSets.value,
+        [key]: {
+          ...set,
+          entries: renumberMarks(remaining),
+        },
+      };
+    }
+  }
+
+  function locateHtmlEntry(target: AttachmentAnnotationTarget, entryId: string): void {
+    pendingLocate.value = {
+      token: ++locateToken,
+      target,
+      targetKey: targetKey(target),
+      kind: "html",
+      viewMode: "rendered",
+      htmlEntryId: entryId,
+    };
+    activeHtmlEntryId.value = entryId;
+    options.onOpenTarget?.(target, "rendered");
+  }
+
   // ===== Unified drawer & locate =====
 
   const drawerGroups = computed<DrawerAttachmentGroup[]>(() => {
     const map = new Map<string, DrawerAttachmentGroup>();
     for (const note of textNotes.value) {
-      let group = map.get(note.targetKey);
+      let group = map.get(`text:${note.targetKey}`);
       if (!group) {
         group = {
-          key: note.targetKey,
+          key: `text:${note.targetKey}`,
           kind: "text",
           target: note.target,
           label: targetLabel(note.target),
           textNotes: [],
           imageMarks: [],
+          htmlEntries: [],
         };
-        map.set(note.targetKey, group);
+        map.set(`text:${note.targetKey}`, group);
       }
       group.textNotes.push(note);
     }
     for (const [key, set] of Object.entries(imageSets.value)) {
       if (set.marks.length === 0) continue;
-      map.set(key, {
-        key,
+      map.set(`image:${key}`, {
+        key: `image:${key}`,
         kind: "image",
         target: set.target,
         label: targetLabel(set.target),
         textNotes: [],
         imageMarks: set.marks,
+        htmlEntries: [],
+      });
+    }
+    for (const [key, set] of Object.entries(htmlSets.value)) {
+      if (set.entries.length === 0) continue;
+      map.set(`html:${key}`, {
+        key: `html:${key}`,
+        kind: "html",
+        target: set.target,
+        label: targetLabel(set.target),
+        textNotes: [],
+        imageMarks: [],
+        htmlEntries: set.entries,
       });
     }
     return Array.from(map.values());
@@ -486,6 +636,15 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
         })),
       });
     }
+    for (const set of Object.values(htmlSets.value)) {
+      if (set.entries.length === 0) continue;
+      groups.push({
+        kind: "html",
+        target: set.target,
+        ...(set.viewport ? { viewport: { ...set.viewport } } : {}),
+        entries: renumberMarks(set.entries).map(({ id: _id, ...rest }) => rest),
+      });
+    }
     return groups;
   }
 
@@ -494,6 +653,7 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     let added = 0;
     const nextText = [...textNotes.value];
     const nextImages: Record<string, LocalImageMarkSet> = { ...imageSets.value };
+    const nextHtml: Record<string, LocalHtmlAnnotationSet> = { ...htmlSets.value };
     for (const group of groups) {
       const key = targetKey(group.target);
       if (group.kind === "text") {
@@ -529,10 +689,22 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
           undoStack: [],
         };
         added += marks.length;
+      } else if (group.kind === "html" && group.entries.length > 0) {
+        const entries: LocalHtmlAnnotationEntry[] = renumberMarks(group.entries).map((e) => ({
+          ...e,
+          id: `h-${nextHtmlSeq++}`,
+        }));
+        nextHtml[key] = {
+          target: { ...group.target },
+          viewport: group.viewport ? { ...group.viewport } : undefined,
+          entries,
+        };
+        added += entries.length;
       }
     }
     textNotes.value = nextText;
     imageSets.value = nextImages;
+    htmlSets.value = nextHtml;
     return added;
   }
 
@@ -540,8 +712,11 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     clearTimeout(flashTimer);
     textNotes.value = [];
     imageSets.value = {};
+    htmlSets.value = {};
     activeTool.value = "browse";
+    activeHtmlTool.value = "browse";
     activeMarkId.value = null;
+    activeHtmlEntryId.value = null;
     flashMarkId.value = null;
     pendingLocate.value = null;
   }
@@ -551,8 +726,11 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     enabled: options.enabled,
     textNotes,
     imageSets,
+    htmlSets,
     activeTool,
+    activeHtmlTool,
     activeMarkId,
+    activeHtmlEntryId,
     flashMarkId,
     pendingLocate,
     attachmentAnnotationCount,
@@ -561,6 +739,7 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     countForKey,
     countForAttachment,
     countForReplyImage,
+    countForInlineHtml,
     canAddForKey,
     textNotesFor,
     addTextNote,
@@ -575,6 +754,11 @@ export function useAttachmentAnnotations(options: AttachmentAnnotationsOptions) 
     undoImageMark,
     onReplyImageRemoved,
     clearReplyImagesForQuestion,
+    htmlEntriesForTarget,
+    addHtmlEntry,
+    updateHtmlEntryNote,
+    removeHtmlEntry,
+    locateHtmlEntry,
     locateTextNote,
     locateImageMark,
     clearPendingLocate,

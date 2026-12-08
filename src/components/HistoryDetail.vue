@@ -12,6 +12,7 @@ import {
   formatTextLocation,
   targetLabel,
 } from "../lib/attachmentAnnotations";
+import { summarizeHtmlEntry } from "../lib/htmlAnnotations";
 import type { AttachmentAnnotationGroup, AttachmentAnnotationTarget, HistoryAnswer, HistoryEntry } from "../lib/types";
 import {
   agentKindOf,
@@ -356,6 +357,19 @@ function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
     preview.openLinkedFile(target.path);
   } else if (target.kind === "replyImage" && target.imageIndex !== undefined) {
     preview.openReplyImage(target.questionIndex, target.imageIndex);
+  } else if (target.kind === "inlineHtml") {
+    const el = document.querySelector<HTMLElement>(`[data-html-block-index="${target.blockIndex}"]`);
+    const source = el?.querySelector("pre code")?.textContent ?? el?.querySelector("pre")?.textContent ?? "";
+    if (el && source) {
+      preview.activateBlock({
+        id: el.dataset.blockId || `inline-html-${target.blockIndex}`,
+        kind: "html",
+        title: target.label || t("common.htmlPreview.title"),
+        language: "html",
+        text: source,
+        blockIndex: target.blockIndex,
+      });
+    }
   }
 }
 
@@ -636,13 +650,23 @@ const thumbs = images.urls;
             </div>
           </div>
         </template>
-        <template v-else>
+        <template v-else-if="group.kind === 'image'">
           <div v-for="mark in group.marks" :key="mark.number" class="annotation" @click="openAnnotatedTarget(group.target)">
             <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
               <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
               <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div v-for="entry in group.entries" :key="entry.number" class="annotation" @click="openAnnotatedTarget(group.target)">
+            <span class="annotation-num annotation-num-img">{{ entry.number }}</span>
+            <div class="annotation-body">
+              <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
+              <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>
+              <div v-else class="annotation-empty">{{ t("popup.htmlAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>
@@ -671,13 +695,23 @@ const thumbs = images.urls;
             </div>
           </div>
         </template>
-        <template v-else>
+        <template v-else-if="group.kind === 'image'">
           <div v-for="mark in group.marks" :key="mark.number" class="annotation">
             <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
               <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
               <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div v-for="entry in group.entries" :key="entry.number" class="annotation">
+            <span class="annotation-num annotation-num-img">{{ entry.number }}</span>
+            <div class="annotation-body">
+              <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
+              <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>
+              <div v-else class="annotation-empty">{{ t("popup.htmlAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>

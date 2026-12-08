@@ -301,7 +301,16 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
         return { id, kind: "table", title, cols, rows, text: text(), html: expandedTableHtml(table), cardView: enabled };
       }
       if (isManualHtml && block.classList.contains("is-html-previewing")) {
-        return { id, kind: "html", title: t("common.htmlPreview.title"), language: language || "html", text: text() };
+        const rawBlockIndex = block.dataset.htmlBlockIndex;
+        const blockIndex = rawBlockIndex !== undefined ? Number(rawBlockIndex) : undefined;
+        return {
+          id,
+          kind: "html",
+          title: t("common.htmlPreview.title"),
+          language: language || "html",
+          text: text(),
+          ...(Number.isInteger(blockIndex) ? { blockIndex } : {}),
+        };
       }
       const title = language && !isTextLanguage(language)
         ? t("common.wideBlock.codeBlock", { language })

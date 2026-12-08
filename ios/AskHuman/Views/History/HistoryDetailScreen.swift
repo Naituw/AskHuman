@@ -175,7 +175,9 @@ struct HistoryDetailScreen: View {
         let remoteGroups = exchange?.attachmentAnnotations ?? []
         let localGroups = entry.attachmentAnnotations
         let attachmentCount = localGroups.isEmpty
-            ? remoteGroups.reduce(0) { $0 + ($1.kind == "text" ? $1.entries.count : $1.marks.count) }
+            ? remoteGroups.reduce(0) {
+                $0 + ($1.kind == "text" ? $1.entries.count : ($1.kind == "html" ? $1.htmlEntries.count : $1.marks.count))
+            }
             : localGroups.reduce(0) { $0 + $1.itemCount }
         let totalNotes = entry.annotations.count + attachmentCount
         if totalNotes > 0 {
@@ -226,6 +228,10 @@ struct HistoryDetailScreen: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
+                        case let .html(_, _, entries):
+                            ForEach(entries, id: \.number) { item in
+                                htmlAnnotationRow(item)
+                            }
                         }
                     }
                 } else if !remoteGroups.isEmpty {
@@ -247,6 +253,10 @@ struct HistoryDetailScreen: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                            }
+                        } else if group.kind == "html" {
+                            ForEach(group.htmlEntries, id: \.number) { item in
+                                htmlAnnotationRow(item)
                             }
                         } else {
                             ForEach(group.marks, id: \.number) { mark in
@@ -270,6 +280,32 @@ struct HistoryDetailScreen: View {
                 }
             }
             .card()
+        }
+    }
+
+    @ViewBuilder
+    private func htmlAnnotationRow(_ item: HtmlAnnotationEntry) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(item.number)")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                let summary: String = {
+                    switch item.payload {
+                    case let .element(label, selector, _, _): return "\(label) · \(selector)"
+                    case let .area(bbox, _, els, total):
+                        return els.isEmpty ? "Area (\(bbox.w)×\(bbox.h))" : "Area (\(total)): \(els.prefix(2).map(\.label).joined(separator: ", "))"
+                    case let .text(quote, _, _, _, selector, _): return "“\(quote)” · \(selector)"
+                    }
+                }()
+                Text(verbatim: summary).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
+                if let note = item.note, !note.isEmpty {
+                    Text(verbatim: note).font(.body).textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

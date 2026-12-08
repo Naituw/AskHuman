@@ -1,4 +1,5 @@
 import type { AntigravityLaunchStatus, CodexLaunchStatus, CursorLaunchStatus } from "./ipc";
+import type { HtmlAnnotationEntry, HtmlViewport } from "./htmlAnnotations";
 
 export type OutputFormat = "text" | "json";
 export type NoteReplyMode = "interject" | "wake" | "off";
@@ -743,6 +744,11 @@ export type AttachmentAnnotationTarget =
       imageId?: string;
       uploadId?: string;
       filename?: string;
+    }
+  | {
+      kind: "inlineHtml";
+      blockIndex: number;
+      label?: string;
     };
 
 export type TextAnnotationViewMode = "rendered" | "raw";
@@ -791,6 +797,12 @@ export type AttachmentAnnotationGroup =
       bakedHeight?: number;
       naturalWidth?: number;
       naturalHeight?: number;
+    }
+  | {
+      kind: "html";
+      target: AttachmentAnnotationTarget;
+      viewport?: HtmlViewport;
+      entries: HtmlAnnotationEntry[];
     };
 
 export interface PopupSubmission {

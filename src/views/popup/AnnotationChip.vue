@@ -5,6 +5,7 @@
 import { computed, nextTick, ref, unref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { formatTextLocation } from "../../lib/attachmentAnnotations";
+import { summarizeHtmlEntry } from "../../lib/htmlAnnotations";
 import { usePopupContext } from "./context";
 
 const { t } = useI18n();
@@ -71,6 +72,11 @@ function onLocateAttachmentText(noteId: number) {
 
 function onLocateImageMark(target: Parameters<NonNullable<typeof attachmentAnnotations>["locateImageMark"]>[0], markId: string) {
   attachmentAnnotations?.locateImageMark(target, markId);
+  closeAnnotationList(false);
+}
+
+function onLocateHtmlEntry(target: Parameters<NonNullable<typeof attachmentAnnotations>["locateHtmlEntry"]>[0], entryId: string) {
+  attachmentAnnotations?.locateHtmlEntry(target, entryId);
   closeAnnotationList(false);
 }
 </script>
@@ -147,7 +153,15 @@ function onLocateImageMark(target: Parameters<NonNullable<typeof attachmentAnnot
       <template v-for="group in attachmentGroups" :key="group.key">
         <div class="an-group-head">
           <span class="an-group-name" :title="group.label">{{ group.label }}</span>
-          <span class="an-group-count">{{ group.kind === "text" ? group.textNotes.length : group.imageMarks.length }}</span>
+          <span class="an-group-count">
+            {{
+              group.kind === "text"
+                ? group.textNotes.length
+                : group.kind === "image"
+                  ? group.imageMarks.length
+                  : group.htmlEntries.length
+            }}
+          </span>
         </div>
 
         <template v-if="group.kind === 'text'">
@@ -179,7 +193,7 @@ function onLocateImageMark(target: Parameters<NonNullable<typeof attachmentAnnot
           </div>
         </template>
 
-        <template v-else>
+        <template v-else-if="group.kind === 'image'">
           <div
             v-for="mark in group.imageMarks"
             :key="`att-img-${mark.id}`"
@@ -201,6 +215,35 @@ function onLocateImageMark(target: Parameters<NonNullable<typeof attachmentAnnot
                 :title="t('popup.annotations.delete')"
                 :aria-label="t('popup.annotations.delete')"
                 @click.stop="attachmentAnnotations?.removeImageMark(group.target, mark.id)"
+              >
+                <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+              </button>
+            </span>
+          </div>
+        </template>
+
+        <template v-else>
+          <div
+            v-for="entry in group.htmlEntries"
+            :key="`att-html-${entry.id}`"
+            class="an-row"
+            role="menuitem"
+            tabindex="0"
+            @click="onLocateHtmlEntry(group.target, entry.id)"
+          >
+            <span class="an-num an-num-img">{{ entry.number }}</span>
+            <span class="an-row-body">
+              <span class="an-row-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ excerpt(summarizeHtmlEntry(entry).title, 48) }}</span>
+              <span v-if="entry.note" class="an-row-text">{{ entry.note }}</span>
+              <span v-else class="an-row-empty">{{ t("popup.htmlAnnotate.noNote") }}</span>
+            </span>
+            <span class="an-row-actions">
+              <button
+                class="an-icon-btn"
+                type="button"
+                :title="t('popup.annotations.delete')"
+                :aria-label="t('popup.annotations.delete')"
+                @click.stop="attachmentAnnotations?.removeHtmlEntry(group.target, entry.id)"
               >
                 <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
               </button>
