@@ -426,7 +426,7 @@ private struct HtmlAnnotationNotePopover: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 20, height: 20)
-                    .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                    .background(Color.purple, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: titleText)
                         .font(.subheadline.weight(.semibold))

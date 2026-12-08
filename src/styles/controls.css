@@ -849,6 +849,29 @@ button.markdown-image-error { cursor: pointer; }
   background: color-mix(in srgb, var(--accent-green) 14%, transparent);
   border-color: color-mix(in srgb, var(--accent-green) 30%, transparent);
 }
+.blk-btn.html-annotate-btn {
+  position: relative;
+}
+.blk-btn.html-annotate-btn.has-count {
+  color: var(--accent-annotation);
+}
+.blk-btn-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent-annotation);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
 .blk-btn.is-copy-failed {
   color: var(--accent-orange);
   background: color-mix(in srgb, var(--accent-orange) 14%, transparent);
