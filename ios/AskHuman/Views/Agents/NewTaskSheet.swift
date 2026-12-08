@@ -32,6 +32,30 @@ private struct NewTaskForm: View {
     @State private var activeSlashQuery: SlashSuggestion?
     @State private var showSkillPicker = false
     @State private var skillSuggestionReveal = InputRevealTarget()
+    @State private var dropHighlight = DropHighlightState()
+
+    private var taskAttachmentLimitMessage: String {
+        BackendError.invalid("At most \(Wire.maxReplyAttachments) attachments per task.").userMessage
+    }
+
+    private func attachmentIntake(for options: TaskOptions) -> AttachmentIntake {
+        AttachmentIntake(
+            state: composer.attachmentPreparation,
+            remaining: { Wire.maxReplyAttachments - composer.attachments.count },
+            isEnabled: { options.attachmentsSupported == true && !sending },
+            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) }
+        ) { name, mime, data, isImage in
+            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage)
+        }
+    }
+
+    private func attachmentBridge(for options: TaskOptions) -> CaretAttachmentBridge {
+        CaretAttachmentBridge(
+            intake: attachmentIntake(for: options),
+            highlight: dropHighlight,
+            limitReachedMessage: taskAttachmentLimitMessage
+        )
+    }
 
     private struct SlashSuggestion {
         let query: SkillSlashHelper.Query
@@ -104,6 +128,7 @@ private struct NewTaskForm: View {
         } message: {
             Text(problem ?? "")
         }
+        .background { Color.clear.attachmentProblemAlert(for: composer.attachmentPreparation) }
         .sensoryFeedback(.success, trigger: sentTick)
         .onChange(of: textFocused) { _, focused in
             if !focused { activeSlashQuery = nil }
@@ -195,15 +220,16 @@ private struct NewTaskForm: View {
 
         permissionSection(options)
 
-        taskSection
+        taskSection(options)
         taskAttachments(options)
     }
 
-    private var taskSection: some View {
+    private func taskSection(_ options: TaskOptions) -> some View {
         @Bindable var composer = composer
         let state = skillsState
         let supported = skillsSupported
         let selected = composer.selectedSkills
+        let intake = attachmentIntake(for: options)
         return Section {
             if let todos = store.state.todos(macId: composer.macId, workspaceId: composer.workspaceId ?? ""), !todos.isEmpty {
                 Picker("Start from", selection: $composer.todoId) {
@@ -238,10 +264,16 @@ private struct NewTaskForm: View {
                 placeholder: composer.todoId == nil ? String(localized: "Describe the task") : String(localized: "Anything to add? (optional)"),
                 text: $composer.text, focused: $textFocused,
                 lines: 4...12, identifier: "task-text", revealTarget: skillSuggestionReveal,
-                onEditingChange: updateSlashQuery
+                onEditingChange: updateSlashQuery,
+                attachmentBridge: options.attachmentsSupported == true ? attachmentBridge(for: options) : nil
             )
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { textFocused = true })
+            .listRowBackground(
+                dropHighlight.isTargeted
+                    ? Color.accentColor.opacity(0.08)
+                    : Color(.secondarySystemGroupedBackground)
+            )
             if supported, let activeSlashQuery {
                 skillSuggestions(activeSlashQuery, state: state)
                     .background(InputRevealAnchor(target: skillSuggestionReveal, part: .attachment))
@@ -273,6 +305,7 @@ private struct NewTaskForm: View {
                 }
             }
         }
+        .attachmentDropSurface(intake: intake, highlight: dropHighlight, zone: "task-section", limitReachedMessage: taskAttachmentLimitMessage)
     }
 
     private func updateSlashQuery(_ edit: CaretTextView.EditSnapshot) {
@@ -348,6 +381,7 @@ private struct NewTaskForm: View {
     @ViewBuilder
     private func taskAttachments(_ options: TaskOptions) -> some View {
         if options.attachmentsSupported == true || !composer.attachments.isEmpty {
+            let intake = attachmentIntake(for: options)
             Section {
                 ForEach(composer.attachments) { attachment in
                     ReplyAttachmentRow(attachment: attachment, url: composer.url(of: attachment)) {
@@ -357,6 +391,7 @@ private struct NewTaskForm: View {
                 if options.attachmentsSupported == true {
                     AttachmentMenu(remaining: Wire.maxReplyAttachments - composer.attachments.count,
                         identifier: "task-attach", fillsRow: true, retainedPreparation: composer.attachmentPreparation,
+                        showsProblemAlert: false,
                         preparationChanged: { id, active in
                             composer.setAttachmentPreparation(id, active: active)
                         }) { name, mime, data, isImage in
@@ -379,6 +414,12 @@ private struct NewTaskForm: View {
             } footer: {
                 Text("Upload up to 5 files, 10 MB each. All attachments must upload before the task starts.")
             }
+            .listRowBackground(
+                dropHighlight.isTargeted
+                    ? Color.accentColor.opacity(0.08)
+                    : Color(.secondarySystemGroupedBackground)
+            )
+            .attachmentDropSurface(intake: intake, highlight: dropHighlight, zone: "task-attachments", limitReachedMessage: taskAttachmentLimitMessage)
         }
     }
 

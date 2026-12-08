@@ -93,6 +93,28 @@ private struct QuestionCard: View {
     var picker: RequestTodoPicker?
     var allowsAttachmentAnnotations = false
 
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var dropHighlight = DropHighlightState()
+
+    private var attachmentIntake: AttachmentIntake {
+        AttachmentIntake(
+            state: composer.attachmentPreparation(for: index),
+            remaining: { Wire.maxReplyAttachments - composer.attachmentCount },
+            isEnabled: { isEnabled && !composer.selectOnly && !composer.isSending },
+            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) }
+        ) { name, mime, data, isImage in
+            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: index)
+        }
+    }
+
+    private var attachmentBridge: CaretAttachmentBridge {
+        CaretAttachmentBridge(
+            intake: attachmentIntake,
+            highlight: dropHighlight,
+            limitReachedMessage: BackendError.invalid("At most \(Wire.maxReplyAttachments) attachments per reply.").userMessage
+        )
+    }
+
     /// The picker that lists the queue in place of the todos the question carries, when this is What's next or the
     /// Stop confirmation and the Mac can give the queue.
     private var queue: RequestTodoPicker? {
@@ -152,12 +174,15 @@ private struct QuestionCard: View {
                     composer: composer, index: index,
                     placeholder: question.options.isEmpty ? String(localized: "Your answer") : String(localized: "Add a note (optional)"),
                     focus: focus, inputReveal: inputReveal,
-                    allowsAttachmentAnnotations: allowsAttachmentAnnotations
+                    allowsAttachmentAnnotations: allowsAttachmentAnnotations,
+                    attachmentBridge: attachmentBridge
                 )
             }
         }
         .card()
+        .overlay { AttachmentDropHighlight(active: dropHighlight.isTargeted, cornerRadius: 16) }
         .overlay { LandingFlash(token: landing.question == index ? landing.token : nil) }
+        .attachmentDropSurface(intake: attachmentIntake, highlight: dropHighlight, zone: "question-card")
     }
 }
 

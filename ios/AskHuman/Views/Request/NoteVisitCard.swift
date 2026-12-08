@@ -36,8 +36,34 @@ struct NoteVisitCard: View {
 
     @Environment(AppStore.self) private var store
     @State private var inputReveal = InputRevealTarget()
+    @State private var dropHighlight = DropHighlightState()
 
     private var busy: Bool { pageBusy || item.noteIsSending || composer.isSending }
+    private var canAcceptAttachments: Bool { item.noteMode != .off && !busy && !ended }
+
+    private var attachmentIntake: AttachmentIntake {
+        AttachmentIntake(
+            state: composer.attachmentPreparation(for: 0),
+            remaining: { Wire.maxReplyAttachments - composer.attachmentCount },
+            isEnabled: { canAcceptAttachments },
+            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) },
+            onBeforeImport: {
+                if grouped && !expanded {
+                    store.openNoteSlot(item.id)
+                }
+            }
+        ) { name, mime, data, isImage in
+            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: 0)
+        }
+    }
+
+    private var attachmentBridge: CaretAttachmentBridge {
+        CaretAttachmentBridge(
+            intake: attachmentIntake,
+            highlight: dropHighlight,
+            limitReachedMessage: BackendError.invalid("At most \(Wire.maxReplyAttachments) attachments per reply.").userMessage
+        )
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: grouped ? 6 : 16) {
             if grouped { header }
@@ -55,7 +81,8 @@ struct NoteVisitCard: View {
                     ReplyEditor(
                         composer: composer, index: 0, placeholder: String(localized: "Reply to this note"),
                         focus: focus, inputReveal: inputReveal,
-                        groupedReply: grouped
+                        groupedReply: grouped,
+                        attachmentBridge: attachmentBridge
                     )
                     .disabled(item.noteMode == .off || busy || ended)
                     if showUnavailable { unavailable }
@@ -74,6 +101,8 @@ struct NoteVisitCard: View {
                     .disabled(pageBusy)
             }
         }
+        .overlay { AttachmentDropHighlight(active: dropHighlight.isTargeted, cornerRadius: 16) }
+        .attachmentDropSurface(intake: attachmentIntake, highlight: dropHighlight, zone: "note-card")
         .onChange(of: item.noteMode) { _, mode in
             if mode == .off { host.editing = nil }
         }

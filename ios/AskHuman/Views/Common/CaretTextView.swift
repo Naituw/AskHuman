@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+import AHCore
 
 /// An inline, growing editor that reveals the insertion point and optional related controls.
 /// The native text view retains its selection and marked text across SwiftUI updates.
@@ -15,6 +17,7 @@ struct CaretTextView: UIViewRepresentable {
     var groupedReply = false
     var markedReply: Binding<Bool>?
     var onEditingChange: ((EditSnapshot) -> Void)?
+    var attachmentBridge: CaretAttachmentBridge?
 
     struct EditSnapshot {
         let text: String
@@ -30,13 +33,13 @@ struct CaretTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> InlineTextView {
         let view = InlineTextView()
         view.delegate = context.coordinator
-        configure(view)
+        configure(view, coordinator: context.coordinator)
         return view
     }
 
     func updateUIView(_ view: InlineTextView, context: Context) {
         context.coordinator.parent = self
-        configure(view)
+        configure(view, coordinator: context.coordinator)
         // Reassigning text during composition cancels the input method's marked range.
         if !context.coordinator.isPublishingText, view.text != text, view.markedTextRange == nil {
             view.text = text
@@ -56,7 +59,7 @@ struct CaretTextView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    private func configure(_ view: InlineTextView) {
+    private func configure(_ view: InlineTextView, coordinator: Coordinator) {
         _ = typeSize
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
         if view.font != font { view.font = font }
@@ -65,6 +68,12 @@ struct CaretTextView: UIViewRepresentable {
         view.lineRange = lines
         view.scrollCommands = requestScrollCommands
         view.revealTarget = revealTarget
+        view.attachmentBridge = attachmentBridge
+        let dropDelegate: (any UITextDropDelegate)? = attachmentBridge != nil ? coordinator : nil
+        if view.textDropDelegate !== dropDelegate {
+            view.textDropDelegate = dropDelegate
+        }
+        view.setAttachmentDropDelegate(attachmentBridge != nil ? coordinator : nil)
         view.placeholder.text = placeholder
         view.placeholder.font = view.font
         view.accessibilityIdentifier = identifier
@@ -75,7 +84,7 @@ struct CaretTextView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIDropInteractionDelegate {
         var parent: CaretTextView
         /// True while the native text is being written to the binding. Observation can render synchronously from `willSet`,
         /// while the model still holds the previous edit; that render must not write the stale text back into the editor.
@@ -174,6 +183,92 @@ struct CaretTextView: UIViewRepresentable {
             textViewDidChange(view)
             return true
         }
+
+        // MARK: UITextDropDelegate
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willBecomeEditableForDrop drop: any UITextDropRequest) -> UITextDropEditability {
+            .no
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: any UITextDropRequest) -> UITextDropProposal {
+            guard let bridge = parent.attachmentBridge, bridge.isEnabled else {
+                return drop.suggestedProposal
+            }
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            switch bridge.classifyDrop(providers) {
+            case .attachments:
+                if bridge.canAcceptDrop {
+                    bridge.setEditorTargeted(true)
+                    let proposal = UITextDropProposal(operation: .copy)
+                    proposal.dropPerformer = .delegate
+                    proposal.dropProgressMode = .custom
+                    return proposal
+                } else {
+                    bridge.setEditorTargeted(false)
+                    return UITextDropProposal(operation: .forbidden)
+                }
+            case .text, .none:
+                bridge.setEditorTargeted(false)
+                return drop.suggestedProposal
+            }
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: any UITextDropRequest) {
+            guard let bridge = parent.attachmentBridge, bridge.isEnabled else { return }
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            if case .attachments = bridge.classifyDrop(providers) {
+                bridge.performDrop(providers)
+            }
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidExit session: any UIDropSession) {
+            parent.attachmentBridge?.setEditorTargeted(false)
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, dropSessionDidEnd session: any UIDropSession) {
+            parent.attachmentBridge?.setEditorTargeted(false)
+        }
+
+        // MARK: UIDropInteractionDelegate
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession) -> Bool {
+            guard let bridge = parent.attachmentBridge, bridge.isEnabled else { return false }
+            let providers = session.items.map(\.itemProvider)
+            if case .attachments = bridge.classifyDrop(providers) { return true }
+            return false
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
+            guard let bridge = parent.attachmentBridge, bridge.canAcceptDrop else { return }
+            bridge.setEditorTargeted(true)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession) -> UIDropProposal {
+            guard let bridge = parent.attachmentBridge, bridge.isEnabled else {
+                parent.attachmentBridge?.setEditorTargeted(false)
+                return UIDropProposal(operation: .cancel)
+            }
+            guard bridge.canAcceptDrop else {
+                bridge.setEditorTargeted(false)
+                return UIDropProposal(operation: .forbidden)
+            }
+            bridge.setEditorTargeted(true)
+            return UIDropProposal(operation: .copy)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession) {
+            parent.attachmentBridge?.setEditorTargeted(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession) {
+            parent.attachmentBridge?.setEditorTargeted(false)
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+            guard let bridge = parent.attachmentBridge, bridge.canAcceptDrop else { return }
+            let providers = session.items.map(\.itemProvider)
+            bridge.performDrop(providers)
+        }
     }
 }
 
@@ -253,6 +348,18 @@ final class InlineTextView: UITextView {
     var focusOnAttach: ((InlineTextView) -> Void)?
     weak var scrollCommands: RequestScrollCommands?
     var lineRange = 1...10
+    var attachmentBridge: CaretAttachmentBridge? {
+        didSet {
+            let wantsAttachments = attachmentBridge?.isEnabled == true
+            if wantsAttachments {
+                if pasteConfiguration == nil {
+                    pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.item.identifier])
+                }
+            } else if pasteConfiguration != nil {
+                pasteConfiguration = nil
+            }
+        }
+    }
     var revealTarget: InputRevealTarget? {
         didSet {
             guard oldValue !== revealTarget else { return }
@@ -293,6 +400,44 @@ final class InlineTextView: UITextView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+           isEditable,
+           let bridge = attachmentBridge,
+           bridge.canAcceptPaste {
+            if super.canPerformAction(action, withSender: sender) { return true }
+            if UIPasteboard.general.hasImages { return true }
+            if AttachmentTransferClassifier.pasteboardContainsAttachmentTypes(UIPasteboard.general.types(forItemSet: nil)) {
+                return true
+            }
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if isEditable,
+           let bridge = attachmentBridge,
+           bridge.canAcceptPaste {
+            let providers = UIPasteboard.general.itemProviders
+            if case .attachments = bridge.classifyPaste(providers),
+               bridge.performPaste(providers) {
+                return
+            }
+        }
+        super.paste(sender)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        if isEditable,
+           let bridge = attachmentBridge,
+           bridge.canAcceptPaste,
+           case .attachments = bridge.classifyPaste(itemProviders),
+           bridge.performPaste(itemProviders) {
+            return
+        }
+        super.paste(itemProviders: itemProviders)
+    }
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: height(for: max(1, bounds.width)))
@@ -348,6 +493,21 @@ final class InlineTextView: UITextView {
 
     private var wantsEditable = true
     private var editableChangeQueued = false
+    private var attachmentDropInteraction: UIDropInteraction?
+
+    func setAttachmentDropDelegate(_ delegate: (any UIDropInteractionDelegate)?) {
+        if let delegate {
+            if attachmentDropInteraction?.delegate !== delegate {
+                if let existing = attachmentDropInteraction { removeInteraction(existing) }
+                let interaction = UIDropInteraction(delegate: delegate)
+                addInteraction(interaction)
+                attachmentDropInteraction = interaction
+            }
+        } else if let existing = attachmentDropInteraction {
+            removeInteraction(existing)
+            attachmentDropInteraction = nil
+        }
+    }
 
     /// Makes the text view editable or read-only (the form is disabled while an answer is on its way).
     ///

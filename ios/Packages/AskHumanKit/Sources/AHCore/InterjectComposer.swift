@@ -17,6 +17,8 @@ public final class InterjectComposer {
     public var isSending = false
     private var attachmentPreparations: Set<UUID> = []
     public var isPreparingAttachments: Bool { !attachmentPreparations.isEmpty }
+    /// Shared preparation state across the attach menu, drag-and-drop, and paste.
+    public let attachmentPreparation = AttachmentPreparationState()
 
     public func setAttachmentPreparation(_ id: UUID, active: Bool) {
         if active { attachmentPreparations.insert(id) } else { attachmentPreparations.remove(id) }
@@ -89,6 +91,7 @@ public final class InterjectComposer {
 
     /// The message went out: the form is empty again.
     public func reset() {
+        attachmentPreparation.cancel()
         text = ""
         attachments = []
         pendingMessageId = nil

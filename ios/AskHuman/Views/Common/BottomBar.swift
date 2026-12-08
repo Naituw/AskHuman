@@ -76,7 +76,11 @@ extension View {
     /// line, a rounded rectangle once it wraps), the grouped background before. From iOS 26 a tap anywhere
     /// on the box gives the field the focus (`focus`), not just a tap on its line of text: the box is taller.
     func barFieldBox(focus: FocusState<Bool>.Binding) -> some View {
-        modifier(BarFieldBox(focus: focus))
+        modifier(BarFieldBox { focus.wrappedValue = true })
+    }
+
+    func barFieldBox(focus: Binding<Bool>) -> some View {
+        modifier(BarFieldBox { focus.wrappedValue = true })
     }
 
     /// A round button beside the field of a compose bar (attach, auto-run): a glass circle from iOS 26, as it
@@ -225,7 +229,7 @@ private struct BarPanel: ViewModifier {
 }
 
 private struct BarFieldBox: ViewModifier {
-    let focus: FocusState<Bool>.Binding
+    let activateFocus: () -> Void
     /// False while the field is disabled (a message is on its way): a tap must not leave a focus behind
     /// that the keyboard would pick up when the field is enabled again.
     @Environment(\.isEnabled) private var isEnabled
@@ -237,7 +241,7 @@ private struct BarFieldBox: ViewModifier {
                 .padding(.vertical, 10)
                 .frame(minHeight: BottomBar.rowHeight)
                 .contentShape(.rect)
-                .onTapGesture { if isEnabled { focus.wrappedValue = true } }
+                .simultaneousGesture(TapGesture().onEnded { if isEnabled { activateFocus() } })
                 .glassEffect(.regular, in: .rect(cornerRadius: BottomBar.rowHeight / 2))
         } else {
             content

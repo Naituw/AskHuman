@@ -264,6 +264,7 @@ struct ReplyEditor: View {
     let inputReveal: InputRevealTarget
     var groupedReply = false
     var allowsAttachmentAnnotations = false
+    var attachmentBridge: CaretAttachmentBridge?
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -276,7 +277,8 @@ struct ReplyEditor: View {
             }),
             lines: 1...10, identifier: "answer-text-\(index)", revealTarget: inputReveal,
             groupedReply: groupedReply,
-            markedReply: composer.ask.isNote ? Binding(get: { composer.replyHasMarkedText }, set: { composer.replyHasMarkedText = $0 }) : nil
+            markedReply: composer.ask.isNote ? Binding(get: { composer.replyHasMarkedText }, set: { composer.replyHasMarkedText = $0 }) : nil,
+            attachmentBridge: attachmentBridge
         )
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { if enabled { focus.wrappedValue = index } })
