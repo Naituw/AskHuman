@@ -22,6 +22,7 @@ struct WebMarkdownView: View {
     @Environment(\.launchOptions) private var launch
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(LinkPresenter.self) private var links
+    @Environment(AppStore.self) private var store: AppStore?
     @State private var height: CGFloat
     @State private var phase = WebPhase.loading
     @State private var settled = false
@@ -38,6 +39,23 @@ struct WebMarkdownView: View {
         _height = State(initialValue: WebHeights.value(for: text) ?? WebHeights.placeholder)
     }
 
+    private var allowsInlineHtmlAnnotations: Bool {
+        guard let notes, notes.attachmentAssetId == nil, let store,
+              let item = store.item(id: notes.composer.key) else { return false }
+        return store.allowsHtmlAnnotations(item)
+    }
+
+    private var inlineHtmlAnnotationCounts: [String: Int] {
+        guard let notes, notes.attachmentAssetId == nil else { return [:] }
+        var counts: [String: Int] = [:]
+        for group in notes.composer.attachmentAnnotations {
+            if case let .html(.inlineHtml(idx, _), _, entries) = group, !entries.isEmpty {
+                counts[String(idx)] = entries.count
+            }
+        }
+        return counts
+    }
+
     var body: some View {
         Group {
             if launch.webMarkdown, phase != .failed {
@@ -45,7 +63,9 @@ struct WebMarkdownView: View {
                 WebPage(
                     text: text, typeSize: typeSize, timeout: launch.webTimeout, height: $height, phase: $phase,
                     onLink: { links.tapped($0) }, onSettled: settle,
-                    notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending
+                    notes: notes, noteList: notes?.pageNotes ?? [], pending: notes?.host.pending,
+                    allowsHtmlAnnotations: allowsInlineHtmlAnnotations,
+                    htmlAnnotationCounts: inlineHtmlAnnotationCounts
                 )
                 // Scope the fade to opacity alone so phase changes never animate the outer frame height.
                 .opacity(phase == .loading ? 0 : 1)

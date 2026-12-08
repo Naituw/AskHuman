@@ -36,6 +36,7 @@
     failed: 'Diagram could not be rendered; showing source',
     unavailable: 'Diagrams cannot be drawn here; showing source',
     htmlPreview: 'HTML preview',
+    annotateHtml: 'Annotate',
     previewHtml: 'Preview HTML',
     showHtmlSource: 'Show HTML source',
     showHtmlPreview: 'Show HTML preview',
@@ -59,6 +60,8 @@
     '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
   var PREVIEW_ICON =
     '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var ANNOTATE_ICON =
+    '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/><path d="M12 8.5v6M9 11.5h6"/></svg>';
   var BAR_COPY_ICON =
     '<svg class="blk-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   var BAR_CHECK_ICON =
@@ -238,6 +241,7 @@
           reportHeight();
         });
         previewToggle.setAttribute('aria-pressed', false);
+        addHtmlAnnotateButton(bar, block, function () { return pre.textContent; });
       }
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
         if (isManualHtml && block.classList.contains('is-html-previewing')) {
@@ -619,11 +623,56 @@
     "object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
   var htmlCleanups = [];
   var pendingHtmlFrames = {};
+  var htmlAnnotateButtons = [];
+  var allowsHtmlAnnotations = false;
+  var htmlAnnotationCounts = {};
 
   function clearHtmlPreviews() {
     htmlCleanups.forEach(function (fn) { try { fn(); } catch (_) {} });
     htmlCleanups = [];
     pendingHtmlFrames = {};
+    htmlAnnotateButtons = [];
+  }
+
+  function updateHtmlAnnotateButtons() {
+    htmlAnnotateButtons.forEach(function (item) {
+      var n = Number(htmlAnnotationCounts[String(item.idx)] || 0);
+      var visible = allowsHtmlAnnotations || n > 0;
+      item.btn.hidden = !visible;
+      item.btn.classList.toggle('has-count', n > 0);
+      var base = word('annotateHtml');
+      item.btn.setAttribute('aria-label', n > 0 ? (base + ' (' + n + ')') : base);
+      if (n > 0) {
+        item.badge.textContent = String(n);
+        item.badge.hidden = false;
+      } else {
+        item.badge.textContent = '';
+        item.badge.hidden = true;
+      }
+    });
+  }
+
+  function addHtmlAnnotateButton(bar, block, getSource) {
+    var rawIdx = block.getAttribute('data-html-block-index');
+    var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
+    if (isNaN(idx)) idx = 0;
+    var btn = iconButton(bar, word('annotateHtml'), ANNOTATE_ICON, function () {
+      post('expand', {
+        kind: 'html',
+        title: word('htmlPreview'),
+        text: getSource(),
+        blockIndex: idx,
+        initialTool: 'element'
+      });
+    });
+    btn.classList.add('html-annotate-btn');
+    var badge = document.createElement('span');
+    badge.className = 'blk-btn-badge';
+    badge.hidden = true;
+    btn.appendChild(badge);
+    htmlAnnotateButtons.push({ btn: btn, badge: badge, idx: idx });
+    updateHtmlAnnotateButtons();
+    return btn;
   }
 
   function buildSandboxedHtml(source, dark, nonce) {
@@ -803,6 +852,7 @@
         reportHeight();
       });
       toggle.setAttribute('aria-pressed', overLimit);
+      addHtmlAnnotateButton(bar, block, function () { return source; });
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
         var rawIdx = block.getAttribute('data-html-block-index');
         var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
@@ -825,11 +875,17 @@
         activeRev = typeof options.rev === 'number' ? options.rev : 0;
         lastSource = source;
         // Exclude notes/pending from theme-redraw options so notes.js keeps its live annotations.
+        allowsHtmlAnnotations = !!options.allowsHtmlAnnotations;
+        htmlAnnotationCounts = (options.htmlAnnotationCounts && typeof options.htmlAnnotationCounts === 'object')
+          ? options.htmlAnnotationCounts
+          : {};
         lastOptions = {
           strings: options.strings,
           blockLimit: options.blockLimit,
           lease: activeLease,
-          rev: activeRev
+          rev: activeRev,
+          allowsHtmlAnnotations: allowsHtmlAnnotations,
+          htmlAnnotationCounts: htmlAnnotationCounts
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
@@ -865,6 +921,16 @@
       if (!frame) return 0;
       delete pendingHtmlFrames[token];
       frame.src = 'ah-html://sandbox/' + token;
+      return 1;
+    },
+    setHtmlAnnotationState: function (allows, counts) {
+      allowsHtmlAnnotations = !!allows;
+      htmlAnnotationCounts = (counts && typeof counts === 'object') ? counts : {};
+      if (lastOptions) {
+        lastOptions.allowsHtmlAnnotations = allowsHtmlAnnotations;
+        lastOptions.htmlAnnotationCounts = htmlAnnotationCounts;
+      }
+      updateHtmlAnnotateButtons();
       return 1;
     },
     reset: function () {

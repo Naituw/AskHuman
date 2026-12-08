@@ -8,7 +8,7 @@ import WebKit
 private let htmlAnnotatorLogger = Logger(subsystem: "com.naituw.humaninloop.ios", category: "html-annotator")
 
 /// Explicit four-segment toolbar modes for HTML preview & attachment annotations (spec H5).
-enum HtmlAnnotationTool: String, CaseIterable, Identifiable {
+enum HtmlAnnotationTool: String, CaseIterable, Identifiable, Sendable {
     case browse
     case element
     case area
@@ -71,10 +71,28 @@ struct HtmlAnnotationWorkspaceView: View {
     var composer: AnswerComposer? = nil
     var allowsAnnotations: Bool = false
     var readonlyEntries: [HtmlAnnotationEntry] = []
+    var initialTool: HtmlAnnotationTool = .browse
 
-    @State private var tool: HtmlAnnotationTool = .browse
+    @State private var tool: HtmlAnnotationTool
     @State private var editor: EditorState?
     @State private var hintBanner: (code: String, fallback: HtmlSandboxEvent.TextFallback?)?
+
+    init(
+        source: String,
+        target: AttachmentAnnotationTarget,
+        composer: AnswerComposer? = nil,
+        allowsAnnotations: Bool = false,
+        readonlyEntries: [HtmlAnnotationEntry] = [],
+        initialTool: HtmlAnnotationTool = .browse
+    ) {
+        self.source = source
+        self.target = target
+        self.composer = composer
+        self.allowsAnnotations = allowsAnnotations
+        self.readonlyEntries = readonlyEntries
+        self.initialTool = initialTool
+        _tool = State(initialValue: allowsAnnotations ? initialTool : .browse)
+    }
 
     private struct EditorState: Identifiable, Equatable {
         let id = UUID()
