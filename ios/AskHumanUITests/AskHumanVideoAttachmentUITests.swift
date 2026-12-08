@@ -112,7 +112,7 @@ import XCTest
 
     private func checkManualCancellation() {
         let app = launch(agent: true)
-        let field = app.textFields["interject-field"]
+        let field = app.textViews["interject-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("Keep this draft")

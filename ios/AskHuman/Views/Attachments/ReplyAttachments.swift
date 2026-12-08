@@ -17,6 +17,7 @@ struct ReplyAttachmentBar: View {
     @State private var previewAttachment: DraftAttachment?
 
     var body: some View {
+        let preparation = composer.attachmentPreparation(for: question)
         VStack(alignment: .leading, spacing: 8) {
             let attachments = composer.answers.indices.contains(question) ? composer.answers[question].attachments : []
             ForEach(attachments) { attachment in
@@ -31,13 +32,16 @@ struct ReplyAttachmentBar: View {
                 }
             }
             if composer.canAttachMore {
-                AttachmentMenu(remaining: Wire.maxReplyAttachments - composer.attachmentCount, identifier: "add-attachment-\(question)", revealTarget: revealTarget, retainedPreparation: composer.attachmentPreparation(for: question), preparationChanged: { id, active in
+                AttachmentMenu(remaining: Wire.maxReplyAttachments - composer.attachmentCount, identifier: "add-attachment-\(question)", revealTarget: revealTarget, retainedPreparation: preparation, showsProblemAlert: false, preparationChanged: { id, active in
                     composer.setAttachmentPreparation(id, active: active)
                 }) { name, mime, data, isImage in
                     try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: question)
                 }
+            } else if preparation.working {
+                AttachmentPreparationView(preparation: AttachmentPreparation(status: preparation.status, fraction: preparation.fraction, cancel: { preparation.cancel() }))
             }
         }
+        .attachmentProblemAlert(for: preparation)
         .sheet(item: $previewAttachment) { attachment in
             ReplyImageViewer(
                 composer: composer,
@@ -60,6 +64,7 @@ struct AttachmentMenu: View {
     var fillsRow = false
     var revealTarget: InputRevealTarget?
     var retainedPreparation: AttachmentPreparationState?
+    var showsProblemAlert = true
     var preparationChanged: (UUID, Bool) -> Void = { _, _ in }
     var progressChanged: (AttachmentPreparation?) -> Void = { _ in }
     let add: (_ name: String, _ mime: String, _ data: Data, _ isImage: Bool) throws -> Void
@@ -145,7 +150,7 @@ struct AttachmentMenu: View {
             start { await addFiles(urls) }
         }
         .onDisappear { if retainedPreparation == nil { operation?.cancel() } }
-        .alert("Could not attach", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+        .alert("Could not attach", isPresented: Binding(get: { showsProblemAlert && problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(problem ?? "")
@@ -500,7 +505,7 @@ struct ReplyImageViewer: View {
 
 /// Photos only guarantees the received URL during import. Own a copy until preparation finishes,
 /// including cancellation or a failed transfer whose value is discarded by the provider.
-private final class PickedMovieFile: Sendable {
+final class PickedMovieFile: Sendable {
     let url: URL
     private let directory: URL
     init(copying source: URL) throws {
@@ -529,7 +534,7 @@ private struct PickedMovie: Transferable {
     }
 }
 
-private final class PickerTransferCancellation: @unchecked Sendable {
+final class PickerTransferCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var progress: Progress?
     private var cancelled = false

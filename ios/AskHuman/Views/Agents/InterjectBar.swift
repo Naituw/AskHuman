@@ -10,17 +10,41 @@ struct InterjectBar: View {
     var onProblem: (String) -> Void
 
     @Environment(AppStore.self) private var store
-    @FocusState private var focused: Bool
-    @State private var preparation: AttachmentPreparation?
+    @State private var focused = false
+    @State private var dropHighlight = DropHighlightState()
+
+    private var limitReachedMessage: String {
+        BackendError.invalid("At most \(Wire.maxReplyAttachments) attachments per message.").userMessage
+    }
+
+    private var attachmentIntake: AttachmentIntake {
+        AttachmentIntake(
+            state: composer.attachmentPreparation,
+            remaining: { Wire.maxReplyAttachments - composer.attachments.count },
+            isEnabled: { !composer.isSending },
+            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) }
+        ) { name, mime, data, isImage in
+            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage)
+        }
+    }
+
+    private var attachmentBridge: CaretAttachmentBridge {
+        CaretAttachmentBridge(
+            intake: attachmentIntake,
+            highlight: dropHighlight,
+            limitReachedMessage: limitReachedMessage
+        )
+    }
 
     var body: some View {
         @Bindable var composer = composer
+        let preparing = composer.attachmentPreparation.working
         GlassGroup(spacing: 4) {
             VStack(spacing: 8) {
                 if BottomBar.floats {
                     // The files and their upload are one panel of glass: on their own they would sit straight on
                     // the content that scrolls by underneath.
-                    if !composer.attachments.isEmpty || composer.uploadProgress != nil || preparation != nil {
+                    if !composer.attachments.isEmpty || composer.uploadProgress != nil || preparing {
                         VStack(spacing: 8) {
                             attachmentRows
                             uploadProgress
@@ -34,20 +58,22 @@ struct InterjectBar: View {
                     preparationProgress
                 }
                 HStack(alignment: .bottom, spacing: BottomBar.floats ? 8 : 6) {
-                    AttachmentMenu(remaining: Wire.maxReplyAttachments - composer.attachments.count, identifier: "interject-attach", compact: true, preparationChanged: { id, active in
+                    AttachmentMenu(remaining: Wire.maxReplyAttachments - composer.attachments.count, identifier: "interject-attach", compact: true, retainedPreparation: composer.attachmentPreparation, showsProblemAlert: false, preparationChanged: { id, active in
                         composer.setAttachmentPreparation(id, active: active)
-                    }, progressChanged: {
-                        preparation = $0
                     }) { name, mime, data, isImage in
                         try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage)
                     }
                     .disabled(!composer.canAttachMore || composer.isSending)
-                    TextField("Message to the Agent", text: $composer.text, axis: .vertical)
-                        .lineLimit(1...5)
-                        .focused($focused)
-                        .barFieldBox(focus: $focused)
-                        .disabled(composer.isSending)
-                        .accessibilityIdentifier("interject-field")
+                    CaretTextView(
+                        placeholder: String(localized: "Message to the Agent"),
+                        text: $composer.text,
+                        focused: $focused,
+                        lines: 1...5,
+                        identifier: "interject-field",
+                        attachmentBridge: attachmentBridge
+                    )
+                    .barFieldBox(focus: $focused)
+                    .disabled(composer.isSending)
                     BarSendButton(label: "Send message", identifier: "interject-send", sending: composer.isSending, action: send)
                         .disabled(!composer.canSend)
                 }
@@ -59,12 +85,18 @@ struct InterjectBar: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
+            .overlay {
+                AttachmentDropHighlight(active: dropHighlight.isTargeted, cornerRadius: BottomBar.floats ? 24 : 18)
+                    .padding(-4)
+            }
         }
         .pageMargins(fallback: BottomBar.floats ? 16 : 12)
         // Keep zero top padding on floating bars so `safeAreaBar` does not steal taps above controls.
         .padding(.top, BottomBar.floats ? 0 : 8)
         .padding(.bottom, 8)
         .classicBarBacking(hairline: false)
+        .attachmentDropSurface(intake: attachmentIntake, highlight: dropHighlight, zone: "interject-bar", limitReachedMessage: limitReachedMessage)
+        .attachmentProblemAlert(for: composer.attachmentPreparation)
     }
 
     @ViewBuilder
@@ -82,7 +114,10 @@ struct InterjectBar: View {
 
     @ViewBuilder
     private var preparationProgress: some View {
-        if let preparation { AttachmentPreparationView(preparation: preparation) }
+        let state = composer.attachmentPreparation
+        if state.working {
+            AttachmentPreparationView(preparation: AttachmentPreparation(status: state.status, fraction: state.fraction, cancel: { state.cancel() }))
+        }
     }
 
     @ViewBuilder
