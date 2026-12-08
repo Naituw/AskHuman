@@ -53,12 +53,15 @@ pub struct DoneTodoEntry {
 /// 顺序靠 GUI 待办窗口拖拽调整，头部优先展示。
 pub const MAX_OPTION_TODOS: usize = 10;
 
+/// Overflow note for IM surfaces when `omitted` todos did not fit within the option limit.
+pub fn overflow_note_for_omitted(omitted: usize, lang: crate::i18n::Lang) -> Option<String> {
+    (omitted > 0)
+        .then(|| crate::i18n::tr(lang, "todo.moreNote").replace("{n}", &omitted.to_string()))
+}
+
 /// 溢出提示（第 14 轮定案）：附在问题/卡片正文尾部；`total` ≤ 上限时 None。
 pub fn overflow_note(total: usize, lang: crate::i18n::Lang) -> Option<String> {
-    (total > MAX_OPTION_TODOS).then(|| {
-        crate::i18n::tr(lang, "todo.moreNote")
-            .replace("{n}", &(total - MAX_OPTION_TODOS).to_string())
-    })
+    overflow_note_for_omitted(total.saturating_sub(MAX_OPTION_TODOS), lang)
 }
 
 pub fn attachment_badge(lang: crate::i18n::Lang, count: usize) -> String {
@@ -1563,6 +1566,12 @@ mod tests {
     #[test]
     fn overflow_note_only_above_cap() {
         use crate::i18n::Lang;
+        assert!(overflow_note_for_omitted(0, Lang::Zh).is_none());
+        assert!(overflow_note_for_omitted(0, Lang::En).is_none());
+        let zh = overflow_note_for_omitted(3, Lang::Zh).unwrap();
+        assert!(zh.contains('3'), "{zh}");
+        let en = overflow_note_for_omitted(2, Lang::En).unwrap();
+        assert!(en.contains('2'), "{en}");
         assert!(overflow_note(MAX_OPTION_TODOS, Lang::Zh).is_none());
         let note = overflow_note(MAX_OPTION_TODOS + 3, Lang::Zh).unwrap();
         assert!(note.contains('3'), "{note}");

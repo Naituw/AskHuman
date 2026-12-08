@@ -83,6 +83,10 @@ fn fingerprint_of(task: &TaskRequest, ignore_todo_queue: bool) -> String {
     for question in &task.questions {
         if !relaxed {
             feed(&question.message);
+            if question.omitted_todos > 0 {
+                feed("omitted");
+                feed(&question.omitted_todos.to_string());
+            }
         }
         for option in &question.predefined_options {
             if relaxed && option.todo_id.is_some() {
@@ -248,16 +252,16 @@ mod tests {
                 text: "hello".into(),
                 files: vec![attachment("/tmp/a.png")],
             },
-            questions: vec![Question {
-                message: "go on?".into(),
-                predefined_options: vec![OptionItem {
+            questions: vec![Question::new(
+                "go on?".into(),
+                vec![OptionItem {
                     text: "yes".into(),
                     recommended: true,
                     todo_id: None,
                     todo_text: None,
                     todo_attachments: Vec::new(),
                 }],
-            }],
+            )],
             is_markdown: true,
             source: "Cursor".into(),
             lang: "zh".into(),
@@ -480,14 +484,9 @@ mod tests {
     fn coalesce_fingerprint_ignores_the_todo_queue_on_whats_next_and_stop_cards() {
         for kind in ["whats-next", "stop"] {
             let first = todo_composed(kind, "done A", "Write docs", &["t-1", "t-2", "t-3"], "");
-            // Same command re-sent after the queue changed: other chips and an overflow note.
-            let resent = todo_composed(
-                kind,
-                "done A",
-                "Write docs",
-                &["t-2", "t-9"],
-                "\n\n... 4 more not listed",
-            );
+            // Same command re-sent after the queue changed: other chips and omitted IM todos.
+            let mut resent = todo_composed(kind, "done A", "Write docs", &["t-2", "t-9"], "");
+            resent.questions[0].omitted_todos = 4;
             assert_eq!(
                 coalesce_fingerprint(&first),
                 coalesce_fingerprint(&resent),

@@ -1,8 +1,7 @@
 import type { OptionItem, TodoEntry } from "../../lib/types";
 
-const MAX_WHATS_NEXT_OPTIONS = 10;
-/** The most todos a Stop confirmation lists (the Mac's `MAX_OPTION_TODOS`); the rest go in the question text. */
-const MAX_STOP_TODOS = 10;
+/** Number of todos a live queue lists before "Show all" (matches iOS `RequestTodoPicker.collapsedCount`). */
+export const LIVE_TODO_COLLAPSED_COUNT = 5;
 
 /**
  * How the options of a live todo queue are laid out (docs/specs/todo-list-actions.md D9–D10).
@@ -14,12 +13,12 @@ export type LiveTodoLayout = "whatsNext" | "stop";
 export interface RefreshedWhatsNextTodos {
   options: OptionItem[];
   selectedOptions: string[];
-  hiddenTodos: number;
 }
 
 /**
  * Rebuild the local TODO slice of a live todo queue while keeping the question's own options (`staticOptions`:
  * the options without a todo, as the Mac made them). Serves What's next and, with `layout: "stop"`, Stop confirmations.
+ * When `showsAll` is false, lists the first `LIVE_TODO_COLLAPSED_COUNT` todos plus any selected or kept-visible ones.
  */
 export function refreshWhatsNextTodos(
   currentOptions: OptionItem[],
@@ -29,26 +28,43 @@ export function refreshWhatsNextTodos(
   todoPrefix: string,
   attachmentBadge: (count: number) => string,
   layout: LiveTodoLayout = "whatsNext",
+  showsAll = false,
+  keepVisibleIds?: ReadonlySet<string>,
 ): RefreshedWhatsNextTodos {
   const endOption = staticOptions[staticOptions.length - 1];
   if (!endOption) {
-    return { options: currentOptions, selectedOptions, hiddenTodos: 0 };
+    return { options: currentOptions, selectedOptions };
   }
 
   let leading: OptionItem[];
   let trailing: OptionItem[];
-  let todoSlots: number;
   if (layout === "stop") {
     leading = [];
     trailing = staticOptions;
-    todoSlots = MAX_STOP_TODOS;
   } else {
-    const taskSlots = MAX_WHATS_NEXT_OPTIONS - 1;
-    leading = staticOptions.slice(0, -1).slice(0, taskSlots);
+    leading = staticOptions.slice(0, -1);
     trailing = [endOption];
-    todoSlots = taskSlots - leading.length;
   }
-  const visibleTodos = latestTodos.slice(0, todoSlots);
+
+  const selectedTodoIds = new Set(
+    currentOptions
+      .filter((option) => option.todoId && selectedOptions.includes(option.text))
+      .map((option) => option.todoId as string),
+  );
+  const selectedStaticTexts = new Set(
+    currentOptions
+      .filter((option) => !option.todoId && selectedOptions.includes(option.text))
+      .map((option) => option.text),
+  );
+
+  const visibleTodos = showsAll
+    ? latestTodos
+    : latestTodos.filter(
+        (todo, index) =>
+          index < LIVE_TODO_COLLAPSED_COUNT ||
+          selectedTodoIds.has(todo.id) ||
+          !!keepVisibleIds?.has(todo.id),
+      );
   const todoOptions: OptionItem[] = visibleTodos.map((todo) => {
     const frozen = currentOptions.find(
       (option) => option.todoId === todo.id && selectedOptions.includes(option.text),
@@ -74,16 +90,6 @@ export function refreshWhatsNextTodos(
   });
   const options = [...leading, ...todoOptions, ...trailing];
 
-  const selectedTodoIds = new Set(
-    currentOptions
-      .filter((option) => option.todoId && selectedOptions.includes(option.text))
-      .map((option) => option.todoId as string),
-  );
-  const selectedStaticTexts = new Set(
-    currentOptions
-      .filter((option) => !option.todoId && selectedOptions.includes(option.text))
-      .map((option) => option.text),
-  );
   const reconciledSelection = options
     .filter((option) =>
       option.todoId
@@ -95,10 +101,6 @@ export function refreshWhatsNextTodos(
   return {
     options,
     selectedOptions: reconciledSelection,
-    hiddenTodos:
-      todoSlots > 0
-        ? Math.max(0, latestTodos.length - visibleTodos.length)
-        : 0,
   };
 }
 
