@@ -377,18 +377,8 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 .inbox-root[data-view="collapsed"] .row-flag.flag-archive.is-secondary { opacity: 0; background: transparent; }
 .inbox-root[data-view="collapsed"] .inbox-entry:hover .row-flag.flag-archive.is-secondary,
 .inbox-root[data-view="collapsed"] .row-flag.flag-archive.is-secondary:focus-visible { opacity: 1; background: color-mix(in srgb, var(--accent) 14%, var(--surface-overlay)); }
-/* A session's notes folded into one row (docs/specs/agent-note-groups.md H3): two thin sheets under it read as a pile. Their
-   size does not depend on the window form, so the small window's measuring pass sees the same row. */
-.inbox-entry.is-group { isolation: isolate; margin-bottom: 9px; }
-.inbox-entry.is-group::before, .inbox-entry.is-group::after {
-  content: ""; position: absolute; z-index: -1; height: 7px; box-sizing: border-box; border-radius: 0 0 8px 8px; pointer-events: none;
-  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg)); border: .5px solid color-mix(in srgb, var(--text-primary) 13%, transparent); border-top: 0;
-}
-.inbox-entry.is-group::before { left: 7px; right: 7px; bottom: -4px; }
-.inbox-entry.is-group::after { left: 14px; right: 14px; bottom: -8px; opacity: .6; }
-.inbox-entry.is-group.is-selected::before { background: color-mix(in srgb, #2685e8 9%, var(--bg)); border-color: color-mix(in srgb, #2685e8 22%, transparent); }
-.inbox-entry.is-group.is-selected::after { background: color-mix(in srgb, #2685e8 6%, var(--bg)); border-color: color-mix(in srgb, #2685e8 16%, transparent); opacity: 1; }
-/* The label reads as a count more than as a kind. A screen reader gets the count in words instead of "×3". */
+/* Folded note rows rely on their count badge (e.g. "Notes ×2") rather than stacked card edges underneath.
+   A screen reader gets the count in words instead of "×3". */
 .inbox-entry.is-group .inbox-kind { font-weight: 600; letter-spacing: .01em; }
 .inbox-sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;

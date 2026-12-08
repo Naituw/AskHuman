@@ -537,16 +537,11 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(css).toMatch(/\.inbox-sr-only\s*\{[^}]*position:\s*absolute[^}]*width:\s*1px[^}]*height:\s*1px[^}]*overflow:\s*hidden[^}]*clip-path:\s*inset\(50%\)/);
     });
 
-    it("has two thin sheets under it, drawn behind the row and out of the pointer's way", () => {
-      expect(css).toMatch(/\.inbox-entry\.is-group::before,\s*\.inbox-entry\.is-group::after\s*\{[^}]*z-index:\s*-1[^}]*pointer-events:\s*none/);
-      expect(css).toMatch(/\.inbox-entry\.is-group::before\s*\{[^}]*bottom:\s*-4px/);
-      expect(css).toMatch(/\.inbox-entry\.is-group::after\s*\{[^}]*bottom:\s*-8px/);
-      expect(cascade(drawn("expanded").entry, "isolation")).toBe("isolate");
-    });
-
-    it("leaves room for the sheets below it, the same in the small window and in its measuring pass", () => {
-      for (const form of ["expanded", "collapsed", "measuring"] as const) expect(cascade(drawn(form).entry, "margin-bottom"), form).toBe("9px");
-      expect(cascade(drawn("expanded", "single").entry, "margin-bottom")).toBeUndefined();
+    it("does not draw stacked card edges or extra bottom spacing under a folded note row", () => {
+      expect(css).not.toMatch(/\.inbox-entry\.is-group(?:\.is-selected)?::(?:before|after)/);
+      for (const form of ["expanded", "collapsed", "measuring"] as const) {
+        expect(cascade(drawn(form).entry, "margin-bottom"), form).toBeUndefined();
+      }
     });
 
     it("keeps its title clear of two icons, in the small window's measuring pass as in the small window", () => {
