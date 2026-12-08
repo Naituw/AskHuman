@@ -833,7 +833,7 @@ function smallWindow() {
 // Native refuses to shrink a maximized or full-screen window; the request stays marked and the window stays open.
 const shrinkRefused = (e: unknown) => String(e).includes("cannot shrink");
 // Go to (or stay in) the small window form; `resting` is the request it remembers as its own.
-async function shrink(resting: string | null) {
+async function shrink(resting: string | null, instant = false) {
   // A close confirmation is on screen, so the user is here: the small window has no room for it.
   if (modal.value) return;
   const from = view.value;
@@ -850,7 +850,10 @@ async function shrink(resting: string | null) {
     const size = smallWindow();
     settled.value = false;
     mini.value = size;
-    await geometry(false, change(from === "expanded" ? "collapse" : "resize", "collapsed", { width: size.width, height: size.height }));
+    const form: Form = instant
+      ? { collapsed: { width: size.width, height: size.height }, started: () => { motionMs.value = 0; look.value = "collapsed"; } }
+      : change(from === "expanded" ? "collapse" : "resize", "collapsed", { width: size.width, height: size.height });
+    await geometry(false, form);
     settled.value = true;
     reconcilePresentation({ kind: "collapsed" });
   } catch (e) {
@@ -968,7 +971,7 @@ async function awaitPage(id: string) {
   void timer.wait(PAGE_READY_MS).then(waited => { if (waited) timer.cancel(); });
   try { await prepareRow(id, timer); } finally { timer.cancel(); }
 }
-async function select(requested: string, explicit = false, arrival = false, animate = false) {
+async function select(requested: string, explicit = false, arrival = false, animate = false, deferShow = false) {
   let id = pageController.rowOf(requested);
   if (!requests.value.some(r => r.requestId === id)) return;
   rememberFocus();
@@ -1016,7 +1019,7 @@ async function select(requested: string, explicit = false, arrival = false, anim
   }
   // The body is inert while the window changes form; focus can only return once Vue has lifted that.
   if (expanding) await nextTick();
-  if (readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
+  if (!deferShow && readyIds.has(id)) await reconcilePresentation({ kind: "showReady", id });
   restoreFocus(id);
   if (explicit) await getCurrentWindow().setFocus();
   if (!modal.value) error.value = "";
@@ -1959,13 +1962,21 @@ onMounted(async () => {
       secondary.value = new Set((rv.secondary ?? []).filter(id => liveIds.has(id)));
       if (rv.macFilter) macFilter.value = rv.macFilter;
     }
+    const explicitFocus = Boolean(snapshot.focusedRequestId);
+    const restoreCollapsed = rv?.view === "collapsed" && snapshot.requests.length > 0;
     const preferredFocus = snapshot.focusedRequestId
       ?? (rv?.activeRequestId && liveIds.has(rv.activeRequestId) ? rv.activeRequestId : null)
       ?? (rv?.lastBrowsed && liveIds.has(rv.lastBrowsed) ? rv.lastBrowsed : null);
     const opening = reconcilePresentation({ kind: "snapshot", requests: snapshot.requests, focused: preferredFocus,
       open: async (pending, id, explicit) => {
         pending.forEach(append);
-        await select(id, explicit);
+        await select(id, explicit && explicitFocus, false, false, restoreCollapsed);
+        if (restoreCollapsed && requests.value.length > 0 && view.value === "expanded") {
+          await shrink(active.value, true);
+          if (active.value && readyIds.has(active.value)) {
+            await reconcilePresentation({ kind: "showReady", id: active.value });
+          }
+        }
         for (const request of pending) {
           if (terminals.has(request.requestId)) continue;
           if (request.interaction.type === "confirm") await confirmPopupReady(request.requestId);
@@ -1977,10 +1988,10 @@ onMounted(async () => {
     else for (const request of snapshot.requests) await add(request, initialArrival);
     loadingInitialSnapshot.value = false;
     if (!opening && preferredFocus) {
-      await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, true) });
+      await reconcilePresentation({ kind: "snapshotFocus", id: preferredFocus, open: id => select(id, explicitFocus) });
     }
     if (rv?.view === "collapsed" && requests.value.length > 0 && view.value === "expanded") {
-      await shrink(active.value);
+      await shrink(active.value, true);
     }
     if (snapshot.reloaded && requests.value.length > 0) {
       say(t("popup.inbox.reloaded"), "info");

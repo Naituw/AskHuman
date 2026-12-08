@@ -54,6 +54,7 @@ struct Inner {
     reloading: Option<String>,
     reload_handoff: Option<super::popup_reload::LoadedHandoff>,
     reloaded_from_handoff: bool,
+    reload_focus_pending: bool,
     suppress_next_arrival_sound: bool,
     requests: HashMap<String, ShowPayload>,
     terminal: HashSet<String>,
@@ -246,6 +247,7 @@ impl Inbox {
     fn with_reload_handoff(self, handoff: Option<super::popup_reload::LoadedHandoff>) -> Self {
         if let Some(handoff) = handoff {
             let mut state = self.inner.lock().unwrap();
+            state.reload_focus_pending = handoff.window.as_ref().is_some_and(|w| w.focused);
             state.reload_handoff = Some(handoff);
             state.reloaded_from_handoff = true;
             state.suppress_next_arrival_sound = true;
@@ -445,6 +447,7 @@ impl Inbox {
         state.presented = false;
         state.reload_handoff = None;
         state.reloaded_from_handoff = false;
+        state.reload_focus_pending = false;
         state.suppress_next_arrival_sound = false;
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
@@ -841,6 +844,8 @@ impl Inbox {
                 }
                 state.presented = true;
                 let cycle = state.cycle;
+                let instant_reload = state.reloaded_from_handoff;
+                let restore_focus = std::mem::take(&mut state.reload_focus_pending);
                 drop(state);
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -861,13 +866,19 @@ impl Inbox {
                         let config = crate::config::AppConfig::load_without_secrets();
                         let _ = window.set_always_on_top(config.general.always_on_top);
                         #[cfg(target_os = "macos")]
-                        let _ = super::popup_transition::appear(
-                            &window,
-                            config.general.appear_animation.ns_animation_behavior(),
-                        )
-                        .await;
+                        {
+                            let behavior = if instant_reload {
+                                crate::config::PopupAnimation::None.ns_animation_behavior()
+                            } else {
+                                config.general.appear_animation.ns_animation_behavior()
+                            };
+                            let _ = super::popup_transition::appear(&window, behavior).await;
+                        }
                         #[cfg(not(target_os = "macos"))]
                         let _ = super::popup_transition::front(&window).await;
+                        if instant_reload && restore_focus {
+                            let _ = window.set_focus();
+                        }
                         let _ = app.emit("popup-inbox-presented", ());
                         inbox.notify_arrival(&window);
                     }

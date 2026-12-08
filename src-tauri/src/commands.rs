@@ -590,12 +590,15 @@ pub async fn popup_inbox_reload_commit(
         return Ok(());
     }
     crate::app::popup_size::flush_pending_geometry();
+    let window_geom = app
+        .get_webview_window("popup")
+        .and_then(|w| crate::app::popup_inbox_geometry::capture_reload_geometry(&w));
     let ok = match snapshot {
         Some(snapshot) => {
             let id = handoff_id.clone();
             let lang = crate::i18n::Lang::current();
             match tauri::async_runtime::spawn_blocking(move || {
-                crate::app::popup_reload::write_handoff(&id, snapshot, lang)
+                crate::app::popup_reload::write_handoff(&id, snapshot, window_geom, lang)
             })
             .await
             {

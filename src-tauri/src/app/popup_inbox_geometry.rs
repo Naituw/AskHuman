@@ -1242,6 +1242,99 @@ pub async fn reset(window: &Window) -> Result<(), String> {
     Ok(())
 }
 
+/// Capture the live outer frame, layout anchor, and focus state before a lossless reload.
+pub fn capture_reload_geometry(
+    window: &WebviewWindow,
+) -> Option<super::popup_reload::ReloadWindowGeometry> {
+    let (frame, page_scale, _, special) = native(&window.as_ref().window()).ok()?;
+    if special {
+        return None;
+    }
+    let width = frame.width * page_scale;
+    let height = frame.height * page_scale;
+    if !(frame.x.is_finite()
+        && frame.y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width >= 1.0
+        && height >= 1.0)
+    {
+        return None;
+    }
+    let (anchor, drift, preferred_main, preferred_sidebar, preferred_preview) = {
+        let controller = window.app_handle().try_state::<Mutex<Controller>>()?;
+        let owner = controller.lock().unwrap();
+        let c = &owner.inbox;
+        let anchor = c
+            .published
+            .as_ref()
+            .map(|layout| (frame.x + layout.left_span() * page_scale, frame.y))
+            .or(c.anchor);
+        (
+            anchor,
+            c.drift,
+            c.preferred_main,
+            c.preferred_sidebar,
+            c.preferred_preview,
+        )
+    };
+    Some(super::popup_reload::ReloadWindowGeometry {
+        x: frame.x,
+        y: frame.y,
+        width,
+        height,
+        anchor_x: anchor.map(|(x, _)| x),
+        anchor_y: anchor.map(|(_, y)| y),
+        drift,
+        preferred_main_width: preferred_main.map(|(w, _)| w),
+        preferred_main_height: preferred_main.map(|(_, h)| h),
+        preferred_sidebar,
+        preferred_preview,
+        focused: window.is_focused().unwrap_or(false),
+    })
+}
+
+/// Seed the layout controller from a reload handoff so the first layout transaction keeps the exact
+/// screen position and pane extents of the retiring Popup Host.
+pub fn seed_reload_geometry(
+    app: &tauri::AppHandle,
+    geom: &super::popup_reload::ReloadWindowGeometry,
+) {
+    let Some(controller) = app.try_state::<Mutex<Controller>>() else {
+        return;
+    };
+    let mut owner = controller.lock().unwrap();
+    seed_geometry(&mut owner.inbox, geom);
+}
+
+fn seed_geometry(c: &mut Geometry, geom: &super::popup_reload::ReloadWindowGeometry) {
+    if let (Some(ax), Some(ay)) = (geom.anchor_x, geom.anchor_y) {
+        if ax.is_finite() && ay.is_finite() {
+            c.anchor = Some((ax, ay));
+            c.drift = if geom.drift.is_finite() {
+                geom.drift
+            } else {
+                0.0
+            };
+        }
+    }
+    if let (Some(w), Some(h)) = (geom.preferred_main_width, geom.preferred_main_height) {
+        if w.is_finite()
+            && h.is_finite()
+            && w >= super::popup_size::MIN_WIDTH
+            && h >= super::popup_size::MIN_HEIGHT
+        {
+            c.preferred_main = Some((w, h));
+        }
+    }
+    if let Some(w) = geom.preferred_sidebar.filter(|v| v.is_finite() && *v > 0.0) {
+        c.preferred_sidebar = Some(w.clamp(180.0, 600.0));
+    }
+    if let Some(w) = geom.preferred_preview.filter(|v| v.is_finite() && *v > 0.0) {
+        c.preferred_preview = Some(w.max(320.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2361,5 +2454,36 @@ mod tests {
         assert_eq!(sim.geometry.transition, None);
         assert_eq!(home.sidebar_width, 0.0);
         assert_eq!(home.frame.x, HOME_X + 120.0);
+    }
+
+    #[test]
+    fn seeded_reload_geometry_keeps_exact_position_with_sidebar() {
+        let mut old = Sim::new();
+        first_window(&mut old);
+        old.user_move(185.0);
+        let expanded = old.run(ask(true, Form::Expanded));
+        let captured = super::super::popup_reload::ReloadWindowGeometry {
+            x: expanded.frame.x,
+            y: expanded.frame.y,
+            width: expanded.frame.width,
+            height: expanded.frame.height,
+            anchor_x: old.geometry.anchor.map(|(x, _)| x),
+            anchor_y: old.geometry.anchor.map(|(_, y)| y),
+            drift: old.geometry.drift,
+            preferred_main_width: old.geometry.preferred_main.map(|(w, _)| w),
+            preferred_main_height: old.geometry.preferred_main.map(|(_, h)| h),
+            preferred_sidebar: old.geometry.preferred_sidebar,
+            preferred_preview: old.geometry.preferred_preview,
+            focused: true,
+        };
+
+        let mut next = Sim::new();
+        next.frame = expanded.frame;
+        seed_geometry(&mut next.geometry, &captured);
+        let restored = next.run(ask(true, Form::Expanded));
+        assert_eq!(restored.frame.x, expanded.frame.x);
+        assert_eq!(restored.frame.y, expanded.frame.y);
+        assert_eq!(restored.frame.width, expanded.frame.width);
+        assert_eq!(restored.frame.height, expanded.frame.height);
     }
 }

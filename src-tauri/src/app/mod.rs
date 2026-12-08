@@ -1150,7 +1150,17 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                         append_window_effect_query(&mut url, effective_window_effect);
                         let document_url = popup_navigation::document_url(app.config(), &url)?;
-                        let builder =
+                        let reload_window = if matches!(view, View::PopupInbox) {
+                            popup_ipc
+                                .as_ref()
+                                .and_then(|ipc| ipc.reload_handoff.as_ref())
+                                .and_then(|h| h.window.as_ref())
+                                .filter(|g| g.is_valid())
+                                .cloned()
+                        } else {
+                            None
+                        };
+                        let mut builder =
                             WebviewWindowBuilder::new(app, "popup", WebviewUrl::App(url.into()))
                                 .initialization_script(include_str!("popup_navigation.js"))
                                 .on_navigation(move |destination| {
@@ -1166,9 +1176,6 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                 })
                                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                                 .title(crate::development::window_title(i18n::tr(lang, "title.popup")))
-                                .inner_size(initial_size.0, initial_size.1)
-                                .min_inner_size(minimum.0, minimum.1)
-                                .center()
                                 // 先隐藏构建，设好原生出现动画后再显示，触发 macOS 窗口出现动画。
                                 .visible(false)
                                 .focused(false)
@@ -1179,6 +1186,21 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                                     tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
                                 )
                                 .theme(theme);
+                        if let Some(geom) = reload_window.as_ref() {
+                            builder = builder
+                                .inner_size(geom.width, geom.height)
+                                .min_inner_size(
+                                    minimum.0.min(geom.width),
+                                    minimum.1.min(geom.height),
+                                )
+                                .position(geom.x, geom.y);
+                            popup_inbox_geometry::seed_reload_geometry(app.handle(), geom);
+                        } else {
+                            builder = builder
+                                .inner_size(initial_size.0, initial_size.1)
+                                .min_inner_size(minimum.0, minimum.1)
+                                .center();
+                        }
                         let win =
                             apply_surface(builder, window_bg, effective_window_effect).build()?;
                         #[cfg(target_os = "macos")]
