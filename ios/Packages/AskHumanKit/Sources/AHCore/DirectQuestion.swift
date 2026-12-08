@@ -27,3 +27,18 @@ extension AskView {
 
     public var hasMarkdownBody: Bool { isMarkdown && !messageAreaText.isEmpty }
 }
+
+public extension OptionView {
+    /// Display text for an option row: hides the Mac's legacy todo prefix when a live-queue question
+    /// (What's next or Stop) marks the row with the localized todo chip instead. The raw `text` stays
+    /// unchanged for answer submission.
+    func displayText(listsTodoQueue: Bool) -> String {
+        guard listsTodoQueue, todo else { return text }
+        for prefix in ["Run todo: ", "执行待办："] {
+            if text.hasPrefix(prefix) {
+                return String(text.dropFirst(prefix.count))
+            }
+        }
+        return text
+    }
+}

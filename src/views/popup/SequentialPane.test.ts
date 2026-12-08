@@ -98,6 +98,17 @@ describe("SequentialPane todo badge", () => {
     expect(rows[1].find(".todo-acts").exists()).toBe(false);
   });
 
+  it("localizes the todo badge in Chinese", () => {
+    const previous = i18n.global.locale.value;
+    i18n.global.locale.value = "zh";
+    try {
+      const wrapper = mountPane(true);
+      expect(wrapper.findAll(".option")[0].get(".todo-option-badge").text()).toBe("待办");
+    } finally {
+      i18n.global.locale.value = previous;
+    }
+  });
+
   it("does not mark todo-id options outside whats-next", () => {
     const wrapper = mountPane(false);
     expect(wrapper.find(".todo-option-badge").exists()).toBe(false);

@@ -6277,6 +6277,16 @@
         }
       }
     },
+    "TODO" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待办"
+          }
+        }
+      }
+    },
     "Table" : {
       "localizations" : {
         "zh-Hans" : {

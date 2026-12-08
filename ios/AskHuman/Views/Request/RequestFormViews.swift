@@ -301,6 +301,8 @@ struct ReplyEditor: View {
 struct OptionRow: View {
     let text: String
     let recommended: Bool
+    /// Marks a project todo mixed among question options (What's next / Stop) with a trailing chip.
+    let showTodoBadge: Bool
     /// How many attachments the row carries (a todo's), shown as a chip.
     let attachments: Int
     let single: Bool
@@ -309,9 +311,13 @@ struct OptionRow: View {
     let sending: Bool
     let action: () -> Void
 
-    init(option: OptionView, single: Bool, selected: Bool, action: @escaping () -> Void) {
-        text = option.text
+    init(
+        option: OptionView, listsTodoQueue: Bool = false, single: Bool, selected: Bool,
+        action: @escaping () -> Void
+    ) {
+        text = option.displayText(listsTodoQueue: listsTodoQueue)
         recommended = option.recommended
+        showTodoBadge = listsTodoQueue && option.todo
         attachments = 0
         self.single = single
         self.selected = selected
@@ -320,9 +326,13 @@ struct OptionRow: View {
     }
 
     /// A todo of the project's queue, listed like an option (docs/specs/special-replies.md D28/D29).
-    init(todo: TodoItem, single: Bool, selected: Bool, sending: Bool = false, action: @escaping () -> Void) {
+    init(
+        todo: TodoItem, showTodoBadge: Bool = false, single: Bool, selected: Bool, sending: Bool = false,
+        action: @escaping () -> Void
+    ) {
         text = todo.text
         recommended = false
+        self.showTodoBadge = showTodoBadge
         attachments = Int(todo.att)
         self.single = single
         self.selected = selected
@@ -351,15 +361,22 @@ struct OptionRow: View {
                     .foregroundStyle(sending ? .secondary : .primary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if sending {
-                    ProgressView().controlSize(.small)
-                }
-                if recommended {
-                    Chip(text: "Recommended", systemImage: "star.fill", tint: .orange)
-                }
-                if attachments > 0 {
-                    Chip(verbatim: "\(attachments)", systemImage: "paperclip")
-                        .accessibilityLabel("Attachments: \(attachments)")
+                if sending || recommended || showTodoBadge || attachments > 0 {
+                    HStack(spacing: 6) {
+                        if sending {
+                            ProgressView().controlSize(.small)
+                        }
+                        if recommended {
+                            Chip(text: "Recommended", systemImage: "star.fill", tint: .orange)
+                        }
+                        if showTodoBadge {
+                            Chip(text: "TODO", tint: .orange)
+                        }
+                        if attachments > 0 {
+                            Chip(verbatim: "\(attachments)", systemImage: "paperclip")
+                                .accessibilityLabel("Attachments: \(attachments)")
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 12)

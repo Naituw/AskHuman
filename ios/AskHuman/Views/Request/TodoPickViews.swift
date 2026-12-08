@@ -83,7 +83,10 @@ struct TodoQueueRows: View {
     var body: some View {
         VStack(spacing: 8) {
             ForEach(Array(picker.rows.enumerated()), id: \.element.id) { index, row in
-                TodoActionRow(picker: picker, todo: row.todo, key: row.id, index: index, single: picker.singleSelection)
+                TodoActionRow(
+                    picker: picker, todo: row.todo, key: row.id, index: index, single: picker.singleSelection,
+                    showTodoBadge: true
+                )
             }
             if picker.canFold {
                 Button {

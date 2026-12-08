@@ -159,7 +159,7 @@ private struct QuestionCard: View {
                         }
                         if listing == nil || !option.todo {
                             OptionRow(
-                                option: option, single: composer.single,
+                                option: option, listsTodoQueue: ask.listsTodoQueue, single: composer.single,
                                 selected: composer.isSelected(question: index, option: optionIndex)
                             ) {
                                 composer.toggle(question: index, option: optionIndex)

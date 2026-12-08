@@ -310,6 +310,7 @@ export default {
     },
     todos: {
       title: "Todos",
+      badge: "TODO",
       optionPrefix: "Run todo: ",
       picked: "{n} selected",
       chipHint: "Select to send with your reply (removed from the list once picked up)",
