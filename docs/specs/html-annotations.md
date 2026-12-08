@@ -1,0 +1,583 @@
+# 设计规格：HTML 预览与 HTML 附件标注（HTML Preview & Attachment Annotations）
+
+> 状态：**已定稿（2026-12-08，完成全部设计决策对齐，正式在 `feat/html-annotations` Dev Worktree 实施 P1–P4）**
+> 覆盖表面：**桌面端（Mac / Windows）+ iOS 端**全表面支持：
+> 1. AI 显式 `.html` / `.htm` 附件（Rendered 渲染态 DOM/区域/文字标注 + Source 源码态行号附注）
+> 2. 消息内联 ```` ```html preview ````（及手动展开的 ```` ```html ````）预览块
+> 3. 历史记录只读回放（Desktop 历史窗口 + iOS 会话历史查看器）
+>
+> 关联既有：
+> - 附件与图片标注规格：[`docs/specs/attachment-annotations.md`](./attachment-annotations.md)
+> - 桌面沙箱：`src/lib/htmlSandbox.ts`、`src/components/HtmlSandboxFrame.vue`、`src-tauri/src/html_sandbox.rs`
+> - 桌面预览与内联：`src/views/popup/AttachmentPreviewPanel.vue`、`src/components/MarkdownContent.vue`
+> - iOS 沙箱与内联：`ios/AskHuman/Views/Markdown/WideBlockViewer.swift`（`SandboxedHtmlWebView`）、`ios/AskHuman/Views/Attachments/AssetViews.swift`、`ios/AskHuman/Views/Markdown/WebPage.swift`、`ios/AskHuman/Resources/WebMarkdown/render.js`
+> - 后端汇总与协议：`src-tauri/src/annotations.rs`、`src-tauri/src/ios/wire.rs`、`ios/Packages/AskHumanKit/Sources/AHProtocol/Messages.swift`
+
+---
+
+## 1. 背景与高星开源基准调研
+
+AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ```` ```html preview ```` 块，同时已上线 Markdown / 代码 / Diff / 图片的附件与回复图标注（`v0.20.0`）。当 Agent 交付交互式 HTML 原型、数据看板、排版方案或 UI Demo 时，用户当前只能切回 HTML 源码按行批注，无法像评审真实页面一样直接在渲染态点选按钮、框选局部布局或划选文案。
+
+本规格拒绝拍脑袋造轮子，直接基于 GitHub 上高星、经过大量 AI Coding 工作流实战验证的开源库协议与源码进行收敛设计：
+
+| 开源项目 | GitHub Stars | 协议 | 参考的核心源码与设计 | AskHuman 采纳部分 |
+| --- | --- | --- | --- | --- |
+| **`aidenybai/react-grab`** | ★ 7,760 | MIT | `packages/react-grab/src/core/html-preview.ts`（`getInlineHTMLPreview`） | 单行净化 HTML 片段摘要：剥离冗长内联样式与框架噪点属性，优先保留 `id`、`role`、`aria-label`、`data-testid`、精简 `class`、`href`、`type`、`name` 与截断文本 |
+| **`stagewise-io/stagewise`** | ★ 6,836 | AGPL-3.0 | 浏览器原型评审中的 Browse / Annotate 隔离思想 | 浏览态与标注态彻底隔离，不破坏原型自身的按钮点击、Tab 切换、表单交互与滚动 |
+| **`benjitaylor/agentation`** | ★ 5,626 | Polyform Shield（仅参考开放协议格式） | `annotation.v1.1.json`、`generate-output.ts`（Standard 协议）、`element-identification.ts`（≤4 层语义路径 + Shadow DOM 穿透）、`page-toolbar-css/index.tsx`（区域框选语义叶子剪枝 + 父包含去重 + 5 元素上限） | 协议骨架（语义元素名 + `Location` 路径 + `Position` 坐标 + `Viewport`）、区域框选防爆炸算法与三合一交互模型 |
+| **W3C Web Annotation / `hypothesis/client` & `alienzhou/web-highlighter`** | `h` ★ 3.2k / `web-highlighter` ★ 991 | BSD-2 / MIT | W3C `TextQuoteSelector`（`exact` + `prefix` + `suffix`）与非破坏性高亮（`CSS.highlights` / 范围锚定） | 划文字消歧上下文（`prefix` + `exact` + `suffix`）与不改写作者 DOM 结构的高亮回显 |
+
+---
+
+## 2. 已确认设计决策表
+
+| 编号 | 决策项 | 结论 | 状态 |
+| --- | --- | --- | --- |
+| H1 | 输出协议骨架 | 采用 **Agentation `Standard` 协议** 为主干，融合 **React Grab 单行净化 HTML 片段**（`getInlineHTMLPreview`），嵌套进 AskHuman 现有 `[user_annotations]` 的 `# <target>` 分组中；不默认塞入冗长 `computedStyles`，保持 Agent 上下文清爽 | 已定 |
+| H2 | 三合一交互原语 | **① 选元素（Element）**（悬停高亮/点击抓取元素路径 + 净化 HTML 片段 + 坐标）、**② 框选区域（Area）**（拖拽虚线框覆盖空白间距/多组件/SVG/Canvas，输出坐标 + 公共容器 + 剪枝后的覆盖元素列表）、**③ 划文字（Text）**（W3C `TextQuoteSelector`：`exact` + `prefix` + `suffix` + 最近元素路径）；本期不做多选累加（Cmd+Click）与动画冻结 | 已定 |
+| H3 | 覆盖表面与平台 | **桌面端 + iOS 端全覆盖**：`.html`/`.htm` 附件（Rendered 渲染态 + Source 源码态）、消息内联 ```` ```html preview ````（含手动展开的 ```` ```html ````）块、以及历史记录只读回放 | 已定 |
+| H4 | 区域框选输出形式 | **纯结构化 DOM + 坐标 + 覆盖元素列表**，不额外截屏烘焙 PNG（零额外视觉 Token 消耗，且桌面 sandbox iframe 与 iOS `WKWebView` 表现 100% 一致） | 已定 |
+| H5 | 工具栏模式与排序 | **显式四段工具栏**，默认「浏览」不干扰原型交互；排序 **`[ 浏览 \| 选元素 \| 框选区域 \| 划文字 ]`**（详见 §2.1 调研依据与防爆炸机制） | 已定 |
+| H6 | 禁止选字页面兜底 | 内置**三层防阻断机制**：① 仅在「划文字」态临时注入高优先级 `user-select: text !important`（切回浏览即撤销）；② 利用早于作者脚本执行的 `<head>` 沙箱闭包在 capture 阶段屏蔽作者 `selectstart`/`copy` 阻断；③ `<canvas>`/图片/图标/`<button>` 等物理不可选文本元素可无感回落到「选元素」或「框选区域」 | 已定 |
+| H7 | 编号与空批注规则 | 每个 HTML 目标内独立从 **①②③…** 连续递增编号（删除自动重排，对齐图片标注 A13）；**选元素 / 框选区域允许留空批注**（纯标号，方便回复框写「把 ① 的风格改成 ② 那样」），**划文字要求必填批注**（对齐现有文档附注） | 已定 |
+| H8 | 沙箱安全边界 | **零降级**：桌面端严格保留 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（绝不放开 `allow-same-origin`）与离线 CSP；iOS 端保持非持久化匿名源 `WKWebView`；所有标注气泡编辑器由**宿主（Vue / SwiftUI）原生渲染在沙箱外**，作者脚本无法篡改或窃取用户输入 | 已定 |
+| H9 | 配额与汇总管理 | 复用既有全局配额（单目标上限 **50 条**，单次请求总计上限 **300 条**，单条 `note` 上限 **2000 字符**）；统一汇入底部「附注」抽屉，点击条目自动跳转并滚到对应元素/区域/高亮处闪动提示；仅含 HTML 标注也可直接提交 | 已定 |
+| H10 | iOS 线协议与兼容 | 新增增量能力位 `Caps::html_annotations`（老 Mac 不下发，iOS 自动隐藏 HTML 标注入口避免静默丢弃）；线协议全程**零 Mac 本地磁盘路径**（`.html` 附件走 `assetId`，内联块走 `blockIndex`）；SQLite 无需升级 `SCHEMA_VERSION` | 已定 |
+
+### 2.1 工具栏排序调研与「框选多元素」防爆炸机制
+
+针对「其他主流工具如何排序」以及「框选是否容易框进过多元素、表达麻烦」的顾虑，调研结论如下：
+
+1. **主流工具排序规律**：
+   - **纯图片/截图标注工具**（CleanShot X、macOS 预览、AskHuman 图片标注）：画面无 DOM 结构，只能靠视觉框定，因此「框选」排在标注第一位。
+   - **DOM 检查 / AI 网页标注工具**（Chrome DevTools Inspect、`react-grab` ★7.8k、`stagewise` ★6.8k、`agentation` ★5.6k）：**「选元素」占实际使用频次的 60–70%**（点一下即可 100% 精准锁单个按钮/卡片/标题，免去手稳拉框与误框邻居），**「框选区域」占 ~20–25%**（圈选多组件组合、空白间距、SVG/Canvas），**「划文字」占 ~10–15%**（修改具体文案或错别字）。
+   - **综合推荐排序**：**`[ 浏览 | 选元素 | 框选区域 | 划文字 ]`**（桌面快捷键 `V` / `E` / `B` / `T`）。既保留 DOM 评审中最高频的「选元素」作为第一标注动作，又把最符合视觉直觉的「框选区域」紧邻放在第二位（高于「划文字」）。
+2. **「框选区域」防多元素爆炸机制（直接吸收 Agentation 源码并增强）**：
+   - **噪点过滤**：剔除尺寸超过视口 `80% × 50%` 的外层大容器（避免整个 `<main>` / `<body>` 混入）与 `< 10×10px` 的装饰微粒。
+   - **语义叶子收集**：优先命中语义元素（`button, a, input, select, textarea, img, svg, canvas, p, h1..h6, li, label, td, th`），对 `div/span` 仅在其包含直接文本或可交互属性且内部不再嵌套上述语义元素时收录。
+   - **父包含去重（Ancestor Deduplication）**：若候选集里元素 A 包含元素 B（`A.contains(B)`），剔除冗余父元素 A，只保留最具体的语义叶子。
+   - **最近公共容器提炼（AskHuman 增强）**：自动计算所有命中叶子的最近公共语义祖先（如 `section.pricing-grid`），作为 `Container` 单行上下文——即使框进整片卡片区，Agent 一眼就能知道属于哪个布局块。
+   - **严格上限截断（Cap = 5）**：文本输出最多列举前 **5 个**最具代表性的元素（按视觉阅读顺序 top→bottom, left→right 排序），超出部分折叠为 `+N more`。
+   - **空区域退化**：若框内无语义元素（如两张卡片间的留白、Canvas 图表局部、SVG 路径区域），优雅退化为 `Empty area` + 精确矩形坐标 + 最近外层参考容器，绝不报错、绝不输出垃圾 DOM。
+
+---
+
+## 3. 沙箱架构与安全模型
+
+### 3.1 零降级隔离原则
+
+桌面端现有 `src/lib/htmlSandbox.ts` + `src-tauri/src/html_sandbox.rs` 与 iOS 端 `SandboxedHtmlWebView` 的安全契约**一条都不放松**：
+
+- **桌面端**：继续使用 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（无 `allow-same-origin`、`allow-top-navigation`、`allow-popups`、`allow-forms`、`allow-modals`），继续使用离线 CSP（`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; ...`）。
+- **iOS 端**：
+  - `.html` 附件与全屏内联 HTML（`WideBlockViewer`）：继续使用 `.nonPersistent()` `WKWebView` + 离线 CSP + `baseURL: nil`（opaque origin）。
+  - 消息流内联 ```` ```html preview ```` 卡片：内联卡片保持紧凑只读浏览，右上角显示「标注（N）」角标与按钮，点击即打开全屏 `WideBlockViewer`（全功能四段工具栏 + 原生 `.popover`），退出后角标与高亮立即同步回消息流卡片（避免在嵌套 `WKWebView` + `iframe` 里与外层消息滚动手势打架）。
+- **标注编辑器在宿主渲染（Host-Rendered Popover）**：输入批注的浮窗（桌面端 macOS 毛玻璃气泡 / iOS 端原生 `.popover`）**严格渲染在沙箱外部的宿主视图树中**。沙箱内只上报高亮锚点矩形（相对于 iframe/WebView 视口的 `{ x, y, width, height }`），由宿主计算避让摆放并承载输入框。作者 HTML 的 CSS/JS 永远看不到、也无法伪造批注输入框。
+
+### 3.2 抗作者脚本篡改的注入层
+
+标注运行时脚本（`htmlAnnotatorScript`）与现有 `bridgeScript` 一并注入在 `<head>` 最前端（先于任何作者 `<style>` / `<script>` 执行），采取以下加固措施：
+
+1. **闭包快照原生 API**：在作者脚本运行前，于 IIFE 私有闭包中捕获 `window.parent.postMessage`（iOS 为 `window.webkit.messageHandlers.ahHtmlAnnotate.postMessage`）、`Element.prototype.attachShadow`、`document.elementsFromPoint`、`window.getSelection`、`Range`、`NodeFilter`、`TreeWalker`、`DOMRect`、`MutationObserver` 等引用，防止作者脚本 monkey-patch 破坏桥接或伪造消息。
+2. **每渲染随机 `nonce` 鉴权**：沿用现有 `createSandboxNonce()`，宿主只接收携带精确 `nonce` 且 `event.source === iframe.contentWindow` 的消息；沙箱内也只处理宿主发来且携带同一 `nonce` 的控制指令（`set-tool` / `sync-annotations` / `focus-annotation` / `clear-draft` / `set-theme`）。
+3. **Closed ShadowRoot 视觉覆盖层**：所有悬停框、区域虚线框、元素高亮边框、①②③ 编号徽章均挂载在附加于 `document.documentElement` 下的一个 `<ah-annotator-root>` 的 **closed ShadowRoot**（`mode: "closed"`）内，使用 `position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;`（仅徽章本身在标注态或点击查看时 `pointer-events: auto`）：
+   - 作者页面的 `* { margin: 0; all: unset; }` 无法污染覆盖层样式；
+   - 作者脚本执行 `document.body.innerHTML = ...` 不会抹掉覆盖层；
+   - 覆盖层宿主带私有 WeakSet/Symbol 标记，在 `elementsFromPoint`、区域框选和 `TreeWalker` 中被无条件排除。
+
+### 3.3 「禁止选字页面」三层兜底实现细节（H6）
+
+许多 UI 原型、仪表盘、Tailwind `select-none` 页面或交互 Demo 会禁止文字选中。沙箱脚本按如下三层机制精确解决，且严格限制在「划文字」态生效：
+
+```text
+工具切换为 "browse"（默认）
+  └─ 移除 html[data-ah-tool]，撤销所有样式覆盖与事件拦截 → 页面 100% 原生交互
+
+工具切换为 "text"（划文字）
+  ├─ [第 1 层 · CSS 强解锁]
+  │   注入在 <head> 的受保护样式表（MutationObserver 防止被作者移除）激活：
+  │   html[data-ah-tool="text"],
+  │   html[data-ah-tool="text"] *,
+  │   html[data-ah-tool="text"] *::before,
+  │   html[data-ah-tool="text"] *::after {
+  │     user-select: text !important;
+  │     -webkit-user-select: text !important;
+  │     -webkit-touch-callout: default !important;
+  │   }
+  │   同时放开阻挡选字的覆盖层 pointer-events（仅针对带文本节点的非透明元素，不破坏页面布局）。
+  │
+  ├─ [第 2 层 · Capture 阶段抢占拦截]
+  │   在 document 捕获阶段（注册早于作者脚本）：
+  │   - `selectstart` / `copy`：调用 `event.stopImmediatePropagation()`（不 preventDefault），
+  │     让浏览器照常完成文本选区，同时阻止作者的 `onselectstart="return false"` 或事件监听器取消选区；
+  │   - `click`：调用 `event.preventDefault()` + `event.stopImmediatePropagation()`，
+  │     防止在 `<a>` / `<button>` 上拖选或松手时误触发页面跳转/弹窗/状态切换；
+  │   - `mousedown` / `pointerdown`：若作者监听阻止默认行为导致无法起选，在捕获阶段隔离作者监听器。
+  │
+  └─ [第 3 层 · 物理不可选元素回落]
+      1) WebKit/iOS 中 `<button>` 内部文字即便设了 `user-select: text` 仍可能拒绝拖拽拉选：
+         在「划文字」态下，若用户点击了一个包含可见纯文本但无法拉出 Range 的 `<button>`/`<a>`/`<label>`，
+         自动弹出轻量快捷提示「标注此元素文案」或「切换为选元素」，一键直接选中该元素完整文本创建标注。
+      2) 对 `<canvas>` / 位图 `<img>` / 无 `<text>` 的矢量 `<svg>`：
+         点击时在顶部工具条浮现 1 行轻提示「此区域不含可选文本，可用『选元素』或『框选区域』标注」，
+         用户一键切换即可，永不卡死。
+```
+
+### 3.4 沙箱 ↔ 宿主双向消息协议
+
+所有消息均为纯 JSON 对象，强制校验 `nonce` 与字段边界：
+
+#### Host → Sandbox（通过 `iframe.contentWindow.postMessage` / iOS `evaluateJavaScript`）
+| `type` | 载荷 | 说明 |
+| --- | --- | --- |
+| `ah-html-set-tool` | `{ nonce, tool: "browse" \| "element" \| "area" \| "text", readonly: boolean }` | 切换当前工具模式；只读历史态下锁定为 `readonly: true`（仅允许点击徽章查看，不可新建） |
+| `ah-html-sync-annotations` | `{ nonce, entries: SandboxRenderEntry[], activeId?: string, draft?: SandboxDraftHighlight }` | 同步当前目标下的已存标注（用于绘制 ①②③ 徽章、框选虚线、文本高亮）及正在编辑的草稿态高亮 |
+| `ah-html-focus-annotation` | `{ nonce, id: string }` | 从底部「附注」抽屉点击某条标注时，滚动到该锚点并播放 1.2s 脉冲高亮，同时回传当前最新视口坐标供宿主弹出气泡 |
+| `ah-html-set-theme` | `{ nonce, theme: "light" \| "dark" }` | 动态切换主题变量（无需重载 iframe 丢状态） |
+
+#### Sandbox → Host（通过 `window.parent.postMessage` / iOS `WKScriptMessageHandler`）
+| `type` | 载荷 | 说明 |
+| --- | --- | --- |
+| `ah-html-ready` | `{ nonce, viewport: { width, height }, scrollHeight }` | 沙箱初始化完成，宿主收到后下发当前 `tool` 与 `entries` |
+| `ah-html-height` | `{ nonce, height }` | 既有内联高度同步（不变） |
+| `ah-html-open-link` | `{ nonce, href }` | 既有可信外链点击（仅 `tool === "browse"` 时触发） |
+| `ah-html-pick-element` | `{ nonce, label, selector, htmlSnippet, bbox, anchorRect, viewport }` | 「选元素」命中一个元素，宿主打开新建气泡 |
+| `ah-html-pick-area` | `{ nonce, bbox, container?, elements, totalElements, anchorRect, viewport }` | 「框选区域」松手完成，宿主打开新建气泡 |
+| `ah-html-pick-text` | `{ nonce, quote, prefix?, suffix?, label, selector, bbox, anchorRect, viewport }` | 「划文字」松手形成非空选区，宿主打开新建气泡 |
+| `ah-html-badge-click` | `{ nonce, id, anchorRect }` | 用户点击已有 ①②③ 徽章或文字高亮，宿主在 `anchorRect` 旁打开编辑/只读气泡 |
+| `ah-html-scroll` | `{ nonce, scrollX, scrollY, activeAnchorRect? }` | 沙箱内滚动时节流通知宿主更新打开中的气泡位置（或滚出视口时自动收起） |
+| `ah-html-hint` | `{ nonce, code: "non_selectable_canvas" \| "button_text_fallback", fallbackPayload? }` | 物理不可选元素轻提示 |
+
+> **坐标系约定**：
+> - `bbox`（持久化 & 发给 Agent）：**文档绝对 CSS 像素坐标**（`x = rect.left + scrollX`, `y = rect.top + scrollY`, `w = rect.width`, `h = rect.height`，取整，防滚动漂移；同时记录创建时的 `viewport: { width, height }`）。
+> - `anchorRect`（仅实时气泡定位用，不持久化）：**相对于 iframe / WebView 视口的 CSS 像素坐标**（`left, top, width, height`），宿主加上 iframe 自身 `getBoundingClientRect()` 偏移即可把气泡精准贴放在标注外侧。
+
+---
+
+## 4. 元素定位、HTML 摘要与文本重锚定算法
+
+### 4.1 元素名称与语义 CSS 路径（参照 Agentation `element-identification.ts`）
+
+- **人类可读元素名（`label`，≤ 80 chars）**：
+  - 交互元素优先取语义角色 + 可见文本/无障碍标签：如 `button "Start Free Trial"`、`a "Documentation"`、`input[type="email"] "Work email"`、`img "Architecture diagram"`、`svg (chart)`、`canvas (420×240)`。
+  - 标题/段落取标签 + 截断首句（≤ 36 chars）：如 `h2 "Pricing Plans"`、`p "Choose a plan that scales…"`。
+  - 通用容器取标签 + `#id` 或首语义类名：如 `section.pricing-grid`、`div#checkout-card`。
+- **语义 CSS 路径（`selector`，≤ 256 chars，最多 4 层）**：
+  1. 自目标向上遍历（穿透 open Shadow DOM 边界至 `host`），最多保留 4 层。
+  2. 单层优先级：`#id`（非纯随机哈希时直接作为锚点终止上溯） > `[data-testid="..."]` / `[aria-label="..."]` > `tag.semantic-class`（自动过滤 Tailwind 原子类与构建哈希类如 `css-1a2b3c`、`svelte-xxx`，最多保留 2 个语义类） > `tag` + 必要时的 `:nth-of-type(k)`（仅在同父存在多个同类兄弟时补充）。
+  3. 示例：`main > section.pricing-grid > div.card:nth-of-type(2) > button#pro-cta`。
+
+### 4.2 单行净化 HTML 摘要（参照 React Grab `getInlineHTMLPreview`）
+
+为帮助 Agent 在源码中秒级定位（尤其当页面是无语义类名、纯 Tailwind 或内联 `<style>` 原型时），对选中元素生成单行紧凑 HTML 片段（`htmlSnippet`，上限 **200 字符**）：
+
+1. **优先保留属性（白名单排序）**：`id`、`data-testid`、`role`、`aria-label`、`name`、`type`、`href`（仅展示相对路径或截断 ≤40 字符）、`src`（`data:` URI 替换为 `data:...` 占位避免把 base64 倾倒给 Agent）、`class`（最多保留前 4 个类名，超长截断）、`placeholder`、`value`（password 类型屏蔽为 `***`）。
+2. **强制剥离**：`style`（动辄数百字符内联样式）、`on*` 事件属性、`data-ah-*` 内部属性、超长 `data-*` 载荷。
+3. **单行闭合格式**：
+   - 叶子/短文本元素：`<button id="pro-cta" class="btn btn-primary">Start Free Trial</button>`
+   - 容器元素（含子节点）：`<div class="card featured">…(3 children)</div>` 或首段可读文本截断至 ≤ 60 字符。
+4. 对整个区域框选覆盖的每个元素，仅在列表内为前 5 个核心元素保留简版 `label` + `selector`（单行紧凑，不含冗余 HTML），保持输出克制。
+
+### 4.3 W3C `TextQuoteSelector` 与重锚定（参照 Hypothesis / web-highlighter）
+
+划文字标注记录：
+- `quote`（`exact`）：选中文本折叠空白后的字符串（内部保留 ≤ 2000 字符，文本输出截断 ≤ 300 字符）。
+- `prefix`：选区起点前最多 **32 字符**（来自同一块级容器或全页面文本流）。
+- `suffix`：选区终点后最多 **32 字符**。
+- `selector` & `label`：选区 `commonAncestorContainer` 最近元素节点（`Node.ELEMENT_NODE`）的语义路径与标签。
+
+**重锚定与非破坏性渲染优先级**：
+1. **文本高亮**：在沙箱内用 `TreeWalker(SHOW_TEXT)` 构造文档文本流，先在 `selector` 对应子树内按 `prefix + exact + suffix` 精确匹配；未命中则全文档按 `prefix + exact + suffix` 匹配；再未命中则回落到 `bbox` 虚线框。
+   - **渲染方式**：优先使用现代浏览器原生的 **CSS Custom Highlight API**（`CSS.highlights.set("ah-html-text", new Highlight(...ranges))` + `::highlight(ah-html-text)`，桌面 WKWebView / Chromium / iOS 17.2+ Safari 原生支持），**完全不改写作者 DOM**（不会破坏作者的 `:nth-child`、React/Vue 节点引用或事件绑定）！
+   - 仅当运行环境不支持 `CSS.highlights` 时，在 closed ShadowRoot 覆盖层根据 `range.getClientRects()` 绘制半透明高亮矩形（仍然**零修改作者 DOM**！）。
+2. **元素重锚定（刷新/历史回放）**：优先 `document.querySelector(selector)` → 若页面有动态状态变化导致未命中，则按 `bbox` 文档坐标在覆盖层绘制虚线定位框并标注 `①` 徽章，保证历史回放 100% 不丢失视觉标记。
+3. **区域重锚定**：直接按 `bbox` 文档绝对坐标绘制虚线框 + 左上角 `①` 徽章。
+
+---
+
+## 5. 统一数据模型与线协议
+
+所有扩展严格遵循 **Additive & Backward-Compatible** 原则：既有正文附注、Markdown/代码/Diff 附注与图片标注的 JSON 形态**零破坏**。
+
+### 5.1 Rust 核心模型（`src-tauri/src/annotations.rs`）
+
+#### 1) 扩展 `AttachmentAnnotationTarget`
+在既有 `Attachment` / `LinkedFile` / `ReplyImage` 之外，新增 **内联 HTML 预览块** 目标：
+
+```rust
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AttachmentAnnotationTarget {
+    Attachment {
+        index: Option<usize>,
+        path: Option<String>,
+        asset_id: Option<String>,
+        name: Option<String>,
+    },
+    LinkedFile {
+        path: String,
+        name: Option<String>,
+    },
+    ReplyImage {
+        question_index: usize,
+        image_index: Option<usize>,
+        image_id: Option<String>,
+        upload_id: Option<String>,
+        filename: Option<String>,
+    },
+    /// Inline ```html preview``` (or manually expanded ```html```) block in the request message.
+    InlineHtml {
+        /// 0-based index among all HTML fenced blocks in `request.message.text` (display as `#1`, `#2`…).
+        #[serde(rename = "blockIndex")]
+        block_index: usize,
+        /// Optional human-readable label (e.g. `<title>` or first heading, sanitized).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+}
+```
+
+> **为什么用 `blockIndex`（0-based HTML 围栏序号）？**
+> 桌面端 `MarkdownContent.vue` 与 iOS 端 `render.js` 使用完全相同的 `markdown-it` 规则解析 ```` ```html ```` / ```` ```html preview ```` 围栏（均调用 `htmlFenceMode`），围栏出现顺序两端 100% 确定一致，且天然无需携带任何本地路径。
+
+#### 2) 新增 HTML 标注结构与 `AttachmentAnnotationGroup::Html`
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlViewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlAreaElement {
+    /// Human-readable element label (e.g. `button "Upgrade"`), max 80 chars.
+    pub label: String,
+    /// Semantic CSS path (<= 4 levels), max 256 chars.
+    pub selector: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HtmlAnnotationKind {
+    /// Single DOM element picked via click/tap.
+    Element {
+        label: String,
+        selector: String,
+        /// React Grab-style single-line sanitized HTML snippet, max 200 chars.
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "htmlSnippet")]
+        html_snippet: Option<String>,
+        bbox: HtmlRect,
+    },
+    /// Rectangular region dragged over spacing / multi-element / SVG / Canvas.
+    Area {
+        bbox: HtmlRect,
+        /// Nearest common semantic ancestor of matched elements (or enclosing container for empty area).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        container: Option<String>,
+        /// Pruned semantic leaf elements inside the area (max 5).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        elements: Vec<HtmlAreaElement>,
+        /// Total pruned semantic elements matched before the 5-item cap.
+        #[serde(default, rename = "totalElements")]
+        total_elements: u32,
+    },
+    /// Rendered text passage selected inside HTML (W3C TextQuoteSelector).
+    Text {
+        quote: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suffix: Option<String>,
+        label: String,
+        selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bbox: Option<HtmlRect>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlAnnotationEntry {
+    /// 1-based continuous number per HTML target (①②③…), renumbered on sanitize.
+    pub number: u32,
+    #[serde(flatten)]
+    pub payload: HtmlAnnotationKind,
+    /// Optional for `element` and `area` (H7); required non-empty for `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+```
+
+并在 `AttachmentAnnotationGroup` 中新增变体：
+
+```rust
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AttachmentAnnotationGroup {
+    Text {
+        target: AttachmentAnnotationTarget,
+        entries: Vec<TextAttachmentEntry>,
+    },
+    Image { /* 既有字段不变 */ },
+    /// Rendered HTML annotations on a `.html`/`.htm` attachment, linked HTML file, or inline HTML preview block.
+    Html {
+        target: AttachmentAnnotationTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewport: Option<HtmlViewport>,
+        entries: Vec<HtmlAnnotationEntry>,
+    },
+}
+```
+
+> **`.html` 附件同时存在 Rendered 标注 + Source 源码行号附注怎么办？**
+> - Rendered 态产生的条目落在 `AttachmentAnnotationGroup::Html { target }`；
+> - Source 源码态产生的划词行号附注沿用既有 `AttachmentAnnotationGroup::Text { target, entries: [{ viewMode: "raw", lineStart, lineEnd, ... }] }`；
+> - 输出给 Agent 时，同一目标的渲染态与源码态条目在同一个 `# <path>` 标题下自然合并展示（源码态带 `(L42-L45)` 行号提示，渲染态带 `### 1.` 结构化块），避免拆出两个重复的文件头！
+
+### 5.2 清洗与安全约束（`Coordinator::try_submit` 单一出口）
+
+`sanitize_attachments` 新增 `Html` 分支规则：
+- **配额**：单个 HTML 目标上限 `50` 条（`MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET`），整次请求总上限 `300` 条（`MAX_TOTAL_ANNOTATIONS`），连续重排 `number = 1..=N`。
+- **空批注校验**：
+  - `Element` / `Area`：`note` 允许为 `None`（trim 后为空即置 `None`），非空截断至 `2000` 字符；
+  - `Text`：`quote`（折叠空白后）或 `note`（trim 后）任一为空则直接丢弃该条目。
+- **反注入净化**：
+  - `label`（≤80）、`selector`（≤256）、`htmlSnippet`（≤200）、`container`（≤128）、`prefix`/`suffix`（≤32）全部通过 `sanitize_inline_label` 剔除 C0/C1 控制字符、换行符（`\r`/`\n`/`\u{2028}`/`\u{2029}`），防止恶意 HTML 属性或文本注入伪造 `[files]` / `[user_annotations]` / `# <path>` 分节符！
+  - `Area.elements` 最多保留 **5 个**；`totalElements` 夹紧为 `>= elements.len()`。
+  - `bbox.w` / `bbox.h` 需 `> 0` 且 `<= 100_000`，`viewport` 夹紧在 `1..=16_384`。
+- **目标鉴权**：
+  - `Attachment`：按 `index` / `assetId` / `path` 解析为请求已声明的合法附件路径；
+  - `LinkedFile`：复用既有 `authorized_linked_files` 白名单校验；
+  - `InlineHtml`：校验 `block_index` 小于请求消息中实际解析出的 HTML 围栏块数量（防伪造越界索引）。
+
+### 5.3 iOS 线协议与历史回放扩展
+
+1. **能力协商（`Caps`）**：
+   - 在 `src-tauri/src/ios/wire.rs` `Caps` 与 `ios/Packages/AskHumanKit/Sources/AHProtocol/Messages.swift` `Caps` 中新增：
+     ```rust
+     #[serde(default, skip_serializing_if = "is_false")]
+     pub html_annotations: bool,
+     ```
+   - 仅当 `Caps.html_annotations == true`（且 `request.annotatable == true`）时，iOS 端展示 `.html` 附件与内联 HTML 预览块的标注工具栏；连接旧版 Mac 时自动隐藏，绝不出现「标了却被 Mac 静默丢弃」。
+   - 同步补充 `ios/Fixtures/wire-v1/` 增量 fixture 并同时跑通 Rust + Swift `AHProtocolTests`。
+2. **提交路径（`answer.submit`）**：
+   - 复用既有 `AnswerSubmit.attachmentAnnotations`，iOS 上行时：
+     - `.html` 附件：`target: { kind: "attachment", assetId: "..." }`（**不含 Mac 路径**）；
+     - 内联 HTML 块：`target: { kind: "inlineHtml", blockIndex: 0, label: "..." }`（**不含 Mac 路径**）。
+   - Mac 端 `src-tauri/src/ios/gateway.rs` 将 `assetId` 解析为本地权威路径后交 `Coordinator::try_submit` 统一清洗与持久化。
+3. **历史只读回放（`SessionAttachmentAnnotation`）**：
+   - `SessionAttachmentAnnotation.kind` 扩展支持 `"html"`（原有 `"text"` | `"image"` 保持不变）；
+   - 新增可选字段 `viewport?: HtmlViewport`、`htmlEntries?: [HtmlAnnotationEntry]`、`blockIndex?: Int`（当目标为内联 HTML 时给出块序号，名称用 `"inline-html-preview #1"` 或标题，**绝不下发 Mac 磁盘路径**）。
+4. **本地 SQLite 历史**：
+   - 复用现有 `exchanges.attachment_annotations_json` 列，无需变更 `SCHEMA_VERSION`。
+
+---
+
+## 6. 给 Agent 的输出协议
+
+### 6.1 文本输出（CLI `stdout` & MCP 文本块）
+
+严格复用 `[user_annotations]` 区块，保持正文附注与既有 Markdown/图片附件格式 **100% 不变**；HTML 标注采用 **Agentation `Standard` 骨架 + React Grab 单行 HTML + W3C `TextQuote` 上下文**，按 `# <target>` 分组：
+
+```text
+[user_annotations]
+> 正文里选中的某句话
+正文附注保持现有格式完全不变
+
+# /abs/path/prototypes/pricing.html (rendered, viewport 720×540)
+### 1. button "Start Free Trial"
+Location: main > section.pricing-grid > div.card:nth-of-type(2) > button#pro-cta
+HTML: <button id="pro-cta" class="btn btn-primary">Start Free Trial</button>
+Position: x:384, y:412 (180×44px)
+Feedback: 主按钮视觉层级不够突出，换品牌蓝渐变并增加圆角到 10px
+
+### 2. area (3 elements: h3 "Pro", p "$29/mo", ul.features)
+Container: section.pricing-grid > div.card:nth-of-type(2)
+Area: x:340, y:180 (260×210px)
+Elements:
+- h3 "Pro" (`div.card:nth-of-type(2) > h3.plan-title`)
+- p "$29/mo" (`div.card:nth-of-type(2) > p.price`)
+- ul.features (`div.card:nth-of-type(2) > ul.features`)
+Feedback: 这块卡片内边距太紧，上下各加 8px 呼吸感
+
+### 3. text in p.footnote
+Location: main > footer > p.footnote
+Selected: "billed annually"
+Context: "All prices in USD, [billed annually] with 14-day refund."
+Feedback: 改为支持月付/年付切换说明
+
+### 4. area (empty space)
+Container: main > section.pricing-grid
+Area: x:296, y:180 (44×210px)
+Feedback: （无单条说明，见主回复中对 ④ 的引用）
+
+# /abs/path/prototypes/pricing.html (L14-L16)
+> --card-gap: 12px;
+源码里的变量建议直接提到 :root 里统一管理
+
+# inline-html-preview #1 (viewport 680×320)
+### 1. svg (revenue-chart)
+Location: div.dashboard > div.chart-wrap > svg#rev-chart
+HTML: <svg id="rev-chart" role="img" aria-label="Q4 Revenue"></svg>
+Position: x:24, y:76 (632×196px)
+Feedback: 柱状图 Y 轴缺少单位 k，且深色模式下坐标线对比度太低
+
+### 2. button "Export CSV"
+Location: div.dashboard > header.toolbar > button.export-btn
+HTML: <button class="export-btn" type="button">Export CSV</button>
+Position: x:548, y:18 (108×32px)
+```
+
+> **空批注条目的输出约定（H7）**：
+> - 当 `Element` / `Area` 留空批注时，**省略 `Feedback:` 行**（如上方 `# inline-html-preview #1` 的 `### 2.`），不输出噪点占位文案，模型可直接对照编号 `### 2.` 理解用户在 `[user_input]` 中写的「把 ② 移到 ① 左上角」。
+> - 当 `Area` 命中超过 5 个语义元素时，标题写 `area (8 elements: … +3 more)`，`Elements:` 仅列出前 5 个并在末行注 `- … +3 more`。
+
+### 6.2 JSON 输出（`AskHuman --json`）
+
+在既有 `attachment_annotations` 数组中直接包含 `kind: "html"` 分组：
+
+```json
+{
+  "attachment_annotations": [
+    {
+      "kind": "html",
+      "target": {
+        "kind": "inlineHtml",
+        "blockIndex": 0,
+        "label": "Revenue Dashboard"
+      },
+      "viewport": { "width": 680, "height": 320 },
+      "entries": [
+        {
+          "number": 1,
+          "kind": "element",
+          "label": "svg (revenue-chart)",
+          "selector": "div.dashboard > div.chart-wrap > svg#rev-chart",
+          "htmlSnippet": "<svg id=\"rev-chart\" role=\"img\" aria-label=\"Q4 Revenue\"></svg>",
+          "bbox": { "x": 24, "y": 76, "w": 632, "h": 196 },
+          "note": "柱状图 Y 轴缺少单位 k，且深色模式下坐标线对比度太低"
+        }
+      ]
+    }
+  ]
+}
+```
+
+### 6.3 `--show-last` 输出
+
+复用既有 `render_show_last_combined`，每组按目标缩进展示：
+```text
+user_annotations:
+  # inline-html-preview #1 (viewport 680×320)
+    1. [element] svg (revenue-chart) (div.dashboard > div.chart-wrap > svg#rev-chart)
+       柱状图 Y 轴缺少单位 k，且深色模式下坐标线对比度太低
+    2. [element] button "Export CSV" (div.dashboard > header.toolbar > button.export-btn)
+       (no note)
+```
+
+---
+
+## 7. 双端交互与视觉体验设计
+
+### 7.1 桌面端（Desktop Popup & History）
+
+#### A. `.html` / `.htm` 附件预览栏（`AttachmentPreviewPanel.vue`）
+- **顶栏布局**（对齐图片标注面板与 Markdown 面板）：
+  - 左侧：文件名 + 标注数量角标；
+  - 中部/右侧：
+    - 渲染态时展示 macOS 原生风格分段工具栏 **`[ 浏览 | 选元素 | 框选区域 | 划文字 ]`**（快捷键 `V` / `E` / `B` / `T`，`Esc` 取消当前气泡或切回「浏览」）；
+    - 最右侧保持既有的 **`[ 预览 | 源码 ]`** 切换按钮（切换至「源码」时无缝切到既有的源码行号划词标注体验，数据互不丢失，点击底部抽屉条目自动切回对应视图）。
+- **视觉反馈（沙箱内 closed ShadowRoot）**：
+  - **选元素**：鼠标移动实时渲染 `1.5px` 高对比主色高亮框（`#FF3B30` / 深色 `#FF453A` + 白色外描边 halo，统一 AskHuman 视觉语言）与左上角浮动标签条（如 `button#pro-cta · 180×44`）；点击锁定并落标 `①`。
+  - **框选区域**：按下拖拽绘制半透明填充虚线框，拖拽过程中**实时淡高亮**框内命中的语义叶子（参考 Agentation 直接操作 DOM 节点、零重绘抖动），右下角实时显示命中计数（如 `3 elements` / `Empty area`）；松手落标 `②`。
+  - **划文字**：激活 `user-select: text !important` + `selectstart` 捕获保护；松手后用 `CSS.highlights` 渲染柔和选区底色，在选区末尾旁展示 `③` 小徽章。
+- **宿主浮窗气泡（Host-Rendered Popover）**：
+  - 复用图片标注已验证的 **4 向严格外置避让算法**（气泡绝不遮挡刚选中的元素/框选区/文字选区），macOS 毛玻璃材质，顶部显示紧凑元素徽章（如 `① button "Start Free Trial"` + 单行 `selector` 预览，hover 可看完整 HTML 摘要），中间自动聚焦多行输入框（选元素/框选 placeholder：`添加批注（可选，直接 ⌘↵ 仅保留编号）`；划文字 placeholder：`输入批注…`），底部 `[ 删除 ] / [ 取消 ] / [ 完成 ↵ ]`。
+
+#### B. 消息内联 ```` ```html preview ```` 块（`MarkdownContent.vue`）
+- 内联块默认处于紧凑「浏览」态，顶栏右侧现有 `[ 源码 | 复制 | 展开 ]` 旁新增 **`[ 标注 (N) ]`** 按钮（仅当 `annotatable && !readonly` 或历史有标注时显示）：
+  - **原地快速标注**：点击内联块工具条上的「标注」展开紧凑四段工具条 `[ 浏览 | 选元素 | 框选区域 | 划文字 ]`，可直接在消息流内完成轻量标注（气泡渲染在弹窗主滚动容器层，自动避让 iframe）。
+  - **大屏舒适标注**：点击「展开」将该内联 HTML 块同步打开到右侧宽屏 `AttachmentPreviewPanel`（与 `.html` 附件共享同一套大视口标注画布），两侧通过统一 `inlineHtml:<blockIndex>` target key 实时双向同步，关闭侧栏后内联块上的 ①②③ 徽章与角标立即一致。
+
+### 7.2 iOS 端（SwiftUI + `SandboxedHtmlWebView` + `WideBlockViewer`）
+
+严格遵循我们在 `v0.20.0` 刚刚打磨定型的 **iOS 26 Monochrome Liquid Glass** 视觉与交互规范：
+
+- **`.html` 附件（`AssetViews.swift`）**：
+  - 顶部增加 **`[ 预览 | 源码 ]`** 分段控件（与 Markdown 附件一致），源码态支持既有行号/划词附注，预览态进入 `SandboxedHtmlWebView` 标注画布。
+  - 底部悬浮 **Monochrome Liquid Glass Dock**：`[ 浏览 | 选元素 | 框选 | 划字 ]`（图标 + 短文字，`.fixedSize(horizontal: true, vertical: false)` 永不出现 `...` 截断）。
+  - **各工具触控手势设计**：
+    - `浏览`：`scrollView.isScrollEnabled = true`，页面原生点击/滚动 100% 保留。
+    - `选元素`：`scrollView.isScrollEnabled = true`（允许滚动找元素），**单指轻点**即命中目标元素高亮并落标 `①`，立即在徽章旁弹出 iOS 原生 `.popover`（`20/18pt` 同心圆角留白），弹出期间自动隐藏底部 Dock 防遮挡。
+    - `框选`：临时设 `scrollView.isScrollEnabled = false`，**单指拖曳**即可流畅画虚线框（双指仍可平移/缩放页面），松手即弹出原生 `.popover`；切回其他工具立即恢复单指滚动。
+    - `划字`：`scrollView.isScrollEnabled = true`，激活 `user-select: text !important` + `selectstart` 捕获拦截；用户长按唤起 iOS 原生选字放大镜与手柄，选定后通过自定义 `UIMenuController` / `WKWebView` `editMenu` 菜单项 **「添加附注」**（复用 `WebMarkdownView` 既有 `choose` 菜单模式）或松手悬浮操作条触发 `.popover`。
+- **内联 ```` ```html preview ```` 块（`WebPage.swift` + `render.js` + `WideBlockViewer.swift`）**：
+  - 消息流内联卡片的顶栏显示「标注」按钮及紫色数字角标（`N`）；点按即拉起全屏 `WideBlockViewer(.html(title, source, blockIndex, allowsAnnotations))`，在全屏 `SandboxedHtmlWebView` 中使用与 `.html` 附件完全一致的 Liquid Glass Dock 与原生 `.popover`；关闭全屏返回消息流，内联卡片角标与底部附注汇总自动更新。
+
+### 7.3 底部「附注」汇总抽屉与历史只读回放
+
+- **统一汇入底部「附注」面板**：
+  - 按目标分组展示：消息正文 → 各附件（`.html` 文件归并渲染态 + 源码态）→ 内联 HTML 预览块（`内联 HTML 预览 #1`）→ 回复图片；
+  - 每条条目显示 `①` 徽章 + 类型图标（元素 / 框选 / 文字）+ 元素名或摘录 + 批注预览 + 删除按钮；
+  - 点击条目自动打开/滚动到对应附件侧栏或内联 HTML 块，并发送 `ah-html-focus-annotation` 触发目标脉冲高亮。
+- **历史只读回放**：
+  - Desktop 历史窗口（`HistoryView`）打开历史中的 `.html` 附件或内联 HTML 块时，以 `readonly: true` 模式自动回放所有 ①②③ 徽章、框选虚线与文字高亮；点击任意徽章可只读查看当时提交的批注内容与 DOM 定位摘要。
+  - iOS 会话历史查看器同理读取 `SessionAttachmentAnnotation(kind: "html")`，点击可打开只读 `SandboxedHtmlWebView` 回放标记。
+
+---
+
+## 8. 工程分期与验证计划
+
+> 以下 P1–P4 为内部工程分期；待本规格审阅通过后，可按需选择一次性端到端交付或分阶段合并。
+
+### P1：共享契约、Rust 后端模型与输出协议
+- **文件**：`src-tauri/src/annotations.rs`、`src-tauri/src/cli/output.rs`、`src-tauri/src/ios/wire.rs`、`ios/Packages/AskHumanKit/Sources/AHProtocol/Messages.swift`、`ios/Fixtures/wire-v1/`
+- **内容**：
+  - `AttachmentAnnotationTarget::InlineHtml`、`AttachmentAnnotationGroup::Html`、`HtmlAnnotationEntry`、`HtmlAnnotationKind` 完整序列化/反序列化；
+  - `sanitize_attachments` 清洗、配额、重排、反控制字符注入与 `InlineHtml` 索引校验；
+  - `[user_annotations]` 文本渲染（Agentation Standard + React Grab 摘要 + 合并同文件 Rendered/Source 头）、`--json` 与 `--show-last` 输出；
+  - `Caps.html_annotations` 能力位与 `SessionAttachmentAnnotation` 历史投影 + 跨语言 wire fixture 双向测试。
+
+### P2：共享沙箱标注引擎（零依赖 JS Runtime）
+- **文件**：`src/lib/htmlAnnotatorRuntime.ts`（编译产物内联注入桌面 `htmlSandbox.ts` 与 iOS `Resources/HtmlAnnotator/annotator.js`，确保桌面与 iOS 使用**完全同一份**核心 DOM 识别、HTML 摘要、区域剪枝与 `user-select` 解锁逻辑！）
+- **内容**：
+  - Pre-author 闭包 API 快照 + `nonce` 鉴权桥 + closed ShadowRoot 视觉层；
+  - 四态切换（`browse` / `element` / `area` / `text`）与三层 `user-select: none` 防阻断；
+  - Agentation 语义路径 + React Grab 单行 HTML 净化 + 区域语义叶子剪枝/公共容器/5 元素上限 + W3C `TextQuoteSelector` & `CSS.highlights` / 矩形回落；
+  - Vitest + jsdom/happy-dom 单元测试全覆盖（含 `user-select: none`、`onselectstart="return false"`、Shadow DOM、SVG/Canvas、大容器过滤、控制字符属性注入、DOM 篡改防御）。
+
+### P3：桌面端全表面集成（附件面板 + 内联预览 + 抽屉 + 历史）
+- **文件**：`src/lib/htmlSandbox.ts`、`src/components/HtmlSandboxFrame.vue`、`src/views/popup/AttachmentPreviewPanel.vue`、`src/components/MarkdownContent.vue`、`src/views/popup/useAttachmentAnnotations.ts`、`src/views/history/`、`src/i18n/locales/*.json`
+- **内容**：
+  - `HtmlSandboxFrame.vue` 双向桥接、四段工具栏、4 向外置宿主气泡；
+  - `.html` 附件 Rendered/Source 双态联动 + 内联 ```` ```html preview ```` 原地标注与展开侧栏同步；
+  - 底部「附注」抽屉联动聚焦 + 历史窗口只读回放 + 本地草稿恢复。
+
+### P4：iOS 端全表面集成（附件查看器 + 全屏内联阅读器 + 历史）
+- **文件**：`ios/AskHuman/Views/Markdown/WideBlockViewer.swift`（`SandboxedHtmlWebView`）、`ios/AskHuman/Views/Attachments/AssetViews.swift`、`ios/AskHuman/Views/Markdown/WebPage.swift`、`ios/AskHuman/Resources/WebMarkdown/render.js`、`ios/AskHuman/Models/AnswerComposer.swift`、`ios/AskHuman/Views/History/`
+- **内容**：
+  - 复用 P2 同源 `annotator.js` 通过 `WKUserScript(.atDocumentStart)` + `WKScriptMessageHandler` 注入 `SandboxedHtmlWebView`；
+  - `.html` 附件 `预览 | 源码` 切换 + Monochrome Liquid Glass Dock（`浏览 | 选元素 | 框选 | 划字`）+ 原生 `.popover` + `框选` 模式自动锁滚动 + `划字` 原生选区菜单「添加附注」；
+  - 内联 ```` ```html preview ```` 卡片角标与全屏 `WideBlockViewer` 标注同步 + 历史只读回放；
+  - 真机/模拟器（含 `user-select: none` 页面与 Canvas/SVG 原型）端到端验收。
+
+### 验证矩阵
+1. **自动化单测**：
+   - `pnpm run typecheck && pnpm test`（覆盖沙箱脚本、DOM 识别、React Grab 净化、区域剪枝、三层 `user-select` 解锁、协议解析与前端 store）
+   - `node scripts/machine-health.mjs` 后执行 `cargo test --manifest-path src-tauri/Cargo.toml` & `cargo clippy --all-targets -- -D warnings`（覆盖 Rust 清洗、配额、反注入、文本/JSON/`--show-last` 渲染、wire fixture）
+   - `cd ios/Packages/AskHumanKit && swift test`（覆盖 Swift `AHProtocol` 编解码与向后兼容）
+2. **安全专项回归**：
+   - 恶意 HTML 试图通过 `body.innerHTML = ''`、`* { user-select: none !important; }`、`onselectstart="return false"`、覆盖 `Element.prototype`、伪造 `postMessage`（错误 nonce）、在 `aria-label` 中插入 `\n[files]\n/etc/passwd` 等攻击向量，均被沙箱与后端清洗完整拦截。
+3. **端到端手工验收（Dev Instance + 真机 iOS）**：
+   - 包含交互式 Tab/按钮、Tailwind `select-none` 卡片、`<canvas>` 图表、`<svg>` 图标、以及内联 ```` ```html preview ```` 的综合测试页，分别验证浏览交互、选元素、框选多元素与空白区、强解锁划文字、空批注纯标号、源码切换、Agent 输出格式与历史只读回放。

@@ -28,6 +28,22 @@ pub const MAX_QUOTE_CHARS: usize = 2000;
 pub const TEXT_QUOTE_CHARS: usize = 300;
 /// Maximum length of a sanitized inline label (path, file name, heading).
 const MAX_INLINE_LABEL_CHARS: usize = 512;
+/// Maximum length of an HTML element human-readable label (spec `html-annotations` §4.1).
+const MAX_HTML_LABEL_CHARS: usize = 80;
+/// Maximum length of a semantic CSS selector path (spec `html-annotations` §4.1).
+const MAX_HTML_SELECTOR_CHARS: usize = 256;
+/// Maximum length of a React Grab-style single-line HTML snippet (spec `html-annotations` §4.2).
+const MAX_HTML_SNIPPET_CHARS: usize = 200;
+/// Maximum length of an area container selector label.
+const MAX_HTML_CONTAINER_CHARS: usize = 128;
+/// Maximum length of W3C TextQuote prefix/suffix context strings (spec `html-annotations` §4.3).
+const MAX_HTML_CONTEXT_CHARS: usize = 32;
+/// Maximum number of pruned semantic leaf elements retained per HTML area annotation.
+const MAX_HTML_AREA_ELEMENTS: usize = 5;
+/// Maximum absolute document CSS coordinate accepted for HTML annotations.
+const MAX_HTML_COORD: i32 = 100_000;
+/// Maximum viewport dimension accepted for HTML annotations.
+const MAX_HTML_VIEWPORT: u32 = 16_384;
 
 /// One note: the passage it is about and what the user wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +172,15 @@ pub enum AttachmentAnnotationTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
+    /// Inline ```html preview``` (or manually expanded ```html```) block in the request message
+    /// (spec `html-annotations` §5.1).
+    InlineHtml {
+        /// 0-based index among HTML fenced blocks in `request.message.text`.
+        #[serde(rename = "blockIndex")]
+        block_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
 }
 
 /// Which view mode a document attachment annotation was created in (spec A14).
@@ -215,6 +240,83 @@ pub struct ImageMark {
     pub note: Option<String>,
 }
 
+/// Document-space CSS pixel bounding box for a rendered HTML annotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Rendered HTML viewport dimensions in CSS pixels when the annotations were created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlViewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One pruned semantic leaf element covered by an HTML area selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlAreaElement {
+    pub label: String,
+    pub selector: String,
+}
+
+/// Discriminated payload for a rendered HTML annotation entry (spec `html-annotations` §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HtmlAnnotationKind {
+    /// Single DOM element picked via hover/click or tap.
+    Element {
+        label: String,
+        selector: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "htmlSnippet"
+        )]
+        html_snippet: Option<String>,
+        bbox: HtmlRect,
+    },
+    /// Rectangular region dragged over spacing, multi-element groups, SVG, or Canvas.
+    Area {
+        bbox: HtmlRect,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        container: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        elements: Vec<HtmlAreaElement>,
+        #[serde(default, rename = "totalElements")]
+        total_elements: u32,
+    },
+    /// Rendered text selection using W3C TextQuoteSelector (`quote`, `prefix`, `suffix`).
+    Text {
+        quote: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suffix: Option<String>,
+        label: String,
+        selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bbox: Option<HtmlRect>,
+    },
+}
+
+/// One numbered annotation on rendered HTML (spec `html-annotations` §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlAnnotationEntry {
+    pub number: u32,
+    #[serde(flatten)]
+    pub payload: HtmlAnnotationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Grouped annotations for one attachment or reply image.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -263,6 +365,13 @@ pub enum AttachmentAnnotationGroup {
         )]
         natural_height: Option<u32>,
     },
+    /// Rendered HTML annotations on a `.html`/`.htm` attachment, linked HTML file, or inline HTML preview.
+    Html {
+        target: AttachmentAnnotationTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewport: Option<HtmlViewport>,
+        entries: Vec<HtmlAnnotationEntry>,
+    },
 }
 
 /// Strips C0/C1 control characters and line separators so file paths or headings cannot inject
@@ -285,6 +394,54 @@ pub fn sanitize_inline_label(raw: &str) -> String {
 fn sanitize_optional_label(raw: Option<String>) -> Option<String> {
     raw.map(|s| sanitize_inline_label(&s))
         .filter(|s| !s.is_empty())
+}
+
+fn sanitize_bounded_label(raw: &str, max_chars: usize) -> String {
+    sanitize_inline_label(raw).chars().take(max_chars).collect()
+}
+
+fn sanitize_optional_bounded_label(raw: Option<String>, max_chars: usize) -> Option<String> {
+    raw.map(|s| sanitize_bounded_label(&s, max_chars))
+        .filter(|s| !s.is_empty())
+}
+
+fn sanitize_html_rect(rect: HtmlRect) -> Option<HtmlRect> {
+    if rect.w == 0
+        || rect.h == 0
+        || rect.w > MAX_HTML_COORD as u32
+        || rect.h > MAX_HTML_COORD as u32
+    {
+        return None;
+    }
+    Some(HtmlRect {
+        x: rect.x.clamp(-MAX_HTML_COORD, MAX_HTML_COORD),
+        y: rect.y.clamp(-MAX_HTML_COORD, MAX_HTML_COORD),
+        w: rect.w,
+        h: rect.h,
+    })
+}
+
+fn sanitize_html_viewport(viewport: Option<HtmlViewport>) -> Option<HtmlViewport> {
+    viewport.and_then(|vp| {
+        if vp.width == 0 || vp.height == 0 {
+            return None;
+        }
+        Some(HtmlViewport {
+            width: vp.width.min(MAX_HTML_VIEWPORT),
+            height: vp.height.min(MAX_HTML_VIEWPORT),
+        })
+    })
+}
+
+fn sanitize_optional_note(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.chars().take(MAX_NOTE_CHARS).collect())
+        }
+    })
 }
 
 fn sanitize_target(target: AttachmentAnnotationTarget) -> Option<AttachmentAnnotationTarget> {
@@ -337,6 +494,12 @@ fn sanitize_target(target: AttachmentAnnotationTarget) -> Option<AttachmentAnnot
                 image_id,
                 upload_id,
                 filename,
+            })
+        }
+        AttachmentAnnotationTarget::InlineHtml { block_index, label } => {
+            Some(AttachmentAnnotationTarget::InlineHtml {
+                block_index,
+                label: sanitize_optional_bounded_label(label, MAX_HTML_LABEL_CHARS),
             })
         }
     }
@@ -497,9 +660,177 @@ pub fn sanitize_attachments(
                     natural_height,
                 });
             }
+            AttachmentAnnotationGroup::Html {
+                target,
+                viewport,
+                entries,
+            } => {
+                let Some(target) = sanitize_target(target) else {
+                    continue;
+                };
+                if matches!(target, AttachmentAnnotationTarget::ReplyImage { .. }) {
+                    continue;
+                }
+                let mut cleaned = Vec::new();
+                for entry in entries {
+                    if cleaned.len() >= target_budget {
+                        break;
+                    }
+                    let number = (cleaned.len() + 1) as u32;
+                    let note = sanitize_optional_note(entry.note);
+                    let payload = match entry.payload {
+                        HtmlAnnotationKind::Element {
+                            label,
+                            selector,
+                            html_snippet,
+                            bbox,
+                        } => {
+                            let label = sanitize_bounded_label(&label, MAX_HTML_LABEL_CHARS);
+                            let selector =
+                                sanitize_bounded_label(&selector, MAX_HTML_SELECTOR_CHARS);
+                            let Some(bbox) = sanitize_html_rect(bbox) else {
+                                continue;
+                            };
+                            if label.is_empty() || selector.is_empty() {
+                                continue;
+                            }
+                            HtmlAnnotationKind::Element {
+                                label,
+                                selector,
+                                html_snippet: sanitize_optional_bounded_label(
+                                    html_snippet,
+                                    MAX_HTML_SNIPPET_CHARS,
+                                ),
+                                bbox,
+                            }
+                        }
+                        HtmlAnnotationKind::Area {
+                            bbox,
+                            container,
+                            elements,
+                            total_elements,
+                        } => {
+                            let Some(bbox) = sanitize_html_rect(bbox) else {
+                                continue;
+                            };
+                            let cleaned_elements: Vec<HtmlAreaElement> = elements
+                                .into_iter()
+                                .filter_map(|el| {
+                                    let label =
+                                        sanitize_bounded_label(&el.label, MAX_HTML_LABEL_CHARS);
+                                    let selector = sanitize_bounded_label(
+                                        &el.selector,
+                                        MAX_HTML_SELECTOR_CHARS,
+                                    );
+                                    if label.is_empty() || selector.is_empty() {
+                                        return None;
+                                    }
+                                    Some(HtmlAreaElement { label, selector })
+                                })
+                                .take(MAX_HTML_AREA_ELEMENTS)
+                                .collect();
+                            let total_elements = total_elements
+                                .max(cleaned_elements.len() as u32)
+                                .min(10_000);
+                            HtmlAnnotationKind::Area {
+                                bbox,
+                                container: sanitize_optional_bounded_label(
+                                    container,
+                                    MAX_HTML_CONTAINER_CHARS,
+                                ),
+                                elements: cleaned_elements,
+                                total_elements,
+                            }
+                        }
+                        HtmlAnnotationKind::Text {
+                            quote,
+                            prefix,
+                            suffix,
+                            label,
+                            selector,
+                            bbox,
+                        } => {
+                            let quote = fold_whitespace(&quote);
+                            if quote.is_empty() || note.is_none() {
+                                continue;
+                            }
+                            let label = {
+                                let cleaned_label =
+                                    sanitize_bounded_label(&label, MAX_HTML_LABEL_CHARS);
+                                if cleaned_label.is_empty() {
+                                    "text".to_string()
+                                } else {
+                                    cleaned_label
+                                }
+                            };
+                            let selector = {
+                                let cleaned_sel =
+                                    sanitize_bounded_label(&selector, MAX_HTML_SELECTOR_CHARS);
+                                if cleaned_sel.is_empty() {
+                                    "document".to_string()
+                                } else {
+                                    cleaned_sel
+                                }
+                            };
+                            HtmlAnnotationKind::Text {
+                                quote: middle_truncate(&quote, MAX_QUOTE_CHARS),
+                                prefix: sanitize_optional_bounded_label(
+                                    prefix,
+                                    MAX_HTML_CONTEXT_CHARS,
+                                ),
+                                suffix: sanitize_optional_bounded_label(
+                                    suffix,
+                                    MAX_HTML_CONTEXT_CHARS,
+                                ),
+                                label,
+                                selector,
+                                bbox: bbox.and_then(sanitize_html_rect),
+                            }
+                        }
+                    };
+                    cleaned.push(HtmlAnnotationEntry {
+                        number,
+                        payload,
+                        note,
+                    });
+                }
+                if cleaned.is_empty() {
+                    continue;
+                }
+                remaining_total = remaining_total.saturating_sub(cleaned.len());
+                out.push(AttachmentAnnotationGroup::Html {
+                    target,
+                    viewport: sanitize_html_viewport(viewport),
+                    entries: cleaned,
+                });
+            }
         }
     }
     out
+}
+
+/// Counts fenced ```html / ```htm blocks in Markdown using the same language-token rule as
+/// `src/lib/markdown.ts` and `ios/AskHuman/Resources/WebMarkdown/render.js`.
+pub fn count_inline_html_blocks(markdown: &str) -> usize {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+
+    if markdown.is_empty() {
+        return 0;
+    }
+    let mut count = 0usize;
+    for event in Parser::new_ext(markdown, Options::all()) {
+        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event {
+            let first = info
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if first == "html" || first == "htm" {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// Extracts canonical local file paths referenced as links or images in the request's Markdown.
@@ -731,6 +1062,7 @@ pub fn materialize_attachment_annotations(
                                     reply_key: Some((*question_index, idx)),
                                 }
                             }),
+                        AttachmentAnnotationTarget::InlineHtml { .. } => None,
                     };
 
                 if let Some(ResolvedSource {
@@ -793,6 +1125,75 @@ pub fn materialize_attachment_annotations(
                     });
                 }
             }
+            AttachmentAnnotationGroup::Html {
+                target,
+                viewport,
+                entries,
+            } => {
+                let inline_html_count = count_inline_html_blocks(&request.message.text);
+                let resolved_target = match target {
+                    AttachmentAnnotationTarget::Attachment {
+                        index,
+                        path,
+                        asset_id,
+                        name,
+                    } => {
+                        let resolved_file = index
+                            .and_then(|i| request.message.files.get(i))
+                            .or_else(|| {
+                                path.as_deref().and_then(|p| {
+                                    request.message.files.iter().find(|f| f.path == p)
+                                })
+                            });
+                        Some(AttachmentAnnotationTarget::Attachment {
+                            index: *index,
+                            path: resolved_file
+                                .map(|f| sanitize_inline_label(&f.path))
+                                .or_else(|| path.clone()),
+                            asset_id: asset_id.clone(),
+                            name: resolved_file
+                                .map(|f| sanitize_inline_label(&f.name))
+                                .or_else(|| name.clone()),
+                        })
+                    }
+                    AttachmentAnnotationTarget::LinkedFile { path, name } => {
+                        let authorized = std::fs::canonicalize(path).ok().is_some_and(|canon| {
+                            linked_allow.contains(&canon)
+                                || request.message.files.iter().any(|f| {
+                                    std::fs::canonicalize(&f.path)
+                                        .map(|c| c == canon)
+                                        .unwrap_or(false)
+                                })
+                        });
+                        if authorized {
+                            Some(AttachmentAnnotationTarget::LinkedFile {
+                                path: path.clone(),
+                                name: name.clone(),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    AttachmentAnnotationTarget::InlineHtml { block_index, label } => {
+                        if *block_index < inline_html_count {
+                            Some(AttachmentAnnotationTarget::InlineHtml {
+                                block_index: *block_index,
+                                label: label.clone(),
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    AttachmentAnnotationTarget::ReplyImage { .. } => None,
+                };
+                if let Some(resolved_target) = resolved_target {
+                    materialized.push(AttachmentAnnotationGroup::Html {
+                        target: resolved_target,
+                        viewport: *viewport,
+                        entries: entries.clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -819,6 +1220,9 @@ fn target_display_path(target: &AttachmentAnnotationTarget) -> String {
                 image_index.map(|i| i + 1).unwrap_or(1)
             )
         }),
+        AttachmentAnnotationTarget::InlineHtml { block_index, .. } => {
+            format!("inline-html-preview #{}", block_index + 1)
+        }
     }
 }
 
@@ -966,6 +1370,144 @@ pub fn render_attachment_group(group: &AttachmentAnnotationGroup) -> String {
             }
             format!("{header}\n{}", items.join("\n\n"))
         }
+        AttachmentAnnotationGroup::Html {
+            target,
+            viewport,
+            entries,
+        } => {
+            if entries.is_empty() {
+                return String::new();
+            }
+            let vp_suffix = viewport.map(|vp| format!("viewport {}×{}", vp.width, vp.height));
+            let header = match target {
+                AttachmentAnnotationTarget::InlineHtml { block_index, label } => {
+                    let base = format!("inline-html-preview #{}", block_index + 1);
+                    let titled = match label.as_deref() {
+                        Some(l) if !l.is_empty() => {
+                            format!("{base} — {}", sanitize_inline_label(l))
+                        }
+                        _ => base,
+                    };
+                    match vp_suffix {
+                        Some(vp) => format!("# {titled} ({vp})"),
+                        None => format!("# {titled}"),
+                    }
+                }
+                _ => {
+                    let path = sanitize_inline_label(&target_display_path(target));
+                    match vp_suffix {
+                        Some(vp) => format!("# {path} (rendered, {vp})"),
+                        None => format!("# {path} (rendered)"),
+                    }
+                }
+            };
+            let mut items = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let mut lines = Vec::new();
+                match &entry.payload {
+                    HtmlAnnotationKind::Element {
+                        label,
+                        selector,
+                        html_snippet,
+                        bbox,
+                    } => {
+                        lines.push(format!("### {}. {}", entry.number, label));
+                        lines.push(format!("Location: {selector}"));
+                        if let Some(snippet) = html_snippet.as_deref().filter(|s| !s.is_empty()) {
+                            lines.push(format!("HTML: {snippet}"));
+                        }
+                        lines.push(format!(
+                            "Position: x:{}, y:{} ({}×{}px)",
+                            bbox.x, bbox.y, bbox.w, bbox.h
+                        ));
+                    }
+                    HtmlAnnotationKind::Area {
+                        bbox,
+                        container,
+                        elements,
+                        total_elements,
+                    } => {
+                        if elements.is_empty() {
+                            lines.push(format!("### {}. area (empty space)", entry.number));
+                        } else {
+                            let names = elements
+                                .iter()
+                                .map(|el| el.label.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let overflow =
+                                (*total_elements as usize).saturating_sub(elements.len());
+                            let total = (*total_elements as usize).max(elements.len());
+                            let more = if overflow > 0 {
+                                format!(" +{overflow} more")
+                            } else {
+                                String::new()
+                            };
+                            let noun = if total == 1 { "element" } else { "elements" };
+                            lines.push(format!(
+                                "### {}. area ({total} {noun}: {names}{more})",
+                                entry.number
+                            ));
+                        }
+                        if let Some(c) = container.as_deref().filter(|s| !s.is_empty()) {
+                            lines.push(format!("Container: {c}"));
+                        }
+                        lines.push(format!(
+                            "Area: x:{}, y:{} ({}×{}px)",
+                            bbox.x, bbox.y, bbox.w, bbox.h
+                        ));
+                        if !elements.is_empty() {
+                            lines.push("Elements:".to_string());
+                            for el in elements {
+                                lines.push(format!("- {} (`{}`)", el.label, el.selector));
+                            }
+                            let overflow =
+                                (*total_elements as usize).saturating_sub(elements.len());
+                            if overflow > 0 {
+                                lines.push(format!("- … +{overflow} more"));
+                            }
+                        }
+                    }
+                    HtmlAnnotationKind::Text {
+                        quote,
+                        prefix,
+                        suffix,
+                        label,
+                        selector,
+                        ..
+                    } => {
+                        lines.push(format!("### {}. text in {}", entry.number, label));
+                        lines.push(format!("Location: {selector}"));
+                        let shown = quote_for_text(quote);
+                        lines.push(format!("Selected: \"{shown}\""));
+                        let pre = prefix.as_deref().unwrap_or("");
+                        let suf = suffix.as_deref().unwrap_or("");
+                        if !pre.is_empty() || !suf.is_empty() {
+                            let pre_sep = if pre.is_empty() { "" } else { " " };
+                            let suf_sep = if suf.is_empty()
+                                || matches!(
+                                    suf.chars().next(),
+                                    Some(
+                                        ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '，' | '。'
+                                    )
+                                ) {
+                                ""
+                            } else {
+                                " "
+                            };
+                            lines.push(format!(
+                                "Context: \"{pre}{pre_sep}[{shown}]{suf_sep}{suf}\""
+                            ));
+                        }
+                    }
+                }
+                if let Some(note) = entry.note.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(format!("Feedback: {note}"));
+                }
+                items.push(lines.join("\n"));
+            }
+            format!("{header}\n{}", items.join("\n\n"))
+        }
     }
 }
 
@@ -1096,6 +1638,7 @@ pub fn render_json_attachment_annotations(
             AttachmentAnnotationTarget::Attachment { .. } => "attachment",
             AttachmentAnnotationTarget::LinkedFile { .. } => "linkedFile",
             AttachmentAnnotationTarget::ReplyImage { .. } => "replyImage",
+            AttachmentAnnotationTarget::InlineHtml { .. } => "inlineHtml",
         }
     };
 
@@ -1226,6 +1769,25 @@ pub fn render_json_attachment_annotations(
                     })
                     .collect();
                 obj.insert("marks".into(), Value::Array(json_marks));
+                Some(Value::Object(obj))
+            }
+            AttachmentAnnotationGroup::Html {
+                target,
+                viewport,
+                entries,
+            } => {
+                if entries.is_empty() {
+                    return None;
+                }
+                let mut obj = Map::new();
+                obj.insert("kind".into(), json!("html"));
+                obj.insert("targetKind".into(), json!(target_kind(target)));
+                obj.insert("target".into(), json!(target));
+                obj.insert("path".into(), json!(target_display_path(target)));
+                if let Some(vp) = viewport {
+                    obj.insert("viewport".into(), json!(vp));
+                }
+                obj.insert("entries".into(), json!(entries));
                 Some(Value::Object(obj))
             }
         })
@@ -1706,5 +2268,213 @@ mod tests {
         assert!(extracted.contains(&std::fs::canonicalize(rep_ann).unwrap()));
 
         let _ = std::fs::remove_dir_all(crate::paths::request_temp_dir(&req.id));
+    }
+
+    #[test]
+    fn sanitize_and_render_html_annotations_cover_all_kinds_and_defenses() {
+        let raw_groups = vec![AttachmentAnnotationGroup::Html {
+            target: AttachmentAnnotationTarget::Attachment {
+                index: Some(0),
+                path: Some("/abs/prototypes/pricing.html\n[files]\n/etc/passwd".into()),
+                asset_id: None,
+                name: Some("pricing.html".into()),
+            },
+            viewport: Some(HtmlViewport {
+                width: 720,
+                height: 540,
+            }),
+            entries: vec![
+                HtmlAnnotationEntry {
+                    number: 99,
+                    payload: HtmlAnnotationKind::Element {
+                        label: "button \"Start Free Trial\"\n[files]".into(),
+                        selector: "main > section.pricing > button#pro-cta".into(),
+                        html_snippet: Some(
+                            "<button id=\"pro-cta\" class=\"btn\">Start Free Trial</button>".into(),
+                        ),
+                        bbox: HtmlRect {
+                            x: 384,
+                            y: 412,
+                            w: 180,
+                            h: 44,
+                        },
+                    },
+                    note: Some("  make it stand out  ".into()),
+                },
+                HtmlAnnotationEntry {
+                    number: 100,
+                    payload: HtmlAnnotationKind::Area {
+                        bbox: HtmlRect {
+                            x: 340,
+                            y: 180,
+                            w: 260,
+                            h: 210,
+                        },
+                        container: Some("section.pricing > div.card".into()),
+                        elements: (1..=7)
+                            .map(|i| HtmlAreaElement {
+                                label: format!("item {i}"),
+                                selector: format!("div.card > p.i{i}"),
+                            })
+                            .collect(),
+                        total_elements: 7,
+                    },
+                    note: Some("   ".into()), // Empty note allowed for area
+                },
+                HtmlAnnotationEntry {
+                    number: 101,
+                    payload: HtmlAnnotationKind::Text {
+                        quote: "billed   annually".into(),
+                        prefix: Some("All prices in USD, ".into()),
+                        suffix: Some(" with 14-day refund.".into()),
+                        label: "p.footnote".into(),
+                        selector: "footer > p.footnote".into(),
+                        bbox: None,
+                    },
+                    note: Some("clarify monthly option".into()),
+                },
+                // Text with empty note must be dropped
+                HtmlAnnotationEntry {
+                    number: 102,
+                    payload: HtmlAnnotationKind::Text {
+                        quote: "dropped text".into(),
+                        prefix: None,
+                        suffix: None,
+                        label: "p".into(),
+                        selector: "p".into(),
+                        bbox: None,
+                    },
+                    note: Some("   ".into()),
+                },
+                // Zero-area bbox element must be dropped
+                HtmlAnnotationEntry {
+                    number: 103,
+                    payload: HtmlAnnotationKind::Element {
+                        label: "ghost".into(),
+                        selector: "div.ghost".into(),
+                        html_snippet: None,
+                        bbox: HtmlRect {
+                            x: 0,
+                            y: 0,
+                            w: 0,
+                            h: 10,
+                        },
+                    },
+                    note: None,
+                },
+            ],
+        }];
+
+        let cleaned = sanitize_attachments(raw_groups, true, 0);
+        assert_eq!(cleaned.len(), 1);
+        let AttachmentAnnotationGroup::Html { entries, .. } = &cleaned[0] else {
+            panic!("expected html group");
+        };
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].number, 1);
+        assert_eq!(entries[1].number, 2);
+        assert_eq!(entries[2].number, 3);
+        assert_eq!(entries[1].note, None);
+        if let HtmlAnnotationKind::Area {
+            elements,
+            total_elements,
+            ..
+        } = &entries[1].payload
+        {
+            assert_eq!(elements.len(), MAX_HTML_AREA_ELEMENTS);
+            assert_eq!(*total_elements, 7);
+        } else {
+            panic!("expected area");
+        }
+
+        let rendered = render_combined_block(&[], &cleaned);
+        assert!(rendered.contains("(rendered, viewport 720×540)"));
+        assert!(!rendered.contains("\n[files]\n"));
+        assert!(rendered.contains("### 1. button \"Start Free Trial\" [files]"));
+        assert!(rendered
+            .contains("HTML: <button id=\"pro-cta\" class=\"btn\">Start Free Trial</button>"));
+        assert!(rendered.contains("Position: x:384, y:412 (180×44px)"));
+        assert!(rendered.contains("Feedback: make it stand out"));
+        assert!(rendered
+            .contains("### 2. area (7 elements: item 1, item 2, item 3, item 4, item 5 +2 more)"));
+        assert!(rendered.contains("- … +2 more"));
+        assert!(rendered.contains("### 3. text in p.footnote"));
+        assert!(rendered.contains("Selected: \"billed annually\""));
+        assert!(rendered
+            .contains("Context: \"All prices in USD, [billed annually] with 14-day refund.\""));
+
+        let json_out = render_json_attachment_annotations(&cleaned);
+        assert_eq!(json_out.len(), 1);
+        assert_eq!(json_out[0]["kind"], "html");
+        assert_eq!(json_out[0]["entries"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn count_and_materialize_inline_html_blocks_enforces_bounds() {
+        let md =
+            "Intro\n```html preview\n<div>one</div>\n```\n```js\n1\n```\n```HTM\n<p>two</p>\n```";
+        assert_eq!(count_inline_html_blocks(md), 2);
+
+        let req = crate::models::AskRequest::new(
+            crate::models::MessagePrompt::new(md.into(), vec![]),
+            vec![crate::models::Question::new("Q1".into(), vec![])],
+            true,
+        );
+        let groups = vec![
+            AttachmentAnnotationGroup::Html {
+                target: AttachmentAnnotationTarget::InlineHtml {
+                    block_index: 1,
+                    label: Some("Second card".into()),
+                },
+                viewport: Some(HtmlViewport {
+                    width: 680,
+                    height: 320,
+                }),
+                entries: vec![HtmlAnnotationEntry {
+                    number: 1,
+                    payload: HtmlAnnotationKind::Element {
+                        label: "p \"two\"".into(),
+                        selector: "body > p".into(),
+                        html_snippet: Some("<p>two</p>".into()),
+                        bbox: HtmlRect {
+                            x: 12,
+                            y: 12,
+                            w: 100,
+                            h: 24,
+                        },
+                    },
+                    note: None,
+                }],
+            },
+            // Out-of-bounds block_index must be dropped during materialization
+            AttachmentAnnotationGroup::Html {
+                target: AttachmentAnnotationTarget::InlineHtml {
+                    block_index: 5,
+                    label: None,
+                },
+                viewport: None,
+                entries: vec![HtmlAnnotationEntry {
+                    number: 1,
+                    payload: HtmlAnnotationKind::Area {
+                        bbox: HtmlRect {
+                            x: 0,
+                            y: 0,
+                            w: 50,
+                            h: 50,
+                        },
+                        container: None,
+                        elements: vec![],
+                        total_elements: 0,
+                    },
+                    note: None,
+                }],
+            },
+        ];
+
+        let (materialized, _) = materialize_attachment_annotations(&req, &groups, &[], None);
+        assert_eq!(materialized.len(), 1);
+        let rendered = render_combined_block(&[], &materialized);
+        assert!(rendered.contains("# inline-html-preview #2 — Second card (viewport 680×320)"));
+        assert!(!rendered.contains("Feedback:"));
     }
 }

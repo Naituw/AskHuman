@@ -350,6 +350,26 @@ export default {
       done: "完成",
       noNote: "无文字批注（已在图上编号标出）",
     },
+    htmlAnnotate: {
+      toolbar: "HTML 标注工具",
+      annotate: "标注",
+      tool: {
+        browse: "浏览",
+        element: "选元素",
+        area: "框选区域",
+        text: "划文字",
+      },
+      kind: {
+        element: "元素",
+        area: "区域",
+        text: "文字",
+      },
+      optionalPlaceholder: "选填批注（可留空，回车仅保留编号）…",
+      noNote: "无文字批注（已在页面编号标出）",
+      hintCanvas: "该区域不含可选文字，可切换为「选元素」或「框选区域」标注。",
+      hintButtonText: "此按钮限制了拖拽选字，可直接标注其文案或切换为「选元素」。",
+      annotateButtonText: "标注此按钮文案",
+    },
     quickReply: {
       button: "快捷回复",
       menu: "快捷回复",

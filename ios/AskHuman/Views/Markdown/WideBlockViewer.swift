@@ -1,10 +1,20 @@
+import AHCore
 import AHMarkdown
+import AHProtocol
 import SwiftUI
 import WebKit
 
 @MainActor @Observable
 final class WideBlockPresenter {
     var item: WideBlockItem?
+    var htmlComposer: AnswerComposer?
+    var allowsHtmlAnnotations: Bool = false
+
+    func present(_ item: WideBlockItem, htmlComposer: AnswerComposer? = nil, allowsHtmlAnnotations: Bool = false) {
+        self.htmlComposer = htmlComposer
+        self.allowsHtmlAnnotations = allowsHtmlAnnotations
+        self.item = item
+    }
 }
 
 /// Isolated previews can present locally. App screens always use the cover above the tab navigation.
@@ -14,20 +24,22 @@ struct WideBlockPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         if let shared {
-            content.environment(\.expandMarkdownBlock) { shared.item = $0 }
+            content.environment(\.expandMarkdownBlock) { item, composer, allowsHtml in
+                shared.present(item, htmlComposer: composer, allowsHtmlAnnotations: allowsHtml)
+            }
         } else {
-            content.environment(\.expandMarkdownBlock) { localItem = $0 }
+            content.environment(\.expandMarkdownBlock) { item, _, _ in localItem = item }
                 .fullScreenCover(item: $localItem) { WideBlockViewer(item: $0) }
         }
     }
 }
 
 private struct ExpandMarkdownBlockKey: EnvironmentKey {
-    static let defaultValue: @MainActor @Sendable (WideBlockItem) -> Void = { _ in }
+    static let defaultValue: @MainActor @Sendable (WideBlockItem, AnswerComposer?, Bool) -> Void = { _, _, _ in }
 }
 
 extension EnvironmentValues {
-    var expandMarkdownBlock: @MainActor @Sendable (WideBlockItem) -> Void {
+    var expandMarkdownBlock: @MainActor @Sendable (WideBlockItem, AnswerComposer?, Bool) -> Void {
         get { self[ExpandMarkdownBlockKey.self] }
         set { self[ExpandMarkdownBlockKey.self] = newValue }
     }
@@ -57,7 +69,7 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
         case code(language: String?, text: String, initialWrap: Bool)
         case table(title: String, content: TableContent, initialCard: Bool)
         case mermaid(title: String, source: String, svg: String?, width: CGFloat?, height: CGFloat?)
-        case html(title: String, source: String, initialSource: Bool)
+        case html(title: String, source: String, initialSource: Bool, blockIndex: Int? = nil)
     }
 
     let id = UUID()
@@ -95,7 +107,8 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
                                width: fields["width"] as? CGFloat, height: fields["height"] as? CGFloat))
         case "html":
             guard let text else { return nil }
-            self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false))
+            let blockIndex = (fields["blockIndex"] as? NSNumber)?.intValue
+            self.init(.html(title: title, source: text, initialSource: fields["source"] as? Bool ?? false, blockIndex: blockIndex))
         default:
             return nil
         }
@@ -128,13 +141,13 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
     var title: String {
         switch content {
         case .code(let language, _, _): return language.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Code")
-        case .table(let title, _, _), .mermaid(let title, _, _, _, _), .html(let title, _, _): return title
+        case .table(let title, _, _), .mermaid(let title, _, _, _, _), .html(let title, _, _, _): return title
         }
     }
 
     var text: String {
         switch content {
-        case .code(_, let text, _), .mermaid(_, let text, _, _, _), .html(_, let text, _): return text
+        case .code(_, let text, _), .mermaid(_, let text, _, _, _), .html(_, let text, _, _): return text
         case .table(_, let table, _): return table.markdown
         }
     }
@@ -142,6 +155,8 @@ struct WideBlockItem: Identifiable, Equatable, Sendable {
 
 struct WideBlockViewer: View {
     let item: WideBlockItem
+    var htmlComposer: AnswerComposer? = nil
+    var allowsHtmlAnnotations: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -155,14 +170,16 @@ struct WideBlockViewer: View {
     @State private var fitRequest = 0
     @State private var markupSize = CGSize(width: 1, height: 1)
 
-    init(item: WideBlockItem) {
+    init(item: WideBlockItem, htmlComposer: AnswerComposer? = nil, allowsHtmlAnnotations: Bool = false) {
         self.item = item
+        self.htmlComposer = htmlComposer
+        self.allowsHtmlAnnotations = allowsHtmlAnnotations
         if case .code(_, _, let wrap) = item.content { _wrap = State(initialValue: wrap) }
         else { _wrap = State(initialValue: false) }
         if case .table(_, _, let card) = item.content { _card = State(initialValue: card) }
         else { _card = State(initialValue: false) }
         if case .mermaid(_, _, nil, _, _) = item.content { _source = State(initialValue: true) }
-        else if case .html(_, _, let initialSource) = item.content { _source = State(initialValue: initialSource) }
+        else if case .html(_, _, let initialSource, _) = item.content { _source = State(initialValue: initialSource) }
         else { _source = State(initialValue: false) }
     }
 
@@ -195,9 +212,18 @@ struct WideBlockViewer: View {
             ZStack {
                 if isVerticalCardTable {
                     cardTableBody
-                } else if isRenderedHtml, case .html(_, let htmlSource, _) = item.content {
-                    SandboxedHtmlWebView(source: htmlSource)
-                        .ignoresSafeArea(.container, edges: .bottom)
+                } else if isRenderedHtml, case .html(let htmlTitle, let htmlSource, _, let blockIndex) = item.content {
+                    if let blockIndex, let htmlComposer {
+                        HtmlAnnotationWorkspaceView(
+                            source: htmlSource,
+                            target: .inlineHtml(blockIndex: blockIndex, label: htmlTitle),
+                            composer: htmlComposer,
+                            allowsAnnotations: allowsHtmlAnnotations
+                        )
+                    } else {
+                        SandboxedHtmlWebView(source: htmlSource)
+                            .ignoresSafeArea(.container, edges: .bottom)
+                    }
                 } else {
                     GeometryReader { geometry in
                         let width = max(1, geometry.size.width - 24)
@@ -332,7 +358,7 @@ struct WideBlockViewer: View {
             } else {
                 SelectableCode(text: text, wrapWidth: nil)
             }
-        case .html(_, let text, _):
+        case .html(_, let text, _, _):
             SelectableCode(text: text, wrapWidth: nil)
         }
     }

@@ -38,7 +38,13 @@ struct RootView: View {
         tabsWithBanner
         .environment(links)
         .environment(wideBlocks)
-        .fullScreenCover(item: $wideBlocks.item) { WideBlockViewer(item: $0) }
+        .fullScreenCover(item: $wideBlocks.item) {
+            WideBlockViewer(
+                item: $0,
+                htmlComposer: wideBlocks.htmlComposer,
+                allowsHtmlAnnotations: wideBlocks.allowsHtmlAnnotations
+            )
+        }
         .background { rootBackground }
         #if DEBUG
         .overlay(alignment: .topLeading) {

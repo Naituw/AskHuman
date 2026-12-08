@@ -170,6 +170,7 @@ struct AssetViewer: View {
     var allowsAnnotations: Bool = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppStore.self) private var store
     @State private var viewings = AssetViewings()
     @State private var showRaw = false
     @State private var markdownHost = AnnotationHost()
@@ -178,8 +179,13 @@ struct AssetViewer: View {
     @State private var noteDraft = ""
     @State private var lineDraft = ""
 
+    private var allowsHtmlRenderedAnnotations: Bool {
+        guard allowsAnnotations, let composer else { return false }
+        return store.allowsHtmlAnnotations(macId: macId, ask: composer.ask)
+    }
+
     private var canAnnotateDocument: Bool {
-        allowsAnnotations && composer != nil && (asset.kind == .markdown || asset.kind == .text || asset.kind == .diff)
+        allowsAnnotations && composer != nil && (asset.kind == .markdown || asset.kind == .text || asset.kind == .diff || asset.kind == .html)
     }
 
     private var markdownNotes: MessageNotes? {
@@ -192,16 +198,19 @@ struct AssetViewer: View {
         let existingNotes = composer?.textAnnotations(forAsset: asset.assetId) ?? []
         NavigationStack {
             VStack(spacing: 0) {
-                if asset.kind == .markdown {
+                if asset.kind == .markdown || asset.kind == .html {
                     Picker(String(localized: "asset.view.mode", defaultValue: "View"), selection: $showRaw) {
-                        Text(String(localized: "asset.view.rendered", defaultValue: "Rendered")).tag(false)
+                        Text(asset.kind == .html ? String(localized: "Preview") : String(localized: "asset.view.rendered", defaultValue: "Rendered")).tag(false)
                         Text(String(localized: "asset.view.source", defaultValue: "Source")).tag(true)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                 }
-                AssetPage(viewing: viewing, showRaw: showRaw, markdownNotes: markdownNotes)
+                AssetPage(
+                    viewing: viewing, showRaw: showRaw, markdownNotes: markdownNotes,
+                    htmlComposer: composer, allowsHtmlAnnotations: allowsHtmlRenderedAnnotations
+                )
             }
             .navigationTitle(asset.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -211,7 +220,7 @@ struct AssetViewer: View {
                         .accessibilityIdentifier("asset-close")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if canAnnotateDocument && (showRaw || asset.kind != .markdown) {
+                    if canAnnotateDocument && (showRaw || (asset.kind != .markdown && asset.kind != .html)) {
                         Button {
                             quoteDraft = ""
                             noteDraft = ""
@@ -334,6 +343,8 @@ struct AssetPage: View {
     var clear = EdgeInsets()
     var showRaw = false
     var markdownNotes: MessageNotes? = nil
+    var htmlComposer: AnswerComposer? = nil
+    var allowsHtmlAnnotations = false
     var imageMarks: [ImageMark] = []
     var imageTool: ImageAnnotationTool = .browse
     var selectedMarkNumber: Binding<Int?> = .constant(nil)
@@ -364,6 +375,7 @@ struct AssetPage: View {
                     AssetContent(
                         macId: viewing.macId, url: shown.url, asset: asset, clear: clear,
                         showRaw: showRaw, markdownNotes: markdownNotes,
+                        htmlComposer: htmlComposer, allowsHtmlAnnotations: allowsHtmlAnnotations,
                         imageMarks: imageMarks, imageTool: imageTool, selectedMarkNumber: selectedMarkNumber,
                         readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
                         onAddImageMark: onAddImageMark, onUpdateImageNote: onUpdateImageNote,
@@ -411,6 +423,8 @@ private struct AssetContent: View {
     var clear = EdgeInsets()
     var showRaw = false
     var markdownNotes: MessageNotes? = nil
+    var htmlComposer: AnswerComposer? = nil
+    var allowsHtmlAnnotations = false
     var imageMarks: [ImageMark] = []
     var imageTool: ImageAnnotationTool = .browse
     var selectedMarkNumber: Binding<Int?> = .constant(nil)
@@ -464,7 +478,23 @@ private struct AssetContent: View {
                 }
             }
         case .html:
-            TextFile(url: url) { text in HtmlAttachmentPreview(source: text) }
+            TextFile(url: url) { text in
+                if showRaw {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(text)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding()
+                    }
+                } else {
+                    HtmlAnnotationWorkspaceView(
+                        source: text,
+                        target: .attachment(assetId: asset.assetId, name: asset.name),
+                        composer: htmlComposer,
+                        allowsAnnotations: allowsHtmlAnnotations
+                    )
+                }
+            }
         case .diff:
             TextFile(url: url) { text in DiffView(text: text) }
         case .text:
@@ -565,37 +595,6 @@ private struct PictureContent: View {
 }
 
 private let textPreviewLimit = 1_000_000
-
-/// Sandboxed preview of an `.html`/`.htm` attachment with a segmented toggle between rendered
-/// output and raw source code.
-private struct HtmlAttachmentPreview: View {
-    let source: String
-    @State private var showSource = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Picker("View mode", selection: $showSource) {
-                Text(String(localized: "Preview")).tag(false)
-                Text(String(localized: "mermaid.source", defaultValue: "Source")).tag(true)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            Divider()
-            if showSource {
-                ScrollView([.vertical, .horizontal]) {
-                    Text(source)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding()
-                }
-            } else {
-                SandboxedHtmlWebView(source: source)
-                    .ignoresSafeArea(.container, edges: .bottom)
-            }
-        }
-    }
-}
 
 /// Reads the start of a text file (large logs are cut with a notice).
 private struct TextFile<Content: View>: View {

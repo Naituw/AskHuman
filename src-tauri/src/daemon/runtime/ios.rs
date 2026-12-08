@@ -591,6 +591,7 @@ pub(super) fn desktop_caps() -> Caps {
         away: true,
         annotations: true,
         attachment_annotations: true,
+        html_annotations: true,
         session_history: true,
         history_pictures: true,
         lean_agents: true,

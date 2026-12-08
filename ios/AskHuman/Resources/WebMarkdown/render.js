@@ -241,7 +241,9 @@
       }
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
         if (isManualHtml && block.classList.contains('is-html-previewing')) {
-          post('expand', {kind: 'html', title: word('htmlPreview'), text: pre.textContent});
+          var rawIdx = block.getAttribute('data-html-block-index');
+          var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
+          post('expand', {kind: 'html', title: word('htmlPreview'), text: pre.textContent, blockIndex: isNaN(idx) ? 0 : idx});
           return;
         }
         post('expand', {kind: 'code', title: lang || word('code'), language: lang, text: pre.textContent, wrapped: wrapped()});
@@ -250,6 +252,10 @@
       pre.addEventListener('scroll', edges, {passive: true});
       codes.push({block: block, pre: pre, edges: edges, alwaysBar: isManualHtml});
     }
+    var allHtmlBlocks = Array.prototype.slice.call(content.querySelectorAll('[data-html-preview]'));
+    allHtmlBlocks.forEach(function (el, idx) {
+      el.setAttribute('data-html-block-index', String(idx));
+    });
     content.querySelectorAll('.code-block:not(.mermaid-block):not(.html-preview-block)').forEach(installCode);
 
     content.querySelectorAll('.table-block').forEach(function (block, index) {
@@ -798,7 +804,9 @@
       });
       toggle.setAttribute('aria-pressed', overLimit);
       iconButton(bar, word('expand'), EXPAND_ICON, function () {
-        post('expand', {kind: 'html', title: word('htmlPreview'), text: source});
+        var rawIdx = block.getAttribute('data-html-block-index');
+        var idx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
+        post('expand', {kind: 'html', title: word('htmlPreview'), text: source, blockIndex: isNaN(idx) ? 0 : idx});
       });
       copyBarButton(bar, function () { return source; });
       reportHeight();

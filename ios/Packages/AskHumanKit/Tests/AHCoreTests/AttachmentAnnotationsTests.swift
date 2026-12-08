@@ -98,4 +98,61 @@ final class AttachmentAnnotationsTests: XCTestCase {
         let decoded = try! JSONDecoder().decode(Draft.self, from: encoded)
         XCTAssertEqual(decoded.attachmentAnnotations, composer.attachmentAnnotations)
     }
+
+    func testHtmlAnnotationsCrudAndWireRoundTrip() {
+        let drafts = tempDraftStore()
+        let composer = AnswerComposer(key: "k3", ask: makeAsk(), drafts: drafts, debounce: .milliseconds(10))
+        let inlineTarget = AttachmentAnnotationTarget.inlineHtml(blockIndex: 0, label: "Pricing")
+        let vp = HtmlViewport(width: 390, height: 640)
+
+        // Element allows empty note.
+        let el = composer.addHtmlAnnotation(
+            for: inlineTarget,
+            payload: .element(
+                label: "button \"Upgrade\"",
+                selector: "main > button#upgrade",
+                htmlSnippet: "<button id=\"upgrade\">Upgrade</button>",
+                bbox: HtmlRect(x: 20, y: 100, w: 140, h: 44)
+            ),
+            viewport: vp,
+            note: nil
+        )
+        XCTAssertEqual(el?.number, 1)
+
+        // Text rejects empty note.
+        XCTAssertNil(composer.addHtmlAnnotation(
+            for: inlineTarget,
+            payload: .text(
+                quote: "billed annually", prefix: "USD,", suffix: "refund",
+                label: "p.note", selector: "footer > p.note", bbox: nil
+            ),
+            viewport: vp,
+            note: "   "
+        ))
+
+        // Area with note succeeds as #2.
+        let area = composer.addHtmlAnnotation(
+            for: inlineTarget,
+            payload: .area(
+                bbox: HtmlRect(x: 10, y: 80, w: 300, h: 180),
+                container: "section.pricing",
+                elements: [HtmlAreaElement(label: "h3 \"Pro\"", selector: "div.card > h3")],
+                totalElements: 1
+            ),
+            viewport: vp,
+            note: "Add breathing room"
+        )
+        XCTAssertEqual(area?.number, 2)
+        XCTAssertEqual(composer.htmlAnnotationCount(for: inlineTarget), 2)
+
+        // Deleting #1 renumbers #2 -> #1.
+        composer.removeHtmlAnnotation(for: inlineTarget, number: 1)
+        XCTAssertEqual(composer.htmlAnnotations(for: inlineTarget).map(\.number), [1])
+
+        // Wire JSON round-trip matches Rust serde layout.
+        let wire = composer.wireAttachmentAnnotations(uploads: [:])
+        let data = try! JSONEncoder().encode(wire)
+        let decoded = try! JSONDecoder().decode([AttachmentAnnotationGroup].self, from: data)
+        XCTAssertEqual(decoded, wire)
+    }
 }

@@ -160,7 +160,7 @@ private struct CodeBlock: View {
                 .overlay(alignment: .topTrailing) { BlockCopyButton(label: Text("Copy code")) { text } }
             VStack(alignment: .leading, spacing: 6) {
                 BlockBar(title: language ?? "", isMonospaceTitle: true, copyLabel: Text("Copy code"), copy: { text }, expand: {
-                    expand(WideBlockItem(.code(language: language, text: text, initialWrap: wrapped)))
+                    expand(WideBlockItem(.code(language: language, text: text, initialWrap: wrapped)), nil, false)
                 }) {
                     Button { wrapped.toggle() } label: {
                         Label("Wrap", systemImage: "arrow.turn.down.left")
@@ -285,7 +285,7 @@ private struct MarkdownTableView: View {
         BlockBar(title: String(localized: "\(table.header.count) × \(table.rows.count)"), copyLabel: Text("Copy table"), copy: { markdown }, expand: {
             expand(WideBlockItem(.table(
                 title: String(localized: "Table"), content: .native(table), initialCard: card
-            )))
+            )), nil, false)
         }) {
             if !table.rows.isEmpty {
                 // Keep the Cards symbol constant so the active highlight always matches Card mode.

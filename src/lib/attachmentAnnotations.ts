@@ -34,6 +34,8 @@ export function targetKey(target: AttachmentAnnotationTarget): string {
       return `link:${target.path}`;
     case "replyImage":
       return `reply:${target.questionIndex}:${target.imageIndex ?? 0}`;
+    case "inlineHtml":
+      return `inline-html:${target.blockIndex}`;
   }
 }
 
@@ -51,6 +53,8 @@ export function targetLabel(target: AttachmentAnnotationTarget, fallbackReply = 
       return target.name || basenameOf(target.path);
     case "replyImage":
       return target.filename || `${fallbackReply} ${(target.imageIndex ?? 0) + 1}`;
+    case "inlineHtml":
+      return target.label || `HTML preview #${target.blockIndex + 1}`;
   }
 }
 
@@ -185,7 +189,7 @@ export function countAttachmentGroups(groups?: ReadonlyArray<AttachmentAnnotatio
   if (!groups?.length) return 0;
   let total = 0;
   for (const g of groups) {
-    total += g.kind === "text" ? g.entries.length : g.marks.length;
+    total += g.kind === "image" ? g.marks.length : g.entries.length;
   }
   return total;
 }
@@ -206,7 +210,7 @@ export function formatAttachmentGroupsPlainText(
         ? group.target.path || group.target.name || "attachment"
         : group.target.kind === "linkedFile"
           ? group.target.path
-          : group.target.filename || "reply";
+          : targetLabel(group.target);
       if (group.entries.length === 1) {
         const loc = formatTextLocation(group.entries[0]);
         const head = loc ? `# ${label} (${loc})` : `# ${label}`;
@@ -226,6 +230,19 @@ export function formatAttachmentGroupsPlainText(
         return mark.note ? `${head}\n${mark.note}` : head;
       });
       blocks.push(`# ${primary}\n${items.join("\n\n")}`);
+    } else if (group.kind === "html" && group.entries.length > 0) {
+      const label = targetLabel(group.target);
+      const items = group.entries.map((entry) => {
+        const title =
+          entry.kind === "element"
+            ? `${entry.label} (${entry.selector})`
+            : entry.kind === "area"
+              ? `area (${entry.bbox.w}×${entry.bbox.h})`
+              : `"${entry.quote}" (${entry.selector})`;
+        const head = `[${entry.number}] ${title}`;
+        return entry.note ? `${head}\n${entry.note}` : head;
+      });
+      blocks.push(`# ${label}\n${items.join("\n\n")}`);
     }
   }
   return blocks.join("\n\n");

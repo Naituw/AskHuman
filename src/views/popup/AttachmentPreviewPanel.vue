@@ -20,7 +20,7 @@ import InlineBlockMermaidPreview from "./InlineBlockMermaidPreview.vue";
 import InlineBlockTable from "./InlineBlockTable.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
 import AttachmentMarkdownContent from "../../components/AttachmentMarkdownContent.vue";
-import HtmlSandboxFrame from "../../components/HtmlSandboxFrame.vue";
+import HtmlAnnotationSurface from "../../components/HtmlAnnotationSurface.vue";
 import FindBar from "./FindBar.vue";
 import type { FindBarState } from "./useFindSession";
 import { useAttachmentFind } from "./useAttachmentFind";
@@ -45,6 +45,7 @@ const { nativeFailed, syncNativePreview } = useNativeAttachmentPreview({
 registerNativePreviewSync?.(syncNativePreview);
 onBeforeUnmount(() => registerNativePreviewSync?.(null));
 const body = ref<HTMLElement | null>(null);
+const htmlSurfaceRef = ref<InstanceType<typeof HtmlAnnotationSurface> | null>(null);
 const top = ref(0);
 const imageFailed = ref(false);
 const actionError = ref(false);
@@ -111,7 +112,9 @@ watch(previewKey, () => {
   actionError.value = false;
   if (attachmentAnnotations) {
     attachmentAnnotations.activeTool.value = "browse";
+    attachmentAnnotations.activeHtmlTool.value = "browse";
     attachmentAnnotations.activeMarkId.value = null;
+    attachmentAnnotations.activeHtmlEntryId.value = null;
   }
   docSelection.value = null;
   docEditor.value = null;
@@ -123,7 +126,16 @@ async function reveal() { actionError.value = false; try { await revealFile(); }
 
 // ===== Attachment & image annotations (docs/specs/attachment-annotations.md) =====
 const currentTarget = computed<AttachmentAnnotationTarget | null>(() => {
-  if (activeBlock.value) return null;
+  if (activeBlock.value) {
+    if (activeBlock.value.kind === "html") {
+      return {
+        kind: "inlineHtml",
+        blockIndex: activeBlock.value.blockIndex ?? 0,
+        label: activeBlock.value.title || undefined,
+      };
+    }
+    return null;
+  }
   if (isReplyPreview.value) {
     const qIndex = replyPreviewQuestion?.value ?? null;
     const imgIndex = selectedReplyImage?.value ?? null;
@@ -153,6 +165,14 @@ const canAnnotateAttachment = computed(
 );
 const currentImageMarks = computed(() =>
   attachmentAnnotations && currentTarget.value ? attachmentAnnotations.marksForTarget(currentTarget.value) : [],
+);
+const currentHtmlEntries = computed(() =>
+  attachmentAnnotations && currentTarget.value ? attachmentAnnotations.htmlEntriesForTarget(currentTarget.value) : [],
+);
+const isRenderedHtmlActive = computed(
+  () =>
+    (activeBlock.value?.kind === "html" && !blockMode.value) ||
+    (!activeBlock.value && previewContent.value?.kind === "html" && !raw.value),
 );
 const canUndoCurrentImage = computed(() =>
   attachmentAnnotations && currentTarget.value ? attachmentAnnotations.canUndoForTarget(currentTarget.value) : false,
@@ -563,14 +583,31 @@ function onBodyClick(event: MouseEvent) {
 
 // Fulfill jump-to-annotation requests from the unified drawer.
 watch(
-  [() => attachmentAnnotations?.pendingLocate.value, currentTargetKey, previewContent, previewLoading],
-  async ([locate, key, content, loading]) => {
-    if (!locate || !attachmentAnnotations || loading || !content || key !== locate.targetKey) return;
+  [() => attachmentAnnotations?.pendingLocate.value, currentTargetKey, previewContent, previewLoading, activeBlock],
+  async ([locate, key, content, loading, block]) => {
+    if (!locate || !attachmentAnnotations || loading || key !== locate.targetKey) return;
+    if (!block && !content) return;
     if (locate.kind === "image") {
       if (locate.markId) attachmentAnnotations.pulseMark(locate.markId);
       attachmentAnnotations.clearPendingLocate(locate.token);
       return;
     }
+    if (locate.kind === "html") {
+      if (block?.kind === "html" && blockMode.value) {
+        blockMode.value = false;
+        await nextTick();
+      } else if (!block && canToggle.value && currentReadingState.value?.raw) {
+        currentReadingState.value.raw = false;
+        await nextTick();
+      }
+      await nextTick();
+      if (locate.htmlEntryId) {
+        htmlSurfaceRef.value?.focusAnnotation(locate.htmlEntryId);
+      }
+      attachmentAnnotations.clearPendingLocate(locate.token);
+      return;
+    }
+    if (!content) return;
     if (locate.viewMode && canToggle.value && currentReadingState.value) {
       const wantRaw = locate.viewMode === "raw";
       if (currentReadingState.value.raw !== wantRaw) {
@@ -616,6 +653,21 @@ function onPanelKeydown(event: KeyboardEvent) {
       event.preventDefault();
       event.stopPropagation();
       return;
+    }
+    if (attachmentAnnotations && attachmentAnnotations.activeHtmlTool.value !== "browse") {
+      attachmentAnnotations.activeHtmlTool.value = "browse";
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+  if (!inInput && isRenderedHtmlActive.value && canAnnotateAttachment.value && attachmentAnnotations) {
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+      const k = event.key.toLowerCase();
+      if (k === "1" || k === "v") { attachmentAnnotations.activeHtmlTool.value = "browse"; event.preventDefault(); return; }
+      if (k === "2" || k === "e") { attachmentAnnotations.activeHtmlTool.value = "element"; event.preventDefault(); return; }
+      if (k === "3" || k === "b") { attachmentAnnotations.activeHtmlTool.value = "area"; event.preventDefault(); return; }
+      if (k === "4" || k === "t") { attachmentAnnotations.activeHtmlTool.value = "text"; event.preventDefault(); return; }
     }
   }
   if (!inInput && previewContent.value?.kind === "image" && canAnnotateAttachment.value && currentTarget.value && attachmentAnnotations) {
@@ -701,7 +753,24 @@ function markdownContextMenu(event: MouseEvent) {
     <p v-if="fileActions && browserActionError && browserErrorIndex === previewIndex" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${browserActionError}`) }} <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.openOriginal') }}</button></p>
     <template v-if="activeBlock">
       <InlineBlockMermaidPreview v-if="activeBlock.kind === 'mermaid' && currentReadingState" :view="currentReadingState.image" v-show="!blockMode" :key="`diagram-${activeBlock.id}`" :source="activeBlock.text" @failed="blockMode = true" />
-      <HtmlSandboxFrame v-else-if="activeBlock.kind === 'html' && !blockMode" :key="`html-${activeBlock.id}`" :source="activeBlock.text" mode="panel" :title="activeBlock.title" />
+      <HtmlAnnotationSurface
+        v-else-if="activeBlock.kind === 'html' && !blockMode"
+        ref="htmlSurfaceRef"
+        :key="`html-${activeBlock.id}`"
+        :source="activeBlock.text"
+        :title="activeBlock.title"
+        :annotatable="canAnnotateAttachment"
+        :readonly="attachmentAnnotations?.readonly ?? false"
+        :tool="attachmentAnnotations?.activeHtmlTool.value ?? 'browse'"
+        :entries="currentHtmlEntries"
+        :active-entry-id="attachmentAnnotations?.activeHtmlEntryId.value ?? null"
+        :can-add="canAddCurrentTarget"
+        @update:tool="(tool) => attachmentAnnotations && (attachmentAnnotations.activeHtmlTool.value = tool)"
+        @add-entry="(payload, viewport, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.addHtmlEntry(currentTarget, payload, viewport, note)"
+        @update-note="(id, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateHtmlEntryNote(currentTarget, id, note)"
+        @delete-entry="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeHtmlEntry(currentTarget, id)"
+        @select-entry="(id) => attachmentAnnotations && (attachmentAnnotations.activeHtmlEntryId.value = id)"
+      />
       <div v-if="(activeBlock.kind !== 'mermaid' && activeBlock.kind !== 'html') || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
         <InlineBlockTable v-if="activeBlock.kind === 'table'" :html="activeBlock.html" :card="blockMode"
           @click="markdownClick" @contextmenu="markdownContextMenu" />
@@ -746,7 +815,24 @@ function markdownContextMenu(event: MouseEvent) {
       <p v-if="previewContent.imageCount" class="attachment-preview-notice">{{ t('popup.preview.multipleImages', { n: previewContent.imageCount }) }}</p>
       <div ref="nativeBody" class="attachment-preview-body attachment-preview-native" :aria-label="t('popup.preview.system')"></div>
     </template>
-    <HtmlSandboxFrame v-else-if="previewContent?.kind === 'html' && !raw" :key="`html-file-${previewKey}`" :source="previewContent.text" mode="panel" :title="previewName || t('common.htmlPreview.title')" />
+    <HtmlAnnotationSurface
+      v-else-if="previewContent?.kind === 'html' && !raw"
+      ref="htmlSurfaceRef"
+      :key="`html-file-${previewKey}`"
+      :source="previewContent.text"
+      :title="previewName || t('common.htmlPreview.title')"
+      :annotatable="canAnnotateAttachment"
+      :readonly="attachmentAnnotations?.readonly ?? false"
+      :tool="attachmentAnnotations?.activeHtmlTool.value ?? 'browse'"
+      :entries="currentHtmlEntries"
+      :active-entry-id="attachmentAnnotations?.activeHtmlEntryId.value ?? null"
+      :can-add="canAddCurrentTarget"
+      @update:tool="(tool) => attachmentAnnotations && (attachmentAnnotations.activeHtmlTool.value = tool)"
+      @add-entry="(payload, viewport, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.addHtmlEntry(currentTarget, payload, viewport, note)"
+      @update-note="(id, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateHtmlEntryNote(currentTarget, id, note)"
+      @delete-entry="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeHtmlEntry(currentTarget, id)"
+      @select-entry="(id) => attachmentAnnotations && (attachmentAnnotations.activeHtmlEntryId.value = id)"
+    />
     <div
       v-else
       ref="body"

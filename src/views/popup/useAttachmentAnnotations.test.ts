@@ -58,4 +58,69 @@ describe("useAttachmentAnnotations", () => {
     expect(restored.drawerGroups.value[0].textNotes[0].viewMode).toBe("rendered");
     expect(restored.drawerGroups.value[0].textNotes[1].lineStart).toBe(4);
   });
+
+  it("supports HTML element/area/text annotations, empty-note rules, renumbering, and inlineHtml serialization", () => {
+    const ctrl = useAttachmentAnnotations({ enabled: ref(true) });
+    const inlineTarget = { kind: "inlineHtml" as const, blockIndex: 0, label: "Pricing" };
+    const vp = { width: 720, height: 540 };
+
+    // Element allows empty note.
+    const el = ctrl.addHtmlEntry(
+      inlineTarget,
+      {
+        kind: "element",
+        label: 'button "Upgrade"',
+        selector: "main > button#upgrade",
+        htmlSnippet: '<button id="upgrade">Upgrade</button>',
+        bbox: { x: 20, y: 40, w: 120, h: 36 },
+      },
+      vp,
+      "",
+    );
+    expect(el?.number).toBe(1);
+    expect(el?.note).toBeUndefined();
+
+    // Text rejects empty note.
+    expect(
+      ctrl.addHtmlEntry(
+        inlineTarget,
+        {
+          kind: "text",
+          quote: "billed annually",
+          label: "p.note",
+          selector: "footer > p.note",
+        },
+        vp,
+        "   ",
+      ),
+    ).toBeNull();
+
+    // Area succeeds as #2 and removing #1 renumbers #2 -> #1.
+    const area = ctrl.addHtmlEntry(
+      inlineTarget,
+      {
+        kind: "area",
+        bbox: { x: 10, y: 10, w: 200, h: 120 },
+        container: "section.pricing",
+        elements: [{ label: 'h3 "Pro"', selector: "div.card > h3" }],
+        totalElements: 1,
+      },
+      vp,
+      "Add padding",
+    );
+    expect(area?.number).toBe(2);
+    expect(ctrl.countForInlineHtml(0)).toBe(2);
+
+    ctrl.removeHtmlEntry(inlineTarget, el!.id);
+    expect(ctrl.htmlEntriesForTarget(inlineTarget).map((e) => e.number)).toEqual([1]);
+
+    const wire = ctrl.serialize();
+    expect(wire).toHaveLength(1);
+    expect(wire[0].kind).toBe("html");
+    const restored = useAttachmentAnnotations({ enabled: ref(true) });
+    expect(restored.restoreFromGroups(wire)).toBe(1);
+    expect(restored.countForInlineHtml(0)).toBe(1);
+    expect(restored.drawerGroups.value[0].kind).toBe("html");
+    expect(restored.drawerGroups.value[0].htmlEntries[0].note).toBe("Add padding");
+  });
 });

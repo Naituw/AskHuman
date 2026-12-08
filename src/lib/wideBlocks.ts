@@ -9,6 +9,8 @@ export interface InlineBlockPayload {
   rows?: number;
   wrapped?: boolean;
   cardView?: boolean;
+  /** 0-based index among fenced HTML blocks in the message (for inline HTML annotations). */
+  blockIndex?: number;
 }
 
 const textLanguages = new Set(["", "text", "txt", "plain", "plaintext", "markdown", "md", "log", "output", "prompt", "quote", "note", "doc"]);

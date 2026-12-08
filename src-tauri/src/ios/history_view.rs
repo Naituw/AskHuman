@@ -148,9 +148,10 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
         .filter_map(|group| {
             let target = match group {
                 AttachmentAnnotationGroup::Text { target, .. }
-                | AttachmentAnnotationGroup::Image { target, .. } => target,
+                | AttachmentAnnotationGroup::Image { target, .. }
+                | AttachmentAnnotationGroup::Html { target, .. } => target,
             };
-            let (name, pid) = match target {
+            let (name, pid, block_index) = match target {
                 AttachmentAnnotationTarget::Attachment {
                     index, path, name, ..
                 } => {
@@ -170,7 +171,7 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
                         .or_else(|| path.as_deref().map(file_name))
                         .unwrap_or_else(|| "attachment".to_string());
                     let pid = resolved_idx.map(|i| picture_id(&entry.id, PictureSlot::Message(i)));
-                    (base, pid)
+                    (base, pid, None)
                 }
                 AttachmentAnnotationTarget::LinkedFile { path, name } => {
                     let base = name
@@ -178,7 +179,7 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
                         .filter(|s| !s.is_empty())
                         .map(file_name)
                         .unwrap_or_else(|| file_name(path));
-                    (base, None)
+                    (base, None, None)
                 }
                 AttachmentAnnotationTarget::ReplyImage {
                     question_index,
@@ -202,7 +203,15 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
                             },
                         )
                     });
-                    (base, pid)
+                    (base, pid, None)
+                }
+                AttachmentAnnotationTarget::InlineHtml { block_index, label } => {
+                    let base = label
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("inline-html-preview #{}", block_index + 1));
+                    (base, None, Some(*block_index))
                 }
             };
             match group {
@@ -240,8 +249,11 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
                         kind: "text".into(),
                         name: clip(&name, HISTORY_OPTION_MAX_CHARS),
                         picture_id: None,
+                        block_index: None,
+                        viewport: None,
                         entries: projected,
                         marks: Vec::new(),
+                        html_entries: Vec::new(),
                     })
                 }
                 AttachmentAnnotationGroup::Image { marks, .. } => {
@@ -260,8 +272,87 @@ fn project_attachment_annotations(entry: &HistoryEntry) -> Vec<SessionAttachment
                         kind: "image".into(),
                         name: clip(&name, HISTORY_OPTION_MAX_CHARS),
                         picture_id: pid,
+                        block_index: None,
+                        viewport: None,
                         entries: Vec::new(),
                         marks: clipped_marks,
+                        html_entries: Vec::new(),
+                    })
+                }
+                AttachmentAnnotationGroup::Html {
+                    viewport, entries, ..
+                } => {
+                    if entries.is_empty() {
+                        return None;
+                    }
+                    let clipped = entries
+                        .iter()
+                        .map(|e| {
+                            let payload = match &e.payload {
+                                crate::annotations::HtmlAnnotationKind::Element {
+                                    label,
+                                    selector,
+                                    html_snippet,
+                                    bbox,
+                                } => crate::annotations::HtmlAnnotationKind::Element {
+                                    label: clip(label, HISTORY_OPTION_MAX_CHARS),
+                                    selector: clip(selector, HISTORY_OPTION_MAX_CHARS),
+                                    html_snippet: html_snippet
+                                        .as_deref()
+                                        .map(|s| clip(s, HISTORY_OPTION_MAX_CHARS)),
+                                    bbox: *bbox,
+                                },
+                                crate::annotations::HtmlAnnotationKind::Area {
+                                    bbox,
+                                    container,
+                                    elements,
+                                    total_elements,
+                                } => crate::annotations::HtmlAnnotationKind::Area {
+                                    bbox: *bbox,
+                                    container: container
+                                        .as_deref()
+                                        .map(|s| clip(s, HISTORY_OPTION_MAX_CHARS)),
+                                    elements: elements
+                                        .iter()
+                                        .map(|el| crate::annotations::HtmlAreaElement {
+                                            label: clip(&el.label, HISTORY_OPTION_MAX_CHARS),
+                                            selector: clip(&el.selector, HISTORY_OPTION_MAX_CHARS),
+                                        })
+                                        .collect(),
+                                    total_elements: *total_elements,
+                                },
+                                crate::annotations::HtmlAnnotationKind::Text {
+                                    quote,
+                                    prefix,
+                                    suffix,
+                                    label,
+                                    selector,
+                                    bbox,
+                                } => crate::annotations::HtmlAnnotationKind::Text {
+                                    quote: clip(quote, HISTORY_OPTION_MAX_CHARS),
+                                    prefix: prefix.clone(),
+                                    suffix: suffix.clone(),
+                                    label: clip(label, HISTORY_OPTION_MAX_CHARS),
+                                    selector: clip(selector, HISTORY_OPTION_MAX_CHARS),
+                                    bbox: *bbox,
+                                },
+                            };
+                            crate::annotations::HtmlAnnotationEntry {
+                                number: e.number,
+                                payload,
+                                note: e.note.as_deref().map(|n| clip(n, HISTORY_INPUT_MAX_CHARS)),
+                            }
+                        })
+                        .collect();
+                    Some(SessionAttachmentAnnotation {
+                        kind: "html".into(),
+                        name: clip(&name, HISTORY_OPTION_MAX_CHARS),
+                        picture_id: None,
+                        block_index,
+                        viewport: *viewport,
+                        entries: Vec::new(),
+                        marks: Vec::new(),
+                        html_entries: clipped,
                     })
                 }
             }

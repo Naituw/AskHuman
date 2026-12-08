@@ -91,6 +91,19 @@ export function useHistoryPreview(deps: {
         attach.openLinkedFile(target.path);
       } else if (target.kind === "replyImage" && target.imageIndex !== undefined) {
         attach.openReplyImage(target.questionIndex, target.imageIndex);
+      } else if (target.kind === "inlineHtml") {
+        const el = document.querySelector<HTMLElement>(`[data-html-block-index="${target.blockIndex}"]`);
+        const source = el?.querySelector("pre code")?.textContent ?? el?.querySelector("pre")?.textContent ?? "";
+        if (el && source) {
+          attach.activateBlock({
+            id: el.dataset.blockId || `inline-html-${target.blockIndex}`,
+            kind: "html",
+            title: target.label || `HTML preview #${target.blockIndex + 1}`,
+            language: "html",
+            text: source,
+            blockIndex: target.blockIndex,
+          });
+        }
       }
     },
   });

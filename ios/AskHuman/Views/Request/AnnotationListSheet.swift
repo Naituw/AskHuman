@@ -114,10 +114,58 @@ private struct AttachmentAnnotationSections: View {
                             }
                         }
                     }
+                case let .html(target, _, entries):
+                    ForEach(entries, id: \.number) { entry in
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("\(entry.number)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 20, height: 20)
+                                .background(Color(red: 1.0, green: 59.0 / 255.0, blue: 48.0 / 255.0), in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: Self.htmlSummary(entry))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                if let note = entry.note, !note.isEmpty {
+                                    Text(verbatim: note)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(6)
+                                } else {
+                                    Text(String(localized: "html.annotate.noNote", defaultValue: "No note (marked on page)"))
+                                        .font(.footnote)
+                                        .italic()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                composer.removeHtmlAnnotation(for: target, number: entry.number)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
                 }
             } header: {
                 Text(verbatim: group.target.displayName)
             }
+        }
+    }
+
+    private static func htmlSummary(_ entry: HtmlAnnotationEntry) -> String {
+        switch entry.payload {
+        case let .element(label, selector, _, _):
+            return "\(label) · \(selector)"
+        case let .area(bbox, _, elements, total):
+            if elements.isEmpty { return "Area (\(bbox.w)×\(bbox.h))" }
+            let names = elements.prefix(2).map(\.label).joined(separator: ", ")
+            return "Area (\(total)): \(names)"
+        case let .text(quote, _, _, _, selector, _):
+            return "“\(quote)” · \(selector)"
         }
     }
 

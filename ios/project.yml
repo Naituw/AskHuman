@@ -35,7 +35,10 @@ targets:
           # The web page that draws Markdown goes into the app as a folder (a folder reference) so that its
           # files keep their names and places; as ordinary sources they would be flattened into the bundle root.
           - Resources/WebMarkdown
+          - Resources/HtmlAnnotator
       - path: AskHuman/Resources/WebMarkdown
+        type: folder
+      - path: AskHuman/Resources/HtmlAnnotator
         type: folder
     dependencies:
       - package: AskHumanKit

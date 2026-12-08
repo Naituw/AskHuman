@@ -748,6 +748,9 @@ fn map_remote_attachment_annotations(
                     filename,
                 }
             }
+            AttachmentAnnotationTarget::InlineHtml { block_index, label } => {
+                AttachmentAnnotationTarget::InlineHtml { block_index, label }
+            }
         }
     };
 
@@ -778,6 +781,15 @@ fn map_remote_attachment_annotations(
                 baked_height,
                 natural_width,
                 natural_height,
+            },
+            AttachmentAnnotationGroup::Html {
+                target,
+                viewport,
+                entries,
+            } => AttachmentAnnotationGroup::Html {
+                target: map_target(target),
+                viewport,
+                entries,
             },
         })
         .collect()
