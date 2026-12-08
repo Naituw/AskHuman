@@ -179,7 +179,7 @@ export interface TableFitMeasurement {
 
 /** Reset a table to its capped max-content state so natural column widths can be read in one pass. */
 export function prepareTableFitMeasurement(block: HTMLElement, table: HTMLTableElement): void {
-  block.classList.remove("is-fit-table");
+  block.classList.remove("is-fit-table", "is-measuring-uncapped");
   block.classList.add("is-measuring");
   removeFitColgroup(table);
 }
@@ -194,7 +194,20 @@ export function measureTableFit(table: HTMLTableElement, containerWidth: number)
   if (fits && cells && cells.length >= 2) {
     const colWidths = Array.from(cells, cell => cell.getBoundingClientRect().width);
     const cellCap = resolveTableCellCapPx(cells[0]);
-    fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap);
+    const cappedCount = colWidths.filter(width => width >= cellCap - 1).length;
+    let uncappedWidths: number[] | undefined;
+    if (cappedCount >= 2) {
+      const block = table.closest(".table-block");
+      if (block) {
+        block.classList.add("is-measuring-uncapped");
+        try {
+          uncappedWidths = Array.from(cells, cell => cell.getBoundingClientRect().width);
+        } finally {
+          block.classList.remove("is-measuring-uncapped");
+        }
+      }
+    }
+    fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap, uncappedWidths);
   }
   const sticky = overflow && hasStickyFirstColumn(table, containerWidth, naturalWidth);
   return { naturalWidth, overflow, fits, fitCols, sticky };
@@ -207,7 +220,7 @@ export function applyTableFitLayout(
   fitCols: Array<number | null> | null,
   fits: boolean,
 ): void {
-  block.classList.remove("is-measuring");
+  block.classList.remove("is-measuring", "is-measuring-uncapped");
   block.classList.toggle("is-fit-table", fits);
   removeFitColgroup(table);
   if (!fits || !fitCols) return;
@@ -223,7 +236,7 @@ export function applyTableFitLayout(
 
 /** Clear all fitting table classes and injected `<colgroup>` (used in card mode and teardown). */
 export function clearTableFitLayout(block: HTMLElement, table: HTMLTableElement): void {
-  block.classList.remove("is-measuring", "is-fit-table");
+  block.classList.remove("is-measuring", "is-measuring-uncapped", "is-fit-table");
   removeFitColgroup(table);
 }
 

@@ -324,3 +324,22 @@ test('fitting tables pin short columns via colgroup and clear on overflow or car
   assert.ok(block.matches('.is-card:not(.is-fit-table)'));
   assert.equal(table.querySelector('colgroup[data-ah-table-cols]'), null);
 });
+
+test('fitting tables with multiple capped columns measure uncapped widths and avoid crushing', t => {
+  const { root, render, resize, window } = page(t);
+  window.HTMLTableCellElement.prototype.getBoundingClientRect = function () {
+    const block = this.closest('.table-block');
+    const uncapped = !!(block && block.classList.contains('is-measuring-uncapped'));
+    const widths = uncapped ? [398, 4821] : [256, 256];
+    return { width: widths[this.cellIndex] ?? 80 };
+  };
+  render('| Item | Details |\n| --- | --- |\n| ./scripts/install.sh + verification | Very long multi-stage report |');
+  const block = root.querySelector('.table-block');
+  const table = block.querySelector('table');
+
+  resize(613);
+  assert.ok(block.matches('.is-fit-table:not(.has-bar)'));
+  assert.ok(!block.classList.contains('is-measuring-uncapped'));
+  const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
+  assert.deepEqual(cols.map(col => col.style.width), ['186px', '']);
+});

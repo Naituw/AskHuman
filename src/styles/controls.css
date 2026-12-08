@@ -648,6 +648,10 @@ button.markdown-image-error { cursor: pointer; }
   width: max-content;
   min-width: 0;
 }
+.table-block.is-measuring-uncapped th,
+.table-block.is-measuring-uncapped td {
+  max-width: none;
+}
 .table-block.is-fit-table:not(.is-card) table {
   width: 100%;
   min-width: 0;
