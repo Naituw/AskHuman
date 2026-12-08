@@ -5,8 +5,9 @@
 use super::{ConversationOrigin, Preemption, ResultSink};
 use crate::i18n::{self, Lang};
 use crate::models::{
-    AskRequest, ChannelAction, ChannelResult, MessagePrompt, OptionItem, QuestionAnswer,
+    AskRequest, ChannelAction, ChannelResult, MessagePrompt, OptionItem, Question, QuestionAnswer,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -396,6 +397,19 @@ impl QuestionCtx<'_> {
     }
 }
 
+/// Format a question's body for IM channels, appending the todo overflow note in one shared place
+/// instead of baking it into `Question::message` (which popup, iOS, and history also read).
+pub(super) fn question_text_for_im<'a>(question: &'a Question, lang: Lang) -> Cow<'a, str> {
+    let Some(note) = crate::todos::overflow_note_for_omitted(question.omitted_todos, lang) else {
+        return Cow::Borrowed(&question.message);
+    };
+    if question.message.is_empty() {
+        Cow::Owned(note)
+    } else {
+        Cow::Owned(format!("{}\n\n{note}", question.message))
+    }
+}
+
 pub async fn run_conversation(
     channel: &mut dyn MessagingChannel,
     request: &AskRequest,
@@ -467,10 +481,11 @@ pub async fn run_conversation(
         } else {
             question_title(origin, lang, index, n, has_message)
         };
+        let text = question_text_for_im(question, lang);
         let ctx = QuestionCtx {
             recovery: request.recovery.as_ref(),
             header: &header,
-            text: &question.message,
+            text: text.as_ref(),
             options: &question.predefined_options,
             is_markdown: request.is_markdown,
             select_only: request.select_only,
@@ -735,5 +750,86 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn im_question_text_appends_overflow_note_only_when_todos_are_omitted() {
+        let plain = Question::new("What should we do next?".into(), vec![]);
+        assert_eq!(
+            question_text_for_im(&plain, Lang::En),
+            "What should we do next?"
+        );
+
+        let truncated = plain.with_omitted_todos(3);
+        let en = question_text_for_im(&truncated, Lang::En);
+        assert!(en.starts_with("What should we do next?\n\n"), "{en}");
+        assert!(en.contains("3 more todo(s) not listed"), "{en}");
+
+        let zh_question = Question::new("接下来你想做什么？".into(), vec![]).with_omitted_todos(2);
+        let zh = question_text_for_im(&zh_question, Lang::Zh);
+        assert!(zh.starts_with("接下来你想做什么？\n\n"), "{zh}");
+        assert!(zh.contains("还有 2 条待办未列出"), "{zh}");
+    }
+
+    #[tokio::test]
+    async fn run_conversation_delivers_im_overflow_note_without_mutating_request_message() {
+        use crate::app::coordinator::{Coordinator, HistoryBinding};
+
+        #[derive(Default)]
+        struct CaptureChannel {
+            seen_text: Option<String>,
+        }
+
+        #[async_trait::async_trait]
+        impl MessagingChannel for CaptureChannel {
+            fn id(&self) -> &str {
+                "capture"
+            }
+            async fn open(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn send_message_prompt(&mut self, _: &MessagePrompt, _: bool, _: &str, _: Lang) {}
+            async fn ask_question(
+                &mut self,
+                ctx: &QuestionCtx<'_>,
+                _: &Preemption,
+            ) -> QuestionOutcome {
+                self.seen_text = Some(ctx.text.to_string());
+                QuestionOutcome::Answered(ctx.submitted_answer(vec!["End this turn".into()], None))
+            }
+            async fn close(&mut self) {}
+        }
+
+        let question = Question::new(
+            "What should we do next?".into(),
+            vec![OptionItem::new("End this turn", false)],
+        )
+        .with_omitted_todos(4);
+        let ask = AskRequest::new(MessagePrompt::default(), vec![question], true);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Coordinator::new_ipc(
+            ask.clone(),
+            Lang::En,
+            tx,
+            String::new(),
+            "Codex".into(),
+            HistoryBinding::default(),
+            false,
+        );
+        let mut channel = CaptureChannel::default();
+        run_conversation(
+            &mut channel,
+            &ask,
+            &ConversationOrigin::new("Codex", Some("codex"), ""),
+            Arc::new(Preemption::new()),
+            sink,
+        )
+        .await;
+
+        assert_eq!(ask.questions[0].message, "What should we do next?");
+        let expected_note = crate::todos::overflow_note_for_omitted(4, Lang::current()).unwrap();
+        let seen = channel.seen_text.expect("channel received question");
+        assert!(seen.starts_with("What should we do next?\n\n"), "{seen}");
+        assert!(seen.ends_with(&expected_note), "{seen}");
     }
 }

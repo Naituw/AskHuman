@@ -1028,15 +1028,14 @@ pub(crate) fn whats_next_question_from_entries(
         i18n::tr(lang, "whatsNext.endOption"),
         false,
     ));
-    let mut message = i18n::tr(lang, "whatsNext.question").to_string();
+    let message = i18n::tr(lang, "whatsNext.question").to_string();
     // When suggestions consume every task slot, omit overflow noise as explicitly requested.
-    if todo_slots > 0 && total > shown_todos {
-        let note =
-            i18n::tr(lang, "todo.moreNote").replace("{n}", &(total - shown_todos).to_string());
-        message.push_str("\n\n");
-        message.push_str(&note);
-    }
-    crate::models::Question::new(message, options)
+    let omitted_todos = if todo_slots > 0 {
+        total.saturating_sub(shown_todos)
+    } else {
+        0
+    };
+    crate::models::Question::new(message, options).with_omitted_todos(omitted_todos)
 }
 
 /// Resolve the calling Agent with environment-only work so it is safe on the ask hot path and
@@ -1355,7 +1354,8 @@ mod tests {
             question.predefined_options.last().unwrap().text,
             "End this turn"
         );
-        assert!(question.message.contains('3'), "{}", question.message);
+        assert_eq!(question.message, "What should we do next?");
+        assert_eq!(question.omitted_todos, 3);
     }
 
     #[test]
@@ -1375,6 +1375,7 @@ mod tests {
             "End this turn"
         );
         assert_eq!(question.message, "What should we do next?");
+        assert_eq!(question.omitted_todos, 0);
     }
 
     #[test]

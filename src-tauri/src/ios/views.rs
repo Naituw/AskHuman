@@ -501,10 +501,10 @@ mod tests {
                 text: "Pick one".into(),
                 files: Vec::new(),
             },
-            vec![Question {
-                message: "Which?".into(),
-                predefined_options: vec![OptionItem::new("a", false), OptionItem::new("b", true)],
-            }],
+            vec![Question::new(
+                "Which?".into(),
+                vec![OptionItem::new("a", false), OptionItem::new("b", true)],
+            )],
             true,
         );
         request.single = true;
@@ -524,6 +524,22 @@ mod tests {
         assert_eq!(ask.questions[0].options[1].text, "b");
         assert!(ask.questions[0].options[1].recommended);
         assert!(built.assets.is_empty());
+    }
+
+    #[test]
+    fn ask_view_keeps_question_text_clean_when_todos_are_omitted_for_im() {
+        let mut request = AskRequest::new(
+            MessagePrompt::new("Done".into(), Vec::new()),
+            vec![Question::new(
+                "What should we do next?".into(),
+                vec![OptionItem::new("End this turn", false)],
+            )
+            .with_omitted_todos(6)],
+            true,
+        );
+        request.whats_next = true;
+        let ask = ask_view(&request, &origin(), 1, 1).view.ask.unwrap();
+        assert_eq!(ask.questions[0].text, "What should we do next?");
     }
 
     /// The phone offers notes on the message only for a question the Mac marked as annotatable;
@@ -647,10 +663,7 @@ mod tests {
                     },
                 ],
             },
-            vec![Question {
-                message: "q".into(),
-                predefined_options: vec![],
-            }],
+            vec![Question::new("q".into(), vec![])],
             false,
         );
         let built = ask_view(&request, &origin(), 0, 0);

@@ -2403,6 +2403,39 @@ mark.popup-find-hit-current,
   }
 }
 
+/* Expand/collapse toggle for a live todo queue (What's next / Stop), aligned with iOS. */
+.todo-show-all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: default;
+}
+.todo-show-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.todo-show-all:disabled {
+  opacity: 0.5;
+}
+.todo-show-all-chevron {
+  flex: 0 0 auto;
+  transition: transform 0.15s ease;
+}
+.todo-show-all-chevron.open {
+  transform: rotate(180deg);
+}
+
 /* 清单末尾的添加行：虚线「＋ 添加待办」，点开后原地变成多行输入。 */
 .todo-add-wrap {
   display: flex;
@@ -2503,19 +2536,13 @@ button.todo-add:disabled {
   font-family: inherit;
   font-size: 11px;
 }
-.todo-add-error,
-.todo-add-note {
+.todo-add-error {
   margin: 0;
   padding: 0 2px;
   font-size: 11px;
   line-height: 1.4;
   white-space: pre-wrap;
-}
-.todo-add-error {
   color: #ff453a;
-}
-.todo-add-note {
-  color: var(--text-secondary);
 }
 /* 项目还没有待办：折叠标题的位置只放一个强调色的「＋ 添加待办」。 */
 .todo-toggle.todo-entry {

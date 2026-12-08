@@ -13,7 +13,6 @@ const {
   todoAddOpen,
   todoDraft,
   todoAddError,
-  todoAddNote,
   todoAddInputEl,
   submitKeyLabel,
   submitting,
@@ -83,6 +82,5 @@ watch(todoDraft, () => void nextTick(resizeInput));
       <span class="todo-add-hint"><kbd>{{ submitKeyLabel }}</kbd> {{ t("popup.todos.addHint") }}</span>
     </div>
     <p v-if="todoAddError" class="todo-add-error" role="alert">{{ todoAddError }}</p>
-    <p v-else-if="todoAddNote" class="todo-add-note" role="status">{{ todoAddNote }}</p>
   </div>
 </template>

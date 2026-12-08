@@ -113,6 +113,7 @@ import {
   type ComposerDockGeometry,
 } from "./composerDock";
 import {
+  LIVE_TODO_COLLAPSED_COUNT,
   addRowPosition,
   refreshWhatsNextTodos,
   selectedWhatsNextTodos,
@@ -992,9 +993,8 @@ export function usePopupCore(scope?: PopupScope) {
   const liveTodoOptions = computed(() => !!(request.value?.whatsNext || request.value?.todoQueue));
   const liveTodoLayout = computed<LiveTodoLayout>(() => (request.value?.whatsNext ? "whatsNext" : "stop"));
   // What the daemon made of a live queue's question: its options that carry no todo (the live todos go before or
-  // between them) and the first paragraph of its text (the rest is the overflow note, redone on every refresh).
+  // between them).
   let liveStaticOptions: Question["predefinedOptions"] = [];
-  let liveBaseMessage = "";
 
   // ===== 待办下拉区（spec todo-whats-next D7，第 11 轮改版）=====
   // 该提问项目的待办列表；直读 todos.json（经后端命令），渲染后异步加载不阻塞首屏。
@@ -1003,6 +1003,16 @@ export function usePopupCore(scope?: PopupScope) {
   // flash in as an empty entry and then jump when the rows arrive.
   const todosLoaded = ref(false);
   const todosOpen = ref(false);
+  // Whether a live queue (What's next / Stop) lists all todos instead of only the first LIVE_TODO_COLLAPSED_COUNT.
+  const liveTodosExpanded = ref(false);
+  const liveTodosCount = computed(() => todos.value.length);
+  const liveTodosCanFold = computed(
+    () => liveTodoOptions.value && todosLoaded.value && todos.value.length > LIVE_TODO_COLLAPSED_COUNT,
+  );
+  function toggleLiveTodosExpanded() {
+    liveTodosExpanded.value = !liveTodosExpanded.value;
+    applyTodos(todos.value);
+  }
   // 选中的待办条目 id（提交时文本并入回答、id 送后端出队）。
   const todoChosenIds = ref<string[]>([]);
   const todoChosenSnapshots = ref<Record<string, TodoEntry>>({});
@@ -1069,11 +1079,10 @@ export function usePopupCore(scope?: PopupScope) {
         t("popup.todos.optionPrefix"),
         (count) => t("common.attachmentBadge", { n: count }),
         liveTodoLayout.value,
+        liveTodosExpanded.value,
+        todoActions.completingTodoIds.value,
       );
       question.predefinedOptions = refreshed.options;
-      question.message = refreshed.hiddenTodos
-        ? `${liveBaseMessage}\n\n${t("popup.todos.more", { n: refreshed.hiddenTodos })}`
-        : liveBaseMessage;
       chosenByQ.value[0] = refreshed.selectedOptions;
       return;
     }
@@ -1477,12 +1486,19 @@ export function usePopupCore(scope?: PopupScope) {
       speech.stopListening();
     }
     endOtherComposer(qIndex);
+    const syncCollapsedLiveTodos = () => {
+      // Unpicking a todo beyond the collapsed slice while folded lets it fold back away, matching iOS.
+      if (qIndex === 0 && liveTodoOptions.value && !liveTodosExpanded.value && todosLoaded.value) {
+        applyTodos(todos.value);
+      }
+    };
     const i = arr.indexOf(option);
     if (whatsNext.value && i < 0) {
       const options = questions.value[qIndex]?.predefinedOptions;
       const end = options?.[options.length - 1]?.text;
       if (option === end) {
         arr.splice(0, arr.length, option);
+        syncCollapsedLiveTodos();
         return;
       }
       const endAt = end === undefined ? -1 : arr.indexOf(end);
@@ -1492,10 +1508,12 @@ export function usePopupCore(scope?: PopupScope) {
     if (single.value) {
       if (i >= 0) arr.splice(0, arr.length);
       else arr.splice(0, arr.length, option);
+      syncCollapsedLiveTodos();
       return;
     }
     if (i >= 0) arr.splice(i, 1);
     else arr.push(option);
+    syncCollapsedLiveTodos();
   }
 
   // Toggle an option on the unified action target. If passive scrolling moved its card away,
@@ -2442,10 +2460,15 @@ export function usePopupCore(scope?: PopupScope) {
     loadTodos,
     unpick: unpickTodo,
     hasTodoList,
-    isTodoShown: (id) =>
-      !liveTodoOptions.value || !!questions.value[0]?.predefinedOptions.some((option) => option.todoId === id),
     expandList: () => {
       todosOpen.value = true;
+    },
+    revealAddedTodo: () => {
+      todosOpen.value = true;
+      if (liveTodoOptions.value && todos.value.length > LIVE_TODO_COLLAPSED_COUNT) {
+        liveTodosExpanded.value = true;
+        applyTodos(todos.value);
+      }
     },
     contentEl: contentRef,
     openTodosWindow,
@@ -3011,7 +3034,6 @@ export function usePopupCore(scope?: PopupScope) {
     liveStaticOptions = liveQuestion
       ? liveQuestion.predefinedOptions.filter((option) => !option.todoId)
       : [];
-    liveBaseMessage = liveQuestion?.message.split("\n\n", 1)[0] ?? "";
     confirmRequest.value = interaction.type === "confirm" ? interaction.request : null;
     permissionEdit.value = interaction.type === "confirm" ? init.popupEdit ?? null : null;
     permissionDiff.value = permissionEdit.value?.initialDiff
@@ -3055,6 +3077,7 @@ export function usePopupCore(scope?: PopupScope) {
     todos.value = [];
     todosLoaded.value = false;
     todosOpen.value = false;
+    liveTodosExpanded.value = false;
     todoActions.resetTodoActions();
     quickReply.resetQuickReply();
     annotations.resetAnnotations();
@@ -3780,6 +3803,10 @@ export function usePopupCore(scope?: PopupScope) {
     // The todo lists of the page and their actions (docs/specs/todo-list-actions.md): the options of What's next and
     // of a Stop confirmation are the live queue, the section is the ordinary question's.
     liveTodoOptions,
+    liveTodosCanFold,
+    liveTodosExpanded,
+    liveTodosCount,
+    toggleLiveTodosExpanded,
     todoAddRowIndex,
     completingTodoIds: todoActions.completingTodoIds,
     confirmDeleteTodoId: todoActions.confirmDeleteTodoId,
@@ -3793,7 +3820,6 @@ export function usePopupCore(scope?: PopupScope) {
     todoDraft: todoActions.todoDraft,
     todoAdding: todoActions.todoAdding,
     todoAddError: todoActions.todoAddError,
-    todoAddNote: todoActions.todoAddNote,
     todoAddInputEl: todoActions.todoAddInputEl,
     openTodoAdd: todoActions.openTodoAdd,
     closeTodoAdd: todoActions.closeTodoAdd,

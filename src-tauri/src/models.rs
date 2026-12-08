@@ -228,6 +228,10 @@ impl MessagePrompt {
     }
 }
 
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
 /// 单个问题（其选项与该问题绑定；是否 Markdown 见 `AskRequest::is_markdown`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +239,11 @@ pub struct Question {
     pub message: String,
     #[serde(default)]
     pub predefined_options: Vec<OptionItem>,
+    /// Pending project todos omitted from `predefined_options` due to the IM option limit.
+    /// Kept out of `message` so popup, iOS, and history stay clean while IM renders the overflow
+    /// note centrally in `channels::conversation`.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub omitted_todos: usize,
 }
 
 impl Question {
@@ -242,7 +251,13 @@ impl Question {
         Self {
             message,
             predefined_options,
+            omitted_todos: 0,
         }
+    }
+
+    pub fn with_omitted_todos(mut self, omitted_todos: usize) -> Self {
+        self.omitted_todos = omitted_todos;
+        self
     }
 
     /// A note's single acknowledgement option, also readable by older clients.
@@ -1265,10 +1280,10 @@ mod tests {
     fn ask_adapts_to_choice_form_without_changing_public_models() {
         let mut request = AskRequest::new(
             MessagePrompt::default(),
-            vec![Question {
-                message: "Pick one".into(),
-                predefined_options: vec![OptionItem::new("A", true), OptionItem::new("B", false)],
-            }],
+            vec![Question::new(
+                "Pick one".into(),
+                vec![OptionItem::new("A", true), OptionItem::new("B", false)],
+            )],
             false,
         );
         request.single = true;
@@ -1412,5 +1427,25 @@ mod tests {
         assert!(!input.always_visible);
         assert!(!input.required);
         assert!(input.requires_value());
+    }
+
+    #[test]
+    fn question_omitted_todos_omits_zero_and_defaults_on_legacy_json() {
+        let plain = Question::new("What next?".into(), vec![]);
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("omittedTodos"), "{plain_json}");
+
+        let parsed: Question =
+            serde_json::from_str(r#"{"message":"What next?","predefinedOptions":[]}"#).unwrap();
+        assert_eq!(parsed.omitted_todos, 0);
+
+        let truncated = plain.with_omitted_todos(5);
+        let truncated_json = serde_json::to_string(&truncated).unwrap();
+        assert!(
+            truncated_json.contains(r#""omittedTodos":5"#),
+            "{truncated_json}"
+        );
+        let back: Question = serde_json::from_str(&truncated_json).unwrap();
+        assert_eq!(back.omitted_todos, 5);
     }
 }

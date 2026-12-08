@@ -322,8 +322,8 @@ export default {
       addPlaceholder: "Add a todo…",
       addHint: "to add",
       addFailed: "Could not add the todo: {reason}",
-      addedHidden: "Added at position {n} (not shown here)",
-      more: "…{n} more todo not listed (view or reorder in the Todos window or /todo). | …{n} more todos not listed (view or reorder in the Todos window or /todo).",
+      showAll: "Show all {n} todos",
+      showLess: "Show less",
       // Line merged into the answer for each selected todo (blank-line separated).
       mergeLine: "Also look into this todo task: {text}",
     },

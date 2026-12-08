@@ -938,20 +938,17 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
             files: Vec::new(),
         },
         questions: vec![
-            Question {
-                message: "Which environment?".into(),
-                predefined_options: vec![
+            Question::new(
+                "Which environment?".into(),
+                vec![
                     OptionItem::new("staging", false),
                     OptionItem::new("production", true),
                 ],
-            },
-            Question {
-                message: "Anything else?".into(),
-                predefined_options: vec![
-                    OptionItem::new("no", false),
-                    OptionItem::new("yes", false),
-                ],
-            },
+            ),
+            Question::new(
+                "Anything else?".into(),
+                vec![OptionItem::new("no", false), OptionItem::new("yes", false)],
+            ),
         ],
         select_only: false,
         single: false,

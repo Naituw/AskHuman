@@ -14,8 +14,6 @@ import type { TodoEntry } from "../../lib/types";
 export const COMPLETE_GRACE_MS = 1000;
 /** How long a row that was just added stays lit. */
 const JUST_ADDED_MS = 1200;
-/** How long the note "added, but not among the rows shown" stays. */
-const NOTE_MS = 5000;
 
 export interface TodoActionsDeps {
   /** The project the request belongs to; empty = nowhere to write. */
@@ -30,10 +28,10 @@ export interface TodoActionsDeps {
   unpick: (id: string) => void;
   /** The pane being shown has a todo list with an add row (the section, also an empty one, or live options). */
   hasTodoList: Ref<boolean>;
-  /** The todo is among the rows on screen (a live queue lists only so many). */
-  isTodoShown: (id: string) => boolean;
   /** Open the folded section so that its add row is visible. */
   expandList: () => void;
+  /** Reveal a newly added todo at the end of the list (expands a folded live queue past the collapsed count). */
+  revealAddedTodo: () => void;
   /** The scrolling content of the page: where the rows are looked up to be scrolled into view. */
   contentEl: Ref<HTMLElement | null>;
   openTodosWindow: () => void;
@@ -68,7 +66,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
   /** The row that was just added (lit for a moment, kept in view). */
   const addedId = ref<string | null>(null);
   let addedTimer: ReturnType<typeof setTimeout> | undefined;
-  let noteTimer: ReturnType<typeof setTimeout> | undefined;
 
   function setCompleting(id: string, on: boolean) {
     if (completingIds.value.has(id) === on) return;
@@ -165,7 +162,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
     document.removeEventListener("click", onDocumentClick);
     flushTodoCompletes();
     clearTimeout(addedTimer);
-    clearTimeout(noteTimer);
   });
 
   function clearAdded() {
@@ -197,8 +193,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
   let pendingAddKey: { text: string; msgId: string } | null = null;
   const addBusy = ref(false);
   const addError = ref("");
-  /** "Added, but not among the rows shown": a live queue lists only so many. */
-  const addNote = ref("");
   /** The add input; the component registers it. */
   const addInputEl = ref<HTMLTextAreaElement | null>(null);
 
@@ -226,19 +220,12 @@ export function useTodoActions(deps: TodoActionsDeps) {
     addError.value = "";
   }
 
-  function setNote(text: string) {
-    clearTimeout(noteTimer);
-    addNote.value = text;
-    noteTimer = text ? setTimeout(() => (addNote.value = ""), NOTE_MS) : undefined;
-  }
-
   async function submitTodoAdd() {
     const text = addDraft.value.trim();
     const project = deps.projectPath.value;
     if (!text || !project || addBusy.value || deps.submitting.value) return;
     addBusy.value = true;
     addError.value = "";
-    setNote("");
     try {
       const remoteId = deps.remoteRequestId?.value;
       let entry: TodoEntry;
@@ -267,12 +254,8 @@ export function useTodoActions(deps: TodoActionsDeps) {
       markAdded(entry.id);
       // On the page at once (the end of the queue); the store's own order follows from the re-read.
       deps.applyTodos([...deps.todos.value.filter((todo) => todo.id !== entry.id), entry]);
-      deps.expandList();
+      deps.revealAddedTodo();
       await deps.loadTodos();
-      if (!deps.isTodoShown(entry.id)) {
-        const place = deps.todos.value.findIndex((todo) => todo.id === entry.id) + 1;
-        if (place > 0) setNote(t("popup.todos.addedHidden", { n: place }));
-      }
     } catch (error) {
       addError.value = t("popup.todos.addFailed", { reason: String(error) });
     } finally {
@@ -307,7 +290,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
     addDraft.value = "";
     addBusy.value = false;
     addError.value = "";
-    setNote("");
   }
 
   /**
@@ -379,7 +361,6 @@ export function useTodoActions(deps: TodoActionsDeps) {
     todoDraft: addDraft,
     todoAdding: addBusy,
     todoAddError: addError,
-    todoAddNote: addNote,
     todoAddInputEl: addInputEl,
     isTodoCompleting,
     completeTodo,

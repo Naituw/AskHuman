@@ -482,17 +482,16 @@ pub(crate) fn build_task(
         .collect();
     options.push(OptionItem::new(continue_label, true));
     options.push(OptionItem::new(end_label, false));
-    // Overflow note (round 14): appended to the question text when the queue exceeds the cap.
-    let mut question = question.to_string();
-    if let Some(note) = crate::todos::overflow_note(total_todos, lang) {
-        question.push_str("\n\n");
-        question.push_str(&note);
-    }
+    // Keep the question text clean for popup, iOS, and history; IM channels render the overflow
+    // note centrally from `omitted_todos`.
+    let omitted_todos = total_todos.saturating_sub(todos.len());
     TaskRequest {
         caller_cwd: None,
         native_request_id: None,
         message: MessagePrompt::new(message, Vec::new()),
-        questions: vec![Question::new(question, options)],
+        questions: vec![
+            Question::new(question.to_string(), options).with_omitted_todos(omitted_todos)
+        ],
         is_markdown: true,
         source: crate::models::source_name_for_agent(Some(kind)),
         lang: lang.code().to_string(),
@@ -1300,8 +1299,8 @@ mod tests {
         );
         let options = &task.questions[0].predefined_options;
         assert_eq!(options.len(), 4);
-        // 未超上限 → 问题正文无溢出提示。
         assert!(!task.questions[0].message.contains("not listed"));
+        assert_eq!(task.questions[0].omitted_todos, 0);
         // 展示前缀「Run todo: 」（与 whats-next 一致）；continuation 仍按索引取待办原文。
         assert_eq!(options[0].text, "Run todo: 修复登录 bug");
         assert_eq!(options[0].todo_id.as_deref(), Some("id-1"));
@@ -1314,9 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_card_appends_overflow_note_above_cap() {
-        // 队列超上限（第 14 轮定案）：run_inner 截断后传入截断列表 + 原始总数；
-        // 问题正文带溢出提示，选项数 = 上限 + 2。
+    fn stop_card_records_omitted_todos_without_polluting_question_message() {
         let todos: Vec<crate::todos::TodoEntry> = (0..crate::todos::MAX_OPTION_TODOS)
             .map(|i| crate::todos::TodoEntry {
                 id: format!("id-{i}"),
@@ -1338,11 +1335,8 @@ mod tests {
         );
         let options = &task.questions[0].predefined_options;
         assert_eq!(options.len(), crate::todos::MAX_OPTION_TODOS + 2);
-        assert!(
-            task.questions[0].message.contains("4 more"),
-            "{}",
-            task.questions[0].message
-        );
+        assert!(!task.questions[0].message.contains("not listed"));
+        assert_eq!(task.questions[0].omitted_todos, 4);
     }
 
     #[test]

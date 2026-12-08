@@ -4,6 +4,7 @@ import en from "../../i18n/en";
 import zh from "../../i18n/zh";
 import type { OptionItem, TodoEntry } from "../../lib/types";
 import {
+  LIVE_TODO_COLLAPSED_COUNT,
   addRowPosition,
   refreshWhatsNextTodos,
   selectedWhatsNextTodos,
@@ -20,9 +21,9 @@ function todo(id: string, text = `task ${id}`): TodoEntry {
 }
 
 describe("refreshWhatsNextTodos", () => {
-  it("keeps suggestions and end while rebuilding the bounded TODO slice", () => {
-    const latest = Array.from({ length: 10 }, (_, index) => todo(`${index}`));
-    const refreshed = refreshWhatsNextTodos(
+  it("folds to the first five todos by default and lists every todo when expanded", () => {
+    const latest = Array.from({ length: 12 }, (_, index) => todo(`${index}`));
+    const collapsed = refreshWhatsNextTodos(
       [suggestion, end],
       [suggestion, end],
       latest,
@@ -31,14 +32,61 @@ describe("refreshWhatsNextTodos", () => {
       (count) => `【${count} attachments】`,
     );
 
-    expect(refreshed.options).toHaveLength(10);
-    expect(refreshed.options[0]).toEqual(suggestion);
-    expect(refreshed.options[refreshed.options.length - 1]).toEqual(end);
-    expect(refreshed.options[1]).toMatchObject({
+    expect(collapsed.options).toHaveLength(LIVE_TODO_COLLAPSED_COUNT + 2);
+    expect(collapsed.options[0]).toEqual(suggestion);
+    expect(collapsed.options[collapsed.options.length - 1]).toEqual(end);
+    expect(collapsed.options[1]).toMatchObject({
       text: "Run todo: task 0",
       todoId: "0",
     });
-    expect(refreshed.hiddenTodos).toBe(2);
+
+    const expanded = refreshWhatsNextTodos(
+      collapsed.options,
+      [suggestion, end],
+      latest,
+      [],
+      "Run todo: ",
+      (count) => `【${count} attachments】`,
+      "whatsNext",
+      true,
+    );
+    expect(expanded.options).toHaveLength(14);
+    expect(expanded.options.filter((option) => option.todoId)).toHaveLength(12);
+    expect(expanded.options[12]).toMatchObject({
+      text: "Run todo: task 11",
+      todoId: "11",
+    });
+  });
+
+  it("keeps a picked or completing todo beyond the collapsed slice visible when folded", () => {
+    const latest = Array.from({ length: 8 }, (_, index) => todo(`${index}`));
+    const picked: OptionItem = {
+      text: "Run todo: task 6",
+      recommended: false,
+      todoId: "6",
+      todoText: "task 6",
+    };
+    const refreshed = refreshWhatsNextTodos(
+      [suggestion, picked, end],
+      [suggestion, end],
+      latest,
+      [picked.text],
+      "Run todo: ",
+      (count) => `【${count} attachments】`,
+      "whatsNext",
+      false,
+      new Set(["7"]),
+    );
+    expect(refreshed.options.filter((option) => option.todoId).map((option) => option.todoId)).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "6",
+      "7",
+    ]);
+    expect(refreshed.selectedOptions).toEqual(["Run todo: task 6"]);
   });
 
   it.each([
@@ -75,13 +123,12 @@ describe("refreshWhatsNextTodos", () => {
   });
 
   it.each([
-    ["en", 1, "…1 more todo not listed (view or reorder in the Todos window or /todo)."],
-    ["en", 2, "…2 more todos not listed (view or reorder in the Todos window or /todo)."],
-    ["zh", 1, "……还有 1 条待办未列出（可在待办窗口或 /todo 查看调序）。"],
-    ["zh", 2, "……还有 2 条待办未列出（可在待办窗口或 /todo 查看调序）。"],
-  ] as const)("labels the hidden todo count in %s with %i todos", (locale, n, expected) => {
+    ["en", 7, "Show all 7 todos", "Show less"],
+    ["zh", 7, "显示全部 7 条待办", "收起"],
+  ] as const)("labels the fold toggle in %s", (locale, n, showAll, showLess) => {
     const { global: { t } } = createI18n({ legacy: false, locale, messages: { en, zh } });
-    expect(t("popup.todos.more", { n })).toBe(expected);
+    expect(t("popup.todos.showAll", { n })).toBe(showAll);
+    expect(t("popup.todos.showLess")).toBe(showLess);
   });
 
   it("freezes a selected TODO snapshot across edits and clears removed selections", () => {
@@ -123,7 +170,7 @@ describe("refreshWhatsNextTodos", () => {
     expect(refreshed.selectedOptions).toEqual([suggestion.text]);
   });
 
-  it("omits overflow noise when suggestions consume every task slot", () => {
+  it("still lists project todos even when nine suggestions are present", () => {
     const suggestions = Array.from({ length: 9 }, (_, index) => ({
       text: `suggestion ${index}`,
       recommended: false,
@@ -136,8 +183,9 @@ describe("refreshWhatsNextTodos", () => {
       "Run todo: ",
       (count) => `【${count} attachments】`,
     );
-    expect(refreshed.options).toEqual([...suggestions, end]);
-    expect(refreshed.hiddenTodos).toBe(0);
+    expect(refreshed.options).toHaveLength(11);
+    expect(refreshed.options[9]).toMatchObject({ todoId: "todo-1", todoText: "task todo-1" });
+    expect(refreshed.options[10]).toEqual(end);
   });
 });
 
@@ -163,22 +211,34 @@ describe("a Stop confirmation's live queue", () => {
       stopEnd.text,
     ]);
     expect(refreshed.options[0]).toMatchObject({ todoId: "a", todoText: "task a" });
-    expect(refreshed.hiddenTodos).toBe(0);
   });
 
-  it("caps the todos at ten and counts the rest as hidden", () => {
-    const refreshed = refreshWhatsNextTodos(
+  it("folds at five by default and lists every todo when expanded", () => {
+    const latest = Array.from({ length: 13 }, (_, index) => todo(`${index}`));
+    const collapsed = refreshWhatsNextTodos(
       [keepGoing, stopEnd],
       [keepGoing, stopEnd],
-      Array.from({ length: 13 }, (_, index) => todo(`${index}`)),
+      latest,
       [],
       "Run todo: ",
       badge,
       "stop",
     );
-    expect(refreshed.options).toHaveLength(12);
-    expect(refreshed.options.filter((option) => option.todoId)).toHaveLength(10);
-    expect(refreshed.hiddenTodos).toBe(3);
+    expect(collapsed.options).toHaveLength(LIVE_TODO_COLLAPSED_COUNT + 2);
+    expect(collapsed.options.filter((option) => option.todoId)).toHaveLength(LIVE_TODO_COLLAPSED_COUNT);
+
+    const expanded = refreshWhatsNextTodos(
+      collapsed.options,
+      [keepGoing, stopEnd],
+      latest,
+      [],
+      "Run todo: ",
+      badge,
+      "stop",
+      true,
+    );
+    expect(expanded.options).toHaveLength(15);
+    expect(expanded.options.filter((option) => option.todoId)).toHaveLength(13);
   });
 
   it("keeps the selection of a todo and of a fixed option, and drops a todo that is gone", () => {

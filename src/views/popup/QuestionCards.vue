@@ -5,6 +5,7 @@ import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
 import AnswerComposer from "./AnswerComposer.vue";
 import TodoAddRow from "./TodoAddRow.vue";
+import TodoQueueFoldButton from "./TodoQueueFoldButton.vue";
 import TodoRowActions from "./TodoRowActions.vue";
 import { optionDisplayText } from "./optionDisplay";
 
@@ -87,8 +88,11 @@ function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef
 
     <div v-if="q.predefinedOptions.length" class="options">
       <template v-for="(opt, i) in q.predefinedOptions" :key="i">
-        <!-- The add row of a live todo queue sits right after its last todo (docs/specs/todo-list-actions.md D9–D10). -->
-        <TodoAddRow v-if="todoAddRowIndex(qi) === i" />
+        <!-- The fold toggle and add row of a live todo queue sit right after its last todo (docs/specs/todo-list-actions.md D9–D10). -->
+        <template v-if="todoAddRowIndex(qi) === i">
+          <TodoQueueFoldButton />
+          <TodoAddRow />
+        </template>
         <div
           class="option"
           :class="{
@@ -115,7 +119,10 @@ function bindElement(elements: Map<number, HTMLElement>, bind: typeof setCardRef
           <kbd v-if="cardOptionHotkey(qi, i)" class="opt-sc" data-find-skip>{{ cardOptionHotkey(qi, i) }}</kbd>
         </div>
       </template>
-      <TodoAddRow v-if="todoAddRowIndex(qi) >= q.predefinedOptions.length" />
+      <template v-if="todoAddRowIndex(qi) >= q.predefinedOptions.length">
+        <TodoQueueFoldButton />
+        <TodoAddRow />
+      </template>
     </div>
 
     <AnswerComposer v-if="!selectOnly" :q-index="qi" :dock-target-id="dockTargetId" collapsible />

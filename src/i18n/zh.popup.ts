@@ -308,8 +308,8 @@ export default {
       addPlaceholder: "添加一条待办…",
       addHint: "添加",
       addFailed: "没能添加待办：{reason}",
-      addedHidden: "已添加，排在第 {n} 位（未显示）",
-      more: "……还有 {n} 条待办未列出（可在待办窗口或 /todo 查看调序）。",
+      showAll: "显示全部 {n} 条待办",
+      showLess: "收起",
       mergeLine: "另外看一下这个待办任务：{text}",
     },
     annotations: {

@@ -165,10 +165,17 @@ describe("the todo lists of a request page", () => {
   const liveRows = (w: VueWrapper) => w.findAll(".option[data-todo-id]");
   const liveTexts = (w: VueWrapper) => liveRows(w).map((row) => row.find(".label").text().replace(/^TODO/, ""));
   const liveRow = (w: VueWrapper, id: string) => w.find(`.option[data-todo-id='${id}']`);
-  // What the options column is made of, in order: an option, a todo, or the add row.
+  // What the options column is made of, in order: an option, a todo, the fold toggle, or the add row.
   const layout = (w: VueWrapper) =>
     Array.from(w.find(".options").element.children).map((child) =>
-      child.classList.contains("todo-add-wrap") ? "add" : child.getAttribute("data-todo-id") ? "todo" : "option");
+      child.classList.contains("todo-show-all")
+        ? "fold"
+        : child.classList.contains("todo-add-wrap")
+          ? "add"
+          : child.getAttribute("data-todo-id")
+            ? "todo"
+            : "option");
+  const foldButton = (w: VueWrapper) => w.find("button.todo-show-all");
   const addInput = (w: VueWrapper) => w.find<HTMLTextAreaElement>(".todo-add-input");
   const addButton = (w: VueWrapper) => w.find("button.todo-add");
   const answerBox = (w: VueWrapper) =>
@@ -571,7 +578,7 @@ describe("the todo lists of a request page", () => {
       expect(layout(wrapper)).toEqual(["option", "todo", "add", "option"]);
     });
 
-    it("says where a todo went that the question has no room to list", async () => {
+    it("shows added todos even when nine suggestions are present, with no hidden-todo note", async () => {
       store = [];
       interaction = (id) => ask(id, { whatsNext: true, single: true,
         questions: [{ message: "What next?", predefinedOptions: [
@@ -581,13 +588,64 @@ describe("the todo lists of a request page", () => {
       const { wrapper } = await mountRequest();
       await addButton(wrapper).trigger("click");
       await flushPromises();
-      await addInput(wrapper).setValue("no room for me");
+      await addInput(wrapper).setValue("always shown");
       press(addInput(wrapper).element, { key: "Enter", ...PRIMARY });
       await flushPromises();
-      expect(wrapper.find(".todo-add-note").text()).toBe("Added at position 1 (not shown here)");
-      expect(liveRows(wrapper)).toHaveLength(0);
-      await advance(6000);
+      expect(liveTexts(wrapper)).toEqual(["always shown"]);
       expect(wrapper.find(".todo-add-note").exists()).toBe(false);
+    });
+
+    it("folds past five todos with a Show all toggle, keeps a picked folded todo visible, and shows no overflow note", async () => {
+      store = Array.from({ length: 12 }, (_, i) => todo(`t${i + 1}`, `task ${i + 1}`));
+      const { wrapper } = await mountRequest();
+
+      expect(wrapper.text()).not.toContain("not listed");
+      expect(layout(wrapper)).toEqual(["option", "todo", "todo", "todo", "todo", "todo", "fold", "add", "option"]);
+      expect(liveTexts(wrapper)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5"]);
+      expect(foldButton(wrapper).text()).toBe("Show all 12 todos");
+
+      await foldButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(liveRows(wrapper)).toHaveLength(12);
+      expect(foldButton(wrapper).text()).toBe("Show less");
+
+      // Picking a todo beyond the collapsed slice keeps it visible when collapsed, then folds away on unpick.
+      await liveRow(wrapper, "t12").trigger("click");
+      await foldButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(liveTexts(wrapper)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5", "task 12"]);
+      expect(liveRow(wrapper, "t12").classes()).toContain("selected");
+
+      await liveRow(wrapper, "t12").trigger("click");
+      await flushPromises();
+      expect(liveTexts(wrapper)).toEqual(["task 1", "task 2", "task 3", "task 4", "task 5"]);
+
+      // Submitting a todo beyond the legacy ten-option cap delivers its raw text and id.
+      await foldButton(wrapper).trigger("click");
+      await flushPromises();
+      await liveRow(wrapper, "t12").trigger("click");
+      await footerButton(wrapper, "Send").trigger("click");
+      await flushPromises();
+      expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
+        selectedOptions: [], userInput: "task 12", todoIds: ["t12"],
+      })] })]);
+    });
+
+    it("expands the folded queue automatically when adding a todo past five", async () => {
+      store = Array.from({ length: 6 }, (_, i) => todo(`t${i + 1}`, `task ${i + 1}`));
+      const { wrapper } = await mountRequest();
+      expect(liveRows(wrapper)).toHaveLength(5);
+      expect(foldButton(wrapper).text()).toBe("Show all 6 todos");
+
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+      await addInput(wrapper).setValue("task 7");
+      press(addInput(wrapper).element, { key: "Enter", ...PRIMARY });
+      await flushPromises();
+
+      expect(liveRows(wrapper)).toHaveLength(7);
+      expect(liveRow(wrapper, "added-1").classes()).toContain("todo-added");
+      expect(foldButton(wrapper).text()).toBe("Show less");
     });
 
     it("keeps Enter in the add row away from the answer", async () => {
@@ -683,6 +741,26 @@ describe("the todo lists of a request page", () => {
         expect.stringContaining("End the conversation"),
       ]);
     });
+
+    it("folds past five todos and expands to submit any todo past ten without an overflow note", async () => {
+      store = Array.from({ length: 12 }, (_, i) => todo(`s${i + 1}`, `stop task ${i + 1}`));
+      const { wrapper } = await mountRequest();
+      expect(wrapper.text()).not.toContain("not listed");
+      expect(layout(wrapper)).toEqual(["todo", "todo", "todo", "todo", "todo", "fold", "add", "option", "option"]);
+      expect(foldButton(wrapper).text()).toBe("Show all 12 todos");
+
+      await foldButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(liveRows(wrapper)).toHaveLength(12);
+      expect(foldButton(wrapper).text()).toBe("Show less");
+
+      await liveRow(wrapper, "s12").trigger("click");
+      await footerButton(wrapper, "Send").trigger("click");
+      await flushPromises();
+      expect(submissions()).toEqual([expect.objectContaining({ answers: [expect.objectContaining({
+        selectedOptions: [], userInput: "stop task 12", todoIds: ["s12"],
+      })] })]);
+    });
   });
 
   describe("⌘/Ctrl+T", () => {
@@ -737,13 +815,15 @@ describe("the todo lists of a request page", () => {
       }
     });
 
-    it("focuses the add row of a live queue", async () => {
+    it("focuses the add row of a live queue without expanding a folded list", async () => {
       interaction = whatsNext;
+      store = Array.from({ length: 7 }, (_, i) => todo(`t${i + 1}`, `task ${i + 1}`));
       const { wrapper } = await mountRequest();
+      expect(liveRows(wrapper)).toHaveLength(5);
       press(window, { key: "t", code: "KeyT", ...PRIMARY });
       await flushPromises();
       expect(document.activeElement).toBe(addInput(wrapper).element);
-      expect(layout(wrapper)).toEqual(["option", "todo", "todo", "add", "option"]);
+      expect(liveRows(wrapper)).toHaveLength(5);
     });
 
     it("opens the Todos window on a permission card, which has no list of its own", async () => {
