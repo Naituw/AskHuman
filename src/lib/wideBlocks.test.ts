@@ -57,9 +57,8 @@ describe("serializeTableToMarkdown", () => {
 });
 
 describe("computeFitTableColumnWidths", () => {
-  it("pins short columns to natural width while leaving capped long columns auto", () => {
+  it("pins short columns to natural width while leaving a single capped long column auto", () => {
     expect(computeFitTableColumnWidths([201.2, 56, 240], 930, 240)).toEqual([202, 56, null]);
-    expect(computeFitTableColumnWidths([130, 56, 240, 239.4], 930, 240)).toEqual([130, 56, null, null]);
   });
 
   it("applies the 28% soft cap (floor 120px) to short columns in narrower containers", () => {
@@ -68,9 +67,24 @@ describe("computeFitTableColumnWidths", () => {
     expect(computeFitTableColumnWidths([150, 240], 360, 240)).toEqual([120, null]);
   });
 
+  it("allocates multiple capped columns with cube-root water-filling so medium columns are never crushed", () => {
+    // Screenshot regression (613px container, 398px vs 4821px): col 1 gets 186px instead of collapsing to 56px.
+    expect(computeFitTableColumnWidths([240, 240], 613, 240, [398, 4821])).toEqual([186, null]);
+    // 3-col table with 1 short + 2 capped columns: short pinned, medium gets readable share, widest stays auto.
+    expect(computeFitTableColumnWidths([56, 240, 240], 700, 240, [56, 398, 4821])).toEqual([56, 195, null]);
+    // Barely-capped column on a wide screen is capped at its true uncapped width (<= u_i), never bloated.
+    expect(computeFitTableColumnWidths([240, 240], 930, 240, [250, 4821])).toEqual([250, null]);
+    // Two equal capped columns whose uncapped widths both fit share space symmetrically.
+    expect(computeFitTableColumnWidths([240, 240], 930, 240, [260, 260])).toEqual([465, null]);
+    // Fallback without uncappedWidths splits equally and leaves the widest capped column auto.
+    expect(computeFitTableColumnWidths([240, 240], 930, 240)).toEqual([465, null]);
+    expect(computeFitTableColumnWidths([130, 56, 240, 239.4], 930, 240)).toEqual([130, 56, null, 372]);
+    // Extreme asymmetry still honors the 120px readability floor for capped columns.
+    expect(computeFitTableColumnWidths([240, 240], 613, 240, [245, 80000])).toEqual([120, null]);
+  });
+
   it("returns null when no explicit colgroup is needed or inputs are degenerate", () => {
     expect(computeFitTableColumnWidths([56, 80, 90], 930, 240)).toBeNull();
-    expect(computeFitTableColumnWidths([240, 240], 930, 240)).toBeNull();
     expect(computeFitTableColumnWidths([100], 930, 240)).toBeNull();
     expect(computeFitTableColumnWidths([0, 240], 930, 240)).toBeNull();
     expect(computeFitTableColumnWidths([100, 240], 0, 240)).toBeNull();

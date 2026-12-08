@@ -310,6 +310,7 @@
     var TABLE_COLGROUP_ATTR = 'data-ah-table-cols';
     var FIT_SHORT_COL_MAX_RATIO = 0.28;
     var FIT_SHORT_COL_MIN_CAP_PX = 120;
+    var FIT_CAPPED_COL_MIN_PX = 120;
 
     function removeTableFitColgroup(table) {
       var existing = table.querySelector('colgroup[' + TABLE_COLGROUP_ATTR + ']');
@@ -332,27 +333,132 @@
       return 256;
     }
 
-    // Mirror src/lib/wideBlocks.ts computeFitTableColumnWidths: keep short (uncapped) columns
-    // at their natural width up to max(120, 28% * containerWidth) so long columns absorb the rest.
-    function computeFitTableColumnWidths(colWidths, containerWidth, cellCap) {
+    function cubeRoot(x) {
+      return typeof Math.cbrt === 'function' ? Math.cbrt(x) : Math.pow(x, 1 / 3);
+    }
+
+    // Mirror src/lib/wideBlocks.ts computeFitTableColumnWidths: pin uncapped short columns to
+    // min(width, max(120, 28% * containerWidth)), and when >= 2 columns hit cellCap allocate the
+    // remaining width via cube-root water-filling (<= true uncapped width, >= 120px floor) while
+    // leaving only the widest capped column auto.
+    function computeFitTableColumnWidths(colWidths, containerWidth, cellCap, uncappedWidths) {
       if (colWidths.length < 2 || containerWidth <= 0 || cellCap <= 0) return null;
       var capThreshold = cellCap - 1;
-      var hasCapped = false;
-      var hasUncapped = false;
+      var cappedCount = 0;
+      var uncappedCount = 0;
       var capped = [];
       for (var i = 0; i < colWidths.length; i++) {
         var width = colWidths[i];
         if (!(width > 0)) return null;
         var hit = width >= capThreshold;
         capped.push(hit);
-        if (hit) hasCapped = true;
-        else hasUncapped = true;
+        if (hit) cappedCount += 1;
+        else uncappedCount += 1;
       }
-      if (!hasCapped || !hasUncapped) return null;
+      if (cappedCount === 0) return null;
       var softCap = Math.max(FIT_SHORT_COL_MIN_CAP_PX, Math.floor(containerWidth * FIT_SHORT_COL_MAX_RATIO));
-      return colWidths.map(function (width, index) {
-        return capped[index] ? null : Math.ceil(Math.min(width, softCap));
-      });
+      if (cappedCount === 1) {
+        if (uncappedCount === 0) return null;
+        return colWidths.map(function (w, index) {
+          return capped[index] ? null : Math.ceil(Math.min(w, softCap));
+        });
+      }
+
+      var result = new Array(colWidths.length);
+      var usedUncapped = 0;
+      var cappedIndices = [];
+      for (var j = 0; j < colWidths.length; j++) {
+        if (capped[j]) {
+          result[j] = null;
+          cappedIndices.push(j);
+        } else {
+          var pinned = Math.ceil(Math.min(colWidths[j], softCap));
+          result[j] = pinned;
+          usedUncapped += pinned;
+        }
+      }
+      var remaining = containerWidth - usedUncapped;
+      if (remaining <= 0) return null;
+
+      var natural = {};
+      var widestIdx = cappedIndices[0];
+      for (var m = 0; m < cappedIndices.length; m++) {
+        var cIdx = cappedIndices[m];
+        var rawUncapped = uncappedWidths && uncappedWidths[cIdx] > colWidths[cIdx] ? uncappedWidths[cIdx] : colWidths[cIdx];
+        natural[cIdx] = Math.max(colWidths[cIdx], rawUncapped);
+        if (natural[cIdx] >= natural[widestIdx]) widestIdx = cIdx;
+      }
+
+      var active = cappedIndices.slice();
+      var allocated = {};
+      while (active.length > 0) {
+        var sumNatural = 0;
+        var weights = [];
+        var sumWeights = 0;
+        for (var a = 0; a < active.length; a++) {
+          var u = natural[active[a]] || 1;
+          sumNatural += u;
+          var wt = cubeRoot(u);
+          weights.push(wt);
+          sumWeights += wt;
+        }
+        if (!(sumWeights > 0)) sumWeights = 1;
+        var minShare = Math.min(FIT_CAPPED_COL_MIN_PX, Math.floor(remaining / active.length));
+        var lockedAny = false;
+
+        if (active.length > 1 && sumNatural > remaining) {
+          var nextActive = [];
+          for (var b = 0; b < active.length; b++) {
+            var idxB = active[b];
+            var shareB = (remaining * weights[b]) / sumWeights;
+            var capU = natural[idxB];
+            if (shareB >= capU) {
+              var pxB = Math.ceil(capU);
+              allocated[idxB] = pxB;
+              remaining -= pxB;
+              lockedAny = true;
+            } else {
+              nextActive.push(idxB);
+            }
+          }
+          if (lockedAny) {
+            active = nextActive;
+            continue;
+          }
+        }
+
+        if (active.length > 1) {
+          var nextActive2 = [];
+          for (var c = 0; c < active.length; c++) {
+            var idxC = active[c];
+            var shareC = (remaining * weights[c]) / sumWeights;
+            var floorPx = Math.min(natural[idxC], minShare);
+            if (shareC < floorPx) {
+              var pxC = Math.ceil(floorPx);
+              allocated[idxC] = pxC;
+              remaining -= pxC;
+              lockedAny = true;
+            } else {
+              nextActive2.push(idxC);
+            }
+          }
+          if (lockedAny) {
+            active = nextActive2;
+            continue;
+          }
+        }
+
+        for (var d = 0; d < active.length; d++) {
+          allocated[active[d]] = Math.max(1, Math.round((remaining * weights[d]) / sumWeights));
+        }
+        break;
+      }
+
+      for (var f = 0; f < cappedIndices.length; f++) {
+        var ci = cappedIndices[f];
+        result[ci] = ci === widestIdx ? null : allocated[ci];
+      }
+      return result;
     }
 
     function applyTableFitColgroup(table, colWidths) {
@@ -371,7 +477,7 @@
     // Read natural widths in one layout pass, including blocks already displaying soft wraps.
     function measureWide() {
       tables.forEach(function (t) {
-        t.block.classList.remove('is-fit-table');
+        t.block.classList.remove('is-fit-table', 'is-measuring-uncapped');
         removeTableFitColgroup(t.table);
       });
       content.classList.add('measure-unwrapped');
@@ -387,7 +493,23 @@
           var colWidths = Array.prototype.map.call(cells, function (cell) {
             return cell.getBoundingClientRect().width;
           });
-          fitCols = computeFitTableColumnWidths(colWidths, containerWidth, resolveCellCapPx(cells[0]));
+          var cellCap = resolveCellCapPx(cells[0]);
+          var cappedCount = 0;
+          for (var cIdx = 0; cIdx < colWidths.length; cIdx++) {
+            if (colWidths[cIdx] >= cellCap - 1) cappedCount += 1;
+          }
+          var uncappedWidths = null;
+          if (cappedCount >= 2) {
+            t.block.classList.add('is-measuring-uncapped');
+            try {
+              uncappedWidths = Array.prototype.map.call(cells, function (cell) {
+                return cell.getBoundingClientRect().width;
+              });
+            } finally {
+              t.block.classList.remove('is-measuring-uncapped');
+            }
+          }
+          fitCols = computeFitTableColumnWidths(colWidths, containerWidth, cellCap, uncappedWidths);
         }
         return {
           bar: card || overflow,

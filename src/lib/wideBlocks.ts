@@ -102,30 +102,130 @@ export function serializeTableToMarkdown(table: HTMLTableElement): string {
 
 const FIT_SHORT_COL_MAX_RATIO = 0.28;
 const FIT_SHORT_COL_MIN_CAP_PX = 120;
+const FIT_CAPPED_COL_MIN_PX = 120;
 
 /**
  * Compute explicit `<col>` widths (in px, or `null` for `auto`) for a table that fits inside
- * `containerWidth` when measured under `cellCap`. Short (uncapped) columns keep their natural
- * width up to `max(120, 28% * containerWidth)` so long (`auto`) columns absorb the remaining
- * space proportionally to their true uncapped content widths.
+ * `containerWidth` when measured under `cellCap`.
+ *
+ * - All columns uncapped: returns `null` so the browser stretches short columns proportionally.
+ * - Single capped column: pins uncapped short columns to `min(width, max(120, 28% * containerWidth))`
+ *   and leaves the lone long column `auto` to absorb all remaining width.
+ * - Multiple capped columns: pins uncapped short columns first, then allocates remaining space
+ *   across capped columns using cube-root (`u^(1/3)`) water-filling weights with a `<= u_i` upper
+ *   cap (preventing empty bloat on wide viewports) and a `120px` readable floor, leaving only the
+ *   single widest capped column `auto` so WebKit never crushes a medium column against a huge cell.
  */
 export function computeFitTableColumnWidths(
   colWidths: readonly number[],
   containerWidth: number,
   cellCap: number,
+  uncappedWidths?: readonly number[],
 ): Array<number | null> | null {
   if (colWidths.length < 2 || containerWidth <= 0 || cellCap <= 0) return null;
   const capThreshold = cellCap - 1;
-  let hasCapped = false;
-  let hasUncapped = false;
+  let cappedCount = 0;
+  let uncappedCount = 0;
   const capped = colWidths.map(width => {
     if (width <= 0) return null;
     const hit = width >= capThreshold;
-    if (hit) hasCapped = true;
-    else hasUncapped = true;
+    if (hit) cappedCount += 1;
+    else uncappedCount += 1;
     return hit;
   });
-  if (capped.some(hit => hit === null) || !hasCapped || !hasUncapped) return null;
+  if (capped.some(hit => hit === null) || cappedCount === 0) return null;
   const softCap = Math.max(FIT_SHORT_COL_MIN_CAP_PX, Math.floor(containerWidth * FIT_SHORT_COL_MAX_RATIO));
-  return colWidths.map((width, index) => (capped[index] ? null : Math.ceil(Math.min(width, softCap))));
+
+  if (cappedCount === 1) {
+    if (uncappedCount === 0) return null;
+    return colWidths.map((width, index) => (capped[index] ? null : Math.ceil(Math.min(width, softCap))));
+  }
+
+  const result: Array<number | null> = new Array(colWidths.length).fill(null);
+  let usedUncapped = 0;
+  const cappedIndices: number[] = [];
+  for (let i = 0; i < colWidths.length; i++) {
+    if (capped[i]) {
+      cappedIndices.push(i);
+    } else {
+      const pinned = Math.ceil(Math.min(colWidths[i], softCap));
+      result[i] = pinned;
+      usedUncapped += pinned;
+    }
+  }
+
+  let remaining = containerWidth - usedUncapped;
+  if (remaining <= 0) return null;
+
+  const natural = new Map<number, number>();
+  let widestIdx = cappedIndices[0];
+  for (const idx of cappedIndices) {
+    const rawUncapped = uncappedWidths && uncappedWidths[idx] > colWidths[idx] ? uncappedWidths[idx] : colWidths[idx];
+    const width = Math.max(colWidths[idx], rawUncapped);
+    natural.set(idx, width);
+    if (width >= (natural.get(widestIdx) ?? 0)) widestIdx = idx;
+  }
+
+  let active = [...cappedIndices];
+  const allocated = new Map<number, number>();
+  while (active.length > 0) {
+    const sumNatural = active.reduce((acc, idx) => acc + (natural.get(idx) ?? 0), 0);
+    const weights = active.map(idx => Math.cbrt(natural.get(idx) ?? 1));
+    const sumWeights = weights.reduce((acc, weight) => acc + weight, 0) || 1;
+    const minShare = Math.min(FIT_CAPPED_COL_MIN_PX, Math.floor(remaining / active.length));
+
+    let lockedAny = false;
+    if (active.length > 1 && sumNatural > remaining) {
+      const nextActive: number[] = [];
+      for (let k = 0; k < active.length; k++) {
+        const idx = active[k];
+        const share = (remaining * weights[k]) / sumWeights;
+        const capU = natural.get(idx) ?? share;
+        if (share >= capU) {
+          const px = Math.ceil(capU);
+          allocated.set(idx, px);
+          remaining -= px;
+          lockedAny = true;
+        } else {
+          nextActive.push(idx);
+        }
+      }
+      if (lockedAny) {
+        active = nextActive;
+        continue;
+      }
+    }
+
+    if (active.length > 1) {
+      const nextActive: number[] = [];
+      for (let k = 0; k < active.length; k++) {
+        const idx = active[k];
+        const share = (remaining * weights[k]) / sumWeights;
+        const floorPx = Math.min(natural.get(idx) ?? minShare, minShare);
+        if (share < floorPx) {
+          const px = Math.ceil(floorPx);
+          allocated.set(idx, px);
+          remaining -= px;
+          lockedAny = true;
+        } else {
+          nextActive.push(idx);
+        }
+      }
+      if (lockedAny) {
+        active = nextActive;
+        continue;
+      }
+    }
+
+    for (let k = 0; k < active.length; k++) {
+      const idx = active[k];
+      allocated.set(idx, Math.max(1, Math.round((remaining * weights[k]) / sumWeights)));
+    }
+    break;
+  }
+
+  for (const idx of cappedIndices) {
+    result[idx] = idx === widestIdx ? null : (allocated.get(idx) ?? null);
+  }
+  return result;
 }
