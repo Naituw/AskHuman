@@ -54,20 +54,36 @@ private struct AttachmentAnnotationSections: View {
                 switch group {
                 case let .text(target, entries):
                     ForEach(Array(entries.enumerated()), id: \.offset) { entryIndex, entry in
-                        VStack(alignment: .leading, spacing: 3) {
-                            if let loc = Self.locationLabel(entry) {
-                                Text(verbatim: loc)
-                                    .font(.caption.monospaced().weight(.semibold))
-                                    .foregroundStyle(.purple)
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let loc = Self.locationLabel(entry) {
+                                    Text(verbatim: loc)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .foregroundStyle(.purple)
+                                }
+                                Text(verbatim: "“\(entry.quote)”")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                Text(verbatim: entry.note)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(6)
                             }
-                            Text(verbatim: "“\(entry.quote)”")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                            Text(verbatim: entry.note)
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                                .lineLimit(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if case let .attachment(_, _, assetId?, _) = target {
+                                Button(role: .destructive) {
+                                    composer.removeTextAttachmentAnnotation(assetId: assetId, entryIndex: entryIndex)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 30, height: 30)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(String(localized: "Delete"))
+                            }
                         }
                         .padding(.vertical, 2)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -104,6 +120,18 @@ private struct AttachmentAnnotationSections: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(role: .destructive) {
+                                composer.removeImageMark(for: target, number: mark.number)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(String(localized: "Delete"))
                         }
                         .padding(.vertical, 2)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -139,6 +167,18 @@ private struct AttachmentAnnotationSections: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(role: .destructive) {
+                                composer.removeHtmlAnnotation(for: target, number: entry.number)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(String(localized: "Delete"))
                         }
                         .padding(.vertical, 2)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {

@@ -282,8 +282,27 @@ struct HtmlAnnotationWorkspaceView: View {
         case .ready:
             break
         case let .pickElement(label, selector, htmlSnippet, bbox, anchor, viewport):
-            guard isEditable, composer?.canAddAttachmentAnnotation(for: target) == true else { return }
+            guard isEditable else { return }
             hintBanner = nil
+            // If this element is already annotated, reopen the existing entry for editing/deletion
+            // instead of creating a duplicate entry without a Delete button.
+            if let existing = entries.first(where: { entry in
+                if case let .element(_, existingSelector, _, _) = entry.payload {
+                    return existingSelector == selector
+                }
+                return false
+            }) {
+                editor = EditorState(
+                    isNew: false,
+                    number: existing.number,
+                    payload: existing.payload,
+                    viewport: nil,
+                    note: existing.note ?? "",
+                    anchor: anchor
+                )
+                return
+            }
+            guard composer?.canAddAttachmentAnnotation(for: target) == true else { return }
             editor = EditorState(
                 isNew: true,
                 number: entries.count + 1,
@@ -837,7 +856,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             }
             guard forceReveal, isReady, let reveal = pendingReveal else { return }
             lastRevealedId = reveal.id
-            let clearHeight = max(64, webView.bounds.height - keyboardOverlap - cardHeight - 20)
+            let clearHeight = max(64, webView.bounds.height - keyboardOverlap - cardHeight - 28)
             scrollDocRectIntoClearArea(reveal, clearHeight: clearHeight, effectiveBottomInset: effectiveBottom, in: webView)
         }
 
@@ -858,7 +877,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             let rectBottom = rectTop + rectHeight
             let visibleTop = scroll.contentOffset.y + topInset
             let visibleBottom = visibleTop + clearHeight
-            let margin: CGFloat = 10
+            let margin: CGFloat = 14
             guard rectTop < visibleTop + margin || rectBottom > visibleBottom - margin else { return }
 
             let desiredTop: CGFloat

@@ -706,8 +706,8 @@ function initAskHumanHtmlAnnotator(config) {
       ".mark-box.is-active{border-width:2px;background:rgba(175,82,222,0.16);box-shadow:0 0 0 2px rgba(255,255,255,0.95),0 0 0 4px rgba(175,82,222,0.38);}",
       ".mark-box.is-pulse{animation:ah-pulse 1.1s ease-out 1;}",
       "@keyframes ah-pulse{0%{box-shadow:0 0 0 2px #fff,0 0 0 10px rgba(175,82,222,0.55);}100%{box-shadow:0 0 0 1px rgba(255,255,255,0.85),0 0 0 0 rgba(175,82,222,0);}}",
-      ".badge{position:absolute;display:flex;align-items:center;justify-content:center;min-width:" + (IS_IOS ? "22px" : "20px") + ";height:" + (IS_IOS ? "22px" : "20px") + ";padding:0 5px;box-sizing:border-box;border-radius:999px;border:1.5px solid #fff;background:var(--ann);color:#fff;font:700 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.28);pointer-events:auto;cursor:pointer;transform:translate(-50%,-50%);}",
-      ".badge::after{content:'';position:absolute;inset:-8px;}",
+      ".badge{position:absolute;display:flex;align-items:center;justify-content:center;min-width:" + (IS_IOS ? "24px" : "20px") + ";height:" + (IS_IOS ? "24px" : "20px") + ";padding:0 5px;box-sizing:border-box;border-radius:999px;border:1.5px solid #fff;background:var(--ann);color:#fff;font:700 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.28);pointer-events:auto;cursor:pointer;transform:translate(-50%,-50%);-webkit-tap-highlight-color:transparent;}",
+      ".badge::after{content:'';position:absolute;inset:-10px;}",
       ".badge.is-active{transform:translate(-50%,-50%) scale(1.14);box-shadow:0 0 0 3px rgba(175,82,222,0.38),0 2px 8px rgba(0,0,0,0.32);}"
     ].join("");
     shadow.appendChild(css);
@@ -855,12 +855,9 @@ function initAskHumanHtmlAnnotator(config) {
       badge.style.left = Math.max(12, Math.min(docW - 12, bpos.left)) + "px";
       badge.style.top = Math.max(12, bpos.top) + "px";
       (function (capturedEntry) {
-        badge.addEventListener("touchstart", function (ev) {
-          ev.stopPropagation();
-        }, { passive: true });
-        badge.addEventListener("click", function (ev) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        var badgeTouch = null;
+        var lastBadgeTouchAt = 0;
+        function emitBadgeClick() {
           var fresh = resolveEntryClientRect(capturedEntry);
           post({
             type: "ah-html-badge-click",
@@ -868,6 +865,43 @@ function initAskHumanHtmlAnnotator(config) {
             id: capturedEntry.id,
             anchorRect: toAnchorRect(fresh || { left: 20, top: 20, width: 20, height: 20 })
           });
+        }
+        badge.addEventListener("touchstart", function (ev) {
+          ev.stopPropagation();
+          if (ev.touches && ev.touches.length === 1) {
+            var bt = ev.touches[0];
+            badgeTouch = { x: bt.clientX, y: bt.clientY, time: Date.now(), moved: false };
+          } else {
+            badgeTouch = null;
+          }
+        }, { passive: true });
+        badge.addEventListener("touchmove", function (ev) {
+          if (!badgeTouch) return;
+          if (!ev.touches || ev.touches.length !== 1) {
+            badgeTouch.moved = true;
+            return;
+          }
+          var mt = ev.touches[0];
+          if (Math.abs(mt.clientX - badgeTouch.x) > 12 || Math.abs(mt.clientY - badgeTouch.y) > 12) {
+            badgeTouch.moved = true;
+          }
+        }, { passive: true });
+        badge.addEventListener("touchend", function (ev) {
+          if (!badgeTouch) return;
+          var started = badgeTouch;
+          badgeTouch = null;
+          if (!started.moved && (Date.now() - started.time) < 500) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            lastBadgeTouchAt = Date.now();
+            emitBadgeClick();
+          }
+        }, { passive: false });
+        badge.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (Date.now() - lastBadgeTouchAt < 600) return;
+          emitBadgeClick();
         });
       })(entry);
       marksLayer.appendChild(badge);
