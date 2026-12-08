@@ -102,4 +102,18 @@ final class DirectQuestionTests: XCTestCase {
             "two questions keep their cards"
         )
     }
+
+    // MARK: option display text for live todo queues
+
+    func testOptionDisplayTextStripsTodoPrefixOnlyOnLiveTodoQueueTodoOptions() {
+        let zhTodo = OptionView(text: "执行待办：补全测试", recommended: false, todo: true)
+        let enTodo = OptionView(text: "Run todo: ship the fix", recommended: false, todo: true)
+        let suggestion = OptionView(text: "Run todo: keep verbatim", recommended: true, todo: false)
+
+        XCTAssertEqual(zhTodo.displayText(listsTodoQueue: true), "补全测试")
+        XCTAssertEqual(enTodo.displayText(listsTodoQueue: true), "ship the fix")
+        XCTAssertEqual(zhTodo.displayText(listsTodoQueue: false), "执行待办：补全测试")
+        XCTAssertEqual(enTodo.displayText(listsTodoQueue: false), "Run todo: ship the fix")
+        XCTAssertEqual(suggestion.displayText(listsTodoQueue: true), "Run todo: keep verbatim")
+    }
 }

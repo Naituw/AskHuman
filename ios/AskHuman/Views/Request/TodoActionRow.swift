@@ -14,6 +14,8 @@ struct TodoActionRow: View {
     /// Its place in the list, for the UI tests.
     let index: Int
     let single: Bool
+    /// Show the trailing localized todo chip when the row sits inline with question options.
+    var showTodoBadge = false
     /// The form is disabled while an answer is on its way, and once the request has ended.
     @Environment(\.isEnabled) private var formEnabled
 
@@ -30,7 +32,8 @@ struct TodoActionRow: View {
             ) { picker.remove(todo.id) }
         ) {
             OptionRow(
-                todo: todo, single: single, selected: picker.isPicked(todo.id), sending: picker.isSending(todo.id)
+                todo: todo, showTodoBadge: showTodoBadge, single: single, selected: picker.isPicked(todo.id),
+                sending: picker.isSending(todo.id)
             ) {
                 picker.toggle(todo.id)
             }
