@@ -1,0 +1,22 @@
+/* Prototype-only styles for the README hero page: a soft backdrop around the fake window so the screenshot can be used as is.
+   The window's chrome comes from annotations.css and the window's content from the product. Nothing here ships. */
+
+html.an-frame { --an-desk: linear-gradient(145deg, #e4e9f6 0%, #f3edf8 100%); }
+html.an-frame.theme-dark { --an-desk: linear-gradient(145deg, #14151b 0%, #1e1a28 100%); }
+
+.rh-stage {
+  box-sizing: border-box;
+  width: max-content;
+  height: auto;
+  padding: 44px 52px 52px;
+  background: var(--an-desk);
+}
+
+/* The window's content is its own page, as large as the window. */
+.rh-content { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+
+/* On the content page: the README does not talk about project todos, so the "Add a todo" entry under the reply box stays out of the picture. */
+html.rh-page .todo-section { display: none; }
+
+/* A blinking caret would make every capture of the focused reply box differ. */
+html.rh-page textarea, html.rh-page input { caret-color: transparent; }
