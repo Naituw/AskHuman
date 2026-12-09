@@ -1893,15 +1893,18 @@ mod tests {
 
         paths::with_agent_root(AgentKind::Cursor, root.path(), || {
             assert_eq!(
-                transcript_path(AgentKind::Cursor, sid_direct),
+                transcript_path(AgentKind::Cursor, sid_direct)
+                    .map(|p| fs::canonicalize(p).unwrap()),
                 Some(fs::canonicalize(&direct_tx).unwrap())
             );
             assert_eq!(
-                transcript_path(AgentKind::Cursor, sid_backend),
+                transcript_path(AgentKind::Cursor, sid_backend)
+                    .map(|p| fs::canonicalize(p).unwrap()),
                 Some(fs::canonicalize(&backend_tx).unwrap())
             );
             assert_eq!(
-                transcript_path(AgentKind::Cursor, sid_imported),
+                transcript_path(AgentKind::Cursor, sid_imported)
+                    .map(|p| fs::canonicalize(p).unwrap()),
                 Some(fs::canonicalize(&molten_tx).unwrap())
             );
         });
