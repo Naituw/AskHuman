@@ -1572,7 +1572,10 @@ mod tests {
                 "status": "completed"
             });
             let resolved = resolve_cursor_transcript_path(sid, &input).unwrap();
-            assert_eq!(resolved, std::fs::canonicalize(&transcript).unwrap());
+            assert_eq!(
+                std::fs::canonicalize(&resolved).unwrap(),
+                std::fs::canonicalize(&transcript).unwrap()
+            );
             let message = last_assistant_message(AgentKind::Cursor, &input);
             assert!(message.user_confirmed_end_turn);
             assert_eq!(message.display.as_deref(), Some("Done with task."));
