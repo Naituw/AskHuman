@@ -6,144 +6,95 @@
 
 # AskHuman
 
-跨平台的「Human-in-the-loop」交互工具。当 AI Agent 准备结束对话或需要确认时，调用命令行 `AskHuman` 弹出窗口，让你继续提问、勾选选项、补充文字或附带图片，并把结果回传给 AI。
+**让 Agent 更好地提问，让你更好地回答。**
 
-- 单一可执行文件 `AskHuman`，允许 Agent 通过 CLI 方式调用提问
-- 基于 **Tauri 2（Rust + Vue 3）**，支持 **macOS / Linux / Windows**
-- 多通信渠道：本地弹窗 + 钉钉 + 飞书 + Telegram + Slack，可独立开关、多开并行「抢答」
-
-## 工作原理
+AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：桌面上弹出一个窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone 或聊天软件里回答。
 
 <p align="center">
-  <img src="assets/overview.webp" alt="AskHuman 在 AI Agent 与人之间架起桥梁：从 Bash 调用分发到弹窗与各 IM" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-zh-dark.webp">
+    <img src="assets/hero-zh-light.webp" alt="AskHuman 窗口：侧栏里是来自六个 Agent 的待答请求；打开的这条是 Agent 的消息（含图表和两处附注）和带推荐答案的提问" width="900">
+  </picture>
 </p>
 
-## 功能预览
+## 亮点
 
-Agent 的提问会同时送达本地 GUI 弹窗与钉钉、飞书、Telegram、Slack，并提供关键上下文、附件及预选项，无论你是否在电脑前，都能随时收到通知并回复。
+- **丰富的消息渲染。** Markdown、表格、代码高亮、Mermaid 图表、本地图片和网页实时预览，直接在窗口里渲染，而不是终端里的一段纯文本。
+- **结构化作答。** 一张表单可以放多个问题。选项会标出 Agent 的推荐答案并支持快捷键，快捷回复和自由输入始终可用。
+- **附注与标注。** 在消息、Markdown / 代码附件，或渲染后的 HTML 页面里选中任意内容写下附注；在图片上画带编号的框、箭头和标记点。附注连同所指的内容一起回到 Agent。
+- **附件。** 回复里可以附上图片、文件或文件夹；Agent 发来的附件（代码、Diff、Markdown、HTML）直接在问题旁边预览。
+
+## 随处作答
+
+同一个请求会送达你开启的每个渠道：AskHuman iPhone App、钉钉、飞书、Telegram 和 Slack。各渠道并行工作，先回答的为准。
+
+除了作答，在 iPhone App 和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。多台 Mac 可以互联，各自的提问汇总到同一个收件箱；发往 iPhone App 的内容全程端到端加密。
 
 <p align="center">
-  <img src="assets/channels.webp" alt="在本地弹窗、钉钉、飞书、Telegram、Slack 等多渠道回复 Agent" width="900">
+  <img src="assets/overview.webp" alt="AskHuman 连接 Agent 与人：Agent 的一次命令调用，送达 AskHuman 窗口与各聊天软件" width="900">
 </p>
 
-工具会自动记录最近的 Agent 提问及人类回答历史，在回答新问题时，可以随时参考。（若不需要历史记录，可以在设置中关闭）
+## 支持的 Agent
 
-<p align="center">
-  <img src="assets/history.webp" alt="按项目查看消息与回复历史" width="680">
-</p>
-
-## iOS App
-
-不在电脑前，也能在 iPhone 上回答 Agent 的提问。提问会带着推送进入 App 收件箱，消息经你自备的 MQTT Broker 端到端加密传递。在 [AskHuman Mobile 页面](https://naituw.github.io/AskHuman/)加入 TestFlight 测试（需要 iOS 17 或更高版本），再按[设置指南](docs/wiki/ios-setup.md)配置；设置 → 通信渠道 → iOS App 里有分步引导。
+Cursor · Claude Code · Codex · Grok · Pi · Antigravity
 
 ## 安装
 
 ```bash
-# npm（推荐）：只下载与当前平台匹配的一个二进制
 npm i -g askhuman
+AskHuman setup                                # 接入你的 Agent（约两分钟）
+AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 ```
 
-也可从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台压缩包，解压后把 `AskHuman` 放入 `PATH`。从源码构建见[开发文档](docs/development.md)。
+`AskHuman setup` 会接入你的 Agent，可选地配置在 iPhone 或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
 
-> Linux 运行 GUI 弹窗需系统具备 WebKitGTK（如 `libwebkit2gtk-4.1`）；缺失且配置了会话型渠道时会自动改走该渠道。
+支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。
 
-## 使用
+## 文档
 
-### 一、运行设置向导
+- [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)
+- iPhone App：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [下载](https://naituw.github.io/AskHuman/)
+- 聊天软件：[钉钉](docs/wiki/dingtalk-setup.md) · [飞书](docs/wiki/feishu-setup.md) · [Telegram](docs/wiki/telegram-setup.md) · [Slack](docs/wiki/slack-setup.md)
+- Agent：[Antigravity](docs/wiki/antigravity-setup.md)
 
-安装完成后先运行一次，这是第一步：
+## 进阶
+
+Agent 通过命令行调用 AskHuman，你也可以直接用。`-o` 添加选项（`-o!` 标记推荐答案），`-q` 添加问题，`-f` 附带文件：
 
 ```bash
-AskHuman setup
+AskHuman "要部署到生产环境吗？" -o! "部署" -o "取消"
+AskHuman -q "要跑测试吗？" -o "跑" -o "跳过" -f ./report.png
+AskHuman --settings   # 设置
+AskHuman --history    # 回复历史
 ```
 
-约 2 分钟的引导流程：接入你的 Agent（Cursor、Claude Code、Codex、Grok、Pi、Antigravity），可选地配置经 Telegram / Slack / 钉钉 / 飞书远程回答，并且只在你选择时让 AskHuman 常驻菜单栏或后台运行。修改你的文件之前，会先列出将改动哪些文件。没有图形会话（SSH、服务器）或加 `--text` 时，同一流程在终端里进行。
+`AskHuman --help` 列出全部选项；`--agent-help` 与 `--scripting-help` 分别说明面向 Agent 和面向脚本的用法。
 
-之后随时可以再次运行，用来补上 Agent 或渠道：已经配置好的保持不变。设置页「通用」顶部的「设置向导」卡片也能打开它。向导运行前已打开的 Agent 会话需要重启，才会加载新的指令。
-
-### 二、AskHuman 命令
-
-`AskHuman` 是一个命令行工具，AI Agent 通过它向你提问并取回结果。几个最常见的用法：
-
-```bash
-# 最基础的提问：第一个参数即问题，-o 添加预选项
-AskHuman "要继续吗？" -o "继续" -o "停止"
-
-# 带图片、多问题：第一个参数是共享描述，-f 附带文件/图片，每个 -q 是一题，-o! 标记推荐答案
-AskHuman "看看这个改动？" -f ./diagram.png \
-  -q "要继续吗？" -o! "继续" -o "停止" \
-  -q "需要跑测试吗？" -o "跑" -o "跳过"
-
-# 脚本场景的严格选择：只允许预设选项、单选、机器可解析的 JSON
-AskHuman -q "部署到哪个环境？" -o "staging" -o! "production" --single --select-only --output json
-
-# 长 Markdown 走 stdin：带引号 heredoc（heredoc 写在命令最后）
-AskHuman -q "要继续吗？" -o "继续" -o "停止" --stdin <<'EOF'
-# 含 `code`、$HOME 与 "引号" 的说明
-EOF
-
-# 其它常用
-AskHuman setup        # 设置向导（加 --text 为终端版）
-AskHuman --settings   # 打开设置界面
-AskHuman --history    # 打开回复历史（加 --all 看全部项目）
-```
-
-整个 CLI 的完整用法见 `AskHuman --help`，面向 AI 的提问用法见 `AskHuman --agent-help`，面向脚本/自动化（`--select-only` / `--single` / `--output json`）见 `AskHuman --scripting-help`。
-
-### 三、集成到 Agent 中
-
-`AskHuman setup` 已经替你做了这一步；本节用于之后调整，或自己手动集成。
-
-为了让 Agent 在结束或需要确认时主动调用 `AskHuman`，需要把相应提示词加入 Agent 的全局提示词。运行 `AskHuman --settings` 打开设置，进入 **Agents** 面板，按需选择：
-
-- **手动集成**：复制参考提示词，自行加入你的 Agent 全局提示词（如 Cursor Rules / `AGENTS.md` / `CLAUDE.md`）。
-- **自动集成**：为每个受支持的 Agent 选择集成模式。CLI 模式安装该 Agent 对应的指令产物，并在可用时安装超时 Hook，避免等待你回应期间被取消；MCP 模式改为安装对应指令产物与 MCP server 配置。
-
-Antigravity 在 Unix 上支持 **未集成**、**CLI**、**MCP** 三种互斥模式，推荐 **MCP**，也可选择 **CLI**。集成会安装一个 Antigravity 插件（交互规则、MCP server 与生命周期 hooks），App 与 `agy` 共用，会话会出现在 Agent 控制台，并支持结束确认、插话、Watch，以及从手机、IM 或新任务窗口创建任务（App 经 AskHuman 管理的 sidecar，或在终端用 `agy`）；具体客户端是否读取规则、能否执行所选调用方式，仍取决于该客户端。Windows 上目前会明确拒绝 Antigravity 集成变更。配置路径、会话限制和未支持能力见 [Antigravity 集成](docs/wiki/antigravity-setup.md)。
-
-### 四、配置沟通渠道
-
-设置向导会一次带你配置一个渠道；本节用于之后新增或修改渠道。
-
-默认即有本地弹窗。你也可以开启钉钉、飞书、Telegram、Slack 等渠道——这样无论是否在电脑前，都能收到提问并回复（多个渠道可同时开启并行「抢答」）。在设置的 **通信渠道** Tab 配置，每个渠道的接入步骤见：
-
-- [钉钉](docs/wiki/dingtalk-setup.md)
-- [飞书 / Lark](docs/wiki/feishu-setup.md)
-- [Telegram](docs/wiki/telegram-setup.md)
-- [Slack](docs/wiki/slack-setup.md)
-
-### 五、通用设置
-
-主题、窗口、语音输入、回复历史等通用偏好见[通用设置](docs/wiki/settings.md)。
-
-## 高级用法
-
-### 程序集成
-
-把 `askhuman` 加入项目依赖（`npm i askhuman`），`npm install` 会自动装上当前平台二进制，运行时解析路径并调用：
+要在代码里调用，安装 npm 包（`npm i askhuman`），再运行它解析出的二进制：
 
 ```js
-import { getBinaryPath, isAvailable } from "askhuman";
+import { getBinaryPath } from "askhuman";
 import { spawnSync } from "node:child_process";
 
-if (isAvailable()) {
-  const r = spawnSync(getBinaryPath(), ["要继续吗？", "-o", "继续", "-o", "停止"], { encoding: "utf8" });
-  if (r.status === 3) { /* 无任何可用 channel：降级，不阻塞流程 */ }
-  else if (r.status === 0) { /* 解析 r.stdout 的结果区块 */ }
-}
+const args = ["继续吗？", "-o", "继续", "-o", "停止"];
+const r = spawnSync(getBinaryPath(), args, { encoding: "utf8" });
+// r.status：0 = 已作答或已取消，3 = 没有可用渠道，1 = 出错
+// r.stdout：回答内容
 ```
 
-> 退出码：成功 / 取消为 `0`；无任何可用 channel 为 `3`；其它异常为 `1`。
-> 自定义来源名：设环境变量 `ASKHUMAN_ENV_SOURCE_NAME=Agent`，弹窗标题与渠道消息头变为 `Question from Agent`。
+## 参与开发
 
-### 环境变量
+从源码构建需要 Node.js（含 pnpm）和 Rust 1.89 及以上。Windows 上用 `.\scripts\install-windows.cmd` 代替 `install.sh`。
 
-可用的环境变量见[环境变量](docs/wiki/environment-variables.md)。
+```bash
+pnpm install
+./scripts/install.sh            # 构建并安装到 ~/.local/bin
+./scripts/install-git-hooks.sh  # 检查提交信息与注释
+pnpm test
+```
 
-## 开发
+提交遵循 Conventional Commits，代码注释使用英文。开发约定与架构说明见 [AGENTS.md](AGENTS.md) 和 [docs/architecture-invariants.md](docs/architecture-invariants.md)。
 
-本地构建、测试与发布流程见[开发文档](docs/development.md)（English）。
-
-## 许可
+## 许可证
 
 [MIT](LICENSE) © Naituw

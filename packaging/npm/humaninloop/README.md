@@ -2,25 +2,25 @@
 
 English | [简体中文](https://github.com/Naituw/AskHuman/blob/main/README.zh-CN.md)
 
-Cross-platform "human-in-the-loop" interaction tool. When an AI assistant is about to end a conversation or needs confirmation, the `AskHuman` CLI pops up a window (or uses Telegram / Slack / DingTalk / Feishu) so you can ask follow-ups, pick options, add text, or attach images — and the result is returned to the AI.
+**A better way for Agents to ask — and for you to answer.**
 
-跨平台「Human-in-the-loop」交互工具。当 AI 助手准备结束对话或需要确认时，命令行 `AskHuman` 弹出窗口（或经 Telegram / Slack / 钉钉 / 飞书），让你继续提问、勾选选项、补充文字或附带图片，并把结果回传给 AI。
+AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: a window opens on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app (Telegram, Slack, DingTalk, Feishu).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Naituw/AskHuman/main/assets/channels.webp" alt="Reply to your agent from the local popup, Telegram, Slack, DingTalk, or Feishu" width="900">
+  <img src="https://media.githubusercontent.com/media/Naituw/AskHuman/main/assets/hero-en-light.webp" alt="The AskHuman window: requests from six Agents waiting in the sidebar; the open one is an Agent's message with a chart and two annotations, followed by a question with a recommended answer" width="800">
 </p>
 
-Under the hood it's a single executable (Tauri 2 / Rust). This npm package distributes it via per-platform subpackages: installing fetches only the one binary matching your current platform.
+This package ships the single `AskHuman` executable through per-platform subpackages: installing fetches only the binary for your platform. Features, setup guides and documentation are in the [project README](https://github.com/Naituw/AskHuman#readme).
 
 ## Standalone use
 
 ```bash
 npm i -g askhuman
-AskHuman setup        # first step: a short guided setup (add --text for the terminal version)
-AskHuman "Continue?" -o "Continue" -o "Stop"
+AskHuman setup                                # connect your Agents (--text: terminal version)
+AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 ```
 
-`AskHuman setup` connects your Agents (Cursor, Claude Code, Codex, Grok, Pi, Antigravity) and, if you want, remote answering through Telegram / Slack / DingTalk / Feishu. It lists the files it will change before changing them, and you can run it again at any time. See the [full usage guide](https://github.com/Naituw/AskHuman#usage).
+`AskHuman setup` takes about two minutes. It connects your Agents (Cursor, Claude Code, Codex, Grok, Pi, Antigravity) and, if you want, answering from your iPhone or a chat app. It lists the files it will change before changing them, and you can run it again at any time.
 
 ## As a dependency (programmatic use)
 
@@ -33,15 +33,14 @@ import { getBinaryPath, isAvailable } from "askhuman";
 import { spawnSync } from "node:child_process";
 
 if (!isAvailable()) {
-  // Binary not in place: skip the human-confirmation step to avoid blocking the flow
+  // Binary not in place: skip the confirmation step rather than block the flow
 } else {
-  const r = spawnSync(getBinaryPath(), ["Continue?", "-o", "Continue", "-o", "Stop"], {
-    encoding: "utf8",
-  });
+  const args = ["Continue?", "-o", "Continue", "-o", "Stop"];
+  const r = spawnSync(getBinaryPath(), args, { encoding: "utf8" });
   if (r.status === 3) {
-    // No usable channel in this environment (GUI can't open and no session channel configured): degrade gracefully
+    // No usable channel in this environment: degrade gracefully
   } else if (r.status === 0) {
-    // Success: parse the result blocks from r.stdout
+    // Answered or cancelled: parse the result blocks in r.stdout
     console.log(r.stdout);
   }
 }
@@ -53,16 +52,16 @@ if (!isAvailable()) {
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Got a result, or the user cancelled (emits `[Status]`) |
-| `3` | No usable channel (local popup can't open and no session channel configured) — downstream should degrade |
+| `0` | Got an answer, or the user cancelled (reported in `[status]`) |
+| `3` | No usable channel (the window can't open and no remote channel is configured) — downstream should degrade |
 | `1` | Other error |
 
-stdout contains only the result blocks (`[Selected options]` / `[User input]` / `[Images]` / `[Files]` / `[Status]`); all logs and errors go to stderr.
+stdout contains only the result blocks (`[selected_options]`, `[user_input]`, `[files]`, `[user_annotations]`, `[status]`); all logs and errors go to stderr.
 
 ## Platforms and system dependencies
 
-Supports macOS (arm64/x64) and Linux (x64).
+macOS (Apple silicon and Intel), Windows (x64) and Linux (x64).
 
-> Running the GUI popup on Linux needs system WebKitGTK (e.g. `libwebkit2gtk-4.1`). If it's missing and a session-based channel is configured (Telegram / Slack / DingTalk / Feishu), AskHuman uses that channel automatically; if none is available, it signals degradation with exit code `3`.
+> On Linux the window needs system WebKitGTK (e.g. `libwebkit2gtk-4.1`). If it is missing and a remote channel is configured (iPhone app, Telegram, Slack, DingTalk or Feishu), AskHuman uses that channel automatically; if none is available, it signals degradation with exit code `3`.
 
-More info in the project repo: <https://github.com/Naituw/AskHuman>
+More in the project repo: <https://github.com/Naituw/AskHuman>
