@@ -26,6 +26,15 @@ const MAX_ANTIGRAVITY_HEAD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PI_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_PI_SESSION_FILES: usize = 4096;
 
+fn valid_session_id(session_id: &str) -> bool {
+    !session_id.trim().is_empty()
+        && !session_id.contains('/')
+        && !session_id.contains('\\')
+        && !session_id.contains('\0')
+        && session_id != "."
+        && session_id != ".."
+}
+
 // A bound test session may only resolve files inside its own native client profile.
 fn development_title(kind: AgentKind, session_id: &str) -> Option<Option<String>> {
     if crate::development::session::for_native(kind, session_id).is_some() {
@@ -70,7 +79,7 @@ pub(crate) fn manual_native_title(
     session_id: &str,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    if session_id.trim().is_empty() {
+    if !valid_session_id(session_id) {
         return None;
     }
     if let Some(title) = development_manual_title(kind, session_id) {
@@ -98,7 +107,7 @@ pub(crate) fn effective_explicit_or_manual(
     session_id: &str,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    if session_id.trim().is_empty()
+    if !valid_session_id(session_id)
         || !crate::development::session::native_binding_allowed(kind, session_id)
     {
         return None;
@@ -123,7 +132,7 @@ pub(crate) fn resolve_title_with_codex_config(
     session_id: &str,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    if session_id.trim().is_empty() {
+    if !valid_session_id(session_id) {
         return None;
     }
     if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
@@ -145,7 +154,7 @@ pub(crate) fn resolve_title_with_codex_config(
 
 /// Resolve the display title for `(kind, session_id)`. Returns `None` if unavailable.
 pub fn resolve_title(kind: AgentKind, session_id: &str) -> Option<String> {
-    if session_id.trim().is_empty() {
+    if !valid_session_id(session_id) {
         return None;
     }
     let codex_config = crate::codex_desktop::shared()
@@ -163,7 +172,7 @@ pub(crate) fn resolve_popup_title(
     cached: Option<String>,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    if session_id.trim().is_empty() {
+    if !valid_session_id(session_id) {
         return None;
     }
     if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
@@ -220,7 +229,32 @@ pub(crate) fn clean_title(s: &str) -> String {
 
 // ── Cursor ──
 
+fn cursor_molten_index_title(molten_dir: &Path, session_id: &str) -> Option<String> {
+    let db_path = molten_dir.join("molten-search-index.sqlite");
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(50));
+    let title = conn
+        .query_row(
+            "SELECT title FROM sessions WHERE session_id = ?1 LIMIT 1",
+            [session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()?;
+    (!title.trim().is_empty()).then_some(title)
+}
+
 fn cursor_session_name(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
     // 0) IDE 形态：全局 state.vscdb 的官方标题（实时、与 IDE 恢复列表一致）。
     if let Some(t) = super::cursor_vscdb::resolve_title(session_id) {
         return Some(t);
@@ -241,6 +275,21 @@ fn cursor_session_name(session_id: &str) -> Option<String> {
                     }
                 }
             }
+        }
+    }
+    // 2) Cursor 3.33+ Molten agent-host-daemon session metadata.
+    for root in paths::cursor_agent_host_dirs() {
+        let meta = root.join("sessions").join(session_id).join("meta.json");
+        if let Some(t) = read_json_field(&meta, "title") {
+            if !t.trim().is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    // 3) Cursor 3.33+ Molten search index fallback (read-only).
+    if let Some(molten_dir) = paths::cursor_molten_dir() {
+        if let Some(t) = cursor_molten_index_title(&molten_dir, session_id) {
+            return Some(t);
         }
     }
     None
@@ -335,6 +384,9 @@ fn codex_user_message(path: &Path) -> Option<String> {
 // ── Claude ──
 
 fn claude_session_file(session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
     if let Some(path) = super::session_paths::get(AgentKind::Claude, session_id) {
         return Some(path);
     }
@@ -371,6 +423,9 @@ fn grok_title(session_id: &str) -> Option<String> {
 }
 
 pub(super) fn grok_session_dir(session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
     if let Some(dir) = super::session_paths::get(AgentKind::Grok, session_id)
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .filter(|dir| dir.is_dir())
@@ -656,11 +711,44 @@ fn antigravity_first_request(path: &Path) -> Option<String> {
 
 /// 按 `session_id` 定位某家 agent 的 transcript（jsonl）文件路径。取不到返回 `None`。
 /// 与 `resolve_title` 的取标题不同，这里定位的是**对话流水**文件（供解析尾部「当前活动」）。
+fn newest_cursor_transcript(
+    projects_dirs: impl IntoIterator<Item = PathBuf>,
+    session_id: &str,
+) -> Option<PathBuf> {
+    let file_name = format!("{session_id}.jsonl");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for projects in projects_dirs {
+        let Ok(entries) = fs::read_dir(&projects) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let f = e
+                .path()
+                .join("agent-transcripts")
+                .join(session_id)
+                .join(&file_name);
+            if !f.is_file() {
+                continue;
+            }
+            let modified = fs::metadata(&f)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if best
+                .as_ref()
+                .is_none_or(|(best_time, _)| modified > *best_time)
+            {
+                best = Some((modified, f));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
 pub(crate) fn transcript_path(kind: AgentKind, session_id: &str) -> Option<PathBuf> {
     if let Some(path) = crate::development::session::transcript_for(kind, session_id) {
         return Some(path);
     }
-    if session_id.is_empty() || crate::development::session::requires_test_profile() {
+    if !valid_session_id(session_id) || crate::development::session::requires_test_profile() {
         return None;
     }
     if let Some(path) = super::session_paths::get(kind, session_id) {
@@ -676,29 +764,17 @@ pub(crate) fn transcript_path(kind: AgentKind, session_id: &str) -> Option<PathB
                     .into_iter()
                     .find_map(|root| antigravity_transcript_in_root(&root, session_id))
             }),
-        // ~/.cursor/projects/*/agent-transcripts/<sid>/<sid>.jsonl (and enabled extra profiles)
+        // ~/.cursor/projects/*/agent-transcripts/<sid>/<sid>.jsonl, enabled extra profiles,
+        // and Cursor 3.33+ agent-host-daemon projects directories (preferring newest mtime).
         AgentKind::Cursor => {
-            let mut roots = vec![paths::cursor_dir()];
-            roots.extend(crate::integrations::agent_profiles::enabled_roots(
-                AgentKind::Cursor,
-            ));
-            for root in roots {
-                let projects = root.join("projects");
-                let Ok(entries) = fs::read_dir(&projects) else {
-                    continue;
-                };
-                for e in entries.flatten() {
-                    let f = e
-                        .path()
-                        .join("agent-transcripts")
-                        .join(session_id)
-                        .join(format!("{session_id}.jsonl"));
-                    if f.is_file() {
-                        return Some(f);
-                    }
-                }
-            }
-            None
+            let mut projects_dirs = vec![paths::cursor_dir().join("projects")];
+            projects_dirs.extend(
+                crate::integrations::agent_profiles::enabled_roots(AgentKind::Cursor)
+                    .into_iter()
+                    .map(|root| root.join("projects")),
+            );
+            projects_dirs.extend(paths::cursor_agent_host_projects_dirs());
+            newest_cursor_transcript(projects_dirs, session_id)
         }
         // ~/.codex/sessions/**/rollout-*-<sid>.jsonl (and enabled extra profiles)
         AgentKind::Codex => {
@@ -1695,6 +1771,138 @@ mod tests {
             assert_eq!(
                 resolve_popup_title(AgentKind::Grok, "grok-lww", None, &codex_cfg).as_deref(),
                 Some("Manual Grok Name")
+            );
+        });
+    }
+
+    #[test]
+    fn cursor_molten_session_name_reads_daemon_meta_and_search_index_and_guards_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let meta_sid = "molten-meta-session-1";
+        let index_sid = "molten-index-session-2";
+        let daemon_session_dir = root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(meta_sid);
+        fs::create_dir_all(&daemon_session_dir).unwrap();
+        fs::write(
+            daemon_session_dir.join("meta.json"),
+            r#"{"title":"Molten Meta Title"}"#,
+        )
+        .unwrap();
+
+        let molten_dir = root.path().join("molten");
+        fs::create_dir_all(&molten_dir).unwrap();
+        let db = rusqlite::Connection::open(molten_dir.join("molten-search-index.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, title TEXT)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions (session_id, title) VALUES (?1, ?2)",
+            [index_sid, "Molten Index Title"],
+        )
+        .unwrap();
+
+        paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            assert_eq!(
+                cursor_session_name(meta_sid).as_deref(),
+                Some("Molten Meta Title")
+            );
+            assert_eq!(
+                cursor_session_name(index_sid).as_deref(),
+                Some("Molten Index Title")
+            );
+            assert_eq!(cursor_session_name("../escape"), None);
+            assert_eq!(cursor_session_name("a/b"), None);
+            assert_eq!(cursor_session_name("a\\b"), None);
+            assert_eq!(transcript_path(AgentKind::Cursor, "../escape"), None);
+        });
+    }
+
+    #[test]
+    fn cursor_molten_transcript_discovery_covers_backends_and_prefers_newer_mtime() {
+        use std::time::{Duration, SystemTime};
+
+        let root = tempfile::tempdir().unwrap();
+        let sid_direct = "molten-tx-direct-1";
+        let sid_backend = "molten-tx-backend-2";
+        let sid_imported = "molten-tx-imported-3";
+
+        let direct_tx = root
+            .path()
+            .join("agent-host-daemon")
+            .join("projects")
+            .join("repo-a")
+            .join("agent-transcripts")
+            .join(sid_direct)
+            .join(format!("{sid_direct}.jsonl"));
+        fs::create_dir_all(direct_tx.parent().unwrap()).unwrap();
+        fs::write(&direct_tx, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
+
+        let backend_tx = root
+            .path()
+            .join("agent-host-daemon")
+            .join("backends")
+            .join("local")
+            .join("projects")
+            .join("repo-b")
+            .join("agent-transcripts")
+            .join(sid_backend)
+            .join(format!("{sid_backend}.jsonl"));
+        fs::create_dir_all(backend_tx.parent().unwrap()).unwrap();
+        fs::write(&backend_tx, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
+
+        // Imported session present in both legacy and Molten project directories: newer mtime wins.
+        let legacy_tx = root
+            .path()
+            .join("projects")
+            .join("repo-c")
+            .join("agent-transcripts")
+            .join(sid_imported)
+            .join(format!("{sid_imported}.jsonl"));
+        let molten_tx = root
+            .path()
+            .join("agent-host-daemon")
+            .join("projects")
+            .join("repo-c")
+            .join("agent-transcripts")
+            .join(sid_imported)
+            .join(format!("{sid_imported}.jsonl"));
+        fs::create_dir_all(legacy_tx.parent().unwrap()).unwrap();
+        fs::create_dir_all(molten_tx.parent().unwrap()).unwrap();
+        fs::write(&legacy_tx, "{}\n").unwrap();
+        fs::write(&molten_tx, "{}\n").unwrap();
+
+        let older = SystemTime::now() - Duration::from_secs(120);
+        let newer = SystemTime::now();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy_tx)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&molten_tx)
+            .unwrap()
+            .set_modified(newer)
+            .unwrap();
+
+        paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            assert_eq!(
+                transcript_path(AgentKind::Cursor, sid_direct),
+                Some(fs::canonicalize(&direct_tx).unwrap())
+            );
+            assert_eq!(
+                transcript_path(AgentKind::Cursor, sid_backend),
+                Some(fs::canonicalize(&backend_tx).unwrap())
+            );
+            assert_eq!(
+                transcript_path(AgentKind::Cursor, sid_imported),
+                Some(fs::canonicalize(&molten_tx).unwrap())
             );
         });
     }

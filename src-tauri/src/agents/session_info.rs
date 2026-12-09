@@ -279,13 +279,18 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
             info = cursor_info(&value);
         }
         info.workspace = super::cursor_vscdb::session_workspace(sid);
+        if info.workspace.is_none() || info.model.is_none() {
+            read_cursor_agent_host_meta(sid, &mut info);
+        }
         if info.workspace.is_none() {
             if let Some(path) = title::transcript_path(kind, sid) {
+                let mut project_roots = vec![paths::cursor_dir().join("projects")];
+                project_roots.extend(paths::cursor_agent_host_projects_dirs());
                 if let Some(encoded) = path
                     .ancestors()
                     .find(|p| {
                         p.parent()
-                            .is_some_and(|parent| parent == paths::cursor_dir().join("projects"))
+                            .is_some_and(|parent| project_roots.iter().any(|root| parent == root))
                     })
                     .and_then(|p| p.file_name())
                     .and_then(|s| s.to_str())
@@ -397,6 +402,44 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
     info.reported_at = modified(&path);
     info
 }
+fn read_cursor_agent_host_meta(sid: &str, info: &mut SessionInfo) {
+    for root in paths::cursor_agent_host_dirs() {
+        let meta_path = root.join("sessions").join(sid).join("meta.json");
+        let Some(meta) = read_json(&meta_path) else {
+            continue;
+        };
+        if info.workspace.is_none() {
+            info.workspace = meta
+                .get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .find_map(directory)
+                })
+                .or_else(|| text(&meta, "cwd").and_then(|p| directory(&p)));
+        }
+        if info.model.is_none() {
+            info.model = text(&meta, "latestModel")
+                .or_else(|| text(&meta, "modelId"))
+                .or_else(|| text(&meta, "model"));
+        }
+        if info.reported_at.is_none() {
+            info.reported_at = meta
+                .get("updatedAtMs")
+                .and_then(Value::as_u64)
+                .map(|ms| ms / 1000)
+                .or_else(|| modified(&meta_path));
+        }
+        if info.workspace.is_some() && info.model.is_some() {
+            break;
+        }
+    }
+}
+
 fn cursor_info(value: &Value) -> SessionInfo {
     let mut info = SessionInfo {
         model: value
@@ -734,5 +777,75 @@ mod speed_tests {
             &mut info,
         );
         assert_eq!(info.speed, None);
+    }
+}
+
+#[cfg(test)]
+mod molten_session_info_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cursor_molten_session_meta_populates_workspace_model_and_timestamp() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_dir = root.path().join("my-repo");
+        fs::create_dir_all(&workspace_dir).unwrap();
+        let expected_workspace = fs::canonicalize(&workspace_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let sid = "molten-info-session-1";
+        let meta_dir = root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(sid);
+        fs::create_dir_all(&meta_dir).unwrap();
+        fs::write(
+            meta_dir.join("meta.json"),
+            json!({
+                "title": "Molten task",
+                "workspacePaths": ["", "/nonexistent/askhuman-missing-dir", workspace_dir],
+                "latestModel": "claude-4.5-sonnet",
+                "updatedAtMs": 1_796_000_123_456u64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let sid_model_id = "molten-info-session-2";
+        let meta_dir_2 = root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(sid_model_id);
+        fs::create_dir_all(&meta_dir_2).unwrap();
+        fs::write(
+            meta_dir_2.join("meta.json"),
+            json!({
+                "workspacePaths": [workspace_dir],
+                "modelId": "gpt-5.2-codex"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let resolved = native(AgentKind::Cursor, sid);
+            assert_eq!(
+                resolved.workspace.as_deref(),
+                Some(expected_workspace.as_str())
+            );
+            assert_eq!(resolved.model.as_deref(), Some("claude-4.5-sonnet"));
+            assert_eq!(resolved.reported_at, Some(1_796_000_123));
+
+            let resolved_2 = native(AgentKind::Cursor, sid_model_id);
+            assert_eq!(
+                resolved_2.workspace.as_deref(),
+                Some(expected_workspace.as_str())
+            );
+            assert_eq!(resolved_2.model.as_deref(), Some("gpt-5.2-codex"));
+        });
     }
 }

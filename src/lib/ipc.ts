@@ -957,7 +957,7 @@ export interface CodexLaunchStatus {
 }
 export const codexLaunchStatus = (force = false) => invoke<CodexLaunchStatus>("codex_launch_status", {force});
 
-export type CursorUnavailableReason = "unsupportedPlatform" | "devInstance" | "integrationDisabled" | "trackingNotConfigured" | "appNotRunning" | "multipleApps" | "cliNotDetected" | "cliIntegrationNotConfigured" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "terminalUnavailable";
+export type CursorUnavailableReason = "unsupportedPlatform" | "devInstance" | "integrationDisabled" | "trackingNotConfigured" | "appNotRunning" | "multipleApps" | "inspectorDisabled" | "cliNotDetected" | "cliIntegrationNotConfigured" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "terminalUnavailable";
 /** Where a new Cursor task would run: the CLI in a terminal, or Cursor's Agents window. */
 export interface CursorLaunchStatus {
   preference: "desktop" | "terminal";

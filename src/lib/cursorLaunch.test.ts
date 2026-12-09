@@ -49,6 +49,13 @@ it("explains a fallback from the Agents window to the CLI", () => {
   expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "multipleApps" }), t)).toBe(
     "New tasks will use the CLI (More than one Cursor process is running)",
   );
+  expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "inspectorDisabled" }), t)).toBe(
+    "New tasks will use the CLI (This Cursor build disables temporary Inspector attachment)",
+  );
+  i18n.global.locale.value = "zh";
+  expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "inspectorDisabled" }), t)).toBe(
+    "新任务将使用 CLI（当前 Cursor 版本已禁用临时 Inspector 挂载）",
+  );
 });
 
 it("explains a fallback from the CLI to the Agents window", () => {

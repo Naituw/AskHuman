@@ -317,6 +317,265 @@ pub fn is_dangerous_powershell_words(words: &[String]) -> bool {
     is_dangerous_command(words)
 }
 
+// ===== Unawaited background escape detector (Cursor Shell preToolUse) =====
+
+/// Returns `true` if `script` intentionally launches an unawaited background process
+/// (e.g. trailing `&`, `disown`, or PowerShell `Start-Job` without a subsequent barrier/teardown
+/// like `wait`, `kill`, `pkill`, `killall`, or `trap "...kill..." EXIT`).
+///
+/// Designed for Cursor's `preToolUse` `Shell` hook: in Cursor's 6-fd `ZshState`, an unawaited
+/// background child inherits open pipes (`fd 3`/`fd 4`), hangs the foreground turn for 5s, and
+/// triggers unmanaged post-turn wakeups. To guarantee zero false positives on synchronous commands,
+/// this detector fails open (`false`) on empty, unparseable, or syntax-error scripts and ignores
+/// `&` inside strings, heredocs, comments, arithmetic binary expressions, command substitutions,
+/// and process substitutions.
+pub fn has_unawaited_background_escape(script: &str) -> bool {
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if let Some(tree) = try_parse_shell(trimmed) {
+        let root = tree.root_node();
+        if !root.has_error() && bash_ast_has_unawaited_background_escape(root, trimmed) {
+            return true;
+        }
+    }
+
+    has_unawaited_powershell_background_escape(trimmed)
+}
+
+/// Conservative PowerShell background escape detector for literal scripts parsed by
+/// [`parse_powershell_plain_commands`]. Returns `true` if a command starts with `Start-Job`
+/// (case-insensitive) and no subsequent command starts with `Wait-Job`, `Stop-Job`,
+/// `Remove-Job`, or `Receive-Job`. Fails open (`false`) if PowerShell parsing returns `None`.
+pub fn has_unawaited_powershell_background_escape(script: &str) -> bool {
+    let Some(commands) = parse_powershell_plain_commands(script) else {
+        return false;
+    };
+    let mut has_unawaited = false;
+    for cmd in &commands {
+        let Some(first) = cmd.first() else {
+            continue;
+        };
+        let normalized = first.trim_matches(['\'', '"']).to_ascii_lowercase();
+        let base = Path::new(&normalized)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(normalized.as_str());
+        if base == "start-job" {
+            has_unawaited = true;
+        } else if matches!(base, "wait-job" | "stop-job" | "remove-job" | "receive-job") {
+            has_unawaited = false;
+        }
+    }
+    has_unawaited
+}
+
+fn should_skip_bg_subtree(kind: &str) -> bool {
+    matches!(
+        kind,
+        "command_substitution"
+            | "process_substitution"
+            | "string"
+            | "raw_string"
+            | "ansii_c_string"
+            | "ansi_c_string"
+            | "heredoc_body"
+            | "comment"
+            | "binary_expression"
+    )
+}
+
+fn bash_ast_has_unawaited_background_escape(root: Node<'_>, src: &str) -> bool {
+    let mut has_unawaited_bg = false;
+    let mut has_leaked_subshell_bg = false;
+    let mut first_bg_end_byte: Option<usize> = None;
+    let mut saw_disown = false;
+    let mut has_trap_exit_kill = false;
+
+    // Preorder DFS in source byte order (push children in reverse order).
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind();
+        if should_skip_bg_subtree(kind) {
+            continue;
+        }
+        // A `( ... )` subshell has its own child-wait and EXIT-trap scope: an inner `wait`
+        // cannot wait for parent-shell `&` jobs, and an inner unawaited `&` reparents on subshell
+        // exit so an outer `wait` cannot reap it (only an outer `kill`/`pkill`/`killall` can).
+        if kind == "subshell" && node.id() != root.id() {
+            if bash_ast_has_unawaited_background_escape(node, src) {
+                has_leaked_subshell_bg = true;
+                if first_bg_end_byte.is_none() {
+                    first_bg_end_byte = Some(node.end_byte());
+                }
+            }
+            continue;
+        }
+
+        if !node.is_named() && kind == "&" {
+            let parent_is_binary = node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "binary_expression");
+            if !parent_is_binary {
+                has_unawaited_bg = true;
+                if first_bg_end_byte.is_none() {
+                    first_bg_end_byte = Some(node.end_byte());
+                }
+            }
+        } else if kind == "command" {
+            let tokens = extract_bg_command_tokens(node, src);
+            if let Some((exec, args)) = unwrap_bg_command_executable(&tokens) {
+                if exec == "disown" {
+                    has_unawaited_bg = true;
+                    saw_disown = true;
+                    if first_bg_end_byte.is_none() {
+                        first_bg_end_byte = Some(node.end_byte());
+                    }
+                } else if exec == "trap" {
+                    if is_trap_exit_kill(args) {
+                        has_trap_exit_kill = true;
+                        has_unawaited_bg = false;
+                    }
+                } else if matches!(exec.as_str(), "wait" | "kill" | "pkill" | "killall")
+                    && first_bg_end_byte.is_some_and(|bg_end| node.start_byte() >= bg_end)
+                {
+                    has_unawaited_bg = false;
+                    if matches!(exec.as_str(), "kill" | "pkill" | "killall") {
+                        has_leaked_subshell_bg = false;
+                        saw_disown = false;
+                    }
+                }
+            }
+        }
+
+        let mut cursor = node.walk();
+        let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+
+    saw_disown || has_leaked_subshell_bg || (has_unawaited_bg && !has_trap_exit_kill)
+}
+
+fn unquote_bg_token_text(node: Node<'_>, src: &str) -> Option<String> {
+    let raw = node.utf8_text(src.as_bytes()).ok()?;
+    let trimmed = match node.kind() {
+        "string" => raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw),
+        "raw_string" => raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap_or(raw),
+        _ => raw,
+    };
+    Some(trimmed.to_string())
+}
+
+fn extract_bg_command_tokens(cmd: Node<'_>, src: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cursor = cmd.walk();
+    for child in cmd.named_children(&mut cursor) {
+        match child.kind() {
+            "variable_assignment" | "file_redirect" | "heredoc_redirect" => {}
+            "command_name" => {
+                let text = child
+                    .named_child(0)
+                    .and_then(|n| unquote_bg_token_text(n, src))
+                    .or_else(|| {
+                        child
+                            .utf8_text(src.as_bytes())
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                    });
+                if let Some(token) = text.filter(|s| !s.is_empty()) {
+                    tokens.push(token);
+                }
+            }
+            _ => {
+                if let Some(token) = unquote_bg_token_text(child, src).filter(|s| !s.is_empty()) {
+                    tokens.push(token);
+                }
+            }
+        }
+    }
+    tokens
+}
+
+fn unwrap_bg_command_executable(tokens: &[String]) -> Option<(String, &[String])> {
+    let mut idx = 0usize;
+    while let Some(tok) = tokens.get(idx) {
+        let base = Path::new(tok.as_str())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(tok.as_str());
+        match base {
+            "builtin" => {
+                idx += 1;
+                if tokens.get(idx).map(String::as_str) == Some("--") {
+                    idx += 1;
+                }
+            }
+            "command" => {
+                idx += 1;
+                while let Some(arg) = tokens.get(idx).map(String::as_str) {
+                    if arg == "--" {
+                        idx += 1;
+                        break;
+                    }
+                    if arg == "-p" {
+                        idx += 1;
+                        continue;
+                    }
+                    // `command -v` / `command -V` only queries existence; it does not execute.
+                    if arg.starts_with('-') && (arg.contains('v') || arg.contains('V')) {
+                        return None;
+                    }
+                    break;
+                }
+            }
+            _ => {
+                let exec = base.to_string();
+                let args = tokens.get(idx + 1..).unwrap_or(&[]);
+                return Some((exec, args));
+            }
+        }
+    }
+    None
+}
+
+fn is_trap_exit_kill(args: &[String]) -> bool {
+    let mut idx = 0usize;
+    if let Some(arg) = args.get(idx).map(String::as_str) {
+        if arg == "--" {
+            idx += 1;
+        } else if arg.starts_with('-') {
+            // `trap -p` / `trap -l` only inspects traps; `trap - EXIT` resets traps.
+            return false;
+        }
+    }
+    let Some(action) = args.get(idx) else {
+        return false;
+    };
+    let signals = args.get(idx + 1..).unwrap_or(&[]);
+    let has_exit_signal = signals.iter().any(|sig| {
+        matches!(
+            sig.trim().to_ascii_uppercase().as_str(),
+            "EXIT" | "0" | "SIGEXIT"
+        )
+    });
+    if !has_exit_signal {
+        return false;
+    }
+    action
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| matches!(word, "kill" | "pkill" | "killall"))
+}
+
 // ===== AskHuman self-call whitelist parser (not a Codex port) =====
 
 /// Node kinds allowed anywhere in a whitelisted lone-command script. Everything else
@@ -1621,5 +1880,65 @@ mod tests {
         assert!(!is_banned_prefix(&vec_str(&["git", "push"])));
         assert!(!is_banned_prefix(&vec_str(&["cargo"])));
         assert!(!is_banned_prefix(&vec_str(&["rm", "-rf", "build"])));
+    }
+
+    // ===== unawaited background escape detector =====
+
+    #[test]
+    fn unawaited_background_escape_allows_synchronous_and_guarded_commands() {
+        for script in [
+            "",
+            "   \n\t ",
+            "cargo build && cargo test 2>&1",
+            "curl \"https://example.com?a=1&b=2\" -H 'X: c&d'",
+            "echo $(( 7 & 3 ))",
+            "case \"$x\" in a) echo 1 ;& b) echo 2 ;;& esac",
+            "cat <<'EOF'\nfoo & bar\nEOF",
+            "make -j4 a & make -j4 b & wait",
+            "(cmd1 & cmd2 & wait)",
+            "(trap 'kill $!' EXIT; python3 -m http.server 8123 & curl localhost:8123)",
+            "(sleep 300 > /tmp/out.log 2>&1 &); pkill -f 'sleep 300'",
+            "python3 -m http.server 8123 & pid=$!; sleep 1; curl localhost:8123; kill $pid",
+            "python3 -m http.server 8123 & trap \"kill $!\" EXIT; curl localhost:8123",
+            "trap \"kill $pid\" EXIT; python3 -m http.server 8123 & curl localhost:8123",
+            "out=$(echo hi &)",
+            "diff <(cat a &) <(cat b &)",
+            "echo ok # trailing comment &",
+            "cmd1 & builtin wait",
+            "cmd1 & command pkill -f worker",
+            "which kill && echo ok",
+            "if then (((",
+            "Start-Job -Name t; Wait-Job -Name t",
+            "Start-Job -Name t; Stop-Job -Name t",
+        ] {
+            assert!(
+                !has_unawaited_background_escape(script),
+                "expected false for synchronous/guarded script: {script:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unawaited_background_escape_flags_unawaited_background_launches() {
+        for script in [
+            "(swift test > /tmp/wecode_swift_test.log 2>&1) & sleep 2; echo \"started\"",
+            "cargo test > /tmp/test.log 2>&1 &",
+            "nohup python3 worker.py > out.log 2>&1 &",
+            "npm run watch & echo $! > /tmp/pid",
+            "python3 worker.py & disown",
+            "cmd1 & wait; cmd2 &",
+            "cmd1 & (cmd2 & wait)",
+            "(sleep 300 > /tmp/out.log 2>&1 &); wait",
+            "cmd1 & (trap 'kill $!' EXIT; echo inner)",
+            "cmd1 & disown; cmd2 & wait",
+            "wait; cmd2 &",
+            "python3 -m http.server 8123 & trap 'echo bye' EXIT; curl localhost:8123",
+            "Start-Job -FilePath worker.ps1",
+        ] {
+            assert!(
+                has_unawaited_background_escape(script),
+                "expected true for unawaited background escape: {script:?}"
+            );
+        }
     }
 }

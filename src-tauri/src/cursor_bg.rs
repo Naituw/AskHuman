@@ -1,0 +1,2642 @@
+//! Stateless task-attached background harness (`AskHuman __bg`) and post-end wakeup guardrail.
+//!
+//! Cursor's `ZshState` spawns shell commands with `fd 3` and `fd 4` open without `FD_CLOEXEC`,
+//! and its native `BackgroundShell` triggers unmanaged post-turn wakeups. This module provides:
+//! 1. `AskHuman __bg` CLI subcommands (`start`, `status`, `list`, `wait`, `stop`, `kill`, `clean`)
+//!    backed by a detached shim that closes inherited `fd >= 3` before `exec` and groups
+//!    children in a dedicated session/process group.
+//! 2. `pre_tool_use_shell_denial` to steer Cursor `Shell` calls away from native background shells
+//!    and unawaited `&` escapes.
+//! 3. B1+ post-end wakeup guardrails (`mark_session_ended`, `should_block_post_end_wakeup`, etc.)
+//!    so synthetic background-completion turns after a turn ends cannot hijack the next turn.
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+const META_FILE: &str = "meta.json";
+const EXIT_FILE: &str = "exit.json";
+const OUTPUT_FILE: &str = "output.log";
+const CURSOR_FILE: &str = "cursor.offset";
+
+const DEFAULT_WAIT_MS: u64 = 10_000;
+const MAX_WAIT_MS: u64 = 20_000;
+const DEFAULT_STOP_GRACE_MS: u64 = 3_000;
+const MAX_STOP_GRACE_MS: u64 = 10_000;
+const CLEAN_TOTAL_GRACE_MS: u64 = 1_500;
+const SHIM_START_WAIT_MS: u64 = 1_500;
+
+const MAX_INCREMENTAL_BYTES: usize = 16 * 1024;
+const MAX_ALL_BYTES: usize = 32 * 1024;
+const MAX_TAIL_SCAN_BYTES: usize = 256 * 1024;
+const TRANSCRIPT_TAIL_BYTES: usize = 256 * 1024;
+const POST_END_MARKER_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobMeta {
+    job_id: String,
+    session_id: String,
+    #[serde(default)]
+    label: Option<String>,
+    command: String,
+    cwd: String,
+    pid: u32,
+    pgid: u32,
+    #[serde(default)]
+    process_start_sig: String,
+    started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobExit {
+    exit_code: Option<i32>,
+    #[serde(default)]
+    signal: Option<i32>,
+    ended_at_ms: u64,
+    #[serde(default)]
+    killed_by_harness: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobLifecycleState {
+    Running,
+    Exited,
+    Killed,
+}
+
+impl JobLifecycleState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Exited => "exited",
+            Self::Killed => "killed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EndedSessionMarker {
+    session_id: String,
+    #[serde(default)]
+    turn_id: Option<String>,
+    ended_at_ms: u64,
+    #[serde(default)]
+    transcript_len_at_end: Option<u64>,
+    #[serde(default)]
+    molten_prompt_key_at_end: Option<String>,
+}
+
+enum OutputReadMode {
+    Incremental,
+    Tail(usize),
+    All,
+}
+
+struct ReadOutputResult {
+    text: String,
+    omitted_bytes: usize,
+}
+
+// ===== Public CLI Entry Point =====
+
+/// CLI entry point for `AskHuman __bg <subcommand> ...` (`args` are arguments after `__bg`).
+pub fn run(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        print_help();
+        return 0;
+    };
+    let rest = &args[1..];
+    match sub {
+        "--help" | "-h" | "help" => {
+            print_help();
+            0
+        }
+        "__shim" => cmd_shim(rest),
+        "start" => cmd_start(&crate::paths::state_dir(), rest),
+        "status" => cmd_status(&crate::paths::state_dir(), rest),
+        "list" | "ls" => cmd_list(&crate::paths::state_dir(), rest),
+        "wait" => cmd_wait(&crate::paths::state_dir(), rest),
+        "stop" => cmd_stop(&crate::paths::state_dir(), rest),
+        "kill" => cmd_kill(&crate::paths::state_dir(), rest),
+        "clean" => cmd_clean(&crate::paths::state_dir(), rest),
+        other => {
+            eprintln!("unknown __bg subcommand: {other}");
+            print_help_to_stderr();
+            2
+        }
+    }
+}
+
+fn print_help() {
+    println!("{}", help_text());
+}
+
+fn print_help_to_stderr() {
+    eprintln!("{}", help_text());
+}
+
+fn help_text() -> &'static str {
+    "\
+AskHuman __bg - task-attached background command harness
+
+USAGE:
+  AskHuman __bg start [--session <sid>] [--cwd <dir>] [--label <name>] [--] <command...>
+  AskHuman __bg status [<job_id>] [--session <sid>] [--tail <N> | --all]
+  AskHuman __bg list [--session <sid>]
+  AskHuman __bg wait <job_id> [--session <sid>] [--timeout-ms <ms> | --timeout <secs>] [--until <regex>]
+  AskHuman __bg stop <job_id> [--session <sid>] [--grace-ms <ms>]
+  AskHuman __bg kill <job_id> [--session <sid>]
+  AskHuman __bg clean [--session <sid>]"
+}
+
+// ===== Path & ID Helpers =====
+
+fn sanitize_id(raw: &str) -> String {
+    if !raw.is_empty()
+        && raw.len() <= 128
+        && raw != "."
+        && raw != ".."
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return raw.to_string();
+    }
+    let digest = Sha256::digest(raw.as_bytes());
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("id-{hex}")
+}
+
+fn resolve_session_id(explicit: Option<&str>) -> String {
+    if let Some(sid) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return sid.to_string();
+    }
+    if let Ok(env_sid) = std::env::var("CURSOR_CONVERSATION_ID") {
+        let trimmed = env_sid.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "default".to_string()
+}
+
+fn bg_session_dir(base_state_dir: &Path, session_id: &str) -> PathBuf {
+    crate::paths::cursor_bg_dir_in(base_state_dir).join(sanitize_id(session_id))
+}
+
+fn bg_job_dir(base_state_dir: &Path, session_id: &str, job_id: &str) -> PathBuf {
+    bg_session_dir(base_state_dir, session_id).join(sanitize_id(job_id))
+}
+
+fn ended_marker_path(base_state_dir: &Path, session_id: &str) -> PathBuf {
+    crate::paths::cursor_ended_dir_in(base_state_dir)
+        .join(format!("{}.json", sanitize_id(session_id)))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn generate_job_id() -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    format!("bg-{}", &raw[..8])
+}
+
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("path has no parent"))?;
+    ensure_private_dir(parent)?;
+    let tmp = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    atomic_write_bytes(path, &bytes)
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+// ===== Process Liveness & Signature Helpers =====
+
+#[cfg(unix)]
+fn process_start_signature(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    // Pin `LC_ALL=C` and `TZ=UTC` so BSD/macOS `ps -o lstart=` never varies across shell
+    // vs daemon/hook locales (e.g. English vs localized weekday/month names under `zh_CN.UTF-8`).
+    let Ok(out) = Command::new("/bin/ps")
+        .args(["-ww", "-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[cfg(windows)]
+fn process_start_signature(pid: u32) -> String {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return String::new();
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return String::new();
+    }
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok =
+        unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } != 0;
+    unsafe {
+        CloseHandle(handle);
+    }
+    if !ok {
+        return String::new();
+    }
+    format!("{}:{}", creation.dwHighDateTime, creation.dwLowDateTime)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_start_signature(_pid: u32) -> String {
+    String::new()
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let res = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if res == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    const STILL_ACTIVE_CODE: u32 = 259;
+
+    if pid == 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+    }
+    let mut exit_code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0;
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok && exit_code == STILL_ACTIVE_CODE
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn is_process_zombie(pid: u32) -> bool {
+    let Ok(out) = Command::new("/bin/ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim_start()
+        .starts_with('Z')
+}
+
+fn is_process_alive_with_sig(pid: u32, expected_sig: &str) -> bool {
+    if !is_pid_alive(pid) {
+        return false;
+    }
+    #[cfg(unix)]
+    if is_process_zombie(pid) {
+        return false;
+    }
+    if expected_sig.is_empty() {
+        return true;
+    }
+    let current = process_start_signature(pid);
+    !current.is_empty() && current == expected_sig
+}
+
+// ===== Subcommand Argument Parsing =====
+
+fn parse_flag_value(args: &[String], idx: &mut usize, flag_name: &str) -> Result<String, String> {
+    let current = &args[*idx];
+    if let Some((_, val)) = current.split_once('=') {
+        return Ok(val.to_string());
+    }
+    let next_idx = *idx + 1;
+    let Some(val) = args.get(next_idx) else {
+        return Err(format!("missing value for {flag_name}"));
+    };
+    *idx = next_idx;
+    Ok(val.clone())
+}
+
+fn flag_key(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(k, _)| k)
+}
+
+// ===== Subcommand: start & __shim =====
+
+struct StartArgs {
+    session: Option<String>,
+    cwd: Option<PathBuf>,
+    label: Option<String>,
+    command: String,
+}
+
+fn parse_start_args(args: &[String]) -> Result<StartArgs, String> {
+    let mut session = None;
+    let mut cwd = None;
+    let mut label = None;
+    let mut cmd_parts: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        if arg == "--" {
+            cmd_parts.extend(args[idx + 1..].iter().cloned());
+            break;
+        }
+        match flag_key(arg) {
+            "--session" => {
+                session = Some(parse_flag_value(args, &mut idx, "--session")?);
+            }
+            "--cwd" => {
+                cwd = Some(PathBuf::from(parse_flag_value(args, &mut idx, "--cwd")?));
+            }
+            "--label" => {
+                label = Some(parse_flag_value(args, &mut idx, "--label")?);
+            }
+            "--help" | "-h" => {
+                return Err("help".to_string());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown flag for start: {other}"));
+            }
+            _ => {
+                cmd_parts.extend(args[idx..].iter().cloned());
+                break;
+            }
+        }
+        idx += 1;
+    }
+
+    if cmd_parts.is_empty() {
+        return Err("missing command for start".to_string());
+    }
+    let command = if cmd_parts.len() == 1 {
+        cmd_parts.into_iter().next().unwrap_or_default()
+    } else {
+        cmd_parts.join(" ")
+    };
+    if command.trim().is_empty() {
+        return Err("command cannot be empty".to_string());
+    }
+
+    Ok(StartArgs {
+        session,
+        cwd,
+        label,
+        command,
+    })
+}
+
+fn cmd_start(base_state_dir: &Path, args: &[String]) -> i32 {
+    let parsed = match parse_start_args(args) {
+        Ok(p) => p,
+        Err(err) if err == "help" => {
+            print_help();
+            return 0;
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+
+    let session_id = resolve_session_id(parsed.session.as_deref());
+    let cwd = match parsed.cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let job_id = generate_job_id();
+    let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
+    if let Err(err) = ensure_private_dir(&job_dir) {
+        eprintln!("failed to create job dir {}: {err}", job_dir.display());
+        return 1;
+    }
+
+    let exe = match crate::executable::launch_path() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("failed to resolve executable path: {err}");
+            return 1;
+        }
+    };
+
+    // Set up notify watcher before spawning the shim so meta.json creation cannot race.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let _ = tx.send(res);
+    })
+    .ok();
+    if let Some(ref mut w) = watcher {
+        use notify::{RecursiveMode, Watcher};
+        let _ = w.watch(&job_dir, RecursiveMode::NonRecursive);
+    }
+
+    let mut cmd = Command::new(exe);
+    let _ = crate::executable::inherit_launch_entry(&mut cmd);
+    cmd.arg("__bg")
+        .arg("__shim")
+        .arg(&job_dir)
+        .arg(&session_id)
+        .arg(&job_id)
+        .arg(&cwd)
+        .arg(parsed.label.as_deref().unwrap_or(""))
+        .arg(&parsed.command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Collect already-inherited fds >= 3 (such as Cursor ZshState fd 3/4) before
+        // `Command::spawn()` opens its internal cloexec error pipe, then close only those
+        // inherited fds inside `pre_exec` after `setsid()`.
+        let inherited_fds = collect_inherited_fds_from_3();
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                for &fd in &inherited_fds {
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+
+    if let Err(err) = cmd.spawn() {
+        eprintln!("failed to spawn detached shim: {err}");
+        return 1;
+    }
+
+    let meta_path = job_dir.join(META_FILE);
+    let deadline = Instant::now() + Duration::from_millis(SHIM_START_WAIT_MS);
+    let meta = loop {
+        if let Some(m) = read_json::<JobMeta>(&meta_path) {
+            break Some(m);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break None;
+        }
+        let slice = remaining.min(Duration::from_millis(50));
+        let _ = rx.recv_timeout(slice);
+    };
+
+    let Some(meta) = meta else {
+        eprintln!(
+            "timed out waiting for job {} metadata in {}",
+            job_id,
+            job_dir.display()
+        );
+        return 1;
+    };
+
+    let output_path = job_dir.join(OUTPUT_FILE);
+    let (state, _, _) = inspect_job_state(&job_dir, &meta);
+    println!("job_id: {}", meta.job_id);
+    println!("state: {}", state.as_str());
+    println!("pid: {}", meta.pid);
+    println!("output_file: {}", output_path.display());
+    0
+}
+
+#[cfg(unix)]
+fn collect_inherited_fds_from_3() -> Vec<libc::c_int> {
+    let mut max_fd: libc::c_int = 1024;
+    for fd_dir in ["/dev/fd", "/proc/self/fd"] {
+        if let Ok(entries) = std::fs::read_dir(fd_dir) {
+            for entry in entries.flatten() {
+                if let Some(num) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<libc::c_int>().ok())
+                {
+                    if num >= max_fd {
+                        max_fd = num.saturating_add(1);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    let capped_max = max_fd.clamp(256, 16_384);
+    (3..capped_max)
+        .filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1)
+        .collect()
+}
+
+fn cmd_shim(args: &[String]) -> i32 {
+    if args.len() < 6 {
+        return 2;
+    }
+    let job_dir = PathBuf::from(&args[0]);
+    let session_id = args[1].clone();
+    let job_id = args[2].clone();
+    let cwd = PathBuf::from(&args[3]);
+    let label = (!args[4].is_empty()).then(|| args[4].clone());
+    let command = args[5].clone();
+
+    let output_path = job_dir.join(OUTPUT_FILE);
+    let out_file = match open_private_log(&output_path) {
+        Ok(f) => f,
+        Err(err) => {
+            write_shim_failure(
+                &job_dir,
+                &session_id,
+                &job_id,
+                &cwd,
+                label,
+                &command,
+                &err.to_string(),
+            );
+            return 1;
+        }
+    };
+    let err_file = match out_file.try_clone() {
+        Ok(f) => f,
+        Err(err) => {
+            write_shim_failure(
+                &job_dir,
+                &session_id,
+                &job_id,
+                &cwd,
+                label,
+                &command,
+                &err.to_string(),
+            );
+            return 1;
+        }
+    };
+
+    let mut child_cmd = build_shell_command(&command);
+    child_cmd
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file));
+
+    let pid = std::process::id();
+    let pgid = current_pgid(pid);
+    let start_sig = process_start_signature(pid);
+
+    let spawn_res = child_cmd.spawn();
+
+    #[cfg(unix)]
+    if spawn_res.is_ok() {
+        // Ignore SIGTERM in the shim after spawning the child so `stop` sending SIGTERM
+        // to `-pgid` terminates the child while allowing the shim to reap and write exit.json.
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
+
+    let meta = JobMeta {
+        job_id: job_id.clone(),
+        session_id,
+        label,
+        command,
+        cwd: cwd.to_string_lossy().to_string(),
+        pid,
+        pgid,
+        process_start_sig: start_sig,
+        started_at_ms: now_ms(),
+    };
+    let _ = atomic_write_json(&job_dir.join(META_FILE), &meta);
+
+    let mut child = match spawn_res {
+        Ok(c) => c,
+        Err(err) => {
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&output_path)
+            {
+                let _ = writeln!(f, "failed to launch shell command: {err}");
+            }
+            let exit = JobExit {
+                exit_code: Some(127),
+                signal: None,
+                ended_at_ms: now_ms(),
+                killed_by_harness: false,
+            };
+            let _ = atomic_write_json(&job_dir.join(EXIT_FILE), &exit);
+            return 127;
+        }
+    };
+
+    let exit_record = match child.wait() {
+        Ok(status) => {
+            #[cfg(unix)]
+            let signal = {
+                use std::os::unix::process::ExitStatusExt;
+                status.signal()
+            };
+            #[cfg(not(unix))]
+            let signal = None;
+            JobExit {
+                exit_code: status.code(),
+                signal,
+                ended_at_ms: now_ms(),
+                killed_by_harness: false,
+            }
+        }
+        Err(_) => JobExit {
+            exit_code: None,
+            signal: None,
+            ended_at_ms: now_ms(),
+            killed_by_harness: false,
+        },
+    };
+    let _ = atomic_write_json(&job_dir.join(EXIT_FILE), &exit_record);
+    0
+}
+
+fn write_shim_failure(
+    job_dir: &Path,
+    session_id: &str,
+    job_id: &str,
+    cwd: &Path,
+    label: Option<String>,
+    command: &str,
+    error_message: &str,
+) {
+    let pid = std::process::id();
+    let meta = JobMeta {
+        job_id: job_id.to_string(),
+        session_id: session_id.to_string(),
+        label,
+        command: command.to_string(),
+        cwd: cwd.to_string_lossy().to_string(),
+        pid,
+        pgid: current_pgid(pid),
+        process_start_sig: process_start_signature(pid),
+        started_at_ms: now_ms(),
+    };
+    let _ = atomic_write_json(&job_dir.join(META_FILE), &meta);
+    let _ = std::fs::write(
+        job_dir.join(OUTPUT_FILE),
+        format!("shim initialization error: {error_message}\n"),
+    );
+    let exit = JobExit {
+        exit_code: Some(1),
+        signal: None,
+        ended_at_ms: now_ms(),
+        killed_by_harness: false,
+    };
+    let _ = atomic_write_json(&job_dir.join(EXIT_FILE), &exit);
+}
+
+fn open_private_log(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn current_pgid(pid: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        let p = unsafe { libc::getpgrp() };
+        if p > 0 {
+            p as u32
+        } else {
+            pid
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        pid
+    }
+}
+
+fn build_shell_command(command: &str) -> Command {
+    #[cfg(unix)]
+    {
+        let shell = if Path::new("/bin/zsh").exists() {
+            "/bin/zsh"
+        } else {
+            "/bin/sh"
+        };
+        let mut cmd = Command::new(shell);
+        cmd.arg("-c").arg(command);
+        cmd
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            command,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+}
+
+// ===== Job State & Output Reading =====
+
+fn inspect_job_state(job_dir: &Path, meta: &JobMeta) -> (JobLifecycleState, Option<JobExit>, u64) {
+    let exit_path = job_dir.join(EXIT_FILE);
+    if let Some(exit) = read_json::<JobExit>(&exit_path) {
+        let state = if exit.killed_by_harness {
+            JobLifecycleState::Killed
+        } else {
+            JobLifecycleState::Exited
+        };
+        let elapsed = exit.ended_at_ms.saturating_sub(meta.started_at_ms);
+        return (state, Some(exit), elapsed);
+    }
+    let elapsed = now_ms().saturating_sub(meta.started_at_ms);
+    if is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
+        (JobLifecycleState::Running, None, elapsed)
+    } else {
+        (JobLifecycleState::Killed, None, elapsed)
+    }
+}
+
+fn read_cursor_offset(job_dir: &Path) -> u64 {
+    std::fs::read_to_string(job_dir.join(CURSOR_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn write_cursor_offset(job_dir: &Path, offset: u64) {
+    let _ = atomic_write_bytes(&job_dir.join(CURSOR_FILE), offset.to_string().as_bytes());
+}
+
+fn read_job_output(job_dir: &Path, mode: OutputReadMode) -> ReadOutputResult {
+    let output_path = job_dir.join(OUTPUT_FILE);
+    let Ok(mut file) = File::open(&output_path) else {
+        return ReadOutputResult {
+            text: String::new(),
+            omitted_bytes: 0,
+        };
+    };
+    let Ok(metadata) = file.metadata() else {
+        return ReadOutputResult {
+            text: String::new(),
+            omitted_bytes: 0,
+        };
+    };
+    let file_len = metadata.len();
+
+    match mode {
+        OutputReadMode::Incremental => {
+            let mut offset = read_cursor_offset(job_dir);
+            if offset > file_len {
+                offset = 0;
+            }
+            if offset == file_len {
+                return ReadOutputResult {
+                    text: String::new(),
+                    omitted_bytes: 0,
+                };
+            }
+            let delta = (file_len - offset) as usize;
+            let (read_start, omitted) = if delta > MAX_INCREMENTAL_BYTES {
+                let skip = delta - MAX_INCREMENTAL_BYTES;
+                (offset + skip as u64, skip)
+            } else {
+                (offset, 0)
+            };
+            let bytes = read_range(&mut file, read_start, file_len);
+            write_cursor_offset(job_dir, file_len);
+            ReadOutputResult {
+                text: lossy_utf8_trimmed_boundary(&bytes, omitted > 0),
+                omitted_bytes: omitted,
+            }
+        }
+        OutputReadMode::Tail(n) => {
+            let scan_start = file_len.saturating_sub(MAX_TAIL_SCAN_BYTES as u64);
+            let bytes = read_range(&mut file, scan_start, file_len);
+            let text = lossy_utf8_trimmed_boundary(&bytes, scan_start > 0);
+            if n == 0 {
+                return ReadOutputResult {
+                    text: String::new(),
+                    omitted_bytes: 0,
+                };
+            }
+            let lines: Vec<&str> = text.lines().collect();
+            let start_line = lines.len().saturating_sub(n);
+            let joined = lines[start_line..].join("\n");
+            ReadOutputResult {
+                text: joined,
+                omitted_bytes: 0,
+            }
+        }
+        OutputReadMode::All => {
+            let (read_start, omitted) = if file_len > MAX_ALL_BYTES as u64 {
+                let skip = (file_len - MAX_ALL_BYTES as u64) as usize;
+                (file_len - MAX_ALL_BYTES as u64, skip)
+            } else {
+                (0, 0)
+            };
+            let bytes = read_range(&mut file, read_start, file_len);
+            ReadOutputResult {
+                text: lossy_utf8_trimmed_boundary(&bytes, omitted > 0),
+                omitted_bytes: omitted,
+            }
+        }
+    }
+}
+
+fn read_range(file: &mut File, start: u64, end: u64) -> Vec<u8> {
+    if end <= start {
+        return Vec::new();
+    }
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let to_read = (end - start) as usize;
+    let mut buf = vec![0u8; to_read];
+    let mut total = 0usize;
+    while total < to_read {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    buf.truncate(total);
+    buf
+}
+
+fn lossy_utf8_trimmed_boundary(bytes: &[u8], drop_leading_continuation: bool) -> String {
+    let mut start = 0usize;
+    if drop_leading_continuation {
+        while start < bytes.len() && (bytes[start] & 0b1100_0000) == 0b1000_0000 {
+            start += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+fn format_truncated_preview(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+fn print_output_block(job_dir: &Path, res: &ReadOutputResult) {
+    if res.omitted_bytes > 0 {
+        println!(
+            "[... {} earlier bytes omitted; see {} ...]",
+            res.omitted_bytes,
+            job_dir.join(OUTPUT_FILE).display()
+        );
+    }
+    if !res.text.is_empty() {
+        println!("output:");
+        print!("{}", res.text);
+        if !res.text.ends_with('\n') {
+            println!();
+        }
+    }
+}
+
+// ===== Subcommand: status / list =====
+
+fn cmd_list(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other => {
+                eprintln!("unknown argument for list: {other}");
+                return 2;
+            }
+        }
+        idx += 1;
+    }
+    list_session_jobs(base_state_dir, &resolve_session_id(session.as_deref()))
+}
+
+fn cmd_status(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut job_id: Option<String> = None;
+    let mut mode = OutputReadMode::Incremental;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--tail" => match parse_flag_value(args, &mut idx, "--tail") {
+                Ok(val) => match val.parse::<usize>() {
+                    Ok(n) => mode = OutputReadMode::Tail(n),
+                    Err(_) => {
+                        eprintln!("invalid --tail value: {val}");
+                        return 2;
+                    }
+                },
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--all" => {
+                mode = OutputReadMode::All;
+            }
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("unknown flag for status: {other}");
+                return 2;
+            }
+            positional => {
+                if job_id.is_none() {
+                    job_id = Some(positional.to_string());
+                } else {
+                    eprintln!("unexpected extra positional argument: {positional}");
+                    return 2;
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    let session_id = resolve_session_id(session.as_deref());
+    let Some(job_id) = job_id else {
+        return list_session_jobs(base_state_dir, &session_id);
+    };
+
+    let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
+    let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) else {
+        eprintln!(
+            "job not found: {job_id} (session: {})",
+            sanitize_id(&session_id)
+        );
+        return 1;
+    };
+
+    let (state, exit, elapsed) = inspect_job_state(&job_dir, &meta);
+    let output = read_job_output(&job_dir, mode);
+    println!("job_id: {}", meta.job_id);
+    println!("state: {}", state.as_str());
+    println!("pid: {}", meta.pid);
+    if let Some(ref ex) = exit {
+        if let Some(code) = ex.exit_code {
+            println!("exit_code: {code}");
+        }
+        if let Some(sig) = ex.signal {
+            println!("signal: {sig}");
+        }
+    }
+    println!("elapsed_ms: {elapsed}");
+    println!("output_file: {}", job_dir.join(OUTPUT_FILE).display());
+    print_output_block(&job_dir, &output);
+    0
+}
+
+fn list_session_jobs(base_state_dir: &Path, session_id: &str) -> i32 {
+    let dir = bg_session_dir(base_state_dir, session_id);
+    let mut jobs: Vec<(PathBuf, JobMeta)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let job_dir = entry.path();
+            if job_dir.is_dir() {
+                if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
+                    jobs.push((job_dir, meta));
+                }
+            }
+        }
+    }
+    jobs.sort_by_key(|(_, m)| m.started_at_ms);
+
+    if jobs.is_empty() {
+        println!("no background jobs in session {}", sanitize_id(session_id));
+        return 0;
+    }
+
+    for (job_dir, meta) in jobs {
+        let (state, exit, elapsed) = inspect_job_state(&job_dir, &meta);
+        let exit_display = match exit {
+            Some(ref ex) if ex.exit_code.is_some() => ex.exit_code.unwrap_or_default().to_string(),
+            Some(ref ex) if ex.signal.is_some() => format!("sig{}", ex.signal.unwrap_or_default()),
+            _ => "-".to_string(),
+        };
+        let label = meta
+            .label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("-");
+        let cmd_preview = format_truncated_preview(&meta.command, 60);
+        println!(
+            "{}  state={}  exit_code={}  elapsed_ms={}  label={}  cmd={}",
+            meta.job_id,
+            state.as_str(),
+            exit_display,
+            elapsed,
+            label,
+            cmd_preview
+        );
+    }
+    0
+}
+
+// ===== Subcommand: wait =====
+
+enum WaitOutcome {
+    Matched {
+        state: JobLifecycleState,
+        exit: Option<JobExit>,
+        elapsed_ms: u64,
+        output: ReadOutputResult,
+    },
+    Finished {
+        state: JobLifecycleState,
+        exit: Option<JobExit>,
+        elapsed_ms: u64,
+        output: ReadOutputResult,
+    },
+    TimedOut {
+        elapsed_ms: u64,
+        output: ReadOutputResult,
+    },
+}
+
+fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut job_id: Option<String> = None;
+    let mut timeout_ms: u64 = DEFAULT_WAIT_MS;
+    let mut until_pattern: Option<String> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--timeout-ms" => match parse_flag_value(args, &mut idx, "--timeout-ms") {
+                Ok(val) => match val.parse::<u64>() {
+                    Ok(ms) => timeout_ms = ms.min(MAX_WAIT_MS),
+                    Err(_) => {
+                        eprintln!("invalid --timeout-ms value: {val}");
+                        return 2;
+                    }
+                },
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--timeout" => match parse_flag_value(args, &mut idx, "--timeout") {
+                Ok(val) => match val.parse::<f64>() {
+                    Ok(secs) if secs.is_finite() && secs >= 0.0 => {
+                        timeout_ms = ((secs * 1000.0) as u64).min(MAX_WAIT_MS);
+                    }
+                    _ => {
+                        eprintln!("invalid --timeout value: {val}");
+                        return 2;
+                    }
+                },
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--until" => match parse_flag_value(args, &mut idx, "--until") {
+                Ok(val) => until_pattern = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("unknown flag for wait: {other}");
+                return 2;
+            }
+            positional => {
+                if job_id.is_none() {
+                    job_id = Some(positional.to_string());
+                } else {
+                    eprintln!("unexpected extra positional argument: {positional}");
+                    return 2;
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    let Some(job_id) = job_id else {
+        eprintln!("missing <job_id> for wait");
+        return 2;
+    };
+
+    let compiled_re = match until_pattern.as_deref() {
+        Some(pattern) => match Regex::new(pattern) {
+            Ok(re) => Some(re),
+            Err(err) => {
+                eprintln!("invalid --until regex {pattern:?}: {err}");
+                return 2;
+            }
+        },
+        None => None,
+    };
+
+    let session_id = resolve_session_id(session.as_deref());
+    let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
+    if !job_dir.join(META_FILE).exists() {
+        eprintln!(
+            "job not found: {job_id} (session: {})",
+            sanitize_id(&session_id)
+        );
+        return 1;
+    }
+
+    let Some(outcome) = wait_for_job(&job_dir, timeout_ms, compiled_re.as_ref()) else {
+        eprintln!("failed to read job metadata for {job_id}");
+        return 1;
+    };
+
+    let output_path = job_dir.join(OUTPUT_FILE);
+    println!("job_id: {job_id}");
+    match outcome {
+        WaitOutcome::Matched {
+            state,
+            exit,
+            elapsed_ms,
+            output,
+        } => {
+            println!("state: {}", state.as_str());
+            println!("matched: true");
+            if let Some(ref ex) = exit {
+                if let Some(code) = ex.exit_code {
+                    println!("exit_code: {code}");
+                }
+                if let Some(sig) = ex.signal {
+                    println!("signal: {sig}");
+                }
+            }
+            println!("elapsed_ms: {elapsed_ms}");
+            println!("output_file: {}", output_path.display());
+            print_output_block(&job_dir, &output);
+        }
+        WaitOutcome::Finished {
+            state,
+            exit,
+            elapsed_ms,
+            output,
+        } => {
+            println!("state: {}", state.as_str());
+            if compiled_re.is_some() {
+                println!("matched: false");
+            }
+            if let Some(ref ex) = exit {
+                if let Some(code) = ex.exit_code {
+                    println!("exit_code: {code}");
+                }
+                if let Some(sig) = ex.signal {
+                    println!("signal: {sig}");
+                }
+            }
+            println!("elapsed_ms: {elapsed_ms}");
+            println!("output_file: {}", output_path.display());
+            print_output_block(&job_dir, &output);
+        }
+        WaitOutcome::TimedOut { elapsed_ms, output } => {
+            println!("state: running");
+            println!("timed_out: true");
+            if compiled_re.is_some() {
+                println!("matched: false");
+            }
+            println!("elapsed_ms: {elapsed_ms}");
+            println!("output_file: {}", output_path.display());
+            print_output_block(&job_dir, &output);
+        }
+    }
+    0
+}
+
+fn unread_output_matches_regex(job_dir: &Path, re: &Regex) -> bool {
+    let output_path = job_dir.join(OUTPUT_FILE);
+    let Ok(mut file) = File::open(&output_path) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    let file_len = metadata.len();
+    let mut offset = read_cursor_offset(job_dir);
+    if offset > file_len {
+        offset = 0;
+    }
+    if offset == file_len {
+        return false;
+    }
+    // Cap scan window so very large logs stay bounded.
+    let start = offset.max(file_len.saturating_sub(MAX_TAIL_SCAN_BYTES as u64));
+    let bytes = read_range(&mut file, start, file_len);
+    let text = lossy_utf8_trimmed_boundary(&bytes, start > 0);
+    re.is_match(&text)
+}
+
+fn wait_for_job(job_dir: &Path, timeout_ms: u64, until: Option<&Regex>) -> Option<WaitOutcome> {
+    let meta = read_json::<JobMeta>(&job_dir.join(META_FILE))?;
+    let capped_ms = timeout_ms.min(MAX_WAIT_MS);
+    let deadline = Instant::now() + Duration::from_millis(capped_ms);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let _ = tx.send(res);
+    })
+    .ok();
+    if let Some(ref mut w) = watcher {
+        use notify::{RecursiveMode, Watcher};
+        let _ = w.watch(job_dir, RecursiveMode::NonRecursive);
+    }
+
+    loop {
+        if let Some(re) = until {
+            if unread_output_matches_regex(job_dir, re) {
+                let (state, exit, elapsed_ms) = inspect_job_state(job_dir, &meta);
+                let output = read_job_output(job_dir, OutputReadMode::Incremental);
+                return Some(WaitOutcome::Matched {
+                    state,
+                    exit,
+                    elapsed_ms,
+                    output,
+                });
+            }
+        }
+
+        let (state, exit, elapsed_ms) = inspect_job_state(job_dir, &meta);
+        if state != JobLifecycleState::Running {
+            let output = read_job_output(job_dir, OutputReadMode::Incremental);
+            return Some(WaitOutcome::Finished {
+                state,
+                exit,
+                elapsed_ms,
+                output,
+            });
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let output = read_job_output(job_dir, OutputReadMode::Incremental);
+            return Some(WaitOutcome::TimedOut { elapsed_ms, output });
+        }
+
+        // Wait on filesystem events (`exit.json` or `output.log` updates); bound individual
+        // recv_timeout slices to 2s so an external `SIGKILL` without `exit.json` still resolves.
+        let slice = remaining.min(Duration::from_millis(2_000));
+        let _ = rx.recv_timeout(slice);
+    }
+}
+
+// ===== Subcommand: stop / kill / clean =====
+
+fn cmd_stop(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut job_id: Option<String> = None;
+    let mut grace_ms: u64 = DEFAULT_STOP_GRACE_MS;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--grace-ms" => match parse_flag_value(args, &mut idx, "--grace-ms") {
+                Ok(val) => match val.parse::<u64>() {
+                    Ok(ms) => grace_ms = ms.min(MAX_STOP_GRACE_MS),
+                    Err(_) => {
+                        eprintln!("invalid --grace-ms value: {val}");
+                        return 2;
+                    }
+                },
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("unknown flag for stop: {other}");
+                return 2;
+            }
+            positional => {
+                if job_id.is_none() {
+                    job_id = Some(positional.to_string());
+                } else {
+                    eprintln!("unexpected extra positional argument: {positional}");
+                    return 2;
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    let Some(job_id) = job_id else {
+        eprintln!("missing <job_id> for stop");
+        return 2;
+    };
+    let session_id = resolve_session_id(session.as_deref());
+    let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
+    if !job_dir.join(META_FILE).exists() {
+        eprintln!(
+            "job not found: {job_id} (session: {})",
+            sanitize_id(&session_id)
+        );
+        return 1;
+    }
+
+    match stop_job_dir(&job_dir, grace_ms) {
+        Ok((state, exit)) => {
+            println!("job_id: {job_id}");
+            println!("state: {}", state.as_str());
+            if let Some(ex) = exit {
+                if let Some(code) = ex.exit_code {
+                    println!("exit_code: {code}");
+                }
+                if let Some(sig) = ex.signal {
+                    println!("signal: {sig}");
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn cmd_kill(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut job_id: Option<String> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                eprintln!("unknown flag for kill: {other}");
+                return 2;
+            }
+            positional => {
+                if job_id.is_none() {
+                    job_id = Some(positional.to_string());
+                } else {
+                    eprintln!("unexpected extra positional argument: {positional}");
+                    return 2;
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    let Some(job_id) = job_id else {
+        eprintln!("missing <job_id> for kill");
+        return 2;
+    };
+    let session_id = resolve_session_id(session.as_deref());
+    let job_dir = bg_job_dir(base_state_dir, &session_id, &job_id);
+    if !job_dir.join(META_FILE).exists() {
+        eprintln!(
+            "job not found: {job_id} (session: {})",
+            sanitize_id(&session_id)
+        );
+        return 1;
+    }
+
+    match stop_job_dir(&job_dir, 0) {
+        Ok((state, exit)) => {
+            println!("job_id: {job_id}");
+            println!("state: {}", state.as_str());
+            if let Some(ex) = exit {
+                if let Some(sig) = ex.signal {
+                    println!("signal: {sig}");
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn cmd_clean(base_state_dir: &Path, args: &[String]) -> i32 {
+    let mut session: Option<String> = None;
+    let mut idx = 0usize;
+
+    while idx < args.len() {
+        let arg = &args[idx];
+        match flag_key(arg) {
+            "--session" => match parse_flag_value(args, &mut idx, "--session") {
+                Ok(val) => session = Some(val),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            },
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other => {
+                eprintln!("unknown argument for clean: {other}");
+                return 2;
+            }
+        }
+        idx += 1;
+    }
+
+    let session_id = resolve_session_id(session.as_deref());
+    let count = clean_session_in(base_state_dir, &session_id, CLEAN_TOTAL_GRACE_MS);
+    println!(
+        "cleaned: {count} running job(s) stopped (session: {})",
+        sanitize_id(&session_id)
+    );
+    0
+}
+
+fn send_graceful_terminate(meta: &JobMeta) -> bool {
+    if meta.pid <= 1 || meta.pgid <= 1 {
+        return false;
+    }
+    if !is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let target = -(meta.pgid as libc::pid_t);
+        unsafe { libc::kill(target, libc::SIGTERM) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        Command::new("taskkill")
+            .args(["/PID", &meta.pid.to_string(), "/T"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn send_force_kill(meta: &JobMeta) -> bool {
+    if meta.pid <= 1 || meta.pgid <= 1 {
+        return false;
+    }
+    if !is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let target = -(meta.pgid as libc::pid_t);
+        unsafe { libc::kill(target, libc::SIGKILL) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        Command::new("taskkill")
+            .args(["/PID", &meta.pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn record_killed_exit_if_missing(job_dir: &Path, signal: Option<i32>) -> JobExit {
+    let exit_path = job_dir.join(EXIT_FILE);
+    if let Some(existing) = read_json::<JobExit>(&exit_path) {
+        return existing;
+    }
+    let exit = JobExit {
+        exit_code: None,
+        signal,
+        ended_at_ms: now_ms(),
+        killed_by_harness: true,
+    };
+    let _ = atomic_write_json(&exit_path, &exit);
+    exit
+}
+
+fn stop_job_dir(
+    job_dir: &Path,
+    grace_ms: u64,
+) -> Result<(JobLifecycleState, Option<JobExit>), String> {
+    let meta = read_json::<JobMeta>(&job_dir.join(META_FILE))
+        .ok_or_else(|| format!("missing metadata in {}", job_dir.display()))?;
+
+    let (state, exit, _) = inspect_job_state(job_dir, &meta);
+    if state != JobLifecycleState::Running {
+        return Ok((state, exit));
+    }
+
+    let capped_grace = grace_ms.min(MAX_STOP_GRACE_MS);
+    if capped_grace > 0 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let _ = tx.send(res);
+        })
+        .ok();
+        if let Some(ref mut w) = watcher {
+            use notify::{RecursiveMode, Watcher};
+            let _ = w.watch(job_dir, RecursiveMode::NonRecursive);
+        }
+
+        let _ = send_graceful_terminate(&meta);
+        let deadline = Instant::now() + Duration::from_millis(capped_grace);
+        loop {
+            let (cur_state, cur_exit, _) = inspect_job_state(job_dir, &meta);
+            if cur_state != JobLifecycleState::Running {
+                return Ok((cur_state, cur_exit));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
+        }
+    }
+
+    let _ = send_force_kill(&meta);
+    #[cfg(unix)]
+    let kill_sig = Some(libc::SIGKILL);
+    #[cfg(not(unix))]
+    let kill_sig = None;
+    let exit = record_killed_exit_if_missing(job_dir, kill_sig);
+    Ok((JobLifecycleState::Killed, Some(exit)))
+}
+
+// ===== Programmatic Cleanup APIs =====
+
+/// Stop all running `__bg` jobs for `session_id` within the default state directory.
+/// Safe no-op if the session has no running jobs. Returns the number of running jobs stopped.
+pub fn clean_session(session_id: &str) -> usize {
+    clean_session_in(&crate::paths::state_dir(), session_id, CLEAN_TOTAL_GRACE_MS)
+}
+
+/// Stop all running `__bg` jobs for `session_id` under `base_state_dir` within `grace_ms`
+/// total budget, then remove the session's runtime job directory. Returns the count stopped.
+pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) -> usize {
+    let session_dir = bg_session_dir(base_state_dir, session_id);
+    if !session_dir.exists() {
+        return 0;
+    }
+
+    let mut running_jobs: Vec<(PathBuf, JobMeta)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&session_dir) {
+        for entry in entries.flatten() {
+            let job_dir = entry.path();
+            if !job_dir.is_dir() {
+                continue;
+            }
+            if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
+                let (state, _, _) = inspect_job_state(&job_dir, &meta);
+                if state == JobLifecycleState::Running {
+                    running_jobs.push((job_dir, meta));
+                }
+            }
+        }
+    }
+
+    let stopped_count = running_jobs.len();
+    if stopped_count > 0 {
+        let capped_grace = grace_ms.min(MAX_STOP_GRACE_MS);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let _ = tx.send(res);
+        })
+        .ok();
+        if let Some(ref mut w) = watcher {
+            use notify::{RecursiveMode, Watcher};
+            for (job_dir, _) in &running_jobs {
+                let _ = w.watch(job_dir, RecursiveMode::NonRecursive);
+            }
+        }
+
+        if capped_grace > 0 {
+            for (_, meta) in &running_jobs {
+                let _ = send_graceful_terminate(meta);
+            }
+            let deadline = Instant::now() + Duration::from_millis(capped_grace);
+            loop {
+                let any_alive = running_jobs.iter().any(|(dir, meta)| {
+                    inspect_job_state(dir, meta).0 == JobLifecycleState::Running
+                });
+                if !any_alive {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
+            }
+        }
+
+        #[cfg(unix)]
+        let kill_sig = Some(libc::SIGKILL);
+        #[cfg(not(unix))]
+        let kill_sig = None;
+        for (job_dir, meta) in &running_jobs {
+            if inspect_job_state(job_dir, meta).0 == JobLifecycleState::Running {
+                let _ = send_force_kill(meta);
+                let _ = record_killed_exit_if_missing(job_dir, kill_sig);
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&session_dir);
+    stopped_count
+}
+
+// ===== Cursor preToolUse Shell Denial =====
+
+/// Inspect Cursor's `preToolUse` `Shell` `tool_input` and return a denial reason if it
+/// attempts either:
+/// - Cursor's native `BackgroundShell` (`timeout` omitted, `null`, or `<= 0`), or
+/// - a foreground `Shell` command with an unawaited background escape (`&`, `disown`, etc.).
+///
+/// Returns `None` for normal synchronous foreground commands (including fork-join scripts
+/// guarded by `wait` / `kill` / `trap ... EXIT`).
+pub fn pre_tool_use_shell_denial(
+    tool_input: &serde_json::Value,
+    program_name: &str,
+) -> Option<String> {
+    let timeout = tool_input
+        .get("timeout")
+        .and_then(serde_json::Value::as_f64);
+    let is_native_bg = timeout.is_none_or(|t| !t.is_finite() || t <= 0.0);
+    let is_unawaited_escape = !is_native_bg
+        && tool_input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::shell_safety::has_unawaited_background_escape);
+
+    if !is_native_bg && !is_unawaited_escape {
+        return None;
+    }
+
+    let kind_desc = if is_native_bg {
+        "Cursor's native background Shell mode (omitted or non-positive timeout)"
+    } else {
+        "a foreground Shell command containing an unawaited background launch (`&` / `disown` without `wait` or teardown)"
+    };
+
+    Some(format!(
+        "Blocked {kind_desc} because unawaited background shells in Cursor leak open file descriptors (`fd 3`/`fd 4`), stall foreground execution, and trigger unmanaged post-turn background-completion wake-ups. \
+Per the user's configured workflow rules, using `{program_name} __bg` is the standard supported path (not a workaround): \
+(1) For task-attached background commands needed during this turn, launch them in a normal foreground Shell call (with a positive `timeout`) via `{program_name} __bg start -- <command>`, then inspect or await them with `{program_name} __bg status <job_id>`, `{program_name} __bg wait <job_id> [--until <regex>]`, `{program_name} __bg stop <job_id>`, or `{program_name} __bg kill <job_id>` (all `__bg` jobs are automatically cleaned up when the turn ends). \
+(2) For finite parallel work, run synchronously in the foreground (e.g. `cmd1 & cmd2 & wait`). \
+(3) Do NOT place independent persistent user services (such as dev servers expected to outlive this turn) into `__bg`; ask the user via AskHuman to run persistent services in their own terminal."
+    ))
+}
+
+// ===== B1+ Post-End Wakeup Guardrail =====
+
+/// Record that Cursor session `session_id` has ended its current turn (`Stop`), capturing
+/// the byte length of `transcript_path` at turn end when available.
+pub fn mark_session_ended_with_transcript(
+    session_id: &str,
+    turn_id: Option<&str>,
+    transcript_path: Option<&Path>,
+) {
+    mark_session_ended_with_transcript_in(
+        &crate::paths::state_dir(),
+        session_id,
+        turn_id,
+        transcript_path,
+    );
+}
+
+/// Testable helper for [`mark_session_ended_with_transcript`] without a transcript path.
+#[cfg(test)]
+pub fn mark_session_ended_in(base_state_dir: &Path, session_id: &str, turn_id: Option<&str>) {
+    mark_session_ended_with_transcript_in(base_state_dir, session_id, turn_id, None);
+}
+
+/// Testable helper for [`mark_session_ended_with_transcript`] rooted at `base_state_dir`.
+pub fn mark_session_ended_with_transcript_in(
+    base_state_dir: &Path,
+    session_id: &str,
+    turn_id: Option<&str>,
+    transcript_path: Option<&Path>,
+) {
+    let transcript_len_at_end =
+        transcript_path.and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()));
+    let molten_prompt_key_at_end =
+        crate::cursor_desktop::molten_rpc::read_session_latest_prompt_key(session_id);
+    let marker = EndedSessionMarker {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.map(str::to_string),
+        ended_at_ms: now_ms(),
+        transcript_len_at_end,
+        molten_prompt_key_at_end,
+    };
+    let path = ended_marker_path(base_state_dir, session_id);
+    let _ = atomic_write_json(&path, &marker);
+}
+
+/// Clear the post-end wakeup marker for `session_id` (called on `beforeSubmitPrompt` / `TurnStart`).
+pub fn clear_session_ended(session_id: &str) {
+    clear_session_ended_in(&crate::paths::state_dir(), session_id);
+}
+
+/// Testable helper for [`clear_session_ended`] rooted at `base_state_dir`.
+pub fn clear_session_ended_in(base_state_dir: &Path, session_id: &str) {
+    let path = ended_marker_path(base_state_dir, session_id);
+    let _ = std::fs::remove_file(path);
+}
+
+/// Testable helper checking whether `session_id` currently has a non-expired post-end marker.
+#[cfg(test)]
+pub fn is_session_ended_in(base_state_dir: &Path, session_id: &str) -> bool {
+    let path = ended_marker_path(base_state_dir, session_id);
+    let Some(marker) = read_json::<EndedSessionMarker>(&path) else {
+        return false;
+    };
+    if now_ms().saturating_sub(marker.ended_at_ms) > POST_END_MARKER_TTL_MS {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    true
+}
+
+/// Returns `true` if `text` matches Cursor's synthetic background-completion / subagent-completion
+/// wakeup user prompts (after stripping `<timestamp>` and `<user_query>` wrappers if present).
+pub fn is_synthetic_cursor_wakeup_prompt(text: &str) -> bool {
+    let candidates = [text, &strip_cursor_wrappers(text)];
+    candidates.iter().any(|s| {
+        s.contains(
+            "Briefly inform the user about the task result and perform any follow-up actions",
+        ) || s.contains(
+            "Perform any necessary follow-up actions in response to the subagent completion above.",
+        ) || s.contains("<background_task_completion")
+            || s.contains("<background_shell_completion")
+            || s.contains("<background-shell-completed")
+            || s.contains("<subagent_completion")
+            || s.contains("<task_notification")
+    })
+}
+
+/// Decide whether an incoming Cursor tool call or AskHuman MCP call belongs to a post-end
+/// synthetic wakeup turn that must be blocked. Fails open (`false`) if the session is not
+/// marked ended, if the marker expired, or if a real human prompt was appended after turn end.
+pub fn should_block_post_end_wakeup(session_id: &str, transcript_path: Option<&Path>) -> bool {
+    should_block_post_end_wakeup_in(&crate::paths::state_dir(), session_id, transcript_path)
+}
+
+/// Testable helper for [`should_block_post_end_wakeup`] rooted at `base_state_dir`.
+pub fn should_block_post_end_wakeup_in(
+    base_state_dir: &Path,
+    session_id: &str,
+    transcript_path: Option<&Path>,
+) -> bool {
+    let path = ended_marker_path(base_state_dir, session_id);
+    let Some(marker) = read_json::<EndedSessionMarker>(&path) else {
+        return false;
+    };
+    if now_ms().saturating_sub(marker.ended_at_ms) > POST_END_MARKER_TTL_MS {
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+
+    // For Cursor 3.33+ (`agent-host-daemon`), `sessions/<sid>/session.sqlite` is checkpointed
+    // synchronously inside the daemon, whereas Molten's `engine.cjs` flushes `<sid>.jsonl`
+    // asynchronously *after* `Stop` returns. Inspect `session.sqlite` first when present so a
+    // post-`Stop` `.jsonl` flush of the just-ended turn cannot look like a new human message.
+    if let Some(user_prompts) = crate::cursor_desktop::molten_rpc::read_session_user_prompts_after(
+        session_id,
+        marker.molten_prompt_key_at_end.as_deref(),
+    ) {
+        if marker.molten_prompt_key_at_end.is_some() {
+            let mut saw_real_human = false;
+            for raw_user in user_prompts {
+                if is_synthetic_cursor_wakeup_prompt(&raw_user) {
+                    saw_real_human = false;
+                } else if is_real_human_user_prompt(&raw_user) {
+                    saw_real_human = true;
+                }
+            }
+            if saw_real_human {
+                clear_session_ended_in(base_state_dir, session_id);
+                return false;
+            }
+            return true;
+        } else if let Some(last_user) = user_prompts.last() {
+            return is_synthetic_cursor_wakeup_prompt(last_user);
+        } else {
+            return true;
+        }
+    }
+
+    match (marker.transcript_len_at_end, transcript_path) {
+        (Some(end_len), Some(tpath)) => {
+            let Ok(mut file) = File::open(tpath) else {
+                return true;
+            };
+            let Ok(meta) = file.metadata() else {
+                return true;
+            };
+            let file_len = meta.len();
+            if file_len < end_len {
+                // Transcript was replaced or truncated; fail open and clear stale marker.
+                clear_session_ended_in(base_state_dir, session_id);
+                return false;
+            }
+            if file_len == end_len {
+                // Nothing appended since turn end: either synthetic wakeup hasn't flushed yet
+                // or no new human prompt was submitted.
+                return true;
+            }
+            let scan_start = end_len.max(file_len.saturating_sub(TRANSCRIPT_TAIL_BYTES as u64));
+            let bytes = read_range(&mut file, scan_start, file_len);
+            let mut text = lossy_utf8_trimmed_boundary(&bytes, scan_start > end_len);
+            if scan_start > end_len {
+                if let Some(nl) = text.find('\n') {
+                    text = text[nl + 1..].to_string();
+                } else {
+                    return true;
+                }
+            }
+            let mut saw_real_human = false;
+            for line in text.lines() {
+                if let Some(raw_user) = extract_cursor_user_line(line) {
+                    if is_synthetic_cursor_wakeup_prompt(&raw_user) {
+                        saw_real_human = false;
+                    } else if is_real_human_user_prompt(&raw_user) {
+                        saw_real_human = true;
+                    }
+                }
+            }
+            if saw_real_human {
+                clear_session_ended_in(base_state_dir, session_id);
+                false
+            } else {
+                true
+            }
+        }
+        (None, Some(tpath)) => {
+            if let Some(last_user) = read_last_cursor_user_line(tpath) {
+                is_synthetic_cursor_wakeup_prompt(&last_user)
+            } else {
+                true
+            }
+        }
+        (_, None) => true,
+    }
+}
+
+/// Denial reason returned by Cursor `preToolUse` when blocking a post-end wakeup tool call.
+pub fn post_end_pre_tool_denial_reason() -> String {
+    format!(
+        "This turn already completed and handed control back to the user; this wake-up came from a post-turn background or subagent completion without a new user prompt. \
+Stop immediately without running tools or performing follow-up actions, append {} on a new final line, and wait for the user's next message.",
+        crate::prompts::USER_CONFIRMED_END_TURN_MARKER
+    )
+}
+
+/// Silent receipt returned to AskHuman MCP calls (`ask` / `whats_next`) during a post-end wakeup.
+pub fn post_end_askhuman_silent_receipt() -> String {
+    format!(
+        "[cursor_away_report_saved] This turn already ended and handed control back to the user. \
+This wake-up came from a post-turn background completion without a new user prompt, so AskHuman did not interrupt the user. \
+Stop immediately, append {} on a new final line, and wait for the user's next real prompt.",
+        crate::prompts::USER_CONFIRMED_END_TURN_MARKER
+    )
+}
+
+// ===== Cursor Transcript Parsing Helpers =====
+
+fn strip_paired_tag(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut s = input.to_string();
+    while let Some(start) = s.find(&open) {
+        if let Some(rel) = s[start + open.len()..].find(&close) {
+            let end = start + open.len() + rel + close.len();
+            s.replace_range(start..end, "");
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn extract_tag_inner(input: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = input.find(&open)?;
+    let rest = &input[start + open.len()..];
+    let rel_end = rest.find(&close)?;
+    Some(rest[..rel_end].to_string())
+}
+
+fn strip_cursor_wrappers(text: &str) -> String {
+    let without_ts = strip_paired_tag(text, "timestamp");
+    let trimmed = without_ts.trim();
+    if let Some(inner) = extract_tag_inner(trimmed, "user_query") {
+        inner.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_real_human_user_prompt(raw: &str) -> bool {
+    let without_ts = strip_paired_tag(raw, "timestamp");
+    let trimmed = without_ts.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(inner) = extract_tag_inner(trimmed, "user_query") {
+        return !inner.trim().is_empty();
+    }
+    !(trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<user_info>")
+        || trimmed.starts_with("<git_status>")
+        || trimmed.starts_with("<INSTRUCTIONS>")
+        || trimmed.starts_with("<system>")
+        || trimmed.starts_with("<system-reminder>")
+        || trimmed.starts_with("<agent_skills>")
+        || trimmed.starts_with("<available_skills>")
+        || trimmed.starts_with("<available_subagent_types>")
+        || trimmed.starts_with("<agent_transcripts>")
+        || trimmed.starts_with("<mcp_")
+        || trimmed.starts_with("<functions>"))
+}
+
+fn extract_cursor_user_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let role = v
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            v.pointer("/message/role")
+                .and_then(serde_json::Value::as_str)
+        })
+        .or_else(|| v.get("type").and_then(serde_json::Value::as_str))?;
+    if role != "user" && role != "human" {
+        return None;
+    }
+    let content = v.pointer("/message/content").or_else(|| v.get("content"))?;
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let arr = content.as_array()?;
+    let mut parts = Vec::new();
+    for item in arr {
+        let item_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("text");
+        if matches!(item_type, "text" | "input_text") {
+            if let Some(t) = item.get("text").and_then(serde_json::Value::as_str) {
+                if !t.trim().is_empty() {
+                    parts.push(t);
+                }
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+fn read_last_cursor_user_line(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let scan_start = file_len.saturating_sub(TRANSCRIPT_TAIL_BYTES as u64);
+    let bytes = read_range(&mut file, scan_start, file_len);
+    let mut text = lossy_utf8_trimmed_boundary(&bytes, scan_start > 0);
+    if scan_start > 0 {
+        let nl = text.find('\n')?;
+        text = text[nl + 1..].to_string();
+    }
+    let mut last_user = None;
+    for line in text.lines() {
+        if let Some(user_text) = extract_cursor_user_line(line) {
+            last_user = Some(user_text);
+        }
+    }
+    last_user
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    #[test]
+    fn pre_tool_use_shell_denial_handles_native_bg_and_unawaited_escapes() {
+        // Native Cursor BackgroundShell omits `timeout`.
+        let native_bg = json!({"command": "cargo test", "cwd": "/tmp"});
+        let reason = pre_tool_use_shell_denial(&native_bg, "AskHuman")
+            .expect("native background shell must be denied");
+        assert!(reason.contains("AskHuman __bg start"));
+
+        // Normal synchronous foreground command.
+        let fg_sync = json!({"command": "cargo test 2>&1", "cwd": "/tmp", "timeout": 30000});
+        assert_eq!(pre_tool_use_shell_denial(&fg_sync, "AskHuman"), None);
+
+        // Foreground fork-join with `wait` barrier.
+        let fg_fork_join = json!({
+            "command": "make a & make b & wait",
+            "cwd": "/tmp",
+            "timeout": 30000
+        });
+        assert_eq!(pre_tool_use_shell_denial(&fg_fork_join, "AskHuman"), None);
+
+        // Foreground shell with unawaited background escape.
+        let fg_escape = json!({
+            "command": "(swift test > /tmp/a.log 2>&1) & sleep 2; echo started",
+            "cwd": "/tmp",
+            "timeout": 5000
+        });
+        let escape_reason = pre_tool_use_shell_denial(&fg_escape, "AskHuman")
+            .expect("foreground unawaited escape must be denied");
+        assert!(escape_reason.contains("AskHuman __bg start"));
+    }
+
+    #[test]
+    fn incremental_cursor_tail_all_and_until_matching_work() {
+        let dir = TempDir::new().unwrap();
+        let job_dir = bg_job_dir(dir.path(), "sess-1", "bg-12345678");
+        ensure_private_dir(&job_dir).unwrap();
+
+        let meta = JobMeta {
+            job_id: "bg-12345678".to_string(),
+            session_id: "sess-1".to_string(),
+            label: Some("server".to_string()),
+            command: "echo boot".to_string(),
+            cwd: "/tmp".to_string(),
+            pid: 999_999,
+            pgid: 999_999,
+            process_start_sig: String::new(),
+            started_at_ms: 1000,
+        };
+        atomic_write_json(&job_dir.join(META_FILE), &meta).unwrap();
+
+        let out_path = job_dir.join(OUTPUT_FILE);
+        std::fs::write(&out_path, "line1\nline2\n").unwrap();
+
+        // First incremental read gets all existing output and advances cursor.
+        let first = read_job_output(&job_dir, OutputReadMode::Incremental);
+        assert_eq!(first.text, "line1\nline2\n");
+        assert_eq!(read_cursor_offset(&job_dir), 12);
+
+        // Second incremental read with no new writes returns empty.
+        let empty = read_job_output(&job_dir, OutputReadMode::Incremental);
+        assert!(empty.text.is_empty());
+
+        // Append new line; `--until` regex matches only unread output.
+        let mut f = OpenOptions::new().append(true).open(&out_path).unwrap();
+        writeln!(f, "READY on port 8080").unwrap();
+        drop(f);
+
+        let re = Regex::new(r"READY on port \d+").unwrap();
+        assert!(unread_output_matches_regex(&job_dir, &re));
+
+        // `--tail 2` and `--all` do not clobber the unread cursor.
+        let tail2 = read_job_output(&job_dir, OutputReadMode::Tail(2));
+        assert_eq!(tail2.text, "line2\nREADY on port 8080");
+        assert_eq!(read_cursor_offset(&job_dir), 12);
+
+        let all = read_job_output(&job_dir, OutputReadMode::All);
+        assert_eq!(all.text, "line1\nline2\nREADY on port 8080\n");
+        assert_eq!(read_cursor_offset(&job_dir), 12);
+
+        // Subsequent incremental read picks up only the newly appended line.
+        let next = read_job_output(&job_dir, OutputReadMode::Incremental);
+        assert_eq!(next.text, "READY on port 8080\n");
+        assert_eq!(read_cursor_offset(&job_dir), 31);
+    }
+
+    #[test]
+    fn incremental_read_truncates_oversized_burst_from_tail() {
+        let dir = TempDir::new().unwrap();
+        let job_dir = bg_job_dir(dir.path(), "sess-big", "bg-abcdef01");
+        ensure_private_dir(&job_dir).unwrap();
+
+        let total = MAX_INCREMENTAL_BYTES + 256;
+        let payload = "x".repeat(total);
+        std::fs::write(job_dir.join(OUTPUT_FILE), &payload).unwrap();
+
+        let res = read_job_output(&job_dir, OutputReadMode::Incremental);
+        assert_eq!(res.omitted_bytes, 256);
+        assert_eq!(res.text.len(), MAX_INCREMENTAL_BYTES);
+        assert_eq!(read_cursor_offset(&job_dir), total as u64);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_signature_mismatch_prevents_signaling_unrelated_process() {
+        // Spawn a real sleep process, then record a mismatched `process_start_sig` in meta.json.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+
+        let meta = JobMeta {
+            job_id: "bg-mismatch".to_string(),
+            session_id: "sess-sig".to_string(),
+            label: None,
+            command: "sleep 30".to_string(),
+            cwd: "/tmp".to_string(),
+            pid,
+            pgid: pid,
+            process_start_sig: "Thu Jan  1 00:00:00 1970".to_string(),
+            started_at_ms: 1000,
+        };
+
+        assert!(!is_process_alive_with_sig(pid, &meta.process_start_sig));
+        assert!(!send_graceful_terminate(&meta));
+        assert!(!send_force_kill(&meta));
+
+        // Child must still be running because signature verification refused to signal it.
+        assert!(child.try_wait().unwrap().is_none());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_session_in_stops_running_process_group_and_cleans_dir() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = TempDir::new().unwrap();
+        let session_id = "sess-clean-1";
+        let job_dir = bg_job_dir(dir.path(), session_id, "bg-11223344");
+        ensure_private_dir(&job_dir).unwrap();
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        let sig = process_start_signature(pid);
+
+        let meta = JobMeta {
+            job_id: "bg-11223344".to_string(),
+            session_id: session_id.to_string(),
+            label: Some("sleeper".to_string()),
+            command: "sleep 30".to_string(),
+            cwd: "/tmp".to_string(),
+            pid,
+            pgid: pid,
+            process_start_sig: sig.clone(),
+            started_at_ms: now_ms(),
+        };
+        atomic_write_json(&job_dir.join(META_FILE), &meta).unwrap();
+        assert!(is_process_alive_with_sig(pid, &sig));
+
+        let stopped = clean_session_in(dir.path(), session_id, 500);
+        assert_eq!(stopped, 1);
+        assert!(!bg_session_dir(dir.path(), session_id).exists());
+
+        // Reap our direct Child handle in this test process and confirm it was signaled.
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+    }
+
+    #[test]
+    fn post_end_wakeup_guardrail_blocks_synthetic_and_unflushed_but_allows_real_human() {
+        let dir = TempDir::new().unwrap();
+        let sid = "cursor-sess-1";
+        let transcript = dir.path().join("transcript.jsonl");
+
+        // Turn 1 transcript ends with a real user prompt and assistant response.
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon</timestamp>\n<user_query>帮我跑一下测试</user_query>"}]}}"#,
+                "\n",
+                r#"{"role":"assistant","message":{"content":[{"type":"text","text":"已完成。"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        mark_session_ended_with_transcript_in(dir.path(), sid, Some("turn-1"), Some(&transcript));
+        assert!(is_session_ended_in(dir.path(), sid));
+
+        // Case 1: No new lines appended since turn end -> still blocks (cannot mistake Turn 1 prompt for Turn 2).
+        assert!(should_block_post_end_wakeup_in(
+            dir.path(),
+            sid,
+            Some(&transcript)
+        ));
+
+        // Case 2: Synthetic background-completion wakeup appended -> blocks.
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            f,
+            r#"{{"role":"user","message":{{"content":[{{"type":"text","text":"<background_shell_completion id=\"1\" />\nBriefly inform the user about the task result and perform any follow-up actions."}}]}}}}"#
+        )
+        .unwrap();
+        drop(f);
+        assert!(should_block_post_end_wakeup_in(
+            dir.path(),
+            sid,
+            Some(&transcript)
+        ));
+        assert!(is_session_ended_in(dir.path(), sid));
+
+        // Also verify subagent synthetic prompt matcher.
+        assert!(is_synthetic_cursor_wakeup_prompt(
+            "<subagent_completion/>\nPerform any necessary follow-up actions in response to the subagent completion above."
+        ));
+
+        // Case 3: A real human sends a new prompt -> auto-clears marker and fails open (returns false).
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            f,
+            r#"{{"role":"user","message":{{"content":[{{"type":"text","text":"<timestamp>Mon</timestamp>\n<user_query>现在帮我改另一个文件</user_query>"}}]}}}}"#
+        )
+        .unwrap();
+        drop(f);
+        assert!(!should_block_post_end_wakeup_in(
+            dir.path(),
+            sid,
+            Some(&transcript)
+        ));
+        assert!(!is_session_ended_in(dir.path(), sid));
+
+        // Manual clear works idempotently too.
+        mark_session_ended_in(dir.path(), sid, None);
+        assert!(is_session_ended_in(dir.path(), sid));
+        assert!(should_block_post_end_wakeup_in(dir.path(), sid, None));
+        clear_session_ended_in(dir.path(), sid);
+        assert!(!is_session_ended_in(dir.path(), sid));
+        assert!(!should_block_post_end_wakeup_in(dir.path(), sid, None));
+    }
+
+    #[test]
+    fn post_end_wakeup_guard_uses_molten_session_sqlite_without_false_open_on_delayed_jsonl_flush()
+    {
+        use sha2::{Digest, Sha256};
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let cursor_root = tempfile::tempdir().unwrap();
+        let sid = "molten-post-end-sqlite-1";
+        let session_dir = cursor_root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(sid);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let db_path = session_dir.join("session.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .unwrap();
+
+        let insert_prompt = |seq: u32, payload: serde_json::Value| {
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            let digest = Sha256::digest(&bytes);
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("agentKv:blob:{hex}"), bytes],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("agentHost:prompt:{seq:012}"), digest.as_slice()],
+            )
+            .unwrap();
+        };
+
+        insert_prompt(
+            0,
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "<user_query>Original Turn 1 human prompt</user_query>"}]
+            }),
+        );
+        insert_prompt(
+            1,
+            serde_json::json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Done.\n\n[user_confirmed_end_turn]"}]
+            }),
+        );
+
+        let delayed_jsonl = state_dir.path().join("delayed-molten.jsonl");
+
+        crate::paths::with_agent_root(crate::agents::AgentKind::Cursor, cursor_root.path(), || {
+            // Turn 1 Stop runs BEFORE Molten's `engine.cjs` writes `delayed-molten.jsonl`.
+            mark_session_ended_with_transcript_in(state_dir.path(), sid, Some("turn-1"), None);
+
+            // 350ms later, `engine.cjs` flushes Turn 1's `.jsonl` (containing Turn 1's real human prompt).
+            std::fs::write(
+                &delayed_jsonl,
+                r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Original Turn 1 human prompt</user_query>"}]}}"#,
+            )
+            .unwrap();
+
+            // A synthetic post-end background wakeup arrives: must still be blocked because
+            // `session.sqlite` has no new human prompt after `agentHost:prompt:000000000001`.
+            insert_prompt(
+                2,
+                serde_json::json!({
+                    "role": "user",
+                    "content": [{"type": "text", "text": "<background-shell-completed>done</background-shell-completed>\nBriefly inform the user about the task result and perform any follow-up actions"}]
+                }),
+            );
+            assert!(should_block_post_end_wakeup_in(
+                state_dir.path(),
+                sid,
+                Some(&delayed_jsonl)
+            ));
+
+            // Once a real Turn 2 human prompt is committed to `session.sqlite`, it fails open and clears.
+            insert_prompt(
+                3,
+                serde_json::json!({
+                    "role": "user",
+                    "content": [{"type": "text", "text": "<user_query>Real Turn 2 human task</user_query>"}]
+                }),
+            );
+            assert!(!should_block_post_end_wakeup_in(
+                state_dir.path(),
+                sid,
+                Some(&delayed_jsonl)
+            ));
+            assert!(!is_session_ended_in(state_dir.path(), sid));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_extra_fds_prevents_cursor_zshstate_pipe_inheritance_hang() {
+        use std::io::Read;
+        use std::os::unix::io::FromRawFd;
+        use std::os::unix::process::CommandExt;
+
+        // Simulate Cursor ZshState's open extra pipes (e.g. fd 3 and fd 4 without FD_CLOEXEC).
+        let mut pipe_a = [0i32; 2];
+        let mut pipe_b = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_a.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { libc::pipe(pipe_b.as_mut_ptr()) }, 0);
+        for &wfd in &[pipe_a[1], pipe_b[1]] {
+            let flags = unsafe { libc::fcntl(wfd, libc::F_GETFD) };
+            assert!(flags >= 0);
+            assert_eq!(
+                unsafe { libc::fcntl(wfd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+                0
+            );
+        }
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let inherited_fds = collect_inherited_fds_from_3();
+        assert!(inherited_fds.contains(&pipe_a[1]));
+        assert!(inherited_fds.contains(&pipe_b[1]));
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                for &fd in &inherited_fds {
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn detached child");
+
+        // Close the write ends in the parent; if the child closed inherited fd >= 3, both
+        // read ends must hit EOF immediately even while `sleep 30` is still alive.
+        unsafe {
+            libc::close(pipe_a[1]);
+            libc::close(pipe_b[1]);
+        }
+        let mut read_a = unsafe { File::from_raw_fd(pipe_a[0]) };
+        let mut read_b = unsafe { File::from_raw_fd(pipe_b[0]) };
+        let start = Instant::now();
+        let mut buf = Vec::new();
+        assert_eq!(read_a.read_to_end(&mut buf).unwrap(), 0);
+        assert_eq!(read_b.read_to_end(&mut buf).unwrap(), 0);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "pipe read blocked despite close_extra_fds_from(3)"
+        );
+
+        // Background child is still alive until explicitly killed.
+        assert!(child.try_wait().unwrap().is_none());
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_start_signature_is_ascii_invariant_under_non_english_locale() {
+        let sig = process_start_signature(std::process::id());
+        assert!(
+            !sig.is_empty(),
+            "current process must produce a start signature"
+        );
+        assert!(
+            sig.is_ascii(),
+            "process_start_signature must stay ASCII regardless of host LANG/LC_ALL, got: {sig}"
+        );
+    }
+}

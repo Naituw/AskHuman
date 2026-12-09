@@ -1622,6 +1622,7 @@ export default {
         trackingNotConfigured: "Cursor 的生命周期追踪未配置",
         appNotRunning: "未检测到运行中的 Cursor",
         multipleApps: "检测到多个 Cursor 进程",
+        inspectorDisabled: "当前 Cursor 版本已禁用临时 Inspector 挂载",
         cliNotDetected: "未检测到 Cursor CLI",
         cliIntegrationNotConfigured: "CLI 的 AskHuman 集成未配置",
         cliTrackingDisabled: "CLI 的生命周期追踪未启用",

@@ -1738,13 +1738,20 @@ fn assemble_command(
             .map_err(anyhow::Error::msg)?;
         command.env(LAUNCH_ID_ENV, &record.id);
     }
-    command.args(agent_args(
+    let mut args = agent_args(
         record.kind,
         record.permission,
         &record.launch_mode,
         &record.choice(),
         &task_with_attachments(&record.task, &record.files, &record.warnings),
-    ));
+    );
+    if record.kind == AgentKind::Cursor
+        && record.permission == LaunchPermission::Yolo
+        && args.first().map(String::as_str) == Some("--yolo")
+    {
+        args[0] = cursor_effective_yolo_flag(&record.executable).into();
+    }
+    command.args(args);
     Ok(command)
 }
 
@@ -2485,6 +2492,33 @@ fn yolo_flag(kind: AgentKind) -> &'static str {
     }
 }
 
+fn select_cursor_yolo_flag_from_help(help_text: Option<&str>) -> &'static str {
+    match help_text {
+        Some(text) if text.contains("--always-approve") && !text.contains("--yolo") => {
+            "--always-approve"
+        }
+        _ => "--yolo",
+    }
+}
+
+/// Cursor 3.33+ (`grokBuildBrand`) may symlink `cursor-agent` to `Grok Build TUI` (`agent-host`),
+/// whose auto-approve flag is `--always-approve` rather than `--yolo`. Cache the `--help` probe
+/// per executable path so repeated launches do not re-probe.
+fn cursor_effective_yolo_flag(executable: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    if let Some(&cached) = cache.lock().unwrap().get(executable) {
+        return cached;
+    }
+    let help = probe_help(executable, &["--help"]);
+    let flag = select_cursor_yolo_flag_from_help(help.as_deref());
+    cache.lock().unwrap().insert(executable.to_string(), flag);
+    flag
+}
+
 /// `<executable> --version` parsed as `major.minor[.patch]` (Pi prints `pi 0.82.0`, Codex
 /// `codex-cli 0.163.0`).
 fn detect_version(executable: &str) -> Option<(u64, u64, u64)> {
@@ -2769,6 +2803,17 @@ mod tests {
         assert_eq!(launchable.len(), AgentKind::ALL.len());
         // Starting a task does not make a fork possible, on either route.
         let fork = fork_readiness_uncached(AgentKind::Antigravity);
+        assert_eq!(
+            select_cursor_yolo_flag_from_help(Some("Options:\n  --yolo  Auto approve")),
+            "--yolo"
+        );
+        assert_eq!(
+            select_cursor_yolo_flag_from_help(Some(
+                "Grok Build TUI\nOptions:\n  --always-approve  Auto-approve all tool executions"
+            )),
+            "--always-approve"
+        );
+        assert_eq!(select_cursor_yolo_flag_from_help(None), "--yolo");
         assert!(!fork.ready);
         assert!(fork
             .diagnostics

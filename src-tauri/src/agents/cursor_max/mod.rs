@@ -106,11 +106,19 @@ pub struct Inputs {
     pub cli: Option<CliState>,
 }
 
-/// Reads the inputs from Cursor's local files (read-only).
+/// Reads the inputs from Cursor's local files and active Molten `agent-host-daemon` (read-only).
 pub fn load_inputs() -> Inputs {
-    let catalog =
+    let vscdb_catalog =
         crate::agents::cursor_vscdb::item_value(catalog::STORE_KEY, catalog::MAX_DOCUMENT_BYTES)
             .and_then(|text| catalog::parse(&text));
+    let catalog = if crate::cursor_desktop::molten_rpc::is_available_blocking() {
+        crate::cursor_desktop::molten_rpc::load_molten_max_catalog(
+            vscdb_catalog.as_ref().and_then(|c| c.token_based),
+        )
+        .or(vscdb_catalog)
+    } else {
+        vscdb_catalog
+    };
     let cli = cli_config::config_path().and_then(|path| cli_config::read_state_at(&path));
     Inputs { catalog, cli }
 }

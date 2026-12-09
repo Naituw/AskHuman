@@ -635,10 +635,22 @@ impl Backend for Live {
             return Some(reason);
         }
         #[cfg(target_os = "macos")]
-        return desktop_reason(super::launch::DesktopFacts {
-            processes: super::runtime::process_count().await.ok(),
-            ..facts
-        });
+        {
+            let processes = super::runtime::process_count().await.ok();
+            let (inspector_available, molten_daemon_available) = if processes == Some(1) {
+                let inspector = super::launch::single_process_inspector_available();
+                let molten = !inspector && super::molten_rpc::is_available_blocking();
+                (inspector, molten)
+            } else {
+                (true, false)
+            };
+            desktop_reason(super::launch::DesktopFacts {
+                processes,
+                inspector_available,
+                molten_daemon_available,
+                ..facts
+            })
+        }
         #[cfg(not(target_os = "macos"))]
         None
     }

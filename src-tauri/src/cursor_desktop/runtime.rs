@@ -131,6 +131,11 @@ async fn message_manifest() -> Result<Manifest> {
 }
 
 pub(super) async fn send_message(session_id: &str, id: &str, text: &str) -> super::MessageResult {
+    if !single_process_inspector_available().unwrap_or(true)
+        && super::molten_rpc::is_available_blocking()
+    {
+        return super::molten_rpc::send_message(session_id, id, text).await;
+    }
     let setup = message_manifest().await;
     let Ok(manifest) = setup else {
         return super::MessageResult::Rejected("nativeUnavailable".into());
@@ -173,6 +178,11 @@ async fn bridge_create(
 /// Creates a task in the Agents window and waits for its final answer (see `create::poll`).
 pub(super) async fn create(request: Value, deadline: Instant) -> super::create::Reply {
     use super::create::{poll, Reply};
+    if !single_process_inspector_available().unwrap_or(true)
+        && super::molten_rpc::is_available_blocking()
+    {
+        return super::molten_rpc::create(request, deadline).await;
+    }
     let manifest = match message_manifest().await {
         Ok(manifest) => manifest,
         Err(error) => {
@@ -202,8 +212,7 @@ pub(super) async fn process_count() -> Result<usize> {
     ))
 }
 
-/// [`process_count`] for a caller that is not async (the new-task form's status line).
-pub(super) fn process_count_blocking() -> Result<usize> {
+fn discover_blocking() -> Result<Vec<Process>> {
     let output = std::process::Command::new("/bin/ps")
         .args(["-axo", "pid=,uid=,lstart=,comm="])
         .output()
@@ -211,7 +220,48 @@ pub(super) fn process_count_blocking() -> Result<usize> {
     if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         bail!("Process inspection failed");
     }
-    Ok(processes_of(&String::from_utf8_lossy(&output.stdout)))
+    Ok(parse_processes(
+        &String::from_utf8_lossy(&output.stdout),
+        unsafe { libc::geteuid() },
+    ))
+}
+
+/// [`process_count`] for a caller that is not async (the new-task form's status line).
+pub(super) fn process_count_blocking() -> Result<usize> {
+    Ok(discover_blocking()?.len())
+}
+
+fn app_bundle_dir(executable: &Path) -> Option<&Path> {
+    executable
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+}
+
+fn app_package_json(executable: &Path) -> Option<PathBuf> {
+    let package = app_bundle_dir(executable)?.join("Contents/Resources/app/package.json");
+    package.is_file().then_some(package)
+}
+
+fn read_package_version(package: &Path) -> Option<String> {
+    let bytes = std::fs::read(package).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Return whether the single running Cursor Desktop process allows temporary Inspector attachment.
+pub(super) fn single_process_inspector_available() -> Option<bool> {
+    let processes = discover_blocking().ok()?;
+    if processes.len() != 1 {
+        return None;
+    }
+    let package = app_package_json(&processes[0].executable)?;
+    inspector_fuse_enabled(&package).ok()
 }
 
 fn scan_inspector_fuse(mut reader: impl Read) -> Result<bool> {
@@ -923,6 +973,58 @@ async fn reconcile(
     status.processes = processes.len();
     let mut all_active = !processes.is_empty();
     for process in processes {
+        if let Some(package) = app_package_json(&process.executable) {
+            if !inspector_fuse_enabled(&package).unwrap_or(false) {
+                if let Some(stale) = manifests.remove(&process.pid) {
+                    remove_manifest(&stale, false);
+                } else {
+                    let _ = std::fs::remove_file(manifest_path(process.pid));
+                }
+                let retry = retries.entry(process.pid).or_default();
+                let lifecycle =
+                    crate::integrations::agent_lifecycle::status(crate::agents::AgentKind::Cursor);
+                if lifecycle.enabled && lifecycle.installed && !lifecycle.outdated {
+                    *retry = Retry::default();
+                    if let Some(version) = read_package_version(&package) {
+                        if !status.cursor_versions.iter().any(|known| known == &version) {
+                            status.cursor_versions.push(version);
+                        }
+                    }
+                    status.windows.push(WindowStatus {
+                        pid: process.pid,
+                        id: 0,
+                        phase: "active".into(),
+                        surface: Some("molten".into()),
+                        suppressed: 0,
+                        verified: true,
+                        checks: 6,
+                        error: None,
+                        retention: Some(super::RetentionStatus {
+                            state: "notApplicable".into(),
+                            checks: 6,
+                            ..Default::default()
+                        }),
+                        stall: Some(super::StallStatus {
+                            state: "notApplicable".into(),
+                            timeout_ms: Some(0),
+                            ..Default::default()
+                        }),
+                        isolation: Some(super::IsolationStatus {
+                            state: "active".into(),
+                            error: None,
+                        }),
+                    });
+                } else {
+                    all_active = false;
+                    let err = anyhow::anyhow!(
+                        "Cursor disables temporary Inspector attachment; enable AskHuman's Cursor lifecycle hooks to use hook-backed protection"
+                    );
+                    retry.fail(&err);
+                    status.error = retry.error.clone();
+                }
+                continue;
+            }
+        }
         let manifest = manifests
             .entry(process.pid)
             .or_insert_with(|| new_manifest(process));

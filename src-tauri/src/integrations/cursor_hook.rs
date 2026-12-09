@@ -51,8 +51,15 @@ else
   command="$input"
 fi
 
-# 匹配 AskHuman 调用：兼顾行内任意位置 / 链式命令 / 引号包裹 / 绝对路径前缀
-if [ -n "$command" ] && printf '%s' "$command" \
+# Strip internal hidden AskHuman subcommands (such as AskHuman __bg) before matching
+# genuine AskHuman invocations so internal calls do not receive a 24h timeout.
+cleaned_command=""
+if [ -n "$command" ]; then
+  cleaned_command=$(printf '%s' "$command" | sed -E 's#(^|[[:space:];&|()`"'\''\\/])AskHuman([[:space:]"'\''\\]+)__[A-Za-z0-9_-]+#\1#g')
+fi
+
+# Match genuine AskHuman invocations across chained commands, quotes, and absolute paths.
+if [ -n "$cleaned_command" ] && printf '%s' "$cleaned_command" \
      | grep -Eq "(^|[[:space:];&|()\`\"'\\]|/)AskHuman([[:space:]]|$|[\"'\\])"; then
   output='{"updated_input": {"timeout": 86400000}}'
 else
@@ -70,7 +77,9 @@ try {
   $inputJson = [Console]::In.ReadToEnd()
   $data = $inputJson | ConvertFrom-Json
   $command = [string]$data.tool_input.command
-  if ($command -match '(^|[\s;&|()`"''\\/])AskHuman(?=\s|$|["''\\])') {
+  # Strip internal hidden AskHuman subcommands (e.g. AskHuman __bg) before matching.
+  $cleaned = $command -replace '(^|[\s;&|()`"''\\/])AskHuman[\s"''\\]+__[A-Za-z0-9_-]+', '$1'
+  if ($cleaned -match '(^|[\s;&|()`"''\\/])AskHuman(?=\s|$|["''\\])') {
     @{ updated_input = @{ timeout = 86400000 } } | ConvertTo-Json -Compress -Depth 10
   } else { '{}' }
 } catch { '{}' }
@@ -474,5 +483,81 @@ mod tests {
     fn script_targets_askhuman() {
         assert!(SCRIPT_CONTENT.contains("AskHuman"));
         assert!(SCRIPT_CONTENT.contains("86400000"));
+        assert!(SCRIPT_CONTENT_WINDOWS.contains("AskHuman"));
+        assert!(SCRIPT_CONTENT_WINDOWS.contains("86400000"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_script_ignores_internal_bg_commands_but_keeps_real_askhuman_calls() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let run_script = |command_str: &str| -> Value {
+            let payload = serde_json::json!({
+                "tool_name": "Shell",
+                "tool_input": { "command": command_str }
+            })
+            .to_string();
+            let mut child = Command::new("bash")
+                .args(["-c", SCRIPT_CONTENT])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("bash must run");
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "script failed for {command_str:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+                panic!(
+                    "invalid JSON for {command_str:?}: {e}; stdout={}",
+                    String::from_utf8_lossy(&output.stdout)
+                )
+            })
+        };
+
+        assert_eq!(
+            run_script("AskHuman \"hi\""),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("AskHuman --whats-next \"done\""),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("AskHuman -q \"pick\" -o! A"),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("/usr/local/bin/AskHuman \"question\""),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("AskHuman __bg status && AskHuman \"question\""),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("AskHuman __bg wait bg-123"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            run_script("/usr/local/bin/AskHuman __bg start -- sleep 10"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            run_script("AskHuman __stop-hook cursor track confirm"),
+            serde_json::json!({})
+        );
+        assert_eq!(run_script("cargo test"), serde_json::json!({}));
     }
 }

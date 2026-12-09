@@ -2671,6 +2671,9 @@ mod tests {
         assert!(parse_askhuman_cli("AskHuman todo add \"买菜\"").is_none());
         assert!(parse_askhuman_cli("AskHuman setup --text").is_none());
         assert!(parse_askhuman_cli("AskHuman __agent-hook cursor activity").is_none());
+        assert!(parse_askhuman_cli("AskHuman __bg start -- cargo test").is_none());
+        assert!(parse_askhuman_cli("AskHuman __bg wait bg-12345678").is_none());
+        assert!(parse_askhuman_cli("/usr/local/bin/AskHuman __bg status").is_none());
         assert!(parse_askhuman_cli("AskHuman --show-last").is_none());
         // 链式：管理段被跳过，提问段命中。
         let (m, qs, kind) = parse_askhuman_cli(

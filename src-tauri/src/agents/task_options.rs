@@ -62,8 +62,10 @@ fn catalog_source(kind: AgentKind, target: LaunchTarget) -> Option<CatalogSource
             codex_home: Some(home),
         });
     }
-    if kind == AgentKind::Antigravity && target == LaunchTarget::Desktop {
-        // The App route does not need `agy`: without it the three documented aliases are offered.
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) && target == LaunchTarget::Desktop
+    {
+        // The App route does not need the CLI binary: Antigravity offers its documented aliases,
+        // and Cursor 3.33+ Molten reads `ListModels` directly from `agent-host-daemon`.
         return Some(CatalogSource {
             kind,
             executable: readiness.executable.unwrap_or_default(),

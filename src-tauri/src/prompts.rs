@@ -103,17 +103,40 @@ fn collaboration_section_from_config(agent: Option<AgentKind>) -> String {
     collaboration_section(&AppConfig::load_without_secrets(), agent)
 }
 
+fn cursor_bg_protocol_rule(
+    agent: Option<AgentKind>,
+    cursor_bg_guard: bool,
+    program: &str,
+) -> String {
+    if agent == Some(AgentKind::Cursor) && cursor_bg_guard {
+        format!(
+            "- **Cursor background task management:** When you need to run a task-attached background shell command, do NOT use Cursor's native background shell (`is_background` / `block_until_ms: 0`) or raw unawaited `&` / `nohup` / `disown`. Manage it via `{program} __bg` (`start`, `status`, `wait`, `stop`, `kill`, `clean`; run `{program} __bg --help` for options) and stop tasks you no longer need; remaining `{program} __bg` tasks are automatically cleaned up when the turn ends. Do NOT wrap independent persistent user services in `{program} __bg`; ask the user to run persistent services in their own terminal instead.\n"
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// CLI 版：行为约束 + 当前协作风格段。
 pub fn cli_reference() -> String {
-    cli_reference_with_agent(None)
+    cli_reference_with_agent(None, false)
 }
 
 /// Render the CLI protocol for one agent family while keeping the shared body centralized.
 pub fn cli_reference_for(agent: AgentKind) -> String {
-    cli_reference_with_agent(Some(agent))
+    let cursor_bg_guard = agent == AgentKind::Cursor
+        && AppConfig::load_without_secrets()
+            .cursor_desktop
+            .suppress_background_completion_follow_up;
+    cli_reference_for_with_cursor_bg(agent, cursor_bg_guard)
 }
 
-fn cli_reference_with_agent(agent: Option<AgentKind>) -> String {
+/// Render the CLI protocol for one agent family with explicit Cursor background-guard state.
+pub fn cli_reference_for_with_cursor_bg(agent: AgentKind, cursor_bg_guard: bool) -> String {
+    cli_reference_with_agent(Some(agent), cursor_bg_guard)
+}
+
+fn cli_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> String {
     let antigravity = agent == Some(AgentKind::Antigravity);
     let program = crate::cli::help::program_name();
     let tool = if antigravity {
@@ -131,6 +154,7 @@ fn cli_reference_with_agent(agent: Option<AgentKind>) -> String {
     } else {
         ""
     };
+    let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
     let collab = collaboration_section_from_config(agent);
     let scope_rules = protocol_scope_rules(agent);
 
@@ -154,13 +178,14 @@ fn cli_reference_with_agent(agent: Option<AgentKind>) -> String {
 - If it returns a task, start working on it immediately and repeat this protocol when done. Do NOT end the turn/conversation or mark the request as complete unless `{program} --whats-next` returned that I approved ending the turn and there are no more tasks.
 - After the user explicitly approves ending the turn, you MUST append the `{end_marker}` marker on a new final line at the end of your final output. Without that approval, you MUST NEVER output this marker.
 - The end-of-turn rules above have one preauthorized exception for Cursor. If AskHuman returns an automatic status receipt beginning with `[cursor_away_report_saved]`, the user has enabled saving Cursor away escalations for later reading and authorizes ending immediately. Treat that receipt from either ask or whats-next as approval, append the end marker, and end without another handoff or waiting for the report to be read.
-{binding_rule}</mandatory_interaction_protocol>
+{cursor_bg_rule}{binding_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, add it with `{program} todo add "<concise task>"`. Never use project todos for your own work plan or an unaccepted suggestion.
 {collab}"#,
         program = program,
         tool = tool,
         wait_rule = wait_rule,
+        cursor_bg_rule = cursor_bg_rule,
         binding_rule = binding_rule,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
@@ -170,17 +195,28 @@ fn cli_reference_with_agent(agent: Option<AgentKind>) -> String {
 
 /// MCP 版参考提示词：交互纪律与 CLI 版一致，工具改为 AskHuman MCP `ask`；协作风格同配置。
 pub fn mcp_reference() -> String {
-    mcp_reference_with_agent(None)
+    mcp_reference_with_agent(None, false)
 }
 
 /// Render the MCP protocol for one agent family while keeping the shared body centralized.
 pub fn mcp_reference_for(agent: AgentKind) -> String {
-    mcp_reference_with_agent(Some(agent))
+    let cursor_bg_guard = agent == AgentKind::Cursor
+        && AppConfig::load_without_secrets()
+            .cursor_desktop
+            .suppress_background_completion_follow_up;
+    mcp_reference_for_with_cursor_bg(agent, cursor_bg_guard)
 }
 
-fn mcp_reference_with_agent(agent: Option<AgentKind>) -> String {
+/// Render the MCP protocol for one agent family with explicit Cursor background-guard state.
+pub fn mcp_reference_for_with_cursor_bg(agent: AgentKind, cursor_bg_guard: bool) -> String {
+    mcp_reference_with_agent(Some(agent), cursor_bg_guard)
+}
+
+fn mcp_reference_with_agent(agent: Option<AgentKind>, cursor_bg_guard: bool) -> String {
     let collab = collaboration_section_from_config(agent);
     let scope_rules = protocol_scope_rules(agent);
+    let program = crate::cli::help::program_name();
+    let cursor_bg_rule = cursor_bg_protocol_rule(agent, cursor_bg_guard, &program);
     format!(
         r#"<mandatory_interaction_protocol>
 {scope_rules}
@@ -200,12 +236,13 @@ fn mcp_reference_with_agent(agent: Option<AgentKind>) -> String {
 - If it returns a task, start working on it immediately and repeat this protocol when done. Do NOT end the turn/conversation or mark the request as complete unless the `whats_next` result says I approved ending the turn and there are no more tasks.
 - After the user explicitly approves ending the turn, you MUST append the `{end_marker}` marker on a new final line at the end of your final output. Without that approval, you MUST NEVER output this marker.
 - The end-of-turn rules above have one preauthorized exception for Cursor. If AskHuman returns an automatic status receipt beginning with `[cursor_away_report_saved]`, the user has enabled saving Cursor away escalations for later reading and authorizes ending immediately. Treat that receipt from either ask or whats-next as approval, append the end marker, and end without another handoff or waiting for the report to be read.
-</mandatory_interaction_protocol>
+{cursor_bg_rule}</mandatory_interaction_protocol>
 
 - When I ask for a project todo or defer a concrete task or suggestion until later, call the AskHuman MCP `todo_add` tool with the task text (optional `auto: true` for auto-run). Never use project todos for your own work plan or an unaccepted suggestion.
 {collab}"#,
         end_marker = USER_CONFIRMED_END_TURN_MARKER,
         scope_rules = scope_rules,
+        cursor_bg_rule = cursor_bg_rule,
         collab = collab,
     )
 }
@@ -940,5 +977,43 @@ mod antigravity_prompt_tests {
         assert!(!prompt.contains("inherited family markers"));
         assert!(prompt.contains(SUBAGENT_PROTOCOL_RULE));
         assert!(prompt.contains(USER_CONFIRMED_END_TURN_MARKER));
+    }
+
+    #[test]
+    fn cursor_bg_rule_only_renders_for_cursor_when_guard_enabled() {
+        let program = crate::cli::help::program_name();
+        let bg_rule = cursor_bg_protocol_rule(Some(AgentKind::Cursor), true, &program);
+        assert!(bg_rule.contains("Cursor background task management:"));
+        assert!(bg_rule.contains(&format!("{program} __bg")));
+        assert!(
+            !bg_rule.to_ascii_lowercase().contains("subagent"),
+            "Cursor bg rule must never mention subagents: {bg_rule}"
+        );
+        assert!(
+            !bg_rule.contains("Task"),
+            "Cursor bg rule must never mention Task: {bg_rule}"
+        );
+
+        for agent in AgentKind::ALL {
+            let cli_off = cli_reference_for_with_cursor_bg(agent, false);
+            let mcp_off = mcp_reference_for_with_cursor_bg(agent, false);
+            assert!(!cli_off.contains("Cursor background task management:"));
+            assert!(!mcp_off.contains("Cursor background task management:"));
+            assert!(!cli_off.contains("__bg"));
+            assert!(!mcp_off.contains("__bg"));
+
+            let cli_on = cli_reference_for_with_cursor_bg(agent, true);
+            let mcp_on = mcp_reference_for_with_cursor_bg(agent, true);
+            assert_eq!(
+                cli_on.contains("Cursor background task management:"),
+                agent == AgentKind::Cursor
+            );
+            assert_eq!(
+                mcp_on.contains("Cursor background task management:"),
+                agent == AgentKind::Cursor
+            );
+            assert_eq!(cli_on.contains("__bg"), agent == AgentKind::Cursor);
+            assert_eq!(mcp_on.contains("__bg"), agent == AgentKind::Cursor);
+        }
     }
 }
