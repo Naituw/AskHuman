@@ -270,3 +270,55 @@ const re = {
    - **职责边界纯粹化（只管依附任务的作业，不接管独立常驻进程）**：`AskHuman __bg` 提供 `start / status / wait / stop / kill / clean`（无 `--daemon`/`--keep` 常驻托管逻辑），回合真正结束时由 **`__stop-hook` 100% 无条件整组清理**；独立跨对话常驻服务不接管（交用户终端/`rex`）；
    - **B1+ 兜底护栏 + B2 UI 诚实降级**：`user_ended` 原子落盘 + 结束后唤醒轮首跳全工具 `preToolUse` `deny` 短路 + AskHuman 静默回执 + `__stop-hook` 静默放行，清理 `cursor_desktop` Fuse `'0'` 重复报错。
 4. **开发 Worktree（待定）**：主 worktree 或独立 Dev Worktree。
+
+---
+
+## 5. 代码审查与真机端到端实测补充记录（2026-12-09 · Connect-RPC 与 Hook 真实契约实证）
+
+在 `58f9bd2c` 与 `2b883b83` 完成线 A + 线 B + Molten `daemon.sock` HTTP/2 Connect-RPC 集成后，结合对 `daemon.cjs` / `engine.cjs` 的二次逐行审计及本机 Cursor Desktop（`3.33.23`，`grok-4.7`）真机全链路端到端实测，固化以下关键底层协议事实与防踩坑不变量：
+
+### 5.1 `daemon.sock` Connect-RPC Unary JSON 真实协议契约
+
+1. **`PushAgentHostSessionPermissions` 内存态沙盒状态机（`canApplyPermissionsPush` & `resolveMode`）**
+   - `agent-host-daemon` 的 `SessionPermissionsStore` **纯驻内存**（`grok-agents` 重启即清空），每个会话初始为 `denyAllPermissions()`（`userConfiguredPolicy.type = "workspace_readonly"`, `deny = ["Shell(*)", "Mcp(*:*)"]`）。若新建会话或守护进程重启后追发消息前未补推权限，所有 Shell、写文件与 MCP 工具会在 `PRE_PUSH_DENY` 阶段静默秒拒。
+   - `canApplyPermissionsPush` 强制校验：凡将 `approvalMode` 提升至 `UNRESTRICTED` 或 `ALLOWLIST` 的请求，**必须同时显式携带非只读 `userConfiguredPolicy.type`**（`TYPE_INSECURE_NONE` 或 `TYPE_WORKSPACE_READWRITE`），否则返回 `accepted: false`。
+   - 对齐 `engine.cjs` 沙盒策略映射：
+     - **网络边界**：仅 `run-modes.json` 中 `sandboxNetworkDefault == "allow_all"` 时才可下发 `networkAccess: true`（`defaultAction: "DEFAULT_ACTION_ALLOW"`）；默认的 `"user_config_with_defaults"` 与 `"user_config_only"` 必须保持 `networkAccess: false` + `networkPolicy.defaultAction = "DEFAULT_ACTION_DENY"`；
+     - **模式与管理员锁**：macOS 下 `"smart_auto"` 升级为 `"smart_auto_with_sandbox"`（`TYPE_WORKSPACE_READWRITE`）；任何未知未来模式或被 `team-admin-settings.json` 禁用的模式统一 **fail-closed** 到 `AGENT_EXEC_APPROVAL_MODE_ASK_EVERY_TIME` + `TYPE_WORKSPACE_READWRITE`。
+
+2. **`SendMessage` 响应中 `deliveredAs` 的真实语义（真机实证）**
+   - Protobuf 枚举 `AgentHostSendDelivery` 定义为：`0 = UNSPECIFIED`、`1 = QUEUE`、`2 = NOW`、`3 = STEERED`、`4 = INTERRUPTED`。
+   - **关键实证结论**：**`NOW` 仅作为请求侧入参标志**（`request.delivery === AgentHostSendDelivery.NOW`，用于打断或 Steer 正在运行的轮次）；`daemon.cjs` 的 `host.sendMessage` 在普通回合提交路径上（**哪怕目标会话 100% 处于 `IDLE` 且新轮次当场立即启动执行**）**恒固定返回 `{"turnId": "<uuid>", "deliveredAs": "AGENT_HOST_SEND_DELIVERY_QUEUE"}`**。
+   - 因此客户端**绝不能**把出参 `deliveredAs == "AGENT_HOST_SEND_DELIVERY_QUEUE"` 当作「会话正忙被排入等待队列」而报错 `Unknown`；防忙碌入队必须在调用 `SendMessage` **之前**通过 `ListSessions`（支持字段 `1000: session_id` 精确点查）校验 `status == "AGENT_HOST_SESSION_STATUS_IDLE"` 且 `runningTurnId`、`queuedTurnIds` 均为空（不满足时直接返回 `Rejected("stateChanged")`）。
+
+3. **`SendMessage` 漏传模型导致会话模型被抹除，以及 `<daemon-root>/data.sqlite` 二进制模型存储**
+   - **隐式重置陷阱**：`daemon.cjs` 处理 `SendMessage` 时，若请求既无 `requestedModel` 又无 `modelId`，会**主动调用 `deleteSessionRequestedModel(sessionId)` 永久删掉该会话已保存的模型并回退到 `default`（`Auto`）**。
+   - **真实模型落盘位置**：实测 Cursor `3.33.23` 的 `<daemon-root>/sessions/<sid>/meta.json` **不包含任何模型字段**；每个会话选定的模型与 Max 开关以二进制 Protobuf（`AgentHostRequestedModel`: `1 model_id (string) | 2 max_mode (bool) | 3 parameters (repeated {1 id, 2 value})`）保存在 **`<daemon-root>/data.sqlite` 的 `cursorDiskKV["agentHostDaemon:requestedModel:<sid>"]`** 中。
+   - **追发与新建模型恢复链**：追发消息前依次从 `ListSessions.requestedModel` → `<daemon-root>/data.sqlite` `agentHostDaemon:requestedModel:<sid>` → `Cursor/molten/prefs.json`（`/newChatModels/local` 或 `/lastUsedModels/local`）解析并回传 `modelId` + `requestedModel`，同时固定携带 `turnOptions: { hostFiresTurnHooks: true, enableAgentRetries: true }`。
+
+### 5.2 工具级 Hook 的 `"headless"` 模型占位符陷阱（真机实证）
+
+- 在 `daemon.cjs` 中，回合级钩子（`beforeSubmitPrompt` / `stop`）通过 `toBaseHookModelFields` 下发真实的 `model_id`（如 `"grok-4.7"`）与 `model_params`（如 `[{"id": "context", "value": "256k"}, {"id": "reasoning_effort", "value": "high"}, {"id": "fast", "value": "true"}]`）。
+- **但对于工具级钩子（`preToolUse` / `postToolUse`）**，当该会话未挂载在当前活跃的前端渲染窗口中时（`!surfaceHook.windowRunsHooks()`，例如通过后台 RPC 新建/追发或当前未在窗口打开的会话），`daemon.cjs`（`surfaceHook` 上下文构造器）会硬编码返回占位符：
+  ```js
+  if (!surfaceHook.windowRunsHooks()) {
+    return {
+      conversation_id: sessionId,
+      generation_id: options.context.args.rootSessionId,
+      model: "headless",
+      model_id: "headless",
+      model_params: [],
+    };
+  }
+  ```
+- **防护不变量**：`session_info.rs` 在 `capture_hook` 与 `merge_runtime_report` 中**必须忽略大小写过滤 `"headless"` 哨兵值**，否则第 1 次工具调用就会把 `beforeSubmitPrompt` 和 `data.sqlite` 中的真实模型（如 `"grok-4.7"`）覆盖成 `"headless"`。
+
+### 5.3 `session.sqlite` 同步落盘、后台守护与安全门禁加固要点
+
+1. **`session.sqlite` 早于 `.jsonl` 的同步落盘保证**：`transcriptWriter` 写 `.jsonl` 为异步增量刷盘，`stop` hook 触发瞬间 `.jsonl` 末尾可能尚未包含刚结束的 assistant 文本；而 `<daemon-root>/sessions/<sid>/session.sqlite` 的 `cursorDiskKV`（`agentHost:prompt:<12位零填充序号>` 存 32 字节 SHA-256 摘要 → `agentKv:blob:<64位hex>` 存 JSON 消息体，支持 `text` 与 `input_text` 块）在 `stop` hook 之前已同步提交。`stop.rs`、`title.rs` 与 `cursor_bg.rs` 的 `molten_prompt_key_at_end` 均以 `session.sqlite` 作为兜底权威源。
+2. **`AskHuman __bg` 多参数 `DirectArgv` 与 `inspect_job_state` TOCTOU 消除**：
+   - 多参数调用（`AskHuman __bg start -- prog arg1 ...`）外层 Shell 已完成分词与去引号，必须经 `__shim --argv` 直接以 `Command::new` 执行（仅单字符串参数才进平台 Shell `-c`），严禁 `join(" ")` 二次喂给 Shell；
+   - `inspect_job_state` 先读 `exit.json`，若未命中再调 `ps` 探活；当观察到 shim 进程已退出时，**必须二次复读 `exit.json`**（shim 在 `_exit` 前已完成 `exit.json` 原子重命名，根据 happens-before 关系可彻底消除 ~15ms `ps` 探活窗口内短任务结束被误报为 `state: killed` 的 TOCTOU 竞态）。
+3. **AST 探活屏障与跨品牌共享守护进程安全门禁**：
+   - `shell_safety.rs` 排除 `kill -0` / `-s 0` / `-n 0` / `-l` 等非终止信号清除未等待后台标记，并对 `trap <action> EXIT` 的 action 字符串递归做 AST 终止命令校验；
+   - `detect.rs` 严格区分两类查询：单会话生命周期 PID 绑定跳过 `grok-agents` / `codex app-server` / `agy acp` 共享守护进程以防跨会话串味，而 `AskHuman away off` 安全门禁调用 `has_any_agent_ancestor_from_self()` 将上述共享守护进程全部纳入 Agent 祖先判定，防止 `env -i AskHuman away off` 绕过「Agent 内禁止关闭离开模式」不变量。
