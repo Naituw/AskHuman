@@ -1844,58 +1844,29 @@ fn agent_args(
     args
 }
 
+fn probe_direct(executable: &str, args: &[&str]) -> Option<String> {
+    if !Path::new(executable).is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
+    let bytes = capture_command_output(cmd, HELP_TIMEOUT, false, true)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn probe_help(executable: &str, args: &[&str]) -> Option<String> {
     // GUI hosts often have a sparse PATH. Homebrew/npm Agent entrypoints may be scripts with an
     // `#!/usr/bin/env node` shebang, so probing the canonical script directly can fail even though
-    // the login shell can launch it. Only the previously resolved executable and fixed help args
-    // enter this shell; source session ids and user prompts never use this path.
-    #[cfg(unix)]
-    let mut child = {
-        let command = std::iter::once(executable)
-            .chain(args.iter().copied())
-            .map(shell_quote)
-            .collect::<Vec<_>>()
-            .join(" ");
-        Command::new(login_shell())
-            .args(["-lc", &command])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok()?
-    };
-    #[cfg(windows)]
-    let mut child = Command::new(executable)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    #[cfg(not(any(unix, windows)))]
-    return None;
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let output = child.wait_with_output().ok()?;
-                if !status.success() {
-                    return None;
-                }
-                let mut bytes = output.stdout;
-                bytes.extend(output.stderr);
-                return String::from_utf8(bytes).ok();
-            }
-            Ok(None) if started.elapsed() < HELP_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
+    // the login shell can launch it. `login_shell_command` prepends `exec` so timeouts kill the
+    // target process directly, and `capture_command_output` drains both pipes concurrently so
+    // large `--help` outputs (>64 KiB) never deadlock on pipe buffer limits.
+    let bytes = capture_command_output(
+        login_shell_command(executable, args),
+        HELP_TIMEOUT,
+        false,
+        true,
+    )?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The most output of a listing command that is kept.
@@ -1954,7 +1925,16 @@ pub(crate) fn run_json_listing(
     serde_json::from_slice(&bytes).map_err(|error| format!("Invalid catalog output: {error}"))
 }
 
-fn capture_listing(mut command: Command, timeout: Duration, stdout_only: bool) -> Option<Vec<u8>> {
+fn capture_listing(command: Command, timeout: Duration, stdout_only: bool) -> Option<Vec<u8>> {
+    capture_command_output(command, timeout, stdout_only, stdout_only)
+}
+
+fn capture_command_output(
+    mut command: Command,
+    timeout: Duration,
+    stdout_only: bool,
+    require_success: bool,
+) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -2018,7 +1998,7 @@ fn capture_listing(mut command: Command, timeout: Duration, stdout_only: bool) -
         .map(|pipe| Drained::start(pipe, LISTING_MAX_BYTES));
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if !stdout_only || status.success() => break,
+            Ok(Some(status)) if !require_success || status.success() => break,
             Ok(Some(_)) => return None,
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -2513,7 +2493,8 @@ fn cursor_effective_yolo_flag(executable: &str) -> &'static str {
     if let Some(&cached) = cache.lock().unwrap().get(executable) {
         return cached;
     }
-    let help = probe_help(executable, &["--help"]);
+    let help =
+        probe_direct(executable, &["--help"]).or_else(|| probe_help(executable, &["--help"]));
     let flag = select_cursor_yolo_flag_from_help(help.as_deref());
     cache.lock().unwrap().insert(executable.to_string(), flag);
     flag

@@ -226,6 +226,18 @@ fn merge_runtime_report(
         info.reasoning = saved.reasoning;
         info.context = saved.context;
         info.reported_at = saved.reported_at;
+    } else if kind == AgentKind::Cursor
+        && runtime_report
+        && saved
+            .model
+            .as_deref()
+            .is_some_and(|m| !m.eq_ignore_ascii_case("headless"))
+        && (info.model.is_none() || saved.reported_at > info.reported_at)
+    {
+        info.model = saved.model;
+        info.reasoning = saved.reasoning.or(info.reasoning);
+        info.speed = saved.speed.or(info.speed);
+        info.reported_at = saved.reported_at.or(info.reported_at);
     }
     info
 }
@@ -278,9 +290,32 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
         if let Some(value) = super::cursor_vscdb::session_metadata(sid) {
             info = cursor_info(&value);
         }
+        let vscdb_reported_at = info.reported_at;
         info.workspace = super::cursor_vscdb::session_workspace(sid);
-        if info.workspace.is_none() || info.model.is_none() {
-            read_cursor_agent_host_meta(sid, &mut info);
+        let molten_reported_at = read_cursor_agent_host_meta(sid, &mut info);
+        let molten_is_newer = vscdb_reported_at.is_none()
+            || molten_reported_at.is_some_and(|m| Some(m) >= vscdb_reported_at);
+        if let Some(persisted) =
+            crate::cursor_desktop::molten_rpc::read_session_requested_model(sid)
+        {
+            let normalized_model = match persisted.model_id.trim() {
+                "" => None,
+                "default" => Some("auto".to_string()),
+                other => Some(other.to_string()),
+            };
+            let (reasoning, speed) = parse_cursor_model_param_pairs(&persisted.parameters);
+            if molten_is_newer || info.model.is_none() {
+                if let Some(model) = normalized_model {
+                    info.model = Some(model);
+                }
+                info.max_mode = Some(persisted.max_mode);
+                info.reasoning = reasoning;
+                info.speed = speed;
+            } else {
+                info.max_mode = info.max_mode.or(Some(persisted.max_mode));
+                info.reasoning = info.reasoning.or(reasoning);
+                info.speed = info.speed.or(speed);
+            }
         }
         if info.workspace.is_none() {
             if let Some(path) = title::transcript_path(kind, sid) {
@@ -402,14 +437,66 @@ fn native(kind: AgentKind, sid: &str) -> SessionInfo {
     info.reported_at = modified(&path);
     info
 }
-fn read_cursor_agent_host_meta(sid: &str, info: &mut SessionInfo) {
+fn parse_cursor_model_param_pairs(
+    params: &[(String, String)],
+) -> (
+    Option<String>,
+    Option<crate::agents::model_catalog::TaskSpeed>,
+) {
+    let mut reasoning = None;
+    let mut speed = None;
+    for (id, value) in params {
+        let val = value.trim();
+        if matches!(id.as_str(), "reasoning_effort" | "effort") && !val.is_empty() {
+            reasoning = Some(val.to_string());
+        } else if id == "fast" {
+            speed = match val {
+                "true" => Some(crate::agents::model_catalog::TaskSpeed::Fast),
+                "false" => Some(crate::agents::model_catalog::TaskSpeed::Standard),
+                _ => None,
+            };
+        }
+    }
+    (reasoning, speed)
+}
+
+fn parse_cursor_hook_model_params(
+    value: &Value,
+) -> Option<(
+    Option<String>,
+    Option<crate::agents::model_catalog::TaskSpeed>,
+)> {
+    let arr = value.get("model_params")?.as_array()?;
+    let mut pairs = Vec::new();
+    for item in arr.iter().take(16) {
+        if let (Some(id), Some(val)) = (
+            item.get("id").and_then(Value::as_str),
+            item.get("value").and_then(Value::as_str),
+        ) {
+            pairs.push((id.to_string(), val.to_string()));
+        }
+    }
+    Some(parse_cursor_model_param_pairs(&pairs))
+}
+
+fn read_cursor_agent_host_meta(sid: &str, info: &mut SessionInfo) -> Option<u64> {
+    let mut latest_molten_ts = None;
     for root in paths::cursor_agent_host_dirs() {
         let meta_path = root.join("sessions").join(sid).join("meta.json");
         let Some(meta) = read_json(&meta_path) else {
             continue;
         };
-        if info.workspace.is_none() {
-            info.workspace = meta
+        let meta_ts = meta
+            .get("updatedAtMs")
+            .and_then(Value::as_u64)
+            .map(|ms| ms / 1000)
+            .or_else(|| modified(&meta_path));
+        if let Some(ts) = meta_ts {
+            latest_molten_ts = Some(latest_molten_ts.map_or(ts, |prev: u64| prev.max(ts)));
+        }
+        let molten_newer = info.reported_at.is_none() || meta_ts >= info.reported_at;
+        if info.workspace.is_none() || molten_newer {
+            if let Some(ws) = meta
                 .get("workspacePaths")
                 .and_then(Value::as_array)
                 .and_then(|items| {
@@ -420,24 +507,26 @@ fn read_cursor_agent_host_meta(sid: &str, info: &mut SessionInfo) {
                         .filter(|s| !s.is_empty())
                         .find_map(directory)
                 })
-                .or_else(|| text(&meta, "cwd").and_then(|p| directory(&p)));
+                .or_else(|| text(&meta, "cwd").and_then(|p| directory(&p)))
+            {
+                info.workspace = Some(ws);
+            }
         }
         if info.model.is_none() {
             info.model = text(&meta, "latestModel")
                 .or_else(|| text(&meta, "modelId"))
                 .or_else(|| text(&meta, "model"));
         }
-        if info.reported_at.is_none() {
-            info.reported_at = meta
-                .get("updatedAtMs")
-                .and_then(Value::as_u64)
-                .map(|ms| ms / 1000)
-                .or_else(|| modified(&meta_path));
+        if molten_newer {
+            if let Some(ts) = meta_ts {
+                info.reported_at = Some(ts);
+            }
         }
         if info.workspace.is_some() && info.model.is_some() {
             break;
         }
     }
+    latest_molten_ts
 }
 
 fn cursor_info(value: &Value) -> SessionInfo {
@@ -515,9 +604,29 @@ pub fn capture_hook(
     }
     // Pi's extension reports its own model and context. Antigravity's hooks carry the current
     // model on every event and no native file exposes it, so the latest hook is the record.
+    // `agent-host-daemon` emits `model: "headless", model_id: "headless"` on tool hooks whenever
+    // `!surfaceHook.windowRunsHooks()` (e.g. unmounted or background chats); ignore that sentinel
+    // so it never clobbers the real turn model (`grok-4.7`, etc.).
+    let cursor_hook_model = (kind == AgentKind::Cursor)
+        .then(|| {
+            text(input, "model_id")
+                .filter(|s| !s.eq_ignore_ascii_case("headless"))
+                .or_else(|| text(input, "model").filter(|s| !s.eq_ignore_ascii_case("headless")))
+                .map(|raw| {
+                    if raw == "default" {
+                        "auto".to_string()
+                    } else {
+                        raw
+                    }
+                })
+        })
+        .flatten();
     let runtime_report = kind == AgentKind::Antigravity
         || (kind == AgentKind::Pi
             && (input.get("native_context").is_some()
+                || saved(kind, &sid).is_some_and(|s| s.runtime_report)))
+        || (kind == AgentKind::Cursor
+            && (cursor_hook_model.is_some()
                 || saved(kind, &sid).is_some_and(|s| s.runtime_report)));
     let mut info = cached(kind, &sid);
     let explicit = input
@@ -541,6 +650,16 @@ pub fn capture_hook(
             _ => None,
         });
     info.workspace = explicit.or(info.workspace);
+    if kind == AgentKind::Cursor {
+        if let Some(model) = cursor_hook_model {
+            info.model = Some(model);
+            if let Some((reasoning, speed)) = parse_cursor_hook_model_params(input) {
+                info.reasoning = reasoning;
+                info.speed = speed;
+            }
+            info.reported_at = Some(crate::history::now_ms().max(0) as u64 / 1000);
+        }
+    }
     if kind == AgentKind::Antigravity {
         if let Some(model) = text(input, "modelName") {
             info.model = Some(model);
@@ -846,6 +965,95 @@ mod molten_session_info_tests {
                 Some(expected_workspace.as_str())
             );
             assert_eq!(resolved_2.model.as_deref(), Some("gpt-5.2-codex"));
+        });
+    }
+
+    #[test]
+    fn cursor_molten_reads_data_sqlite_requested_model_and_merges_hook_runtime_model() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_dir = root.path().join("repo-molten");
+        fs::create_dir_all(&workspace_dir).unwrap();
+        let daemon_dir = root.path().join("agent-host-daemon");
+        let sid = "molten-info-data-sqlite-1";
+        let meta_dir = daemon_dir.join("sessions").join(sid);
+        fs::create_dir_all(&meta_dir).unwrap();
+        // Real Cursor 3.33 `meta.json` omits `model` / `modelId` and stores `requestedModel` in
+        // `<daemon_root>/data.sqlite`.
+        fs::write(
+            meta_dir.join("meta.json"),
+            json!({
+                "sessionId": sid,
+                "title": "Molten task without meta model",
+                "workspacePaths": [workspace_dir],
+                "updatedAtMs": 1_796_000_200_000u64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let db = rusqlite::Connection::open(daemon_dir.join("data.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .unwrap();
+        let mut param_effort = vec![0x0a, 16];
+        param_effort.extend_from_slice(b"reasoning_effort");
+        param_effort.extend_from_slice(&[0x12, 4]);
+        param_effort.extend_from_slice(b"high");
+        let mut param_fast = vec![0x0a, 4];
+        param_fast.extend_from_slice(b"fast");
+        param_fast.extend_from_slice(&[0x12, 4]);
+        param_fast.extend_from_slice(b"true");
+        let mut blob = vec![0x0a, 8];
+        blob.extend_from_slice(b"grok-4.7");
+        blob.extend_from_slice(&[0x10, 0x01]);
+        blob.extend_from_slice(&[0x1a, param_effort.len() as u8]);
+        blob.extend_from_slice(&param_effort);
+        blob.extend_from_slice(&[0x1a, param_fast.len() as u8]);
+        blob.extend_from_slice(&param_fast);
+        db.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params![format!("agentHostDaemon:requestedModel:{sid}"), blob],
+        )
+        .unwrap();
+
+        paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let resolved = native(AgentKind::Cursor, sid);
+            assert_eq!(resolved.model.as_deref(), Some("grok-4.7"));
+            assert_eq!(resolved.max_mode, Some(true));
+            assert_eq!(resolved.reasoning.as_deref(), Some("high"));
+            assert_eq!(
+                resolved.speed,
+                Some(crate::agents::model_catalog::TaskSpeed::Fast)
+            );
+
+            // Runtime hook payloads with a newer timestamp override the cached model/effort cleanly.
+            let hook_saved = SessionInfo {
+                model: Some("gpt-5.4".into()),
+                reasoning: Some("medium".into()),
+                speed: Some(crate::agents::model_catalog::TaskSpeed::Standard),
+                reported_at: Some(1_796_000_500),
+                ..Default::default()
+            };
+            let merged = merge_runtime_report(AgentKind::Cursor, resolved, hook_saved, true);
+            assert_eq!(merged.model.as_deref(), Some("gpt-5.4"));
+            assert_eq!(merged.reasoning.as_deref(), Some("medium"));
+            assert_eq!(
+                merged.speed,
+                Some(crate::agents::model_catalog::TaskSpeed::Standard)
+            );
+            assert_eq!(merged.max_mode, Some(true));
+
+            // `agent-host-daemon` tool-hook `"headless"` sentinel never clobbers the real model.
+            let headless_saved = SessionInfo {
+                model: Some("headless".into()),
+                reported_at: Some(1_796_000_900),
+                ..Default::default()
+            };
+            let after_headless =
+                merge_runtime_report(AgentKind::Cursor, merged, headless_saved, true);
+            assert_eq!(after_headless.model.as_deref(), Some("gpt-5.4"));
         });
     }
 }

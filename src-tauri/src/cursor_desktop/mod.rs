@@ -532,7 +532,8 @@ pub fn start() {
 }
 
 /// Re-sync Cursor rules and timeout hook when `suppress_background_completion_follow_up`
-/// changes so Cursor's instructions and timeout hook stay aligned with the active guard.
+/// is explicitly toggled so Cursor's instructions and timeout hook stay aligned across the
+/// primary profile and any enabled extra profiles.
 pub fn sync_protection_artifacts() {
     if crate::dev_instance::is_dev_instance_context() {
         return;
@@ -540,21 +541,28 @@ pub fn sync_protection_artifacts() {
     let Ok(_guard) = crate::integrations::mutation_lock::IntegrationMutationLock::acquire() else {
         return;
     };
-    use crate::integrations::agent_mode::{self, Mode};
-    use crate::integrations::agent_rules::{self, AgentTarget, Variant};
-    match agent_mode::current(AgentTarget::Cursor) {
-        Mode::Cli => {
-            let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli);
+    let sync_one_root = || {
+        use crate::integrations::agent_mode::{self, Mode};
+        use crate::integrations::agent_rules::{self, AgentTarget, Variant};
+        match agent_mode::current(AgentTarget::Cursor) {
+            Mode::Cli => {
+                let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli);
+            }
+            Mode::Mcp => {
+                let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Mcp);
+            }
+            Mode::None => {}
         }
-        Mode::Mcp => {
-            let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Mcp);
+        if crate::integrations::cursor_hook::is_installed()
+            && crate::integrations::cursor_hook::needs_update()
+        {
+            let _ = crate::integrations::cursor_hook::install();
         }
-        Mode::None => {}
-    }
-    if crate::integrations::cursor_hook::is_installed()
-        && crate::integrations::cursor_hook::needs_update()
+    };
+    sync_one_root();
+    for root in crate::integrations::agent_profiles::enabled_roots(crate::agents::AgentKind::Cursor)
     {
-        let _ = crate::integrations::cursor_hook::install();
+        crate::paths::with_agent_root(crate::agents::AgentKind::Cursor, &root, sync_one_root);
     }
 }
 

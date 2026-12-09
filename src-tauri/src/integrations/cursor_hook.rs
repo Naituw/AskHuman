@@ -32,35 +32,185 @@ set -u
 # 从 stdin 读取 JSON 输入
 input=$(cat)
 
-# 解析 .tool_input.command，按 python3 -> jq -> 简单 grep 顺序回退
-command=""
 if command -v python3 >/dev/null 2>&1; then
-  command=$(printf '%s' "$input" | python3 -c '
+  output=$(printf '%s' "$input" | python3 -c '
 import json
+import os
 import sys
+
+SEPARATORS = {";", "|", "&", "&&", "||", "(", ")", "{", "}", "\n"}
+WRAPPERS = {"env", "command", "builtin", "exec", "nohup", "time", "nice"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+
+def tokenize(script):
+    tokens = []
+    cur = []
+    started = False
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        if ch == "#":
+            if not started:
+                while i < n and script[i] != "\n":
+                    i += 1
+                continue
+        if ch == "\\":
+            started = True
+            if i + 1 < n:
+                cur.append(script[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "\x27":
+            started = True
+            i += 1
+            while i < n and script[i] != "\x27":
+                cur.append(script[i])
+                i += 1
+            i += 1
+            continue
+        if ch == "\"":
+            started = True
+            i += 1
+            while i < n and script[i] != "\"":
+                if script[i] == "\\" and i + 1 < n:
+                    cur.append(script[i + 1])
+                    i += 2
+                else:
+                    cur.append(script[i])
+                    i += 1
+            i += 1
+            continue
+        if ch in " \t\r":
+            if started:
+                tokens.append(("W", "".join(cur)))
+                cur = []
+                started = False
+            i += 1
+            continue
+        if script[i:i+2] in ("&&", "||"):
+            if started:
+                tokens.append(("W", "".join(cur)))
+                cur = []
+                started = False
+            tokens.append(("S", script[i:i+2]))
+            i += 2
+            continue
+        if script[i:i+2] == "$(":
+            if started:
+                tokens.append(("W", "".join(cur)))
+                cur = []
+                started = False
+            tokens.append(("S", "("))
+            i += 2
+            continue
+        if ch in ";|&(){}\n`":
+            if started:
+                tokens.append(("W", "".join(cur)))
+                cur = []
+                started = False
+            tokens.append(("S", ch))
+            i += 1
+            continue
+        started = True
+        cur.append(ch)
+        i += 1
+    if started:
+        tokens.append(("W", "".join(cur)))
+    return tokens
+
+def is_assignment(word):
+    if "=" not in word:
+        return False
+    key = word.split("=", 1)[0]
+    return bool(key) and (key[0].isalpha() or key[0] == "_") and all(c.isalnum() or c == "_" for c in key)
+
+def has_askhuman_call(script, depth=0):
+    if not script or depth > 3:
+        return False
+    segments = []
+    cur = []
+    for kind, val in tokenize(script):
+        if kind == "S":
+            if cur:
+                segments.append(cur)
+                cur = []
+        else:
+            cur.append(val)
+    if cur:
+        segments.append(cur)
+    for seg in segments:
+        idx = 0
+        while idx < len(seg):
+            w = seg[idx]
+            if is_assignment(w):
+                idx += 1
+                continue
+            base = os.path.basename(w.replace("\\", "/")).lower()
+            if base.endswith(".exe"):
+                base = base[:-4]
+            if base in WRAPPERS:
+                idx += 1
+                while idx < len(seg) and seg[idx].startswith("-") and seg[idx] != "--":
+                    if base == "command" and ("v" in seg[idx] or "V" in seg[idx]):
+                        idx = len(seg)
+                        break
+                    idx += 1
+                if idx < len(seg) and seg[idx] == "--":
+                    idx += 1
+                continue
+            if base in SHELLS:
+                j = idx + 1
+                while j < len(seg):
+                    flag = seg[j]
+                    if flag.startswith("-") and "c" in flag[1:]:
+                        if j + 1 < len(seg) and has_askhuman_call(seg[j + 1], depth + 1):
+                            return True
+                        break
+                    if not flag.startswith("-"):
+                        break
+                    j += 1
+                break
+            if base == "askhuman":
+                first_arg = seg[idx + 1] if idx + 1 < len(seg) else ""
+                if not first_arg.startswith("__"):
+                    return True
+            break
+    return False
 
 try:
     data = json.load(sys.stdin)
-    print(data.get("tool_input", {}).get("command", ""))
+    cmd = data.get("tool_input", {}).get("command", "")
+    if isinstance(cmd, str) and has_askhuman_call(cmd):
+        print("{\"updated_input\": {\"timeout\": 86400000}}")
+    else:
+        print("{}")
 except Exception:
-    print("")
+    print("{}")
 ')
-elif command -v jq >/dev/null 2>&1; then
+  printf '%s\n' "$output"
+  exit 0
+fi
+
+# Fallback when python3 is unavailable: parse via jq (or raw input) and match only
+# command-position AskHuman invocations while ignoring internal `__*` subcommands and
+# argument-position directory paths like `--cwd /path/to/AskHuman`.
+command=""
+if command -v jq >/dev/null 2>&1; then
   command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 else
   command="$input"
 fi
 
-# Strip internal hidden AskHuman subcommands (such as AskHuman __bg) before matching
-# genuine AskHuman invocations so internal calls do not receive a 24h timeout.
 cleaned_command=""
 if [ -n "$command" ]; then
-  cleaned_command=$(printf '%s' "$command" | sed -E 's#(^|[[:space:];&|()`"'\''\\/])AskHuman([[:space:]"'\''\\]+)__[A-Za-z0-9_-]+#\1#g')
+  cleaned_command=$(printf '%s' "$command" | sed -E 's#(^|[;&|({`])[[:space:]]*(([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]+([[:space:]]+))*)["'\'']?([^[:space:]"'\'';&|()]+/)?[Aa][Ss][Kk][Hh][Uu][Mm][Aa][Nn](\.exe)?["'\'']?[[:space:]]+__[A-Za-z0-9_-]+#\1 __askhuman_internal__#g')
 fi
 
-# Match genuine AskHuman invocations across chained commands, quotes, and absolute paths.
 if [ -n "$cleaned_command" ] && printf '%s' "$cleaned_command" \
-     | grep -Eq "(^|[[:space:];&|()\`\"'\\]|/)AskHuman([[:space:]]|$|[\"'\\])"; then
+     | grep -Eq '(^|[;&|({`]|\$\()[[:space:]]*(([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]+[[:space:]]+)*)["'\'']?([^[:space:]"'\'';&|()]+/)?[Aa][Ss][Kk][Hh][Uu][Mm][Aa][Nn](\.exe)?["'\'']?([[:space:]]|$|[;&|)`])'; then
   output='{"updated_input": {"timeout": 86400000}}'
 else
   output='{}'
@@ -77,9 +227,20 @@ try {
   $inputJson = [Console]::In.ReadToEnd()
   $data = $inputJson | ConvertFrom-Json
   $command = [string]$data.tool_input.command
-  # Strip internal hidden AskHuman subcommands (e.g. AskHuman __bg) before matching.
-  $cleaned = $command -replace '(^|[\s;&|()`"''\\/])AskHuman[\s"''\\]+__[A-Za-z0-9_-]+', '$1'
-  if ($cleaned -match '(^|[\s;&|()`"''\\/])AskHuman(?=\s|$|["''\\])') {
+  $matched = $false
+  foreach ($seg in ($command -split '[;\r\n|&(){}]')) {
+    $s = $seg.Trim()
+    if (-not $s -or $s.StartsWith('#')) { continue }
+    while ($s -match '^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$') { $s = $Matches[1].Trim() }
+    if ($s -match '^["'']?(?:[^\s"'';&|()]+[\\/])?AskHuman(?:\.exe)?["'']?(?:\s+(?<arg>\S+)|\s*$)') {
+      $arg = $Matches['arg']
+      if (-not $arg -or -not $arg.StartsWith('__')) {
+        $matched = $true
+        break
+      }
+    }
+  }
+  if ($matched) {
     @{ updated_input = @{ timeout = 86400000 } } | ConvertTo-Json -Compress -Depth 10
   } else { '{}' }
 } catch { '{}' }
@@ -557,6 +718,27 @@ mod tests {
         assert_eq!(
             run_script("AskHuman __stop-hook cursor track confirm"),
             serde_json::json!({})
+        );
+        // Workspace paths ending in `/AskHuman` must never trigger a 24h timeout on normal or `__bg` commands.
+        assert_eq!(
+            run_script("AskHuman __bg start --cwd /Users/wutian/Developer/AskHuman -- cargo test"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            run_script("cd /Users/wutian/Developer/AskHuman && cargo test"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            run_script("git -C \"/Users/wutian/Developer/AskHuman\" status"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            run_script("FOO=1 /Users/wutian/.local/bin/AskHuman --whats-next"),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
+        );
+        assert_eq!(
+            run_script("bash -lc 'AskHuman \"inside subshell\"'"),
+            serde_json::json!({"updated_input": {"timeout": 86400000}})
         );
         assert_eq!(run_script("cargo test"), serde_json::json!({}));
     }

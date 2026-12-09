@@ -73,11 +73,13 @@ fn caller_session_key() -> Option<String> {
 }
 
 /// Whether this process was started by an Agent. An Agent must not turn away mode off itself: the
-/// user decides when they are back (N6).
+/// user decides when they are back (N6). Also checks shared multi-session agent host daemons
+/// (`grok-agents`, `codex app-server`, `agy acp`) so `env -i AskHuman away off` is still refused.
 fn invoked_by_agent() -> bool {
     super::caller_agent_hint()
         .or_else(crate::agents::detect::detect_invoking_agent)
         .is_some()
+        || crate::agents::detect::has_any_agent_ancestor_from_self()
 }
 
 /// The operation a command asks the daemon for, or why it cannot be done from here.

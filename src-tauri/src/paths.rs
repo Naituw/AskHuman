@@ -401,8 +401,46 @@ fn sorted_matching_subdirs(dir: &Path, prefix: &str) -> Vec<PathBuf> {
     matches.into_iter().map(|(_, path)| path).collect()
 }
 
+fn backend_dir_has_daemon_storage(backend: &Path) -> bool {
+    backend.join("sessions").is_dir()
+        || backend.join("data.sqlite").is_file()
+        || backend.join("daemon.sock").exists()
+        || backend.join("daemon.pid").is_file()
+        || backend.join("molten-daemon.pid").is_file()
+}
+
+fn expand_agent_host_backend_roots(top_roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in top_roots {
+        if !out.contains(&root) {
+            out.push(root.clone());
+        }
+        let backends_dir = root.join("backends");
+        if backends_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&backends_dir) {
+                let mut backends: Vec<(String, PathBuf)> = entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        (path.is_dir() && backend_dir_has_daemon_storage(&path))
+                            .then(|| (entry.file_name().to_string_lossy().into_owned(), path))
+                    })
+                    .collect();
+                backends.sort_by(|a, b| a.0.cmp(&b.0));
+                for (_, backend) in backends {
+                    if !out.contains(&backend) {
+                        out.push(backend);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Discover existing Cursor 3.33+ (`agent-host-daemon`) data roots below `home_dir`.
-/// Exact canonical names precede suffixed variants, each sorted deterministically.
+/// Exact canonical names precede suffixed variants, each followed by any custom/enterprise
+/// `<root>/backends/<hash>` daemon storage roots sorted deterministically.
 pub fn cursor_agent_host_dirs_in(home_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let grok_dir = home_dir.join(".grok");
@@ -420,7 +458,7 @@ pub fn cursor_agent_host_dirs_in(home_dir: &Path) -> Vec<PathBuf> {
         let prefix = format!("{exact}-");
         dirs.extend(sorted_matching_subdirs(home_dir, &prefix));
     }
-    dirs
+    expand_agent_host_backend_roots(dirs)
 }
 
 /// Discover active Cursor 3.33+ (`agent-host-daemon`) data roots while respecting test and
@@ -429,22 +467,26 @@ pub fn cursor_agent_host_dirs() -> Vec<PathBuf> {
     if let Some(dir) = crate::development::session::directory_for(crate::agents::AgentKind::Cursor)
     {
         let candidate = dir.join("agent-host-daemon");
-        return candidate
-            .is_dir()
-            .then_some(candidate)
-            .into_iter()
-            .collect();
+        return expand_agent_host_backend_roots(
+            candidate
+                .is_dir()
+                .then_some(candidate)
+                .into_iter()
+                .collect(),
+        );
     }
     if crate::development::session::requires_test_profile() {
         return Vec::new();
     }
     if let Some(dir) = active_agent_root(crate::agents::AgentKind::Cursor) {
         let candidate = dir.join("agent-host-daemon");
-        return candidate
-            .is_dir()
-            .then_some(candidate)
-            .into_iter()
-            .collect();
+        return expand_agent_host_backend_roots(
+            candidate
+                .is_dir()
+                .then_some(candidate)
+                .into_iter()
+                .collect(),
+        );
     }
     cursor_agent_host_dirs_in(&integration_home())
 }
@@ -453,7 +495,7 @@ fn collect_agent_host_projects_dirs(roots: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
         let direct = root.join("projects");
-        if direct.is_dir() {
+        if direct.is_dir() && !out.contains(&direct) {
             out.push(direct);
         }
         let backends_dir = root.join("backends");
@@ -470,7 +512,7 @@ fn collect_agent_host_projects_dirs(roots: Vec<PathBuf>) -> Vec<PathBuf> {
                 backends.sort_by(|a, b| a.0.cmp(&b.0));
                 for (_, backend) in backends {
                     let projects = backend.join("projects");
-                    if projects.is_dir() {
+                    if projects.is_dir() && !out.contains(&projects) {
                         out.push(projects);
                     }
                 }
@@ -493,8 +535,23 @@ pub fn cursor_agent_host_projects_dirs() -> Vec<PathBuf> {
     collect_agent_host_projects_dirs(cursor_agent_host_dirs())
 }
 
+fn cursor_molten_dir_for_account_home(account_home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        account_home.join("Library/Application Support/Cursor/molten")
+    }
+    #[cfg(windows)]
+    {
+        account_home.join("AppData/Roaming/Cursor/molten")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        account_home.join(".config/Cursor/molten")
+    }
+}
+
 /// Cursor 3.33+ Molten desktop shell directory (`<config_dir>/Cursor/molten`), respecting
-/// test/profile isolation.
+/// test/profile/fixture isolation.
 pub fn cursor_molten_dir() -> Option<PathBuf> {
     if let Some(dir) = crate::development::session::directory_for(crate::agents::AgentKind::Cursor)
     {
@@ -506,6 +563,10 @@ pub fn cursor_molten_dir() -> Option<PathBuf> {
     }
     if let Some(dir) = active_agent_root(crate::agents::AgentKind::Cursor) {
         let candidate = dir.join("molten");
+        return candidate.is_dir().then_some(candidate);
+    }
+    if let Some(fixture) = crate::development::routing::fixture().ok().flatten() {
+        let candidate = cursor_molten_dir_for_account_home(&fixture.account_home);
         return candidate.is_dir().then_some(candidate);
     }
     dirs::config_dir().map(|d| d.join("Cursor").join("molten"))
@@ -797,7 +858,27 @@ mod tests {
         let projects = cursor_agent_host_projects_dirs_in(h);
         assert_eq!(
             projects,
-            vec![main_projects, backend_projects, ca_backend_projects]
+            vec![
+                main_projects.clone(),
+                backend_projects.clone(),
+                ca_backend_projects.clone()
+            ]
+        );
+
+        // Custom/enterprise `backendUrl` storage roots carrying `sessions` or `data.sqlite` are
+        // discovered as full daemon roots without duplicating `projects/` entries.
+        let enterprise_root = grok_main.join("backends").join("ent-hash");
+        std::fs::create_dir_all(enterprise_root.join("sessions")).unwrap();
+        std::fs::create_dir_all(enterprise_root.join("projects")).unwrap();
+        let discovered_with_backend = cursor_agent_host_dirs_in(h);
+        assert!(discovered_with_backend.contains(&enterprise_root));
+        let projects_with_backend = cursor_agent_host_projects_dirs_in(h);
+        assert_eq!(
+            projects_with_backend
+                .iter()
+                .filter(|p| **p == enterprise_root.join("projects"))
+                .count(),
+            1
         );
     }
 

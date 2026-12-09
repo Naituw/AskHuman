@@ -754,14 +754,27 @@ pub(super) fn restore(state: &Arc<ServerState>) {
 }
 
 fn supports_continue(kind: AgentKind, record: &serde_json::Value) -> bool {
+    let sid = record["sessionId"].as_str().unwrap_or_default();
+    supports_continue_with(
+        kind,
+        record,
+        || crate::agents::cursor_vscdb::session_metadata(sid).is_some(),
+        || crate::cursor_desktop::molten_rpc::session_exists_on_disk(sid),
+    )
+}
+
+fn supports_continue_with(
+    kind: AgentKind,
+    record: &serde_json::Value,
+    has_vscdb_session: impl FnOnce() -> bool,
+    has_molten_session: impl FnOnce() -> bool,
+) -> bool {
     match kind {
         AgentKind::Cursor => {
             cfg!(target_os = "macos")
                 && (record["lastTurnResult"]["source"] == "cursorLog"
-                    || crate::agents::cursor_vscdb::session_metadata(
-                        record["sessionId"].as_str().unwrap_or_default(),
-                    )
-                    .is_some())
+                    || has_vscdb_session()
+                    || has_molten_session())
         }
         AgentKind::Pi => true,
         AgentKind::Codex => crate::codex_desktop::is_desktop_session(record),
@@ -1590,5 +1603,32 @@ mod tests {
         assert!(cards.first_sight(AgentKind::Codex, "s", "t1"));
         cards.adopt(vec![(AgentKind::Codex, "s".into(), "t2".into())]);
         assert!(cards.handled_file.is_none());
+    }
+
+    #[test]
+    fn cursor_molten_hook_session_supports_continue_on_macos() {
+        let hook_record = serde_json::json!({
+            "kind": "cursor",
+            "sessionId": "molten-sid-1",
+            "lastTurnResult": {
+                "id": "r1",
+                "outcome": "failed",
+                "source": "hook"
+            }
+        });
+        assert_eq!(
+            supports_continue_with(AgentKind::Cursor, &hook_record, || false, || true),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            supports_continue_with(AgentKind::Cursor, &hook_record, || true, || false),
+            cfg!(target_os = "macos")
+        );
+        assert!(!supports_continue_with(
+            AgentKind::Cursor,
+            &hook_record,
+            || false,
+            || false
+        ));
     }
 }

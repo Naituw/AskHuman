@@ -427,6 +427,30 @@ pub fn walk_any_agent_from_self() -> Option<(AgentKind, u32)> {
     walk_any_agent(std::process::id())
 }
 
+fn has_any_agent_ancestor_in_chain(chain: &[ProcEntry]) -> bool {
+    const KINDS: [AgentKind; 6] = [
+        AgentKind::Pi,
+        AgentKind::Grok,
+        AgentKind::Codex,
+        AgentKind::Claude,
+        AgentKind::Cursor,
+        AgentKind::Antigravity,
+    ];
+    chain.iter().filter(|e| !is_self(e)).any(|e| {
+        is_shared_agent_host_daemon(e)
+            || is_shared_app_server(e)
+            || is_shared_agy_acp(e)
+            || KINDS.iter().any(|&k| matches_agent(e, k))
+    })
+}
+
+/// True when any non-self ancestor in the current process chain is an Agent runtime or a shared
+/// multi-session Agent host daemon (`agent-host-daemon` / `grok-agents`, `codex app-server`,
+/// `agy acp`), even when environment variables were stripped (`env -i`).
+pub fn has_any_agent_ancestor_from_self() -> bool {
+    has_any_agent_ancestor_in_chain(&process_chain(std::process::id()))
+}
+
 /// Codex subcommands that run a task without a human attending it (`codex exec`, its alias `e`,
 /// and `codex review`, which the CLI dispatches to the same non-interactive runner).
 pub const DELEGATED_CODEX_SUBCOMMANDS: [&str; 3] = ["exec", "e", "review"];
@@ -2203,7 +2227,42 @@ mod antigravity_detection_tests {
             assert_eq!(walk_agent_pid_in_chain(AgentKind::Grok, &chain), None);
             assert_eq!(walk_agent_pid_in_chain(AgentKind::Cursor, &chain), None);
             assert_eq!(nearest_in_chain(&chain, &|_| None), None);
+            assert!(
+                has_any_agent_ancestor_in_chain(&chain),
+                "shared daemon must still count as an agent ancestor for away-off guard: {command}"
+            );
         }
+
+        let codex_app_server = ProcEntry {
+            pid: 402,
+            ppid: 1,
+            comm: "codex".into(),
+            command: "/opt/bin/codex app-server".into(),
+        };
+        let app_server_chain = vec![child.clone(), codex_app_server];
+        assert_eq!(walk_any_agent_in_chain(&app_server_chain), None);
+        assert!(has_any_agent_ancestor_in_chain(&app_server_chain));
+
+        let agy_acp = ProcEntry {
+            pid: 403,
+            ppid: 1,
+            comm: "agy".into(),
+            command: "/opt/bin/agy acp".into(),
+        };
+        let agy_acp_chain = vec![child.clone(), agy_acp];
+        assert_eq!(walk_any_agent_in_chain(&agy_acp_chain), None);
+        assert!(has_any_agent_ancestor_in_chain(&agy_acp_chain));
+
+        let human_shell = ProcEntry {
+            pid: 404,
+            ppid: 1,
+            comm: "zsh".into(),
+            command: "-zsh".into(),
+        };
+        assert!(!has_any_agent_ancestor_in_chain(&[
+            child.clone(),
+            human_shell
+        ]));
 
         // Real Grok CLI (both direct binary and agent-host 2.0.15 invoked via grok symlink) still
         // resolves to AgentKind::Grok.

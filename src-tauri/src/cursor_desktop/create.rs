@@ -463,12 +463,16 @@ fn failed(reason: &str, detail: Option<&str>) -> String {
 }
 
 /// Runs one creation. `receipts` is where the operation's record lives.
-pub(super) async fn execute_with<B: Backend>(
+pub(super) async fn execute_with<B, P>(
     backend: &B,
     receipts: &Path,
-    plan_for: impl FnOnce(Option<&str>, bool) -> Result<DesktopPlan, PlanError>,
+    plan_for: P,
     operation: Operation,
-) -> Result<Executed, String> {
+) -> Result<Executed, String>
+where
+    B: Backend,
+    P: FnOnce(Option<&str>, bool) -> Result<DesktopPlan, PlanError> + Send + 'static,
+{
     validate(&operation)?;
     let Operation::Create {
         ref id,
@@ -495,10 +499,14 @@ pub(super) async fn execute_with<B: Backend>(
         }
         Stage::Prepared | Stage::Rejected => {}
     }
-    let plan = plan_for(model.as_deref(), allow_max).map_err(|error| match error {
-        PlanError::MaxRequired(required) => required.guidance(Lang::current()),
-        other => other.to_string(),
-    })?;
+    let model_for_plan = model.clone();
+    let plan = tokio::task::spawn_blocking(move || plan_for(model_for_plan.as_deref(), allow_max))
+        .await
+        .map_err(|error| format!("Cursor plan worker failed: {error}"))?
+        .map_err(|error| match error {
+            PlanError::MaxRequired(required) => required.guidance(Lang::current()),
+            other => other.to_string(),
+        })?;
     if let Some(reason) = backend.unavailable().await {
         return Err(reason.text(Lang::current()).to_string());
     }
@@ -638,9 +646,13 @@ impl Backend for Live {
         {
             let processes = super::runtime::process_count().await.ok();
             let (inspector_available, molten_daemon_available) = if processes == Some(1) {
-                let inspector = super::launch::single_process_inspector_available();
-                let molten = !inspector && super::molten_rpc::is_available_blocking();
-                (inspector, molten)
+                tokio::task::spawn_blocking(|| {
+                    let inspector = super::launch::single_process_inspector_available();
+                    let molten = !inspector && super::molten_rpc::is_available_blocking();
+                    (inspector, molten)
+                })
+                .await
+                .unwrap_or((false, false))
             } else {
                 (true, false)
             };

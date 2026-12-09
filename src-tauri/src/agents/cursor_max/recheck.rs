@@ -107,12 +107,30 @@ pub struct DesktopLaunch {
 }
 
 /// Whether Cursor's own record of the chat says Max is on. A chat that cannot be read yet is not.
-fn chat_max_on(id: &str) -> bool {
-    crate::agents::cursor_vscdb::session_metadata(id).and_then(|value| {
+///
+/// Checks legacy Electron `state.vscdb` first, then falls back to Cursor 3.33+ Molten
+/// `<daemon-root>/data.sqlite` (`agentHostDaemon:requestedModel:<sid>`).
+fn chat_max_on_in<I>(vscdb_meta: Option<Value>, daemon_roots: I, id: &str) -> bool
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    if let Some(max_mode) = vscdb_meta.and_then(|value| {
         value
             .pointer("/modelConfig/maxMode")
             .and_then(Value::as_bool)
-    }) == Some(true)
+    }) {
+        return max_mode;
+    }
+    crate::cursor_desktop::molten_rpc::read_session_requested_model_in(daemon_roots, id)
+        .is_some_and(|m| m.max_mode)
+}
+
+fn chat_max_on(id: &str) -> bool {
+    chat_max_on_in(
+        crate::agents::cursor_vscdb::session_metadata(id),
+        crate::paths::cursor_agent_host_dirs(),
+        id,
+    )
 }
 
 /// The Desktop twin of [`after_launch`]: reads the chat's Max flag from Cursor's database for a
@@ -319,6 +337,34 @@ mod tests {
                 assert!(task.message.text.contains("Max"));
             }
         }
+    }
+
+    #[test]
+    fn chat_max_on_falls_back_to_molten_data_sqlite_requested_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = "molten-max-check-1";
+        let db = rusqlite::Connection::open(dir.path().join("data.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .unwrap();
+        // field 1 (`model_id` = "grok-4.7"), field 2 (`max_mode` = true)
+        let mut blob_on = vec![0x0a, 8];
+        blob_on.extend_from_slice(b"grok-4.7");
+        blob_on.extend_from_slice(&[0x10, 0x01]);
+        db.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params![format!("agentHostDaemon:requestedModel:{sid}"), blob_on],
+        )
+        .unwrap();
+
+        assert!(chat_max_on_in(None, vec![dir.path().to_path_buf()], sid));
+        assert!(!chat_max_on_in(
+            None,
+            vec![dir.path().to_path_buf()],
+            "unknown-session"
+        ));
     }
 
     #[test]
