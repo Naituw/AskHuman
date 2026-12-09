@@ -130,9 +130,18 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # Downscaled AVIF previews of image attachments for the iOS channel (docs/specs/ios-attachment-traffic.md). A crate of
 # its own so that the per-package `opt-level = 3` overrides below can apply to it; see the profiles at the end.
 ah-preview = { path = "crates/ah-preview" }
+# Pattern matching for `--until <regex>` readiness checks in `cursor_bg`.
+regex = "1"
+# HTTP/2 cleartext Connect-RPC client over Unix domain sockets for Cursor 3.33+ `agent-host-daemon`.
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "client", "http2"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+hyper = { version = "1", features = ["client", "server", "http2"] }
 
 # Unix 下用于在进入 GUI 事件循环前静默系统噪音日志（重定向 stderr）。
 [target.'cfg(unix)'.dependencies]

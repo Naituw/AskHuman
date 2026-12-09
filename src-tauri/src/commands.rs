@@ -3602,12 +3602,18 @@ pub async fn save_settings(
         crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
         secret_actions.ios_broker_password,
     );
-    {
+    let cursor_bg_changed = {
         let _lock = crate::file_lock::FileLock::exclusive(
             &crate::paths::config_file().with_extension("lock"),
         )
         .map_err(|error| error.to_string())?;
         let previous = AppConfig::load_without_secrets();
+        let cursor_bg_changed = previous
+            .cursor_desktop
+            .suppress_background_completion_follow_up
+            != config
+                .cursor_desktop
+                .suppress_background_completion_follow_up;
         let saved = previous.general;
         config.general.collaboration_style = saved.collaboration_style;
         config.general.collaboration_style_custom_text = saved.collaboration_style_custom_text;
@@ -3623,6 +3629,10 @@ pub async fn save_settings(
             // Keep Settings save and geometry override ordered under config.lock -> uistate.lock.
             crate::app::popup_size::override_remembered_main_size(edited_width, edited_height);
         }
+        cursor_bg_changed
+    };
+    if cursor_bg_changed {
+        crate::cursor_desktop::sync_protection_artifacts();
     }
     if config.agent_tasks.enabled {
         crate::client::ensure_running()

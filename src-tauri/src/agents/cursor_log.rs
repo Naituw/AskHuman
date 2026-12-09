@@ -7,7 +7,7 @@
 //! writing, never reads Cursor's databases and never talks to Cursor, so it cannot start or
 //! influence a request. See `docs/specs/agent-failure-inbox.md` §4.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,9 @@ use crate::i18n::Lang;
 
 /// Structured message that closes a Cursor agent turn.
 const OUTCOME_MESSAGE: &str = "agent.turn.outcome";
+/// Structured daemon log marker emitted by Cursor 3.33+ `agent-host-daemon` (`daemon.log`) when
+/// a turn fails directly inside the daemon without Molten's composer emitting `agent.turn.outcome`.
+const DAEMON_TURN_FAILED_MARKER: &str = "agent-host:turn: Agent host turn failed";
 /// Environment override of the log root (tests and diagnostics). Only ever read from.
 pub const ROOT_ENV: &str = "ASKHUMAN_CURSOR_LOG_ROOT";
 /// Every Cursor extension log of interest starts with this name.
@@ -112,8 +115,79 @@ pub enum Line {
     Malformed,
 }
 
-/// Classify one log line. Pure; the line may carry a `<time> [level]` prefix before the JSON.
+fn clean_failure_text(raw_text: &str) -> String {
+    raw_text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_TEXT_CHARS)
+        .collect()
+}
+
+fn valid_outcome_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| trimmed.to_string())
+}
+
+fn parse_daemon_turn_failed_line(line: &str) -> Line {
+    let Some(marker_pos) = line.find(DAEMON_TURN_FAILED_MARKER) else {
+        return Line::Other;
+    };
+    let after_marker = &line[marker_pos + DAEMON_TURN_FAILED_MARKER.len()..];
+    let Some(json_start) = after_marker.find('{') else {
+        return Line::Malformed;
+    };
+    let json_part = &after_marker[json_start..];
+    let mut stream = serde_json::Deserializer::from_str(json_part).into_iter::<Value>();
+    let Some(Ok(value)) = stream.next() else {
+        return Line::Malformed;
+    };
+    let consumed = stream.byte_offset();
+    let Some(meta) = value.as_object() else {
+        return Line::Malformed;
+    };
+    let id = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            meta.get(*k)
+                .and_then(Value::as_str)
+                .and_then(valid_outcome_id)
+        })
+    };
+    let (Some(conversation_id), Some(request_id)) = (
+        id(&[
+            "sessionId",
+            "conversation_id",
+            "conversationId",
+            "session_id",
+        ]),
+        id(&["turnId", "request_id", "requestId", "turn_id"]),
+    ) else {
+        return Line::Malformed;
+    };
+    let tail = json_part[consumed..].trim();
+    let raw_err = tail.strip_prefix("error=").unwrap_or_default();
+    Line::Failure(Failure {
+        conversation_id,
+        request_id,
+        text: clean_failure_text(raw_err),
+        retries: None,
+    })
+}
+
+/// Classify one log line. Pure; supports legacy wrapped JSON, Cursor 3.33+ Molten flat JSON
+/// (`<iso-ts> [engine] info [composer] agent.turn.outcome {"outcome":...}`), and
+/// `agent-host-daemon` turn failure lines (`error agent-host:turn: Agent host turn failed {...} error=...`).
 pub fn parse_line(line: &str) -> Line {
+    if line.contains(DAEMON_TURN_FAILED_MARKER) {
+        return parse_daemon_turn_failed_line(line);
+    }
     if !line.contains(OUTCOME_MESSAGE) {
         return Line::Other;
     }
@@ -123,11 +197,22 @@ pub fn parse_line(line: &str) -> Line {
     let Ok(value) = serde_json::from_str::<Value>(line[start..].trim()) else {
         return Line::Malformed;
     };
-    if value["message"] != OUTCOME_MESSAGE {
-        return Line::Other;
-    }
-    let Some(meta) = value["metadata"].as_object() else {
-        return Line::Malformed;
+    let meta = if value.get("message").is_some() {
+        if value["message"] != OUTCOME_MESSAGE {
+            return Line::Other;
+        }
+        let Some(meta) = value["metadata"].as_object() else {
+            return Line::Malformed;
+        };
+        meta
+    } else {
+        if !line[..start].contains(OUTCOME_MESSAGE) {
+            return Line::Other;
+        }
+        let Some(meta) = value.as_object() else {
+            return Line::Malformed;
+        };
+        meta
     };
     let Some(outcome) = meta.get("outcome").and_then(Value::as_str) else {
         return Line::Malformed;
@@ -135,27 +220,32 @@ pub fn parse_line(line: &str) -> Line {
     if outcome != "error" {
         return Line::Other;
     }
-    let id = |key: &str| {
-        meta.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 128
-                    && id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            })
-            .map(str::to_string)
+    let id = |keys: &[&str]| {
+        keys.iter().find_map(|key| {
+            meta.get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                .map(str::to_string)
+        })
     };
-    let (Some(conversation_id), Some(request_id)) = (id("conversation_id"), id("request_id"))
-    else {
+    let (Some(conversation_id), Some(request_id)) = (
+        id(&["conversation_id", "conversationId", "session_id"]),
+        id(&["request_id", "requestId", "turn_id"]),
+    ) else {
         return Line::Malformed;
     };
-    let text: String = meta
-        .get("error_text")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    let raw_text = ["error_text", "error", "error_message"]
+        .iter()
+        .find_map(|key| meta.get(*key).and_then(Value::as_str))
+        .unwrap_or_default();
+    let text: String = raw_text
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .collect::<String>()
@@ -163,12 +253,16 @@ pub fn parse_line(line: &str) -> Line {
         .chars()
         .take(MAX_TEXT_CHARS)
         .collect();
-    // Cursor writes every metadata value as a string.
-    let retries = match meta.get("retries_attempted") {
-        Some(Value::String(count)) => count.trim().parse().ok(),
-        Some(Value::Number(count)) => count.as_u64().and_then(|count| u32::try_from(count).ok()),
-        _ => None,
-    };
+    // Legacy writes strings under `retries_attempted`; Molten may write numeric `retries`/`retry_count`.
+    let retries = ["retries_attempted", "retries", "retry_count"]
+        .iter()
+        .find_map(|key| match meta.get(*key) {
+            Some(Value::String(count)) => count.trim().parse().ok(),
+            Some(Value::Number(count)) => {
+                count.as_u64().and_then(|count| u32::try_from(count).ok())
+            }
+            _ => None,
+        });
     Line::Failure(Failure {
         conversation_id,
         request_id,
@@ -231,7 +325,9 @@ impl Tailer {
     /// Whether the log root exists while no structured log is followed: a Cursor may be running
     /// and writing where this reader does not look.
     pub fn is_blind(&self) -> bool {
-        self.files.is_empty() && self.root.is_dir()
+        self.files.is_empty()
+            && (self.root.is_dir()
+                || molten_sibling_logs_dir(&self.root).is_some_and(|dir| dir.is_dir()))
     }
 
     /// How many outcome lines could not be understood since the last report; at most hourly.
@@ -388,8 +484,39 @@ fn names(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+fn is_molten_log_name(name: &str) -> bool {
+    name.starts_with("molten") && name.ends_with(".log")
+}
+
+/// Sibling `Cursor/molten/logs` directory when `root` is the platform default `Cursor/logs` root.
+/// Test roots never escape upward to inspect sibling directories outside the test tempdir.
+fn molten_sibling_logs_dir(root: &Path) -> Option<PathBuf> {
+    if platform_root().as_deref() != Some(root) {
+        return None;
+    }
+    root.parent()
+        .map(|cursor_dir| cursor_dir.join("molten").join("logs"))
+}
+
+fn collect_molten_logs(
+    dir: &Path,
+    seen: &mut HashSet<PathBuf>,
+    files: &mut Vec<(SystemTime, PathBuf)>,
+) {
+    for (name, path) in names(dir) {
+        if is_molten_log_name(&name) {
+            if let Ok(meta) = fs::metadata(&path) {
+                if meta.is_file() && seen.insert(path.clone()) {
+                    let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+                    files.push((modified, path));
+                }
+            }
+        }
+    }
+}
+
 /// `<root>/<launch>/window*/exthost/anysphere.cursor-always-local/Cursor Structured Logs*.log`
-/// of every launch, most recently written first.
+/// of every launch, plus Cursor 3.33+ `molten*.log` files, most recently written first.
 ///
 /// A launch directory's name says when a Cursor process created it, not whether that process is
 /// the one still running: a Cursor left running for days keeps writing under its original launch
@@ -397,6 +524,7 @@ fn names(dir: &Path) -> Vec<(String, PathBuf)> {
 /// live, so every launch is a candidate and the most recently written files are kept.
 fn structured_log_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     for (name, launch) in names(root) {
         if !name.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
@@ -407,11 +535,35 @@ fn structured_log_files(root: &Path) -> Vec<PathBuf> {
             }
             let dir = window.join("exthost").join("anysphere.cursor-always-local");
             for (name, path) in names(&dir) {
-                if name.starts_with(FILE_PREFIX) && name.ends_with(".log") {
+                if name.starts_with(FILE_PREFIX)
+                    && name.ends_with(".log")
+                    && seen.insert(path.clone())
+                {
                     let modified = fs::metadata(&path)
                         .and_then(|meta| meta.modified())
                         .unwrap_or(UNIX_EPOCH);
                     files.push((modified, path));
+                }
+            }
+        }
+    }
+    collect_molten_logs(root, &mut seen, &mut files);
+    collect_molten_logs(&root.join("molten").join("logs"), &mut seen, &mut files);
+    if let Ok(meta) = fs::metadata(root.join("daemon.log")) {
+        if meta.is_file() && seen.insert(root.join("daemon.log")) {
+            files.push((
+                meta.modified().unwrap_or(UNIX_EPOCH),
+                root.join("daemon.log"),
+            ));
+        }
+    }
+    if let Some(sibling) = molten_sibling_logs_dir(root) {
+        collect_molten_logs(&sibling, &mut seen, &mut files);
+        for host_root in crate::paths::cursor_agent_host_dirs() {
+            let daemon_log = host_root.join("daemon.log");
+            if let Ok(meta) = fs::metadata(&daemon_log) {
+                if meta.is_file() && seen.insert(daemon_log.clone()) {
+                    files.push((meta.modified().unwrap_or(UNIX_EPOCH), daemon_log));
                 }
             }
         }
@@ -1013,5 +1165,86 @@ mod tests {
         assert_eq!(root_from(Some("".into())), platform_root());
         assert_eq!(root_from(None), platform_root());
         assert_eq!(platform_root().is_some(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn molten_flat_outcome_lines_are_classified_accurately() {
+        let error = r#"2026-12-08T03:09:31.123Z [engine] info [composer] agent.turn.outcome {"outcome":"error","conversation_id":"c9411bf6-1111-2222-3333-444455556666","request_id":"req-1","error_text":"Upstream reset","retries":2}"#;
+        assert_eq!(
+            parse_line(error),
+            Line::Failure(Failure {
+                conversation_id: "c9411bf6-1111-2222-3333-444455556666".into(),
+                request_id: "req-1".into(),
+                text: "Upstream reset".into(),
+                retries: Some(2),
+            })
+        );
+
+        let completed = r#"2026-12-08T03:09:31.123Z [engine] info [composer] agent.turn.outcome {"outcome":"completed","conversation_id":"c9411bf6-1111-2222-3333-444455556666","request_id":"req-1"}"#;
+        assert_eq!(parse_line(completed), Line::Other);
+
+        let aborted = r#"2026-12-08T03:09:31.123Z [engine] info [composer] agent.turn.outcome {"outcome":"aborted","conversation_id":"c9411bf6-1111-2222-3333-444455556666","request_id":"req-1"}"#;
+        assert_eq!(parse_line(aborted), Line::Other);
+
+        let malformed = r#"2026-12-08T03:09:31.123Z [engine] info [composer] agent.turn.outcome {"outcome":"error"}"#;
+        assert_eq!(parse_line(malformed), Line::Malformed);
+    }
+
+    #[test]
+    fn tailer_follows_molten_log_under_molten_logs_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let molten_dir = root.path().join("molten").join("logs");
+        fs::create_dir_all(&molten_dir).unwrap();
+        let log = molten_dir.join("molten.log");
+        append(
+            &log,
+            "2026-12-08T03:00:00.000Z [engine] info [composer] agent.turn.outcome {\"outcome\":\"error\",\"conversation_id\":\"c9411bf6-1111-2222-3333-444455556666\",\"request_id\":\"req-0\",\"error_text\":\"history\"}\n",
+        );
+
+        let mut tailer = eager(root.path());
+        assert!(tailer.poll(Instant::now()).is_empty());
+        assert!(!tailer.is_blind());
+
+        append(
+            &log,
+            "2026-12-08T03:09:31.123Z [engine] info [composer] agent.turn.outcome {\"outcome\":\"error\",\"conversation_id\":\"c9411bf6-1111-2222-3333-444455556666\",\"request_id\":\"req-1\",\"error_text\":\"Molten failure\",\"retries\":1}\n",
+        );
+        let failures = tailer.poll(Instant::now());
+        assert_eq!(
+            failures,
+            vec![Failure {
+                conversation_id: "c9411bf6-1111-2222-3333-444455556666".into(),
+                request_id: "req-1".into(),
+                text: "Molten failure".into(),
+                retries: Some(1),
+            }]
+        );
+    }
+
+    #[test]
+    fn daemon_log_turn_failure_lines_are_parsed_and_tailed() {
+        let root = tempfile::tempdir().unwrap();
+        let log = root.path().join("daemon.log");
+        fs::write(&log, "").unwrap();
+
+        let mut tailer = eager(root.path());
+        assert!(tailer.poll(Instant::now()).is_empty());
+
+        append(
+            &log,
+            "error agent-host:turn: Agent host turn failed {\"sessionId\":\"4577c7ec-8098-4d0e-88de-bae02636f2c1\",\"turnId\":\"fa129f3e-5585-418c-895a-457ca5cdb29a\"} error=RetriableError: [canceled] http/2 stream closed with error code CANCEL (0x8)\n",
+        );
+        let failures = tailer.poll(Instant::now());
+        assert_eq!(
+            failures,
+            vec![Failure {
+                conversation_id: "4577c7ec-8098-4d0e-88de-bae02636f2c1".into(),
+                request_id: "fa129f3e-5585-418c-895a-457ca5cdb29a".into(),
+                text:
+                    "RetriableError: [canceled] http/2 stream closed with error code CANCEL (0x8)"
+                        .into(),
+                retries: None,
+            }]
+        );
     }
 }

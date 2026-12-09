@@ -143,8 +143,9 @@ fn catalog_source(
             codex_home: Some(home.clone()),
         });
     }
-    if kind == AgentKind::Antigravity {
-        // The App route does not need `agy`: without it the three documented aliases are offered.
+    if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) {
+        // The App route does not need the CLI binary: Antigravity offers its documented aliases,
+        // and Cursor 3.33+ Molten reads `ListModels` from `agent-host-daemon` when CLI is absent.
         return Some(CatalogSource {
             kind,
             executable: executable.unwrap_or_default().to_string(),

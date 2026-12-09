@@ -1648,6 +1648,7 @@ export default {
         trackingNotConfigured: "Cursor lifecycle tracking is not configured",
         appNotRunning: "Cursor is not running",
         multipleApps: "More than one Cursor process is running",
+        inspectorDisabled: "This Cursor build disables temporary Inspector attachment",
         cliNotDetected: "Cursor CLI was not detected",
         cliIntegrationNotConfigured: "CLI integration with AskHuman is not configured",
         cliTrackingDisabled: "CLI lifecycle tracking is disabled",

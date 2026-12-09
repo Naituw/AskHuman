@@ -294,6 +294,62 @@ fn delegated_child_guard(
     )]))
 }
 
+/// Suppresses `ask` and `whats_next` when Cursor wakes up after a turn already ended
+/// (for example due to a post-turn background-shell or subagent completion) without a new user prompt.
+fn cursor_post_end_wakeup_guard(
+    binding: Option<&crate::context_binding::AgentBinding>,
+    tool: &str,
+) -> Option<CallToolResult> {
+    let suppress = crate::config::AppConfig::load_without_secrets()
+        .cursor_desktop
+        .suppress_background_completion_follow_up;
+    cursor_post_end_wakeup_guard_with(
+        binding,
+        tool,
+        suppress,
+        &crate::paths::state_dir(),
+        &|sid| crate::agents::title::transcript_path(crate::agents::AgentKind::Cursor, sid),
+    )
+}
+
+fn cursor_post_end_wakeup_guard_with(
+    binding: Option<&crate::context_binding::AgentBinding>,
+    tool: &str,
+    suppress_enabled: bool,
+    state_dir: &Path,
+    transcript_lookup: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<CallToolResult> {
+    if !suppress_enabled {
+        return None;
+    }
+    let binding = binding?;
+    if binding.agent_kind != "cursor" || binding.session_id.trim().is_empty() {
+        return None;
+    }
+    let tp = transcript_lookup(&binding.session_id);
+    if !crate::cursor_bg::should_block_post_end_wakeup_in(
+        state_dir,
+        &binding.session_id,
+        tp.as_deref(),
+    ) {
+        return None;
+    }
+    crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+        component: "mcp_tool",
+        action: "suppressed",
+        reason: "cursor_post_end_wakeup",
+        tool: Some(tool),
+        agent: Some("cursor"),
+        thread_source: None,
+        session_id: Some(&binding.session_id),
+        thread_id: None,
+        turn_id: None,
+    });
+    Some(CallToolResult::success(vec![ContentBlock::text(
+        crate::cursor_bg::post_end_askhuman_silent_receipt(),
+    )]))
+}
+
 // Old clients can still send a bool; expose only strings in the model-facing schema. A legacy
 // true is forwarded without a reason so the daemon can guide it and retain anti-lockout counting.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -676,6 +732,9 @@ to send `message` (and `files`) as a non-blocking note that needs no answer; it 
         if let Some(blocked) = delegated_child_guard(binding.as_ref(), "ask") {
             return Ok(blocked);
         }
+        if let Some(suppressed) = cursor_post_end_wakeup_guard(binding.as_ref(), "ask") {
+            return Ok(suppressed);
+        }
         let argv = build_argv(&params);
         let command = self.child_command(&argv, binding.as_ref())?;
         let call_cancel = cancel.child_token();
@@ -751,6 +810,9 @@ Cursor has one user-enabled exception: an automatic status receipt beginning wit
             .await;
         if let Some(blocked) = delegated_child_guard(binding.as_ref(), "whats_next") {
             return Ok(blocked);
+        }
+        if let Some(suppressed) = cursor_post_end_wakeup_guard(binding.as_ref(), "whats_next") {
+            return Ok(suppressed);
         }
         let argv = build_whats_next_argv(&params);
         let command = self.child_command(&argv, binding.as_ref())?;
@@ -3246,5 +3308,106 @@ mod tests {
         drop(reader);
         server_task.await??;
         Ok(())
+    }
+
+    #[test]
+    fn cursor_post_end_wakeup_guard_suppresses_only_cursor_after_turn_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path();
+        let transcript = dir.path().join("cursor-session.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"role\":\"user\",\"content\":\"hello\"}\n{\"role\":\"assistant\",\"content\":\"done\"}\n",
+        )
+        .unwrap();
+
+        let cursor_binding = crate::context_binding::AgentBinding {
+            agent_kind: "cursor".into(),
+            session_id: "cursor-s1".into(),
+        };
+        let claude_binding = crate::context_binding::AgentBinding {
+            agent_kind: "claude".into(),
+            session_id: "cursor-s1".into(),
+        };
+        let lookup = |_: &str| Some(transcript.clone());
+
+        // Not ended yet -> passes through.
+        assert!(cursor_post_end_wakeup_guard_with(
+            Some(&cursor_binding),
+            "whats_next",
+            true,
+            state_dir,
+            &lookup,
+        )
+        .is_none());
+
+        // Mark session ended with current transcript length.
+        crate::cursor_bg::mark_session_ended_with_transcript_in(
+            state_dir,
+            "cursor-s1",
+            Some("turn-1"),
+            Some(&transcript),
+        );
+
+        // Guard disabled -> passes through.
+        assert!(cursor_post_end_wakeup_guard_with(
+            Some(&cursor_binding),
+            "whats_next",
+            false,
+            state_dir,
+            &lookup,
+        )
+        .is_none());
+
+        // Non-cursor binding -> passes through.
+        assert!(cursor_post_end_wakeup_guard_with(
+            Some(&claude_binding),
+            "ask",
+            true,
+            state_dir,
+            &lookup,
+        )
+        .is_none());
+
+        // Cursor post-end wakeup -> returns silent receipt without error.
+        let suppressed = cursor_post_end_wakeup_guard_with(
+            Some(&cursor_binding),
+            "whats_next",
+            true,
+            state_dir,
+            &lookup,
+        )
+        .expect("should suppress post-end wakeup");
+        assert_ne!(suppressed.is_error, Some(true));
+        let receipt = crate::cursor_bg::post_end_askhuman_silent_receipt();
+        assert_eq!(suppressed.content.len(), 1);
+        let val = serde_json::to_value(&suppressed).unwrap();
+        let text = val
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .expect("text content");
+        assert_eq!(text, receipt);
+        assert!(text.starts_with("[cursor_away_report_saved]"));
+
+        // A real human prompt appended afterwards clears the marker and allows the call.
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(
+            f,
+            "{}",
+            serde_json::json!({"role": "user", "content": "<user_query>Next real task</user_query>"})
+        )
+        .unwrap();
+        assert!(cursor_post_end_wakeup_guard_with(
+            Some(&cursor_binding),
+            "ask",
+            true,
+            state_dir,
+            &lookup,
+        )
+        .is_none());
     }
 }

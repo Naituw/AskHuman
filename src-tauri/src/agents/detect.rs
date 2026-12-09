@@ -230,6 +230,30 @@ fn is_shared_agy_acp(entry: &ProcEntry) -> bool {
         .any(|(i, tok)| basename(tok) == "agy" && agy_subcommand(&tokens[i + 1..]) == Some("acp"))
 }
 
+/// Identifies the shared `agent-host-daemon` background daemon shared across Cursor 3.33+
+/// (`grokBuildBrand`), Grok Bot.app, and Grok CLI 2.0.15+. Because multiple sessions across brands
+/// run under one detached daemon PID, callers must skip it rather than binding any session PID
+/// or attributing it to a single `AgentKind`.
+fn is_shared_agent_host_daemon(entry: &ProcEntry) -> bool {
+    let comm = basename(&entry.comm).to_ascii_lowercase();
+    let argv0_base = entry
+        .command
+        .split_whitespace()
+        .next()
+        .map(basename)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let command = entry.command.to_ascii_lowercase();
+    matches!(
+        comm.as_str(),
+        "grok-agents" | "cursor-agents" | "molten-glass" | "agent-host-daemon"
+    ) || matches!(
+        argv0_base.as_str(),
+        "grok-agents" | "cursor-agents" | "molten-glass" | "agent-host-daemon"
+    ) || command.contains("/agent-host-daemon/")
+        || command.contains("\\agent-host-daemon\\")
+}
+
 const AGY_VALUE_OPTS: &[&str] = &[
     "--gemini-dir",
     "--app-data-dir",
@@ -345,14 +369,18 @@ fn basename(p: &str) -> String {
 /// `None`（walk 只会命中它、拿不到 TUI pid；该会话按「无 pid」路径治理，见 registry）。
 pub fn walk_agent_pid(kind: AgentKind, start_pid: u32) -> Option<u32> {
     let chain = process_chain(start_pid);
+    walk_agent_pid_in_chain(kind, &chain)
+}
+
+fn walk_agent_pid_in_chain(kind: AgentKind, chain: &[ProcEntry]) -> Option<u32> {
     let matched = chain
-        .into_iter()
-        .filter(|e| !is_self(e))
+        .iter()
+        .filter(|e| !is_self(e) && !is_shared_agent_host_daemon(e))
         .find(|e| matches_agent(e, kind))?;
-    if kind == AgentKind::Codex && is_shared_app_server(&matched) {
+    if kind == AgentKind::Codex && is_shared_app_server(matched) {
         return None;
     }
-    if kind == AgentKind::Antigravity && is_shared_agy_acp(&matched) {
+    if kind == AgentKind::Antigravity && is_shared_agy_acp(matched) {
         return None;
     }
     Some(matched.pid)
@@ -365,6 +393,10 @@ pub fn walk_agent_pid(kind: AgentKind, start_pid: u32) -> Option<u32> {
 /// 会话 ID），但进程树依旧能定位到 agent 本体。返回的 pid 是当次现取、真实存活的（可用作 registry
 /// 按 pid 匹配的键）；拿不到 `session_id`。
 pub fn walk_any_agent(start_pid: u32) -> Option<(AgentKind, u32)> {
+    walk_any_agent_in_chain(&process_chain(start_pid))
+}
+
+fn walk_any_agent_in_chain(chain: &[ProcEntry]) -> Option<(AgentKind, u32)> {
     const KINDS: [AgentKind; 6] = [
         AgentKind::Pi,
         AgentKind::Grok,
@@ -373,17 +405,17 @@ pub fn walk_any_agent(start_pid: u32) -> Option<(AgentKind, u32)> {
         AgentKind::Cursor,
         AgentKind::Antigravity,
     ];
-    process_chain(start_pid)
-        .into_iter()
-        .filter(|e| !is_self(e))
+    chain
+        .iter()
+        .filter(|e| !is_self(e) && !is_shared_agent_host_daemon(e))
         .find_map(|e| {
-            let kind = KINDS.iter().copied().find(|&k| matches_agent(&e, k))?;
+            let kind = KINDS.iter().copied().find(|&k| matches_agent(e, k))?;
             // spec D25/D27：跳过 Codex 共享 app-server（返回 None 让 find_map 继续上溯；其上通常即
             // PID 1，最终返回 None → 不按共享 pid 做 by-pid 刷新，规避跨 session 串味）。
-            if kind == AgentKind::Codex && is_shared_app_server(&e) {
+            if kind == AgentKind::Codex && is_shared_app_server(e) {
                 return None;
             }
-            if kind == AgentKind::Antigravity && is_shared_agy_acp(&e) {
+            if kind == AgentKind::Antigravity && is_shared_agy_acp(e) {
                 return None;
             }
             Some((kind, e.pid))
@@ -448,7 +480,7 @@ fn nearest_in_chain(
 ) -> Option<AgentInvocation> {
     let (entry, kind) = chain
         .iter()
-        .filter(|entry| !is_self(entry))
+        .filter(|entry| !is_self(entry) && !is_shared_agent_host_daemon(entry))
         .find_map(|entry| {
             AGENT_KINDS
                 .iter()
@@ -2124,5 +2156,97 @@ mod antigravity_detection_tests {
         };
         assert!(!matches_agent(&e, AgentKind::Codex));
         assert!(!matches_agent(&e, AgentKind::Claude));
+    }
+
+    #[test]
+    fn shared_agent_host_daemon_is_skipped_neutrally_while_real_grok_cli_matches() {
+        let child = ProcEntry {
+            pid: 500,
+            ppid: 400,
+            comm: "/Users/u/.local/bin/AskHuman".into(),
+            command: "/Users/u/.local/bin/AskHuman mcp".into(),
+        };
+        let cursor_grok_agents = ProcEntry {
+            pid: 400,
+            ppid: 1,
+            comm: "grok-agents".into(),
+            command: "/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/out/grok-agents --disable-sigusr1".into(),
+        };
+        assert!(is_shared_agent_host_daemon(&cursor_grok_agents));
+        let chain = vec![child.clone(), cursor_grok_agents];
+        assert_eq!(walk_any_agent_in_chain(&chain), None);
+        assert_eq!(walk_agent_pid_in_chain(AgentKind::Grok, &chain), None);
+        assert_eq!(walk_agent_pid_in_chain(AgentKind::Cursor, &chain), None);
+        assert_eq!(nearest_in_chain(&chain, &|_| None), None);
+
+        for (comm, command) in [
+            ("cursor-agents", "/opt/cursor/cursor-agents --stdio"),
+            ("molten-glass", "/opt/cursor/molten-glass --worker"),
+            (
+                "node",
+                "node /Applications/Cursor.app/extensions/cursor-agent-host/dist/agent-host-daemon/main.js",
+            ),
+            (
+                "node",
+                r"node C:\Cursor\resources\app\extensions\cursor-agent-host\dist\agent-host-daemon\main.js",
+            ),
+        ] {
+            let daemon = ProcEntry {
+                pid: 401,
+                ppid: 1,
+                comm: comm.into(),
+                command: command.into(),
+            };
+            assert!(is_shared_agent_host_daemon(&daemon), "{command}");
+            let chain = vec![child.clone(), daemon];
+            assert_eq!(walk_any_agent_in_chain(&chain), None);
+            assert_eq!(walk_agent_pid_in_chain(AgentKind::Grok, &chain), None);
+            assert_eq!(walk_agent_pid_in_chain(AgentKind::Cursor, &chain), None);
+            assert_eq!(nearest_in_chain(&chain, &|_| None), None);
+        }
+
+        // Real Grok CLI (both direct binary and agent-host 2.0.15 invoked via grok symlink) still
+        // resolves to AgentKind::Grok.
+        let grok_direct = ProcEntry {
+            pid: 410,
+            ppid: 1,
+            comm: "grok".into(),
+            command: "/Users/u/.local/bin/grok".into(),
+        };
+        assert!(!is_shared_agent_host_daemon(&grok_direct));
+        let direct_chain = vec![child.clone(), grok_direct];
+        assert_eq!(
+            walk_any_agent_in_chain(&direct_chain),
+            Some((AgentKind::Grok, 410))
+        );
+        assert_eq!(
+            walk_agent_pid_in_chain(AgentKind::Grok, &direct_chain),
+            Some(410)
+        );
+        assert_eq!(
+            nearest_in_chain(&direct_chain, &|_| None).map(|inv| (inv.kind, inv.pid)),
+            Some((AgentKind::Grok, 410))
+        );
+
+        let grok_agent_host = ProcEntry {
+            pid: 411,
+            ppid: 1,
+            comm: "agent-host-2.0.15-macos-aarch64".into(),
+            command: "/Users/u/.local/bin/grok --resume s1".into(),
+        };
+        assert!(!is_shared_agent_host_daemon(&grok_agent_host));
+        let host_chain = vec![child, grok_agent_host];
+        assert_eq!(
+            walk_any_agent_in_chain(&host_chain),
+            Some((AgentKind::Grok, 411))
+        );
+        assert_eq!(
+            walk_agent_pid_in_chain(AgentKind::Grok, &host_chain),
+            Some(411)
+        );
+        assert_eq!(
+            nearest_in_chain(&host_chain, &|_| None).map(|inv| (inv.kind, inv.pid)),
+            Some((AgentKind::Grok, 411))
+        );
     }
 }

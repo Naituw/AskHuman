@@ -2,6 +2,7 @@
 
 mod create;
 mod launch;
+pub(crate) mod molten_rpc;
 #[cfg(target_os = "macos")]
 mod runtime;
 
@@ -121,9 +122,9 @@ fn retention_state(window: &WindowStatus) -> GuardState {
         Some(retention) if retention.state == "active" && retention.checks >= 6 => {
             GuardState::Active
         }
-        // Only an IDE window may be exempt; the surface is known once the completion guard saw it.
+        // IDE and hook-backed Molten windows are exempt from Agents-window chat retention.
         Some(retention) if retention.state == "notApplicable" => {
-            if matches!(window.surface.as_deref(), None | Some("ide")) {
+            if matches!(window.surface.as_deref(), None | Some("ide" | "molten")) {
                 GuardState::NotApplicable
             } else {
                 GuardState::Failed
@@ -358,7 +359,10 @@ fn messages_enabled() -> bool {
 }
 
 pub fn messages_available(session_id: &str) -> bool {
-    messages_enabled() && crate::agents::cursor_vscdb::session_metadata(session_id).is_some()
+    messages_enabled()
+        && (crate::agents::cursor_vscdb::session_metadata(session_id).is_some()
+            || (molten_rpc::is_available_blocking()
+                && molten_rpc::session_exists_on_disk(session_id)))
 }
 
 pub enum MessageResult {
@@ -525,6 +529,33 @@ pub fn integration_changed() -> anyhow::Result<()> {
 pub fn start() {
     #[cfg(target_os = "macos")]
     tokio::spawn(runtime::run());
+}
+
+/// Re-sync Cursor rules and timeout hook when `suppress_background_completion_follow_up`
+/// changes so Cursor's instructions and timeout hook stay aligned with the active guard.
+pub fn sync_protection_artifacts() {
+    if crate::dev_instance::is_dev_instance_context() {
+        return;
+    }
+    let Ok(_guard) = crate::integrations::mutation_lock::IntegrationMutationLock::acquire() else {
+        return;
+    };
+    use crate::integrations::agent_mode::{self, Mode};
+    use crate::integrations::agent_rules::{self, AgentTarget, Variant};
+    match agent_mode::current(AgentTarget::Cursor) {
+        Mode::Cli => {
+            let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Cli);
+        }
+        Mode::Mcp => {
+            let _ = agent_rules::install_variant_unlocked(AgentTarget::Cursor, Variant::Mcp);
+        }
+        Mode::None => {}
+    }
+    if crate::integrations::cursor_hook::is_installed()
+        && crate::integrations::cursor_hook::needs_update()
+    {
+        let _ = crate::integrations::cursor_hook::install();
+    }
 }
 
 #[cfg(test)]
@@ -837,5 +868,35 @@ mod tests {
         assert!(!status.enabled);
         assert!(!status.active);
         assert!(status.windows.is_empty());
+    }
+
+    #[test]
+    fn molten_hook_backed_window_achieves_full_coverage_and_active_overall() {
+        let window = WindowStatus {
+            pid: 1234,
+            id: 0,
+            phase: "active".into(),
+            surface: Some("molten".into()),
+            suppressed: 0,
+            verified: true,
+            checks: 6,
+            error: None,
+            retention: Some(RetentionStatus {
+                state: "notApplicable".into(),
+                checks: 6,
+                ..Default::default()
+            }),
+            stall: Some(StallStatus {
+                state: "notApplicable".into(),
+                timeout_ms: Some(0),
+                ..Default::default()
+            }),
+            isolation: Some(IsolationStatus {
+                state: "active".into(),
+                error: None,
+            }),
+        };
+        assert_eq!(coverage(&window), Coverage::Full);
+        assert_eq!(overall(true, false, &[window]), (true, "active"));
     }
 }

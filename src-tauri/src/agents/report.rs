@@ -72,6 +72,18 @@ pub fn run(args: &[String]) {
     let cwd = resolve_cwd(&env, stdin.as_ref());
     let transcript_path = resolve_transcript_path(&env, stdin.as_ref());
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    if intended == AgentKind::Cursor {
+        match event {
+            super::LifecycleEvent::TurnStart => {
+                crate::cursor_bg::clear_session_ended(&session_id);
+            }
+            super::LifecycleEvent::SessionEnd => {
+                let _ = crate::cursor_bg::clean_session(&session_id);
+                crate::cursor_bg::clear_session_ended(&session_id);
+            }
+            _ => {}
+        }
+    }
     let launch_id = env
         .get(crate::integrations::agent_launch::LAUNCH_ID_ENV)
         .cloned();
@@ -87,10 +99,33 @@ pub fn run(args: &[String]) {
         None
     };
 
-    // 插话轮询（spec agent-interject D3/D4）：仅 **PreToolUse**（stdin 判定阶段为 pre）、
-    // 且已通过上方去重、且非 Grok（首期排除，无可靠传话通道）时，在上报的同一连接上
-    // 读回一帧裁决；PostToolUse 与其余事件保持即发即走。
-    let interject_poll = polls_for_interjection(intended, event, stdin.as_ref());
+    // Cursor preToolUse guard: block post-end wakeups and native/unawaited background shells
+    // when background-completion follow-up suppression is enabled.
+    let cursor_guard_deny = if intended == AgentKind::Cursor
+        && event == super::LifecycleEvent::Activity
+        && stdin.as_ref().and_then(detect_phase) == Some(ToolPhase::Pre)
+        && !stdin
+            .as_ref()
+            .is_some_and(|v| super::result::is_subagent_event(intended, v))
+        && crate::config::AppConfig::load_without_secrets()
+            .cursor_desktop
+            .suppress_background_completion_follow_up
+    {
+        let program_name = crate::cli::help::program_name();
+        cursor_pre_tool_guard_denial(
+            &session_id,
+            cwd.as_deref(),
+            transcript_path.as_deref(),
+            stdin.as_ref(),
+            &program_name,
+        )
+    } else {
+        None
+    };
+
+    // Poll for queued human interjections only on PreToolUse when not already denied.
+    let interject_poll =
+        cursor_guard_deny.is_none() && polls_for_interjection(intended, event, stdin.as_ref());
 
     // Only a turn that ended in an error counts: Claude and Grok send `StopFailure`, Cursor a
     // `stop` with `status: error`, Pi a `stop_reason` of `error`.
@@ -136,6 +171,11 @@ pub fn run(args: &[String]) {
         clear_title: false,
         session_candidate: None,
     };
+    if let Some(deny_val) = cursor_guard_deny {
+        crate::client::report_agent_event(msg);
+        println!("{deny_val}");
+        return;
+    }
     if interject_poll {
         if let crate::client::InterjectPollOutcome::Deny(entries) =
             crate::client::report_agent_event_with_poll(msg)
@@ -229,6 +269,70 @@ fn print_deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) {
     println!("{json}");
 }
 
+fn cursor_deny_value(reason: &str) -> Value {
+    serde_json::json!({
+        "permission": "deny",
+        "agent_message": reason,
+        "user_message": reason,
+    })
+}
+
+fn cursor_pre_tool_guard_denial(
+    session_id: &str,
+    cwd: Option<&str>,
+    transcript_path: Option<&str>,
+    stdin: Option<&Value>,
+    program_name: &str,
+) -> Option<Value> {
+    cursor_pre_tool_guard_denial_in(
+        &crate::paths::state_dir(),
+        session_id,
+        cwd,
+        transcript_path,
+        stdin,
+        program_name,
+        &|sid| super::title::transcript_path(AgentKind::Cursor, sid),
+    )
+}
+
+fn cursor_pre_tool_guard_denial_in(
+    state_dir: &std::path::Path,
+    session_id: &str,
+    cwd: Option<&str>,
+    transcript_path: Option<&str>,
+    stdin: Option<&Value>,
+    program_name: &str,
+    fallback_transcript: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Option<Value> {
+    // Step A: B1+ post-end wakeup first-hop short-circuit on any tool call.
+    let tp = transcript_path
+        .and_then(|raw| {
+            super::session_paths::validate_path(AgentKind::Cursor, session_id, raw, cwd)
+        })
+        .or_else(|| fallback_transcript(session_id));
+    if crate::cursor_bg::should_block_post_end_wakeup_in(state_dir, session_id, tp.as_deref()) {
+        return Some(cursor_deny_value(
+            &crate::cursor_bg::post_end_pre_tool_denial_reason(),
+        ));
+    }
+
+    // Step B: Intercept native background shells and unawaited foreground `&` escapes.
+    let v = stdin?;
+    if tool_name(v).as_deref() == Some("Shell")
+        && !v
+            .get("toolInputTruncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        if let Some(ti) = tool_input(v) {
+            if let Some(reason) = crate::cursor_bg::pre_tool_use_shell_denial(&ti, program_name) {
+                return Some(cursor_deny_value(&reason));
+            }
+        }
+    }
+    None
+}
+
 /// 构造 deny JSON（纯函数，供单测）。Claude / Codex 同构（`hookSpecificOutput`）；
 /// Cursor 用 `permission` + `user_message`/`agent_message` **双字段同文**：live 实测 + bundle
 /// 静态核对（IDE cursor-agent-exec 与 CLI hooks-exec 的 deny 分支）证实**模型看到的拒绝理由
@@ -238,11 +342,7 @@ fn print_deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) {
 fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value {
     let reason = crate::prompts::interject_deny_reason(entries);
     match kind {
-        AgentKind::Cursor => serde_json::json!({
-            "permission": "deny",
-            "agent_message": reason.clone(),
-            "user_message": reason,
-        }),
+        AgentKind::Cursor => cursor_deny_value(&reason),
         AgentKind::Pi => serde_json::json!({
             "block": true,
             "reason": reason,
@@ -955,5 +1055,115 @@ mod tests {
         assert!(reason.starts_with("[USER INTERJECTION]"));
         assert!(reason.contains("change direction"));
         assert!(value.get("hookSpecificOutput").is_none());
+    }
+
+    #[test]
+    fn cursor_pre_tool_guard_denies_post_end_and_background_shells_while_allowing_foreground() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path();
+        let sid = "cursor-guard-s1";
+        let transcript = dir.path().join("tx.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"role\":\"user\",\"content\":\"hi\"}\n{\"role\":\"assistant\",\"content\":\"done\"}\n",
+        )
+        .unwrap();
+        let lookup = |_: &str| Some(transcript.clone());
+
+        // 1. Native BackgroundShell (missing timeout) is denied.
+        let native_bg = json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": "npm run dev"}
+        });
+        let deny_bg = cursor_pre_tool_guard_denial_in(
+            state_dir,
+            sid,
+            None,
+            None,
+            Some(&native_bg),
+            "AskHuman",
+            &lookup,
+        )
+        .expect("native BackgroundShell should be denied");
+        assert_eq!(deny_bg["permission"], "deny");
+        assert_eq!(deny_bg["agent_message"], deny_bg["user_message"]);
+        assert!(deny_bg["user_message"]
+            .as_str()
+            .unwrap()
+            .contains("AskHuman __bg start"));
+
+        // 2. Foreground `&` escape without wait is denied.
+        let fg_escape = json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": "sleep 10 &", "timeout": 30000}
+        });
+        let deny_escape = cursor_pre_tool_guard_denial_in(
+            state_dir,
+            sid,
+            None,
+            None,
+            Some(&fg_escape),
+            "AskHuman",
+            &lookup,
+        )
+        .expect("foreground unawaited & escape should be denied");
+        assert_eq!(deny_escape["permission"], "deny");
+        assert!(deny_escape["user_message"]
+            .as_str()
+            .unwrap()
+            .contains("unawaited background launch"));
+
+        // 3. Foreground synchronous commands (`cargo test` and `a & b & wait`) pass through.
+        for cmd in ["cargo test", "sleep 1 & sleep 2 & wait"] {
+            let fg_sync = json!({
+                "hook_event_name": "preToolUse",
+                "tool_name": "Shell",
+                "tool_input": {"command": cmd, "timeout": 30000}
+            });
+            assert!(
+                cursor_pre_tool_guard_denial_in(
+                    state_dir,
+                    sid,
+                    None,
+                    None,
+                    Some(&fg_sync),
+                    "AskHuman",
+                    &lookup,
+                )
+                .is_none(),
+                "expected pass-through for {cmd}"
+            );
+        }
+
+        // 4. B1+ post-end wakeup denies ANY tool (including Read / MCP:foo).
+        crate::cursor_bg::mark_session_ended_with_transcript_in(
+            state_dir,
+            sid,
+            Some("turn-1"),
+            Some(&transcript),
+        );
+        for tool in [
+            json!({"hook_event_name": "preToolUse", "tool_name": "Read", "tool_input": {"path": "/tmp/a"}}),
+            json!({"hook_event_name": "preToolUse", "tool_name": "MCP:foo", "tool_input": {}}),
+        ] {
+            let deny_post = cursor_pre_tool_guard_denial_in(
+                state_dir,
+                sid,
+                None,
+                None,
+                Some(&tool),
+                "AskHuman",
+                &lookup,
+            )
+            .expect("post-end wakeup should deny any tool");
+            assert_eq!(deny_post["permission"], "deny");
+            assert_eq!(deny_post["agent_message"], deny_post["user_message"]);
+            assert!(deny_post["user_message"]
+                .as_str()
+                .unwrap()
+                .contains(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
+        }
     }
 }

@@ -27,6 +27,8 @@ pub enum UnavailableReason {
     AppNotRunning,
     /// More than one Cursor Desktop process: there is no unambiguous one to attach to.
     MultipleApps,
+    /// This Cursor build disables temporary Inspector attachment.
+    InspectorDisabled,
     CliNotDetected,
     CliIntegrationNotConfigured,
     CliTrackingDisabled,
@@ -52,6 +54,10 @@ impl UnavailableReason {
             (Self::AppNotRunning, Lang::En) => "Cursor is not running",
             (Self::MultipleApps, Lang::Zh) => "检测到多个 Cursor 进程",
             (Self::MultipleApps, Lang::En) => "More than one Cursor process is running",
+            (Self::InspectorDisabled, Lang::Zh) => "当前 Cursor 版本已禁用临时 Inspector 挂载",
+            (Self::InspectorDisabled, Lang::En) => {
+                "This Cursor build disables temporary Inspector attachment"
+            }
             (Self::CliNotDetected, Lang::Zh) => "未检测到 Cursor CLI",
             (Self::CliNotDetected, Lang::En) => "Cursor CLI was not detected",
             (Self::CliIntegrationNotConfigured, Lang::Zh) => "CLI 的 AskHuman 集成未配置",
@@ -82,6 +88,10 @@ pub(crate) struct DesktopFacts {
     pub tracking_installed: bool,
     /// Original Cursor Desktop processes of this user; `None` when they could not be listed.
     pub processes: Option<usize>,
+    /// Whether the Cursor Desktop binary allows temporary Inspector attachment.
+    pub inspector_available: bool,
+    /// Whether Cursor 3.33+ Molten's `agent-host-daemon` socket is alive for direct Connect-RPC.
+    pub molten_daemon_available: bool,
 }
 
 pub(crate) fn desktop_reason(facts: DesktopFacts) -> Option<UnavailableReason> {
@@ -96,6 +106,9 @@ pub(crate) fn desktop_reason(facts: DesktopFacts) -> Option<UnavailableReason> {
         Some(TrackingNotConfigured)
     } else {
         match facts.processes {
+            Some(1) if !facts.inspector_available && !facts.molten_daemon_available => {
+                Some(InspectorDisabled)
+            }
             Some(1) => None,
             Some(0) | None => Some(AppNotRunning),
             Some(_) => Some(MultipleApps),
@@ -188,6 +201,16 @@ fn running_processes() -> Option<usize> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn single_process_inspector_available() -> bool {
+    super::runtime::single_process_inspector_available().unwrap_or(true)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn single_process_inspector_available() -> bool {
+    true
+}
+
 /// What can be read without looking at the running processes. `processes` is a placeholder.
 pub(crate) fn static_facts() -> DesktopFacts {
     use crate::integrations::{agent_lifecycle, agent_mode, agent_rules};
@@ -199,6 +222,8 @@ pub(crate) fn static_facts() -> DesktopFacts {
         tracking_enabled: tracking.enabled,
         tracking_installed: tracking.installed,
         processes: Some(1),
+        inspector_available: true,
+        molten_daemon_available: true,
     }
 }
 
@@ -218,8 +243,18 @@ pub fn launch_status(force: bool) -> LaunchStatus {
     let facts = static_facts();
     // The processes are listed only when everything else already allows the route.
     let desktop = desktop_reason(facts).or_else(|| {
+        let processes = running_processes();
+        let (inspector_available, molten_daemon_available) = if processes == Some(1) {
+            let inspector = single_process_inspector_available();
+            let molten = !inspector && super::molten_rpc::is_available_blocking();
+            (inspector, molten)
+        } else {
+            (true, false)
+        };
         desktop_reason(DesktopFacts {
-            processes: running_processes(),
+            processes,
+            inspector_available,
+            molten_daemon_available,
             ..facts
         })
     });
@@ -304,6 +339,8 @@ mod tests {
             tracking_enabled: true,
             tracking_installed: true,
             processes: Some(1),
+            inspector_available: true,
+            molten_daemon_available: false,
         }
     }
 
@@ -476,5 +513,39 @@ mod tests {
         assert_eq!(value["terminalReason"], serde_json::Value::Null);
         assert_eq!(value["desktopAvailable"], false);
         assert_eq!(value["terminalAvailable"], true);
+    }
+
+    #[test]
+    fn disabled_inspector_reports_reason_only_when_molten_daemon_is_also_unavailable() {
+        // When Inspector is disabled AND Molten daemon socket is unavailable -> InspectorDisabled.
+        let mut f = facts();
+        f.inspector_available = false;
+        f.molten_daemon_available = false;
+        let reason = desktop_reason(f);
+        assert_eq!(reason, Some(UnavailableReason::InspectorDisabled));
+
+        let status = status_from(LaunchTarget::Desktop, reason, None, true);
+        assert_eq!(status.target, Some(LaunchTarget::Terminal));
+        assert!(!status.desktop_available);
+        assert!(status.terminal_available);
+        let serialized = serde_json::to_value(&status).unwrap();
+        assert_eq!(serialized["desktopReason"], "inspectorDisabled");
+        assert_eq!(
+            UnavailableReason::InspectorDisabled.text(Lang::En),
+            "This Cursor build disables temporary Inspector attachment"
+        );
+        assert_eq!(
+            UnavailableReason::InspectorDisabled.text(Lang::Zh),
+            "当前 Cursor 版本已禁用临时 Inspector 挂载"
+        );
+
+        // When Inspector is disabled BUT Cursor 3.33+ Molten daemon socket is live -> Desktop IS available!
+        let mut molten_ready = facts();
+        molten_ready.inspector_available = false;
+        molten_ready.molten_daemon_available = true;
+        assert_eq!(desktop_reason(molten_ready), None);
+        let molten_status = status_from(LaunchTarget::Desktop, None, None, true);
+        assert_eq!(molten_status.target, Some(LaunchTarget::Desktop));
+        assert!(molten_status.desktop_available);
     }
 }

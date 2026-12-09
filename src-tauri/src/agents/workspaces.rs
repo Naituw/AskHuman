@@ -317,40 +317,98 @@ fn scan_grok(out: &mut Vec<(PathBuf, AgentKind, u64)>) {
     }
 }
 
-fn scan_cursor(out: &mut Vec<(PathBuf, AgentKind, u64)>) {
-    let root = paths::cursor_dir().join("projects");
-    let mut seen = HashSet::new();
-    for (path, modified) in super::cursor_vscdb::recent_workspaces() {
-        if seen.insert(path.clone()) {
-            out.push((path, AgentKind::Cursor, modified));
-        }
-    }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
+fn read_molten_sidebar_workspaces(molten_dir: &Path) -> Vec<(PathBuf, u64)> {
+    use std::io::Read;
+    let Ok(file) = fs::File::open(molten_dir.join("sidebar-state.json")) else {
+        return Vec::new();
     };
-    for entry in entries.flatten().take(MAX_SCAN_FILES_PER_AGENT) {
-        let Ok(kind) = entry.file_type() else {
+    let Ok(value) = serde_json::from_reader::<_, Value>(file.take(4 * 1024 * 1024)) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("workspaces").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut by_path = HashMap::<PathBuf, u64>::new();
+    for item in items {
+        let Some(raw_path) = item
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
-        if !kind.is_dir() {
+        let path = PathBuf::from(raw_path);
+        if !path.is_absolute() || !path.is_dir() {
             continue;
         }
-        let encoded = entry.file_name().to_string_lossy().to_string();
-        let matches = recover_cursor_project_key(&encoded);
-        if matches.len() != 1 {
-            continue;
+        let updated = item
+            .get("lastUsedAtMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            / 1000;
+        by_path
+            .entry(path)
+            .and_modify(|current| *current = (*current).max(updated))
+            .or_insert(updated);
+    }
+    let mut paths: Vec<_> = by_path.into_iter().collect();
+    paths.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    paths
+}
+
+fn scan_cursor(out: &mut Vec<(PathBuf, AgentKind, u64)>) {
+    let mut by_path = HashMap::<PathBuf, u64>::new();
+    for (path, modified) in super::cursor_vscdb::recent_workspaces() {
+        by_path
+            .entry(path)
+            .and_modify(|current| *current = (*current).max(modified))
+            .or_insert(modified);
+    }
+    if let Some(molten_dir) = paths::cursor_molten_dir() {
+        for (path, modified) in read_molten_sidebar_workspaces(&molten_dir) {
+            by_path
+                .entry(path)
+                .and_modify(|current| *current = (*current).max(modified))
+                .or_insert(modified);
         }
-        let path = matches[0].clone();
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(epoch_secs)
-            .unwrap_or(0);
+    }
+    let mut seen = HashSet::new();
+    for (path, modified) in by_path {
+        seen.insert(path.clone());
         out.push((path, AgentKind::Cursor, modified));
+    }
+
+    let mut project_roots = vec![paths::cursor_dir().join("projects")];
+    project_roots.extend(paths::cursor_agent_host_projects_dirs());
+    for root in project_roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten().take(MAX_SCAN_FILES_PER_AGENT) {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let encoded = entry.file_name().to_string_lossy().to_string();
+            let matches = recover_cursor_project_key(&encoded);
+            if matches.len() != 1 {
+                continue;
+            }
+            let path = matches[0].clone();
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(epoch_secs)
+                .unwrap_or(0);
+            out.push((path, AgentKind::Cursor, modified));
+        }
     }
 }
 
@@ -598,5 +656,52 @@ mod tests {
             Some(("\\\\server\\share".to_string(), "Team-Repo"))
         );
         assert_eq!(windows_cursor_key_root("Users-Alice-Repo"), None);
+    }
+
+    #[test]
+    fn molten_sidebar_state_merges_valid_workspaces_and_deduplicates_timestamps() {
+        let root = tempfile::tempdir().unwrap();
+        let repo_a = root.path().join("repo-a");
+        let repo_b = root.path().join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+
+        let molten_dir = root.path().join("molten");
+        fs::create_dir_all(&molten_dir).unwrap();
+        fs::write(
+            molten_dir.join("sidebar-state.json"),
+            serde_json::json!({
+                "workspaces": [
+                    { "path": repo_a, "lastUsedAtMs": 1_796_000_000_000u64 },
+                    { "path": repo_a, "lastUsedAtMs": 1_796_000_500_000u64 },
+                    { "path": repo_b, "lastUsedAtMs": 1_796_000_100_000u64 },
+                    { "path": "relative/path", "lastUsedAtMs": 1_796_000_999_000u64 },
+                    { "path": "/nonexistent/askhuman-missing-ws", "lastUsedAtMs": 1_796_000_999_000u64 },
+                    { "path": "", "lastUsedAtMs": 1_796_000_999_000u64 }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let parsed = read_molten_sidebar_workspaces(&molten_dir);
+        assert_eq!(
+            parsed,
+            vec![
+                (repo_a.clone(), 1_796_000_500),
+                (repo_b.clone(), 1_796_000_100),
+            ]
+        );
+
+        paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let mut out = Vec::new();
+            scan_cursor(&mut out);
+            assert!(out.iter().any(|(path, kind, ts)| {
+                path == &repo_a && *kind == AgentKind::Cursor && *ts >= 1_796_000_500
+            }));
+            assert!(out.iter().any(|(path, kind, ts)| {
+                path == &repo_b && *kind == AgentKind::Cursor && *ts >= 1_796_000_100
+            }));
+        });
     }
 }

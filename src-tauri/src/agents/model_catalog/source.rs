@@ -75,6 +75,11 @@ pub trait Probes {
     ) -> Result<Vec<Value>, String>;
     /// The text of a configuration file; `None` when it is missing or unreadable.
     fn config_text(&self, file: ConfigFile, codex_home: Option<&Path>) -> Option<String>;
+    /// Cursor 3.33+ Molten `agent-host-daemon` `ListModels` fallback when Cursor CLI is absent or
+    /// signed out while Cursor Desktop is running.
+    fn cursor_molten_catalog(&self, _timeout: Duration) -> Result<AgentCatalog, String> {
+        Err("Cursor Molten daemon catalog is unavailable".into())
+    }
 }
 
 /// The catalog of `source`. `Err` when the Agent could not be asked or said nothing usable, so
@@ -127,11 +132,20 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
             );
             non_empty(catalog)
         }
+        AgentKind::Cursor if exe.is_empty() => probes.cursor_molten_catalog(LISTING_TIMEOUT),
         AgentKind::Cursor => {
-            let models = parse_cursor_list(&listing(&["--list-models"])?);
-            let catalog =
-                cursor_catalog(models, &parse_cursor_config(&config(ConfigFile::CursorCli)));
-            non_empty(catalog)
+            let cli_result = listing(&["--list-models"]).and_then(|out| {
+                let models = parse_cursor_list(&out);
+                let catalog =
+                    cursor_catalog(models, &parse_cursor_config(&config(ConfigFile::CursorCli)));
+                non_empty(catalog)
+            });
+            match cli_result {
+                Ok(catalog) => Ok(catalog),
+                Err(cli_err) => probes
+                    .cursor_molten_catalog(LISTING_TIMEOUT)
+                    .or(Err(cli_err)),
+            }
         }
         AgentKind::Grok => non_empty(grok_catalog(parse_grok_models(&listing(&["models"])?))),
         AgentKind::Pi => {
@@ -223,6 +237,10 @@ impl Probes for System {
         let path = config_path(file, codex_home, &crate::paths::home())?;
         read_small_file(&path)
     }
+
+    fn cursor_molten_catalog(&self, timeout: Duration) -> Result<AgentCatalog, String> {
+        crate::cursor_desktop::molten_rpc::load_molten_agent_catalog(timeout)
+    }
 }
 
 fn config_path(file: ConfigFile, codex_home: Option<&Path>, home: &Path) -> Option<PathBuf> {
@@ -271,6 +289,7 @@ mod tests {
         listing: Option<String>,
         help: Option<String>,
         codex: Option<Result<Vec<Value>, String>>,
+        molten: Option<Result<AgentCatalog, String>>,
         configs: Vec<(ConfigFile, &'static str)>,
         asked: RefCell<Vec<String>>,
     }
@@ -308,6 +327,12 @@ mod tests {
                 .iter()
                 .find(|(candidate, _)| *candidate == file)
                 .map(|(_, text)| text.to_string())
+        }
+
+        fn cursor_molten_catalog(&self, _timeout: Duration) -> Result<AgentCatalog, String> {
+            self.molten
+                .clone()
+                .unwrap_or_else(|| Err("molten unavailable".into()))
         }
     }
 
@@ -701,5 +726,47 @@ mod tests {
         let binary = dir.path().join("binary.json");
         std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
         assert!(read_small_file(&binary).is_none());
+    }
+
+    #[test]
+    fn cursor_falls_back_to_molten_daemon_catalog_when_cli_absent_or_signed_out() {
+        use crate::agents::model_catalog::ModelEntry;
+
+        let molten_catalog = AgentCatalog {
+            models: vec![
+                ModelEntry::plain("auto", "Auto"),
+                ModelEntry::plain("grok-4.7", "Grok 4.7"),
+            ],
+            default: DefaultInfo {
+                label: Some("Grok 4.7".into()),
+                ..DefaultInfo::default()
+            },
+            listed_default: Some("Auto".into()),
+            speed: None,
+        };
+
+        // 1. No CLI executable (Desktop-only Cursor 3.33+ installation).
+        let probes_no_cli = Scripted {
+            molten: Some(Ok(molten_catalog.clone())),
+            ..Scripted::default()
+        };
+        let no_cli_src = CatalogSource {
+            executable: String::new(),
+            ..source(AgentKind::Cursor)
+        };
+        let loaded_no_cli = load_with(&probes_no_cli, &no_cli_src).unwrap();
+        assert_eq!(ids(&loaded_no_cli), ["auto", "grok-4.7"]);
+        assert_eq!(loaded_no_cli.default.label.as_deref(), Some("Grok 4.7"));
+        assert!(probes_no_cli.asked.borrow().is_empty());
+
+        // 2. CLI present in PATH but signed out (`Not logged in`).
+        let probes_signed_out = Scripted {
+            listing: Some("Not logged in\n".into()),
+            molten: Some(Ok(molten_catalog)),
+            ..Scripted::default()
+        };
+        let loaded_fallback = load_with(&probes_signed_out, &source(AgentKind::Cursor)).unwrap();
+        assert_eq!(ids(&loaded_fallback), ["auto", "grok-4.7"]);
+        assert_eq!(loaded_fallback.default.label.as_deref(), Some("Grok 4.7"));
     }
 }

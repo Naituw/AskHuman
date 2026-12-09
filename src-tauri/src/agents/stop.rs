@@ -70,6 +70,16 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
     let cwd = stop_cwd(kind, &env, &input);
+    let cursor_turn_id = input
+        .get("generation_id")
+        .or_else(|| input.get("generationId"))
+        .or_else(|| input.get("turn_id"))
+        .or_else(|| input.get("turnId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let cursor_tp = (kind == AgentKind::Cursor)
+        .then(|| resolve_cursor_transcript_path(&session_id, &input))
+        .flatten();
 
     // A Stop that leaves a background sub-agent running ends no turn: the session is still working
     // and nobody is waiting to be asked yet. The sub-agent's result starts the next turn, and the
@@ -90,6 +100,16 @@ fn run_inner(args: &[String]) -> Option<Value> {
     // Cursor also emits stop for aborted/error turns, but only consumes followup_message for a
     // completed turn. Non-natural stops only retain the existing lifecycle turn-end behavior.
     if !is_natural_stop(kind, &input) {
+        if kind == AgentKind::Cursor {
+            let _ = crate::cursor_bg::clean_session(&session_id);
+            if input.get("status").and_then(Value::as_str) == Some("aborted") {
+                crate::cursor_bg::mark_session_ended_with_transcript(
+                    &session_id,
+                    cursor_turn_id.as_deref(),
+                    cursor_tp.as_deref(),
+                );
+            }
+        }
         if track || confirm {
             report_turn_end(kind, session_id, cwd, &input);
         }
@@ -97,12 +117,18 @@ fn run_inner(args: &[String]) -> Option<Value> {
     }
 
     if !confirm {
+        if kind == AgentKind::Cursor {
+            let _ = crate::cursor_bg::clean_session(&session_id);
+        }
         if track || confirm {
             report_turn_end(kind, session_id, cwd, &input);
         }
         return None;
     }
     if let Some(reason) = confirmation_suppression_reason(kind, &session_id, &input) {
+        if kind == AgentKind::Cursor {
+            let _ = crate::cursor_bg::clean_session(&session_id);
+        }
         crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
             component: "stop_confirmation",
             action: "suppressed",
@@ -126,8 +152,43 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
 
+    if kind == AgentKind::Cursor
+        && crate::config::AppConfig::load_without_secrets()
+            .cursor_desktop
+            .suppress_background_completion_follow_up
+        && crate::cursor_bg::should_block_post_end_wakeup(&session_id, cursor_tp.as_deref())
+    {
+        let _ = crate::cursor_bg::clean_session(&session_id);
+        crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+            component: "stop_confirmation",
+            action: "suppressed",
+            reason: "cursor_post_end_wakeup",
+            tool: None,
+            agent: Some(kind.as_str()),
+            thread_source: None,
+            session_id: Some(&session_id),
+            thread_id: input
+                .get("thread_id")
+                .or_else(|| input.get("threadId"))
+                .and_then(Value::as_str),
+            turn_id: cursor_turn_id.as_deref(),
+        });
+        if track || confirm {
+            report_turn_end(kind, session_id, cwd, &input);
+        }
+        return None;
+    }
+
     let last_message = last_assistant_message(kind, &input);
     if last_message.user_confirmed_end_turn || last_message.quiet {
+        if kind == AgentKind::Cursor {
+            let _ = crate::cursor_bg::clean_session(&session_id);
+            crate::cursor_bg::mark_session_ended_with_transcript(
+                &session_id,
+                cursor_turn_id.as_deref(),
+                cursor_tp.as_deref(),
+            );
+        }
         if track || confirm {
             report_turn_end(kind, session_id, cwd, &input);
         }
@@ -186,11 +247,24 @@ fn run_inner(args: &[String]) -> Option<Value> {
         .unwrap_or(StopDecision::End);
 
     match decision {
-        StopDecision::Continue(instruction) => Some(continuation_output(
-            kind,
-            &crate::prompts::stop_continue_prompt(kind, instruction.as_deref()),
-        )),
+        StopDecision::Continue(instruction) => {
+            if kind == AgentKind::Cursor {
+                crate::cursor_bg::clear_session_ended(&session_id);
+            }
+            Some(continuation_output(
+                kind,
+                &crate::prompts::stop_continue_prompt(kind, instruction.as_deref()),
+            ))
+        }
         StopDecision::End => {
+            if kind == AgentKind::Cursor {
+                let _ = crate::cursor_bg::clean_session(&session_id);
+                crate::cursor_bg::mark_session_ended_with_transcript(
+                    &session_id,
+                    cursor_turn_id.as_deref(),
+                    cursor_tp.as_deref(),
+                );
+            }
             if track || confirm {
                 report_turn_end(kind, session_id, cwd, &input);
             }
@@ -400,16 +474,79 @@ fn antigravity_last_message_with(
     super::activity::resolve_last_assistant_text_from_path_raw(AgentKind::Antigravity, &path)
 }
 
-fn cursor_last_message(input: &Value) -> Option<String> {
-    let mut roots = vec![crate::paths::cursor_dir()];
-    roots.extend(crate::integrations::agent_profiles::enabled_roots(
-        AgentKind::Cursor,
-    ));
-    roots
-        .into_iter()
-        .find_map(|root| cursor_last_message_under(input, &root))
+fn resolve_cursor_transcript_path(session_id: &str, input: &Value) -> Option<PathBuf> {
+    let raw = input
+        .get("transcript_path")
+        .or_else(|| input.get("transcriptPath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty() && raw.chars().count() <= 8_192);
+
+    if let Some(raw) = raw {
+        if !session_id.trim().is_empty() {
+            if let Some(path) =
+                super::session_paths::validate_path(AgentKind::Cursor, session_id, raw, None)
+            {
+                return Some(path);
+            }
+        }
+        let mut roots = vec![crate::paths::cursor_dir()];
+        roots.extend(crate::integrations::agent_profiles::enabled_roots(
+            AgentKind::Cursor,
+        ));
+        roots.extend(crate::paths::cursor_agent_host_dirs());
+        if let Some(path) = roots
+            .into_iter()
+            .find_map(|root| canonical_under(Path::new(raw), &root))
+        {
+            return Some(path);
+        }
+    }
+
+    if !session_id.trim().is_empty() {
+        return super::title::transcript_path(AgentKind::Cursor, session_id);
+    }
+    None
 }
 
+fn cursor_session_id_from_input(input: &Value) -> String {
+    [
+        "session_id",
+        "sessionId",
+        "conversation_id",
+        "conversationId",
+        "thread_id",
+        "threadId",
+    ]
+    .into_iter()
+    .find_map(|key| input.get(key).and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .unwrap_or_else(|| {
+        let env = super::detect::env_snapshot();
+        super::report::resolve_session_id(AgentKind::Cursor, &env, Some(input))
+    })
+}
+
+fn cursor_last_message(input: &Value) -> Option<String> {
+    let session_id = cursor_session_id_from_input(input);
+    // Cursor 3.33+ (`agent-host-daemon`) checkpoints messages into `sessions/<sid>/session.sqlite`
+    // before running `Stop` hooks, whereas Molten's `engine.cjs` writes `<sid>.jsonl` only *after*
+    // `turnEnded` fires. Read `session.sqlite` first so Turn 1 (`transcript_path: null`) and
+    // Turn 2+ never miss or misread the current turn's final assistant message.
+    if !session_id.trim().is_empty() {
+        if let Some(text) =
+            crate::cursor_desktop::molten_rpc::read_session_last_assistant_text(&session_id)
+        {
+            return Some(text);
+        }
+    }
+    let path = resolve_cursor_transcript_path(&session_id, input)?;
+    super::activity::resolve_last_assistant_text_from_path_raw(AgentKind::Cursor, &path)
+}
+
+#[cfg(test)]
 fn cursor_last_message_under(input: &Value, root: &Path) -> Option<String> {
     let raw = input.get("transcript_path")?.as_str()?.trim();
     if raw.is_empty() || raw.chars().count() > 8_192 {
@@ -1404,5 +1541,135 @@ mod tests {
             "transcriptPath": transcript,
         }));
         assert!(rejected.is_none());
+    }
+
+    #[test]
+    fn cursor_stop_with_null_transcript_path_resolves_molten_agent_host_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let sid = "molten-stop-null-1";
+        let transcript = root
+            .path()
+            .join("agent-host-daemon")
+            .join("projects")
+            .join("repo-slug")
+            .join("agent-transcripts")
+            .join(sid)
+            .join(format!("{sid}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let marker = crate::prompts::USER_CONFIRMED_END_TURN_MARKER;
+        let event = json!({
+            "role": "assistant",
+            "message": {"content": [
+                {"type": "text", "text": format!("Done with task.\n{marker}")}
+            ]}
+        });
+        std::fs::write(&transcript, format!("{event}\n")).unwrap();
+
+        crate::paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let input = json!({
+                "conversation_id": sid,
+                "transcript_path": null,
+                "status": "completed"
+            });
+            let resolved = resolve_cursor_transcript_path(sid, &input).unwrap();
+            assert_eq!(resolved, std::fs::canonicalize(&transcript).unwrap());
+            let message = last_assistant_message(AgentKind::Cursor, &input);
+            assert!(message.user_confirmed_end_turn);
+            assert_eq!(message.display.as_deref(), Some("Done with task."));
+        });
+    }
+
+    #[test]
+    fn cursor_stop_with_agent_host_transcript_path_resolves_outside_dot_cursor() {
+        let root = tempfile::tempdir().unwrap();
+        let sid = "molten-stop-path-2";
+        let transcript = root
+            .path()
+            .join("custom-daemon-root")
+            .join("projects")
+            .join("repo-slug")
+            .join("agent-transcripts")
+            .join(sid)
+            .join(format!("{sid}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let marker = crate::prompts::USER_CONFIRMED_END_TURN_MARKER;
+        let event = json!({
+            "role": "assistant",
+            "message": {"content": [
+                {"type": "text", "text": format!("Finished.\n{marker}")}
+            ]}
+        });
+        std::fs::write(&transcript, format!("{event}\n")).unwrap();
+
+        let input = json!({
+            "session_id": sid,
+            "transcript_path": transcript,
+            "status": "completed"
+        });
+        let resolved = resolve_cursor_transcript_path(sid, &input).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&transcript).unwrap());
+        let message = last_assistant_message(AgentKind::Cursor, &input);
+        assert!(message.user_confirmed_end_turn);
+        assert_eq!(message.display.as_deref(), Some("Finished."));
+    }
+
+    #[test]
+    fn cursor_stop_prefers_live_molten_session_sqlite_before_jsonl_exists() {
+        use sha2::{Digest, Sha256};
+
+        let root = tempfile::tempdir().unwrap();
+        let sid = "molten-stop-sqlite-turn1";
+        let session_dir = root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(sid);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let db_path = session_dir.join("session.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .unwrap();
+
+        let marker = crate::prompts::USER_CONFIRMED_END_TURN_MARKER;
+        let assistant_blob = serde_json::to_vec(&json!({
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": format!("Turn 1 completed cleanly.\n\n{marker}")}
+            ]
+        }))
+        .unwrap();
+        let digest = Sha256::digest(&assistant_blob);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params![format!("agentKv:blob:{hex}"), assistant_blob],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES ('agentHost:prompt:000000000001', ?1)",
+            rusqlite::params![digest.as_slice()],
+        )
+        .unwrap();
+        drop(conn);
+
+        crate::paths::with_agent_root(AgentKind::Cursor, root.path(), || {
+            let input = json!({
+                "conversation_id": sid,
+                "transcript_path": null,
+                "status": "completed"
+            });
+            // No `.jsonl` file exists yet during Turn 1's `Stop` hook, yet `session.sqlite`
+            // delivers the final assistant message and `user_confirmed_end_turn = true`.
+            assert!(resolve_cursor_transcript_path(sid, &input).is_none());
+            let message = last_assistant_message(AgentKind::Cursor, &input);
+            assert!(message.user_confirmed_end_turn);
+            assert_eq!(
+                message.display.as_deref(),
+                Some("Turn 1 completed cleanly.")
+            );
+        });
     }
 }

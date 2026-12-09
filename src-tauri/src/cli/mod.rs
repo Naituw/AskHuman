@@ -549,6 +549,9 @@ pub fn dispatch() {
             crate::agents::stop::run(&argv[2..]);
             exit(0);
         }
+        "__bg" => {
+            exit(crate::cursor_bg::run(&argv[2..]));
+        }
         // Hidden PermissionRequest adapter. All infrastructure and validation failures produce no
         // stdout so the agent falls back to its native approval prompt.
         "__permission-hook" => {
@@ -721,6 +724,39 @@ pub fn dispatch() {
                     eprintln!("{}", crate::agents::external_host::DELEGATED_MESSAGE);
                     exit(2);
                 }
+                // Post-end wakeup guard for Cursor must run before file resolution and
+                // try_whats_next_auto so a background-completion wakeup never steals an auto-todo.
+                let context = caller_context();
+                if context.agent_kind.as_deref() == Some("cursor") {
+                    if let Some(sid) = context
+                        .agent_session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if crate::config::AppConfig::load_without_secrets()
+                            .cursor_desktop
+                            .suppress_background_completion_follow_up
+                        {
+                            let tp = crate::agents::title::transcript_path(
+                                crate::agents::AgentKind::Cursor,
+                                sid,
+                            );
+                            if crate::cursor_bg::should_block_post_end_wakeup(sid, tp.as_deref()) {
+                                let receipt = crate::cursor_bg::post_end_askhuman_silent_receipt();
+                                if parsed.output_format == crate::models::OutputFormat::Json {
+                                    print_line(&output::auto_reply_json(
+                                        "cursor_post_end",
+                                        &receipt,
+                                    ));
+                                } else {
+                                    print_line(&receipt);
+                                }
+                                exit(0);
+                            }
+                        }
+                    }
+                }
                 // 解析 Message 的展示附件（-f 始终归 Message）。
                 let files = match file_attachment::resolve(&parsed.message_files, lang) {
                     Ok(files) => files,
@@ -778,9 +814,7 @@ pub fn dispatch() {
                 crate::perf::mark_at(&perf_id, "cli.start", crate::perf::start_ms());
                 // harness 注入的 spawn 时刻（含进程创建 / 加载，main 之前不可见的开销）。
                 crate::perf::mark_spawn(&perf_id);
-                // 顺带探测调用方 Agent 身份（生命周期追踪 spec D21）：仅 env 读取（家族 + 会话 ID，零 ps）。
-                // 方案5(b)：进程树 walk（数十 ms 的 ps 游走）移到 daemon 异步进行——这里只带 CLI 自身 pid。
-                let context = caller_context();
+                // Caller agent identity was already resolved above from env only (zero ps).
                 crate::perf::mark(&perf_id, "cli.detect_done");
                 // 来源名解析：未定制 `ASKHUMAN_ENV_SOURCE_NAME` 时，用探测到的 Agent 名
                 // （Claude Code / Codex / Cursor）替代默认 "the Loop"；供渠道消息头 + 历史共用

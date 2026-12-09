@@ -372,6 +372,145 @@ pub fn cursor_mcp_json() -> PathBuf {
     cursor_dir().join("mcp.json")
 }
 
+/// Per-session managed background job directory under `state_dir` (`<state>/cursor-bg`).
+pub fn cursor_bg_dir_in(state_dir: &Path) -> PathBuf {
+    state_dir.join("cursor-bg")
+}
+
+/// Per-session user-ended markers for Cursor under `state_dir` (`<state>/cursor-ended`).
+pub fn cursor_ended_dir_in(state_dir: &Path) -> PathBuf {
+    state_dir.join("cursor-ended")
+}
+
+fn sorted_matching_subdirs(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with(prefix) {
+                return None;
+            }
+            let path = entry.path();
+            path.is_dir().then_some((name, path))
+        })
+        .collect();
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Discover existing Cursor 3.33+ (`agent-host-daemon`) data roots below `home_dir`.
+/// Exact canonical names precede suffixed variants, each sorted deterministically.
+pub fn cursor_agent_host_dirs_in(home_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let grok_dir = home_dir.join(".grok");
+    let primary_grok = grok_dir.join("agent-host-daemon");
+    if primary_grok.is_dir() {
+        dirs.push(primary_grok);
+    }
+    dirs.extend(sorted_matching_subdirs(&grok_dir, "agent-host-daemon-"));
+
+    for exact in [".cursor-agents", ".molten-glass"] {
+        let exact_dir = home_dir.join(exact);
+        if exact_dir.is_dir() {
+            dirs.push(exact_dir);
+        }
+        let prefix = format!("{exact}-");
+        dirs.extend(sorted_matching_subdirs(home_dir, &prefix));
+    }
+    dirs
+}
+
+/// Discover active Cursor 3.33+ (`agent-host-daemon`) data roots while respecting test and
+/// extra-profile isolation.
+pub fn cursor_agent_host_dirs() -> Vec<PathBuf> {
+    if let Some(dir) = crate::development::session::directory_for(crate::agents::AgentKind::Cursor)
+    {
+        let candidate = dir.join("agent-host-daemon");
+        return candidate
+            .is_dir()
+            .then_some(candidate)
+            .into_iter()
+            .collect();
+    }
+    if crate::development::session::requires_test_profile() {
+        return Vec::new();
+    }
+    if let Some(dir) = active_agent_root(crate::agents::AgentKind::Cursor) {
+        let candidate = dir.join("agent-host-daemon");
+        return candidate
+            .is_dir()
+            .then_some(candidate)
+            .into_iter()
+            .collect();
+    }
+    cursor_agent_host_dirs_in(&integration_home())
+}
+
+fn collect_agent_host_projects_dirs(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let direct = root.join("projects");
+        if direct.is_dir() {
+            out.push(direct);
+        }
+        let backends_dir = root.join("backends");
+        if backends_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&backends_dir) {
+                let mut backends: Vec<(String, PathBuf)> = entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        path.is_dir()
+                            .then(|| (entry.file_name().to_string_lossy().into_owned(), path))
+                    })
+                    .collect();
+                backends.sort_by(|a, b| a.0.cmp(&b.0));
+                for (_, backend) in backends {
+                    let projects = backend.join("projects");
+                    if projects.is_dir() {
+                        out.push(projects);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Discover `projects/` directories below `agent-host-daemon` roots in `home_dir`, including both
+/// `<root>/projects` and `<root>/backends/<backend>/projects`.
+#[cfg(test)]
+pub fn cursor_agent_host_projects_dirs_in(home_dir: &Path) -> Vec<PathBuf> {
+    collect_agent_host_projects_dirs(cursor_agent_host_dirs_in(home_dir))
+}
+
+/// Discover `projects/` directories across active `agent-host-daemon` roots, respecting
+/// test/profile isolation.
+pub fn cursor_agent_host_projects_dirs() -> Vec<PathBuf> {
+    collect_agent_host_projects_dirs(cursor_agent_host_dirs())
+}
+
+/// Cursor 3.33+ Molten desktop shell directory (`<config_dir>/Cursor/molten`), respecting
+/// test/profile isolation.
+pub fn cursor_molten_dir() -> Option<PathBuf> {
+    if let Some(dir) = crate::development::session::directory_for(crate::agents::AgentKind::Cursor)
+    {
+        let candidate = dir.join("molten");
+        return candidate.is_dir().then_some(candidate);
+    }
+    if crate::development::session::requires_test_profile() {
+        return None;
+    }
+    if let Some(dir) = active_agent_root(crate::agents::AgentKind::Cursor) {
+        let candidate = dir.join("molten");
+        return candidate.is_dir().then_some(candidate);
+    }
+    dirs::config_dir().map(|d| d.join("Cursor").join("molten"))
+}
+
 /// Claude Code 配置目录 `~/.claude`。
 pub fn claude_dir() -> PathBuf {
     crate::development::session::directory_for(crate::agents::AgentKind::Claude)
@@ -605,5 +744,79 @@ mod tests {
             Some(v) => std::env::set_var(crate::dev_instance::ASKHUMAN_HOME_ENV, v),
             None => std::env::remove_var(crate::dev_instance::ASKHUMAN_HOME_ENV),
         }
+    }
+
+    #[test]
+    fn cursor_agent_host_dirs_discovers_all_brand_roots_and_projects() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+
+        let grok_main = h.join(".grok").join("agent-host-daemon");
+        let grok_staging = h.join(".grok").join("agent-host-daemon-staging");
+        let grok_alpha = h.join(".grok").join("agent-host-daemon-alpha");
+        let cursor_agents = h.join(".cursor-agents");
+        let molten_glass = h.join(".molten-glass");
+        let molten_glass_beta = h.join(".molten-glass-beta");
+        let not_a_dir = h.join(".grok").join("agent-host-daemon-file");
+
+        for d in [
+            &grok_main,
+            &grok_staging,
+            &grok_alpha,
+            &cursor_agents,
+            &molten_glass,
+            &molten_glass_beta,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(&not_a_dir, b"file").unwrap();
+
+        let discovered = cursor_agent_host_dirs_in(h);
+        assert_eq!(
+            discovered,
+            vec![
+                grok_main.clone(),
+                grok_alpha,
+                grok_staging,
+                cursor_agents.clone(),
+                molten_glass.clone(),
+                molten_glass_beta,
+            ]
+        );
+
+        let main_projects = grok_main.join("projects");
+        let backend_projects = grok_main.join("backends").join("local").join("projects");
+        let ca_backend_projects = cursor_agents
+            .join("backends")
+            .join("remote")
+            .join("projects");
+        std::fs::create_dir_all(&main_projects).unwrap();
+        std::fs::create_dir_all(&backend_projects).unwrap();
+        std::fs::create_dir_all(&ca_backend_projects).unwrap();
+
+        let projects = cursor_agent_host_projects_dirs_in(h);
+        assert_eq!(
+            projects,
+            vec![main_projects, backend_projects, ca_backend_projects]
+        );
+    }
+
+    #[test]
+    fn cursor_agent_host_and_molten_helpers_respect_agent_root_override() {
+        let root = tempfile::tempdir().unwrap();
+        with_agent_root(crate::agents::AgentKind::Cursor, root.path(), || {
+            assert!(cursor_agent_host_dirs().is_empty());
+            assert_eq!(cursor_molten_dir(), None);
+
+            let daemon = root.path().join("agent-host-daemon");
+            let projects = daemon.join("backends").join("local").join("projects");
+            let molten = root.path().join("molten");
+            std::fs::create_dir_all(&projects).unwrap();
+            std::fs::create_dir_all(&molten).unwrap();
+
+            assert_eq!(cursor_agent_host_dirs().len(), 1);
+            assert_eq!(cursor_agent_host_projects_dirs().len(), 1);
+            assert!(cursor_molten_dir().is_some());
+        });
     }
 }
