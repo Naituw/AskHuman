@@ -6,144 +6,94 @@
 
 # AskHuman
 
-A cross-platform human-in-the-loop tool. When an AI agent is about to end a conversation or needs confirmation, it runs the `AskHuman` CLI to pop up a window so you can ask follow-ups, pick options, add text, or attach images — and the result is returned to the agent.
+**A better way for Agents to ask — and for you to answer.**
 
-- A single executable `AskHuman` that lets agents ask questions through the CLI
-- Built on **Tauri 2 (Rust + Vue 3)**, supports **macOS / Linux / Windows**
-- Multiple channels: local popup + Telegram + Slack + DingTalk + Feishu, independently toggleable and racing in parallel when several are on
-
-## How it works
+AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: a window opens on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app.
 
 <p align="center">
-  <img src="assets/overview.webp" alt="AskHuman bridges AI agents and humans: a Bash call fans out to the popup and IMs" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-en-dark.webp">
+    <img src="assets/hero-en-light.webp" alt="The AskHuman window: requests from six Agents waiting in the sidebar; the open one is an Agent's message with a chart and two annotations, followed by a question with a recommended answer" width="900">
+  </picture>
 </p>
 
-## Screenshots
+## Highlights
 
-Your agent's questions arrive at the local GUI popup and Telegram, Slack, DingTalk, and Feishu all at once, along with the key context, attachments, and preset options — so whether or not you're at your desk, you get notified and can reply anytime.
+- **Rich messages.** Markdown, tables, syntax-highlighted code, Mermaid diagrams, local images and live HTML previews are rendered in the window instead of arriving as plain text in a terminal.
+- **Structured answers.** One form can hold several questions. Options show the Agent's recommended answer and have keyboard shortcuts, and quick replies and free text are always available.
+- **Annotations.** Select any passage — in the message, in a Markdown or code attachment, or in a rendered HTML page — and attach a note. Mark up images with numbered boxes, arrows and pins. The notes go back to the Agent together with what they refer to.
+- **Attachments.** Add images, files or folders to your reply. The Agent's own attachments (code, diffs, Markdown, HTML) open in a preview beside the question.
+
+## Answer from anywhere
+
+The same request is delivered to every channel you have turned on: the AskHuman iPhone app, Telegram, Slack, DingTalk and Feishu. Channels run in parallel and the first answer wins.
+
+Besides answering, the iPhone app and the chat apps show what your Agents are doing and let you message a running session or start a new task. Several Macs can be linked so that questions from all of them arrive in one inbox, and everything sent to the iPhone app is end-to-end encrypted.
 
 <p align="center">
-  <img src="assets/channels.webp" alt="Reply to your agent from the local popup, Telegram, Slack, DingTalk, or Feishu" width="900">
+  <img src="assets/overview.webp" alt="AskHuman connects Agents and people: a command call from the Agent reaches the AskHuman window and chat apps" width="900">
 </p>
 
-The tool automatically records the recent history of agent questions and human answers, so you can refer back to it anytime while answering new questions. (If you don't need history, you can turn it off in the settings.)
+## Supported Agents
 
-<p align="center">
-  <img src="assets/history.webp" alt="Browse message and reply history per project" width="680">
-</p>
-
-## iOS app
-
-Answer your agents' questions from your iPhone when you're away from your desk. Questions arrive in the app's inbox with push notifications, and messages are end-to-end encrypted through an MQTT broker you provide. Join the beta on the [AskHuman Mobile page](https://naituw.github.io/AskHuman/) (TestFlight, iOS 17 or later), then follow the [setup guide](docs/wiki/ios-setup.en.md); in Settings → Channels, the iOS App card walks you through it.
+Cursor · Claude Code · Codex · Grok · Pi · Antigravity
 
 ## Install
 
 ```bash
-# npm (recommended): downloads only the one binary matching your platform
 npm i -g askhuman
+AskHuman setup                                # connect your Agents (about two minutes)
+AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 ```
 
-You can also download a platform archive from [GitHub Releases](https://github.com/Naituw/AskHuman/releases), extract it, and put `AskHuman` on your `PATH`. To build from source, see the [development guide](docs/development.md).
+`AskHuman setup` connects your Agents, optionally sets up answering from your iPhone or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
 
-> Running the GUI popup on Linux needs system WebKitGTK (e.g. `libwebkit2gtk-4.1`); if it's missing and a session-based channel is configured, AskHuman uses that channel automatically.
+AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`).
 
-## Usage
+## Documentation
 
-### 1. Run the setup wizard
-
-Right after installing, run this once — it is the first step:
-
-```bash
-AskHuman setup
-```
-
-A short guided flow (about 2 minutes). It connects your Agents (Cursor, Claude Code, Codex, Grok, Pi, Antigravity), optionally sets up remote answering through Telegram / Slack / DingTalk / Feishu, and — only if you choose to — keeps AskHuman in the menu bar or running in the background. Before it changes any of your files it shows you which ones. Without a graphical session (SSH, a server) or with `--text`, the same flow runs in your terminal.
-
-You can run it again any time to add an Agent or a channel: what is already set up stays as it is. It is also in **Settings → General → Setup wizard**. Restart any Agent session that was already open so it loads the new instructions.
-
-### 2. The AskHuman command
-
-`AskHuman` is a command-line tool that AI agents use to ask you questions and get the result back. The most common usages:
-
-```bash
-# The most basic ask: the first argument is the question, -o adds an option
-AskHuman "Continue?" -o "Continue" -o "Stop"
-
-# With an image and multiple questions: the first argument is a shared description,
-# -f attaches a file/image, each -q is a question, -o! marks the recommended answer
-AskHuman "Take a look at this change?" -f ./diagram.png \
-  -q "Continue?" -o! "Continue" -o "Stop" \
-  -q "Run the tests?" -o "Run" -o "Skip"
-
-# Strict choice for scripts: only preset options, single choice, machine-readable JSON
-AskHuman -q "Deploy where?" -o "staging" -o! "production" --single --select-only --output json
-
-# Long Markdown via stdin: quoted heredoc (write the heredoc last on the command line)
-AskHuman -q "Continue?" -o "Continue" -o "Stop" --stdin <<'EOF'
-# Review notes with `code`, $HOME, and "quotes"
-EOF
-
-# Other common ones
-AskHuman setup        # the setup wizard (add --text for the terminal version)
-AskHuman --settings   # open the settings UI
-AskHuman --history    # open reply history (add --all for every project)
-```
-
-For the full CLI usage, see `AskHuman --help`; for the asking usage tuned for AI agents, see `AskHuman --agent-help`; for scripting/automation (`--select-only` / `--single` / `--output json`), see `AskHuman --scripting-help`.
-
-### 3. Integrate with your Agent
-
-`AskHuman setup` already does this for you; this section is for adjusting it later or doing it by hand.
-
-To make your agent call `AskHuman` on its own when finishing or needing confirmation, add the relevant prompt to the agent's global instructions. Run `AskHuman --settings`, open the **Agents** panel, and choose:
-
-- **Manual integration** — copy the reference prompt and add it to your agent's global instructions yourself (e.g. Cursor Rules / `AGENTS.md` / `CLAUDE.md`).
-- **Automatic integration** — select the integration mode for each supported agent. CLI mode installs that agent's instruction artifact and, where available, a timeout Hook that keeps a detected `AskHuman` call from being canceled while you reply. MCP mode installs the appropriate instruction artifact and an MCP server configuration instead.
-
-Antigravity supports **None**, **CLI**, and **MCP** on Unix, with **MCP recommended** and **CLI selectable**. Its integration installs one Antigravity plugin (the interaction rules, the MCP server and lifecycle hooks) that the app and `agy` share, and sessions show up in the Agent console, with Stop confirmation, interjection, Watch, and tasks started from your phone, IM or the New Task window (through the app with AskHuman-managed sidecars, or `agy` in a terminal); whether a particular Antigravity client discovers the rules and can run the selected transport depends on the client. Windows Antigravity integration changes are currently rejected. See [Antigravity setup](docs/wiki/antigravity-setup.en.md) for the configuration paths, session limits, and unsupported features.
-
-### 4. Set up communication channels
-
-The setup wizard walks you through one channel at a time; this section is for adding or changing one later.
-
-The local popup works out of the box. You can also enable DingTalk, Feishu, Telegram, or Slack — so you get questions and can reply whether or not you're at your desk (multiple channels can run in parallel and race for the answer). Configure them in the **Channels** tab; for each channel's onboarding steps, see:
-
-- [DingTalk](docs/wiki/dingtalk-setup.en.md)
-- [Feishu / Lark](docs/wiki/feishu-setup.en.md)
-- [Telegram](docs/wiki/telegram-setup.en.md)
-- [Slack](docs/wiki/slack-setup.en.md)
-
-### 5. General settings
-
-For general preferences such as theme, window behavior, speech input, and reply history, see [General Settings](docs/wiki/settings.en.md).
+- [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
+- iPhone app: [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Download](https://naituw.github.io/AskHuman/)
+- Chat apps: [Telegram](docs/wiki/telegram-setup.en.md) · [Slack](docs/wiki/slack-setup.en.md) · [DingTalk](docs/wiki/dingtalk-setup.en.md) · [Feishu / Lark](docs/wiki/feishu-setup.en.md)
+- Agents: [Antigravity](docs/wiki/antigravity-setup.en.md)
 
 ## Advanced
 
-### Program integration
+Agents call AskHuman as a command, and so can you. `-o` adds an option (`-o!` marks the recommended one), `-q` adds a question and `-f` attaches a file:
 
-Add `askhuman` to your project (`npm i askhuman`); `npm install` pulls the current platform's binary, and at runtime you resolve the path and call it:
-
-```js
-import { getBinaryPath, isAvailable } from "askhuman";
-import { spawnSync } from "node:child_process";
-
-if (isAvailable()) {
-  const r = spawnSync(getBinaryPath(), ["Continue?", "-o", "Continue", "-o", "Stop"], { encoding: "utf8" });
-  if (r.status === 3) { /* no available channel: degrade without blocking */ }
-  else if (r.status === 0) { /* parse the result blocks from r.stdout */ }
-}
+```bash
+AskHuman "Deploy to production?" -o! "Deploy" -o "Cancel"
+AskHuman -q "Run the tests?" -o "Run" -o "Skip" -f ./report.png
+AskHuman --settings   # settings
+AskHuman --history    # reply history
 ```
 
-> Exit codes: success / cancel is `0`; no available channel is `3`; other errors are `1`.
-> Custom source name: set `ASKHUMAN_ENV_SOURCE_NAME=Agent`, and the popup title and channel message headers become `Question from Agent`.
+`AskHuman --help` lists every option; `--agent-help` and `--scripting-help` describe the interfaces for Agents and for scripts.
 
-### Environment variables
+To call it from code, install the package (`npm i askhuman`) and run the binary it resolves:
 
-For the available environment variables, see [Environment Variables](docs/wiki/environment-variables.en.md).
+```js
+import { getBinaryPath } from "askhuman";
+import { spawnSync } from "node:child_process";
 
-## Development
+const args = ["Continue?", "-o", "Yes", "-o", "No"];
+const r = spawnSync(getBinaryPath(), args, { encoding: "utf8" });
+// r.status: 0 = answered or cancelled, 3 = no channel available, 1 = error
+// r.stdout: the answer
+```
 
-For local build, test, and release workflow, see the [development guide](docs/development.md).
+## Contributing
+
+Building from source needs Node.js with pnpm and Rust 1.89 or later. On Windows, use `.\scripts\install-windows.cmd` in place of `install.sh`.
+
+```bash
+pnpm install
+./scripts/install.sh            # build and install to ~/.local/bin
+./scripts/install-git-hooks.sh  # check commit messages and comments
+pnpm test
+```
+
+Commits follow Conventional Commits and code comments are in English. Conventions and architecture notes are in [AGENTS.md](AGENTS.md) and [docs/architecture-invariants.md](docs/architecture-invariants.md).
 
 ## License
 

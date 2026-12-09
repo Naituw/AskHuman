@@ -1,7 +1,7 @@
 {
   "name": "askhuman",
   "version": "0.20.1",
-  "description": "Human-in-the-loop interaction tool. The `AskHuman` CLI pops up a window (or uses Telegram / Slack / DingTalk / Feishu) to collect a human response and return it to the AI — usable standalone or as a dependency.",
+  "description": "Human-in-the-loop for coding Agents. Questions, approvals and next tasks reach you in a desktop window, the iPhone app or a chat app, and your answer goes back to the Agent.",
   "license": "MIT",
   "author": "Naituw",
   "homepage": "https://github.com/Naituw/AskHuman",

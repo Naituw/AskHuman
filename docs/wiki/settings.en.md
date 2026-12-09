@@ -2,7 +2,7 @@
 
 [简体中文](./settings.md) | English
 
-Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. It has three tabs: **General**, **Agents**, and **Channels**. This page covers the **General** preferences; for Agents integration see the "Integrate with your Agent" section in the README, and for channels see "Set up communication channels".
+Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. It has three tabs: **General**, **Agents**, and **Channels**. This page covers the **General** preferences. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
 
 ## Agent collaboration styles
 

@@ -2,7 +2,7 @@
 
 简体中文 | [English](./settings.en.md)
 
-运行 `AskHuman --settings`（或在弹窗右上角点齿轮）打开设置界面，分三个 Tab：**通用**、**Agents**、**通信渠道**。本文介绍「通用」相关偏好；Agents 集成见 README 的「集成到 Agent 中」，渠道接入见 README 的「配置沟通渠道」。
+运行 `AskHuman --settings`（或在弹窗右上角点齿轮）打开设置界面，分三个 Tab：**通用**、**Agents**、**通信渠道**。本文介绍「通用」相关偏好。Agent 的接入在「设置 → Agents」（或重新运行 `AskHuman setup`），各渠道的接入指南见 [README](../../README.zh-CN.md#文档)。
 
 ## Agent 协作风格
 
