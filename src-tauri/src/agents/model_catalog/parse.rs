@@ -313,6 +313,29 @@ pub fn parse_cursor_config(text: &str) -> CursorConfig {
     serde_json::from_str(text).unwrap_or_default()
 }
 
+/// Extract the selected model ID from Cursor 3.33+ `Cursor/molten/prefs.json`
+/// (`/newChatModels/local/id` or `/lastUsedModels/local/id`), normalizing `"default"` to `"auto"`.
+pub fn parse_cursor_molten_prefs_id(text: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(text).ok()?;
+    let local = doc
+        .pointer("/newChatModels/local")
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            doc.pointer("/lastUsedModels/local")
+                .filter(|v| v.is_object())
+        })?;
+    let raw = local
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(if raw == "default" {
+        "auto".to_string()
+    } else {
+        raw.to_string()
+    })
+}
+
 /// Output of `cursor-agent --list-models`:
 ///
 /// ```text
@@ -368,11 +391,39 @@ pub(super) fn cursor_default(
     listed_default: Option<&str>,
     config: &CursorConfig,
 ) -> DefaultInfo {
-    let label = some_text(&config.model, MAX_LABEL_CHARS).or_else(|| {
+    cursor_default_with_molten(models, listed_default, config, None, false)
+}
+
+/// [`cursor_default`] with Cursor 3.33+ `molten/prefs.json` support: Desktop-only sources
+/// (`prefer_molten = true`) read Molten's selected model first, while CLI-capable sources fall
+/// back to Molten prefs when `cli-config.json` has no configured model.
+pub(super) fn cursor_default_with_molten(
+    models: &[ModelEntry],
+    listed_default: Option<&str>,
+    config: &CursorConfig,
+    molten_model_id: Option<&str>,
+    prefer_molten: bool,
+) -> DefaultInfo {
+    let cli_label = || some_text(&config.model, MAX_LABEL_CHARS);
+    let molten_label = || {
+        molten_model_id.and_then(|id| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.label.clone())
+                .or_else(|| some_text(&Some(id.to_string()), MAX_LABEL_CHARS))
+        })
+    };
+    let listed_label = || {
         listed_default
             .and_then(|id| models.iter().find(|m| m.id == id))
             .map(|m| m.label.clone())
-    });
+    };
+    let label = if prefer_molten {
+        molten_label().or_else(cli_label).or_else(listed_label)
+    } else {
+        cli_label().or_else(molten_label).or_else(listed_label)
+    };
     DefaultInfo {
         label,
         ..DefaultInfo::default()

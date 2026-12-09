@@ -110,7 +110,7 @@ fn cursor_bg_protocol_rule(
 ) -> String {
     if agent == Some(AgentKind::Cursor) && cursor_bg_guard {
         format!(
-            "- **Cursor background task management:** When you need to run a task-attached background shell command, do NOT use Cursor's native background shell (`is_background` / `block_until_ms: 0`) or raw unawaited `&` / `nohup` / `disown`. Manage it via `{program} __bg` (`start`, `status`, `wait`, `stop`, `kill`, `clean`; run `{program} __bg --help` for options) and stop tasks you no longer need; remaining `{program} __bg` tasks are automatically cleaned up when the turn ends. Do NOT wrap independent persistent user services in `{program} __bg`; ask the user to run persistent services in their own terminal instead.\n"
+            "- **Cursor background task management:** When you need to run a task-attached background shell command, do NOT use Cursor's native background shell (`is_background` / `block_until_ms: 0`) or raw unawaited `&` / `nohup` / `disown`. Manage it via `{program} __bg` (`start`, `status`, `wait`, `stop`, `kill`, `clean`; run `{program} __bg --help` for options) and stop tasks you no longer need; remaining `{program} __bg` tasks are automatically cleaned up when the turn ends. Do NOT wrap independent persistent user services in `{program} __bg`; ask the user to run persistent services in their own terminal instead. If a post-turn background completion wakes you up after a turn already ended and a tool hook or AskHuman returns `[cursor_away_report_saved]`, treat it as preauthorized approval to stop immediately with `{USER_CONFIRMED_END_TURN_MARKER}` on a new final line without another handoff.\n"
         )
     } else {
         String::new()

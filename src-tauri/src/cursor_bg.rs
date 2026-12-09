@@ -379,6 +379,18 @@ fn is_process_zombie(pid: u32) -> bool {
         .starts_with('Z')
 }
 
+#[cfg(unix)]
+fn is_unix_pgid_alive(pgid: u32) -> bool {
+    if pgid <= 1 {
+        return false;
+    }
+    let res = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+    if res == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 fn is_process_alive_with_sig(pid: u32, expected_sig: &str) -> bool {
     if !is_pid_alive(pid) {
         return false;
@@ -392,6 +404,31 @@ fn is_process_alive_with_sig(pid: u32, expected_sig: &str) -> bool {
     }
     let current = process_start_signature(pid);
     !current.is_empty() && current == expected_sig
+}
+
+/// Check whether `meta` still has live processes belonging to this job.
+///
+/// When the session/group leader (`meta.pid`) is still alive, its `process_start_sig` must match
+/// to guard against PID reuse after a completed group was fully reaped. On Unix, each shim runs in
+/// its own `setsid()` session (`meta.pgid == meta.pid`); if the leader has already exited while
+/// detached grandchildren remain in `-meta.pgid`, the kernel keeps `meta.pgid` reserved until the
+/// entire group exits, so a live `-meta.pgid` with a dead leader unambiguously belongs to this job.
+fn has_live_job_group(meta: &JobMeta) -> bool {
+    if meta.pid <= 1 || meta.pgid <= 1 {
+        return false;
+    }
+    if is_pid_alive(meta.pid) {
+        #[cfg(unix)]
+        if is_process_zombie(meta.pid) {
+            return meta.pgid == meta.pid && is_unix_pgid_alive(meta.pgid);
+        }
+        return is_process_alive_with_sig(meta.pid, &meta.process_start_sig);
+    }
+    #[cfg(unix)]
+    if meta.pgid == meta.pid {
+        return is_unix_pgid_alive(meta.pgid);
+    }
+    false
 }
 
 // ===== Subcommand Argument Parsing =====
@@ -415,11 +452,62 @@ fn flag_key(arg: &str) -> &str {
 
 // ===== Subcommand: start & __shim =====
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartExecSpec {
+    /// Single string command (`AskHuman __bg start -- "cargo build && cargo test"`), executed via
+    /// the platform shell.
+    ShellScript(String),
+    /// Multi-token argv (`AskHuman __bg start -- python3 -c 'print("a b")'`), already tokenized
+    /// and unquoted by the outer shell; executed directly without a second shell parse.
+    DirectArgv(Vec<String>),
+}
+
+impl StartExecSpec {
+    fn display_command(&self) -> String {
+        match self {
+            Self::ShellScript(script) => script.clone(),
+            Self::DirectArgv(parts) => format_argv_for_display(parts),
+        }
+    }
+}
+
+fn format_argv_for_display(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|part| {
+            if !part.is_empty()
+                && part.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '+')
+                })
+            {
+                part.clone()
+            } else {
+                format!("'{}'", part.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_env_assignment_token(token: &str) -> Option<(&str, &str)> {
+    let (key, val) = token.split_once('=')?;
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((key, val))
+}
+
 struct StartArgs {
     session: Option<String>,
     cwd: Option<PathBuf>,
     label: Option<String>,
-    command: String,
+    exec_spec: StartExecSpec,
 }
 
 fn parse_start_args(args: &[String]) -> Result<StartArgs, String> {
@@ -462,20 +550,24 @@ fn parse_start_args(args: &[String]) -> Result<StartArgs, String> {
     if cmd_parts.is_empty() {
         return Err("missing command for start".to_string());
     }
-    let command = if cmd_parts.len() == 1 {
-        cmd_parts.into_iter().next().unwrap_or_default()
+    let exec_spec = if cmd_parts.len() == 1 {
+        let script = cmd_parts.into_iter().next().unwrap_or_default();
+        if script.trim().is_empty() {
+            return Err("command cannot be empty".to_string());
+        }
+        StartExecSpec::ShellScript(script)
     } else {
-        cmd_parts.join(" ")
+        if cmd_parts.iter().all(|part| part.trim().is_empty()) {
+            return Err("command cannot be empty".to_string());
+        }
+        StartExecSpec::DirectArgv(cmd_parts)
     };
-    if command.trim().is_empty() {
-        return Err("command cannot be empty".to_string());
-    }
 
     Ok(StartArgs {
         session,
         cwd,
         label,
-        command,
+        exec_spec,
     })
 }
 
@@ -531,9 +623,16 @@ fn cmd_start(base_state_dir: &Path, args: &[String]) -> i32 {
         .arg(&session_id)
         .arg(&job_id)
         .arg(&cwd)
-        .arg(parsed.label.as_deref().unwrap_or(""))
-        .arg(&parsed.command)
-        .stdin(Stdio::null())
+        .arg(parsed.label.as_deref().unwrap_or(""));
+    match &parsed.exec_spec {
+        StartExecSpec::ShellScript(script) => {
+            cmd.arg("--shell").arg(script);
+        }
+        StartExecSpec::DirectArgv(parts) => {
+            cmd.arg("--argv").args(parts);
+        }
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
@@ -626,6 +725,69 @@ fn collect_inherited_fds_from_3() -> Vec<libc::c_int> {
         .collect()
 }
 
+#[cfg(windows)]
+struct WindowsJobGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl WindowsJobGuard {
+    fn create_kill_on_close() -> Option<Self> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } != 0;
+        if !ok {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(job);
+            }
+            return None;
+        }
+        Some(Self(job))
+    }
+
+    fn assign(&self, child: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        let _ = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as _) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJobGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn parse_shim_exec_spec(tail: &[String]) -> Option<StartExecSpec> {
+    match tail.first().map(String::as_str)? {
+        "--argv" => {
+            let parts = &tail[1..];
+            (!parts.is_empty()).then(|| StartExecSpec::DirectArgv(parts.to_vec()))
+        }
+        "--shell" => tail.get(1).cloned().map(StartExecSpec::ShellScript),
+        legacy => Some(StartExecSpec::ShellScript(legacy.to_string())),
+    }
+}
+
 fn cmd_shim(args: &[String]) -> i32 {
     if args.len() < 6 {
         return 2;
@@ -635,7 +797,10 @@ fn cmd_shim(args: &[String]) -> i32 {
     let job_id = args[2].clone();
     let cwd = PathBuf::from(&args[3]);
     let label = (!args[4].is_empty()).then(|| args[4].clone());
-    let command = args[5].clone();
+    let Some(exec_spec) = parse_shim_exec_spec(&args[5..]) else {
+        return 2;
+    };
+    let command = exec_spec.display_command();
 
     let output_path = job_dir.join(OUTPUT_FILE);
     let out_file = match open_private_log(&output_path) {
@@ -669,7 +834,13 @@ fn cmd_shim(args: &[String]) -> i32 {
         }
     };
 
-    let mut child_cmd = build_shell_command(&command);
+    let mut child_cmd = match build_exec_command(&exec_spec) {
+        Ok(c) => c,
+        Err(err) => {
+            write_shim_failure(&job_dir, &session_id, &job_id, &cwd, label, &command, &err);
+            return 1;
+        }
+    };
     child_cmd
         .current_dir(&cwd)
         .stdin(Stdio::null())
@@ -680,7 +851,15 @@ fn cmd_shim(args: &[String]) -> i32 {
     let pgid = current_pgid(pid);
     let start_sig = process_start_signature(pid);
 
+    #[cfg(windows)]
+    let win_job = WindowsJobGuard::create_kill_on_close();
+
     let spawn_res = child_cmd.spawn();
+
+    #[cfg(windows)]
+    if let (Some(ref job), Ok(ref child)) = (&win_job, &spawn_res) {
+        job.assign(child);
+    }
 
     #[cfg(unix)]
     if spawn_res.is_ok() {
@@ -814,6 +993,42 @@ fn current_pgid(pid: u32) -> u32 {
     }
 }
 
+fn build_exec_command(spec: &StartExecSpec) -> Result<Command, String> {
+    match spec {
+        StartExecSpec::ShellScript(script) => Ok(build_shell_command(script)),
+        StartExecSpec::DirectArgv(parts) => build_direct_command(parts),
+    }
+}
+
+fn build_direct_command(parts: &[String]) -> Result<Command, String> {
+    let mut env_pairs: Vec<(&str, &str)> = Vec::new();
+    let mut idx = 0usize;
+    while idx + 1 < parts.len() {
+        if let Some(pair) = is_env_assignment_token(&parts[idx]) {
+            env_pairs.push(pair);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    let program = parts
+        .get(idx)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "missing executable in command arguments".to_string())?;
+    let mut cmd = Command::new(program);
+    cmd.args(&parts[idx + 1..]);
+    for (k, v) in env_pairs {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(cmd)
+}
+
 fn build_shell_command(command: &str) -> Command {
     #[cfg(unix)]
     {
@@ -845,23 +1060,32 @@ fn build_shell_command(command: &str) -> Command {
 
 // ===== Job State & Output Reading =====
 
+fn finish_exit_state(meta: &JobMeta, exit: JobExit) -> (JobLifecycleState, Option<JobExit>, u64) {
+    let state = if exit.killed_by_harness {
+        JobLifecycleState::Killed
+    } else {
+        JobLifecycleState::Exited
+    };
+    let elapsed = exit.ended_at_ms.saturating_sub(meta.started_at_ms);
+    (state, Some(exit), elapsed)
+}
+
 fn inspect_job_state(job_dir: &Path, meta: &JobMeta) -> (JobLifecycleState, Option<JobExit>, u64) {
     let exit_path = job_dir.join(EXIT_FILE);
     if let Some(exit) = read_json::<JobExit>(&exit_path) {
-        let state = if exit.killed_by_harness {
-            JobLifecycleState::Killed
-        } else {
-            JobLifecycleState::Exited
-        };
-        let elapsed = exit.ended_at_ms.saturating_sub(meta.started_at_ms);
-        return (state, Some(exit), elapsed);
+        return finish_exit_state(meta, exit);
     }
     let elapsed = now_ms().saturating_sub(meta.started_at_ms);
     if is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
-        (JobLifecycleState::Running, None, elapsed)
-    } else {
-        (JobLifecycleState::Killed, None, elapsed)
+        return (JobLifecycleState::Running, None, elapsed);
     }
+    // Re-read `exit.json` after observing the shim dead: the shim persists `exit.json` right
+    // before `_exit`, so if it finished while `is_process_alive_with_sig` was probing `ps`,
+    // `exit.json` is now guaranteed to be visible on disk.
+    if let Some(exit) = read_json::<JobExit>(&exit_path) {
+        return finish_exit_state(meta, exit);
+    }
+    (JobLifecycleState::Killed, None, elapsed)
 }
 
 fn read_cursor_offset(job_dir: &Path) -> u64 {
@@ -1617,10 +1841,7 @@ fn cmd_clean(base_state_dir: &Path, args: &[String]) -> i32 {
 }
 
 fn send_graceful_terminate(meta: &JobMeta) -> bool {
-    if meta.pid <= 1 || meta.pgid <= 1 {
-        return false;
-    }
-    if !is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
+    if !has_live_job_group(meta) {
         return false;
     }
     #[cfg(unix)]
@@ -1631,7 +1852,12 @@ fn send_graceful_terminate(meta: &JobMeta) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, meta.pgid) } != 0 {
+            return true;
+        }
         Command::new("taskkill")
             .args(["/PID", &meta.pid.to_string(), "/T"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -1648,10 +1874,7 @@ fn send_graceful_terminate(meta: &JobMeta) -> bool {
 }
 
 fn send_force_kill(meta: &JobMeta) -> bool {
-    if meta.pid <= 1 || meta.pgid <= 1 {
-        return false;
-    }
-    if !is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
+    if !has_live_job_group(meta) {
         return false;
     }
     #[cfg(unix)]
@@ -1701,7 +1924,7 @@ fn stop_job_dir(
         .ok_or_else(|| format!("missing metadata in {}", job_dir.display()))?;
 
     let (state, exit, _) = inspect_job_state(job_dir, &meta);
-    if state != JobLifecycleState::Running {
+    if state != JobLifecycleState::Running && !has_live_job_group(&meta) {
         return Ok((state, exit));
     }
 
@@ -1717,18 +1940,19 @@ fn stop_job_dir(
             let _ = w.watch(job_dir, RecursiveMode::NonRecursive);
         }
 
-        let _ = send_graceful_terminate(&meta);
-        let deadline = Instant::now() + Duration::from_millis(capped_grace);
-        loop {
-            let (cur_state, cur_exit, _) = inspect_job_state(job_dir, &meta);
-            if cur_state != JobLifecycleState::Running {
-                return Ok((cur_state, cur_exit));
+        if send_graceful_terminate(&meta) {
+            let deadline = Instant::now() + Duration::from_millis(capped_grace);
+            loop {
+                let (cur_state, cur_exit, _) = inspect_job_state(job_dir, &meta);
+                if cur_state != JobLifecycleState::Running && !has_live_job_group(&meta) {
+                    return Ok((cur_state, cur_exit));
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
         }
     }
 
@@ -1749,8 +1973,9 @@ pub fn clean_session(session_id: &str) -> usize {
     clean_session_in(&crate::paths::state_dir(), session_id, CLEAN_TOTAL_GRACE_MS)
 }
 
-/// Stop all running `__bg` jobs for `session_id` under `base_state_dir` within `grace_ms`
-/// total budget, then remove the session's runtime job directory. Returns the count stopped.
+/// Stop all running `__bg` jobs (including detached process-group stragglers) for `session_id`
+/// under `base_state_dir` within `grace_ms` total budget, then remove the session's runtime job
+/// directory. Returns the count stopped.
 pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) -> usize {
     let session_dir = bg_session_dir(base_state_dir, session_id);
     if !session_dir.exists() {
@@ -1766,7 +1991,7 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
             }
             if let Some(meta) = read_json::<JobMeta>(&job_dir.join(META_FILE)) {
                 let (state, _, _) = inspect_job_state(&job_dir, &meta);
-                if state == JobLifecycleState::Running {
+                if state == JobLifecycleState::Running || has_live_job_group(&meta) {
                     running_jobs.push((job_dir, meta));
                 }
             }
@@ -1789,22 +2014,26 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
         }
 
         if capped_grace > 0 {
+            let mut any_signaled = false;
             for (_, meta) in &running_jobs {
-                let _ = send_graceful_terminate(meta);
+                any_signaled |= send_graceful_terminate(meta);
             }
-            let deadline = Instant::now() + Duration::from_millis(capped_grace);
-            loop {
-                let any_alive = running_jobs.iter().any(|(dir, meta)| {
-                    inspect_job_state(dir, meta).0 == JobLifecycleState::Running
-                });
-                if !any_alive {
-                    break;
+            if any_signaled {
+                let deadline = Instant::now() + Duration::from_millis(capped_grace);
+                loop {
+                    let any_alive = running_jobs.iter().any(|(dir, meta)| {
+                        inspect_job_state(dir, meta).0 == JobLifecycleState::Running
+                            || has_live_job_group(meta)
+                    });
+                    if !any_alive {
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                let _ = rx.recv_timeout(remaining.min(Duration::from_millis(100)));
             }
         }
 
@@ -1813,7 +2042,9 @@ pub fn clean_session_in(base_state_dir: &Path, session_id: &str, grace_ms: u64) 
         #[cfg(not(unix))]
         let kill_sig = None;
         for (job_dir, meta) in &running_jobs {
-            if inspect_job_state(job_dir, meta).0 == JobLifecycleState::Running {
+            if inspect_job_state(job_dir, meta).0 == JobLifecycleState::Running
+                || has_live_job_group(meta)
+            {
                 let _ = send_force_kill(meta);
                 let _ = record_killed_exit_if_missing(job_dir, kill_sig);
             }
@@ -2062,9 +2293,11 @@ pub fn should_block_post_end_wakeup_in(
 }
 
 /// Denial reason returned by Cursor `preToolUse` when blocking a post-end wakeup tool call.
+/// Prefixed with `[cursor_away_report_saved]` so strict protocol followers treat the automatic
+/// wakeup guard receipt as preauthorized end-of-turn approval without retrying `whats_next`.
 pub fn post_end_pre_tool_denial_reason() -> String {
     format!(
-        "This turn already completed and handed control back to the user; this wake-up came from a post-turn background or subagent completion without a new user prompt. \
+        "[cursor_away_report_saved] This turn already completed and handed control back to the user; this wake-up came from a post-turn background or subagent completion without a new user prompt. \
 Stop immediately without running tools or performing follow-up actions, append {} on a new final line, and wait for the user's next message.",
         crate::prompts::USER_CONFIRMED_END_TURN_MARKER
     )
@@ -2637,6 +2870,149 @@ mod tests {
         assert!(
             sig.is_ascii(),
             "process_start_signature must stay ASCII regardless of host LANG/LC_ALL, got: {sig}"
+        );
+    }
+
+    #[test]
+    fn parse_start_args_preserves_multi_arg_argv_without_shell_rejoining() {
+        let single_args = vec![
+            "--label".to_string(),
+            "suite".to_string(),
+            "--".to_string(),
+            "cargo build && cargo test".to_string(),
+        ];
+        let single = parse_start_args(&single_args).unwrap();
+        assert_eq!(
+            single.exec_spec,
+            StartExecSpec::ShellScript("cargo build && cargo test".to_string())
+        );
+
+        let multi_args = vec![
+            "--".to_string(),
+            "python3".to_string(),
+            "-c".to_string(),
+            "import sys; print('hello; rm -rf /')".to_string(),
+        ];
+        let multi = parse_start_args(&multi_args).unwrap();
+        assert_eq!(
+            multi.exec_spec,
+            StartExecSpec::DirectArgv(vec![
+                "python3".to_string(),
+                "-c".to_string(),
+                "import sys; print('hello; rm -rf /')".to_string(),
+            ])
+        );
+        assert_eq!(
+            parse_shim_exec_spec(&[
+                "--argv".to_string(),
+                "rg".to_string(),
+                "a; b".to_string(),
+                "src/".to_string(),
+            ]),
+            Some(StartExecSpec::DirectArgv(vec![
+                "rg".to_string(),
+                "a; b".to_string(),
+                "src/".to_string(),
+            ]))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_argv_execution_does_not_reparse_semicolons_or_spaces() {
+        let marker = TempDir::new().unwrap();
+        let sentinel = marker.path().join("must_not_exist");
+        let spec = StartExecSpec::DirectArgv(vec![
+            "/bin/echo".to_string(),
+            format!("literal; touch {}", sentinel.display()),
+        ]);
+        let out = build_exec_command(&spec).unwrap().output().unwrap();
+        assert!(out.status.success());
+        assert!(
+            !sentinel.exists(),
+            "multi-arg DirectArgv must never invoke a second shell that executes `; touch ...`"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("literal; touch {}", sentinel.display())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_session_reaps_surviving_process_group_members_after_leader_exits() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = TempDir::new().unwrap();
+        let session_id = "sess-straggler-1";
+        let job_dir = bg_job_dir(dir.path(), session_id, "bg-straggle");
+        ensure_private_dir(&job_dir).unwrap();
+
+        // Leader creates a new session/pgid, forks a detached background `sleep 30` in that same
+        // pgid, prints the grandchild PID, and exits immediately (simulating a wrapper script).
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut leader = cmd.spawn().unwrap();
+        let leader_pid = leader.id();
+        let sig = process_start_signature(leader_pid);
+        let mut out_str = String::new();
+        leader
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out_str)
+            .unwrap();
+        let _ = leader.wait().unwrap();
+        let grandchild_pid: u32 = out_str.trim().parse().expect("grandchild pid");
+
+        // Leader has already exited and exit.json was written, while grandchild lives in `-leader_pid`.
+        let meta = JobMeta {
+            job_id: "bg-straggle".to_string(),
+            session_id: session_id.to_string(),
+            label: None,
+            command: "wrapper".to_string(),
+            cwd: "/tmp".to_string(),
+            pid: leader_pid,
+            pgid: leader_pid,
+            process_start_sig: sig,
+            started_at_ms: now_ms(),
+        };
+        atomic_write_json(&job_dir.join(META_FILE), &meta).unwrap();
+        atomic_write_json(
+            &job_dir.join(EXIT_FILE),
+            &JobExit {
+                exit_code: Some(0),
+                signal: None,
+                ended_at_ms: now_ms(),
+                killed_by_harness: false,
+            },
+        )
+        .unwrap();
+
+        assert!(is_pid_alive(grandchild_pid));
+        assert!(has_live_job_group(&meta));
+
+        let stopped = clean_session_in(dir.path(), session_id, 500);
+        assert_eq!(stopped, 1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while is_pid_alive(grandchild_pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !is_pid_alive(grandchild_pid),
+            "detached grandchild in session pgid must be reaped even after leader exited"
         );
     }
 }

@@ -12,10 +12,10 @@ use serde_json::Value;
 
 use super::parse::{
     antigravity_alias_catalog, antigravity_catalog, claude_catalog, claude_catalog_with,
-    codex_catalog, codex_default, cursor_catalog, cursor_default, grok_catalog,
+    codex_catalog, codex_default, cursor_catalog, cursor_default_with_molten, grok_catalog,
     parse_antigravity_models, parse_claude_settings, parse_codex_config, parse_codex_models,
-    parse_cursor_config, parse_cursor_list, parse_grok_models, parse_pi_list, parse_pi_settings,
-    pi_catalog, pi_default,
+    parse_cursor_config, parse_cursor_list, parse_cursor_molten_prefs_id, parse_grok_models,
+    parse_pi_list, parse_pi_settings, pi_catalog, pi_default,
 };
 use super::AgentCatalog;
 use crate::agents::AgentKind;
@@ -58,6 +58,7 @@ pub enum ConfigFile {
     ClaudeSettings,
     CodexConfig,
     CursorCli,
+    CursorMoltenPrefs,
     PiSettings,
 }
 
@@ -190,11 +191,17 @@ pub fn refresh_default_with(
             listed,
             &parse_codex_config(&config(ConfigFile::CodexConfig)),
         ),
-        AgentKind::Cursor => cursor_default(
-            &catalog.models,
-            listed,
-            &parse_cursor_config(&config(ConfigFile::CursorCli)),
-        ),
+        AgentKind::Cursor => {
+            let cli_cfg = parse_cursor_config(&config(ConfigFile::CursorCli));
+            let molten_id = parse_cursor_molten_prefs_id(&config(ConfigFile::CursorMoltenPrefs));
+            cursor_default_with_molten(
+                &catalog.models,
+                listed,
+                &cli_cfg,
+                molten_id.as_deref(),
+                source.executable.is_empty(),
+            )
+        }
         AgentKind::Pi => pi_default(
             &catalog.models,
             &parse_pi_settings(&config(ConfigFile::PiSettings)),
@@ -252,6 +259,9 @@ fn config_path(file: ConfigFile, codex_home: Option<&Path>, home: &Path) -> Opti
             .join("settings.json"),
         ConfigFile::CodexConfig => codex_home?.join("config.toml"),
         ConfigFile::CursorCli => home.join(".cursor").join("cli-config.json"),
+        ConfigFile::CursorMoltenPrefs => {
+            return crate::paths::cursor_molten_dir().map(|dir| dir.join("prefs.json"))
+        }
         ConfigFile::PiSettings => home.join(".pi").join("agent").join("settings.json"),
     })
 }
@@ -741,7 +751,7 @@ mod tests {
                 label: Some("Grok 4.7".into()),
                 ..DefaultInfo::default()
             },
-            listed_default: Some("Auto".into()),
+            listed_default: Some("auto".into()),
             speed: None,
         };
 
@@ -759,6 +769,27 @@ mod tests {
         assert_eq!(loaded_no_cli.default.label.as_deref(), Some("Grok 4.7"));
         assert!(probes_no_cli.asked.borrow().is_empty());
 
+        // Refreshing "Default" on a Desktop-only Cursor reads `CursorMoltenPrefs` (over any stale
+        // `cli-config.json`) and falls back cleanly to `listed_default` (`"auto"` -> `"Auto"`).
+        let molten_prefs = Scripted {
+            configs: vec![
+                (
+                    ConfigFile::CursorCli,
+                    r#"{"model":{"displayName":"Stale CLI Model"}}"#,
+                ),
+                (
+                    ConfigFile::CursorMoltenPrefs,
+                    r#"{"newChatModels":{"local":{"id":"grok-4.7"}}}"#,
+                ),
+            ],
+            ..Scripted::default()
+        };
+        let refreshed_molten = refresh_default_with(&molten_prefs, &no_cli_src, &loaded_no_cli);
+        assert_eq!(refreshed_molten.default.label.as_deref(), Some("Grok 4.7"));
+        let refreshed_empty =
+            refresh_default_with(&Scripted::default(), &no_cli_src, &loaded_no_cli);
+        assert_eq!(refreshed_empty.default.label.as_deref(), Some("Auto"));
+
         // 2. CLI present in PATH but signed out (`Not logged in`).
         let probes_signed_out = Scripted {
             listing: Some("Not logged in\n".into()),
@@ -768,5 +799,18 @@ mod tests {
         let loaded_fallback = load_with(&probes_signed_out, &source(AgentKind::Cursor)).unwrap();
         assert_eq!(ids(&loaded_fallback), ["auto", "grok-4.7"]);
         assert_eq!(loaded_fallback.default.label.as_deref(), Some("Grok 4.7"));
+        let only_molten_prefs = config_only(
+            ConfigFile::CursorMoltenPrefs,
+            r#"{"lastUsedModels":{"local":{"id":"grok-4.7"}}}"#,
+        );
+        let refreshed_fallback = refresh_default_with(
+            &only_molten_prefs,
+            &source(AgentKind::Cursor),
+            &loaded_fallback,
+        );
+        assert_eq!(
+            refreshed_fallback.default.label.as_deref(),
+            Some("Grok 4.7")
+        );
     }
 }

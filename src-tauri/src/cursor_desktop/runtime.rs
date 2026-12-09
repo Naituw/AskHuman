@@ -131,8 +131,9 @@ async fn message_manifest() -> Result<Manifest> {
 }
 
 pub(super) async fn send_message(session_id: &str, id: &str, text: &str) -> super::MessageResult {
-    if !single_process_inspector_available().unwrap_or(true)
-        && super::molten_rpc::is_available_blocking()
+    if super::molten_rpc::is_available_blocking()
+        && (super::molten_rpc::session_exists_on_disk(session_id)
+            || matches!(single_process_inspector_available(), Some(false)))
     {
         return super::molten_rpc::send_message(session_id, id, text).await;
     }
@@ -254,6 +255,46 @@ fn read_package_version(package: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+fn hook_backed_protection_issue() -> Option<&'static str> {
+    use crate::integrations::{
+        agent_lifecycle,
+        agent_mode::{self, Mode},
+        agent_profiles,
+        agent_rules::AgentTarget,
+        cursor_hook,
+    };
+
+    let lifecycle = agent_lifecycle::status(crate::agents::AgentKind::Cursor);
+    if !lifecycle.enabled || !lifecycle.installed {
+        return Some(
+            "Cursor disables temporary Inspector attachment; enable AskHuman's Cursor lifecycle hooks to use hook-backed protection",
+        );
+    }
+    if lifecycle.outdated {
+        return Some(
+            "Cursor lifecycle hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)",
+        );
+    }
+    let mode = agent_mode::current(AgentTarget::Cursor);
+    if mode != Mode::None {
+        let updates = agent_mode::artifact_updates(AgentTarget::Cursor);
+        let timeout_outdated = cursor_hook::is_installed() && cursor_hook::needs_update();
+        if updates.rule || updates.hook || updates.mcp || timeout_outdated {
+            return Some(
+                "Cursor rules or hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)",
+            );
+        }
+        if agent_profiles::statuses_for_agent(AgentTarget::Cursor, mode)
+            .into_iter()
+            .any(|p| p.enabled && p.needs_update)
+        {
+            return Some(
+                "An enabled Cursor profile has outdated rules or hooks; update it in Settings -> Agents",
+            );
+        }
+    }
+    None
+}
 /// Return whether the single running Cursor Desktop process allows temporary Inspector attachment.
 pub(super) fn single_process_inspector_available() -> Option<bool> {
     let processes = discover_blocking().ok()?;
@@ -974,16 +1015,19 @@ async fn reconcile(
     let mut all_active = !processes.is_empty();
     for process in processes {
         if let Some(package) = app_package_json(&process.executable) {
-            if !inspector_fuse_enabled(&package).unwrap_or(false) {
+            if matches!(inspector_fuse_enabled(&package), Ok(false)) {
                 if let Some(stale) = manifests.remove(&process.pid) {
                     remove_manifest(&stale, false);
                 } else {
                     let _ = std::fs::remove_file(manifest_path(process.pid));
                 }
                 let retry = retries.entry(process.pid).or_default();
-                let lifecycle =
-                    crate::integrations::agent_lifecycle::status(crate::agents::AgentKind::Cursor);
-                if lifecycle.enabled && lifecycle.installed && !lifecycle.outdated {
+                if let Some(issue) = hook_backed_protection_issue() {
+                    all_active = false;
+                    let err = anyhow::anyhow!("{issue}");
+                    retry.fail(&err);
+                    status.error = retry.error.clone();
+                } else {
                     *retry = Retry::default();
                     if let Some(version) = read_package_version(&package) {
                         if !status.cursor_versions.iter().any(|known| known == &version) {
@@ -1014,13 +1058,6 @@ async fn reconcile(
                             error: None,
                         }),
                     });
-                } else {
-                    all_active = false;
-                    let err = anyhow::anyhow!(
-                        "Cursor disables temporary Inspector attachment; enable AskHuman's Cursor lifecycle hooks to use hook-backed protection"
-                    );
-                    retry.fail(&err);
-                    status.error = retry.error.clone();
                 }
                 continue;
             }

@@ -345,31 +345,207 @@ pub fn has_unawaited_background_escape(script: &str) -> bool {
     has_unawaited_powershell_background_escape(trimmed)
 }
 
-/// Conservative PowerShell background escape detector for literal scripts parsed by
-/// [`parse_powershell_plain_commands`]. Returns `true` if a command starts with `Start-Job`
-/// (case-insensitive) and no subsequent command starts with `Wait-Job`, `Stop-Job`,
-/// `Remove-Job`, or `Receive-Job`. Fails open (`false`) if PowerShell parsing returns `None`.
+/// Conservative PowerShell background escape detector. Scans statement segments outside quotes
+/// and comments so real-world PowerShell forms like `$j = Start-Job { ... }` or
+/// `Start-Process ... -NoNewWindow` are inspected even when `{ ... }`, `$`, or `(...)` are present.
+/// Returns `true` when `Start-Job` / `Start-ThreadJob` (or `Start-Process` without `-Wait`) is not
+/// followed by a corresponding wait or teardown command (`Wait-Job`, `Stop-Job`, `Remove-Job`,
+/// `Receive-Job -Wait`, `Wait-Process`, `Stop-Process`, `taskkill`).
 pub fn has_unawaited_powershell_background_escape(script: &str) -> bool {
-    let Some(commands) = parse_powershell_plain_commands(script) else {
+    let Some(commands) = scan_powershell_command_segments(script) else {
         return false;
     };
-    let mut has_unawaited = false;
+    let mut has_unawaited_job = false;
+    let mut has_unawaited_proc = false;
     for cmd in &commands {
-        let Some(first) = cmd.first() else {
+        let Some((head_idx, base)) = extract_powershell_command_head(cmd) else {
             continue;
         };
-        let normalized = first.trim_matches(['\'', '"']).to_ascii_lowercase();
-        let base = Path::new(&normalized)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(normalized.as_str());
-        if base == "start-job" {
-            has_unawaited = true;
-        } else if matches!(base, "wait-job" | "stop-job" | "remove-job" | "receive-job") {
-            has_unawaited = false;
+        let args = &cmd[head_idx + 1..];
+        let has_wait_switch = args.iter().any(|arg| {
+            let lower = arg.to_ascii_lowercase();
+            lower == "-wait" || lower.starts_with("-wait:")
+        });
+        match base.as_str() {
+            "start-job" | "start-threadjob" => {
+                has_unawaited_job = true;
+            }
+            "wait-job" | "stop-job" | "remove-job" => {
+                has_unawaited_job = false;
+            }
+            "receive-job" if has_wait_switch => {
+                has_unawaited_job = false;
+            }
+            "start-process" | "saps" if !has_wait_switch => {
+                has_unawaited_proc = true;
+            }
+            "wait-process" | "stop-process" | "spps" | "taskkill" | "taskkill.exe" => {
+                has_unawaited_proc = false;
+            }
+            _ => {}
         }
     }
-    has_unawaited
+    has_unawaited_job || has_unawaited_proc
+}
+
+fn scan_powershell_command_segments(script: &str) -> Option<Vec<Vec<String>>> {
+    let chars: Vec<char> = script.chars().collect();
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    let mut current_cmd: Vec<String> = Vec::new();
+    let mut current_word = String::new();
+    let mut word_started = false;
+    let mut i = 0usize;
+
+    let flush_word = |cmd: &mut Vec<String>, word: &mut String, started: &mut bool| {
+        if *started {
+            cmd.push(std::mem::take(word));
+            *started = false;
+        }
+    };
+    let flush_cmd = |cmds: &mut Vec<Vec<String>>, cmd: &mut Vec<String>| {
+        if !cmd.is_empty() {
+            cmds.push(std::mem::take(cmd));
+        }
+    };
+
+    while i < chars.len() {
+        let ch = chars[i];
+        // Block comment `<# ... #>`
+        if ch == '<' && chars.get(i + 1) == Some(&'#') {
+            i += 2;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '#' && chars.get(i + 1) == Some(&'>') {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        // Line comment `# ...`
+        if ch == '#' {
+            flush_word(&mut current_cmd, &mut current_word, &mut word_started);
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                i += 1;
+            }
+            continue;
+        }
+        // Single-quoted literal `'...'` (doubled `''` escapes `'`)
+        if ch == '\'' {
+            word_started = true;
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        current_word.push('\'');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                current_word.push(chars[i]);
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        // Double-quoted string `"..."` (backtick `` ` `` escapes next char, `""` escapes `"`)
+        if ch == '"' {
+            word_started = true;
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '`' {
+                    if let Some(&next) = chars.get(i + 1) {
+                        current_word.push(next);
+                        i += 2;
+                        continue;
+                    }
+                    return None;
+                }
+                if chars[i] == '"' {
+                    if chars.get(i + 1) == Some(&'"') {
+                        current_word.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                current_word.push(chars[i]);
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+
+        match ch {
+            ';' | '\n' | '\r' | '|' | '{' | '}' | '(' | ')' => {
+                flush_word(&mut current_cmd, &mut current_word, &mut word_started);
+                flush_cmd(&mut commands, &mut current_cmd);
+                i += 1;
+            }
+            '=' => {
+                flush_word(&mut current_cmd, &mut current_word, &mut word_started);
+                current_cmd.push("=".to_string());
+                i += 1;
+            }
+            c if c.is_whitespace() => {
+                flush_word(&mut current_cmd, &mut current_word, &mut word_started);
+                i += 1;
+            }
+            _ => {
+                current_word.push(ch);
+                word_started = true;
+                i += 1;
+            }
+        }
+    }
+
+    flush_word(&mut current_cmd, &mut current_word, &mut word_started);
+    flush_cmd(&mut commands, &mut current_cmd);
+    Some(commands)
+}
+
+fn extract_powershell_command_head(tokens: &[String]) -> Option<(usize, String)> {
+    let mut idx = 0usize;
+    // Skip leading variable assignment `$job = ...` and call operator `&`.
+    while idx < tokens.len() {
+        let tok = tokens[idx].as_str();
+        if tok == "&" || tok == "." {
+            idx += 1;
+            continue;
+        }
+        if tok.starts_with('$') && tokens.get(idx + 1).map(String::as_str) == Some("=") {
+            idx += 2;
+            continue;
+        }
+        break;
+    }
+    let head = tokens.get(idx)?;
+    let normalized = head.trim_matches(['\'', '"']).to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let base = normalized
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(normalized.as_str())
+        .to_string();
+    Some((idx, base))
 }
 
 fn should_skip_bg_subtree(kind: &str) -> bool {
@@ -438,14 +614,16 @@ fn bash_ast_has_unawaited_background_escape(root: Node<'_>, src: &str) -> bool {
                         has_trap_exit_kill = true;
                         has_unawaited_bg = false;
                     }
-                } else if matches!(exec.as_str(), "wait" | "kill" | "pkill" | "killall")
+                } else if exec == "wait"
                     && first_bg_end_byte.is_some_and(|bg_end| node.start_byte() >= bg_end)
                 {
                     has_unawaited_bg = false;
-                    if matches!(exec.as_str(), "kill" | "pkill" | "killall") {
-                        has_leaked_subshell_bg = false;
-                        saw_disown = false;
-                    }
+                } else if is_terminating_kill_command(&exec, args)
+                    && first_bg_end_byte.is_some_and(|bg_end| node.start_byte() >= bg_end)
+                {
+                    has_unawaited_bg = false;
+                    has_leaked_subshell_bg = false;
+                    saw_disown = false;
                 }
             }
         }
@@ -548,6 +726,134 @@ fn unwrap_bg_command_executable(tokens: &[String]) -> Option<(String, &[String])
     None
 }
 
+fn is_zero_signal_spec(spec: &str) -> bool {
+    let upper = spec.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "0" | "ZERO" | "SIGZERO" | "SIGNULL" | "NULL"
+    )
+}
+
+/// Returns `true` only when `exec` is `kill`, `pkill`, or `killall` with a terminating signal
+/// and at least one target operand. Excludes liveness probes (`kill -0 $pid`, `kill -s 0 $pid`,
+/// `pkill -0 ...`) and signal-listing calls (`kill -l`, `killall -l`).
+fn is_terminating_kill_command(exec: &str, args: &[String]) -> bool {
+    if !matches!(exec, "kill" | "pkill" | "killall") {
+        return false;
+    }
+    let mut idx = 0usize;
+    let mut saw_target = false;
+    let mut after_double_dash = false;
+
+    while let Some(arg) = args.get(idx).map(String::as_str) {
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                idx += 1;
+                continue;
+            }
+            if matches!(
+                arg,
+                "-l" | "-L" | "--list" | "--table" | "-V" | "--version" | "--help"
+            ) || arg.starts_with("-l")
+            {
+                return false;
+            }
+            if arg == "-0" {
+                return false;
+            }
+            if let Some(rest) = arg.strip_prefix("--signal=") {
+                if is_zero_signal_spec(rest) {
+                    return false;
+                }
+                idx += 1;
+                continue;
+            }
+            if arg == "--signal" || arg == "-n" || (exec != "pkill" && arg == "-s") {
+                let Some(sig) = args.get(idx + 1).map(String::as_str) else {
+                    return false;
+                };
+                if is_zero_signal_spec(sig) {
+                    return false;
+                }
+                idx += 2;
+                continue;
+            }
+            if let Some(rest) = arg.strip_prefix("-s").filter(|_| exec != "pkill") {
+                if !rest.is_empty() {
+                    if is_zero_signal_spec(rest) {
+                        return false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+            }
+            if let Some(rest) = arg.strip_prefix("-n") {
+                if !rest.is_empty() {
+                    if is_zero_signal_spec(rest) {
+                        return false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+            }
+            if let Some(rest) = arg.strip_prefix('-') {
+                if is_zero_signal_spec(rest) {
+                    return false;
+                }
+                // Single-argument option flags on `pkill`/`killall` that take a following value.
+                if (exec == "pkill"
+                    && matches!(
+                        arg,
+                        "-F" | "-G" | "-P" | "-U" | "-d" | "-g" | "-s" | "-t" | "-u"
+                    ))
+                    || (exec == "killall" && matches!(arg, "-u" | "-o" | "-y" | "-Z"))
+                {
+                    idx += 2;
+                    continue;
+                }
+                idx += 1;
+                continue;
+            }
+        }
+        if !arg.trim().is_empty() {
+            saw_target = true;
+        }
+        idx += 1;
+    }
+
+    saw_target
+}
+
+fn trap_action_has_terminating_kill(action: &str) -> bool {
+    let Some(tree) = try_parse_shell(action) else {
+        return false;
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return false;
+    }
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if should_skip_bg_subtree(node.kind()) {
+            continue;
+        }
+        if node.kind() == "command" {
+            let tokens = extract_bg_command_tokens(node, action);
+            if let Some((exec, args)) = unwrap_bg_command_executable(&tokens) {
+                if is_terminating_kill_command(&exec, args) {
+                    return true;
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    false
+}
+
 fn is_trap_exit_kill(args: &[String]) -> bool {
     let mut idx = 0usize;
     if let Some(arg) = args.get(idx).map(String::as_str) {
@@ -571,9 +877,7 @@ fn is_trap_exit_kill(args: &[String]) -> bool {
     if !has_exit_signal {
         return false;
     }
-    action
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| matches!(word, "kill" | "pkill" | "killall"))
+    trap_action_has_terminating_kill(action)
 }
 
 // ===== AskHuman self-call whitelist parser (not a Codex port) =====
@@ -1910,6 +2214,8 @@ mod tests {
             "if then (((",
             "Start-Job -Name t; Wait-Job -Name t",
             "Start-Job -Name t; Stop-Job -Name t",
+            "$j = Start-Job { Start-Sleep 5 }; Receive-Job $j -Wait; Remove-Job $j",
+            "Start-Process -FilePath 'cargo' -ArgumentList 'test' -Wait",
         ] {
             assert!(
                 !has_unawaited_background_escape(script),
@@ -1926,6 +2232,10 @@ mod tests {
             "nohup python3 worker.py > out.log 2>&1 &",
             "npm run watch & echo $! > /tmp/pid",
             "python3 worker.py & disown",
+            "npm run dev > /tmp/dev.log 2>&1 & pid=$!; sleep 2; kill -0 $pid && echo started",
+            "python3 -m http.server 8123 & pid=$!; disown; kill -s 0 $pid",
+            "python3 -m http.server 8123 & trap 'kill -0 $!' EXIT; curl localhost:8123",
+            "python3 -m http.server 8123 & trap 'echo kill' EXIT; curl localhost:8123",
             "cmd1 & wait; cmd2 &",
             "cmd1 & (cmd2 & wait)",
             "(sleep 300 > /tmp/out.log 2>&1 &); wait",
@@ -1934,6 +2244,9 @@ mod tests {
             "wait; cmd2 &",
             "python3 -m http.server 8123 & trap 'echo bye' EXIT; curl localhost:8123",
             "Start-Job -FilePath worker.ps1",
+            "$j = Start-Job -ScriptBlock { python server.py }",
+            "$j = Start-Job { Start-Sleep 30 }; Receive-Job $j",
+            "Start-Process -FilePath 'python' -ArgumentList 'server.py' -NoNewWindow",
         ] {
             assert!(
                 has_unawaited_background_escape(script),

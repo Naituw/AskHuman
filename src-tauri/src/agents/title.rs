@@ -251,14 +251,65 @@ fn cursor_molten_index_title(molten_dir: &Path, session_id: &str) -> Option<Stri
     (!title.trim().is_empty()).then_some(title)
 }
 
-fn cursor_session_name(session_id: &str) -> Option<String> {
+fn cursor_molten_meta_title_and_ts(session_id: &str) -> Option<(String, Option<u64>)> {
+    let mut best: Option<(String, Option<u64>)> = None;
+    for root in paths::cursor_agent_host_dirs() {
+        let meta = root.join("sessions").join(session_id).join("meta.json");
+        let Ok(file) = fs::File::open(&meta) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_reader::<_, Value>(std::io::Read::take(file, 256 * 1024))
+        else {
+            continue;
+        };
+        let Some(title) = v
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let ts = v.get("updatedAtMs").and_then(Value::as_u64).or_else(|| {
+            fs::metadata(&meta)
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_millis() as u64)
+        });
+        match &best {
+            Some((_, prev_ts)) if *prev_ts > ts => {}
+            _ => best = Some((title, ts)),
+        }
+    }
+    best
+}
+
+fn cursor_session_name_with_vscdb(
+    session_id: &str,
+    vscdb: Option<(String, Option<u64>)>,
+) -> Option<String> {
     if !valid_session_id(session_id) {
         return None;
     }
-    // 0) IDE 形态：全局 state.vscdb 的官方标题（实时、与 IDE 恢复列表一致）。
-    if let Some(t) = super::cursor_vscdb::resolve_title(session_id) {
-        return Some(t);
+    // Compare legacy Electron `state.vscdb` against Cursor 3.33+ Molten `sessions/<sid>/meta.json`
+    // so sessions imported into Molten and later renamed reflect the newer Molten title instead of
+    // a frozen pre-upgrade `state.vscdb` entry.
+    let molten = cursor_molten_meta_title_and_ts(session_id);
+    match (molten, vscdb) {
+        (Some((m_title, m_ts)), Some((v_title, v_ts))) => {
+            if v_ts.is_some() && m_ts.is_some() && v_ts > m_ts {
+                return Some(v_title);
+            }
+            return Some(m_title);
+        }
+        (Some((m_title, _)), None) => return Some(m_title),
+        (None, Some((v_title, _))) => return Some(v_title),
+        (None, None) => {}
     }
+
     // 1) ~/.cursor/chats/*/<sid>/meta.json (and enabled extra Cursor profiles)
     let mut roots = vec![paths::cursor_dir()];
     roots.extend(crate::integrations::agent_profiles::enabled_roots(
@@ -277,22 +328,25 @@ fn cursor_session_name(session_id: &str) -> Option<String> {
             }
         }
     }
-    // 2) Cursor 3.33+ Molten agent-host-daemon session metadata.
-    for root in paths::cursor_agent_host_dirs() {
-        let meta = root.join("sessions").join(session_id).join("meta.json");
-        if let Some(t) = read_json_field(&meta, "title") {
-            if !t.trim().is_empty() {
-                return Some(t);
-            }
-        }
-    }
-    // 3) Cursor 3.33+ Molten search index fallback (read-only).
+    // 2) Cursor 3.33+ Molten search index fallback (read-only).
     if let Some(molten_dir) = paths::cursor_molten_dir() {
         if let Some(t) = cursor_molten_index_title(&molten_dir, session_id) {
             return Some(t);
         }
     }
     None
+}
+
+fn cursor_session_name(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    let vscdb = super::cursor_vscdb::resolve_title(session_id).map(|title| {
+        let ts = super::cursor_vscdb::session_metadata(session_id)
+            .and_then(|meta| meta.get("lastUpdatedAt").and_then(Value::as_u64));
+        (title, ts)
+    });
+    cursor_session_name_with_vscdb(session_id, vscdb)
 }
 
 fn cursor_title(session_id: &str) -> Option<String> {
@@ -303,6 +357,9 @@ fn cursor_title(session_id: &str) -> Option<String> {
         if let Some(t) = first_user_message(&path) {
             return Some(t);
         }
+    }
+    if let Some(t) = crate::cursor_desktop::molten_rpc::read_session_first_user_text(session_id) {
+        return Some(t);
     }
     None
 }
@@ -1788,7 +1845,7 @@ mod tests {
         fs::create_dir_all(&daemon_session_dir).unwrap();
         fs::write(
             daemon_session_dir.join("meta.json"),
-            r#"{"title":"Molten Meta Title"}"#,
+            r#"{"title":"Molten Meta Title","updatedAtMs":1796000200000}"#,
         )
         .unwrap();
 
@@ -1810,6 +1867,24 @@ mod tests {
             assert_eq!(
                 cursor_session_name(meta_sid).as_deref(),
                 Some("Molten Meta Title")
+            );
+            // Imported session renamed in Cursor 3.33 Molten wins over frozen older `state.vscdb`.
+            assert_eq!(
+                cursor_session_name_with_vscdb(
+                    meta_sid,
+                    Some(("Frozen Legacy Vscdb Title".into(), Some(1_700_000_000_000)))
+                )
+                .as_deref(),
+                Some("Molten Meta Title")
+            );
+            // If `state.vscdb` was updated more recently than `meta.json`, `state.vscdb` wins.
+            assert_eq!(
+                cursor_session_name_with_vscdb(
+                    meta_sid,
+                    Some(("Newer Vscdb Title".into(), Some(1_800_000_000_000)))
+                )
+                .as_deref(),
+                Some("Newer Vscdb Title")
             );
             assert_eq!(
                 cursor_session_name(index_sid).as_deref(),

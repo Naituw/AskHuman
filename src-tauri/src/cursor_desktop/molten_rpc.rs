@@ -121,10 +121,9 @@ fn daemon_root_has_live_socket(root: &Path) -> Option<PathBuf> {
         .and_then(|v| v.get("pid").and_then(Value::as_u64))
         .and_then(|n| u32::try_from(n).ok());
 
-    if let Some(pid) = pid_from_file.or(pid_from_json) {
-        if !pid_alive(pid) {
-            return None;
-        }
+    let pid = pid_from_file.or(pid_from_json)?;
+    if !pid_alive(pid) {
+        return None;
     }
     Some(sock)
 }
@@ -140,17 +139,38 @@ pub fn discover_endpoint_in(
     daemon_roots: impl IntoIterator<Item = PathBuf>,
     molten_dir: Option<&Path>,
 ) -> Option<MoltenEndpoint> {
+    discover_endpoint_for_session_in(daemon_roots, molten_dir, None)
+}
+
+/// Discover an active `agent-host-daemon` socket, preferring the candidate root that owns
+/// `sessions/<session_id>/meta.json` when `session_id` is supplied and multiple live roots exist.
+pub fn discover_endpoint_for_session_in(
+    daemon_roots: impl IntoIterator<Item = PathBuf>,
+    molten_dir: Option<&Path>,
+    session_id: Option<&str>,
+) -> Option<MoltenEndpoint> {
     let client_instance_id = read_client_instance_id_in(molten_dir?)?;
+    let valid_sid = session_id.and_then(valid_session_id);
+    let mut first_live: Option<MoltenEndpoint> = None;
     for root in daemon_roots {
-        if let Some(socket_path) = daemon_root_has_live_socket(&root) {
-            return Some(MoltenEndpoint {
-                daemon_root: root,
-                socket_path,
-                client_instance_id,
-            });
+        let Some(socket_path) = daemon_root_has_live_socket(&root) else {
+            continue;
+        };
+        let candidate = MoltenEndpoint {
+            daemon_root: root.clone(),
+            socket_path,
+            client_instance_id: client_instance_id.clone(),
+        };
+        if let Some(sid) = valid_sid {
+            if root.join("sessions").join(sid).join("meta.json").is_file() {
+                return Some(candidate);
+            }
+        }
+        if first_live.is_none() {
+            first_live = Some(candidate);
         }
     }
-    None
+    first_live
 }
 
 /// Discover the active Molten `agent-host-daemon` endpoint on this machine, respecting test isolation.
@@ -228,7 +248,10 @@ fn extract_prompt_blob_text(doc: &Value) -> Option<String> {
     let arr = content.as_array()?;
     let mut parts = Vec::new();
     for item in arr {
-        if item.get("type").and_then(Value::as_str) == Some("text") {
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("text" | "input_text")
+        ) {
             if let Some(t) = item.get("text").and_then(Value::as_str) {
                 let trimmed = t.trim();
                 if !trimmed.is_empty() {
@@ -238,6 +261,174 @@ fn extract_prompt_blob_text(doc: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Persisted `agent.v1.AgentHostRequestedModel` decoded from `<daemon-root>/data.sqlite`
+/// (`cursorDiskKV["agentHostDaemon:requestedModel:<sid>"]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersistedRequestedModel {
+    pub model_id: String,
+    pub max_mode: bool,
+    pub parameters: Vec<(String, String)>,
+}
+
+fn read_proto_varint(buf: &[u8], idx: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *idx < buf.len() {
+        let byte = buf[*idx];
+        *idx += 1;
+        result |= u64::from(byte & 0x7f).checked_shl(shift)?;
+        if (byte & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+fn skip_proto_field(buf: &[u8], idx: &mut usize, wire_type: u64) -> Option<()> {
+    match wire_type {
+        0 => {
+            read_proto_varint(buf, idx)?;
+            Some(())
+        }
+        1 => {
+            *idx = idx.checked_add(8)?;
+            (*idx <= buf.len()).then_some(())
+        }
+        2 => {
+            let len = usize::try_from(read_proto_varint(buf, idx)?).ok()?;
+            *idx = idx.checked_add(len)?;
+            (*idx <= buf.len()).then_some(())
+        }
+        5 => {
+            *idx = idx.checked_add(4)?;
+            (*idx <= buf.len()).then_some(())
+        }
+        _ => None,
+    }
+}
+
+fn decode_model_param_proto(buf: &[u8]) -> Option<(String, String)> {
+    let mut idx = 0usize;
+    let mut id = String::new();
+    let mut val = String::new();
+    while idx < buf.len() {
+        let tag = read_proto_varint(buf, &mut idx)?;
+        let field_no = tag >> 3;
+        let wire_type = tag & 0x7;
+        match (field_no, wire_type) {
+            (1, 2) => {
+                let len = usize::try_from(read_proto_varint(buf, &mut idx)?).ok()?;
+                let end = idx.checked_add(len)?;
+                if end > buf.len() {
+                    return None;
+                }
+                id = std::str::from_utf8(&buf[idx..end]).ok()?.trim().to_string();
+                idx = end;
+            }
+            (2, 2) => {
+                let len = usize::try_from(read_proto_varint(buf, &mut idx)?).ok()?;
+                let end = idx.checked_add(len)?;
+                if end > buf.len() {
+                    return None;
+                }
+                val = std::str::from_utf8(&buf[idx..end]).ok()?.trim().to_string();
+                idx = end;
+            }
+            _ => skip_proto_field(buf, &mut idx, wire_type)?,
+        }
+    }
+    (!id.is_empty()).then_some((id, val))
+}
+
+/// Decode `agent.v1.AgentHostRequestedModel` (`1 model_id 9 | 2 max_mode 8 | 3 parameters #0*`).
+pub fn decode_requested_model_proto(buf: &[u8]) -> Option<PersistedRequestedModel> {
+    if buf.is_empty() || buf.len() > 64 * 1024 {
+        return None;
+    }
+    let mut idx = 0usize;
+    let mut model_id = String::new();
+    let mut max_mode = false;
+    let mut parameters = Vec::new();
+    while idx < buf.len() {
+        let tag = read_proto_varint(buf, &mut idx)?;
+        let field_no = tag >> 3;
+        let wire_type = tag & 0x7;
+        match (field_no, wire_type) {
+            (1, 2) => {
+                let len = usize::try_from(read_proto_varint(buf, &mut idx)?).ok()?;
+                let end = idx.checked_add(len)?;
+                if end > buf.len() {
+                    return None;
+                }
+                model_id = std::str::from_utf8(&buf[idx..end]).ok()?.trim().to_string();
+                idx = end;
+            }
+            (2, 0) => {
+                max_mode = read_proto_varint(buf, &mut idx)? != 0;
+            }
+            (3, 2) => {
+                let len = usize::try_from(read_proto_varint(buf, &mut idx)?).ok()?;
+                let end = idx.checked_add(len)?;
+                if end > buf.len() {
+                    return None;
+                }
+                if parameters.len() < 32 {
+                    if let Some(pair) = decode_model_param_proto(&buf[idx..end]) {
+                        parameters.push(pair);
+                    }
+                }
+                idx = end;
+            }
+            _ => skip_proto_field(buf, &mut idx, wire_type)?,
+        }
+    }
+    (!model_id.is_empty()).then_some(PersistedRequestedModel {
+        model_id,
+        max_mode,
+        parameters,
+    })
+}
+
+/// Read the persisted `AgentHostRequestedModel` for `session_id` from `<daemon-root>/data.sqlite`.
+pub fn read_session_requested_model_in(
+    daemon_roots: impl IntoIterator<Item = PathBuf>,
+    session_id: &str,
+) -> Option<PersistedRequestedModel> {
+    let trimmed = valid_session_id(session_id)?;
+    let key = format!("agentHostDaemon:requestedModel:{trimmed}");
+    for root in daemon_roots {
+        let db_path = root.join("data.sqlite");
+        if !db_path.is_file() {
+            continue;
+        }
+        let Some(conn) = open_session_sqlite_ro(&db_path) else {
+            continue;
+        };
+        let raw = conn
+            .query_row(
+                "SELECT CAST(value AS BLOB) FROM cursorDiskKV WHERE key = ?1 AND length(value) <= 65536",
+                [&key],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .ok();
+        if let Some(bytes) = raw {
+            if let Some(decoded) = decode_requested_model_proto(&bytes) {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+/// Production wrapper around [`read_session_requested_model_in`].
+pub fn read_session_requested_model(session_id: &str) -> Option<PersistedRequestedModel> {
+    read_session_requested_model_in(crate::paths::cursor_agent_host_dirs(), session_id)
 }
 
 /// Read the latest non-empty assistant prose message directly from Cursor 3.33+
@@ -382,6 +573,56 @@ pub fn read_session_user_prompts_after(
         session_id,
         after_key,
     )
+}
+
+/// Read the first non-injected user message from Cursor 3.33+
+/// `sessions/<session_id>/session.sqlite` as a title fallback when `meta.json` has no title and
+/// the async `agent-transcripts/<sid>.jsonl` file has not been written yet.
+pub fn read_session_first_user_text_in(
+    daemon_roots: impl IntoIterator<Item = PathBuf>,
+    session_id: &str,
+) -> Option<String> {
+    let db_path = find_session_sqlite_in(daemon_roots, session_id)?;
+    let conn = open_session_sqlite_ro(&db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT CAST(b.value AS BLOB)
+             FROM cursorDiskKV p
+             JOIN cursorDiskKV b ON b.key = 'agentKv:blob:' || lower(hex(p.value))
+             WHERE p.key LIKE 'agentHost:prompt:%'
+               AND length(p.value) = 32
+               AND length(b.value) <= 2097152
+             ORDER BY p.key ASC
+             LIMIT 32",
+        )
+        .ok()?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)).ok()?;
+    for raw in rows.flatten() {
+        let Ok(doc) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        if doc.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(text) = extract_prompt_blob_text(&doc) else {
+            continue;
+        };
+        let (cleaned, _) = crate::agents::transcript_full::clean_user(&text);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('<')
+            || trimmed.starts_with("# AGENTS.md instructions")
+        {
+            continue;
+        }
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+/// Production wrapper around [`read_session_first_user_text_in`].
+pub fn read_session_first_user_text(session_id: &str) -> Option<String> {
+    read_session_first_user_text_in(crate::paths::cursor_agent_host_dirs(), session_id)
 }
 
 #[cfg(unix)]
@@ -572,14 +813,18 @@ pub fn build_molten_session_permissions(yolo: bool, molten_dir: Option<&Path>) -
         });
     }
 
-    let run_modes = molten_dir.and_then(|dir| {
-        let path = dir.join("run-modes.json");
+    let read_small_json = |name: &str| -> Option<Value> {
+        let dir = molten_dir?;
+        let path = dir.join(name);
         let meta = std::fs::metadata(&path).ok()?;
         if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
             return None;
         }
         serde_json::from_slice::<Value>(&std::fs::read(&path).ok()?).ok()
-    });
+    };
+
+    let run_modes = read_small_json("run-modes.json");
+    let admin_cfg = read_small_json("team-admin-settings.json");
 
     let Some(cfg) = run_modes else {
         return json!({
@@ -590,39 +835,104 @@ pub fn build_molten_session_permissions(yolo: bool, molten_dir: Option<&Path>) -
             "userConfiguredPolicy": {
                 "type": "TYPE_WORKSPACE_READWRITE",
                 "readBoundary": "READ_BOUNDARY_MODE_SYSTEM",
-                "networkAccess": true,
+                "networkAccess": false,
+                "networkPolicy": {
+                    "defaultAction": "DEFAULT_ACTION_DENY",
+                },
             },
             "replaceLists": true,
         });
     };
 
-    let mode = cfg
+    let admin_obj = admin_cfg.as_ref().and_then(|v| {
+        v.get("admin")
+            .filter(|a| a.is_object())
+            .or_else(|| v.is_object().then_some(v))
+    });
+    let admin_allows_run_everything = admin_obj
+        .and_then(|a| a.get("enableRunEverything"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let admin_allows_allowlist = admin_obj
+        .and_then(|a| a.get("enableAllowlistMode"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let admin_allows_smart_auto = admin_obj
+        .and_then(|a| a.get("enableSmartAuto"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let admin_forces_sandbox = admin_obj
+        .and_then(|a| a.get("sandboxing"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s == "required" || s == "enforced");
+
+    let raw_mode = cfg
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("ask_every_time");
-    let approval_mode = match mode {
+    // Align with Molten `engine.cjs` `resolveMode`:
+    // - `smart_auto` upgrades to `smart_auto_with_sandbox` (`TYPE_WORKSPACE_READWRITE`) on macOS;
+    // - unrecognized/future modes and admin-disallowed modes fail closed to `ask_every_time`
+    //   inside a `TYPE_WORKSPACE_READWRITE` sandbox.
+    let effective_mode = match raw_mode {
+        "full_yolo" if admin_allows_run_everything && !admin_forces_sandbox => "full_yolo",
+        "full_yolo" if admin_allows_allowlist => "yolo_with_sandbox",
+        "yolo" if admin_allows_allowlist => {
+            if admin_forces_sandbox {
+                "yolo_with_sandbox"
+            } else {
+                "yolo"
+            }
+        }
+        "yolo_with_sandbox" if admin_allows_allowlist => "yolo_with_sandbox",
+        "smart_auto" | "smart_auto_with_sandbox"
+            if admin_allows_smart_auto && admin_allows_allowlist =>
+        {
+            "smart_auto_with_sandbox"
+        }
+        "smart_auto" | "smart_auto_with_sandbox" if admin_allows_allowlist => "yolo_with_sandbox",
+        _ => "ask_every_time",
+    };
+
+    let approval_mode = match effective_mode {
         "full_yolo" => "AGENT_EXEC_APPROVAL_MODE_UNRESTRICTED",
         "ask_every_time" => "AGENT_EXEC_APPROVAL_MODE_ASK_EVERY_TIME",
         _ => "AGENT_EXEC_APPROVAL_MODE_ALLOWLIST",
     };
-    let policy_type = match mode {
-        "yolo_with_sandbox" | "smart_auto_with_sandbox" => "TYPE_WORKSPACE_READWRITE",
-        _ => "TYPE_INSECURE_NONE",
+    let policy_type = match effective_mode {
+        "full_yolo" | "yolo" => "TYPE_INSECURE_NONE",
+        _ => "TYPE_WORKSPACE_READWRITE",
     };
-    let (read_boundary, nested_read_boundary) =
-        match cfg.get("readBoundary").and_then(Value::as_str) {
-            Some("workspace") => (
-                "AGENT_READ_BOUNDARY_WORKSPACE",
-                "READ_BOUNDARY_MODE_WORKSPACE",
-            ),
-            _ => ("AGENT_READ_BOUNDARY_SYSTEM", "READ_BOUNDARY_MODE_SYSTEM"),
-        };
+
+    let admin_forces_workspace_read = admin_obj
+        .and_then(|a| a.get("readBoundary"))
+        .and_then(Value::as_str)
+        == Some("workspace");
+    let (read_boundary, nested_read_boundary) = if admin_forces_workspace_read
+        || cfg.get("readBoundary").and_then(Value::as_str) == Some("workspace")
+    {
+        (
+            "AGENT_READ_BOUNDARY_WORKSPACE",
+            "READ_BOUNDARY_MODE_WORKSPACE",
+        )
+    } else {
+        ("AGENT_READ_BOUNDARY_SYSTEM", "READ_BOUNDARY_MODE_SYSTEM")
+    };
+
     let network_default = cfg
         .get("sandboxNetworkDefault")
         .and_then(Value::as_str)
         .unwrap_or("user_config_with_defaults");
-    let network_access = network_default != "user_config_only";
+    // Match `engine.cjs`: only explicit `"allow_all"` enables unrestricted sandbox `networkAccess`;
+    // `"user_config_with_defaults"` and `"user_config_only"` keep `networkAccess: false` with a
+    // default-deny `networkPolicy` (letting the daemon apply Statsig defaults unless skipped).
+    let network_access = network_default == "allow_all";
     let skip_statsig_defaults = network_default == "user_config_only";
+    let network_default_action = if network_access {
+        "DEFAULT_ACTION_ALLOW"
+    } else {
+        "DEFAULT_ACTION_DENY"
+    };
 
     let str_list = |key: &str| -> Vec<String> {
         cfg.get(key)
@@ -640,7 +950,7 @@ pub fn build_molten_session_permissions(yolo: bool, molten_dir: Option<&Path>) -
     };
 
     let mut allow = Vec::new();
-    if mode != "ask_every_time" {
+    if effective_mode != "ask_every_time" {
         for entry in str_list("commandAllowlist") {
             allow.push(format!("Shell({entry})"));
         }
@@ -665,6 +975,9 @@ pub fn build_molten_session_permissions(yolo: bool, molten_dir: Option<&Path>) -
         "type": policy_type,
         "readBoundary": nested_read_boundary,
         "networkAccess": network_access,
+        "networkPolicy": {
+            "defaultAction": network_default_action,
+        },
         "skipStatsigDefaults": skip_statsig_defaults,
     });
     if read_boundary == "AGENT_READ_BOUNDARY_WORKSPACE" && !read_allowlist.is_empty() {
@@ -675,7 +988,7 @@ pub fn build_molten_session_permissions(yolo: bool, molten_dir: Option<&Path>) -
         .get("smartAllowlist")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        && matches!(mode, "smart_auto" | "smart_auto_with_sandbox");
+        && effective_mode == "smart_auto_with_sandbox";
 
     json!({
         "allow": allow,
@@ -796,8 +1109,11 @@ pub(super) async fn create_at(
     }
 
     // 2. Resolve and verify the requested model (and Max-mode constraint) BEFORE creating the session.
+    //    Explicit `model` or `maxMode` requests are strict (rejection on failure). When neither
+    //    is supplied, fall back best-effort to `molten/prefs.json` so a freshly created session
+    //    inherits the user's configured default model instead of the daemon's bare fallback.
     let explicit_model = request.get("model").filter(|v| v.is_object());
-    let desired_model: Option<(String, Vec<Value>)> = if let Some(m) = explicit_model {
+    let desired_model: Option<(String, Vec<Value>, bool, bool)> = if let Some(m) = explicit_model {
         let raw_name = m
             .get("modelName")
             .and_then(Value::as_str)
@@ -819,29 +1135,35 @@ pub(super) async fn create_at(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Some((normalized.to_string(), params))
-    } else if max_mode.is_some() {
-        if let Some(sel) = read_molten_prefs_selection(molten_dir) {
-            let params = sel
-                .params
-                .into_iter()
-                .map(|(id, value)| json!({ "id": id, "value": value }))
-                .collect();
-            Some((sel.model, params))
-        } else {
-            Some(("default".to_string(), Vec::new()))
-        }
+        Some((
+            normalized.to_string(),
+            params,
+            max_mode.unwrap_or(false),
+            true,
+        ))
+    } else if let Some(sel) = read_molten_prefs_selection(molten_dir) {
+        let params = sel
+            .params
+            .into_iter()
+            .map(|(id, value)| json!({ "id": id, "value": value }))
+            .collect();
+        Some((
+            sel.model,
+            params,
+            max_mode.unwrap_or(sel.max_mode),
+            max_mode.is_some(),
+        ))
     } else {
-        None
+        max_mode.map(|mm| ("default".to_string(), Vec::new(), mm, true))
     };
 
     let mut resolved_requested_model: Option<Value> = None;
     let mut resolved_model_id: Option<String> = None;
-    if let Some((wanted_id, wanted_params)) = desired_model {
+    if let Some((wanted_id, wanted_params, wanted_max_mode, strict)) = desired_model {
         let resolve_body = json!({
             "modelId": wanted_id,
             "currentParameters": wanted_params,
-            "maxMode": max_mode.unwrap_or(false),
+            "maxMode": wanted_max_mode,
         });
         match call_json(
             &endpoint.socket_path,
@@ -852,31 +1174,36 @@ pub(super) async fn create_at(
         .await
         {
             Ok(res) => {
-                let Some(rm) = res.get("requestedModel").filter(|v| v.is_object()).cloned() else {
+                if let Some(rm) = res.get("requestedModel").filter(|v| v.is_object()).cloned() {
+                    let actual_max = rm.get("maxMode").and_then(Value::as_bool).unwrap_or(false);
+                    if max_mode == Some(false) && actual_max {
+                        return Reply::Rejected {
+                            reason: "maxModeMismatch".into(),
+                            detail: Some(format!(
+                                "model {wanted_id} resolved with Max mode enabled"
+                            )),
+                        };
+                    }
+                    resolved_model_id = rm
+                        .get("modelId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(Some(wanted_id));
+                    resolved_requested_model = Some(rm);
+                } else if strict {
                     return Reply::Rejected {
                         reason: "modelUnavailable".into(),
                         detail: Some("ResolveModel returned no requestedModel".into()),
                     };
-                };
-                let actual_max = rm.get("maxMode").and_then(Value::as_bool).unwrap_or(false);
-                if max_mode == Some(false) && actual_max {
-                    return Reply::Rejected {
-                        reason: "maxModeMismatch".into(),
-                        detail: Some(format!("model {wanted_id} resolved with Max mode enabled")),
-                    };
                 }
-                resolved_model_id = rm
-                    .get("modelId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or(Some(wanted_id));
-                resolved_requested_model = Some(rm);
             }
             Err(err) => {
-                return Reply::Rejected {
-                    reason: "modelUnavailable".into(),
-                    detail: Some(err.summary()),
-                };
+                if strict {
+                    return Reply::Rejected {
+                        reason: "modelUnavailable".into(),
+                        detail: Some(err.summary()),
+                    };
+                }
             }
         }
     }
@@ -992,7 +1319,8 @@ pub(super) async fn create_at(
 
     // 7. Send the opening user prompt to start Turn 1.
     //    `turnOptions.hostFiresTurnHooks = true` is required so `agent-host-daemon` executes
-    //    `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse`, and `stop` hooks.
+    //    `sessionStart`, `beforeSubmitPrompt`, `afterAgentResponse`, and `stop` hooks, and
+    //    `enableAgentRetries = true` keeps Cursor's built-in stream-reset retry loop active.
     let mut send_body = json!({
         "sessionId": session_id,
         "clientInstanceId": endpoint.client_instance_id,
@@ -1000,6 +1328,7 @@ pub(super) async fn create_at(
         "messageId": session_id,
         "turnOptions": {
             "hostFiresTurnHooks": true,
+            "enableAgentRetries": true,
         },
     });
     if let Some(mid) = &resolved_model_id {
@@ -1063,10 +1392,220 @@ pub(super) async fn create(request: Value, deadline: Instant) -> super::create::
     create_at(endpoint, molten_dir.as_deref(), request, deadline).await
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn session_was_created_yolo_in(receipts_dir: &Path, session_id: &str) -> bool {
+    let Some(sid) = valid_session_id(session_id) else {
+        return false;
+    };
+    let receipt_path = receipts_dir.join(format!("{sid}.json"));
+    let Ok(bytes) = std::fs::read(&receipt_path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    doc.pointer("/answer/observed/yolo")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            doc.pointer("/input/permission")
+                .or_else(|| doc.pointer("/operation/permission"))
+                .and_then(Value::as_str)
+                .map(|p| p == "yolo")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn session_was_created_yolo(session_id: &str) -> bool {
+    session_was_created_yolo_in(&super::create::receipts_dir(), session_id)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn session_summary_is_busy(session: &Value) -> bool {
+    let status = session
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if status.is_some_and(|s| {
+        s != "AGENT_HOST_SESSION_STATUS_IDLE" && s != "AGENT_HOST_SESSION_STATUS_UNSPECIFIED"
+    }) {
+        return true;
+    }
+    if session
+        .get("runningTurnId")
+        .and_then(Value::as_str)
+        .is_some_and(|tid| !tid.trim().is_empty())
+    {
+        return true;
+    }
+    session
+        .get("queuedTurnIds")
+        .and_then(Value::as_array)
+        .is_some_and(|q| !q.is_empty())
+}
+
+/// Verify that `session_id` is idle on `agent-host-daemon` and resolve the model to preserve on a
+/// follow-up `SendMessage`.
+///
+/// Returns `Err("stateChanged")` when `ListSessions` shows a running or queued turn (including
+/// silent background-completion turns that do not fire `beforeSubmitPrompt`), preventing
+/// `SendMessage` from queuing behind active work. Resolves the session's existing `requestedModel`
+/// from `ListSessions`, then `<daemon_root>/data.sqlite`, then `molten/prefs.json`.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+async fn inspect_session_for_follow_up(
+    endpoint: &MoltenEndpoint,
+    molten_dir: Option<&Path>,
+    session_id: &str,
+) -> Result<(Option<String>, Option<Value>), &'static str> {
+    let socket_path = &endpoint.socket_path;
+    let lookup_timeout = Duration::from_secs(3);
+    if let Ok(res) = call_json(
+        socket_path,
+        "ListSessions",
+        &json!({
+            "sessionId": session_id,
+            "allWorkspaces": true,
+            "includeArchived": true,
+            "limit": 1,
+        }),
+        lookup_timeout,
+    )
+    .await
+    {
+        if let Some(session) = res
+            .get("sessions")
+            .and_then(Value::as_array)
+            .and_then(|list| {
+                list.iter()
+                    .find(|item| item.get("sessionId").and_then(Value::as_str) == Some(session_id))
+            })
+        {
+            if session_summary_is_busy(session) {
+                return Err("stateChanged");
+            }
+            let requested = session
+                .get("requestedModel")
+                .filter(|v| v.is_object())
+                .cloned();
+            let model_id = requested
+                .as_ref()
+                .and_then(|rm| rm.get("modelId"))
+                .and_then(Value::as_str)
+                .or_else(|| session.get("modelId").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(rm) = requested {
+                return Ok((model_id, Some(rm)));
+            }
+            if let Some(persisted) = read_session_requested_model_in(
+                std::iter::once(endpoint.daemon_root.clone()),
+                session_id,
+            ) {
+                let params: Vec<Value> = persisted
+                    .parameters
+                    .into_iter()
+                    .map(|(id, value)| json!({ "id": id, "value": value }))
+                    .collect();
+                let rm = json!({
+                    "modelId": persisted.model_id,
+                    "maxMode": persisted.max_mode,
+                    "parameters": params,
+                });
+                return Ok((Some(persisted.model_id), Some(rm)));
+            }
+            if let Some(mid) = model_id {
+                if let Ok(resolved) = call_json(
+                    socket_path,
+                    "ResolveModel",
+                    &json!({
+                        "modelId": mid,
+                        "currentParameters": [],
+                    }),
+                    lookup_timeout,
+                )
+                .await
+                {
+                    if let Some(rm) = resolved
+                        .get("requestedModel")
+                        .filter(|v| v.is_object())
+                        .cloned()
+                    {
+                        let resolved_id = rm
+                            .get("modelId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or(Some(mid));
+                        return Ok((resolved_id, Some(rm)));
+                    }
+                }
+                return Ok((Some(mid), None));
+            }
+        }
+    }
+
+    if let Some(persisted) =
+        read_session_requested_model_in(std::iter::once(endpoint.daemon_root.clone()), session_id)
+    {
+        let params: Vec<Value> = persisted
+            .parameters
+            .into_iter()
+            .map(|(id, value)| json!({ "id": id, "value": value }))
+            .collect();
+        let rm = json!({
+            "modelId": persisted.model_id,
+            "maxMode": persisted.max_mode,
+            "parameters": params,
+        });
+        return Ok((Some(persisted.model_id), Some(rm)));
+    }
+
+    if let Some(sel) = read_molten_prefs_selection(molten_dir) {
+        let params: Vec<Value> = sel
+            .params
+            .into_iter()
+            .map(|(id, value)| json!({ "id": id, "value": value }))
+            .collect();
+        if let Ok(resolved) = call_json(
+            socket_path,
+            "ResolveModel",
+            &json!({
+                "modelId": sel.model,
+                "currentParameters": params,
+                "maxMode": sel.max_mode,
+            }),
+            lookup_timeout,
+        )
+        .await
+        {
+            if let Some(rm) = resolved
+                .get("requestedModel")
+                .filter(|v| v.is_object())
+                .cloned()
+            {
+                let resolved_id = rm
+                    .get("modelId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or(Some(sel.model));
+                return Ok((resolved_id, Some(rm)));
+            }
+        }
+    }
+
+    Ok((None, None))
+}
+
 /// Send a follow-up message to an existing Cursor 3.33+ Molten session over `daemon.sock`.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub(super) async fn send_message_at(
     endpoint: Option<MoltenEndpoint>,
+    molten_dir: Option<&Path>,
     session_id: &str,
     id: &str,
     text: &str,
@@ -1087,15 +1626,44 @@ pub(super) async fn send_message_at(
         Err(_) => return super::MessageResult::Rejected("nativeUnavailable".into()),
     }
 
-    let send_body = json!({
+    let (resolved_model_id, resolved_requested_model) =
+        match inspect_session_for_follow_up(&endpoint, molten_dir, session_id).await {
+            Ok(pair) => pair,
+            Err(reason) => return super::MessageResult::Rejected(reason.into()),
+        };
+
+    // Best-effort re-seed of in-memory `SessionPermissionsStore` so sessions not yet reopened in
+    // Molten UI after an `agent-host-daemon` restart do not stay trapped in `PRE_PUSH_DENY`.
+    let yolo = session_was_created_yolo(session_id);
+    let perm_body = json!({
+        "sessionId": session_id,
+        "clientInstanceId": endpoint.client_instance_id,
+        "permissions": build_molten_session_permissions(yolo, molten_dir),
+    });
+    let _ = call_json(
+        &endpoint.socket_path,
+        "PushAgentHostSessionPermissions",
+        &perm_body,
+        Duration::from_secs(3),
+    )
+    .await;
+
+    let mut send_body = json!({
         "sessionId": session_id,
         "clientInstanceId": endpoint.client_instance_id,
         "text": text,
         "messageId": id,
         "turnOptions": {
             "hostFiresTurnHooks": true,
+            "enableAgentRetries": true,
         },
     });
+    if let Some(mid) = &resolved_model_id {
+        send_body["modelId"] = json!(mid);
+    }
+    if let Some(rm) = &resolved_requested_model {
+        send_body["requestedModel"] = rm.clone();
+    }
     match call_json(
         &endpoint.socket_path,
         "SendMessage",
@@ -1104,6 +1672,10 @@ pub(super) async fn send_message_at(
     )
     .await
     {
+        // Note: `agent-host-daemon` always returns `deliveredAs: "AGENT_HOST_SEND_DELIVERY_QUEUE"`
+        // for normal turn submissions (even on an idle session whose turn starts immediately;
+        // `NOW` is only a request-side steer/interrupt flag). Busy-session rejection is enforced
+        // upfront by `inspect_session_for_follow_up`.
         Ok(res) => res
             .get("turnId")
             .and_then(Value::as_str)
@@ -1125,7 +1697,13 @@ pub(super) async fn send_message_at(
 /// Production entry point for sending a follow-up message to an idle Molten session.
 #[cfg(target_os = "macos")]
 pub(super) async fn send_message(session_id: &str, id: &str, text: &str) -> super::MessageResult {
-    send_message_at(discover_endpoint(), session_id, id, text).await
+    let molten_dir = crate::paths::cursor_molten_dir();
+    let endpoint = discover_endpoint_for_session_in(
+        crate::paths::cursor_agent_host_dirs(),
+        molten_dir.as_deref(),
+        Some(session_id),
+    );
+    send_message_at(endpoint, molten_dir.as_deref(), session_id, id, text).await
 }
 
 // ---- Model Catalog Conversion (`ListModels` -> `MaxCatalog` & `AgentCatalog`) ----
@@ -1277,20 +1855,43 @@ pub fn parse_list_models_to_max_catalog(
     })
 }
 
+/// Format a synthesized variant suffix token for human display in `AgentCatalog`.
+fn format_variant_suffix_token(token: &str) -> String {
+    let mut chars = token.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {
+            format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+        }
+        _ => token.to_string(),
+    }
+}
+
 /// Parse a `ListAgentHostModelsResponse` JSON value into [`AgentCatalog`] for UI/iOS/IM pickers.
+///
+/// Cursor folds reasoning effort and speed variants into flat model IDs (`ModelChoice::check_for`
+/// rejects separate `effort` / `speed` fields for `AgentKind::Cursor`), so every entry keeps
+/// `efforts` empty and exposes flat variant slugs alongside the base model ID, matching
+/// `cursor-agent --list-models` and [`parse_list_models_to_max_catalog`].
 pub fn parse_list_models_to_agent_catalog(
     response: &Value,
     composer: Option<&MaxSelection>,
 ) -> Option<AgentCatalog> {
     let items = response.get("models")?.as_array()?;
+    let normalize_id = |raw: &str| {
+        if raw == "default" {
+            "auto".to_string()
+        } else {
+            raw.to_string()
+        }
+    };
     let listed_default_id = response
         .get("defaultModelId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(normalize_id);
 
-    let mut models = Vec::new();
-    let mut listed_default_label: Option<String> = None;
+    let mut raw_models = Vec::new();
     for item in items.iter().take(400) {
         let Some(raw_id) = item
             .get("modelId")
@@ -1307,34 +1908,93 @@ pub fn parse_list_models_to_agent_catalog(
             .filter(|s| !s.is_empty())
             .unwrap_or(raw_id)
             .to_string();
-        if listed_default_id == Some(raw_id) {
-            listed_default_label = Some(label.clone());
+        let id = normalize_id(raw_id);
+        raw_models.push(ModelEntry::plain(&id, &label));
+
+        let default_context = item
+            .get("parameters")
+            .and_then(Value::as_array)
+            .and_then(|plist| {
+                plist
+                    .iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some("context"))
+            })
+            .and_then(|p| p.get("options").and_then(Value::as_array))
+            .and_then(|opts| opts.first())
+            .and_then(|opt| opt.get("value").and_then(Value::as_str));
+
+        if let Some(vlist) = item.get("variants").and_then(Value::as_array) {
+            for v in vlist.iter().take(64) {
+                let mut params = Vec::new();
+                if let Some(plist) = v.get("parameters").and_then(Value::as_array) {
+                    for p in plist.iter().take(16) {
+                        if let (Some(pid), Some(pval)) = (
+                            p.get("id").and_then(Value::as_str),
+                            p.get("value").and_then(Value::as_str),
+                        ) {
+                            params.push((pid.to_string(), pval.to_string()));
+                        }
+                    }
+                }
+                let is_default_ctx = match (
+                    default_context,
+                    params
+                        .iter()
+                        .find(|(k, _)| k == "context")
+                        .map(|(_, val)| val.as_str()),
+                ) {
+                    (Some(def), Some(cur)) => def == cur,
+                    _ => true,
+                };
+                if let Some(slug) = synthesize_variant_slug(&id, &params, is_default_ctx) {
+                    if slug != id {
+                        let suffix = slug
+                            .strip_prefix(&format!("{id}-"))
+                            .unwrap_or(&slug)
+                            .split('-')
+                            .filter(|s| !s.is_empty())
+                            .map(format_variant_suffix_token)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let variant_label = v
+                            .get("displayName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                if suffix.is_empty() {
+                                    label.clone()
+                                } else {
+                                    format!("{label} {suffix}")
+                                }
+                            });
+                        raw_models.push(ModelEntry::plain(&slug, &variant_label));
+                    }
+                }
+            }
         }
-        let id = if raw_id == "default" {
-            "auto".to_string()
-        } else {
-            raw_id.to_string()
-        };
-        models.push(ModelEntry::plain(&id, &label));
     }
+    let models = crate::agents::model_catalog::finish_entries(raw_models);
     if models.is_empty() {
         return None;
     }
 
+    let listed_default = listed_default_id.filter(|id| models.iter().any(|m| &m.id == id));
     let default_label = composer
         .and_then(|sel| {
-            let lookup_id = if sel.model == "default" {
-                "auto"
-            } else {
-                sel.model.as_str()
-            };
+            let lookup_id = normalize_id(&sel.model);
             models
                 .iter()
                 .find(|m| m.id == lookup_id)
                 .map(|m| m.label.clone())
                 .or_else(|| Some(sel.model.clone()))
         })
-        .or_else(|| listed_default_label.clone());
+        .or_else(|| {
+            listed_default
+                .as_deref()
+                .and_then(|id| models.iter().find(|m| m.id == id).map(|m| m.label.clone()))
+        });
 
     Some(AgentCatalog {
         models,
@@ -1342,7 +2002,7 @@ pub fn parse_list_models_to_agent_catalog(
             label: default_label,
             ..DefaultInfo::default()
         },
-        listed_default: listed_default_label,
+        listed_default,
         speed: None,
     })
 }
@@ -1502,7 +2162,9 @@ mod tests {
 
         let agent_cat = parse_list_models_to_agent_catalog(&raw, Some(&composer)).unwrap();
         assert_eq!(agent_cat.default.label.as_deref(), Some("Grok 4.7"));
-        assert_eq!(agent_cat.listed_default.as_deref(), Some("Auto"));
+        // `listed_default` must store the normalized model ID (`"auto"`), not display text (`"Auto"`),
+        // so `model_catalog::source::refresh_default` resolves the listed default entry accurately.
+        assert_eq!(agent_cat.listed_default.as_deref(), Some("auto"));
         assert!(agent_cat
             .models
             .iter()
@@ -1510,7 +2172,35 @@ mod tests {
         assert!(agent_cat
             .models
             .iter()
+            .all(|m| m.efforts.is_empty() && m.default_effort.is_none()));
+        assert!(agent_cat
+            .models
+            .iter()
             .any(|m| m.id == "grok-4.7" && m.label == "Grok 4.7"));
+        assert!(agent_cat
+            .models
+            .iter()
+            .any(|m| m.id == "grok-4.7-high" && m.label == "Grok 4.7 High"));
+        assert!(agent_cat
+            .models
+            .iter()
+            .any(|m| m.id == "grok-4.7-high-fast" && m.label == "Grok 4.7 High Fast"));
+
+        #[cfg(unix)]
+        {
+            let receipts = tempfile::tempdir().unwrap();
+            let sid = "3f2b1c0e-5a4d-4e6f-8a7b-9c0d1e2f3a4b";
+            std::fs::write(
+                receipts.path().join(format!("{sid}.json")),
+                serde_json::to_vec(&json!({
+                    "input": { "op": "create", "permission": "yolo" },
+                    "status": "accepted"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(session_was_created_yolo_in(receipts.path(), sid));
+        }
     }
 
     #[cfg(unix)]
@@ -1538,19 +2228,25 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
 
         let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-        let sessions: Arc<Mutex<std::collections::HashSet<String>>> =
+        let sessions: Arc<Mutex<std::collections::HashMap<String, Option<Value>>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+
+        let busy_sessions: Arc<Mutex<std::collections::HashSet<String>>> =
             Arc::new(Mutex::new(std::collections::HashSet::new()));
 
         let calls_srv = Arc::clone(&calls);
         let sessions_srv = Arc::clone(&sessions);
+        let busy_srv = Arc::clone(&busy_sessions);
         let server = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let calls_conn = Arc::clone(&calls_srv);
                 let sessions_conn = Arc::clone(&sessions_srv);
+                let busy_conn = Arc::clone(&busy_srv);
                 tokio::spawn(async move {
                     let svc = service_fn(move |req: http::Request<hyper::body::Incoming>| {
                         let calls = Arc::clone(&calls_conn);
                         let sessions = Arc::clone(&sessions_conn);
+                        let busy = Arc::clone(&busy_conn);
                         async move {
                             let path = req.uri().path().to_string();
                             let body_bytes = req.into_body().collect().await.unwrap().to_bytes();
@@ -1561,11 +2257,39 @@ mod tests {
                             let (status, resp) = match path.as_str() {
                                 "/agent.v1.AgentHostService/HasSession" => {
                                     let sid = payload["sessionId"].as_str().unwrap_or_default();
-                                    let exists = sessions.lock().unwrap().contains(sid);
+                                    let exists = sessions.lock().unwrap().contains_key(sid);
                                     (200, json!({ "exists": exists }))
+                                }
+                                "/agent.v1.AgentHostService/ListSessions" => {
+                                    let sid = payload["sessionId"].as_str().unwrap_or_default();
+                                    let is_busy = busy.lock().unwrap().contains(sid);
+                                    let status_str = if is_busy {
+                                        "AGENT_HOST_SESSION_STATUS_RUNNING"
+                                    } else {
+                                        "AGENT_HOST_SESSION_STATUS_IDLE"
+                                    };
+                                    let running_tid = if is_busy { "turn-active" } else { "" };
+                                    let sessions_guard = sessions.lock().unwrap();
+                                    let list = match sessions_guard.get(sid) {
+                                        Some(Some(rm)) => vec![json!({
+                                            "sessionId": sid,
+                                            "status": status_str,
+                                            "runningTurnId": running_tid,
+                                            "modelId": rm["modelId"],
+                                            "requestedModel": rm,
+                                        })],
+                                        Some(None) => vec![json!({
+                                            "sessionId": sid,
+                                            "status": status_str,
+                                            "runningTurnId": running_tid,
+                                        })],
+                                        None => Vec::new(),
+                                    };
+                                    (200, json!({ "sessions": list }))
                                 }
                                 "/agent.v1.AgentHostService/ResolveModel" => {
                                     let mid = payload["modelId"].as_str().unwrap_or_default();
+                                    let mm = payload["maxMode"].as_bool().unwrap_or(false);
                                     if mid == "missing-model" {
                                         (
                                             404,
@@ -1580,7 +2304,7 @@ mod tests {
                                             json!({
                                                 "requestedModel": {
                                                     "modelId": mid,
-                                                    "maxMode": false,
+                                                    "maxMode": mm,
                                                     "parameters": payload["currentParameters"]
                                                 }
                                             }),
@@ -1592,7 +2316,7 @@ mod tests {
                                         .as_str()
                                         .unwrap_or_default()
                                         .to_string();
-                                    sessions.lock().unwrap().insert(sid);
+                                    sessions.lock().unwrap().insert(sid, None);
                                     (200, json!({}))
                                 }
                                 "/agent.v1.AgentHostService/SetSessionTitle" => (200, json!({})),
@@ -1637,11 +2361,26 @@ mod tests {
                                         Some(&json!(true)),
                                         "SendMessage must enable hostFiresTurnHooks so Stop hooks run"
                                     );
+                                    assert_eq!(
+                                        payload.pointer("/turnOptions/enableAgentRetries"),
+                                        Some(&json!(true)),
+                                        "SendMessage must enable enableAgentRetries for stream-reset recovery"
+                                    );
+                                    if let Some(sid) = payload["sessionId"].as_str() {
+                                        if let Some(rm) =
+                                            payload.get("requestedModel").filter(|v| v.is_object())
+                                        {
+                                            sessions
+                                                .lock()
+                                                .unwrap()
+                                                .insert(sid.to_string(), Some(rm.clone()));
+                                        }
+                                    }
                                     (
                                         200,
                                         json!({
                                             "turnId": "turn-molten-1",
-                                            "deliveredAs": "NOW"
+                                            "deliveredAs": "AGENT_HOST_SEND_DELIVERY_QUEUE"
                                         }),
                                     )
                                 }
@@ -1694,7 +2433,7 @@ mod tests {
             !sessions
                 .lock()
                 .unwrap()
-                .contains("11111111-1111-1111-1111-111111111111"),
+                .contains_key("11111111-1111-1111-1111-111111111111"),
             "dryRun must delete temporary session"
         );
 
@@ -1726,9 +2465,10 @@ mod tests {
             other => panic!("expected Reply::Started, got {other:?}"),
         }
 
-        // 3. Follow-up send_message on the existing session succeeds.
+        // 3. Follow-up send_message on the existing session preserves its model via ListSessions.
         let follow_up = send_message_at(
-            Some(endpoint),
+            Some(endpoint.clone()),
+            Some(&molten_dir),
             "22222222-2222-2222-2222-222222222222",
             "msg-2",
             "follow up prompt",
@@ -1737,6 +2477,135 @@ mod tests {
         assert!(matches!(
             follow_up,
             super::super::MessageResult::Started(ref tid) if tid == "turn-molten-1"
+        ));
+        {
+            let recorded = calls.lock().unwrap();
+            let follow_up_send = recorded
+                .iter()
+                .rev()
+                .find(|(path, payload)| {
+                    path == "/agent.v1.AgentHostService/SendMessage"
+                        && payload["messageId"] == "msg-2"
+                })
+                .map(|(_, payload)| payload)
+                .expect("follow-up SendMessage recorded");
+            assert_eq!(follow_up_send["modelId"], "grok-4.7");
+            assert_eq!(
+                follow_up_send.pointer("/requestedModel/modelId"),
+                Some(&json!("grok-4.7"))
+            );
+        }
+
+        // 4. Create without explicit model or maxMode inherits `molten/prefs.json` default model,
+        //    and a follow-up on a session whose ListSessions omits model falls back to `prefs.json`.
+        std::fs::write(
+            molten_dir.join("prefs.json"),
+            serde_json::to_vec(&json!({
+                "lastUsedModels": {
+                    "local": {
+                        "id": "grok-4.7",
+                        "maxMode": false,
+                        "params": {"reasoning_effort": "high"}
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let default_model_req = json!({
+            "id": "33333333-3333-3333-3333-333333333333",
+            "cwd": dir.path(),
+            "text": "Create with prefs default",
+            "yolo": false,
+            "dryRun": false,
+        });
+        let started_default = create_at(
+            Some(endpoint.clone()),
+            Some(&molten_dir),
+            default_model_req,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(
+            started_default,
+            super::super::create::Reply::Started(_)
+        ));
+        {
+            let recorded = calls.lock().unwrap();
+            let default_send = recorded
+                .iter()
+                .rev()
+                .find(|(path, payload)| {
+                    path == "/agent.v1.AgentHostService/SendMessage"
+                        && payload["sessionId"] == "33333333-3333-3333-3333-333333333333"
+                })
+                .map(|(_, payload)| payload)
+                .expect("default-model SendMessage recorded");
+            assert_eq!(default_send["modelId"], "grok-4.7");
+            assert_eq!(
+                default_send.pointer("/requestedModel/modelId"),
+                Some(&json!("grok-4.7"))
+            );
+        }
+
+        sessions
+            .lock()
+            .unwrap()
+            .insert("44444444-4444-4444-4444-444444444444".into(), None);
+        let prefs_follow_up = send_message_at(
+            Some(endpoint.clone()),
+            Some(&molten_dir),
+            "44444444-4444-4444-4444-444444444444",
+            "msg-4",
+            "follow up without ListSessions model",
+        )
+        .await;
+        assert!(matches!(
+            prefs_follow_up,
+            super::super::MessageResult::Started(ref tid) if tid == "turn-molten-1"
+        ));
+        {
+            let recorded = calls.lock().unwrap();
+            let prefs_send = recorded
+                .iter()
+                .rev()
+                .find(|(path, payload)| {
+                    path == "/agent.v1.AgentHostService/SendMessage"
+                        && payload["messageId"] == "msg-4"
+                })
+                .map(|(_, payload)| payload)
+                .expect("prefs fallback SendMessage recorded");
+            assert_eq!(prefs_send["modelId"], "grok-4.7");
+            assert_eq!(
+                prefs_send.pointer("/requestedModel/modelId"),
+                Some(&json!("grok-4.7"))
+            );
+            assert!(
+                recorded.iter().any(|(path, payload)| {
+                    path == "/agent.v1.AgentHostService/PushAgentHostSessionPermissions"
+                        && payload["sessionId"] == "44444444-4444-4444-4444-444444444444"
+                }),
+                "follow-up SendMessage must re-seed session permissions in case daemon restarted"
+            );
+        }
+
+        // 5. Busy session (`RUNNING` / non-empty `runningTurnId`) rejects follow-up with `stateChanged`
+        //    instead of silently queuing behind an active background wakeup turn.
+        busy_sessions
+            .lock()
+            .unwrap()
+            .insert("44444444-4444-4444-4444-444444444444".into());
+        let busy_follow_up = send_message_at(
+            Some(endpoint),
+            Some(&molten_dir),
+            "44444444-4444-4444-4444-444444444444",
+            "msg-5",
+            "must not queue while running",
+        )
+        .await;
+        assert!(matches!(
+            busy_follow_up,
+            super::super::MessageResult::Rejected(ref reason) if reason == "stateChanged"
         ));
 
         server.abort();
@@ -1764,6 +2633,14 @@ mod tests {
             fallback_perms["userConfiguredPolicy"]["type"],
             "TYPE_WORKSPACE_READWRITE"
         );
+        assert_eq!(
+            fallback_perms["userConfiguredPolicy"]["networkAccess"],
+            false
+        );
+        assert_eq!(
+            fallback_perms["userConfiguredPolicy"]["networkPolicy"]["defaultAction"],
+            "DEFAULT_ACTION_DENY"
+        );
 
         std::fs::write(
             dir.path().join("run-modes.json"),
@@ -1788,6 +2665,14 @@ mod tests {
             "TYPE_WORKSPACE_READWRITE"
         );
         assert_eq!(
+            sandbox_perms["userConfiguredPolicy"]["networkAccess"],
+            false
+        );
+        assert_eq!(
+            sandbox_perms["userConfiguredPolicy"]["networkPolicy"]["defaultAction"],
+            "DEFAULT_ACTION_DENY"
+        );
+        assert_eq!(
             sandbox_perms["readBoundary"],
             "AGENT_READ_BOUNDARY_WORKSPACE"
         );
@@ -1803,6 +2688,88 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("Shell(rm -rf /)")));
+
+        // `smart_auto` keeps `TYPE_WORKSPACE_READWRITE` sandboxing, and `allow_all` opens network.
+        std::fs::write(
+            dir.path().join("run-modes.json"),
+            serde_json::to_vec(&json!({
+                "mode": "smart_auto",
+                "smartAllowlist": true,
+                "sandboxNetworkDefault": "allow_all"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let smart_perms = build_molten_session_permissions(false, Some(dir.path()));
+        assert_eq!(
+            smart_perms["userConfiguredPolicy"]["type"],
+            "TYPE_WORKSPACE_READWRITE"
+        );
+        assert_eq!(smart_perms["smartAllowlistEnabled"], true);
+        assert_eq!(smart_perms["userConfiguredPolicy"]["networkAccess"], true);
+        assert_eq!(
+            smart_perms["userConfiguredPolicy"]["networkPolicy"]["defaultAction"],
+            "DEFAULT_ACTION_ALLOW"
+        );
+
+        // Unknown future mode fails closed to `ASK_EVERY_TIME` + `TYPE_WORKSPACE_READWRITE`.
+        std::fs::write(
+            dir.path().join("run-modes.json"),
+            serde_json::to_vec(&json!({ "mode": "future_mode_v2" })).unwrap(),
+        )
+        .unwrap();
+        let unknown_perms = build_molten_session_permissions(false, Some(dir.path()));
+        assert_eq!(
+            unknown_perms["approvalMode"],
+            "AGENT_EXEC_APPROVAL_MODE_ASK_EVERY_TIME"
+        );
+        assert_eq!(
+            unknown_perms["userConfiguredPolicy"]["type"],
+            "TYPE_WORKSPACE_READWRITE"
+        );
+    }
+
+    #[test]
+    fn decode_requested_model_proto_reads_data_sqlite_requested_model_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = "molten-data-sqlite-1";
+        let db = rusqlite::Connection::open(dir.path().join("data.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+            [],
+        )
+        .unwrap();
+        // Hand-craft proto wire bytes for `AgentHostRequestedModel`:
+        // field 1 (`model_id` = "grok-4.7"): 0x0a 0x08 "grok-4.7"
+        // field 2 (`max_mode` = true): 0x10 0x01
+        // field 3 (`parameters` = {1: "reasoning_effort", 2: "high"}): 0x1a <len> (0x0a 0x10 ... 0x12 0x04 "high")
+        let mut param = Vec::new();
+        param.extend_from_slice(&[0x0a, 16]);
+        param.extend_from_slice(b"reasoning_effort");
+        param.extend_from_slice(&[0x12, 4]);
+        param.extend_from_slice(b"high");
+
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&[0x0a, 8]);
+        blob.extend_from_slice(b"grok-4.7");
+        blob.extend_from_slice(&[0x10, 0x01]);
+        blob.extend_from_slice(&[0x1a, param.len() as u8]);
+        blob.extend_from_slice(&param);
+
+        db.execute(
+            "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+            rusqlite::params![format!("agentHostDaemon:requestedModel:{sid}"), blob],
+        )
+        .unwrap();
+
+        let decoded =
+            read_session_requested_model_in(vec![dir.path().to_path_buf()], sid).expect("decoded");
+        assert_eq!(decoded.model_id, "grok-4.7");
+        assert!(decoded.max_mode);
+        assert_eq!(
+            decoded.parameters,
+            vec![("reasoning_effort".to_string(), "high".to_string())]
+        );
     }
 
     #[test]
@@ -1841,11 +2808,18 @@ mod tests {
             0,
             json!({
                 "role": "user",
-                "content": [{"type": "text", "text": "<user_query>Initial task</user_query>"}]
+                "content": [{"type": "text", "text": "<environment_context>injected</environment_context>"}]
             }),
         );
         insert_prompt(
             1,
+            json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "<timestamp>2026-12-09T09:00:00Z</timestamp>\n<user_query>Initial task</user_query>"}]
+            }),
+        );
+        insert_prompt(
+            2,
             json!({
                 "role": "assistant",
                 "content": [
@@ -1855,7 +2829,7 @@ mod tests {
             }),
         );
         insert_prompt(
-            2,
+            3,
             json!({
                 "role": "assistant",
                 "content": [
@@ -1865,12 +2839,16 @@ mod tests {
         );
 
         assert_eq!(
+            read_session_first_user_text_in(vec![dir.path().to_path_buf()], sid).as_deref(),
+            Some("Initial task")
+        );
+        assert_eq!(
             read_session_last_assistant_text_in(vec![dir.path().to_path_buf()], sid).as_deref(),
             Some("All done!\n\n[user_confirmed_end_turn]")
         );
         let end_key =
             read_session_latest_prompt_key_in(vec![dir.path().to_path_buf()], sid).unwrap();
-        assert_eq!(end_key, "agentHost:prompt:000000000002");
+        assert_eq!(end_key, "agentHost:prompt:000000000003");
         assert_eq!(
             read_session_user_prompts_after_in(vec![dir.path().to_path_buf()], sid, Some(&end_key))
                 .unwrap(),
@@ -1878,7 +2856,7 @@ mod tests {
         );
 
         insert_prompt(
-            3,
+            4,
             json!({
                 "role": "user",
                 "content": [{"type": "text", "text": "<user_query>Follow-up human task</user_query>"}]

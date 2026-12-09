@@ -1932,9 +1932,9 @@ fn apply_askhuman_result(ask_human: &mut AskHumanBlock, content: &str) {
 }
 
 /// Clean user text; also return Cursor `<timestamp>` label if present.
-/// `pub(super)`：title.rs 的「首条用户消息」回退共用同一清洗（Cursor 把用户输入包在
-/// `<timestamp>`/`<user_query>` 里，直接按「`<` 开头＝注入块」过滤会漏掉全部真实输入）。
-pub(super) fn clean_user(text: &str) -> (String, Option<String>) {
+/// Shared by `title.rs` and `cursor_desktop::molten_rpc` so Cursor `<timestamp>`/`<user_query>`
+/// wrappers are unwrapped consistently for first-user-message title fallbacks.
+pub(crate) fn clean_user(text: &str) -> (String, Option<String>) {
     let t = text.trim();
     if t.is_empty() {
         return (String::new(), None);

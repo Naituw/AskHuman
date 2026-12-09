@@ -295,6 +295,61 @@ fn cursor_pre_tool_guard_denial(
     )
 }
 
+fn is_direct_askhuman_handoff_call(stdin: Option<&Value>) -> bool {
+    let Some(v) = stdin else {
+        return false;
+    };
+    match tool_name(v).as_deref() {
+        Some("MCP:ask" | "MCP:whats_next") => true,
+        Some("Shell") => {
+            let Some(cmd) = tool_input(v).and_then(|ti| {
+                ti.get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }) else {
+                return false;
+            };
+            let Some(argv) = crate::shell_safety::parse_lone_literal_command(&cmd) else {
+                return false;
+            };
+            let Some(prog) = argv.first() else {
+                return false;
+            };
+            let base = std::path::Path::new(prog.as_str())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(prog.as_str());
+            let base = base.strip_suffix(".exe").unwrap_or(base);
+            if !base.eq_ignore_ascii_case("AskHuman") {
+                return false;
+            }
+            // Let genuine AskHuman ask / --whats-next calls reach the CLI guard so they receive
+            // the standard `[cursor_away_report_saved]` stdout receipt instead of a hook error.
+            let Some(first_arg) = argv.get(1).map(String::as_str) else {
+                return false;
+            };
+            !first_arg.starts_with("__")
+                && !matches!(
+                    first_arg,
+                    "todo"
+                        | "away"
+                        | "config"
+                        | "channel"
+                        | "agents"
+                        | "daemon"
+                        | "popup"
+                        | "dev"
+                        | "doctor"
+                        | "setup"
+                        | "update"
+                        | "mcp"
+                        | "cursor"
+                )
+        }
+        _ => false,
+    }
+}
+
 fn cursor_pre_tool_guard_denial_in(
     state_dir: &std::path::Path,
     session_id: &str,
@@ -304,16 +359,21 @@ fn cursor_pre_tool_guard_denial_in(
     program_name: &str,
     fallback_transcript: &dyn Fn(&str) -> Option<std::path::PathBuf>,
 ) -> Option<Value> {
-    // Step A: B1+ post-end wakeup first-hop short-circuit on any tool call.
+    // Step A: B1+ post-end wakeup first-hop short-circuit on side-effecting tool calls.
+    // Direct AskHuman `ask` / `whats_next` MCP or lone literal CLI calls pass through to the
+    // MCP/CLI post-end wakeup guard so they receive a clean `[cursor_away_report_saved]` receipt.
     let tp = transcript_path
         .and_then(|raw| {
             super::session_paths::validate_path(AgentKind::Cursor, session_id, raw, cwd)
         })
         .or_else(|| fallback_transcript(session_id));
     if crate::cursor_bg::should_block_post_end_wakeup_in(state_dir, session_id, tp.as_deref()) {
-        return Some(cursor_deny_value(
-            &crate::cursor_bg::post_end_pre_tool_denial_reason(),
-        ));
+        if !is_direct_askhuman_handoff_call(stdin) {
+            return Some(cursor_deny_value(
+                &crate::cursor_bg::post_end_pre_tool_denial_reason(),
+            ));
+        }
+        return None;
     }
 
     // Step B: Intercept native background shells and unawaited foreground `&` escapes.
@@ -1163,7 +1223,34 @@ mod tests {
             assert!(deny_post["user_message"]
                 .as_str()
                 .unwrap()
+                .starts_with("[cursor_away_report_saved]"));
+            assert!(deny_post["user_message"]
+                .as_str()
+                .unwrap()
                 .contains(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
+        }
+
+        // Direct AskHuman `ask` / `whats_next` MCP and lone literal CLI handoff calls pass through
+        // `preToolUse` so the MCP/CLI wakeup guard can deliver a clean success receipt instead of
+        // an error-shaped hook denial.
+        for direct_handoff in [
+            json!({"hook_event_name": "preToolUse", "tool_name": "MCP:whats_next", "tool_input": {"message": "done"}}),
+            json!({"hook_event_name": "preToolUse", "tool_name": "MCP:ask", "tool_input": {"message": "note", "async": true}}),
+            json!({"hook_event_name": "preToolUse", "tool_name": "Shell", "tool_input": {"command": "AskHuman --whats-next 'done'", "timeout": 86400000}}),
+        ] {
+            assert!(
+                cursor_pre_tool_guard_denial_in(
+                    state_dir,
+                    sid,
+                    None,
+                    None,
+                    Some(&direct_handoff),
+                    "AskHuman",
+                    &lookup,
+                )
+                .is_none(),
+                "expected direct AskHuman handoff to pass through preToolUse: {direct_handoff}"
+            );
         }
     }
 }

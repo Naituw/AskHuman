@@ -432,7 +432,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         return false;
     };
     let allowed: &[&str] = match tool_name {
-        "ask" => &["message", "questions", "files", "escalate"],
+        "ask" => &["message", "questions", "files", "escalate", "async"],
         "whats_next" => &["message", "options", "files", "escalate"],
         "show_last" => &["count"],
         "todo_add" => &["text", "auto", "files"],
@@ -449,6 +449,12 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
     {
         return false;
     }
+    if object
+        .get("async")
+        .is_some_and(|value| !value.is_boolean() && !value.is_null())
+    {
+        return false;
+    }
     match tool_name {
         "ask" => {
             object
@@ -459,6 +465,11 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
                     .get("questions")
                     .and_then(Value::as_array)
                     .is_some_and(|questions| !questions.is_empty())
+                || (object.get("async").and_then(Value::as_bool) == Some(true)
+                    && object
+                        .get("files")
+                        .and_then(Value::as_array)
+                        .is_some_and(|files| !files.is_empty()))
         }
         "show_last" => match object.get("count") {
             None => true,
@@ -1337,6 +1348,26 @@ mod codex_flow_tests {
         assert!(!injected_since_last_compaction(
             Path::new("/definitely/not/a/rollout.jsonl"),
             NEEDLE
+        ));
+    }
+
+    #[test]
+    fn input_shape_matches_accepts_async_ask_notes_and_rejects_invalid_async_types() {
+        assert!(input_shape_matches(
+            "ask",
+            &serde_json::json!({"message": "background status note", "async": true}),
+        ));
+        assert!(input_shape_matches(
+            "ask",
+            &serde_json::json!({"files": ["/tmp/report.html"], "async": true}),
+        ));
+        assert!(!input_shape_matches(
+            "ask",
+            &serde_json::json!({"files": ["/tmp/report.html"], "async": false}),
+        ));
+        assert!(!input_shape_matches(
+            "ask",
+            &serde_json::json!({"message": "hi", "async": "yes"}),
         ));
     }
 }

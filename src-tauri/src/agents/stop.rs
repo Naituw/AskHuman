@@ -119,6 +119,11 @@ fn run_inner(args: &[String]) -> Option<Value> {
     if !confirm {
         if kind == AgentKind::Cursor {
             let _ = crate::cursor_bg::clean_session(&session_id);
+            crate::cursor_bg::mark_session_ended_with_transcript(
+                &session_id,
+                cursor_turn_id.as_deref(),
+                cursor_tp.as_deref(),
+            );
         }
         if track || confirm {
             report_turn_end(kind, session_id, cwd, &input);
@@ -128,6 +133,11 @@ fn run_inner(args: &[String]) -> Option<Value> {
     if let Some(reason) = confirmation_suppression_reason(kind, &session_id, &input) {
         if kind == AgentKind::Cursor {
             let _ = crate::cursor_bg::clean_session(&session_id);
+            crate::cursor_bg::mark_session_ended_with_transcript(
+                &session_id,
+                cursor_turn_id.as_deref(),
+                cursor_tp.as_deref(),
+            );
         }
         crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
             component: "stop_confirmation",
