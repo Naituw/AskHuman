@@ -1103,6 +1103,12 @@
 .sx .segmented .seg-rec {
   margin-left: 6px;
 }
+/* The selected segment is light here, not blue, so the tag keeps its green capsule; the white one
+   in settings.css is made for a blue segment and would vanish on this one. */
+.sx .segmented button.active .seg-rec {
+  color: var(--rec-badge-fg);
+  background: color-mix(in srgb, var(--accent-green) 22%, transparent);
+}
 .sx .stepper button {
   border-color: transparent;
   background: var(--sx-ctl);
