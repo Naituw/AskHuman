@@ -108,14 +108,24 @@ fn is_ask_leading_flag(flag: &str) -> bool {
 
 /// 入口分发：在创建任何窗口前按 argv 分流。
 pub fn dispatch() {
-    let mut cursor_args = std::env::args_os().skip(1);
-    if cursor_args.next().as_deref() == Some(std::ffi::OsStr::new("cursor")) {
-        match cursor_cmd::run(cursor_args.collect()) {
-            Ok(code) => exit(code),
-            Err(error) => {
-                eprintln!("AskHuman: {error:#}");
-                exit(1);
+    let mut early_args = std::env::args_os().skip(1);
+    if let Some(first) = early_args.next() {
+        if first == std::ffi::OsStr::new("cursor") {
+            match cursor_cmd::run(early_args.collect()) {
+                Ok(code) => exit(code),
+                Err(error) => {
+                    eprintln!("AskHuman: {error:#}");
+                    exit(1);
+                }
             }
+        }
+        if first == std::ffi::OsStr::new("__bg")
+            && early_args.next().as_deref() == Some(std::ffi::OsStr::new("__shim"))
+        {
+            // `__shim` receives all pre-resolved paths on argv and immediately spawns the user's
+            // command; skip `routing::prepare` so AskHuman never injects `TARGET_ENV` into `std::env`.
+            let shim_args: Vec<String> = std::env::args().skip(3).collect();
+            exit(crate::cursor_bg::run_shim(&shim_args));
         }
     }
     let raw_argv = match crate::development::routing::prepare(std::env::args().collect()) {

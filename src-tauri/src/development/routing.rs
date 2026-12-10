@@ -12,6 +12,67 @@ pub const FIXTURE_FLAG: &str = "--internal-system-fixture-v2";
 pub const FIXTURE_ACK: &str = "ASKHUMAN_SYSTEM_FIXTURE_V2_ACTIVE";
 static FIXTURE: OnceLock<Fixture> = OnceLock::new();
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CallerEnvSnapshot {
+    had_inherited_target: bool,
+    askhuman_home: Option<std::ffi::OsString>,
+    askhuman_no_keychain: Option<std::ffi::OsString>,
+}
+
+static CALLER_ENV: OnceLock<CallerEnvSnapshot> = OnceLock::new();
+
+fn capture_caller_env() {
+    let _ = CALLER_ENV.get_or_init(|| CallerEnvSnapshot {
+        had_inherited_target: std::env::var_os(TARGET_ENV).is_some(),
+        askhuman_home: std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV),
+        askhuman_no_keychain: std::env::var_os("ASKHUMAN_NO_KEYCHAIN"),
+    });
+}
+
+fn scrub_external_command_env_with(
+    command: &mut Command,
+    snapshot: Option<&CallerEnvSnapshot>,
+    current_target_kind: Option<TargetKind>,
+) {
+    command.env_remove(TARGET_ENV);
+    crate::executable::clear_launch_context(command);
+    super::clear_client_context(command);
+    if let Some(snapshot) = snapshot {
+        if !snapshot.had_inherited_target {
+            match &snapshot.askhuman_home {
+                Some(value) => {
+                    command.env(crate::dev_instance::ASKHUMAN_HOME_ENV, value);
+                }
+                None => {
+                    command.env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV);
+                }
+            }
+            match &snapshot.askhuman_no_keychain {
+                Some(value) => {
+                    command.env("ASKHUMAN_NO_KEYCHAIN", value);
+                }
+                None => {
+                    command.env_remove("ASKHUMAN_NO_KEYCHAIN");
+                }
+            }
+        } else if current_target_kind == Some(TargetKind::Dev) {
+            // `routing::reexec` / `routing::configure` injected Dev `ASKHUMAN_HOME` and
+            // `ASKHUMAN_NO_KEYCHAIN=1` alongside `TARGET_ENV`; clear them too so external shells
+            // and test suites do not inherit an unintended `ASKHUMAN_HOME`.
+            command.env_remove(crate::dev_instance::ASKHUMAN_HOME_ENV);
+            command.env_remove("ASKHUMAN_NO_KEYCHAIN");
+        }
+    }
+}
+
+/// Strip internal AskHuman bootstrap/routing environment mutations before spawning an external
+/// user command or terminal so child processes inherit the caller's clean environment rather than
+/// a pinned `ASKHUMAN_RESOLVED_TARGET_V1`.
+pub(crate) fn scrub_external_command_env(command: &mut Command) {
+    let current_kind = inherited().ok().flatten().map(|target| target.kind);
+    scrub_external_command_env_with(command, CALLER_ENV.get(), current_kind);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fixture {
@@ -611,6 +672,7 @@ fn capabilities(binary: &Path) -> Result<serde_json::Value, String> {
 }
 
 pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
+    capture_caller_env();
     // The known capability flag makes older binaries exit before loading any configuration.
     let explicit_fixture = if argv
         .get(1)
@@ -1008,7 +1070,7 @@ mod tests {
     }
 
     /// A test that re-executes the test binary under a throwaway home marks the child with an
-    /// `ASKHUMAN_*CHILD*` variable. An inherited target (every `AskHuman __bg` command carries one)
+    /// `ASKHUMAN_*CHILD*` variable. An inherited target (if leaked from an older launcher or shell)
     /// would pin such a child's paths to the real account, so each spawn must drop it. This
     /// happened: a reset-the-home test emptied the real home of the developer who ran the suite.
     #[test]
@@ -1049,5 +1111,86 @@ mod tests {
             offenders.is_empty(),
             "these child spawns must `.env_remove(TARGET_ENV)`: {offenders:#?}"
         );
+    }
+
+    #[test]
+    fn scrub_external_command_env_restores_caller_env_and_strips_internal_markers() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+
+        let inspect = |cmd: &Command| -> HashMap<String, Option<String>> {
+            cmd.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+
+        // 1. Everyday System caller: no inherited target, no ASKHUMAN_HOME, no ASKHUMAN_NO_KEYCHAIN.
+        let mut system_cmd = Command::new("echo");
+        scrub_external_command_env_with(
+            &mut system_cmd,
+            Some(&CallerEnvSnapshot {
+                had_inherited_target: false,
+                askhuman_home: None,
+                askhuman_no_keychain: None,
+            }),
+            Some(TargetKind::System),
+        );
+        let envs = inspect(&system_cmd);
+        assert_eq!(envs.get(TARGET_ENV), Some(&None));
+        assert_eq!(
+            envs.get(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV),
+            Some(&None)
+        );
+        assert_eq!(envs.get(super::super::session::PROFILE_ENV), Some(&None));
+        assert_eq!(
+            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
+            Some(&None)
+        );
+        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
+
+        // 2. Explicit ASKHUMAN_HOME caller: preserve ASKHUMAN_HOME while undoing routing's
+        // TARGET_ENV and ASKHUMAN_NO_KEYCHAIN=1 mutations.
+        let mut isolated_cmd = Command::new("echo");
+        scrub_external_command_env_with(
+            &mut isolated_cmd,
+            Some(&CallerEnvSnapshot {
+                had_inherited_target: false,
+                askhuman_home: Some(OsString::from("/tmp/caller-isolated-home")),
+                askhuman_no_keychain: None,
+            }),
+            Some(TargetKind::Isolated),
+        );
+        let envs = inspect(&isolated_cmd);
+        assert_eq!(envs.get(TARGET_ENV), Some(&None));
+        assert_eq!(
+            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
+            Some(&Some("/tmp/caller-isolated-home".to_string()))
+        );
+        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
+
+        // 3. Dev re-exec caller: `routing::configure` injected TARGET_ENV, Dev ASKHUMAN_HOME, and
+        // ASKHUMAN_NO_KEYCHAIN=1; all three must be scrubbed for external commands.
+        let mut dev_cmd = Command::new("echo");
+        scrub_external_command_env_with(
+            &mut dev_cmd,
+            Some(&CallerEnvSnapshot {
+                had_inherited_target: true,
+                askhuman_home: Some(OsString::from("/tmp/worktree/.askhuman-dev/home")),
+                askhuman_no_keychain: Some(OsString::from("1")),
+            }),
+            Some(TargetKind::Dev),
+        );
+        let envs = inspect(&dev_cmd);
+        assert_eq!(envs.get(TARGET_ENV), Some(&None));
+        assert_eq!(
+            envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
+            Some(&None)
+        );
+        assert_eq!(envs.get("ASKHUMAN_NO_KEYCHAIN"), Some(&None));
     }
 }
