@@ -1,8 +1,43 @@
 // In-page find helpers: substring ranges + non-destructive mark wrap/unwrap on text nodes.
+import type { HtmlFindResult } from "./htmlFind";
 
 export interface TextRange {
   start: number;
   end: number;
+}
+
+/**
+ * An embedded document the host cannot read (a sandboxed HTML preview) that searches itself. It stands in the text of
+ * the segment that holds it, like an atomic unit does, but its hits are counted by the document and arrive later.
+ */
+export interface FindFrame {
+  /** The document can be searched right now: it is shown and its find runtime is up. */
+  searchable(): boolean;
+  /** Counts the hits and paints them; `current` is the hit to make current (negative: show them with none). */
+  find(query: string, caseSensitive: boolean, navigate: boolean, current: number): Promise<HtmlFindResult | null>;
+  /** Makes hit `index` of the last search current (negative: none), optionally bringing it into view in the document. */
+  select(index: number, navigate: boolean): Promise<HtmlFindResult | null>;
+  /** Removes the highlights and forgets the search. */
+  findClear(): void;
+  /** Where the document is on screen, to place a hit by its offset inside it. */
+  bounds(): DOMRect | null;
+}
+
+export interface FindFrameSlot {
+  frame: FindFrame;
+  element: HTMLElement;
+  /** Where the frame stands in the segment's text, in the offsets of `TextRange`. */
+  offset: number;
+}
+
+const findFrames = new WeakMap<Element, FindFrame>();
+
+export function setFindFrame(element: Element, frame: FindFrame): void {
+  findFrames.set(element, frame);
+}
+
+export function clearFindFrame(element: Element): void {
+  findFrames.delete(element);
 }
 
 const MARK_CLASS = "popup-find-hit";
@@ -30,7 +65,8 @@ function isSkippedElement(element: Element): boolean {
 
 type FindCandidate =
   | { kind: "text"; node: Text }
-  | { kind: "atomic"; element: HTMLElement; text: string };
+  | { kind: "atomic"; element: HTMLElement; text: string }
+  | { kind: "frame"; element: HTMLElement; frame: FindFrame };
 
 function collectCandidates(root: HTMLElement): FindCandidate[] {
   const candidates: FindCandidate[] = [];
@@ -42,6 +78,11 @@ function collectCandidates(root: HTMLElement): FindCandidate[] {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const element = node as HTMLElement;
     if (element !== root && isSkippedElement(element)) return;
+    const frame = element !== root ? findFrames.get(element) : undefined;
+    if (frame) {
+      candidates.push({ kind: "frame", element, frame });
+      return;
+    }
     if (element !== root && element.hasAttribute(ATOMIC_ATTR)) {
       candidates.push({ kind: "atomic", element, text: atomicText(element) });
       return;
@@ -83,10 +124,14 @@ export function isFindMark(el: Node): el is HTMLElement {
 /** Plain text under `root` using the same skip rules as applyFindMarks. */
 export function collectFindableText(root: HTMLElement): string {
   return collectCandidates(root)
-    .map((candidate) =>
-      candidate.kind === "text" ? candidate.node.nodeValue ?? "" : candidate.text,
-    )
+    .map((candidate) => candidateText(candidate))
     .join("");
+}
+
+/** What a candidate adds to the segment's text; an embedded document adds none (its hits are its own). */
+function candidateText(candidate: FindCandidate): string {
+  if (candidate.kind === "text") return candidate.node.nodeValue ?? "";
+  return candidate.kind === "atomic" ? candidate.text : "";
 }
 
 /**
@@ -98,11 +143,27 @@ export function findHighlightableRanges(
   query: string,
   caseSensitive: boolean,
 ): TextRange[] {
+  return findHighlightableHits(root, query, caseSensitive).ranges;
+}
+
+/**
+ * The ranges of `findHighlightableRanges` plus the searchable embedded documents among them, each with the offset it
+ * stands at, so hits of both kinds can be put in reading order.
+ */
+export function findHighlightableHits(
+  root: HTMLElement,
+  query: string,
+  caseSensitive: boolean,
+): { ranges: TextRange[]; frames: FindFrameSlot[] } {
   const ranges: TextRange[] = [];
+  const frames: FindFrameSlot[] = [];
   let offset = 0;
   for (const candidate of collectCandidates(root)) {
-    const text =
-      candidate.kind === "text" ? candidate.node.nodeValue ?? "" : candidate.text;
+    if (candidate.kind === "frame") {
+      if (candidate.frame.searchable()) frames.push({ frame: candidate.frame, element: candidate.element, offset });
+      continue;
+    }
+    const text = candidateText(candidate);
     const local = findAllRanges(text, query, caseSensitive);
     if (candidate.kind === "atomic") {
       const first = local[0];
@@ -119,7 +180,7 @@ export function findHighlightableRanges(
     }
     offset += text.length;
   }
-  return ranges;
+  return { ranges, frames };
 }
 
 /** Remove all find marks under `root`, restoring plain text nodes where possible. */
@@ -166,6 +227,7 @@ export function applyFindMarks(
   const candidates = collectCandidates(root);
 
   for (const candidate of candidates) {
+    if (candidate.kind === "frame") continue;
     if (candidate.kind === "atomic") {
       const ranges = findAllRanges(candidate.text, query, caseSensitive);
       if (ranges.length === 0) continue;
@@ -229,6 +291,21 @@ export function scrollFindMarkIntoView(mark: HTMLElement, viewport: HTMLElement,
   }
   if (hit.left < left + 12 || hit.right > horizontal.right - 12) {
     scroller.scrollLeft += hit.left - left - 12;
+  }
+}
+
+/**
+ * Bring a hit that lies inside an embedded document on screen: centred in the reading pane unless it already sits
+ * comfortably inside. `hit` is in viewport coordinates, the document having placed it in its own viewport first.
+ */
+export function scrollFindRectIntoView(
+  hit: { top: number; bottom: number },
+  viewport: HTMLElement,
+  margin: number,
+): void {
+  const bounds = viewport.getBoundingClientRect();
+  if (hit.top < bounds.top + margin || hit.bottom > bounds.bottom - margin) {
+    viewport.scrollTop += hit.top - bounds.top - (bounds.height - (hit.bottom - hit.top)) / 2;
   }
 }
 

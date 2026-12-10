@@ -135,8 +135,9 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | `ah-html-sync-annotations` | `{ nonce, entries: SandboxRenderEntry[], activeId?: string, draft?: SandboxDraftHighlight }` | 同步当前目标下的已存标注（用于绘制 ①②③ 徽章、框选虚线、文本高亮）及正在编辑的草稿态高亮 |
 | `ah-html-focus-annotation` | `{ nonce, id: string }` | 从底部「附注」抽屉点击某条标注时，滚动到该锚点并播放 1.2s 脉冲高亮，同时回传当前最新视口坐标供宿主弹出气泡 |
 | `ah-html-set-theme` | `{ nonce, theme: "light" \| "dark" }` | 动态切换主题变量（无需重载 iframe 丢状态） |
-| `ah-html-find` | `{ nonce, seq, query, caseSensitive, navigate, current }` | 重新搜索并高亮；回传命中总数，把第 `current` 个设为当前命中，`navigate` 为真时滚动到它（详见 §3.5） |
-| `ah-html-find-go` | `{ nonce, seq, delta }` | 在命中之间前进 / 后退（首尾循环）并滚动到新的当前命中 |
+| `ah-html-find` | `{ nonce, seq, query, caseSensitive, navigate, current }` | 重新搜索并高亮；回传命中总数，把第 `current` 个设为当前命中（`current < 0`：全部画出、没有当前命中），`navigate` 为真时滚动到它（详见 §3.5） |
+| `ah-html-find-go` | `{ nonce, seq, delta }` | 在命中之间前进 / 后退（首尾循环）并滚动到新的当前命中；还没有当前命中时，前进从第一个、后退从最后一个开始 |
+| `ah-html-find-select` | `{ nonce, seq, index, navigate }` | 把上一次搜索的第 `index` 个命中设为当前（`index < 0`：取消当前，其余照画），`navigate` 为真时滚动到它；用于由宿主决定「哪一个是当前」的场合（§3.5 内联卡片） |
 | `ah-html-find-clear` | `{ nonce }` | 清除全部高亮与命中状态 |
 
 #### Sandbox → Host（通过 `window.parent.postMessage` / iOS `WKScriptMessageHandler`）
@@ -152,7 +153,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | `ah-html-scroll` | `{ nonce, scrollX, scrollY, activeAnchorRect? }` | 沙箱内滚动时节流通知宿主更新打开中的气泡位置（或滚出视口时自动收起） |
 | `ah-html-hint` | `{ nonce, code: "non_selectable_canvas" \| "button_text_fallback", fallbackPayload? }` | 物理不可选元素轻提示 |
 | `ah-html-find-ready` | `{ nonce }` | 查找运行时就绪（文档每次加载发一次）；宿主据此发出排队中的查找请求，或重放上一次搜索（§3.5） |
-| `ah-html-find-result` | `{ nonce, seq, total, current }` | 对 `ah-html-find` / `ah-html-find-go` 的应答，`seq` 原样回传；`total` 为 0 当且仅当 `current` 为 -1 |
+| `ah-html-find-result` | `{ nonce, seq, total, current, rect? }` | 对 `ah-html-find` / `ah-html-find-go` / `ah-html-find-select` 的应答，`seq` 原样回传；`total` 为 0 时 `current` 必为 -1，`total` > 0 时 `current` 为 -1 表示没有当前命中。`rect`（`{ top, left, width, height }`，相对 iframe 视口）只在该命令把当前命中带入视野之后附上，是当前命中第一个客户端矩形，宿主用它换算命中在屏幕上的位置 |
 | `ah-html-find-selection` | `{ nonce, text }` | 文档内划选文字变化（120 ms 防抖，≤ 200 字符），宿主据此给 ⌘F 预填 |
 | `ah-html-find-key` | `{ nonce, key: "f" \| "g" \| "Escape", metaKey, ctrlKey, shiftKey, altKey }` | 焦点在 iframe 内时按下的查找快捷键（主修饰键 + F / G，以及 Esc）：键盘事件不会冒泡到宿主文档，只能由沙箱移交 |
 
@@ -162,7 +163,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 
 ### 3.5 内容查找（⌘F）
 
-**范围**：桌面 Popup 附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块。不覆盖消息流内联卡片（它们属于问题区的查找范围）、iOS 与历史窗口（后者 `findSupported: false`，不注入查找运行时）。
+**范围**：桌面 Popup 的两处：附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块（附件范围的查找）；消息流里的内联 ```` ```html preview ```` 卡片，以及点「预览」就地展开的 ```` ```html ```` 块（问题区范围的查找，见下文「内联卡片」）。不覆盖 iOS 与历史窗口：历史窗口 `findSupported: false`，内联卡片也只在 `MarkdownContent` 的根带 `data-find-seg`（问题区自己的 Markdown）时才注入查找运行时，其余场合的文档不带它。
 
 **为什么搜索必须在沙箱里做**：沙箱是不带 `allow-same-origin` 的 opaque origin，宿主读不到 iframe 的 DOM；在 iframe 里敲的键也不会到达宿主文档。因此搜索、高亮与滚动都由随沙箱注入的 `src/lib/htmlFindScript.js` 完成（`<script data-ah-sandbox-find>`，位于 bridge / annotator 之后、作者脚本之前，原生 API 在闭包里先行快照），宿主只通过上表的消息收发查询、命中数与快捷键。
 
@@ -172,7 +173,14 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 - **滚动**：当前命中沿其所在的每一层滚动容器由内向外居中（边距 48 px），最后滚动页面本身；已经舒适地在可视范围内时不动。
 - **事件驱动**：宿主在收到 `ah-html-find-ready` 之前不发请求，同一时刻只保留一个在途请求，被更新请求取代的请求以 `null` 结算；文档重载（例如切换主题）后用 `ready` 触发一次静默重放，恢复高亮与当前命中。没有轮询，也没有延迟重试；唯一的定时器是划选上报的 120 ms 防抖。
 - **快捷键**：沙箱在 `window` 的捕获阶段监听 `keydown`，把主修饰键 + F / G（含 ⇧）与 Esc 以 `ah-html-find-key` 交给宿主。主修饰键与宿主一致（macOS 为 ⌘，其余平台为 Ctrl，由宿主在生成引导脚本时传入），另一个修饰键留给页面自己（macOS 上 Ctrl+F 是文本框里的光标绑定）；F / G 会 `preventDefault`，Esc 不会；转发前先把尚在防抖中的划选上报出去，保证宿主读到的是按键那一刻的选区。宿主（`AttachmentPreviewPanel.onHtmlFindKey`）用与自身键盘一致的规则处理：F 打开附件范围的查找栏并以划选文字预填，G / ⇧G 跳转，Esc 仅在附件查找激活时关闭它。
-- **安全**：消息沿用每渲染随机 `nonce`；宿主逐字段校验（整数、`total ≤ 1_000_000`、`current ∈ [-1, total-1]`、按键白名单）。与标注一样，恶意作者脚本可以从宿主发来的消息里读到 `nonce`，但伪造这些消息最多只能打开 / 关闭查找栏、篡改命中数或给输入框预填一段 ≤ 200 字符的文字。
+- **安全**：消息沿用每渲染随机 `nonce`；宿主逐字段校验（整数、`total ≤ 1_000_000`、`current ∈ [-1, total-1]`、`rect` 各值有限且 |v| ≤ 1e6（不合格只丢掉矩形、保留命中数）、按键白名单）。与标注一样，恶意作者脚本可以从宿主发来的消息里读到 `nonce`，但伪造这些消息最多只能打开 / 关闭查找栏、篡改命中数、让问题区滚到别处，或给输入框预填一段 ≤ 200 字符的文字。
+- **内联卡片（问题区范围）**：宿主读不到卡片文档，所以卡片「自己搜自己」，宿主的会话（`useFindSession`）把它当作一个异步回答的单元并入自己的命中序列。
+  - **登记**：`MarkdownContent` 在根带 `data-find-seg` 时给卡片文档注入查找运行时，并经 `inlineHtmlFind.ts` 把卡片登记为 DOM 查找的「帧」（`findInDom.setFindFrame`）；只有运行时已就绪（`ah-html-find-ready`，宿主随即 `announceUpdate` 让打开着的查找把它算进来）且卡片正显示预览（没切到源码）时才参与。切到源码时参与查找的是源码文字，切回预览后卡片的命中数无需重算。
+  - **阅读顺序**：卡片在所在段落文本里的偏移与文本命中的偏移比大小，卡片的全部命中排在这个位置上（同一位置卡片在前），`n/total` 是合并后的序号与总数。
+  - **异步，不等人**：计数请求是 `ah-html-find` + `current = -1`（全部命中画出、没有当前命中、不滚动），卡片答完才并入；文本命中从不等卡片，没回答的卡片只是暂时不计入。没有任何文本命中、而卡片还在计数时状态为「搜索中」而不是「无匹配」。用户尚未按过上 / 下一个时，晚到的卡片命中若排在更前面，当前命中让给它（首次落点）；按过之后当前命中保持原来那一个。宿主同一时刻对一张卡片只留一个在途请求，正在计数的卡片不会被发别的命令（否则新命令会取代计数）。
+  - **当前命中**：导航到卡片里的命中时，先让其他卡片取消当前（`ah-html-find-select`，`index = -1`），再让目标卡片 `select(index, navigate: true)`；卡片自己把命中带入卡片视口并回传 `rect`，宿主用卡片的 `getBoundingClientRect()` 加上 `rect` 算出命中在屏幕上的位置，把问题区滚到使它居中（边距 48 px，已舒适可见则不动）；没有 `rect` 时退而对准整张卡片。被动重绘（Markdown 更新、卡片就绪）从不滚动。
+  - **快捷键**：卡片里按主修饰键 + F / G（⇧）与 Esc 经 `ah-html-find-key` 交给 `MarkdownContent`，它在根上派发冒泡的 `find-frame-key`（带卡片内的划选文字），`PopupRegions.onFindFrameKey` 在窗口不接受输入（`nativePreviewBlocked`）时丢弃，否则交给 `useFindSession.handleFrameKey`：F 打开问题区查找并以划选文字预填，G / ⇧G 跳转，Esc 仅在问题区查找激活时关闭它。
+  - **边界**：宿主对单张卡片最多采纳 50 000 个命中；关闭查找、清空查询、窗口失活时对已画过的卡片发 `ah-html-find-clear`，改查询或切换 Aa 则让卡片重新计数；迟到的旧答案按查询 / 大小写 / 清除代次丢弃。卡片重新渲染（主题切换、内容更新）会产生新的 iframe，旧句柄随之作废、新卡片重新计数。
 
 ---
 

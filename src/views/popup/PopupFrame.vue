@@ -16,6 +16,7 @@ defineProps<{
   onContentAnimation: (event: AnimationEvent) => void;
   onContentWheel: (event: WheelEvent) => void;
   onMarkdownContentUpdated: (event: Event) => void;
+  onFindFrameKey: (event: Event) => void;
 }>();
 </script>
 
@@ -50,6 +51,7 @@ defineProps<{
         @animationend="onContentAnimation"
         @animationcancel="onContentAnimation"
         @markdown-content-updated="onMarkdownContentUpdated"
+        @find-frame-key="onFindFrameKey"
       >
         <slot name="content" />
       </div>

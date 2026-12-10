@@ -218,7 +218,47 @@ describe("htmlFindScript navigation and painting", () => {
     const { api, posted } = load();
     expect(find(api, posted, "x", { current: 2 })).toMatchObject({ total: 3, current: 2 });
     expect(find(api, posted, "x", { current: 99 })).toMatchObject({ total: 3, current: 2 });
-    expect(find(api, posted, "x", { current: -4 })).toMatchObject({ total: 3, current: 0 });
+  });
+
+  it("shows every hit with none of them current when the remembered index is negative", () => {
+    document.body.innerHTML = "<p>x x x</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "x", { current: -1 })).toMatchObject({ total: 3, current: -1 });
+    expect(registry.get("ah-find")?.size).toBe(3);
+    expect(registry.get("ah-find-current")?.size).toBe(0);
+    // Stepping from "none" lands on the first hit going forward and the last going back, and stays put for no step.
+    expect(go(api, posted, 0)).toMatchObject({ current: -1 });
+    expect(go(api, posted, 1)).toMatchObject({ current: 0 });
+    expect(find(api, posted, "x", { current: -1 })).toMatchObject({ current: -1 });
+    expect(go(api, posted, -1)).toMatchObject({ current: 2 });
+  });
+
+  it("moves the current hit to an absolute index, or to none", () => {
+    document.body.innerHTML = "<p>ab ab ab</p>";
+    const { api, posted } = load();
+    find(api, posted, "ab", { current: -1 });
+    const select = (index: number, extra: Record<string, unknown> = {}) => {
+      api.handleCommand({ type: "ah-html-find-select", seq: ++seq, index, navigate: false, ...extra });
+      return lastResult(posted);
+    };
+    expect(select(2)).toMatchObject({ total: 3, current: 2 });
+    expect(registry.get("ah-find-current")?.size).toBe(1);
+    expect(registry.get("ah-find")?.size).toBe(3);
+    expect(select(99)).toMatchObject({ current: 2 });
+    expect(select(-1)).toMatchObject({ total: 3, current: -1 });
+    expect(registry.get("ah-find-current")?.size).toBe(0);
+    expect(registry.get("ah-find")?.size).toBe(3);
+    expect(select(1)).toMatchObject({ current: 1 });
+    expect(select(Number.NaN)).toMatchObject({ current: -1 });
+  });
+
+  it("answers a select with nothing found as an empty result", () => {
+    document.body.innerHTML = "<p>nothing</p>";
+    const { api, posted } = load();
+    find(api, posted, "zzz");
+    api.handleCommand({ type: "ah-html-find-select", seq: ++seq, index: 0, navigate: true });
+    expect(lastResult(posted)).toMatchObject({ total: 0, current: -1 });
+    expect(posted[posted.length - 1]).not.toHaveProperty("rect");
   });
 
   it("echoes the request's sequence number so the host can drop stale answers", () => {
@@ -329,6 +369,36 @@ describe("htmlFindScript scrolling", () => {
     expect(scrollBy).not.toHaveBeenCalled();
     find(api, posted, "needle", { navigate: true });
     expect(scrollBy).toHaveBeenCalledWith(0, 1710);
+  });
+
+  it("reports where the hit sits in the viewport once it was brought into view, and only then", () => {
+    document.body.innerHTML = "<p>needle needle</p>";
+    const scrollBy = viewport();
+    let top = 2000;
+    Range.prototype.getClientRects = (() => [rectOf(top, 12)]) as unknown as Range["getClientRects"];
+    scrollBy.mockImplementation(() => { top = 250; });
+    const { api, posted } = load();
+    const lastPosted = () => posted[posted.length - 1];
+    find(api, posted, "needle", { navigate: false });
+    expect(lastPosted()).not.toHaveProperty("rect");
+
+    find(api, posted, "needle", { navigate: true });
+    expect(lastPosted()).toMatchObject({ rect: { top: 250, left: 12, width: 60, height: 20 } });
+
+    api.handleCommand({ type: "ah-html-find-select", seq: ++seq, index: 1, navigate: false });
+    expect(lastPosted()).not.toHaveProperty("rect");
+    top = 2000;
+    api.handleCommand({ type: "ah-html-find-select", seq: ++seq, index: 1, navigate: true });
+    expect(lastPosted()).toMatchObject({ current: 1, rect: { top: 250 } });
+
+    top = 2000;
+    go(api, posted, 1);
+    expect(lastPosted()).toMatchObject({ current: 0, rect: { top: 250 } });
+
+    // Nothing is current, so there is nothing to place.
+    api.handleCommand({ type: "ah-html-find-select", seq: ++seq, index: -1, navigate: true });
+    expect(lastPosted()).toMatchObject({ current: -1 });
+    expect(lastPosted()).not.toHaveProperty("rect");
   });
 
   it("leaves a hit that is comfortably in view where it is", () => {

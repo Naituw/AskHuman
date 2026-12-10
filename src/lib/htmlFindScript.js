@@ -1,4 +1,4 @@
-/* In-page find runtime for the sandboxed HTML preview (desktop attachment panel).
+/* In-page find runtime for the sandboxed HTML preview (desktop attachment panel and inline cards).
  *
  * Injected into <head> before author scripts. The host cannot reach into the opaque-origin iframe, so
  * the text search, highlighting and scrolling live here; the host exchanges nonce-tagged messages only
@@ -412,14 +412,19 @@ function initAskHumanHtmlFind(config) {
 
   // ===== Commands from the host =====
 
-  function reply(seq) {
-    post({
+  // `revealed`: the current hit was just brought into view, so where it sits in this viewport is worth reporting
+  // (a host that embeds this frame uses it to bring the frame's own hit on screen).
+  function reply(seq, revealed) {
+    var message = {
       type: "ah-html-find-result",
       nonce: NONCE,
       seq: typeof seq === "number" ? seq : 0,
       total: matches.length,
       current: current
-    });
+    };
+    var rect = revealed && current >= 0 ? firstRect(matches[current]) : null;
+    if (rect) message.rect = { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+    post(message);
   }
 
   function runFind(msg) {
@@ -432,23 +437,48 @@ function initAskHumanHtmlFind(config) {
       matches = buildMatches(collectRuns(), normalizeQuery(query, caseSensitive), caseSensitive);
       if (matches.length) {
         var want = typeof msg.current === "number" && isFinite(msg.current) ? Math.floor(msg.current) : 0;
-        current = Math.max(0, Math.min(want, matches.length - 1));
+        // A negative index shows every hit with none of them current.
+        current = want < 0 ? -1 : Math.min(want, matches.length - 1);
       }
     }
     paint();
-    if (msg.navigate && current >= 0) reveal(matches[current]);
-    reply(msg.seq);
+    var revealed = false;
+    if (msg.navigate && current >= 0) {
+      reveal(matches[current]);
+      revealed = true;
+    }
+    reply(msg.seq, revealed);
   }
 
   function runGo(msg) {
     var n = matches.length;
-    if (n) {
-      var delta = typeof msg.delta === "number" && isFinite(msg.delta) ? Math.round(msg.delta) : 0;
-      current = (((current + delta) % n) + n) % n;
+    var revealed = false;
+    var delta = typeof msg.delta === "number" && isFinite(msg.delta) ? Math.round(msg.delta) : 0;
+    if (n && (current >= 0 || delta !== 0)) {
+      // With no current hit, forward steps start before the first hit and backward steps after the last.
+      var from = current >= 0 ? current : delta > 0 ? -1 : n;
+      current = (((from + delta) % n) + n) % n;
       paintCurrent();
       reveal(matches[current]);
+      revealed = true;
     }
-    reply(msg.seq);
+    reply(msg.seq, revealed);
+  }
+
+  // Moves the current hit to an absolute index (negative: none) among the hits the last search found.
+  function runSelect(msg) {
+    var n = matches.length;
+    var revealed = false;
+    if (n) {
+      var index = typeof msg.index === "number" && isFinite(msg.index) ? Math.floor(msg.index) : -1;
+      current = index < 0 ? -1 : Math.min(index, n - 1);
+      paintCurrent();
+      if (msg.navigate && current >= 0) {
+        reveal(matches[current]);
+        revealed = true;
+      }
+    }
+    reply(msg.seq, revealed);
   }
 
   function runClear() {
@@ -461,6 +491,7 @@ function initAskHumanHtmlFind(config) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "ah-html-find") runFind(msg);
     else if (msg.type === "ah-html-find-go") runGo(msg);
+    else if (msg.type === "ah-html-find-select") runSelect(msg);
     else if (msg.type === "ah-html-find-clear") runClear();
   }
 
