@@ -318,7 +318,7 @@ export default {
       remote: {
         text: "Set up an IM channel or the iOS app to receive and answer prompts on your phone when away.",
         action: "Set up",
-        dismiss: "Don't show again",
+        dismiss: "Do not show again",
       },
     },
     todos: {

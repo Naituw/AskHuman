@@ -113,7 +113,7 @@ describe("a drop that was handed to a request", () => {
 
   it("says as plain information that everything was attached already", () => {
     expect(describeResult(result({ duplicates: 2, requested: 2 }), words(), lone)).toEqual({ level: "info", text: "Those files are already attached" });
-    expect(describeResult(result({ duplicates: 2, requested: 2 }), words("zh"), lone)?.text).toBe("这些文件已在附件里");
+    expect(describeResult(result({ duplicates: 2, requested: 2 }), words("zh"), lone)?.text).toBe("这些文件已在附件中");
   });
 
   it("says nothing of what was added for a popup that shows it being added", () => {

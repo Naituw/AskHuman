@@ -1143,7 +1143,7 @@ export default {
       title: "验证配置",
       lead: "以下检查均为可选：无论结果如何，都可以直接完成。",
       cancel: "取消",
-      retry: "再试一次",
+      retry: "重试",
       startFailed: "检查未能启动：{error}",
       popup: {
         label: "本机弹窗",
@@ -1648,10 +1648,10 @@ export default {
     launch: "启动任务",
     launching: "正在启动…",
     launchNote: "提交后将在新 Terminal 窗口中启动 Agent 并执行任务。",
-    cursorWindowNote: "提交后将在 Cursor 的 Agents 窗口里创建会话并自动发送任务。",
-    antigravityAppNote: "提交后将在 Antigravity App 里创建会话并自动发送任务。",
+    cursorWindowNote: "提交后将在 Cursor 的 Agents 窗口中创建会话并自动发送任务。",
+    antigravityAppNote: "提交后将在 Antigravity App 中创建会话并自动发送任务。",
     antigravityPermissionHint:
-      "在 Antigravity App 里，「Agent 默认」只让任务做该文件夹已允许的操作：AskHuman 自己的工具，以及你在「设置 → Agents → Antigravity」里为该文件夹添加的规则，其余会被自动拒绝。YOLO 会为该文件夹建一个宽授权的 sidecar（App 里显示「YOLO」），任务不再询问。",
+      "在 Antigravity App 中，「Agent 默认」只让任务做该文件夹已允许的操作：AskHuman 自己的工具，以及你在「设置 → Agents → Antigravity」里为该文件夹添加的规则，其余会被自动拒绝。YOLO 会为该文件夹建一个宽授权的 sidecar（App 里显示「YOLO」），任务不再询问。",
     tooLong: "任务超过 3000 字符（当前 {n}）",
     launchFailed: "启动失败：{e}",
     todoMissing: "该待办已被删除；启动将使用其原文快照。",
@@ -1691,11 +1691,11 @@ export default {
     cursorDefaultModel: "Cursor 当前默认模型",
     allowMax: "允许 Max",
     allowMaxDesc:
-      "旧计划里 Max 按 API 费率计费。默认关闭：AskHuman 会为本次任务强制关闭 Max。打开后沿用 Cursor 的默认行为，AskHuman 不会替你开启。",
+      "旧计划中 Max 按 API 费率计费。默认关闭：AskHuman 会为本次任务强制关闭 Max。打开后沿用 Cursor 的默认行为，AskHuman 不会替你开启。",
     maxBlocked:
       "{model} 需要 Max，而本次任务不允许。请换一个不需要 Max 的模型，或打开「允许 Max」。",
     maxUnknownNote:
-      "未能判断它是否需要 Max（缺少 Cursor Desktop 的模型缓存，或在缓存里找不到该模型）。仍会启动并强制关闭 Max，启动后会复查。",
+      "未能判断它是否需要 Max（缺少 Cursor Desktop 的模型缓存，或在缓存中找不到该模型）。仍会启动并强制关闭 Max，启动后会复查。",
   },
   forkTask: {
     title: "Fork Agent 会话",
