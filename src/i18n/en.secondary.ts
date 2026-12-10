@@ -82,7 +82,7 @@ export default {
         offFooter: "While it is off, questions are only sent to the remote channels that are enabled.",
         look: "Look and sound",
         size: "Default size",
-        testAction: "Show a test window",
+        testAction: "Open test window",
       },
       away: {
         desktop: "On this Mac",
@@ -180,7 +180,7 @@ export default {
         restartFromLocal: "Start over from this Mac's todos",
         resume: "Retry",
         newerState: "The sync data comes from a newer AskHuman. Update this Mac first.",
-        failed: "Failed: {e}",
+        failed: "Operation failed: {e}",
       },
       agentNotesTitle: "Agent notes",
       agentNotesDesc:
@@ -1153,7 +1153,7 @@ export default {
       title: "Verify the setup",
       lead: "These checks are optional: whatever they find, you can still finish.",
       cancel: "Cancel",
-      retry: "Try again",
+      retry: "Retry",
       startFailed: "The check could not start: {error}",
       popup: {
         label: "Desktop popup",
@@ -1608,12 +1608,12 @@ export default {
     autoNewHint:
       "When enabled, the Agent will automatically run this todo after completing the preceding task.",
     time: {
-      justNow: "Just now",
+      justNow: "just now",
       secondsAgo: "{n}s ago",
       minutesAgo: "{n}m ago",
       hoursAgo: "{n}h ago",
       daysAgo: "{n}d ago",
-      yesterday: "Yesterday",
+      yesterday: "yesterday",
     },
   },
   newTask: {
