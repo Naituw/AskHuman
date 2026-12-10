@@ -7,6 +7,8 @@ pub mod relay;
 pub mod routing;
 pub mod session;
 pub mod state;
+#[cfg(test)]
+pub mod test_gate;
 pub mod verification;
 pub mod workbench;
 pub mod workspace;
