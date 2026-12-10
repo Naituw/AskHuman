@@ -235,7 +235,7 @@ describe("TodosSidebar in iCloud mode", () => {
       "仅本机（不同步）",
     ]);
     const fold = wrapper.get(".td-side-fold");
-    expect(fold.text()).toContain("还没有待办的项目（1）");
+    expect(fold.text()).toContain("暂无待办的项目（1）");
     expect(fold.attributes("aria-expanded")).toBe("false");
     // The fold row is a button but not an option: it takes no part in selection or arrow keys.
     expect(fold.attributes("role")).toBeUndefined();
@@ -266,7 +266,7 @@ describe("TodosSidebar in iCloud mode", () => {
 
     i18n.global.locale.value = "en";
     const open = mountSynced({ emptyOpen: true });
-    expect(open.get(".td-side-fold").text()).toContain("No todos yet (1)");
+    expect(open.get(".td-side-fold").text()).toContain("Projects without todos (1)");
     expect(open.get(".td-side-fold").attributes("aria-expanded")).toBe("true");
     expect(open.get(".td-side-section-empty").findAll("[role=option]").map((o) => o.attributes("data-key"))).toEqual([
       "/w/blog",
