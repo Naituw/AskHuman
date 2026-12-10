@@ -4,6 +4,7 @@
 //! `commands.rs`: the parent test re-executes the test binary for exactly itself.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 const CHILD_ENV: &str = "ASKHUMAN_TEST_ONBOARDING_CHILD";
 
@@ -40,6 +41,10 @@ pub fn run_in_child_with(module_path: &str, name: &str, prepare: impl FnOnce(&st
         .env_remove("CODEX_HOME")
         .env_remove(crate::development::session::PROFILE_ENV)
         .env_remove(crate::development::workbench::WINDOW_ENV)
+        // A resolved target, such as the one `AskHuman __bg` puts into every background command,
+        // pins `paths::integration_home()` and `paths::config_dir()` to the real account whatever
+        // `HOME` and `ASKHUMAN_HOME` say. Left in, a test that resets "the home" resets the real one.
+        .env_remove(crate::development::routing::TARGET_ENV)
         .output()
         .unwrap();
     assert!(
@@ -54,4 +59,118 @@ pub fn run_in_child_with(module_path: &str, name: &str, prepare: impl FnOnce(&st
         stdout.contains("running 1 test"),
         "child did not run exactly the requested test `{relative}::{name}`: {stdout}"
     );
+}
+
+/// The integration home of the re-executed child, once it is proven to be the throwaway `HOME`.
+/// A test body that empties or rewrites "the home" must call this first: it panics before
+/// anything is touched when the home is anything but a directory inside the temporary root, in
+/// particular when it is the real account home.
+pub fn throwaway_home() -> PathBuf {
+    assert!(
+        in_child(),
+        "throwaway_home() is only meaningful inside the re-executed child"
+    );
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let home = canonical(&crate::paths::integration_home());
+    let env_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("the child has a HOME");
+    assert_eq!(
+        home,
+        canonical(&env_home),
+        "paths::integration_home() does not follow the child's HOME; refusing to touch it"
+    );
+    let temporary = canonical(&std::env::temp_dir());
+    assert!(
+        home.starts_with(&temporary) && home != temporary,
+        "{} is not a directory inside the temporary root {}; refusing to touch it",
+        home.display(),
+        temporary.display()
+    );
+    if let Ok(account) = crate::paths::account::home() {
+        assert_ne!(
+            home,
+            canonical(&account),
+            "the integration home is the real account home; refusing to touch it"
+        );
+    }
+    home
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::development::routing::{Target, TargetKind, TARGET_ENV};
+
+    const LEAK_PARENT: &str = "ASKHUMAN_TEST_TARGET_LEAK_PARENT";
+
+    /// What a command started through `AskHuman __bg` carries: a System target naming the account.
+    fn leaked_system_target(account: &Path) -> String {
+        serde_json::to_string(&Target {
+            version: 1,
+            kind: TargetKind::System,
+            binary: account.join(".local/bin/AskHuman"),
+            home: account.join(".askhuman"),
+            worktree: None,
+            reason: "leaked from the caller".into(),
+            no_keychain: false,
+            fixture: None,
+        })
+        .unwrap()
+    }
+
+    /// The throwaway child must be isolated even when its parent carries a resolved target.
+    #[test]
+    fn a_resolved_target_never_reaches_the_throwaway_child() {
+        if std::env::var_os(LEAK_PARENT).is_none() {
+            // Re-run this test in a child whose environment carries the target: the first level
+            // plays the developer's shell, the second level is what `run_in_child` starts.
+            let account = crate::paths::account::home().unwrap();
+            let relative = module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{relative}::a_resolved_target_never_reaches_the_throwaway_child"),
+                    "--nocapture",
+                ])
+                .env(LEAK_PARENT, "1")
+                .env(TARGET_ENV, leaked_system_target(&account))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        run_in_child(module_path!(), "the_child_has_a_throwaway_home");
+    }
+
+    /// Runs inside the second-level child of the test above; passes trivially anywhere else.
+    #[test]
+    fn the_child_has_a_throwaway_home() {
+        if !in_child() {
+            return;
+        }
+        assert!(
+            std::env::var_os(TARGET_ENV).is_none(),
+            "the resolved target leaked into the throwaway child"
+        );
+        let home = throwaway_home();
+        assert_eq!(crate::paths::config_dir(), home.join("state"));
+    }
+
+    #[test]
+    fn throwaway_home_refuses_a_process_that_is_not_the_child() {
+        if in_child() {
+            return;
+        }
+        let refused = std::panic::catch_unwind(throwaway_home);
+        assert!(refused.is_err());
+    }
 }

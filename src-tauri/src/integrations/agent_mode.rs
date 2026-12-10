@@ -1209,18 +1209,21 @@ mod antigravity_transition_tests {
         let state = home.join("state");
         std::fs::create_dir(&state).unwrap();
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let output =
-            std::process::Command::new(crate::development::routing::program_path().unwrap())
-                .args([
-                    "--exact",
-                    &format!("integrations::agent_mode::antigravity_transition_tests::{test}"),
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("HOME", &home)
-                .env("ASKHUMAN_HOME", &state)
-                .output()
-                .unwrap();
+        // Re-execute this test binary itself: `program_path()` would name the installed AskHuman
+        // of an inherited target, which does not know the test harness's arguments.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("integrations::agent_mode::antigravity_transition_tests::{test}"),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env("ASKHUMAN_HOME", &state)
+            // An inherited target would pin the child's paths to the real account.
+            .env_remove(crate::development::routing::TARGET_ENV)
+            .output()
+            .unwrap();
         // A filter that matches nothing also exits successfully; insist that the one test ran.
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
