@@ -406,6 +406,7 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         "todo_add" => Some("todo_add"),
         "todo_list" => Some("todo_list"),
         "todo_update" => Some("todo_update"),
+        "todo_complete" => Some("todo_complete"),
         _ => None,
     }
 }
@@ -438,6 +439,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         "todo_add" => &["text", "auto", "files"],
         "todo_list" => &[],
         "todo_update" => &["todoId", "addFiles", "removeAttachmentIds"],
+        "todo_complete" => &["todoId"],
         _ => return false,
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -483,6 +485,9 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         "todo_update" => {
             serde_json::from_value::<crate::mcp::ask::TodoUpdateParams>(input.clone()).is_ok()
         }
+        "todo_complete" => {
+            serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(input.clone()).is_ok()
+        }
         _ => false,
     }
 }
@@ -526,6 +531,7 @@ mod tests {
                 "todo_update",
                 json!({"todoId":"id", "addFiles":["relative.txt"]}),
             ),
+            ("todo_complete", json!({"todoId":"id"})),
         ] {
             assert_eq!(
                 askhuman_tool_name(AgentKind::Claude, &format!("mcp__askhuman__{tool}")),
@@ -540,6 +546,12 @@ mod tests {
             "todo_list",
             &json!({"session_id":"guessed"})
         ));
+        // `todo_complete` takes the todo id and nothing else, so a guessed identity is refused.
+        assert!(!input_shape_matches(
+            "todo_complete",
+            &json!({"todoId":"id", "session_id":"guessed"})
+        ));
+        assert!(!input_shape_matches("todo_complete", &json!({})));
     }
     #[test]
     fn claude_compact_prompt_strictly_follows_selected_mode() {

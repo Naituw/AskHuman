@@ -317,6 +317,17 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.autoMark" => pick(lang, "⚡auto", "⚡自动"),
         "todo.empty" => pick(lang, "No pending todos for this project", "本项目暂无待办"),
         "todo.listHeader" => pick(lang, "Pending todos ({project}):", "待办列表（{project}）:"),
+        "todo.completed" => pick(lang, "Completed todo #{n}: {text}", "已完成待办 #{n}: {text}"),
+        "todo.notPending" => pick(
+            lang,
+            "todo #{n} is no longer pending (already completed or removed); run `{prog} todo list` to refresh",
+            "待办 #{n} 已不在待办队列中（可能已被完成或删除）；运行 `{prog} todo list` 刷新",
+        ),
+        "todo.doneOneAtATime" => pick(
+            lang,
+            "todo done takes exactly one todo number (run it once per todo; numbers shift after each completion)",
+            "todo done 一次只接受一个待办编号（每条待办单独运行一次；完成一条后编号会前移）",
+        ),
         "todo.removed" => pick(lang, "Removed todo #{n}: {text}", "已删除待办 #{n}: {text}"),
         "todo.invalidIndex" => pick(
             lang,
@@ -338,8 +349,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todo.unknownSubcommand" => pick(
             lang,
-            "unknown todo subcommand: {cmd} (use add / list / attach / detach / rm / clear)",
-            "未知的 todo 子命令: {cmd}（可用 add / list / attach / detach / rm / clear）",
+            "unknown todo subcommand: {cmd} (use add / list / done / attach / detach / rm / clear)",
+            "未知的 todo 子命令: {cmd}（可用 add / list / done / attach / detach / rm / clear）",
         ),
 
         // —— 文件附件解析错误 ——

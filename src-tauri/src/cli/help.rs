@@ -68,8 +68,8 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  Reload the active Popup Host with a newer binary while preserving unsent drafts".to_string(),
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
-            "  mcp                     Run as an MCP server over STDIO, exposing ask, whats_next, show_last, todo_add, todo_list, and todo_update".to_string(),
-            "  todo <sub>              Project todos: add [--auto] [-f path] <text> / list / attach / detach / rm / clear".to_string(),
+            "  mcp                     Run as an MCP server over STDIO, exposing ask, whats_next, show_last, todo_add, todo_list, todo_update, and todo_complete".to_string(),
+            "  todo <sub>              Project todos: add [--auto] [-f path] <text> / list / done <n> / attach / detach / rm / clear".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session] / status (Agents may turn it on, only you can turn it off)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
             "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
@@ -117,8 +117,8 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
-            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、whats_next、show_last、todo_add、todo_list 与 todo_update".to_string(),
-            "  todo <子命令>            项目待办：add [--auto] [-f 路径] <文本> / list / attach / detach / rm / clear".to_string(),
+            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、whats_next、show_last、todo_add、todo_list、todo_update 与 todo_complete".to_string(),
+            "  todo <子命令>            项目待办：add [--auto] [-f 路径] <文本> / list / done <编号> / attach / detach / rm / clear".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session] / status（Agent 可以开启，只有你能关闭）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
             "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
@@ -271,6 +271,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             out.push(format!(
                 "  Attach files only when explicitly requested: {prog} todo add -f <path> -- \"<task>\"; use todo attach/detach for existing entries."
             ));
+            out.push(format!(
+                "  Mark a todo complete with {prog} todo done <n> (n is its number in `{prog} todo list`) only after you finished the work the user asked you to do for it; never complete a reminder meant for the user."
+            ));
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
             out.push("  Explicit background-check exceptions in the applicable interaction protocol do not require this handoff.".to_string());
@@ -366,6 +369,9 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
             ));
             out.push(format!(
                 "  仅在用户明确要求时添加文件：{prog} todo add -f <路径> -- \"<任务>\"；已有条目用 todo attach/detach。"
+            ));
+            out.push(format!(
+                "  仅当用户要求你处理某条待办且你已做完时，才用 {prog} todo done <编号> 标记完成（编号见 `{prog} todo list`）；给用户本人的提醒类待办不要代为完成。"
             ));
             out.push(String::new());
             out.push("任务完成后的交接（--whats-next）:".to_string());
@@ -636,6 +642,28 @@ mod tests {
         assert!(zh.contains("不是 Agent 的内部工作计划"));
         assert!(zh.contains("一个可执行的句子"));
         assert!(zh.contains("不超过 100 个字符"));
+    }
+
+    #[test]
+    fn agent_help_limits_completing_a_todo_to_work_the_user_asked_for() {
+        let en = agent_help_text(Lang::En, true);
+        assert!(en.contains("todo done <n>"));
+        assert!(en.contains("only after you finished the work the user asked you to do for it"));
+        assert!(en.contains("never complete a reminder meant for the user"));
+
+        let zh = agent_help_text(Lang::Zh, true);
+        assert!(zh.contains("todo done <编号>"));
+        assert!(zh.contains("仅当用户要求你处理某条待办且你已做完时"));
+        assert!(zh.contains("提醒类待办不要代为完成"));
+    }
+
+    #[test]
+    fn help_lists_the_todo_done_subcommand_and_the_complete_tool() {
+        for lang in [Lang::En, Lang::Zh] {
+            let help = help_text(lang, true);
+            assert!(help.contains("list / done "), "{help}");
+            assert!(help.contains("todo_complete"), "{help}");
+        }
     }
 
     #[test]

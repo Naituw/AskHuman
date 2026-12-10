@@ -122,6 +122,7 @@ impl GrokBindingRegistry {
                     | "askhuman__todo_add"
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
+                    | "askhuman__todo_complete"
             )
         {
             return;
@@ -163,6 +164,7 @@ impl GrokBindingRegistry {
                     | "askhuman__todo_add"
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
+                    | "askhuman__todo_complete"
             )
         {
             return;
@@ -319,6 +321,10 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
         "todo_update" => crate::mcp::ask::todo_arguments_value(
             &serde_json::from_value::<crate::mcp::ask::TodoUpdateParams>(arguments.clone()).ok()?,
         ),
+        "todo_complete" => crate::mcp::ask::todo_arguments_value(
+            &serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(arguments.clone())
+                .ok()?,
+        ),
         _ => return None,
     };
     Some(canonical_arguments_sha256(&normalized))
@@ -443,7 +449,13 @@ fn consume_token_at(token_dir: &Path, token: &str, expected_tool: &str) -> Optio
 fn is_supported_tool(name: &str) -> bool {
     matches!(
         name,
-        "ask" | "whats_next" | "show_last" | "todo_add" | "todo_list" | "todo_update"
+        "ask"
+            | "whats_next"
+            | "show_last"
+            | "todo_add"
+            | "todo_list"
+            | "todo_update"
+            | "todo_complete"
     )
 }
 
