@@ -10,8 +10,9 @@
  *   prototypes/charts while network access and external resources remain blocked.
  * - Bridges only height measurements (inline mode) and trusted `http(s):`/`mailto:` anchor clicks
  *   using a per-render random nonce captured in a private closure before author scripts run.
- * - Panel documents also carry the find runtime (`htmlFindScript.js`): it searches inside the frame and the
- *   host only exchanges nonce-tagged queries, counts and shortcut keys with it (see `htmlFind.ts`).
+ * - Panel documents, and inline cards where the page's find reaches them, also carry the find runtime
+ *   (`htmlFindScript.js`): it searches inside the frame and the host only exchanges nonce-tagged queries, counts and
+ *   shortcut keys with it (see `htmlFind.ts`).
  */
 
 import { buildAnnotatorBootstrap } from "./htmlAnnotations";
@@ -39,7 +40,7 @@ export interface SandboxBuildOptions {
   nonce: string;
   measureHeight: boolean;
   enableAnnotator?: boolean;
-  /** Inject the in-page find runtime (panel previews); inline cards never search inside. */
+  /** Inject the in-page find runtime: panel previews, and the inline cards of a message whose find can reach them. */
   enableFind?: boolean;
 }
 

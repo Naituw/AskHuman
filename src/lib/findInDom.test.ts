@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   applyFindMarks,
+  clearFindFrame,
   clearFindMarks,
+  collectFindableText,
   findAllRanges,
+  findHighlightableHits,
   findHighlightableRanges,
   setAtomicFindText,
   setCurrentFindMark,
+  setFindFrame,
   scrollFindMarkIntoView,
+  scrollFindRectIntoView,
+  type FindFrame,
 } from "./findInDom";
 
 describe("scrollFindMarkIntoView", () => {
@@ -49,6 +55,84 @@ describe("scrollFindMarkIntoView", () => {
     expect(viewport.scrollTop).toBe(0);
     expect((kind === "expanded" ? viewport : pre).scrollLeft).toBe(508);
     expect((kind === "expanded" ? pre : viewport).scrollLeft).toBe(0);
+  });
+});
+
+describe("scrollFindRectIntoView", () => {
+  function pane(top: number, height: number, scrollTop: number) {
+    const viewport = document.createElement("div");
+    viewport.getBoundingClientRect = () => new DOMRect(0, top, 400, height);
+    viewport.scrollTop = scrollTop;
+    return viewport;
+  }
+
+  it("centres a hit that lies outside the reading pane", () => {
+    const viewport = pane(100, 400, 50);
+    scrollFindRectIntoView({ top: 700, bottom: 720 }, viewport, 48);
+    expect(viewport.scrollTop).toBe(50 + (700 - 100) - (400 - 20) / 2);
+  });
+
+  it("centres a hit that is too close to an edge, and leaves a comfortable one alone", () => {
+    const near = pane(100, 400, 50);
+    scrollFindRectIntoView({ top: 110, bottom: 130 }, near, 48);
+    expect(near.scrollTop).toBe(50 + 10 - 190);
+
+    const inside = pane(100, 400, 50);
+    scrollFindRectIntoView({ top: 250, bottom: 270 }, inside, 48);
+    expect(inside.scrollTop).toBe(50);
+  });
+});
+
+function fakeFrame(searchable = true): FindFrame {
+  return {
+    searchable: () => searchable,
+    find: async () => null,
+    select: async () => null,
+    findClear: () => {},
+    bounds: () => null,
+  };
+}
+
+describe("embedded documents among the text", () => {
+  it("reports each searchable one at the offset it stands at, in reading order", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p>needle one</p><div class=\"card\"><iframe></iframe></div><p>two needle</p><iframe class=\"late\"></iframe>";
+    const card = root.querySelector<HTMLElement>(".card iframe")!;
+    const late = root.querySelector<HTMLElement>(".late")!;
+    const first = fakeFrame();
+    const second = fakeFrame();
+    setFindFrame(card, first);
+    setFindFrame(late, second);
+
+    const hits = findHighlightableHits(root, "needle", false);
+    expect(hits.ranges).toEqual([{ start: 0, end: 6 }, { start: 14, end: 20 }]);
+    expect(hits.frames.map((slot) => [slot.frame, slot.element, slot.offset])).toEqual([
+      [first, card, "needle one".length],
+      [second, late, "needle one".length + "two needle".length],
+    ]);
+    // The plain text, marks and the old range helper never see the documents.
+    expect(findHighlightableRanges(root, "needle", false)).toEqual(hits.ranges);
+    expect(collectFindableText(root)).toBe("needle onetwo needle");
+    expect(applyFindMarks(root, "needle", false)).toHaveLength(2);
+    expect(root.querySelectorAll("iframe")).toHaveLength(2);
+  });
+
+  it("leaves out one that cannot be searched yet, and one that was unregistered", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<iframe class=\"a\"></iframe><iframe class=\"b\"></iframe><iframe class=\"c\"></iframe>";
+    const [a, b, c] = Array.from(root.querySelectorAll("iframe"));
+    setFindFrame(a, fakeFrame(false));
+    setFindFrame(b, fakeFrame(true));
+    setFindFrame(c, fakeFrame(true));
+    clearFindFrame(c);
+    expect(findHighlightableHits(root, "x", false).frames.map((slot) => slot.element)).toEqual([b]);
+  });
+
+  it("does not look inside a container that asks to be skipped", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<div data-find-skip><iframe></iframe></div>";
+    setFindFrame(root.querySelector("iframe")!, fakeFrame());
+    expect(findHighlightableHits(root, "x", false).frames).toEqual([]);
   });
 });
 

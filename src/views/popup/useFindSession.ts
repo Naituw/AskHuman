@@ -6,12 +6,16 @@ import {
   applyFindMarks,
   clearFindMarks,
   findAllRanges,
-  findHighlightableRanges,
+  findHighlightableHits,
   setCurrentFindMark,
   scrollFindMarkIntoView,
+  scrollFindRectIntoView,
+  type FindFrame,
+  type FindFrameSlot,
   type TextRange,
 } from "../../lib/findInDom";
-import { isMac } from "../../lib/platform";
+import type { HtmlFindKey } from "../../lib/htmlFind";
+import { isMac, primaryModifierPressed } from "../../lib/platform";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
 
 export interface FindSegment {
@@ -35,14 +39,38 @@ export interface FindMatch {
   ownerId: string;
   localSegmentId: string;
   segmentId: string;
-  /** 0-based index among matches in this segment. */
+  /** 0-based index among the text matches in this segment; -1 for a hit inside an embedded document. */
   occurrence: number;
   start: number;
   end: number;
   qIndex: number | null;
+  /** A hit inside an embedded HTML preview: the document, and the hit's index among the document's own hits. */
+  frame?: { handle: FindFrame; index: number };
 }
 
 const MAX_PREFILL = 200;
+// The find runtime of an embedded document stops at this many hits; a document claiming more is not believed.
+const MAX_FRAME_HITS = 50_000;
+
+/** What the session last asked of an embedded document, so its answer is only used while it still applies. */
+interface FrameCount {
+  query: string;
+  caseSensitive: boolean;
+  epoch: number;
+  total: number;
+}
+
+interface FrameJob {
+  query: string;
+  caseSensitive: boolean;
+  epoch: number;
+  done: Promise<void>;
+}
+
+function sameHit(a: FindMatch, b: FindMatch): boolean {
+  return a.ownerId === b.ownerId && a.localSegmentId === b.localSegmentId && a.occurrence === b.occurrence
+    && a.frame?.handle === b.frame?.handle && a.frame?.index === b.frame?.index;
+}
 
 export type FindSession = ReturnType<typeof useFindSession>;
 export type FindBarState = Pick<FindSession,
@@ -62,7 +90,9 @@ export function useFindSession(deps: {
   /** 0-based into matches; -1 when none. */
   const findCurrent = ref(-1);
   const findInputEl = ref<HTMLInputElement | null>(null);
-  const matches = ref<FindMatch[]>([]);
+  // Shallow: the list is only ever replaced, and a hit in an embedded document holds that document's handle, which
+  // must stay the object the page registered (a reactive proxy of it would never equal the original).
+  const matches = shallowRef<FindMatch[]>([]);
   const findScope = ref<FindScope>("question");
   const lastRegion = ref<FindScope>("question");
   const registeredAttachment = shallowRef<{ ownerId: string; adapter: AttachmentFindAdapter } | null>(null);
@@ -74,9 +104,26 @@ export function useFindSession(deps: {
   let applyToken = 0;
   const isActive = () => deps.active?.value !== false;
 
+  // Embedded HTML previews search themselves: their counts arrive later and are merged into `matches` in reading order.
+  const frameCounts = new WeakMap<FindFrame, FrameCount>();
+  const frameJobs = new WeakMap<FindFrame, FrameJob>();
+  // The hit each document shows as current (-1: none); absent until the document has answered a search.
+  const frameShown = new WeakMap<FindFrame, number>();
+  const paintedFrames = new Set<FindFrame>();
+  // The documents among the last rebuilt matches, whether or not they have hits.
+  let activeFrames: FindFrame[] = [];
+  // Bumped whenever the documents' highlights are cleared, so answers to older searches are not taken for current ones.
+  let frameEpoch = 0;
+  const pendingFrames = ref(0);
+  // The first hit stays current until the user moves; a document answering late may still put an earlier hit first.
+  let freshLanding = false;
+
   const findTotal = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.total ?? 0 : matches.value.length);
   const current = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.current ?? -1 : findCurrent.value);
-  const findStatus = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.status ?? "loading" : "ready");
+  // With no text hit and a document still counting, the answer is not "no match" yet.
+  const findStatus = computed(() => findScope.value === "attachment"
+    ? attachment.value?.state.value.status ?? "loading"
+    : findQuery.value && matches.value.length === 0 && pendingFrames.value > 0 ? "searching" : "ready");
   const findCountLabel = computed(() => {
     const n = findTotal.value;
     if (!findQuery.value || findStatus.value !== "ready") return "";
@@ -92,43 +139,103 @@ export function useFindSession(deps: {
     return participant.segments(participant.prefix.value);
   }
 
-  function segmentRanges(seg: FindSegment, query: string): TextRange[] {
+  function segmentHits(seg: FindSegment, query: string): { ranges: TextRange[]; frames: FindFrameSlot[] } {
     const root = deps.contentRef.value;
     const element = root?.querySelector(
       `[data-find-seg="${CSS.escape(seg.id)}"]`,
     ) as HTMLElement | null;
     return element
-      ? findHighlightableRanges(element, query, findCaseSensitive.value)
-      : findAllRanges(seg.text, query, findCaseSensitive.value);
+      ? findHighlightableHits(element, query, findCaseSensitive.value)
+      : { ranges: findAllRanges(seg.text, query, findCaseSensitive.value), frames: [] };
+  }
+
+  /** The hits an embedded document is known to have for this search; null while it has not answered it. */
+  function knownFrameTotal(frame: FindFrame, query: string): number | null {
+    const known = frameCounts.get(frame);
+    if (!known || known.epoch !== frameEpoch || known.query !== query || known.caseSensitive !== findCaseSensitive.value) {
+      return null;
+    }
+    return known.total;
   }
 
   function rebuildMatches(): void {
     const q = findQuery.value;
     const next: FindMatch[] = [];
+    const frames = new Set<FindFrame>();
+    const unanswered = new Set<FindFrame>();
     if (q) {
       for (const participant of deps.participants.value) {
         for (const seg of buildSegments(participant)) {
-          const ranges = segmentRanges(seg, q);
+          const { ranges, frames: slots } = segmentHits(seg, q);
+          const where = { ownerId: participant.id, localSegmentId: seg.localId, segmentId: seg.id, qIndex: seg.qIndex };
+          // A document's hits stand where the document does, so they read in order with the text around it.
+          let slot = 0;
+          const takeFramesUpTo = (offset: number) => {
+            for (; slot < slots.length && slots[slot]!.offset <= offset; slot++) {
+              const { frame, offset: at } = slots[slot]!;
+              frames.add(frame);
+              const total = knownFrameTotal(frame, q);
+              if (total === null) unanswered.add(frame);
+              for (let index = 0; index < (total ?? 0); index++) {
+                next.push({ ...where, occurrence: -1, start: at, end: at, frame: { handle: frame, index } });
+              }
+            }
+          };
           ranges.forEach((r, occurrence) => {
-            next.push({
-              ownerId: participant.id,
-              localSegmentId: seg.localId,
-              segmentId: seg.id,
-              occurrence,
-              start: r.start,
-              end: r.end,
-              qIndex: seg.qIndex,
-            });
+            takeFramesUpTo(r.start);
+            next.push({ ...where, occurrence, start: r.start, end: r.end });
           });
+          takeFramesUpTo(Number.POSITIVE_INFINITY);
         }
       }
     }
+    activeFrames = [...frames];
     matches.value = next;
     if (next.length === 0) {
       findCurrent.value = -1;
     } else if (findCurrent.value < 0 || findCurrent.value >= next.length) {
       findCurrent.value = 0;
     }
+    if (unanswered.size) requestFrameCounts([...unanswered], q);
+  }
+
+  /**
+   * Ask the documents that have not answered this search to count and paint their hits. They answer on their own
+   * time: nothing waits for them, and what they report is merged in when it arrives (see `onFrameCounted`).
+   */
+  function requestFrameCounts(frames: FindFrame[], query: string): void {
+    const caseSensitive = findCaseSensitive.value;
+    for (const frame of frames) {
+      const running = frameJobs.get(frame);
+      if (running && running.query === query && running.caseSensitive === caseSensitive && running.epoch === frameEpoch) continue;
+      const job: FrameJob = { query, caseSensitive, epoch: frameEpoch, done: Promise.resolve() };
+      frameJobs.set(frame, job);
+      paintedFrames.add(frame);
+      pendingFrames.value++;
+      job.done = frame.find(query, caseSensitive, false, -1).then((result) => {
+        pendingFrames.value--;
+        if (frameJobs.get(frame) === job) frameJobs.delete(frame);
+        // Null: a newer request, a clear or the document going away overtook this one.
+        if (!result || job.epoch !== frameEpoch) return;
+        frameCounts.set(frame, { query, caseSensitive, epoch: job.epoch, total: Math.min(result.total, MAX_FRAME_HITS) });
+        frameShown.set(frame, result.current);
+        onFrameCounted();
+      });
+    }
+  }
+
+  /** A document's count arrived: merge it into the matches, and let it move the first hit while that is still current. */
+  function onFrameCounted(): void {
+    if (!findActive.value || findScope.value !== "question" || !isActive() || !findQuery.value) return;
+    if (!freshLanding) {
+      repaintHighlights();
+      return;
+    }
+    const landed = matches.value[findCurrent.value];
+    rebuildMatches();
+    const first = matches.value[0];
+    findCurrent.value = first ? 0 : -1;
+    if (!first || !landed || !sameHit(first, landed)) void navigateToCurrent();
   }
 
   /**
@@ -141,11 +248,7 @@ export function useFindSession(deps: {
     const anchor = matches.value[findCurrent.value] ?? null;
     rebuildMatches();
     if (!anchor) return;
-    const idx = matches.value.findIndex(
-      (m) =>
-        m.ownerId === anchor.ownerId && m.localSegmentId === anchor.localSegmentId &&
-        m.occurrence === anchor.occurrence,
-    );
+    const idx = matches.value.findIndex((m) => sameHit(m, anchor));
     if (idx >= 0) findCurrent.value = idx;
     else if (matches.value.length > 0) findCurrent.value = 0;
     else findCurrent.value = -1;
@@ -179,6 +282,11 @@ export function useFindSession(deps: {
       return null;
     }
     const m = matches.value[mi]!;
+    // A hit inside an embedded document is shown by the document itself.
+    if (m.frame) {
+      setCurrentFindMark(allMarks, -1);
+      return null;
+    }
     const segEl = root.querySelector(
       `[data-find-seg="${CSS.escape(m.segmentId)}"]`,
     ) as HTMLElement | null;
@@ -208,7 +316,7 @@ export function useFindSession(deps: {
     markedRoot = root;
 
     if (!findActive.value || findScope.value !== "question" || deps.active?.value === false || !root || !findQuery.value) {
-      if (root) clearFindMarks(root);
+      clearMarks(root);
       return;
     }
 
@@ -223,7 +331,63 @@ export function useFindSession(deps: {
     await nextTick();
     if (token !== applyToken || findScope.value !== "question" || !isActive()) return;
     const currentEl = paintMarks(root);
-    if (currentEl) scrollFindMarkIntoView(currentEl, root, 48);
+    // A text hit is brought into view at once: no document is waited for, whatever it is doing.
+    const inFrame = syncFrames(true);
+    if (currentEl) {
+      scrollFindMarkIntoView(currentEl, root, 48);
+    } else if (matches.value[findCurrent.value]?.frame) {
+      const place = await inFrame;
+      if (token !== applyToken || findScope.value !== "question" || !isActive()) return;
+      if (place) scrollFindRectIntoView(place, root, 48);
+    }
+  }
+
+  /**
+   * Show the current hit in the embedded document that holds it, and none in the others. With `navigate` the
+   * document also brings the hit into view, and where the hit then is on screen is returned, for the reading pane to
+   * scroll to; without it (a passive repaint) nothing moves. Every document is told at once, none waits for another.
+   */
+  function syncFrames(navigate: boolean): Promise<{ top: number; bottom: number } | null> {
+    const target = matches.value[findCurrent.value]?.frame;
+    let place: Promise<{ top: number; bottom: number } | null> = Promise.resolve(null);
+    // The documents that give the current hit up are told first, so at no time are there two showing one.
+    const frames = [...activeFrames].sort((a, b) => Number(a === target?.handle) - Number(b === target?.handle));
+    for (const frame of frames) {
+      const want = frame === target?.handle ? target.index : -1;
+      const reveal = navigate && want >= 0;
+      // A document still counting is told nothing: its count restarts which hit it shows, and would be overtaken.
+      if (frameJobs.has(frame)) continue;
+      const shown = frameShown.get(frame);
+      if (shown === undefined || (shown === want && !reveal)) continue;
+      const asked = frame.select(want, reveal);
+      void asked.then((result) => { if (result) frameShown.set(frame, result.current); });
+      if (!reveal) continue;
+      place = asked.then((result) => {
+        const box = result ? frame.bounds() : null;
+        if (!result || !box) return null;
+        return result.rect
+          ? { top: box.top + result.rect.top, bottom: box.top + result.rect.top + result.rect.height }
+          : { top: box.top, bottom: box.bottom };
+      });
+    }
+    return place;
+  }
+
+  function clearFrames(): void {
+    frameEpoch++;
+    for (const frame of paintedFrames) {
+      frameShown.delete(frame);
+      frame.findClear();
+    }
+    paintedFrames.clear();
+    activeFrames = [];
+    freshLanding = false;
+  }
+
+  /** Remove every highlight of the session: the marks in the page and the ones the embedded documents paint. */
+  function clearMarks(root: HTMLElement | null): void {
+    if (root) clearFindMarks(root);
+    clearFrames();
   }
 
   /**
@@ -240,11 +404,12 @@ export function useFindSession(deps: {
     }
     markedRoot = root;
     if (!findActive.value || findScope.value !== "question" || deps.active?.value === false || !root || !findQuery.value) {
-      if (root) clearFindMarks(root);
+      clearMarks(root);
       return;
     }
     rebuildMatchesKeepingCurrent();
     paintMarks(root);
+    void syncFrames(false);
   }
 
   function openFind(prefillFromSelection = true, target: FindScope = lastRegion.value, nativeSelection?: string): void {
@@ -263,8 +428,9 @@ export function useFindSession(deps: {
       const region = sel?.anchorNode?.parentElement?.closest(target === "attachment" ? ".attachment-preview-body" : ".content");
       const validSelection = region && deps.contentRef.value?.contains(region) && sel?.focusNode
         && deps.contentRef.value.contains(sel.focusNode) && !sel.anchorNode?.parentElement?.closest("textarea, input");
+      // A selection made inside an embedded document is not the window's; the document reports it with the key.
       const t = target === "attachment" ? nativeSelection ?? attachment.value?.selection() ?? ""
-        : validSelection ? sel?.toString().trim() ?? "" : "";
+        : nativeSelection || (validSelection ? sel?.toString().trim() ?? "" : "");
       if (t) prefill = t.slice(0, MAX_PREFILL);
     }
 
@@ -278,7 +444,7 @@ export function useFindSession(deps: {
     findActive.value = true;
     findScope.value = target;
     applyToken++;
-    if (markedRoot) clearFindMarks(markedRoot);
+    clearMarks(markedRoot);
     attachment.value?.clear();
     if (target === "attachment") {
       if (prefill) findQuery.value = prefill;
@@ -290,8 +456,10 @@ export function useFindSession(deps: {
       findQuery.value = prefill;
       rebuildMatches();
       findCurrent.value = matches.value.length > 0 ? 0 : -1;
+      freshLanding = true;
     } else if (findQuery.value) {
       rebuildMatches(); findCurrent.value = matches.value.length ? 0 : -1;
+      freshLanding = true;
     } else {
       matches.value = [];
       findCurrent.value = -1;
@@ -311,10 +479,8 @@ export function useFindSession(deps: {
     findCaseSensitive.value = false;
     attachment.value?.clear();
     applyToken++;
-    if (markedRoot) {
-      clearFindMarks(markedRoot);
-      markedRoot = null;
-    }
+    clearMarks(markedRoot);
+    markedRoot = null;
     const restore = restoreFocusEl;
     const nativeRestore = restoreAttachmentFocus;
     restoreAttachmentFocus = undefined;
@@ -337,6 +503,7 @@ export function useFindSession(deps: {
     if (findScope.value === "attachment") { await attachment.value?.go(delta); return; }
     const n = matches.value.length;
     if (n === 0) return;
+    freshLanding = false;
     const cur = findCurrent.value < 0 ? 0 : findCurrent.value;
     findCurrent.value = (cur + delta + n * 10) % n;
     await navigateToCurrent();
@@ -347,6 +514,7 @@ export function useFindSession(deps: {
     if (findScope.value === "attachment") { attachment.value?.search(value, findCaseSensitive.value, true); return; }
     rebuildMatches();
     findCurrent.value = matches.value.length > 0 ? 0 : -1;
+    freshLanding = true;
     void navigateToCurrent();
   }
 
@@ -355,18 +523,19 @@ export function useFindSession(deps: {
     if (findScope.value === "attachment") { attachment.value?.search(findQuery.value, findCaseSensitive.value, true, false); return; }
     const prev = matches.value[findCurrent.value];
     rebuildMatches();
-    if (prev) {
-      const idx = matches.value.findIndex(
+    const idx = prev
+      ? matches.value.findIndex(
         (m) =>
           m.segmentId === prev.segmentId &&
           m.start === prev.start &&
-          m.end === prev.end,
-      );
-      findCurrent.value =
-        idx >= 0 ? idx : matches.value.length > 0 ? 0 : -1;
-    } else {
-      findCurrent.value = matches.value.length > 0 ? 0 : -1;
-    }
+          m.end === prev.end &&
+          m.frame?.handle === prev.frame?.handle &&
+          m.frame?.index === prev.frame?.index,
+      )
+      : -1;
+    findCurrent.value = idx >= 0 ? idx : matches.value.length > 0 ? 0 : -1;
+    // Landing on the first hit because the old one is gone leaves room for a document's late answer to move it.
+    freshLanding = idx < 0;
     void navigateToCurrent();
   }
 
@@ -422,6 +591,22 @@ export function useFindSession(deps: {
     { flush: "post" },
   );
 
+  /**
+   * A find shortcut typed inside an embedded document, where the window's own key handler never sees it. The document
+   * only forwards the keys; the caller has already decided that the window accepts input.
+   */
+  function handleFrameKey(key: HtmlFindKey, selection: string): void {
+    if (!isActive()) return;
+    if (key.key !== "Escape" && (!primaryModifierPressed(key) || key.altKey)) return;
+    if (key.key === "f") {
+      if (!key.shiftKey) openFind(true, "question", selection);
+      return;
+    }
+    if (!findActive.value || findScope.value !== "question") return;
+    if (key.key === "g") void goFind(key.shiftKey ? -1 : 1);
+    else closeFind();
+  }
+
   function noteFindRegion(region: FindScope): void { lastRegion.value = region; }
   let findTabFocus = false;
   function noteFindInteraction(event: Event): void {
@@ -459,7 +644,7 @@ export function useFindSession(deps: {
   }, { flush: "sync" });
   if (deps.active) watch(deps.active, active => {
     applyToken++;
-    if (!active) { if (markedRoot) clearFindMarks(markedRoot); attachment.value?.clear(); }
+    if (!active) { clearMarks(markedRoot); attachment.value?.clear(); }
     else if (findActive.value) {
       if (findScope.value === "attachment") attachment.value?.search(findQuery.value, findCaseSensitive.value, false, false);
       else void nextTick(repaintHighlights);
@@ -468,7 +653,7 @@ export function useFindSession(deps: {
 
   onScopeDispose(() => {
     applyToken++;
-    if (markedRoot) clearFindMarks(markedRoot);
+    clearMarks(markedRoot);
     markedRoot = null;
   }, true);
 
@@ -492,6 +677,7 @@ export function useFindSession(deps: {
     onFindQueryInput,
     toggleFindCase,
     handleFindKeydown,
+    handleFrameKey,
     /** Repaint after the DOM settled (sequential transition, Markdown update); never scrolls. */
     refreshFind: () => {
       if (!findActive.value) return;

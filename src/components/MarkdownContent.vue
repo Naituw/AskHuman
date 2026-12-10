@@ -36,6 +36,8 @@ import {
 } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { effectiveColorScheme } from "../lib/theme";
+import type { HtmlFindKey } from "../lib/htmlFind";
+import { attachInlineHtmlFind, type InlineHtmlFind } from "../lib/inlineHtmlFind";
 import {
   buildSandboxedHtmlDocument,
   createSandboxNonce,
@@ -101,6 +103,18 @@ function announceUpdate(heightDelta = 0): void {
       detail: { heightDelta },
     }),
   );
+}
+
+// A preview carries the find runtime only where the page's find can reach it: the question area marks the Markdown
+// it owns with `data-find-seg`.
+function findable(): boolean {
+  return root.value?.hasAttribute("data-find-seg") ?? false;
+}
+
+// A find shortcut typed inside a preview never reaches the window's key handler, so the page that owns the find
+// hears of it here.
+function announceFindKey(key: HtmlFindKey, selection: string): void {
+  root.value?.dispatchEvent(new CustomEvent("find-frame-key", { bubbles: true, detail: { key, selection } }));
 }
 
 function hydrateImages(element: HTMLElement, token: number): void {
@@ -517,9 +531,11 @@ function installHtmlPreview(
   let cleanedUp = false;
   let nonce = "";
   let lastLinkOpenedAt = 0;
+  let find: InlineHtmlFind | null = null;
 
   const onMessage = (event: MessageEvent): void => {
     if (!iframe || event.source !== iframe.contentWindow) return;
+    if (find?.receive(event.data)) return;
     const parsed = parseSandboxMessage(event.data, nonce);
     if (!parsed) return;
     if (parsed.type === "height") {
@@ -543,11 +559,13 @@ function installHtmlPreview(
   const ensureIframe = (): void => {
     if (iframe) return;
     nonce = createSandboxNonce();
+    const searchable = findable();
     const doc = buildSandboxedHtmlDocument({
       source,
       theme: effectiveColorScheme.value,
       nonce,
       measureHeight: true,
+      enableFind: searchable,
     });
     const el = window.document.createElement("iframe");
     el.className = "html-preview-frame";
@@ -557,6 +575,7 @@ function installHtmlPreview(
     el.style.height = `${HTML_INLINE_DEFAULT_HEIGHT}px`;
     iframe = el;
     canvas.appendChild(el);
+    if (searchable) find = attachInlineHtmlFind({ iframe: el, canvas, nonce, onReady: () => announceUpdate(0), onKey: announceFindKey });
     window.addEventListener("message", onMessage);
     void registerSandboxUrl(doc, htmlSandboxRegister, convertFileSrc).then(({ url, token }) => {
       if (cleanedUp || iframe !== el) {
@@ -671,6 +690,8 @@ function installHtmlPreview(
       registeredToken = null;
       void htmlSandboxRelease(token).catch(() => {});
     }
+    find?.dispose();
+    find = null;
     iframe = null;
     canvas.remove();
     noticeEl?.remove();
@@ -794,15 +815,16 @@ function toggleStandaloneManualHtmlPreview(
   }
   const before = rootHeight();
   const nonce = createSandboxNonce();
+  const searchable = findable();
   const doc = buildSandboxedHtmlDocument({
     source,
     theme: effectiveColorScheme.value,
     nonce,
     measureHeight: true,
+    enableFind: searchable,
   });
   const canvas = window.document.createElement("div");
   canvas.className = "html-preview-canvas";
-  canvas.setAttribute("data-find-skip", "");
   const iframe = window.document.createElement("iframe");
   iframe.className = "html-preview-frame";
   iframe.setAttribute("sandbox", "allow-scripts");
@@ -813,6 +835,9 @@ function toggleStandaloneManualHtmlPreview(
   wrapper.insertBefore(canvas, pre);
   pre.hidden = true;
   syncButton(true);
+  const find = searchable
+    ? attachInlineHtmlFind({ iframe, canvas, nonce, onReady: () => announceUpdate(0), onKey: announceFindKey })
+    : null;
   let lastLinkOpenedAt = 0;
   let registeredToken: string | null = null;
   let disposed = false;
@@ -826,6 +851,7 @@ function toggleStandaloneManualHtmlPreview(
   });
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== iframe.contentWindow) return;
+    if (find?.receive(event.data)) return;
     const parsed = parseSandboxMessage(event.data, nonce);
     if (!parsed) return;
     if (parsed.type === "height") {
@@ -848,6 +874,7 @@ function toggleStandaloneManualHtmlPreview(
       registeredToken = null;
       void htmlSandboxRelease(token).catch(() => {});
     }
+    find?.dispose();
     canvas.remove();
     pre.hidden = false;
     pre.removeAttribute("data-find-skip");

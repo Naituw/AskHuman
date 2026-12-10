@@ -1,8 +1,9 @@
-import { defineComponent, h, ref, shallowRef } from "vue";
+import { defineComponent, h, ref, shallowRef, type Ref } from "vue";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
+import { isMac } from "../../lib/platform";
 import type { PopupInit } from "../../lib/types";
 import { createPopupContexts, type PopupMemberEntry } from "./context";
 import type { PopupScope } from "./usePopupCore";
@@ -14,6 +15,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn() }) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
+
+// jsdom has no CSS.escape; segment ids here are plain identifiers, so a minimal escape suffices.
+if (typeof globalThis.CSS === "undefined") {
+  (globalThis as unknown as { CSS: { escape: (s: string) => string } }).CSS = {
+    escape: (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`),
+  };
+}
 
 function init(id: string): PopupInit {
   return {
@@ -132,4 +140,53 @@ it("keeps surviving cards and their focused editor in place as members and the r
   afterRepresentative.forEach((node, index) => expect(node).not.toBe(beforeRepresentative[index]));
   beforeRepresentative.forEach(node => expect(node.isConnected).toBe(false));
   expect(wrapper.get(".navbar").text()).toContain("Workspace B");
+});
+
+// An HTML preview in the message forwards the find shortcuts typed inside it (the window's own key handler never
+// sees them); the question area's find acts on them as long as the window takes input at all.
+it("answers find shortcuts forwarded by an HTML preview, unless the window is not taking input", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  mocks.invoke.mockImplementation(async (command: string, args: { requestId: string }) => {
+    if (command === "popup_init") return init(args.requestId);
+    if (command === "popup_agent_resolved") return {};
+    if (command === "todos_list") return [];
+    if (command === "popup_update_state") return { available: false, pending: false };
+    return false;
+  });
+  let member!: PopupMemberEntry;
+  const Host = defineComponent({
+    setup() {
+      member = createMember("A");
+      return () => h(PopupRegions, { members: [member], representativeId: "A" });
+    },
+  });
+  const wrapper = mount(Host, {
+    attachTo: document.body,
+    global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })], stubs: { transition: false } },
+  });
+  await flushPromises();
+  const forward = (key: "f" | "g" | "Escape", selection = "") => wrapper.get(".content .question-pane").element.dispatchEvent(
+    new CustomEvent("find-frame-key", {
+      bubbles: true,
+      detail: { key: { key, metaKey: isMac, ctrlKey: !isMac, shiftKey: false, altKey: false }, selection },
+    }),
+  );
+  const bar = () => wrapper.find(".popup-find-bar");
+
+  const blocked = member.scope!.blocked as Ref<boolean>;
+  blocked.value = true;
+  forward("f", "A");
+  await flushPromises();
+  expect(bar().exists()).toBe(false);
+
+  blocked.value = false;
+  forward("f", "A");
+  await flushPromises();
+  expect(bar().exists()).toBe(true);
+  expect(bar().get("input").element.value).toBe("A");
+
+  forward("Escape");
+  await flushPromises();
+  expect(bar().exists()).toBe(false);
 });

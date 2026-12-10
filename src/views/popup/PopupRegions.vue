@@ -2,6 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { type PopupContext, type PopupMemberEntry } from "./context";
+import type { HtmlFindKey } from "../../lib/htmlFind";
 import { noteMemberOf, type NoteMemberAttrs } from "./pageMemberLink";
 import type { NoteVisitFind } from "./noteVisitFind";
 import { useNoteVisitLayout } from "./useNoteVisitLayout";
@@ -104,6 +105,14 @@ function onMarkdownContentUpdated(event: Event) {
   page.value.refreshFind();
 }
 
+// A find shortcut typed inside an HTML preview in the message never reaches the window's key handler: the preview
+// forwards it, and it is acted on as long as the window takes keys at all.
+function onFindFrameKey(event: Event) {
+  if (facePage.value.nativePreviewBlocked.value) return;
+  const { key, selection } = (event as CustomEvent<{ key: HtmlFindKey; selection: string }>).detail;
+  find.value.handleFrameKey(key, selection);
+}
+
 // A mixed visit adopts its flat layout with the second visible card.
 const flatNotes = computed(() => facePage.value.onGroupPage.value && (!props.questionId || readyMembers.value.length > 1));
 // The visit owns the target even when a different member becomes its first card.
@@ -200,6 +209,7 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
     :on-content-keydown="onContentKeydown"
     :on-content-animation="finishEntry"
     :on-markdown-content-updated="onMarkdownContentUpdated"
+    :on-find-frame-key="onFindFrameKey"
   >
     <template #flash-overlay>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">

@@ -19,7 +19,8 @@ import {
   parseSandboxMessage,
   registerSandboxUrl,
 } from "../lib/htmlSandbox";
-import { parseFindSandboxMessage, type HtmlFindKey, type HtmlFindResult } from "../lib/htmlFind";
+import type { HtmlFindKey } from "../lib/htmlFind";
+import { createHtmlFindClient } from "../lib/htmlFindClient";
 
 const props = withDefaults(
   defineProps<{
@@ -27,7 +28,7 @@ const props = withDefaults(
     mode?: "inline" | "panel";
     title?: string;
     enableAnnotator?: boolean;
-    /** Let the host search inside the frame; panel previews do, inline cards do not. */
+    /** Let the host search inside the frame; on by default in panel mode only. */
     enableFind?: boolean;
     tool?: HtmlAnnotationTool;
     readonly?: boolean;
@@ -96,90 +97,14 @@ function focusAnnotation(id: string) {
   postToFrame({ type: "ah-html-focus-annotation", id });
 }
 
-// ===== In-page find (the document searches itself; see lib/htmlFind.ts) =====
-interface FindRequest {
-  seq: number;
-  message: Record<string, unknown>;
-  resolve: (result: HtmlFindResult | null) => void;
-}
-interface FindQuery {
-  query: string;
-  caseSensitive: boolean;
-  current: number;
-}
-
-let findReady = false;
-let findSeq = 0;
-// The one request awaiting an answer: a newer one supersedes it, and it is (re)sent once the document is ready.
-let findRequest: FindRequest | null = null;
-// The search the document should show; replayed quietly after a reload so highlights survive a theme switch.
-let lastFind: FindQuery | null = null;
-let replaySeq = -1;
-let selectedText = "";
-
-function postFind(message: Record<string, unknown>) {
-  const win = frame.value?.contentWindow;
-  if (!win || !activeNonce) return;
-  win.postMessage({ ...message, nonce: activeNonce }, "*");
-}
-
-function settleFind(result: HtmlFindResult | null) {
-  const request = findRequest;
-  findRequest = null;
-  request?.resolve(result);
-}
-
-function requestFind(message: Record<string, unknown>): Promise<HtmlFindResult | null> {
-  settleFind(null);
-  const seq = ++findSeq;
-  return new Promise((resolve) => {
-    findRequest = { seq, message: { ...message, seq }, resolve };
-    if (findReady) postFind(findRequest.message);
-  });
-}
-
-function replayFind(query: FindQuery) {
-  replaySeq = ++findSeq;
-  postFind({ type: "ah-html-find", seq: replaySeq, ...query, navigate: false });
-}
-
-function find(query: string, caseSensitive: boolean, navigate: boolean, current: number) {
-  if (!findEnabled.value) return Promise.resolve(null);
-  lastFind = { query, caseSensitive, current };
-  return requestFind({ type: "ah-html-find", query, caseSensitive, navigate, current });
-}
-
-function findGo(delta: number) {
-  if (!findEnabled.value || !lastFind) return Promise.resolve(null);
-  return requestFind({ type: "ah-html-find-go", delta });
-}
-
-function findClear() {
-  lastFind = null;
-  settleFind(null);
-  if (findReady) postFind({ type: "ah-html-find-clear" });
-}
-
-function onFindReady() {
-  findReady = true;
-  const pending = findRequest;
-  // A reloaded document starts without matches: restore them before a pending step through them.
-  if (lastFind && pending?.message.type !== "ah-html-find") replayFind(lastFind);
-  if (pending) postFind(pending.message);
-}
-
-function onFindResult(seq: number, result: HtmlFindResult) {
-  if (findRequest?.seq === seq) {
-    if (lastFind) lastFind.current = result.current;
-    settleFind(result);
-  } else if (seq === replaySeq && lastFind) {
-    lastFind.current = result.current;
-  }
-}
-
-function findSelection() {
-  return selectedText;
-}
+// ===== In-page find (the document searches itself; see lib/htmlFind.ts and lib/htmlFindClient.ts) =====
+const findClient = createHtmlFindClient({
+  target: () => frame.value?.contentWindow ?? null,
+  nonce: () => activeNonce,
+  enabled: () => findEnabled.value,
+  onKey: (key) => emit("findKey", key),
+});
+const { find, findGo, findClear, findSelection } = findClient;
 
 function focusFrame() {
   frame.value?.focus();
@@ -199,8 +124,7 @@ async function rebuildDocument() {
   const seq = ++loadSeq;
   releaseCurrentToken();
   annotatorReady = false;
-  findReady = false;
-  selectedText = "";
+  findClient.reset();
   const nonce = createSandboxNonce();
   activeNonce = nonce;
   if (props.mode === "inline") {
@@ -244,14 +168,7 @@ function onWindowMessage(event: MessageEvent) {
     }
     return;
   }
-  const found = findEnabled.value ? parseFindSandboxMessage(event.data, activeNonce) : null;
-  if (found) {
-    if (found.type === "findReady") onFindReady();
-    else if (found.type === "findResult") onFindResult(found.seq, { total: found.total, current: found.current });
-    else if (found.type === "findSelection") selectedText = found.text;
-    else emit("findKey", found.key);
-    return;
-  }
+  if (findClient.receive(event.data)) return;
   if (!props.enableAnnotator) return;
   const annotatorEvent = parseAnnotatorSandboxMessage(event.data, activeNonce);
   if (!annotatorEvent) return;
@@ -291,7 +208,7 @@ onBeforeUnmount(() => {
   disposed = true;
   loadSeq += 1;
   window.removeEventListener("message", onWindowMessage);
-  settleFind(null);
+  findClient.dispose();
   releaseCurrentToken();
 });
 </script>
