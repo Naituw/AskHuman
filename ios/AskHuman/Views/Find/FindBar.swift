@@ -8,18 +8,29 @@ import SwiftUI
 struct FindBar: View {
     let session: FindSession
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The side of a step button: it grows with the text, up to a size that two of them still fit beside "Done".
+    @ScaledMetric(relativeTo: .subheadline) private var stepSide: CGFloat = 34
 
     var body: some View {
         GlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                field
-                HStack(spacing: 2) {
-                    stepButton("chevron.up", label: "Previous match", id: "find-previous") { session.previous() }
-                    stepButton("chevron.down", label: "Next match", id: "find-next") { session.next() }
+            if dynamicTypeSize.isAccessibilitySize {
+                // The words in the field would be squeezed out of a single row, with the controls running off its end: the
+                // controls go to a row of their own under the field.
+                VStack(alignment: .leading, spacing: 8) {
+                    field
+                    HStack(spacing: 8) {
+                        steps
+                        Spacer(minLength: 0)
+                        done
+                    }
                 }
-                Button("Done") { session.dismiss() }
-                    .font(.body.weight(.semibold))
-                    .accessibilityIdentifier("find-done")
+            } else {
+                HStack(spacing: 8) {
+                    field
+                    steps
+                    done
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -103,11 +114,24 @@ struct FindBar: View {
         }
     }
 
+    private var steps: some View {
+        HStack(spacing: 2) {
+            stepButton("chevron.up", label: "Previous match", id: "find-previous") { session.previous() }
+            stepButton("chevron.down", label: "Next match", id: "find-next") { session.next() }
+        }
+    }
+
+    private var done: some View {
+        Button("Done") { session.dismiss() }
+            .font(.body.weight(.semibold))
+            .accessibilityIdentifier("find-done")
+    }
+
     private func stepButton(_ symbol: String, label: LocalizedStringKey, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 34, height: 34)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: min(stepSide, 64), height: min(stepSide, 64))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
