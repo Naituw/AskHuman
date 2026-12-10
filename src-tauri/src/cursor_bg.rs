@@ -2197,13 +2197,117 @@ pub fn should_block_post_end_wakeup_in(
     session_id: &str,
     transcript_path: Option<&Path>,
 ) -> bool {
+    post_end_wakeup_decision_in(base_state_dir, session_id, transcript_path).block
+}
+
+/// Outcome of [`post_end_wakeup_decision_in`]: whether the call must be blocked, plus the branch
+/// that decided it so a denial can leave a diagnosable audit line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostEndDecision {
+    /// `true` when the call belongs to a post-end wake-up and must be denied.
+    pub block: bool,
+    /// Stable, machine-readable name of the deciding branch.
+    pub branch: &'static str,
+    /// The numbers behind the decision (offsets, lengths, marker age); empty when there are none.
+    pub detail: String,
+    /// `true` when this decision consumed (deleted) a leftover marker.
+    pub marker_cleared: bool,
+}
+
+impl PostEndDecision {
+    fn block(branch: &'static str) -> Self {
+        Self {
+            block: true,
+            branch,
+            detail: String::new(),
+            marker_cleared: false,
+        }
+    }
+
+    fn pass(branch: &'static str) -> Self {
+        Self {
+            block: false,
+            branch,
+            detail: String::new(),
+            marker_cleared: false,
+        }
+    }
+
+    /// A pass that also deleted the marker, so later calls see none.
+    fn pass_and_clear(branch: &'static str) -> Self {
+        Self {
+            marker_cleared: true,
+            ..Self::pass(branch)
+        }
+    }
+
+    fn with_detail(mut self, detail: String) -> Self {
+        self.detail = detail;
+        self
+    }
+}
+
+/// A file created this long after the marker was written is not the file that was measured. The
+/// slack absorbs coarse filesystem timestamp granularity; a transcript is always created before
+/// the turn that writes to it ends.
+const TRANSCRIPT_CREATED_SLACK_MS: u64 = 2_000;
+
+/// Why the byte length stored in the marker can no longer be applied to `file`, or `None` when it
+/// still can. The length is only meaningful for the exact file that was measured at turn end:
+/// Cursor re-creates a transcript from scratch when it was deleted, and a rebuild does not carry
+/// over the status lines the live file had (for example `{"type":"turn_ended",...}`), which shifts
+/// every later offset.
+fn transcript_offset_mismatch(
+    file: &mut File,
+    meta: &std::fs::Metadata,
+    marker: &EndedSessionMarker,
+    end_len: u64,
+) -> Option<&'static str> {
+    let file_len = meta.len();
+    if file_len < end_len {
+        return Some("transcript_replaced_shorter");
+    }
+    let created_ms = meta
+        .created()
+        .ok()
+        .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as u64);
+    let latest_plausible_ms = marker
+        .ended_at_ms
+        .saturating_add(TRANSCRIPT_CREATED_SLACK_MS);
+    if created_ms.is_some_and(|created| created > latest_plausible_ms) {
+        return Some("transcript_replaced_created_after_marker");
+    }
+    // A length measured on the same file always sits right after a newline (every JSONL record
+    // ends with one). Mid-record means the bytes before it are not the ones that were measured.
+    if end_len > 0 && file_len > end_len {
+        let mut previous = [0u8; 1];
+        if file.seek(SeekFrom::Start(end_len - 1)).is_ok()
+            && file.read_exact(&mut previous).is_ok()
+            && previous[0] != b'\n'
+        {
+            return Some("transcript_replaced_offset_mid_record");
+        }
+    }
+    None
+}
+
+/// Decides whether an incoming Cursor tool call or AskHuman MCP call belongs to a post-end
+/// synthetic wakeup turn, reporting which branch decided so the caller can audit a denial.
+/// Same contract as [`should_block_post_end_wakeup_in`].
+pub fn post_end_wakeup_decision_in(
+    base_state_dir: &Path,
+    session_id: &str,
+    transcript_path: Option<&Path>,
+) -> PostEndDecision {
     let path = ended_marker_path(base_state_dir, session_id);
     let Some(marker) = read_json::<EndedSessionMarker>(&path) else {
-        return false;
+        return PostEndDecision::pass("no_marker");
     };
-    if now_ms().saturating_sub(marker.ended_at_ms) > POST_END_MARKER_TTL_MS {
+    let marker_age_ms = now_ms().saturating_sub(marker.ended_at_ms);
+    if marker_age_ms > POST_END_MARKER_TTL_MS {
         let _ = std::fs::remove_file(&path);
-        return false;
+        return PostEndDecision::pass_and_clear("marker_expired");
     }
 
     // For Cursor 3.33+ (`agent-host-daemon`), `sessions/<sid>/session.sqlite` is checkpointed
@@ -2214,7 +2318,25 @@ pub fn should_block_post_end_wakeup_in(
         session_id,
         marker.molten_prompt_key_at_end.as_deref(),
     ) {
-        if marker.molten_prompt_key_at_end.is_some() {
+        if let Some(after_key) = marker.molten_prompt_key_at_end.as_deref() {
+            // Prompt keys only grow within one store. A store whose newest key is below the one
+            // recorded at turn end was rebuilt or shrunk since, so the recorded key says nothing
+            // about it. A missing newest key proves nothing (it also covers a failed read), so
+            // only a key that was actually read and is lower counts.
+            let latest_key =
+                crate::cursor_desktop::molten_rpc::read_session_latest_prompt_key(session_id);
+            let detail = format!(
+                "end_key={after_key} latest_key={} marker_age_ms={marker_age_ms}",
+                latest_key.as_deref().unwrap_or("none")
+            );
+            if latest_key
+                .as_deref()
+                .is_some_and(|latest| latest < after_key)
+            {
+                clear_session_ended_in(base_state_dir, session_id);
+                return PostEndDecision::pass_and_clear("molten_store_replaced")
+                    .with_detail(detail);
+            }
             let mut saw_real_human = false;
             for raw_user in user_prompts {
                 if is_synthetic_cursor_wakeup_prompt(&raw_user) {
@@ -2225,34 +2347,42 @@ pub fn should_block_post_end_wakeup_in(
             }
             if saw_real_human {
                 clear_session_ended_in(base_state_dir, session_id);
-                return false;
+                return PostEndDecision::pass_and_clear("molten_human_prompt_after_end")
+                    .with_detail(detail);
             }
-            return true;
+            return PostEndDecision::block("molten_no_human_prompt_after_end").with_detail(detail);
         } else if let Some(last_user) = user_prompts.last() {
-            return is_synthetic_cursor_wakeup_prompt(last_user);
+            return if is_synthetic_cursor_wakeup_prompt(last_user) {
+                PostEndDecision::block("molten_last_prompt_synthetic")
+            } else {
+                PostEndDecision::pass("molten_last_prompt_not_synthetic")
+            };
         } else {
-            return true;
+            return PostEndDecision::block("molten_no_prompts");
         }
     }
 
     match (marker.transcript_len_at_end, transcript_path) {
         (Some(end_len), Some(tpath)) => {
             let Ok(mut file) = File::open(tpath) else {
-                return true;
+                return PostEndDecision::block("transcript_unreadable");
             };
             let Ok(meta) = file.metadata() else {
-                return true;
+                return PostEndDecision::block("transcript_unreadable");
             };
             let file_len = meta.len();
-            if file_len < end_len {
-                // Transcript was replaced or truncated; fail open and clear stale marker.
+            let detail =
+                format!("end_len={end_len} file_len={file_len} marker_age_ms={marker_age_ms}");
+            if let Some(branch) = transcript_offset_mismatch(&mut file, &meta, &marker, end_len) {
+                // The stored offset does not map onto this file (replaced, rebuilt or truncated),
+                // so nothing can be concluded from it; fail open and clear the stale marker.
                 clear_session_ended_in(base_state_dir, session_id);
-                return false;
+                return PostEndDecision::pass_and_clear(branch).with_detail(detail);
             }
             if file_len == end_len {
                 // Nothing appended since turn end: either synthetic wakeup hasn't flushed yet
                 // or no new human prompt was submitted.
-                return true;
+                return PostEndDecision::block("transcript_unchanged").with_detail(detail);
             }
             let scan_start = end_len.max(file_len.saturating_sub(TRANSCRIPT_TAIL_BYTES as u64));
             let bytes = read_range(&mut file, scan_start, file_len);
@@ -2261,7 +2391,8 @@ pub fn should_block_post_end_wakeup_in(
                 if let Some(nl) = text.find('\n') {
                     text = text[nl + 1..].to_string();
                 } else {
-                    return true;
+                    return PostEndDecision::block("transcript_tail_without_record")
+                        .with_detail(detail);
                 }
             }
             let mut saw_real_human = false;
@@ -2276,19 +2407,24 @@ pub fn should_block_post_end_wakeup_in(
             }
             if saw_real_human {
                 clear_session_ended_in(base_state_dir, session_id);
-                false
+                PostEndDecision::pass_and_clear("transcript_human_prompt_after_end")
+                    .with_detail(detail)
             } else {
-                true
+                PostEndDecision::block("transcript_no_human_prompt_after_end").with_detail(detail)
             }
         }
         (None, Some(tpath)) => {
             if let Some(last_user) = read_last_cursor_user_line(tpath) {
-                is_synthetic_cursor_wakeup_prompt(&last_user)
+                if is_synthetic_cursor_wakeup_prompt(&last_user) {
+                    PostEndDecision::block("transcript_last_user_synthetic")
+                } else {
+                    PostEndDecision::pass("transcript_last_user_not_synthetic")
+                }
             } else {
-                true
+                PostEndDecision::block("transcript_no_user_line")
             }
         }
-        (_, None) => true,
+        (_, None) => PostEndDecision::block("transcript_path_unknown"),
     }
 }
 
@@ -2694,6 +2830,140 @@ mod tests {
         assert!(!should_block_post_end_wakeup_in(dir.path(), sid, None));
     }
 
+    /// Two-record Cursor transcript used by the offset-trust tests below.
+    const OFFSET_TEST_HISTORY: &str = concat!(
+        r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon</timestamp>\n<user_query>first task</user_query>"}]}}"#,
+        "\n",
+        r#"{"role":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
+        "\n",
+    );
+
+    /// The status record Cursor appends to a live transcript when a turn ends (41 bytes).
+    const OFFSET_TEST_TURN_ENDED: &str = "{\"type\":\"turn_ended\",\"status\":\"success\"}\n";
+
+    const OFFSET_TEST_HUMAN_PROMPT: &str = r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Thu</timestamp>\n<user_query>second task, please continue</user_query>"}]}}"#;
+
+    const OFFSET_TEST_SYNTHETIC_WAKEUP: &str = r#"{"role":"user","message":{"content":[{"type":"text","text":"<background_shell_completion id=\"1\" />\nBriefly inform the user about the task result and perform any follow-up actions."}]}}"#;
+
+    /// Regression for the incident where a rebuilt transcript made the guard deny every tool call
+    /// of a turn the human had started: the live file carried one `turn_ended` record, Cursor
+    /// rebuilt it without that record, so the length measured at turn end landed inside the human's
+    /// new prompt line and the cut line was silently ignored.
+    #[test]
+    fn post_end_guard_fails_open_when_the_transcript_was_rebuilt_without_status_lines() {
+        let dir = TempDir::new().unwrap();
+        let sid = "cursor-sess-rebuilt";
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript,
+            format!("{OFFSET_TEST_HISTORY}{OFFSET_TEST_TURN_ENDED}"),
+        )
+        .unwrap();
+        mark_session_ended_with_transcript_in(dir.path(), sid, Some("turn-1"), Some(&transcript));
+
+        // Rebuild: same history, no status record, then the human's next prompt.
+        std::fs::remove_file(&transcript).unwrap();
+        std::fs::write(
+            &transcript,
+            format!("{OFFSET_TEST_HISTORY}{OFFSET_TEST_HUMAN_PROMPT}\n"),
+        )
+        .unwrap();
+
+        // Precondition mirroring the incident: the recorded length is inside the human's line.
+        let end_len = (OFFSET_TEST_HISTORY.len() + OFFSET_TEST_TURN_ENDED.len()) as u64;
+        assert!(end_len > OFFSET_TEST_HISTORY.len() as u64);
+        assert!(end_len < (OFFSET_TEST_HISTORY.len() + OFFSET_TEST_HUMAN_PROMPT.len()) as u64);
+
+        let decision = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert!(!decision.block, "rebuilt transcript must fail open");
+        assert_eq!(decision.branch, "transcript_replaced_offset_mid_record");
+        assert!(decision.marker_cleared);
+        assert!(
+            !is_session_ended_in(dir.path(), sid),
+            "the stale marker must be cleared"
+        );
+    }
+
+    /// A transcript created after the marker was written is a different file, so its offsets mean
+    /// nothing even when they happen to sit on a record boundary.
+    #[test]
+    fn post_end_guard_fails_open_when_the_transcript_was_created_after_the_marker() {
+        let dir = TempDir::new().unwrap();
+        let sid = "cursor-sess-recreated";
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(&transcript, OFFSET_TEST_HISTORY).unwrap();
+        if std::fs::metadata(&transcript).unwrap().created().is_err() {
+            // Creation time is not available on this filesystem; the check cannot apply.
+            return;
+        }
+        mark_session_ended_with_transcript_in(dir.path(), sid, Some("turn-1"), Some(&transcript));
+
+        // Backdate the marker so the transcript looks re-created long after it was written.
+        let marker_path = ended_marker_path(dir.path(), sid);
+        let mut marker: EndedSessionMarker = read_json(&marker_path).unwrap();
+        marker.ended_at_ms = now_ms() - 60_000;
+        atomic_write_json(&marker_path, &marker).unwrap();
+
+        // Offsets stay record-aligned and a synthetic wake-up follows: only the creation time
+        // reveals that the measured file is gone.
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{OFFSET_TEST_SYNTHETIC_WAKEUP}").unwrap();
+        drop(f);
+
+        let decision = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert!(!decision.block);
+        assert_eq!(decision.branch, "transcript_replaced_created_after_marker");
+        assert!(!is_session_ended_in(dir.path(), sid));
+    }
+
+    /// The offset check must not weaken the guard for the file that was actually measured.
+    #[test]
+    fn post_end_guard_still_blocks_a_wakeup_appended_to_the_measured_transcript() {
+        let dir = TempDir::new().unwrap();
+        let sid = "cursor-sess-measured";
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &transcript,
+            format!("{OFFSET_TEST_HISTORY}{OFFSET_TEST_TURN_ENDED}"),
+        )
+        .unwrap();
+        mark_session_ended_with_transcript_in(dir.path(), sid, Some("turn-1"), Some(&transcript));
+        let end_len = std::fs::metadata(&transcript).unwrap().len();
+
+        // Nothing appended yet.
+        let unchanged = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert!(unchanged.block);
+        assert!(!unchanged.marker_cleared);
+        assert_eq!(unchanged.branch, "transcript_unchanged");
+
+        // A synthetic wake-up lands after the status record.
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{OFFSET_TEST_SYNTHETIC_WAKEUP}").unwrap();
+        drop(f);
+        let file_len = std::fs::metadata(&transcript).unwrap().len();
+        let wakeup = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert!(wakeup.block);
+        assert_eq!(wakeup.branch, "transcript_no_human_prompt_after_end");
+        assert!(
+            wakeup.detail.starts_with(&format!(
+                "end_len={end_len} file_len={file_len} marker_age_ms="
+            )),
+            "unexpected detail: {}",
+            wakeup.detail
+        );
+        assert!(is_session_ended_in(dir.path(), sid));
+
+        // The human then sends a real prompt in the same file.
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{OFFSET_TEST_HUMAN_PROMPT}").unwrap();
+        drop(f);
+        let human = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert!(!human.block);
+        assert!(human.marker_cleared);
+        assert_eq!(human.branch, "transcript_human_prompt_after_end");
+        assert!(!is_session_ended_in(dir.path(), sid));
+    }
+
     #[test]
     fn post_end_wakeup_guard_uses_molten_session_sqlite_without_false_open_on_delayed_jsonl_flush()
     {
@@ -2788,6 +3058,87 @@ mod tests {
                 sid,
                 Some(&delayed_jsonl)
             ));
+            assert!(!is_session_ended_in(state_dir.path(), sid));
+        });
+    }
+
+    /// A rebuilt `session.sqlite` that holds fewer prompts than at turn end cannot be compared with
+    /// the key recorded then: that key is above every key the new store has, so a human prompt in
+    /// it would never count as "after the end".
+    #[test]
+    fn post_end_guard_fails_open_when_the_molten_prompt_store_shrank() {
+        use sha2::{Digest, Sha256};
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let cursor_root = tempfile::tempdir().unwrap();
+        let sid = "molten-shrunk-store-1";
+        let session_dir = cursor_root
+            .path()
+            .join("agent-host-daemon")
+            .join("sessions")
+            .join(sid);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let db_path = session_dir.join("session.sqlite");
+
+        let new_store = || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+                [],
+            )
+            .unwrap();
+            conn
+        };
+        let insert_prompt = |conn: &rusqlite::Connection, seq: u32, role: &str, text: &str| {
+            let payload = serde_json::json!({
+                "role": role,
+                "content": [{"type": "text", "text": text}]
+            });
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            let digest = Sha256::digest(&bytes);
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("agentKv:blob:{hex}"), bytes],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cursorDiskKV (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("agentHost:prompt:{seq:012}"), digest.as_slice()],
+            )
+            .unwrap();
+        };
+
+        crate::paths::with_agent_root(crate::agents::AgentKind::Cursor, cursor_root.path(), || {
+            let conn = new_store();
+            insert_prompt(&conn, 0, "user", "<user_query>first task</user_query>");
+            insert_prompt(&conn, 1, "assistant", "done");
+            insert_prompt(&conn, 2, "user", "<user_query>second task</user_query>");
+            insert_prompt(&conn, 3, "assistant", "done again");
+            drop(conn);
+
+            mark_session_ended_with_transcript_in(state_dir.path(), sid, Some("turn-2"), None);
+
+            // Control: the same store with nothing new after the end still blocks.
+            let unchanged = post_end_wakeup_decision_in(state_dir.path(), sid, None);
+            assert!(unchanged.block);
+            assert_eq!(unchanged.branch, "molten_no_human_prompt_after_end");
+
+            // The store is rebuilt from a compacted history: fewer prompts than at turn end, with
+            // the human's new prompt as the newest one.
+            std::fs::remove_file(&db_path).unwrap();
+            let conn = new_store();
+            insert_prompt(&conn, 0, "assistant", "summary of the earlier work");
+            insert_prompt(&conn, 1, "user", "<user_query>third task</user_query>");
+            drop(conn);
+
+            let decision = post_end_wakeup_decision_in(state_dir.path(), sid, None);
+            assert!(!decision.block, "a shrunk store must fail open");
+            assert_eq!(decision.branch, "molten_store_replaced");
+            assert!(decision.marker_cleared);
+            assert!(decision
+                .detail
+                .contains("latest_key=agentHost:prompt:000000000001"));
             assert!(!is_session_ended_in(state_dir.path(), sid));
         });
     }
