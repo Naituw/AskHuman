@@ -120,7 +120,7 @@ describe("PopupPage", () => {
     it("offers a test window from its head", async () => {
       const { wrapper } = setup();
       const button = wrapper.get('[data-testid="popup-test"]');
-      expect(button.text()).toBe("Show a test window");
+      expect(button.text()).toBe("Open test window");
       await button.trigger("click");
       expect(openTestPopup).toHaveBeenCalledTimes(1);
     });
