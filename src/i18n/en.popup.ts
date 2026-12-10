@@ -239,7 +239,7 @@ export default {
     find: {
       scope: "Find scope", question: "Question", attachment: "Current file", attachmentPlaceholder: "Find in attachment",
       attachmentShortcut: "Find in current attachment (⌘F / Ctrl+F)",
-      status: { loading: "Loading", searching: "Searching", unsupported: "Content search is unavailable for this preview", noText: "No searchable text detected", readFailed: "Unable to read attachment", limit: "Attachment exceeds preview limits", error: "Unable to search attachment" },
+      status: { loading: "Loading", unsupported: "Content search is unavailable for this preview", noText: "No searchable text detected", readFailed: "Unable to read attachment", limit: "Attachment exceeds preview limits", error: "Unable to search attachment" },
       label: "Find in popup",
       placeholder: "Find",
       prev: "Previous match",
