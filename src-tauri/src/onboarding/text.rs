@@ -331,7 +331,7 @@ impl Flow<'_> {
                     transient.path
                 ),
                 &format!(
-                    "! 当前运行的 AskHuman 位于{zh_place}（{}），可能随时被清理。建议先把它放到固定位置（见 README「安装」），再重新运行本向导。",
+                    "! 当前运行的 AskHuman 位于{zh_place}（{}），可能随时被清理。建议先将它放到固定位置（见 README「安装」），再重新运行本向导。",
                     transient.path
                 ),
             );
@@ -358,12 +358,12 @@ impl Flow<'_> {
         self.blank();
         self.say(
             "! A terminal cannot find the `AskHuman` command, which Agents in CLI mode need.",
-            "! 终端里找不到 `AskHuman` 命令，而 CLI 模式的 Agent 需要它。",
+            "! 终端中找不到 `AskHuman` 命令，而 CLI 模式的 Agent 需要它。",
         );
         if cfg!(windows) {
             self.say(
                 "  Run this in PowerShell, then open a new terminal:",
-                "  在 PowerShell 里运行下面这条命令，然后新开一个终端：",
+                "  在 PowerShell 中运行下面这条命令，然后新开一个终端：",
             );
         } else {
             self.say(
@@ -376,7 +376,7 @@ impl Flow<'_> {
         if fix.needs_path_edit {
             self.say(
                 "  Also add ~/.local/bin to PATH in your shell profile: export PATH=\"$HOME/.local/bin:$PATH\"",
-                "  还需要在 shell 配置里把 ~/.local/bin 加入 PATH：export PATH=\"$HOME/.local/bin:$PATH\"",
+                "  还需要在 shell 配置中将 ~/.local/bin 加入 PATH：export PATH=\"$HOME/.local/bin:$PATH\"",
             );
         }
     }
@@ -675,11 +675,11 @@ impl Flow<'_> {
         };
         self.say(
             &format!("  1) Aligned{aligned_mark} — confirm requirements and plans, then change things at scale"),
-            &format!("  1) 对齐{aligned_mark} —— 多确认需求与方案，理解一致后再大改"),
+            &format!("  1) 对齐{aligned_mark} —— 充分确认需求与方案，达成一致后再进行较大改动"),
         );
         self.say(
             &format!("  2) Autonomous{autonomous_mark} — fewer interruptions; ask only when blocked or at high risk"),
-            &format!("  2) 自主{autonomous_mark} —— 少打断，只在阻塞或高风险时询问"),
+            &format!("  2) 自主{autonomous_mark} —— 减少打断，仅在受阻或高风险时提问"),
         );
         if current == CollaborationStyle::Custom {
             self.say(
@@ -843,7 +843,7 @@ impl Flow<'_> {
             "[2/3] 远程回答（可选，可跳过）",
         );
         self.say(
-            "When you're away, answer an Agent's question on your phone, in an IM app or the iOS app.",
+            "While you are away, answer an Agent's question on your phone, in an IM app or the iOS app.",
             "离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或 iOS App 均可。",
         );
         loop {
@@ -922,7 +922,7 @@ impl Flow<'_> {
         if !configured {
             self.say(
                 &format!("  Not fully configured yet; finish it with `AskHuman channel set {id}`."),
-                &format!("  还没有配置完整；可用 `AskHuman channel set {id}` 补全。"),
+                &format!("  尚未配置完整；可用 `AskHuman channel set {id}` 补全。"),
             );
             return Ok(false);
         }
@@ -954,7 +954,7 @@ impl Flow<'_> {
         self.say("  1) Set it up here", "  1) 在这里配置");
         self.say(
             "  2) Have an Agent set it up (prints a prompt to give your Agent)",
-            "  2) 让 Agent 帮我配置（打印一段提示词，发给你的 Agent）",
+            "  2) 交给 Agent 配置（打印一段提示词，发给你的 Agent）",
         );
         self.say("  b) Back", "  b) 返回");
         loop {
@@ -982,7 +982,7 @@ impl Flow<'_> {
         if !self.deps.ios_row().enabled {
             self.say(
                 "  The iOS app is not enabled, so there is nothing to pair yet: turn it on with `AskHuman channel enable ios`.",
-                "  iOS App 渠道还没有启用，暂时无法配对：可用 `AskHuman channel enable ios` 启用。",
+                "  iOS App 渠道尚未启用，暂时无法配对：可用 `AskHuman channel enable ios` 启用。",
             );
             return Ok(());
         }
@@ -1007,7 +1007,7 @@ impl Flow<'_> {
         } else {
             self.say(
                 "  Pair later with `AskHuman channel ios pair`, or in Settings → Remote control.",
-                "  之后可用 `AskHuman channel ios pair` 配对，或在「设置 → 远程控制」里操作。",
+                "  之后可用 `AskHuman channel ios pair` 配对，或在「设置 → 远程控制」中操作。",
             );
         }
         Ok(())
@@ -1018,14 +1018,14 @@ impl Flow<'_> {
     fn ios_agent_prompt(&mut self) {
         self.say(
             "Give your Agent this prompt:",
-            "把下面这段话发给你的 Agent：",
+            "将下面这段话发给你的 Agent：",
         );
         for line in ios_guide::agent_prompt(self.lang).lines() {
             self.io.say(line);
         }
         self.say(
             "You can follow its progress in Settings → Remote control.",
-            "之后可在「设置 → 远程控制」里看进度。",
+            "之后可在「设置 → 远程控制」中查看进度。",
         );
     }
 
@@ -1174,7 +1174,7 @@ impl Flow<'_> {
             );
             self.say(
                 "If you allow it, the channels you chose can create tasks for these Agents remotely.",
-                "允许后，你选的这些渠道就能远程创建这些 Agent 的任务。",
+                "允许后，所选渠道可以远程创建这些 Agent 的任务。",
             );
             self.tasks_overview(&config);
             let wanted = self.yes_no("Allow it?", "允许？", current)?;
@@ -1189,7 +1189,7 @@ impl Flow<'_> {
                         if !any_remote {
                             self.say(
                                 "  No remote channel is set up yet: add an IM channel or the iOS app in Settings, and it works from there.",
-                                "  还没有配置远程渠道：之后到「设置」里添加 IM 渠道或 iOS App，就能用了。",
+                                "  尚未配置远程渠道：之后到「设置」中添加 IM 渠道或 iOS App 即可使用。",
                             );
                         }
                     }
@@ -1349,7 +1349,7 @@ impl Flow<'_> {
         if self.deps.agent_tasks_supported() && !config.agent_tasks.enabled {
             self.say(
                 "To allow creating Agent tasks from your phone or IM later, turn on \"Allow creating Agent tasks from phone or IM\" in Settings → Remote control → Agent tasks.",
-                "想以后允许从手机 / IM 创建 Agent 任务：到「设置 → 远程控制 → Agent 任务」里打开「允许从手机 / IM 创建 Agent 任务」。",
+                "如需之后允许从手机 / IM 创建 Agent 任务：请在「设置 → 远程控制 → Agent 任务」中开启「允许从手机 / IM 创建 Agent 任务」。",
             );
         }
     }
