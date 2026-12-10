@@ -33,6 +33,17 @@
     inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
     0 0.5px 1.5px rgba(0, 0, 0, 0.2);
 }
+/* A sub-menu row of the settings sidebar: smaller than the 22px page tile of its parent, so the
+   child reads as one. A keyline can be drawn round the tile, outside it so the tile stays whole:
+   `--nav-keyline` is its colour and `--nav-keyline-w` its width. */
+.brand-badge.size-nav {
+  --size: 18px;
+  border-radius: calc(var(--size) * 0.28);
+  box-shadow:
+    inset 0 0 0 0.5px var(--badge-hairline, rgba(255, 255, 255, 0.14)),
+    0 0 0 var(--nav-keyline-w, 0) var(--nav-keyline, transparent),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.2);
+}
 .brand-badge.size-list {
   --size: 22px;
   border-radius: 6px;

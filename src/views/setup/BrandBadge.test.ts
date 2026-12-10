@@ -81,6 +81,16 @@ describe("badge registry", () => {
     }
   });
 
+  it("shades the near-black and the near-white tiles and leaves the coloured ones unshaded", () => {
+    for (const id of ["cursor", "grok", "pi"]) expect(BADGES[id].shade, id).toBe("dark");
+    for (const id of ["codex", "antigravity", "askhuman", "telegram", "slack", "feishu"]) {
+      expect(BADGES[id].shade, id).toBe("light");
+    }
+    for (const id of ["claude", "dingding", "ios", "tasks", "popup"]) {
+      expect(BADGES[id].shade, id).toBeUndefined();
+    }
+  });
+
   it("draws Feishu as the Lark bird in its three brand colours", () => {
     const colours = new Set(BADGES.feishu.mark.svg.match(/fill="#[0-9a-f]{6}"/gi));
     expect([...colours].sort()).toEqual(['fill="#00d6b9"', 'fill="#163c9a"', 'fill="#3370ff"']);
@@ -128,6 +138,13 @@ describe("BrandBadge", () => {
     expect(badge.attributes("style") ?? "").not.toContain("--mark-paint");
   });
 
+  it("tells a stylesheet how dark or light its tile is, so a list can give such a tile an edge", () => {
+    expect(mount(BrandBadge, { props: { id: "grok" } }).attributes("data-shade")).toBe("dark");
+    expect(mount(BrandBadge, { props: { id: "codex" } }).attributes("data-shade")).toBe("light");
+    expect(mount(BrandBadge, { props: { id: "claude" } }).attributes("data-shade")).toBeUndefined();
+    expect(mount(BrandBadge, { props: { id: "newcomer" } }).attributes("data-shade")).toBeUndefined();
+  });
+
   it("falls back to the first letter of the name, on a neutral grey tile, for an id it does not know", () => {
     const badge = mount(BrandBadge, { props: { id: "newcomer", label: "newcomer agent" } });
     expect(badge.get(".brand-glyph").text()).toBe("N");
@@ -168,6 +185,9 @@ describe("BrandBadge", () => {
     expect(row.classes()).toContain("size-row");
     expect(row.attributes("data-size")).toBe("row");
     expect(row.classes()).toContain("own-colours");
+    const nav = mount(BrandBadge, { props: { id: "grok", size: "nav" } });
+    expect(nav.classes()).toContain("size-nav");
+    expect(nav.attributes("data-size")).toBe("nav");
     const list = mount(BrandBadge, { props: { id: "claude", size: "list" } });
     expect(list.classes()).toContain("size-list");
     expect(list.attributes("data-size")).toBe("list");

@@ -17,6 +17,10 @@
   --sx-side-edge: rgba(0, 0, 0, 0.08);
   --sx-hover: rgba(0, 0, 0, 0.05);
   --sx-select: color-mix(in srgb, var(--accent) 22%, transparent);
+  /* The keyline round a near-black or a near-white badge in the sidebar's sub-menus (see
+     `.sx-nav-child .brand-badge`): a dark tile needs one on a dark sidebar, a white tile on a light one. */
+  --sx-keyline-dark: transparent;
+  --sx-keyline-light: rgba(0, 0, 0, 0.26);
   --sx-seg-on: #fff;
   --sx-ok: #248a3d;
   --sx-warn: #b86e00;
@@ -46,6 +50,8 @@
   --sx-side-edge: rgba(255, 255, 255, 0.08);
   --sx-hover: rgba(255, 255, 255, 0.07);
   --sx-select: color-mix(in srgb, var(--accent) 38%, transparent);
+  --sx-keyline-dark: rgba(255, 255, 255, 0.5);
+  --sx-keyline-light: transparent;
   --sx-seg-on: rgba(255, 255, 255, 0.2);
   --sx-ok: #30d158;
   --sx-warn: #ff9f0a;
@@ -66,6 +72,8 @@
     --sx-side-edge: rgba(255, 255, 255, 0.08);
     --sx-hover: rgba(255, 255, 255, 0.07);
     --sx-select: color-mix(in srgb, var(--accent) 38%, transparent);
+    --sx-keyline-dark: rgba(255, 255, 255, 0.5);
+    --sx-keyline-light: transparent;
     --sx-seg-on: rgba(255, 255, 255, 0.2);
     --sx-ok: #30d158;
     --sx-warn: #ff9f0a;
@@ -315,6 +323,19 @@
 }
 .sx-nav-child .brand-badge {
   flex: 0 0 auto;
+}
+/* A near-black tile on a dark sidebar, or a white one on a light sidebar, melts into it and reads
+   smaller than its coloured neighbours. A hairline keyline drawn outside the tile (0.5px on 2x
+   screens, 1px on 1x) gives it an edge and a little more outline while the tile and its mark stay
+   whole, and it takes no room in the row. The other shade stands out by itself, so its keyline is
+   transparent. */
+.sx-nav-child .brand-badge[data-shade="dark"] {
+  --nav-keyline: var(--sx-keyline-dark);
+  --nav-keyline-w: var(--hairline);
+}
+.sx-nav-child .brand-badge[data-shade="light"] {
+  --nav-keyline: var(--sx-keyline-light);
+  --nav-keyline-w: var(--hairline);
 }
 /* A child's state: green works, orange needs a look, a hollow ring is off or not set up. */
 .sx-dot {

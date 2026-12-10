@@ -27,6 +27,12 @@ export interface BadgeSpec {
   tile: string;
   /** Colour of the hairline round the tile: light on dark tiles, dark on a white one. */
   hairline: string;
+  /**
+   * Set on a near-black or near-white tile. Such a tile melts into a page of its own shade and then
+   * reads smaller than its coloured neighbours, so a list of badges can give it a keyline. Absent:
+   * a coloured tile, which stands apart from either shade of page.
+   */
+  shade?: "dark" | "light";
   mark: {
     /** SVG source: one black shape on its own grid, or a drawing in its own colours. */
     svg: string;
@@ -52,6 +58,7 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
   cursor: {
     tile: NIGHT,
     hairline: LIGHT_HAIRLINE,
+    shade: "dark",
     mark: { svg: cursorSvg, scale: 0.52, paint: WHITE },
   },
   claude: {
@@ -63,6 +70,7 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
   codex: {
     tile: WHITE,
     hairline: DARK_HAIRLINE,
+    shade: "light",
     mark: {
       svg: codexSvg,
       scale: 0.68,
@@ -72,33 +80,39 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
   grok: {
     tile: "linear-gradient(180deg, #1c1c1c, #080808)",
     hairline: LIGHT_HAIRLINE,
+    shade: "dark",
     mark: { svg: grokSvg, scale: 0.52, paint: WHITE },
   },
   pi: {
     tile: NIGHT,
     hairline: LIGHT_HAIRLINE,
+    shade: "dark",
     mark: { svg: piSvg, scale: 0.48 },
   },
   antigravity: {
     tile: WHITE,
     hairline: DARK_HAIRLINE,
+    shade: "light",
     mark: { svg: antigravitySvg, scale: 0.62 },
   },
   // Non-Agent / CLI / direct calls: the porcelain tile and blue question-mark bubble shared with the arrival notice.
   askhuman: {
     tile: "linear-gradient(145deg, #fff 10%, #f8fbff 47%, #eaf1fb)",
     hairline: "rgba(84, 114, 150, 0.24)",
+    shade: "light",
     mark: { svg: askhumanSvg, scale: 0.64 },
   },
   // Remote channels
   telegram: {
     tile: WHITE,
     hairline: DARK_HAIRLINE,
+    shade: "light",
     mark: { svg: telegramSvg, scale: 0.8 },
   },
   slack: {
     tile: WHITE,
     hairline: DARK_HAIRLINE,
+    shade: "light",
     mark: { svg: slackSvg, scale: 0.64 },
   },
   dingding: {
@@ -110,6 +124,7 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
   feishu: {
     tile: WHITE,
     hairline: DARK_HAIRLINE,
+    shade: "light",
     mark: { svg: feishuSvg, scale: 0.7 },
   },
   // The iPhone app, which is itself a way to answer remotely.
