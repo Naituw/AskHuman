@@ -10,6 +10,7 @@ import type { QuickReplyDefaults } from "../../lib/types";
 import { useSettingsContext } from "./context";
 import { QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, sanitizeQuickReplies } from "./quickReplies";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 
 interface Row {
   /** Stable across reordering, so each input keeps its own focus and caret. */
@@ -142,12 +143,11 @@ function onHandleUp() {
 </script>
 
 <template>
-  <SGroup
-    id="quick-replies"
-    :title="t('settings.quickReplies.title')"
-    :footer="t('settings.quickReplies.hint', { max: QUICK_REPLIES_MAX })"
-    data-testid="quick-replies-card"
-  >
+  <SGroup id="quick-replies" data-testid="quick-replies-card">
+    <template #title>
+      {{ t("settings.quickReplies.title") }}
+      <SInfo :text="t('settings.quickReplies.hint', { max: QUICK_REPLIES_MAX })" />
+    </template>
     <div ref="root" class="qrc">
       <ul v-if="rows.length" class="qrc-list">
         <li
@@ -204,9 +204,6 @@ function onHandleUp() {
           </button>
         </li>
       </ul>
-      <p v-if="usingDefaults" class="qrc-note" data-testid="quick-reply-defaults-hint">
-        {{ t("settings.quickReplies.usingDefaults") }}
-      </p>
       <div class="qrc-actions">
         <button class="btn" type="button" data-testid="quick-reply-add" :disabled="full" @click="add">
           {{ t("settings.quickReplies.add") }}

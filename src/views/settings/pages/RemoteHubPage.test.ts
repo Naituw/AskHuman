@@ -51,10 +51,10 @@ describe("RemoteHubPage", () => {
     useSettingsContext.mockReset();
   });
 
-  it("titles the page and says what it is for", () => {
+  it("is titled by its name, with no line under the title", () => {
     const { wrapper } = mountHub();
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.remote"));
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.remote.sub"));
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
   });
 
   describe("the channels", () => {
@@ -90,11 +90,10 @@ describe("RemoteHubPage", () => {
       expect(context.navigate).toHaveBeenCalledWith({ page: "remote", child: id });
     });
 
-    it("says in a line what each channel is for", () => {
+    it("leaves a channel to its name and its mark: no line says what it is for", () => {
       const { wrapper } = mountHub();
-      expect(rowOf(wrapper, "ios").get(".sx-row-sub").text()).toBe(t("settings.ui.remote.rowSub.ios"));
-      for (const id of ["feishu", "telegram", "dingding", "slack"]) {
-        expect(rowOf(wrapper, id).get(".sx-row-sub").text(), id).toBe(t(`settings.ui.remote.rowSub.${id}`));
+      for (const id of ["ios", "feishu", "telegram", "dingding", "slack"]) {
+        expect(rowOf(wrapper, id).find(".sx-row-sub").exists(), id).toBe(false);
       }
     });
 
@@ -175,20 +174,21 @@ describe("RemoteHubPage", () => {
       expect(context.persist).toHaveBeenCalledTimes(1);
     });
 
-    it("says what each delivery switch does in one line, with the long print behind an \"i\"", () => {
+    it("keeps what each delivery switch does behind an \"i\", with no line under its name", () => {
       const { wrapper } = mountHub();
       const onDemand = wrapper.get("#auto-activation");
-      expect(onDemand.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.autoActivation"));
+      expect(onDemand.find(".sx-row-sub").exists()).toBe(false);
       expect(onDemand.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.channels.autoActivationDesc"));
       const endWatch = wrapper.get("#auto-end-watch");
-      expect(endWatch.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.autoEndWatch"));
+      expect(endWatch.find(".sx-row-sub").exists()).toBe(false);
       expect(endWatch.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.channels.autoEndWatchDesc"));
     });
 
-    it("explains how the delivery interacts with the daemon's lifecycle", () => {
+    it("has the daemon-lifecycle dependency in the on-demand tip, not in a footer under the group", () => {
       const { wrapper } = mountHub();
-      expect(wrapper.get("#remote-delivery .sx-group-footer").text()).toBe(
-        t("settings.channels.autoActivationLifecycleHint"),
+      expect(wrapper.find("#remote-delivery .sx-group-footer").exists()).toBe(false);
+      expect(wrapper.get("#auto-activation .sx-info").attributes("data-tip")).toContain(
+        i18n.global.locale.value === "en" ? "lifecycle tracking" : "生命周期追踪",
       );
     });
   });
@@ -197,6 +197,6 @@ describe("RemoteHubPage", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = mountHub({ states: { feishu: "connected" } });
     expect(wrapper.get('[data-testid="channel-state-feishu"]').text()).toBe("已连接");
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.remote.sub"));
+    expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.remote"));
   });
 });

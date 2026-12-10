@@ -98,8 +98,6 @@ const readinessRows = computed(() =>
     };
   }),
 );
-const hasUnsupported = computed(() => readinessRows.value.some((row) => row.state === "unsupported"));
-const hasOutside = computed(() => readinessRows.value.some((row) => row.outside));
 const STATE_TEXT: Record<ReadinessState, string> = {
   ready: "settings.agentTasks.ready",
   notReady: "settings.agentTasks.notReady",
@@ -142,7 +140,7 @@ const launchAgents = computed(() => {
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.tasks')" :sub="t('settings.ui.tasks.sub')">
+  <SPageHead :title="t('settings.ui.nav.tasks')">
     <template #status>
       <SPill :tone="enabled ? 'ok' : 'muted'" dot flat data-testid="tasks-state">{{
         enabled ? t("settings.ui.tasks.allowed") : t("settings.ui.tasks.notAllowed")
@@ -150,12 +148,8 @@ const launchAgents = computed(() => {
     </template>
   </SPageHead>
 
-  <SGroup id="agent-tasks" :footer="t('settings.ui.tasks.switchFooter')">
-    <SRow
-      :title="t('settings.agentTasks.title')"
-      :desc="enabled ? t('settings.agentTasks.channelOn') : t('settings.agentTasks.channelOff')"
-      :tip="t('settings.agentTasks.description')"
-    >
+  <SGroup id="agent-tasks">
+    <SRow :title="t('settings.agentTasks.title')" :tip="t('settings.agentTasks.description')">
       <SSwitch
         v-model="config.agentTasks.enabled"
         :label="t('settings.agentTasks.title')"
@@ -165,12 +159,11 @@ const launchAgents = computed(() => {
     </SRow>
   </SGroup>
 
-  <SGroup
-    id="task-terminal"
-    :title="t('settings.ui.tasks.runtime')"
-    :footer="isWindows ? undefined : t('settings.agentTasks.terminalHint')"
-  >
-    <SRow :title="isWindows ? 'Windows Terminal' : t('settings.agentTasks.terminalLabel')">
+  <SGroup id="task-terminal" :title="t('settings.ui.tasks.runtime')">
+    <SRow
+      :title="isWindows ? 'Windows Terminal' : t('settings.agentTasks.terminalLabel')"
+      :tip="isWindows ? undefined : t('settings.agentTasks.terminalHint')"
+    >
       <SSeg
         v-if="!isWindows"
         data-testid="agent-task-terminal"
@@ -302,11 +295,6 @@ const launchAgents = computed(() => {
           </p>
         </div>
       </div>
-      <template v-if="readinessRows.length > 0" #footer>
-        <span class="sx-line">{{ t("settings.agentTasks.readinessHint") }}</span>
-        <span v-if="hasOutside" class="sx-line">{{ t("settings.agentTasks.outsideHint") }}</span>
-        <span v-if="hasUnsupported" class="sx-line">{{ t("settings.agentTasks.unsupportedHint") }}</span>
-      </template>
     </SGroup>
 
     <SGroup id="task-workspaces" :title="t('settings.ui.tasks.workspacesGroup')">
@@ -324,12 +312,7 @@ const launchAgents = computed(() => {
       </SRow>
     </SGroup>
 
-    <SGroup
-      v-if="launchAgents.length > 0"
-      id="task-launch"
-      :title="t('settings.ui.tasks.perAgent')"
-      :footer="t('settings.ui.tasks.perAgentFooter')"
-    >
+    <SGroup v-if="launchAgents.length > 0" id="task-launch" :title="t('settings.ui.tasks.perAgent')">
       <SRow
         v-for="agent in launchAgents"
         :key="agent.id"

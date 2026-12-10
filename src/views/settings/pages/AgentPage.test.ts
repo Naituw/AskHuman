@@ -110,6 +110,9 @@ function rowWithTips(row: DOMWrapper<Element>): string {
   return [row.text(), ...row.findAll("[data-tip]").map((el) => el.attributes("data-tip"))].join("\n");
 }
 
+/** The labels of the rows on the page, in order. */
+const rowLabels = (wrapper: VueWrapper) => wrapper.findAll(".sx-row-label").map((label) => label.text());
+
 /** The row labelled with this key's text. */
 function rowByLabel(wrapper: VueWrapper, key: string) {
   const label = t(key);
@@ -517,9 +520,14 @@ describe("AgentPage", () => {
       expect(pillOf(hookRow).classes()).toContain("muted");
     });
 
-    it("says so where the Agent supports no managed timeout hook", () => {
-      const { wrapper } = mountAgent("claude", modeStatus({ timeoutHookSupported: false }));
-      expect(wrapper.text()).toContain(t("settings.integration.hookUnsupported"));
+    it("has no hook row where the Agent has no managed timeout hook, and no row to apologise for it", () => {
+      const { wrapper } = mountAgent(
+        "antigravity",
+        modeStatus({ mode: "cli", mcpSupported: true, timeoutHookSupported: false }),
+      );
+      expect(rowLabels(wrapper)).not.toContain(t("settings.integration.hookLabel"));
+      const claude = mountAgent("claude", modeStatus({ mode: "cli" }));
+      expect(rowLabels(claude.wrapper)).toContain(t("settings.integration.hookLabel"));
     });
 
     it.each([false, true])("presents the Codex protocol as its SessionStart hook when installed=%s", (installed) => {
@@ -636,13 +644,12 @@ describe("AgentPage", () => {
       expect(context.toggleStop).toHaveBeenLastCalledWith("claude", true);
     });
 
-    it("says so where the Agent gives no completion event", () => {
+    it("has no end-of-turn row where the Agent gives no completion event", () => {
       const { wrapper } = mountAgent(
         "cursor",
         modeStatus({ stop: { supported: false, enabled: false, installed: false, outdated: false, otherHandlersDetected: false } }),
       );
-      expect(wrapper.text()).toContain(t("settings.integration.stopUnsupported"));
-      expect(wrapper.text()).not.toContain(t("settings.integration.stopTitle"));
+      expect(rowLabels(wrapper)).not.toContain(t("settings.integration.stopTitle"));
     });
 
     it("explains the end-of-turn check by what the Agent does", () => {
@@ -669,11 +676,11 @@ describe("AgentPage", () => {
       expect(context.updateArtifact).toHaveBeenCalledWith("claude", "hook");
     });
 
-    it("says why there is no permission handover where the Agent has none", () => {
+    it("says why Pi has no permission handover, and leaves the row out for an Agent where that is no surprise", () => {
       const pi = mountAgent("pi", modeStatus({ mcpSupported: false, runtimeArtifactKind: "extension" }));
       expect(pi.wrapper.text()).toContain(t("settings.integration.piPermissionUnsupported"));
       const cursor = mountAgent("cursor", modeStatus());
-      expect(cursor.wrapper.text()).toContain(t("settings.integration.permissionUnsupported"));
+      expect(rowLabels(cursor.wrapper)).not.toContain(t("settings.integration.permissionTitle"));
     });
 
     it("hands the native-question takeover to its handler", async () => {
@@ -776,12 +783,11 @@ describe("AgentPage", () => {
     const mountMode = (overrides: Partial<AgentModeStatus>) =>
       mountAgent("antigravity", modeStatus({ mode: "mcp", ...overrides })).wrapper;
 
-    it("offers the plugin's lifecycle switch and still says context recovery is unsupported", () => {
+    it("offers the plugin's lifecycle switch", () => {
       const { wrapper } = mountAgent(
         "antigravity",
         modeStatus({ mode: "cli", mcpSupported: true, timeoutHookSupported: false }),
       );
-      expect(wrapper.text()).toContain(t("settings.integration.antigravityRecoveryUnsupported"));
       expect(withTips(wrapper)).toContain(t("settings.integration.antigravityLifecycleHint"));
       expect(withTips(wrapper)).not.toContain(t("settings.integration.codexProtocolHint"));
       expect(wrapper.find("#lifecycle-antigravity input").exists()).toBe(true);
@@ -832,21 +838,22 @@ describe("AgentPage", () => {
     describe("the note on how it is installed", () => {
       const scope = () => t("settings.integration.antigravityScope");
 
-      it("is the footer of the installed group", () => {
+      it("is behind the \"i\" of the rules row of the installed group, not a footer under it", () => {
         const { wrapper } = mountAgent("antigravity", modeStatus({ mode: "mcp", mcpSupported: true }));
-        expect(wrapper.get(".sx-group-footer").text()).toBe(scope());
+        expect(withTips(wrapper)).toContain(scope());
+        expect(wrapper.findAll(".sx-group-footer").map((footer) => footer.text())).not.toContain(scope());
       });
 
       it("is not on the page of someone who has not integrated Antigravity", () => {
         const { wrapper } = mountAgent("antigravity", modeStatus({ mode: "none", mcpSupported: true }));
-        expect(wrapper.text()).not.toContain(scope());
+        expect(withTips(wrapper)).not.toContain(scope());
       });
 
       it.each(AGENTS.filter((agent) => agent.id !== "antigravity").map((agent) => agent.id))(
         "is not on %s's page",
         (id) => {
           const { wrapper } = mountAgent(id, modeStatus());
-          expect(wrapper.text()).not.toContain(scope());
+          expect(withTips(wrapper)).not.toContain(scope());
         },
       );
     });
@@ -928,6 +935,13 @@ describe("AgentPage", () => {
     it("hands the manual integration to the page's own Agent", () => {
       const { context } = mountAgent("claude", modeStatus());
       expect(context.setPromptAgent).toHaveBeenCalledWith("claude");
+    });
+
+    it("keeps what manual integration lacks behind the \"i\" of its title, not in a footer", () => {
+      const { wrapper } = mountAgent("claude", modeStatus());
+      const group = wrapper.get("#manual-integration");
+      expect(group.get("h2 .sx-info").attributes("data-tip")).toBe(t("settings.integration.manualLifecycleHint"));
+      expect(group.find(".sx-group-footer").exists()).toBe(false);
     });
   });
 });

@@ -129,7 +129,12 @@ describe("what an Agent's page offers", () => {
 
   it("lists the rows of an integrated Agent only while its integration is there", () => {
     const withIntegration = build("en", { facts: (agent) => (agent === "codex" ? ALL_FACTS : null) });
-    expect(find(withIntegration, "lifecycle tracking").map((entry) => entry.element)).toEqual(["lifecycle-codex"]);
+    // (The on-demand delivery switch also mentions lifecycle tracking, but it lives on another page.)
+    expect(
+      find(withIntegration, "lifecycle tracking")
+        .filter((entry) => entry.route.page === "agents")
+        .map((entry) => entry.element),
+    ).toEqual(["lifecycle-codex"]);
     expect(withIntegration.some((entry) => entry.element === "collaboration-codex")).toBe(true);
     expect(withIntegration.some((entry) => entry.element === "collaboration-claude")).toBe(false);
     // The mode switch is on every Agent's page.

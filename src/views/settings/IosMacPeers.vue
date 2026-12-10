@@ -8,6 +8,7 @@ import type { IosMacClaim, IosMacPeer } from "../../lib/types";
 import IosAgentBox from "./IosAgentBox.vue";
 import { injectIosChannel } from "./iosChannelContext";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 
 const { t } = useI18n();
 const agentOpen = ref(false);
@@ -79,7 +80,11 @@ function peerMeta(peer: IosMacPeer): string {
 </script>
 
 <template>
-  <SGroup id="ios-macs" :title="t('settings.channels.ios.mac.title')" data-testid="ios-mac-section">
+  <SGroup id="ios-macs" data-testid="ios-mac-section">
+    <template #title>
+      {{ t("settings.channels.ios.mac.title") }}
+      <SInfo :text="t('settings.channels.ios.mac.desc')" />
+    </template>
     <template #action>
       <button class="btn" type="button" data-testid="mac-agent-toggle" @click="agentOpen = !agentOpen">
         {{ t("settings.channels.ios.agentButton") }}
@@ -259,7 +264,5 @@ function peerMeta(peer: IosMacPeer): string {
         </button>
       </li>
     </ul>
-
-    <template #footer>{{ t("settings.channels.ios.mac.desc") }}</template>
   </SGroup>
 </template>

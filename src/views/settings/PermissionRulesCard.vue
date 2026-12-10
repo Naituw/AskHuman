@@ -266,7 +266,6 @@ const resetDescription = computed(() => {
     <SRow
       id="permission-relaxed-shell"
       :title="t('settings.permissionRules.relaxedTitle')"
-      :desc="t('settings.integration.brief.relaxed')"
       :tip="t('settings.permissionRules.relaxedDesc')"
     >
       <SSwitch
@@ -275,11 +274,7 @@ const resetDescription = computed(() => {
         @change="persist"
       />
     </SRow>
-    <SRow
-      :title="t('settings.permissionRules.savedTitle')"
-      :desc="t('settings.permissionRules.manageHint')"
-      :tip="t('settings.permissionRules.desc')"
-    >
+    <SRow :title="t('settings.permissionRules.savedTitle')" :tip="t('settings.permissionRules.desc')">
       <button class="btn" type="button" @click="openPanel">
         {{ t("settings.permissionRules.manage") }}
       </button>
@@ -330,7 +325,6 @@ const resetDescription = computed(() => {
               </svg>
             </span>
             <p>{{ t("settings.permissionRules.empty") }}</p>
-            <span>{{ t("settings.permissionRules.emptyHint") }}</span>
           </div>
           <template v-else>
             <p v-if="error" class="result err permission-panel-error">{{ error }}</p>
@@ -360,7 +354,6 @@ const resetDescription = computed(() => {
                         {{ t("settings.permissionRules.badgeMcp", { n: globalCount }) }}
                       </span>
                     </span>
-                    <span class="permission-row-meta">{{ t("settings.permissionRules.globalHint") }}</span>
                   </span>
                   <span
                     class="permission-disclosure-chevron"

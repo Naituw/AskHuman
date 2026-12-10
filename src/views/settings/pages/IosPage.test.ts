@@ -718,7 +718,11 @@ describe("IosPage", () => {
       const wrapper = mountPage();
       await flushPromises();
       expect((keep(wrapper).element as HTMLInputElement).checked).toBe(false);
-      expect(byId(wrapper, "ios-keep-row").text()).toContain("When on, the background service stays running");
+      // What the switch does is behind the "i" after its name; there is no line under it.
+      expect(byId(wrapper, "ios-keep-row").find(".sx-row-sub").exists()).toBe(false);
+      expect(byId(wrapper, "ios-keep-row").get(".sx-info").attributes("data-tip")).toContain(
+        "When on, the background service stays running",
+      );
       await keep(wrapper).setValue(true);
       expect(changeDaemonLifecycle).toHaveBeenLastCalledWith("keepalive");
       await keep(wrapper).setValue(false);
@@ -853,12 +857,12 @@ describe("IosPage", () => {
       wrapper.unmount();
     });
 
-    it("says in one line when the phone is notified, and explains it in full behind the info icon", async () => {
+    it("explains when the phone is notified behind the info icon, with no line under the name", async () => {
       iosOp.mockResolvedValue({ kind: "state", state: gateway() });
       const wrapper = mountPage();
       await flushPromises();
       const row = wrapper.get(".ios-alert-after");
-      expect(row.get(".sx-row-sub").text()).toBe("Phone notifications wait until the Mac has been idle this long");
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-info").attributes("data-tip")).toBe(
         "Questions reach the phone app as soon as they are asked. The phone is only notified after the Mac's keyboard and mouse have been idle for this long, at most once per question; \"Immediately\" notifies right away.",
       );
@@ -1467,8 +1471,8 @@ describe("IosPage", () => {
       expect(wrapper.find(".ios-relay-note").exists()).toBe(false);
       expect(wrapper.get(".ios-relay label").text()).toBe("Push relay URL");
       expect(relayInput(wrapper).element.value).toBe("https://relay.example.com");
-      // The introduction under the switch agrees: with no public relay the user brings one.
-      expect(wrapper.get("#channel-ios .sx-group-footer").text()).toContain("You bring your own MQTT broker and a push relay.");
+      // The group has no introduction under it: the fields are the introduction.
+      expect(wrapper.find("#channel-ios .sx-group-footer").exists()).toBe(false);
       wrapper.unmount();
     });
 
@@ -1484,10 +1488,7 @@ describe("IosPage", () => {
       expect(note).toContain("only forwards pushes");
       expect(note).toContain("stores nothing");
       expect(note).toContain("cannot read questions or answers");
-      // The introduction under the switch agrees: only the broker is the user's to bring.
-      const intro = wrapper.get("#channel-ios .sx-group-footer").text();
-      expect(intro).toContain("pushes go through the public relay unless you choose your own");
-      expect(intro).not.toContain("and a push relay");
+      expect(wrapper.find("#channel-ios .sx-group-footer").exists()).toBe(false);
       wrapper.unmount();
     });
 
@@ -1614,7 +1615,6 @@ describe("IosPage", () => {
       await flushPromises();
       const row = wrapper.get('[data-testid="agent-tasks-row"]');
       expect(row.text()).toContain("Allow creating Agent tasks from phone or IM");
-      expect(row.text()).toContain("One switch for all channels");
       const html = wrapper.html();
       expect(html.indexOf('data-testid="agent-tasks-row"')).toBeGreaterThan(html.indexOf("ios-alert-after"));
       expect(html.indexOf('data-testid="agent-tasks-row"')).toBeLessThan(html.indexOf('data-testid="ios-conn"'));
@@ -1627,7 +1627,7 @@ describe("IosPage", () => {
       const row = wrapper.get('[data-testid="agent-tasks-row"]');
       // The one switch is on the Agent tasks page: here is only what it says and the way there.
       expect(row.find("input").exists()).toBe(false);
-      expect(row.text()).toContain("One switch for all channels");
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.text()).toContain("Off");
       await row.trigger("click");
       expect(navigate).toHaveBeenCalledWith({ page: "remote", child: "tasks" });
@@ -1635,12 +1635,12 @@ describe("IosPage", () => {
       wrapper.unmount();
     });
 
-    it("says the switch is on, and for all channels", async () => {
+    it("says the switch is on", async () => {
       config.value.agentTasks.enabled = true;
       const wrapper = mountPage();
       await flushPromises();
       const row = wrapper.get('[data-testid="agent-tasks-row"]');
-      expect(row.text()).toContain("Allowed, for all channels.");
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.text()).toContain("On");
       wrapper.unmount();
     });
@@ -1648,7 +1648,10 @@ describe("IosPage", () => {
     it("leads from the push timing to the wait that applies while away", async () => {
       const wrapper = mountPage();
       await flushPromises();
-      await wrapper.get('[data-testid="ios-away-push-link"]').trigger("click");
+      const link = wrapper.get('[data-testid="ios-away-push-link"]');
+      expect(link.find(".sx-row-sub").exists()).toBe(false);
+      expect(link.get(".sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.ui.ios.awayPushTip"));
+      await link.trigger("click");
       expect(goTo).toHaveBeenCalledWith("away#away-push-after");
       wrapper.unmount();
     });
@@ -1706,7 +1709,7 @@ describe("IosPage", () => {
       const wrapper = mountPage();
       await flushPromises();
       expect(wrapper.get('[data-testid="agent-tasks-row"]').text()).toContain("允许从手机 / IM 创建 Agent 任务");
-      expect(wrapper.get('[data-testid="agent-tasks-row"]').text()).toContain("所有渠道共用这一个开关");
+      expect(wrapper.get('[data-testid="agent-tasks-row"]').text()).toContain("未开启");
       wrapper.unmount();
     });
   });

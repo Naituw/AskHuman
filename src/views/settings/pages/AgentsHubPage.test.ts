@@ -21,14 +21,20 @@ interface Options {
   updateAllBusy?: boolean;
   loading?: boolean;
   piVersionProbing?: boolean;
+  /** Agents that have a style of their own, as set on their page. */
+  ownStyles?: Partial<Record<AgentId, "aligned" | "autonomous" | "custom">>;
 }
 
 function mountHub(options: Options = {}) {
   const modes = Object.fromEntries(
     AGENT_DEFINITIONS.map((agent) => [agent.id, options.modes?.[agent.id] ?? modeStatus({ mode: "none" })]),
   ) as Record<AgentId, AgentModeStatus>;
+  const base = settings().config;
+  for (const [agent, style] of Object.entries(options.ownStyles ?? {})) {
+    base.general.agentCollaborationStyles = { ...base.general.agentCollaborationStyles, [agent]: { style } };
+  }
   const context = {
-    config: ref<AppConfig | null>(settings().config),
+    config: ref<AppConfig | null>(base),
     navigate: vi.fn(),
     AGENTS: AGENT_DEFINITIONS,
     modes: ref(modes),
@@ -76,10 +82,10 @@ describe("AgentsHubPage", () => {
     useSettingsContext.mockReset();
   });
 
-  it("titles the page and says what it is for", () => {
+  it("is titled by its name, with no line under the title", () => {
     const { wrapper } = mountHub();
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.brief.agentsSub"));
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
   });
 
   describe("the list", () => {
@@ -106,14 +112,28 @@ describe("AgentsHubPage", () => {
       expect(context.collaborationSummary).not.toHaveBeenCalled();
     });
 
-    it("shows an integrated Agent's mode, its tag and the style it follows", () => {
-      const { wrapper } = mountHub({
+    it("shows an integrated Agent's mode and its tag, and says nothing of a style it takes from the default", () => {
+      const { wrapper, context } = mountHub({
         modes: { cursor: modeStatus({ mode: "cli" }), claude: modeStatus({ mode: "mcp" }) },
       });
       const cursor = rowOf(wrapper, "cursor");
       expect(pills(cursor)).toEqual([t("settings.integration.modeCli"), t("settings.integration.tag.integrated")]);
-      expect(cursor.get(".sx-row-sub").text()).toBe(t("settings.integration.collabSummary", { style: "style of cursor" }));
+      expect(cursor.find(".sx-row-sub").exists()).toBe(false);
+      expect(context.collaborationSummary).not.toHaveBeenCalled();
       expect(pills(rowOf(wrapper, "claude"))[0]).toBe(t("settings.integration.modeMcp"));
+    });
+
+    it("names the style of an integrated Agent only when it has one of its own", () => {
+      const { wrapper } = mountHub({
+        modes: { cursor: modeStatus({ mode: "cli" }), claude: modeStatus({ mode: "mcp" }), codex: modeStatus({ mode: "none" }) },
+        ownStyles: { cursor: "autonomous", codex: "aligned" },
+      });
+      expect(rowOf(wrapper, "cursor").get(".sx-row-sub").text()).toBe(
+        t("settings.integration.collabSummary", { style: "style of cursor" }),
+      );
+      expect(rowOf(wrapper, "claude").find(".sx-row-sub").exists()).toBe(false);
+      // An Agent that is not integrated has no style to name, whatever was chosen before.
+      expect(rowOf(wrapper, "codex").find(".sx-row-sub").exists()).toBe(false);
     });
 
     it("tags what needs a look: an update, a version, a policy, leftovers", () => {
@@ -235,7 +255,7 @@ describe("AgentsHubPage", () => {
   it("speaks Chinese when the interface is Chinese", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = mountHub({ modes: { cursor: modeStatus({ mode: "cli" }) } });
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.brief.agentsSub"));
+    expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
     expect(pills(rowOf(wrapper, "cursor"))).toContain(t("settings.integration.tag.integrated"));
   });
 });

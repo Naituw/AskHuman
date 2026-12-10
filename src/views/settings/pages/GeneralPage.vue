@@ -54,7 +54,7 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.general')" :sub="t('settings.ui.general.sub')" />
+  <SPageHead :title="t('settings.ui.nav.general')" />
 
   <SGroup id="appearance" :title="t('settings.appearance.title')">
     <SRow id="theme" :title="t('settings.appearance.theme')">
@@ -80,12 +80,7 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
   </SGroup>
 
   <SGroup id="background" :title="t('settings.ui.general.background')">
-    <SRow
-      id="menu-bar-icon"
-      :title="t('settings.menuBar.icon')"
-      :desc="t('settings.ui.brief.menuBar')"
-      :tip="t('settings.menuBar.hint')"
-    >
+    <SRow id="menu-bar-icon" :title="t('settings.menuBar.icon')" :tip="t('settings.menuBar.hint')">
       <SSeg
         :model-value="config.general.menuBarIcon"
         :options="menuBarModes"
@@ -110,12 +105,7 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
   </SGroup>
 
   <SGroup id="history" :title="t('settings.history.title')">
-    <SRow
-      id="history-limit"
-      :title="t('settings.history.limit')"
-      :desc="t('settings.ui.brief.historyLimit')"
-      :tip="t('settings.history.limitHint')"
-    >
+    <SRow id="history-limit" :title="t('settings.history.limit')" :tip="t('settings.history.limitHint')">
       <input
         class="input num"
         type="number"
@@ -129,12 +119,7 @@ const lifecycleModes = computed<{ value: DaemonLifecycleMode; label: string; dis
     <SRow v-if="overLimit" :title="t('settings.history.overLimit')">
       <button class="btn" type="button" @click="cleanHistoryNow">{{ t("settings.history.cleanNow") }}</button>
     </SRow>
-    <SRow
-      id="todo-history-limit"
-      :title="t('settings.history.todoLimit')"
-      :desc="t('settings.ui.brief.todoHistory')"
-      :tip="t('settings.history.todoLimitHint')"
-    >
+    <SRow id="todo-history-limit" :title="t('settings.history.todoLimit')" :tip="t('settings.history.todoLimitHint')">
       <input
         class="input num"
         type="number"

@@ -63,15 +63,14 @@ const launchOptions = computed<{ value: "terminal" | "desktop"; label: string; d
   { value: "terminal", label: t("cursorDesktop.launch.preferCli") },
   { value: "desktop", label: t("cursorDesktop.launch.preferWindow"), disabled: !isMac },
 ]);
-const launchText = computed(() =>
-  launchSaving.value || launchResolving.value || (!launchStatus.value && launchChecking.value)
-    ? t("desktop.checking")
-    : launchStatus.value
-      ? cursorLaunchDescription(launchStatus.value, t)
-      : launchError.value
-        ? t("desktop.detectionFailed")
-        : t("desktop.checking"),
-);
+// The line under the choice speaks only when there is something the choice itself does not say: the
+// check that follows a change, the route in use when it is not the one chosen, or no route at all.
+const launchNote = computed(() => {
+  if (launchSaving.value || launchResolving.value) return t("desktop.checking");
+  const current = launchStatus.value;
+  if (!current) return "";
+  return current.target === current.preference ? "" : cursorLaunchDescription(current, t);
+});
 let launchGeneration = 0;
 let generation = 0, disposed = false;
 let refreshing: number | undefined;
@@ -205,8 +204,8 @@ onBeforeUnmount(() => {
 <template>
   <SGroup id="cursor-launch" :title="t('settings.ui.agent.tasks')">
     <SRow :title="t('cursorDesktop.launch.preference')" :tip="t('cursorDesktop.launch.hint')">
-      <template #desc>
-        <span role="status">{{ launchText }}</span>
+      <template v-if="launchNote" #desc>
+        <span role="status">{{ launchNote }}</span>
       </template>
       <SSeg
         :model-value="launchPreference"
@@ -232,9 +231,8 @@ onBeforeUnmount(() => {
 
   <SGroup id="cursor-desktop" :title="t('settings.ui.agent.only', { agent: 'Cursor' })">
     <SRow :title="t('cursorDesktop.title')" :tip="`${t('cursorDesktop.hint')}\n${t('cursorDesktop.experimental')}`">
-      <template #desc>
-        <span class="sx-line">{{ t("settings.integration.brief.cursorGuard") }}</span>
-        <span class="sx-line" role="status">{{ statusText }}</span>
+      <template v-if="phase !== 'disabled' || detail" #desc>
+        <span v-if="phase !== 'disabled'" class="sx-line" role="status">{{ statusText }}</span>
         <span v-if="detail" class="sx-line sx-sub-err" role="alert">{{ detail }}</span>
       </template>
       <SSwitch
@@ -244,11 +242,7 @@ onBeforeUnmount(() => {
         @change="choose"
       />
     </SRow>
-    <SRow
-      :title="t('cursorDesktop.awayReport.title')"
-      :desc="t('settings.integration.brief.awayReport')"
-      :tip="t('cursorDesktop.awayReport.hint')"
-    >
+    <SRow :title="t('cursorDesktop.awayReport.title')" :tip="t('cursorDesktop.awayReport.hint')">
       <SSwitch
         :model-value="endAwayReports"
         :label="t('cursorDesktop.awayReport.title')"

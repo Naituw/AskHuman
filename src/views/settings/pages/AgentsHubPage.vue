@@ -49,6 +49,13 @@ function tagsOf(id: AgentId) {
   });
 }
 
+/** An Agent that follows the default style says nothing; one that has its own style says which. */
+function ownStyleLine(id: AgentId): string | undefined {
+  if (modes.value[id].mode === "none" || modeReadError.value[id]) return undefined;
+  if (!config.value.general.agentCollaborationStyles?.[id]?.style) return undefined;
+  return t("settings.integration.collabSummary", { style: collaborationSummary(id) });
+}
+
 /** "Rules ×2 · Hook ×1": what the updates are made of. */
 const updateParts = computed(() => {
   const s = updateSummary.value;
@@ -62,7 +69,7 @@ const updateParts = computed(() => {
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.agents')" :sub="t('settings.ui.brief.agentsSub')" />
+  <SPageHead :title="t('settings.ui.nav.agents')" />
 
   <SCallout v-if="!integrationLoading && updateSummary.total > 0" tone="warn" data-testid="update-overview">
     <strong>{{ t("settings.integration.updatesAvailable") }}</strong>
@@ -74,7 +81,7 @@ const updateParts = computed(() => {
     </template>
   </SCallout>
 
-  <SGroup :footer="t('settings.ui.agents.collabFooter')">
+  <SGroup>
     <CollaborationStyleEditor
       :general="config.general"
       :defaults="collabDefaults"
@@ -87,7 +94,7 @@ const updateParts = computed(() => {
     />
   </SGroup>
 
-  <SGroup id="agents-list" title="Agents" :footer="t('settings.ui.agents.listFooter')">
+  <SGroup id="agents-list" title="Agents">
     <div v-if="integrationLoading" class="settings-section-loading">
       <span class="permission-state-spinner" aria-hidden="true"></span>
       <p>{{ t("common.loading") }}</p>
@@ -98,11 +105,7 @@ const updateParts = computed(() => {
         :key="agent.id"
         link
         :title="agent.title"
-        :desc="
-          modes[agent.id].mode !== 'none' && !modeReadError[agent.id]
-            ? t('settings.integration.collabSummary', { style: collaborationSummary(agent.id) })
-            : undefined
-        "
+        :desc="ownStyleLine(agent.id)"
         :data-testid="`agent-row-${agent.id}`"
         @click="navigate({ page: 'agents', child: agent.id })"
       >

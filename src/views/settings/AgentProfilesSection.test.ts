@@ -85,7 +85,7 @@ describe("AgentProfilesSection", () => {
   });
 
   describe("as a group of its own", () => {
-    it("has a title, an add button beside it, and its explanation under the card", () => {
+    it("has a title with its explanation behind an \"i\", an add button beside it, and no footer", () => {
       i18n.global.locale.value = "en";
       const wrapper = mount(AgentProfilesSection, {
         props: { agent: "claude", profiles: [], discovered: [], busy: false },
@@ -94,8 +94,9 @@ describe("AgentProfilesSection", () => {
       const group = wrapper.get("#agent-profiles-claude");
       expect(group.classes()).toContain("sx-group");
       expect(group.get("h2").text()).toBe("Extra config directories");
+      expect(group.get("h2 .sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.integration.profiles.hint"));
       expect(group.get(".sx-group-act").find('[data-testid="agent-profile-add-toggle-claude"]').exists()).toBe(true);
-      expect(group.get(".sx-group-footer").text()).toBe(i18n.global.t("settings.integration.profiles.hint"));
+      expect(group.find(".sx-group-footer").exists()).toBe(false);
     });
   });
 
@@ -118,10 +119,10 @@ describe("AgentProfilesSection", () => {
       expect(row.find('[data-testid="agent-profile-add-toggle-claude"]').exists()).toBe(true);
     });
 
-    it("says what it is for in one line, and the long print behind an \"i\"", () => {
+    it("is its name with what it is for behind an \"i\", and no line under it", () => {
       i18n.global.locale.value = "en";
       const row = mountBare().get("#agent-profiles-claude");
-      expect(row.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.integration.brief.profiles"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.integration.profiles.hint"));
     });
 

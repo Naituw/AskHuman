@@ -193,14 +193,14 @@ function setEnabled(enabled: boolean) {
           :placeholder="t('settings.channels.cardTemplateIdPlaceholder')"
           @change="persist"
         />
-        <SRow :title="t('settings.channels.inlineSmallText')" :desc="t('settings.channels.inlineSmallTextHint')">
+        <SRow :title="t('settings.channels.inlineSmallText')" :tip="t('settings.channels.inlineSmallTextHint')">
           <SSwitch
             v-model="config.channels.dingding.inlineSmallText"
             :label="t('settings.channels.inlineSmallText')"
             @change="persist"
           />
         </SRow>
-        <SRow :title="t('settings.channels.convertTextToDocx')" :desc="t('settings.channels.convertTextToDocxHint')">
+        <SRow :title="t('settings.channels.convertTextToDocx')" :tip="t('settings.channels.convertTextToDocxHint')">
           <SSwitch
             v-model="config.channels.dingding.convertTextToDocx"
             :label="t('settings.channels.convertTextToDocx')"
@@ -256,6 +256,7 @@ function setEnabled(enabled: boolean) {
           v-model="config.channels.feishu.baseUrl"
           :label="t('settings.channels.feishuBaseUrl')"
           :placeholder="t('settings.channels.feishuBaseUrlPlaceholder')"
+          :tip="t('settings.channels.feishuBaseUrlHint')"
           @change="persist"
         />
       </SGroup>

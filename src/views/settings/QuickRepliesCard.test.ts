@@ -49,7 +49,6 @@ describe("QuickRepliesCard", () => {
   it("shows the factory replies in the interface language until the list is edited", async () => {
     const { wrapper } = await setup(null);
     expect(texts(wrapper)).toEqual(FACTORY.en);
-    expect(wrapper.find('[data-testid="quick-reply-defaults-hint"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="quick-reply-restore"]').exists()).toBe(false);
 
     i18n.global.locale.value = "zh";
@@ -64,7 +63,6 @@ describe("QuickRepliesCard", () => {
 
     expect(config.value.general.quickReplies).toEqual(["Go ahead", "Use your own judgement", "Skip this one"]);
     expect(persist).toHaveBeenCalledTimes(1);
-    expect(wrapper.find('[data-testid="quick-reply-defaults-hint"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="quick-reply-restore"]').exists()).toBe(true);
   });
 

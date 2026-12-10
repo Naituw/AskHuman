@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // A labelled text field of a channel's form, as a row: the label on the left, the field filling the
-// rest, and what belongs with it after the field (clear a saved secret, detect an ID).
+// rest, and what belongs with it after the field (clear a saved secret, detect an ID). What does not
+// fit in the label goes in `tip`, behind the "i" after it.
 import SRow from "./shell/SRow.vue";
 
 defineProps<{
@@ -8,6 +9,7 @@ defineProps<{
   modelValue: string;
   type?: "text" | "password";
   placeholder?: string;
+  tip?: string;
   testid?: string;
 }>();
 const emit = defineEmits<{
@@ -17,7 +19,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <SRow class="sx-field-row" :title="label">
+  <SRow class="sx-field-row" :title="label" :tip="tip">
     <input
       class="input"
       :type="type ?? 'text'"

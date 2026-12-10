@@ -58,11 +58,11 @@ it("opens when a jump lands on one of its rows", async () => {
   expect(wrapper.get('[data-testid="advanced-toggle"]').attributes("aria-expanded")).toBe("true");
 });
 
-it("shows the policy in one line, and what it does behind an \"i\"", async () => {
+it("shows the policy as a row, with what it does behind an \"i\" and no line under it", async () => {
   const { wrapper } = mountCard();
   await flushPromises();
   const row = wrapper.findAll(".sx-row")[0];
-  expect(row.get(".sx-row-sub").text()).toBe("On the old plan Max bills at API rates, so it is forced off");
+  expect(row.find(".sx-row-sub").exists()).toBe(false);
   expect(row.get(".sx-info").attributes("data-tip")).toContain("sticky");
 });
 

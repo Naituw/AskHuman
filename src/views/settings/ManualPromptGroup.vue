@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentId } from "../../lib/types";
 import { useSettingsContext } from "./context";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 import SRow from "./shell/SRow.vue";
 import SSeg from "./shell/SSeg.vue";
 
@@ -37,7 +38,11 @@ const variants = computed<{ value: "cli" | "mcp"; label: string; disabled: boole
 </script>
 
 <template>
-  <SGroup id="manual-integration" :title="t('settings.integration.manualTitle')" :footer="t('settings.integration.manualLifecycleHint')">
+  <SGroup id="manual-integration">
+    <template #title>
+      {{ t("settings.integration.manualTitle") }}
+      <SInfo :text="t('settings.integration.manualLifecycleHint')" />
+    </template>
     <SRow id="manual-prompt" :title="t('settings.integration.promptTitle')" :tip="t('settings.integration.brief.promptTip')">
       <SSeg
         :model-value="promptVariant"

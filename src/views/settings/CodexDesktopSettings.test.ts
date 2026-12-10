@@ -19,11 +19,11 @@ beforeEach(() => {
 });
 afterEach(() => wrapper?.unmount());
 async function mountRow() { wrapper = mount(CodexDesktopSettings, {global:{plugins:[i18n]}}); await flushPromises(); }
-it("shows one preference row and effective runtime without connection controls", async () => {
+it("shows one preference row without connection controls, and no line while the route in use is the one chosen", async () => {
   await mountRow();
   expect(wrapper.findAll("button")).toHaveLength(2);
   expect(wrapper.findAll("input,select,details")).toHaveLength(0);
-  expect(wrapper.get('[role="status"]').text()).toBe("New tasks will use Desktop App");
+  expect(wrapper.find('[role="status"]').exists()).toBe(false);
   expect(wrapper.findAll("button")[0].attributes("aria-pressed")).toBe("true");
 });
 it("reconciles external preference changes on focus and settings events", async () => {
@@ -31,7 +31,7 @@ it("reconciles external preference changes on focus and settings events", async 
   api.status.mockResolvedValue(status("terminal", "terminal"));
   window.dispatchEvent(new Event("focus")); await flushPromises();
   expect(config.value.codexDesktop.launchPreference).toBe("terminal");
-  expect(wrapper.get('[role="status"]').text()).toContain("CLI");
+  expect(wrapper.findAll("button")[1].attributes("aria-pressed")).toBe("true");
   api.status.mockResolvedValue(status()); api.listeners.get("settings-updated")!(); await flushPromises();
   expect(config.value.codexDesktop.launchPreference).toBe("desktop");
 });
@@ -45,7 +45,7 @@ it("ignores a stale detection response while saving a new preference", async () 
   finish(status()); await flushPromises();
   expect(api.persist).toHaveBeenCalledTimes(1);
   expect(config.value.codexDesktop.launchPreference).toBe("terminal");
-  expect(wrapper.get('[role="status"]').text()).toContain("CLI");
+  expect(wrapper.findAll("button")[1].attributes("aria-pressed")).toBe("true");
 });
 it("preserves preference while showing fallback and rolls back a failed save", async () => {
   api.status.mockResolvedValue(status("desktop", "terminal")); await mountRow();
@@ -72,7 +72,7 @@ it("shows a fallback cause and refreshes without changing the preference", async
   expect(wrapper.get('[role="status"]').text()).toContain("Desktop App was not detected");
   api.status.mockResolvedValue(status()); await refresh().trigger("click"); await flushPromises();
   expect(wrapper.find(".refresh-runtime").exists()).toBe(false);
-  expect(wrapper.get('[role="status"]').text()).toBe("New tasks will use Desktop App");
+  expect(wrapper.find('[role="status"]').exists()).toBe(false);
   expect(config.value.codexDesktop.launchPreference).toBe("desktop");
   expect(api.persist).not.toHaveBeenCalled();
 });
@@ -84,17 +84,20 @@ it("shows detection feedback on both preference transitions instead of the previ
     api.status.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
     await wrapper.findAll("button")[preference === "terminal" ? 1 : 0].trigger("click");
     await flushPromises();
+    // While the check runs the previous result is gone, replaced by the pending state.
     expect(wrapper.get('[role="status"]').text()).toBe("Checking…");
     expect(wrapper.find(".refresh-runtime").exists()).toBe(false);
     finish(status(preference, "terminal")); await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toBe(preference === "terminal" ? "New tasks will use CLI" : "New tasks will use CLI (Desktop App was not detected)");
+    if (preference === "terminal") expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    else expect(wrapper.get('[role="status"]').text()).toBe("New tasks will use CLI (Desktop App was not detected)");
   }
 });
 it("ends detection feedback on failure instead of leaving stale results or an infinite spinner", async () => {
   await mountRow();
   api.status.mockRejectedValueOnce(new Error("unavailable"));
   await wrapper.findAll("button")[1].trigger("click"); await flushPromises();
-  expect(wrapper.get('[role="status"]').text()).toBe("Unable to complete detection");
+  // The failure is the error row's to say; the pending state must not be left behind.
+  expect(wrapper.find('[role="status"]').exists()).toBe(false);
   expect(wrapper.get('[role="alert"]').text()).toContain("unavailable");
 });
 

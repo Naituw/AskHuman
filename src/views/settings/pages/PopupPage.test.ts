@@ -146,11 +146,11 @@ describe("PopupPage", () => {
       expect(wrapper.get("#popup-enable .sx-group-footer").text()).toContain("questions are only sent to the remote channels that are enabled");
     });
 
-    it("says in the row what each state does", async () => {
+    it("has no line under the switch in either state: the switch and what follows from turning it off say it", async () => {
       const { wrapper } = setup({ enabled: false });
-      expect(wrapper.get("#popup-enable").text()).toContain("no question window opens on this computer");
+      expect(wrapper.get("#popup-enable").find(".sx-row-sub").exists()).toBe(false);
       await wrapper.get('[data-testid="popup-enabled"]').setValue(true);
-      expect(wrapper.get("#popup-enable").text()).toContain("question opens a window on this computer");
+      expect(wrapper.get("#popup-enable").find(".sx-row-sub").exists()).toBe(false);
     });
   });
 
@@ -166,19 +166,20 @@ describe("PopupPage", () => {
       expect(persist).toHaveBeenCalledTimes(3);
     });
 
-    it("says what the vertical-questions switch does in one line, and keeps the long print behind an \"i\"", () => {
+    it("keeps what the vertical-questions switch does behind an \"i\", with no line under its name", () => {
       const { wrapper } = setup();
       const row = wrapper.get("#vertical-questions");
-      expect(row.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.ui.brief.verticalQuestions"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(
         i18n.global.t("settings.experimental.verticalQuestionsDesc"),
       );
     });
 
-    it("hands a changed submit shortcut to its handler, and says what each one does", async () => {
+    it("hands a changed submit shortcut to its handler, and says what the chosen one does behind an \"i\"", async () => {
       const { wrapper } = setup();
       expect(segTexts(wrapper, "#submit-key")).toEqual(["⌘↵ submit", "↵ submit"]);
-      expect(wrapper.get("#submit-key").text()).toContain("⌘↵ submits; Enter inserts a newline");
+      expect(wrapper.get("#submit-key").find(".sx-row-sub").exists()).toBe(false);
+      expect(wrapper.get("#submit-key .sx-info").attributes("data-tip")).toContain("⌘↵ submits; Enter inserts a newline");
       await wrapper.findAll("#submit-key .seg")[1].trigger("click");
       expect(actions.changeSubmitKey).toHaveBeenCalledWith("enter");
     });

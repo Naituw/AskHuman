@@ -55,10 +55,10 @@ describe("GeneralPage", () => {
     for (const action of Object.values(actions)) action.mockReset();
   });
 
-  it("is named after the page, with a line on what it holds", () => {
+  it("is named after the page, with no line under the title", () => {
     const { wrapper } = setup();
     expect(wrapper.get("h1").text()).toBe("General");
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.general.sub"));
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
   });
 
   it("has the look, the menu bar and background, and the history, in that order", () => {
@@ -85,10 +85,10 @@ describe("GeneralPage", () => {
   });
 
   describe("the menu bar and the background", () => {
-    it("says what the icon is in one line, and what each mode does behind an \"i\"", () => {
+    it("keeps what each icon mode does behind an \"i\", with no line under the name", () => {
       const { wrapper } = setup();
       const row = wrapper.get("#menu-bar-icon");
-      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.menuBar"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.menuBar.hint"));
     });
 
@@ -119,10 +119,10 @@ describe("GeneralPage", () => {
   });
 
   describe("the history", () => {
-    it("says what the reply limit counts in one line, and what zero does behind an \"i\"", () => {
+    it("keeps what the reply limit counts, and what zero does, behind an \"i\"", () => {
       const { wrapper } = setup();
       const row = wrapper.get("#history-limit");
-      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.historyLimit"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.history.limitHint"));
     });
 
@@ -141,10 +141,10 @@ describe("GeneralPage", () => {
       expect(actions.cleanHistoryNow).toHaveBeenCalledTimes(1);
     });
 
-    it("says what the to-do limit counts in one line, and what is dropped behind an \"i\"", async () => {
+    it("keeps what the to-do limit counts, and what is dropped, behind an \"i\"", async () => {
       const { wrapper } = setup();
       const row = wrapper.get("#todo-history-limit");
-      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.todoHistory"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.history.todoLimitHint"));
       await row.get("input").setValue("20");
       expect(actions.changeTodoHistoryLimit).toHaveBeenCalledWith(20);
@@ -155,7 +155,7 @@ describe("GeneralPage", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = setup();
     expect(wrapper.get("h1").text()).toBe("通用");
-    expect(wrapper.get("#menu-bar-icon .sx-row-sub").text()).toBe(t("settings.ui.brief.menuBar"));
-    expect(wrapper.get("#menu-bar-icon .sx-row-sub").text()).not.toBe("The AskHuman icon in the menu bar / system tray");
+    expect(wrapper.get("#menu-bar-icon .sx-row-label").text()).toBe(t("settings.menuBar.icon"));
+    expect(wrapper.get("#menu-bar-icon .sx-row-label").text()).not.toBe("Show icon");
   });
 });

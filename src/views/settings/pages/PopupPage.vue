@@ -76,7 +76,7 @@ function dismissWindowModeNotice() {
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.popup')" :sub="t('settings.ui.popup.sub')">
+  <SPageHead :title="t('settings.ui.nav.popup')">
     <template #action>
       <button class="btn" type="button" data-testid="popup-test" @click="openTestPopup">
         {{ t("settings.ui.popup.testAction") }}
@@ -95,10 +95,7 @@ function dismissWindowModeNotice() {
   </SCallout>
 
   <SGroup id="popup-enable" :footer="popup.enabled ? undefined : t('settings.ui.popup.offFooter')">
-    <SRow
-      :title="t('settings.ui.popup.enable')"
-      :desc="popup.enabled ? t('settings.ui.popup.enableOn') : t('settings.ui.popup.enableOff')"
-    >
+    <SRow :title="t('settings.ui.popup.enable')">
       <SSwitch
         v-model="popup.enabled"
         :label="t('settings.ui.popup.enable')"
@@ -112,7 +109,7 @@ function dismissWindowModeNotice() {
     <SRow id="always-on-top" :title="t('settings.popupBehavior.alwaysOnTop')">
       <SSwitch v-model="config.general.alwaysOnTop" :label="t('settings.popupBehavior.alwaysOnTop')" @change="persist" />
     </SRow>
-    <SRow id="submit-key" :title="t('settings.popupBehavior.submitKey')" :desc="submitKeyHint">
+    <SRow id="submit-key" :title="t('settings.popupBehavior.submitKey')" :tip="submitKeyHint">
       <SSeg
         :model-value="submitKey"
         :options="submitKeys"
@@ -120,13 +117,12 @@ function dismissWindowModeNotice() {
         @change="changeSubmitKey"
       />
     </SRow>
-    <SRow id="prewarm" :title="t('settings.popupBehavior.prewarm')" :desc="t('settings.popupBehavior.prewarmHint')">
+    <SRow id="prewarm" :title="t('settings.popupBehavior.prewarm')" :tip="t('settings.popupBehavior.prewarmHint')">
       <SSwitch v-model="config.general.popupPrewarm" :label="t('settings.popupBehavior.prewarm')" @change="persist" />
     </SRow>
     <SRow
       id="vertical-questions"
       :title="t('settings.experimental.verticalQuestionsTitle')"
-      :desc="t('settings.ui.brief.verticalQuestions')"
       :tip="t('settings.experimental.verticalQuestionsDesc')"
     >
       <SSwitch
