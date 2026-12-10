@@ -52,7 +52,7 @@ async function history() {
     isMarkdown: true, message, questions: [{ message: source, predefinedOptions: [] }], answers: [] });
   let preview!: ReturnType<typeof useHistoryPreview>;
   const wrapper = mount(defineComponent({ setup() {
-    preview = provideHistoryPreview(useHistoryPreview({ entry, blocked: ref(false) }));
+    preview = provideHistoryPreview(useHistoryPreview({ entry, blocked: ref(false), contentRef: ref(null) }));
     provideAttachmentPanel(preview.panel);
     return () => h("div", [h(HistoryDetail, { entry: entry.value }), preview.attach.previewOpen.value ? h(AttachmentPreviewPanel) : null]);
   } }), { global, attachTo: document.body });
@@ -97,7 +97,7 @@ describe.each(["Popup", "History"] as const)("%s inline preview", host => {
   it("expands each kind, highlights only its opener and closes on a second click or Escape", async () => {
     const { wrapper, ctx } = await (host === "Popup" ? popup() : history());
     for (const [selector, kind] of [[".code-block:not(.mermaid-block)", "code"], [".table-block", "table"], [".mermaid-block", "mermaid"]]) {
-      // History renders the same text in its message and question, without find segment attributes.
+      // History renders the same text in its message and question: the last block is the one under test.
       const blocks = wrapper.findAll(".markdown-body " + selector);
       const block = blocks[blocks.length - 1];
       const expand = block.get<HTMLButtonElement>(".blk-expand");
@@ -110,7 +110,7 @@ describe.each(["Popup", "History"] as const)("%s inline preview", host => {
       const panel = wrapper.get(".attachment-preview");
       expect(panel.get(".attachment-preview-name").text()).toBe(ctx.activeBlock.value?.title);
       expect(panel.find(".attachment-preview-count, .attachment-preview-open, [aria-label='More actions']").exists()).toBe(false);
-      expect(panel.find(".attachment-preview-find").exists()).toBe(host === "Popup" && kind !== "mermaid");
+      expect(panel.find(".attachment-preview-find").exists()).toBe(kind !== "mermaid");
       await expand.trigger("click"); await flushPromises();
       expect(ctx.previewOpen.value).toBe(false);
       expect(block.classes()).not.toContain("is-active");

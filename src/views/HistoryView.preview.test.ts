@@ -164,11 +164,11 @@ describe("history window attachment panel", () => {
     expect(last(layoutCalls())[1]).toMatchObject({ requestId: "history:e1", open: false });
   });
 
-  it("hides the find entry point: the history panel has no in-page find", async () => {
+  it("offers the find entry point on the panel, as the popup does", async () => {
     const view = await mountHistory();
     click(view.get(".attachment").element); await flushPromises();
     await publish({ revision: 50, side: "right", mainWidth: 640 });
-    expect(view.find(".attachment-preview-find").exists()).toBe(false);
+    expect(view.find(".attachment-preview-find").exists()).toBe(true);
     expect(view.find(".attachment-preview-open").exists()).toBe(true);
   });
 });

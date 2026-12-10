@@ -53,7 +53,7 @@ let mounted: VueWrapper[] = [];
 function mountDetail(entry: HistoryEntry) {
   const wrapper = mount(defineComponent({
     setup() {
-      provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false) }));
+      provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false), contentRef: ref(null) }));
       return () => h(HistoryDetail, { entry, key: entry.id });
     },
   }), { attachTo: document.body, global: { plugins: [i18n] } });

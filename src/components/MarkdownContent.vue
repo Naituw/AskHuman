@@ -105,10 +105,10 @@ function announceUpdate(heightDelta = 0): void {
   );
 }
 
-// A preview carries the find runtime only where the page's find can reach it: the question area marks the Markdown
-// it owns with `data-find-seg`.
+// A preview carries the find runtime only where the page's find can reach it: the page marks the text it searches
+// with `data-find-seg`, on the Markdown itself (the question area) or on the block it sits in (the History window).
 function findable(): boolean {
-  return root.value?.hasAttribute("data-find-seg") ?? false;
+  return root.value?.closest("[data-find-seg]") != null;
 }
 
 // A find shortcut typed inside a preview never reaches the window's key handler, so the page that owns the find

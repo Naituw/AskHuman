@@ -38,6 +38,7 @@ import HistoryDetail from "../components/HistoryDetail.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AttachmentPreviewPanel from "./popup/AttachmentPreviewPanel.vue";
+import FindBar from "./popup/FindBar.vue";
 import { provideAttachmentPanel } from "./popup/attachmentPanelContext";
 import { frozenMainStyle, PREVIEW_DIVIDER_WIDTH, usePreviewDivider } from "./popup/usePreviewDivider";
 import { LIST_COLLAPSE_BELOW, provideHistoryPreview, useHistoryPreview } from "./history/useHistoryPreview";
@@ -425,10 +426,13 @@ const activeSessionTitle = computed(() => {
 
 // —— 附件预览：与弹窗同一块面板；窗口向右展开，放不下时回落为窗口内分栏（spec §10）——
 // 预览跟随当前条目：换条目 / 条目被删时先收起，新条目从关闭开始。
+const detailRef = ref<HTMLElement | null>(null);
 const preview = provideHistoryPreview(
-  useHistoryPreview({ entry: activeEntry, blocked: computed(() => confirmKind.value !== null) })
+  useHistoryPreview({ entry: activeEntry, blocked: computed(() => confirmKind.value !== null), contentRef: detailRef })
 );
 provideAttachmentPanel(preview.panel);
+// ⌘F searches the record, or the attachment on show, whichever the reader last worked in.
+const recordFind = preview.find;
 const { previewLayout, previewOpen, previewTransition, resizePreview } = preview.attach;
 const { beginDivider } = usePreviewDivider({
   mainWidth: () => previewLayout.value.mainWidth,
@@ -927,7 +931,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="history-shell" :style="shellStyle">
+  <div
+    class="history-shell"
+    :style="shellStyle"
+    @pointerdown.capture="recordFind.noteFindInteraction"
+    @wheel.capture.passive="recordFind.noteFindInteraction"
+    @keydown.capture="recordFind.noteFindInteraction"
+    @focusin.capture="recordFind.noteFindInteraction"
+  >
     <div class="history" :class="{ 'list-collapsed': listCollapsed }" :style="mainStyle">
       <header class="hist-header" data-tauri-drag-region>
         <span class="hist-title" data-tauri-drag-region>{{ t("history.title") }}</span>
@@ -1199,15 +1210,31 @@ onBeforeUnmount(() => {
           <p class="empty-hint">{{ t("history.emptyHint") }}</p>
         </div>
 
-        <!-- Right detail -->
-        <div class="detail-pane">
-          <HistoryDetail
-            v-if="activeEntry"
-            :key="activeEntry.id"
-            :entry="activeEntry"
-            :session-title="activeSessionTitle"
-          />
-          <div v-else class="select-hint">{{ t("history.selectHint") }}</div>
+        <!-- Right detail: the record, under the bar that searches it -->
+        <div class="detail-column">
+          <div v-if="activeEntry && recordFind.findActive.value && recordFind.findScope.value === 'question'" class="detail-find">
+            <FindBar
+              :find="recordFind"
+              :preview-open="previewOpen"
+              :label="t('history.find.label')"
+              :question-label="t('history.find.record')"
+            />
+          </div>
+          <div
+            ref="detailRef"
+            class="detail-pane"
+            data-find-region="question"
+            @markdown-content-updated="recordFind.refreshFind"
+            @find-frame-key="preview.onFindFrameKey"
+          >
+            <HistoryDetail
+              v-if="activeEntry"
+              :key="activeEntry.id"
+              :entry="activeEntry"
+              :session-title="activeSessionTitle"
+            />
+            <div v-else class="select-hint">{{ t("history.selectHint") }}</div>
+          </div>
         </div>
       </div>
 
@@ -1290,7 +1317,7 @@ onBeforeUnmount(() => {
       @keydown.left.prevent="resizePreview(previewLayout.mainWidth - 20)"
       @keydown.right.prevent="resizePreview(previewLayout.mainWidth + 20)"
     />
-    <AttachmentPreviewPanel v-if="previewOpen && panelShown" />
+    <AttachmentPreviewPanel v-if="previewOpen && panelShown" :find="recordFind" />
   </div>
 </template>
 
@@ -1922,10 +1949,22 @@ onBeforeUnmount(() => {
   outline: none;
   box-shadow: var(--focus-ring), var(--clickable-shadow);
 }
-/* Detail pane */
-.detail-pane {
+/* Detail column: the find bar over the pane that scrolls the record. */
+.detail-column {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The bar narrows itself by its own width (a container query); nothing else lives inside this box. */
+.detail-find {
+  flex: 0 0 auto;
+  container-type: inline-size;
+}
+.detail-pane {
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
 }
 .select-hint {

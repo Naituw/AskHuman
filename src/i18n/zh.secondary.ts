@@ -1274,6 +1274,7 @@ export default {
     emptyHint: "你的回复会显示在这里。",
     searchPlaceholder: "搜索历史记录（空格分隔多个关键字）…",
     searchClear: "清除搜索",
+    find: { label: "在这条记录中查找", record: "本条记录" },
     searchEmpty: "没有匹配的记录",
     searchEmptyHint: "换个关键字再试试。",
     searchEmptyHintAttach: "放宽关键词或附件筛选再试试。",

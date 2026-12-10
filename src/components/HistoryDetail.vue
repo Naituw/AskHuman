@@ -505,19 +505,20 @@ const thumbs = images.urls;
     <template v-if="showMessage">
       <MarkdownContent
         v-if="entry.message.text && entry.isMarkdown"
+        data-find-seg="message"
         :source="entry.message.text"
         :base-directory="baseDirectory"
       />
-      <pre v-else-if="entry.message.text" class="plain-body">{{ entry.message.text }}</pre>
+      <pre v-else-if="entry.message.text" class="plain-body" data-find-seg="message">{{ entry.message.text }}</pre>
 
-      <HistoryAttachments v-if="attachments.length" :files="attachments" :offset="0" :images="images" :thumbs="thumbs" />
+      <HistoryAttachments v-if="attachments.length" data-find-seg="files" :files="attachments" :offset="0" :images="images" :thumbs="thumbs" />
     </template>
 
     <!-- A note: what became of it. A reply keeps the way it reached the Agent. -->
-    <div v-if="isNote" class="q-block note-outcome" :class="{ 'with-divider': showMessage }" data-note-outcome>
+    <div v-if="isNote" class="q-block note-outcome" :class="{ 'with-divider': showMessage }" data-note-outcome data-find-seg="note">
       <template v-if="noteReply">
         <div class="q-header">
-          <span class="q-label">{{ t("history.reply") }}</span>
+          <span class="q-label" data-find-skip>{{ t("history.reply") }}</span>
           <span class="note-route">{{ t(`history.noteRoute.${noteReply.delivery}`) }}</span>
         </div>
         <pre v-if="noteReply.text.trim()" class="reply-text">{{ noteReply.text }}</pre>
@@ -535,9 +536,10 @@ const thumbs = images.urls;
       :key="i"
       class="q-block"
       :class="{ 'with-divider': showMessage || isMulti || i > 0 }"
+      :data-find-seg="`q-${i}`"
     >
       <div class="q-header">
-        <span class="q-label">{{
+        <span class="q-label" data-find-skip>{{
           isMulti
             ? t("history.questionIndexed", { i: i + 1, n: entry.questions.length })
             : t("history.question")
@@ -559,8 +561,8 @@ const thumbs = images.urls;
           class="option"
           :class="{ selected: (answerOf(i)?.selectedOptions ?? []).includes(opt.text) }"
         >
-          <span class="check">{{ (answerOf(i)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}</span>
-          <span class="label"><span v-if="opt.recommended" class="rec-badge"><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>{{ opt.text }}</span>
+          <span class="check" data-find-skip>{{ (answerOf(i)?.selectedOptions ?? []).includes(opt.text) ? "✓" : "" }}</span>
+          <span class="label"><span v-if="opt.recommended" class="rec-badge" data-find-skip><span class="rec-badge-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"></path><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>{{ t("popup.recommended") }}</span></span>{{ opt.text }}</span>
         </div>
       </div>
 
@@ -570,7 +572,7 @@ const thumbs = images.urls;
       <template v-else>
         <!-- Reply text -->
         <div v-if="(answerOf(i)?.userInput ?? '').trim()" class="reply-block">
-          <div class="reply-caption">{{ t("history.reply") }}</div>
+          <div class="reply-caption" data-find-skip>{{ t("history.reply") }}</div>
           <pre class="reply-text">{{ answerOf(i)?.userInput }}</pre>
         </div>
 
@@ -594,7 +596,7 @@ const thumbs = images.urls;
               @click="selectReplyImage(i, ii, $event)"
             >
               <img v-if="thumbs[img]" :src="thumbs[img]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(img, $event)" />
-              <div v-else class="thumb-missing">{{ t("history.imageUnavailable") }}</div>
+              <div v-else class="thumb-missing" data-find-skip>{{ t("history.imageUnavailable") }}</div>
             </button>
           </div>
         </div>
@@ -608,7 +610,7 @@ const thumbs = images.urls;
             :title="f"
             @click="open(f)"
           >
-            <span class="rf-icon">📄</span>
+            <span class="rf-icon" data-find-skip>📄</span>
             <span class="rf-name">{{ fileName(f) }}</span>
           </div>
         </div>
@@ -616,7 +618,7 @@ const thumbs = images.urls;
 
       <!-- The unsent content of a cancelled ask under its question: read-only, and not an answer -->
       <div v-if="draftAnswerOf(i)" class="draft-block" data-draft>
-        <div class="draft-tag">{{ t("history.draft") }}</div>
+        <div class="draft-tag" data-find-skip>{{ t("history.draft") }}</div>
         <div v-if="draftAnswerOf(i)!.selectedOptions.length" class="draft-options">
           <span v-for="(option, oi) in draftAnswerOf(i)!.selectedOptions" :key="oi" class="draft-option">✓ {{ option }}</span>
         </div>
@@ -642,7 +644,7 @@ const thumbs = images.urls;
               @click="selectReplyImage(i, ii, $event)"
             >
               <img v-if="thumbs[img]" :src="thumbs[img]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(img, $event)" />
-              <div v-else class="thumb-missing">{{ t("history.imageUnavailable") }}</div>
+              <div v-else class="thumb-missing" data-find-skip>{{ t("history.imageUnavailable") }}</div>
             </button>
           </div>
         </div>
@@ -654,7 +656,7 @@ const thumbs = images.urls;
             :title="f"
             @click="open(f)"
           >
-            <span class="rf-icon">📄</span>
+            <span class="rf-icon" data-find-skip>📄</span>
             <span class="rf-name">{{ fileName(f) }}</span>
           </div>
         </div>
@@ -662,10 +664,10 @@ const thumbs = images.urls;
     </div>
 
     <!-- Notes written on the Agent's text or attachments together with this reply (spec P4) -->
-    <div v-if="shownAnnotations.length || shownAttachmentAnnotations.length" class="q-block with-divider annotations">
-      <div class="q-header"><span class="annotations-label">{{ t("history.annotations") }}</span></div>
+    <div v-if="shownAnnotations.length || shownAttachmentAnnotations.length" class="q-block with-divider annotations" data-find-seg="annotations">
+      <div class="q-header"><span class="annotations-label" data-find-skip>{{ t("history.annotations") }}</span></div>
       <div v-for="(note, i) in shownAnnotations" :key="`m-${i}`" class="annotation">
-        <span class="annotation-num">{{ i + 1 }}</span>
+        <span class="annotation-num" data-find-skip>{{ i + 1 }}</span>
         <div class="annotation-body">
           <div class="annotation-quote">{{ note.quote }}</div>
           <pre class="reply-text">{{ note.note }}</pre>
@@ -678,7 +680,7 @@ const thumbs = images.urls;
         </button>
         <template v-if="group.kind === 'text'">
           <div v-for="(entry, ei) in group.entries" :key="ei" class="annotation">
-            <span class="annotation-num">{{ ei + 1 }}</span>
+            <span class="annotation-num" data-find-skip>{{ ei + 1 }}</span>
             <div class="annotation-body">
               <div v-if="formatTextLocation(entry)" class="annotation-loc">{{ formatTextLocation(entry) }}</div>
               <div class="annotation-quote">{{ entry.quote }}</div>
@@ -688,21 +690,21 @@ const thumbs = images.urls;
         </template>
         <template v-else-if="group.kind === 'image'">
           <div v-for="mark in group.marks" :key="mark.number" class="annotation" @click="openAnnotatedTarget(group.target)">
-            <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
+            <span class="annotation-num annotation-num-img" data-find-skip>{{ mark.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
               <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
-              <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+              <div v-else class="annotation-empty" data-find-skip>{{ t("popup.imageAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>
         <template v-else>
           <div v-for="entry in group.entries" :key="entry.number" class="annotation" @click="openAnnotatedTarget(group.target)">
-            <span class="annotation-num">{{ entry.number }}</span>
+            <span class="annotation-num" data-find-skip>{{ entry.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
               <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>
-              <div v-else class="annotation-empty">{{ t("popup.htmlAnnotate.noNote") }}</div>
+              <div v-else class="annotation-empty" data-find-skip>{{ t("popup.htmlAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>
@@ -710,10 +712,10 @@ const thumbs = images.urls;
     </div>
 
     <!-- Notes of the draft: written on the Agent's text or attachments but never sent -->
-    <div v-if="hasDraftNotes" class="q-block with-divider annotations" data-draft-annotations>
-      <div class="q-header"><span class="annotations-label">{{ t("history.annotations") }}</span> <span class="draft-tag">{{ t("history.draft") }}</span></div>
+    <div v-if="hasDraftNotes" class="q-block with-divider annotations" data-draft-annotations data-find-seg="draft-annotations">
+      <div class="q-header"><span class="annotations-label" data-find-skip>{{ t("history.annotations") }}</span> <span class="draft-tag" data-find-skip>{{ t("history.draft") }}</span></div>
       <div v-for="(note, i) in draft?.annotations ?? []" :key="`dm-${i}`" class="annotation">
-        <span class="annotation-num">{{ i + 1 }}</span>
+        <span class="annotation-num" data-find-skip>{{ i + 1 }}</span>
         <div class="annotation-body">
           <div class="annotation-quote">{{ note.quote }}</div>
           <pre class="reply-text">{{ note.note }}</pre>
@@ -723,7 +725,7 @@ const thumbs = images.urls;
         <div class="att-annotation-head"><span>{{ targetLabel(group.target) }}</span></div>
         <template v-if="group.kind === 'text'">
           <div v-for="(entry, ei) in group.entries" :key="ei" class="annotation">
-            <span class="annotation-num">{{ ei + 1 }}</span>
+            <span class="annotation-num" data-find-skip>{{ ei + 1 }}</span>
             <div class="annotation-body">
               <div v-if="formatTextLocation(entry)" class="annotation-loc">{{ formatTextLocation(entry) }}</div>
               <div class="annotation-quote">{{ entry.quote }}</div>
@@ -733,21 +735,21 @@ const thumbs = images.urls;
         </template>
         <template v-else-if="group.kind === 'image'">
           <div v-for="mark in group.marks" :key="mark.number" class="annotation">
-            <span class="annotation-num annotation-num-img">{{ mark.number }}</span>
+            <span class="annotation-num annotation-num-img" data-find-skip>{{ mark.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.imageAnnotate.kind.${mark.geometry.kind}`) }}</div>
               <pre v-if="mark.note" class="reply-text">{{ mark.note }}</pre>
-              <div v-else class="annotation-empty">{{ t("popup.imageAnnotate.noNote") }}</div>
+              <div v-else class="annotation-empty" data-find-skip>{{ t("popup.imageAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>
         <template v-else>
           <div v-for="entry in group.entries" :key="entry.number" class="annotation">
-            <span class="annotation-num">{{ entry.number }}</span>
+            <span class="annotation-num" data-find-skip>{{ entry.number }}</span>
             <div class="annotation-body">
               <div class="annotation-loc">{{ t(`popup.htmlAnnotate.kind.${entry.kind}`) }} · {{ summarizeHtmlEntry(entry).title }}</div>
               <pre v-if="entry.note" class="reply-text">{{ entry.note }}</pre>
-              <div v-else class="annotation-empty">{{ t("popup.htmlAnnotate.noNote") }}</div>
+              <div v-else class="annotation-empty" data-find-skip>{{ t("popup.htmlAnnotate.noNote") }}</div>
             </div>
           </div>
         </template>
