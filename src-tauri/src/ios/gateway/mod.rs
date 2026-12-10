@@ -320,6 +320,13 @@ pub trait Host: Send + Sync + 'static {
         format!("Also look into this todo task: {text}")
     }
 
+    /// The repository of the project `project_key` as todo sync names it (the normalized git remote, e.g.
+    /// `github.com/acme/app`), or `None` while todo sync is off or the project has no usable remote. A Mac that
+    /// receives a request of this Mac joins it with its own synced todo projects.
+    fn project_repo(&self, _project_key: &str) -> Option<String> {
+        None
+    }
+
     /// One page of the earlier exchanges of an Agent session, newest first (docs/specs/ios-session-history.md
     /// §6.2). `get.limit` is already within range; the page echoes `get.req_id` and `get.agent_key`. A key
     /// the host cannot read, a session without records and a switched-off history all give an empty page.

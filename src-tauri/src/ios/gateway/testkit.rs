@@ -83,6 +83,8 @@ pub struct TestHost {
     pub todo_refreshes: AtomicUsize,
     /// The pending todos `todo_picks` finds, by project key.
     pub todo_pick_store: Mutex<HashMap<String, Vec<TodoPick>>>,
+    /// The repository `project_repo` names for a project key; a key not listed has none (sync off).
+    pub project_repos: Mutex<HashMap<String, String>>,
     /// The scripted session history: the page `session_history` answers by agent key (the phone's own
     /// `req_id` is filled in), and every request that reached the host.
     pub session_pages: Mutex<HashMap<String, wire::SessionHistory>>,
@@ -240,6 +242,7 @@ impl TestHost {
             todo_store_rev: AtomicU64::new(1),
             todo_refreshes: AtomicUsize::new(0),
             todo_pick_store: Mutex::new(HashMap::new()),
+            project_repos: Mutex::new(HashMap::new()),
             session_pages: Mutex::new(HashMap::new()),
             session_history_calls: Mutex::new(Vec::new()),
             history_exchanges: Mutex::new(HashMap::new()),
@@ -668,6 +671,10 @@ impl Host for TestHost {
         ids.iter()
             .filter_map(|id| known.iter().find(|pick| &pick.id == id).cloned())
             .collect()
+    }
+
+    fn project_repo(&self, project_key: &str) -> Option<String> {
+        self.project_repos.lock().unwrap().get(project_key).cloned()
     }
 
     async fn session_history(&self, get: &wire::SessionHistoryGet) -> wire::SessionHistory {

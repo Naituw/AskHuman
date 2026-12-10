@@ -1757,6 +1757,49 @@ pub async fn popup_remote_todo_op(
         .await
 }
 
+/// The key this Mac's Todos window shows the project of `origin` under, when todo sync joins it with a
+/// project here: the same repository, checked out on this Mac or only present as the iCloud replica.
+fn local_todo_project(origin: &crate::ipc::RemoteOrigin) -> Option<String> {
+    let repo = origin.origin_repo.as_deref()?;
+    let projects = crate::todo_sync::service::projects();
+    crate::todo_sync::service::key_for_repo(&projects, repo).map(str::to_owned)
+}
+
+/// The key of this Mac's own todo project for the repository of a remote popup, or `None` when the origin
+/// Mac named no repository or todo sync does not know it here. The popup offers its Todos shortcut on it.
+#[tauri::command]
+pub async fn popup_remote_todos_project(
+    app: AppHandle,
+    request_id: String,
+) -> Result<Option<String>, String> {
+    let origin = app
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .remote_origin(&request_id)?;
+    // Reads the sync sidecar from disk.
+    tauri::async_runtime::spawn_blocking(move || local_todo_project(&origin))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Opens this Mac's Todos window on the project of a remote popup (see [`popup_remote_todos_project`]).
+/// `false` when there is none, so the popup falls back to the todo list it shows itself.
+#[tauri::command]
+pub async fn popup_remote_todos_open(app: AppHandle, request_id: String) -> Result<bool, String> {
+    let Some(key) = popup_remote_todos_project(app.clone(), request_id).await? else {
+        return Ok(false);
+    };
+    route_open_window(
+        app,
+        crate::gui_host::WindowKind::Todos,
+        false,
+        Some(key),
+        None,
+        None,
+    );
+    Ok(true)
+}
+
 /// Any away-mode operation from a window (console banner and per-session menu, desktop capsule):
 /// the daemon owns the state and answers with the picture afterwards.
 #[tauri::command]

@@ -1533,6 +1533,7 @@ mod tests {
                 host_name: "Mac A".into(),
                 origin_request_id: "orig-1".into(),
                 origin_project_key: "/repo".into(),
+                origin_repo: None,
                 display_project: "repo".into(),
                 origin_sequence: None,
                 agent_key: None,

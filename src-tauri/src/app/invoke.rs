@@ -167,6 +167,8 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_remote_retry_body,
         crate::commands::popup_remote_todos_get,
         crate::commands::popup_remote_todo_op,
+        crate::commands::popup_remote_todos_project,
+        crate::commands::popup_remote_todos_open,
         crate::commands::popup_app_active,
         crate::commands::enrich_permission_diff,
         crate::commands::perf_mark,

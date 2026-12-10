@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::ios::{multiplex::view, transport::DeliveryAction};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn deliver(fx: &Fixture, id: &str, text: &str) -> Arc<FakeAsk> {
     let (mut ask, mut view) = sample_ask(id);
@@ -206,6 +206,79 @@ async fn note_flags_attachment_references_and_permission_indices_survive_deliver
         o.gateway.winner_device_kind("permission").await.as_deref(),
         Some("mac")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_peer_mac_is_told_the_repository_of_the_requests_project() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    net.phone("phone", "origin").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    let phone = net.phones.get_mut("phone").unwrap();
+    // `/tmp/proj` is the project of the sample request; todo sync names its repository.
+    o.host
+        .project_repos
+        .lock()
+        .unwrap()
+        .insert("/tmp/proj".into(), "github.com/acme/app".into());
+    deliver(o, "repo", "hello");
+
+    // A phone has no use for it on a request.
+    let new: wire::RequestNew = phone.recv_body(t::REQUEST_NEW).await;
+    assert_eq!(new.request.project.repo, None);
+    // The Mac that receives the request joins it with its own synced todo projects, in the body and in the
+    // inbox snapshot it may be given first.
+    net.settle_until(|| {
+        p.host
+            .remote_values("body")
+            .iter()
+            .any(|v| v["id"] == "repo")
+    })
+    .await;
+    let body = p
+        .host
+        .remote_values("body")
+        .into_iter()
+        .find(|v| v["id"] == "repo")
+        .unwrap();
+    assert_eq!(body["project"]["repo"], "github.com/acme/app");
+    let listed: Vec<Value> = p
+        .host
+        .remote_values("snapshot")
+        .iter()
+        .flat_map(|snapshot| snapshot["items"].as_array().cloned().unwrap_or_default())
+        .filter(|item| item["id"] == "repo")
+        .collect();
+    assert!(listed
+        .iter()
+        .all(|item| item["project"]["repo"] == "github.com/acme/app"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_project_without_a_synced_repository_names_none_to_a_peer_mac() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let o = &net.nodes["origin"];
+    let p = &net.nodes["peer"];
+    // Sync off, or no usable git remote: the host names nothing, and the request says so.
+    deliver(o, "no-repo", "hello");
+    net.settle_until(|| {
+        p.host
+            .remote_values("body")
+            .iter()
+            .any(|v| v["id"] == "no-repo")
+    })
+    .await;
+    let body = p
+        .host
+        .remote_values("body")
+        .into_iter()
+        .find(|v| v["id"] == "no-repo")
+        .unwrap();
+    assert!(body["project"]
+        .get("repo")
+        .is_none_or(|repo| repo.is_null()));
 }
 
 #[tokio::test(start_paused = true)]
