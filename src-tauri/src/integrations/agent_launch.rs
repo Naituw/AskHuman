@@ -163,7 +163,7 @@ impl MaxRequired {
         let name = self.label.as_deref().or(self.model.as_deref());
         match lang {
             Lang::Zh => format!(
-                "未启动：{}需要 Cursor 的 Max 模式（旧计划里按 API 费率计费）。请改用不需要 Max 的模型；\
+                "未启动：{}需要 Cursor 的 Max 模式（旧计划中按 API 费率计费）。请改用不需要 Max 的模型；\
                  或在电脑／手机上新建任务时打开「允许 Max」；也可以在设置里把 Cursor 的 Max 策略改为「沿用 Cursor 当前设置」。",
                 name.map_or("Cursor 当前默认模型".to_string(), |name| format!("模型 {name} "))
             ),
