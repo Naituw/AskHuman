@@ -6,7 +6,7 @@ export interface ParsedDiff { sections: { title: string | null; rows: DiffRow[] 
 export type PreviewContent = { kind: "markdown"; text: string; html: string }
   | { kind: "diff"; text: string; parsed: ParsedDiff }
   | { kind: "html"; text: string }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; degraded?: boolean }
   | { kind: "image"; url: string; width: number; height: number; resource?: ImageResource }
   | { kind: "native"; imageCount?: number | null }
   | { kind: "unavailable"; reason: string };

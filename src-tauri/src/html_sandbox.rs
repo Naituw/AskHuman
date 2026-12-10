@@ -19,8 +19,10 @@ pub const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src
     img-src data:; font-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; \
     frame-src 'none'; base-uri 'none'; form-action 'none'";
 
-const MAX_DOC_BYTES: usize = 2_621_440; // 2.5 MiB (2 MiB attachment + wrapper headroom)
-const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// The largest previewable attachment plus headroom for the wrapper the frontend puts around it
+/// (CSP, theme and the annotation runtime add about 22 KiB).
+const MAX_DOC_BYTES: usize = crate::attachment_preview::limits::SOURCE_BYTES + 512 * 1024;
+const MAX_TOTAL_BYTES: usize = 48 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
 
 struct Entry {

@@ -222,4 +222,30 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
 
     wrapper.unmount();
   });
+
+  it("explains why a too-large document shows as source, with the source complete and no mode toggle", async () => {
+    const source = Array.from({ length: 30_000 }, (_, line) => `line ${line}`).join("\n");
+    const { wrapper } = setup({
+      previewFile: ref<FileAttachment>({ path: "/project/big.md", name: "big.md", size: source.length, isImage: false }),
+      previewName: ref("big.md"),
+      panelContent: ref({ kind: "text", text: source, degraded: true }),
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="attachment-degraded-notice"]').text()).toBe(i18n.global.t("popup.preview.degraded"));
+    expect(wrapper.get(".attachment-preview-text").element.textContent).toBe(source);
+    expect(wrapper.find(".attachment-preview-mode").exists()).toBe(false);
+  });
+
+  it("shows ordinary plain text without the degraded notice", async () => {
+    const { wrapper } = setup({
+      previewFile: ref<FileAttachment>({ path: "/project/run.log", name: "run.log", size: 5, isImage: false }),
+      previewName: ref("run.log"),
+      panelContent: ref({ kind: "text", text: "hello" }),
+    });
+    await flushPromises();
+
+    expect(wrapper.get(".attachment-preview-text").text()).toBe("hello");
+    expect(wrapper.find('[data-testid="attachment-degraded-notice"]').exists()).toBe(false);
+  });
 });

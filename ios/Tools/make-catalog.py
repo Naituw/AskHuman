@@ -321,7 +321,7 @@ ZH = {
     "Try again": "重试",
     "Close": "关闭",
     "Not a readable image": "无法读取该图片",
-    "Showing the first 1 MB only.": "仅显示前 1 MB。",
+    "Too large to render. The complete source is shown.": "文件较大，未做渲染，已完整显示源码。",
     "Too large": "文件过大",
     "Too large to download": "文件过大，无法下载",
     # Confirm

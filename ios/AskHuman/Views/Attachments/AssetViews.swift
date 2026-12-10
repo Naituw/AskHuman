@@ -461,14 +461,9 @@ private struct AssetContent: View {
         case .image:
             EmptyView()
         case .markdown:
-            TextFile(url: url) { text in
-                if showRaw {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(text)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                            .padding()
-                    }
+            TextFile(url: url, kind: .markdown) { text, tier in
+                if showRaw || tier == .source {
+                    SourceText(text: text, url: url)
                 } else {
                     ScrollView {
                         WebMarkdownView(text: text, notes: markdownNotes)
@@ -478,14 +473,9 @@ private struct AssetContent: View {
                 }
             }
         case .html:
-            TextFile(url: url) { text in
-                if showRaw {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(text)
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                            .padding()
-                    }
+            TextFile(url: url, kind: .html) { text, tier in
+                if showRaw || tier == .source {
+                    SourceText(text: text, url: url)
                 } else {
                     HtmlAnnotationWorkspaceView(
                         source: text,
@@ -496,16 +486,15 @@ private struct AssetContent: View {
                 }
             }
         case .diff:
-            TextFile(url: url) { text in DiffView(text: text) }
-        case .text:
-            TextFile(url: url) { text in
-                ScrollView([.vertical, .horizontal]) {
-                    Text(text)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding()
+            TextFile(url: url, kind: .diff) { text, tier in
+                if tier == .source {
+                    SourceText(text: text, url: url)
+                } else {
+                    DiffView(text: text)
                 }
             }
+        case .text:
+            TextFile(url: url, kind: .text) { text, _ in SourceText(text: text, url: url) }
         case .other:
             QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
         }
@@ -594,39 +583,39 @@ private struct PictureContent: View {
     }
 }
 
-private let textPreviewLimit = 1_000_000
-
-/// Reads the start of a text file (large logs are cut with a notice).
+/// Reads a text file whole and shows it under the shared `PreviewLimits`: rendered, or as its complete
+/// source when it is too large to render, or in the system viewer when it is too large for either.
+/// A prefix of the file is never shown.
 private struct TextFile<Content: View>: View {
     let url: URL
-    @ViewBuilder let content: (String) -> Content
-    @State private var loaded: (text: String, truncated: Bool)?
+    let kind: PreviewLimits.Kind
+    @ViewBuilder let content: (String, PreviewLimits.Tier) -> Content
+    @State private var loaded: PreviewText.Outcome?
 
     var body: some View {
         Group {
-            if let loaded {
+            switch loaded {
+            case .text(let text, let tier):
                 VStack(spacing: 0) {
-                    if loaded.truncated {
-                        Label("Showing the first 1 MB only.", systemImage: "scissors")
+                    // Plain text is the file itself; only a format that has a renderer can be "too large to render".
+                    if tier == .source, kind != .text {
+                        Label("Too large to render. The complete source is shown.", systemImage: "doc.plaintext")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(8)
+                            .accessibilityIdentifier("asset-degraded-notice")
                     }
-                    content(loaded.text)
+                    content(text, tier)
                 }
-            } else {
+            case .external:
+                QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
+            case nil:
                 ProgressView()
             }
         }
-        .task {
-            let url = url
-            loaded = await Task.detached {
-                guard let handle = try? FileHandle(forReadingFrom: url) else { return ("", false) }
-                defer { try? handle.close() }
-                let data = (try? handle.read(upToCount: textPreviewLimit + 1)) ?? Data()
-                let truncated = data.count > textPreviewLimit
-                return (String(decoding: data.prefix(textPreviewLimit), as: UTF8.self), truncated)
-            }.value
+        .task(id: url) {
+            let url = url, kind = kind
+            loaded = await Task.detached { PreviewText.load(url: url, kind: kind) }.value
         }
     }
 }

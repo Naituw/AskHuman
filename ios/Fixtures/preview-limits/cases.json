@@ -1,0 +1,50 @@
+{
+  "_comment": "Shared contract for attachment preview limits. Rust (src-tauri/src/attachment_preview/limits.rs) and Swift (AHProtocol/PreviewLimits.swift) must both pass every case. A tier is 'rich' (the format's renderer), 'source' (the complete file as plain text) or 'external' (too large for the app). Nothing is ever shown as a truncated prefix.",
+  "limits": {
+    "sourceBytes": 10485760,
+    "sourceLines": 200000,
+    "renderBytes": 2097152,
+    "renderLines": 20000,
+    "diffLineBytes": 16384,
+    "htmlElements": 100000
+  },
+  "decide": [
+    { "name": "text small", "kind": "text", "bytes": 100, "lines": 3, "elements": 0, "longestLine": 0, "tier": "source" },
+    { "name": "text at the byte limit", "kind": "text", "bytes": 10485760, "lines": 1000, "elements": 0, "longestLine": 0, "tier": "source" },
+    { "name": "text over the byte limit", "kind": "text", "bytes": 10485761, "lines": 1000, "elements": 0, "longestLine": 0, "tier": "external" },
+    { "name": "text at the line limit", "kind": "text", "bytes": 5000000, "lines": 200000, "elements": 0, "longestLine": 0, "tier": "source" },
+    { "name": "text over the line limit", "kind": "text", "bytes": 5000000, "lines": 200001, "elements": 0, "longestLine": 0, "tier": "external" },
+    { "name": "markdown small", "kind": "markdown", "bytes": 4096, "lines": 80, "elements": 0, "longestLine": 0, "tier": "rich" },
+    { "name": "markdown at the render byte limit", "kind": "markdown", "bytes": 2097152, "lines": 10, "elements": 0, "longestLine": 0, "tier": "rich" },
+    { "name": "markdown over the render byte limit", "kind": "markdown", "bytes": 2097153, "lines": 10, "elements": 0, "longestLine": 0, "tier": "source" },
+    { "name": "markdown at the render line limit", "kind": "markdown", "bytes": 100000, "lines": 20000, "elements": 0, "longestLine": 0, "tier": "rich" },
+    { "name": "markdown over the render line limit", "kind": "markdown", "bytes": 100000, "lines": 20001, "elements": 0, "longestLine": 0, "tier": "source" },
+    { "name": "markdown over the source line limit", "kind": "markdown", "bytes": 5000000, "lines": 200001, "elements": 0, "longestLine": 0, "tier": "external" },
+    { "name": "markdown over the source byte limit", "kind": "markdown", "bytes": 10485761, "lines": 100, "elements": 0, "longestLine": 0, "tier": "external" },
+    { "name": "diff small", "kind": "diff", "bytes": 4096, "lines": 80, "elements": 0, "longestLine": 120, "tier": "rich" },
+    { "name": "diff at the line byte limit", "kind": "diff", "bytes": 100000, "lines": 80, "elements": 0, "longestLine": 16384, "tier": "rich" },
+    { "name": "diff over the line byte limit", "kind": "diff", "bytes": 100000, "lines": 80, "elements": 0, "longestLine": 16385, "tier": "source" },
+    { "name": "diff over the render byte limit", "kind": "diff", "bytes": 2097153, "lines": 80, "elements": 0, "longestLine": 120, "tier": "source" },
+    { "name": "diff over the render line limit", "kind": "diff", "bytes": 100000, "lines": 20001, "elements": 0, "longestLine": 120, "tier": "source" },
+    { "name": "diff over the source line limit", "kind": "diff", "bytes": 5000000, "lines": 200001, "elements": 0, "longestLine": 120, "tier": "external" },
+    { "name": "html small", "kind": "html", "bytes": 4096, "lines": 80, "elements": 120, "longestLine": 0, "tier": "rich" },
+    { "name": "html at the byte limit", "kind": "html", "bytes": 10485760, "lines": 1, "elements": 100000, "longestLine": 0, "tier": "rich" },
+    { "name": "html over the byte limit", "kind": "html", "bytes": 10485761, "lines": 1, "elements": 10, "longestLine": 0, "tier": "external" },
+    { "name": "html at the element limit", "kind": "html", "bytes": 3000000, "lines": 5000, "elements": 100000, "longestLine": 0, "tier": "rich" },
+    { "name": "html over the element limit", "kind": "html", "bytes": 3000000, "lines": 5000, "elements": 100001, "longestLine": 0, "tier": "source" },
+    { "name": "html ignores the render byte limit", "kind": "html", "bytes": 5000000, "lines": 10, "elements": 100, "longestLine": 0, "tier": "rich" },
+    { "name": "html ignores the line count when rendered", "kind": "html", "bytes": 8000000, "lines": 300000, "elements": 10, "longestLine": 0, "tier": "rich" },
+    { "name": "html over the element and source line limits", "kind": "html", "bytes": 8000000, "lines": 200001, "elements": 100001, "longestLine": 0, "tier": "external" }
+  ],
+  "measure": [
+    { "name": "empty", "text": "", "lines": 0, "elements": 0, "longestLine": 0 },
+    { "name": "one unterminated line", "text": "a", "lines": 1, "elements": 0, "longestLine": 1 },
+    { "name": "trailing newline adds no line", "text": "a\n", "lines": 1, "elements": 0, "longestLine": 1 },
+    { "name": "blank line between", "text": "a\n\nb", "lines": 3, "elements": 0, "longestLine": 1 },
+    { "name": "carriage return is not part of a line", "text": "a\r\nbb\r\n", "lines": 2, "elements": 0, "longestLine": 2 },
+    { "name": "tags", "text": "<p>hi</p>\n<br>", "lines": 2, "elements": 2, "longestLine": 9 },
+    { "name": "only a tag name after the bracket counts", "text": "a<b <!-- <i> --></p> <3", "lines": 1, "elements": 2, "longestLine": 23 },
+    { "name": "uppercase tag", "text": "<A>", "lines": 1, "elements": 1, "longestLine": 3 },
+    { "name": "line length is in utf-8 bytes", "text": "中文\n<é>", "lines": 2, "elements": 0, "longestLine": 6 }
+  ]
+}
