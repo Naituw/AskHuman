@@ -557,7 +557,7 @@ fn unknown_text(id: &str, detail: Option<&str>, lang: Lang) -> String {
     let detail = detail.filter(|detail| !detail.is_empty());
     match lang {
         Lang::Zh => format!(
-            "无法确认任务是否已在 Cursor 里发出。请先在 Cursor 的 Agents 窗口里查看会话 {id}，确认后再决定是否重新创建。{}",
+            "无法确认任务是否已在 Cursor 中发出。请先在 Cursor 的 Agents 窗口中查看会话 {id}，确认后再决定是否重新创建。{}",
             detail.map(|d| format!("（{d}）")).unwrap_or_default()
         ),
         Lang::En => format!(
@@ -591,17 +591,17 @@ pub(crate) fn reject_text(reason: &str, detail: Option<&str>, lang: Lang) -> Str
         ("noAgentsWindow" | "notAgentsWindow", Lang::En) => {
             "Open Cursor's Agents window first, or run the task in the CLI (the Cursor CLI must be installed and enabled).".into()
         }
-        ("multipleAgentsWindows", Lang::Zh) => "检测到多个 Agents 窗口，无法确定目标，请只保留一个再试。".into(),
+        ("multipleAgentsWindows", Lang::Zh) => "检测到多个 Agents 窗口，无法确定目标，请只保留一个后重试。".into(),
         ("multipleAgentsWindows", Lang::En) => {
             "More than one Agents window is open, so there is no single target. Close the others and retry.".into()
         }
         ("projectNotFound", Lang::Zh) => with(
-            "Agents 窗口里没有这个项目。请先在 Cursor 的 Agents 窗口添加该项目，或改用 CLI 运行。",
+            "Agents 窗口中没有该项目。请先在 Cursor 的 Agents 窗口添加该项目，或改用 CLI 运行。",
         ),
         ("projectNotFound", Lang::En) => with(
             "The Agents window does not know this project. Add it in Cursor's Agents window first, or run the task in the CLI.",
         ),
-        ("projectAmbiguous", Lang::Zh) => "Agents 窗口里有多个项目对应同一目录，无法确定目标。".into(),
+        ("projectAmbiguous", Lang::Zh) => "Agents 窗口中有多个项目对应同一目录，无法确定目标。".into(),
         ("projectAmbiguous", Lang::En) => {
             "More than one project in the Agents window points at this directory.".into()
         }

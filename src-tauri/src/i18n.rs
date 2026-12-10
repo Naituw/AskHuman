@@ -344,8 +344,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.missingText" => pick(lang, "todo add is missing the todo text", "todo add 缺少待办内容"),
         "todo.persistFailed" => pick(
             lang,
-            "failed to save todo (could not write ~/.askhuman/state/todos.json — check permissions or agent sandbox write access)",
-            "保存待办失败（无法写入 ~/.askhuman/state/todos.json — 请检查权限或 agent 沙箱写权限）",
+            "failed to save todo (could not write ~/.askhuman/state/todos.json — check permissions or Agent sandbox write access)",
+            "保存待办失败（无法写入 ~/.askhuman/state/todos.json — 请检查权限或 Agent 沙箱写权限）",
         ),
         "todo.unknownSubcommand" => pick(
             lang,
@@ -462,18 +462,18 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "channel.tgActionHint" => pick(
             lang,
             "💬 To add more, just send text messages here. Anything you send after this card (before tapping Submit) will be included.",
-            "💬 需要补充可直接在这里发文字消息。本卡片发出后、点「提交」前你发送的文字都会一并提交。",
+            "💬 需要补充可直接在这里发文字消息。本卡片发出后、点击「提交」前你发送的文字都会一并提交。",
         ),
         // Strict (select-only) hints: free text is ignored, only the buttons count.
         "channel.tgActionHintSelectSingle" => pick(
             lang,
             "👇 Pick one option, then tap Submit.",
-            "👇 请选择一个选项后点「提交」。",
+            "👇 请选择一个选项后点击「提交」。",
         ),
         "channel.tgActionHintSelectMulti" => pick(
             lang,
             "👇 Pick one or more options, then tap Submit.",
-            "👇 请选择一个或多个选项后点「提交」。",
+            "👇 请选择一个或多个选项后点击「提交」。",
         ),
         "channel.tgSelectRequired" => pick(
             lang,
@@ -586,14 +586,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // /status empty state points to lifecycle on the Agent's own settings page.
         "autoChannel.statusEmpty" => pick(
             lang,
-            "No working or idle agents right now.\n(Agent status relies on Lifecycle Tracking; check the relevant Agent's page under Settings → Agents.)",
-            "当前没有工作中或空闲的 agent。\n（Agent 状态依赖生命周期追踪；请在 设置 → Agents 的对应 Agent 页面中检查。）",
+            "No working or idle Agents right now.\n(Agent status relies on Lifecycle Tracking; check the relevant Agent's page under Settings → Agents.)",
+            "当前没有工作中或空闲的 Agent。\n（Agent 状态依赖生命周期追踪；请在「设置 → Agents」中对应的 Agent 页面检查。）",
         ),
         // /status <编号> 详情：未找到该编号。`{p}` 为渠道命令前缀（Slack 用 `!`，其余 `/`）。
         "autoChannel.statusDetailNotFound" => pick(
             lang,
-            "No agent numbered {id}. Send {p}status to see the list.",
-            "没有编号 {id} 的 agent。发送 {p}status 查看列表。",
+            "No Agent numbered {id}. Send {p}status to see the list.",
+            "没有编号 {id} 的 Agent。发送 {p}status 查看列表。",
         ),
         // /status <编号> 详情：解析不到当前活动。
         "autoChannel.statusNoActivity" => pick(lang, "(no activity yet)", "（暂无可解析的活动）"),
@@ -611,32 +611,32 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // 用法提示（编号缺省 / 非数字时）。
         "autoChannel.msgUsage" => pick(
             lang,
-            "Usage: {p}msg <n> <text> — queue a message for agent n (delivered at its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
-            "用法：{p}msg <编号> <内容> — 给该 agent 排队一条插话（其下一次工具调用时送达）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
+            "Usage: {p}msg <n> <text> — queue a message for Agent n (delivered at its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
+            "用法：{p}msg <编号> <内容> — 给该 Agent 排队一条插话（其下一次工具调用时送达）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
         ),
         // 追加成功回执（{n} = 当前待送达条数）。
         "autoChannel.msgQueued" => pick(
             lang,
-            "Queued — {n} message(s) pending delivery to this agent.",
-            "已排队，该 agent 共 {n} 条待送达。",
+            "Queued — {n} message(s) pending delivery to this Agent.",
+            "已排队，该 Agent 共 {n} 条待送达。",
         ),
         // 追加时恰有 hook 挂起等待 → 立即送达（待送达清零）。
         "autoChannel.msgDeliveredNow" => pick(
             lang,
-            "Delivered — the agent was waiting and received it immediately.",
-            "已送达 — 该 agent 正在等待，消息已立即转交。",
+            "Delivered — the Agent was waiting and received it immediately.",
+            "已送达 — 该 Agent 正在等待，消息已立即转交。",
         ),
         // /msg <编号> 回显头（{n} = 条数；正文换行接在后面）。
         "autoChannel.msgEchoHeader" => pick(
             lang,
-            "Pending for this agent ({n}):",
-            "该 agent 待送达插话（{n} 条）：",
+            "Pending for this Agent ({n}):",
+            "该 Agent 待送达插话（{n} 条）：",
         ),
         // 无待送达（回显 / 撤回时）。
         "autoChannel.msgNone" => pick(
             lang,
-            "No pending message for this agent.",
-            "该 agent 暂无待送达插话。",
+            "No pending message for this Agent.",
+            "该 Agent 暂无待送达插话。",
         ),
         // 撤回成功。
         "autoChannel.msgCleared" => pick(
@@ -647,7 +647,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // 排队插话被 agent 真正消费（下一次工具调用）后回推来源渠道的「已阅读」回执（{id}=编号）。
         "autoChannel.msgReadReceipt" => pick(
             lang,
-            "✅ Your message to [{id}] was read by the agent.",
+            "✅ Your message to [{id}] was read by the Agent.",
             "✅ 你发给 [{id}] 的插话已被 Agent 阅读。",
         ),
         // —— `/msg` 一次性消息输入卡（spec im-msg-compose-card）。——
@@ -672,7 +672,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "msgCard.inputLabel" => pick(lang, "Message", "消息"),
         "msgCard.inputPlaceholder" => pick(
             lang,
-            "Enter the message to send to the agent (up to 3000 characters)",
+            "Enter the message to send to the Agent (up to 3000 characters)",
             "输入要发送给 Agent 的消息（最多 3000 字）",
         ),
         "msgCard.send" => pick(lang, "Send", "发送"),
@@ -696,14 +696,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // grok 不支持插话（无可靠传话通道，spec agent-interject D1）。
         "autoChannel.msgGrokUnsupported" => pick(
             lang,
-            "This agent (Grok) does not support interjection.",
-            "该 agent（Grok）不支持插话。",
+            "This Agent (Grok) does not support interjection.",
+            "该 Agent（Grok）不支持插话。",
         ),
         // 会话已结束：无处送达。
         "autoChannel.msgEnded" => pick(
             lang,
-            "This agent session has ended; nothing to deliver to.",
-            "该 agent 会话已结束，无法插话。",
+            "This Agent session has ended; nothing to deliver to.",
+            "该 Agent 会话已结束，无法插话。",
         ),
 
         // —— Dynamic guidance / /help (spec im-help-rich-text). ——
@@ -724,7 +724,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpGroupChannel" => pick(lang, "Channel and help", "渠道与帮助"),
         "autoChannel.helpDescStatus" => pick(
             lang,
-            "List agents; add a number to view current activity",
+            "List Agents; add a number to view current activity",
             "列出 Agent；指定编号查看当前活动",
         ),
         "autoChannel.helpDescNew" => pick(
@@ -740,22 +740,22 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpPhraseFork" => pick(lang, "fork", "分叉会话"),
         "autoChannel.helpDescWatch" => pick(
             lang,
-            "Follow an agent with a live status card",
+            "Follow an Agent with a live status card",
             "关注 Agent 的实时状态",
         ),
         "autoChannel.helpDescUnwatch" => pick(
             lang,
-            "Stop following one or all agents",
+            "Stop following one or all Agents",
             "取消一个或全部关注",
         ),
         "autoChannel.helpDescMsg" => pick(
             lang,
-            "Queue a message for the agent's next tool call",
+            "Queue a message for the Agent's next tool call",
             "排队插话，下次工具调用时送达",
         ),
         "autoChannel.helpDescMsgClear" => pick(
             lang,
-            "Discard the agent's queued message",
+            "Discard the Agent's queued message",
             "撤回该 Agent 待送达的插话",
         ),
         "autoChannel.helpDescYolo" => pick(
@@ -806,7 +806,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpDescHere" => pick(
             lang,
             "Route future questions to this channel",
-            "把后续提问切到此渠道",
+            "将后续提问切换到此渠道",
         ),
         "autoChannel.helpDescHelp" => pick(lang, "Show this help", "显示这份帮助"),
         "autoChannel.helpPhraseStatus" => pick(lang, "status", "状态"),
@@ -832,7 +832,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpAnswering" => pick(
             lang,
             "There is a question waiting: choose options or type in the card, then tap Submit. You can also send images/files to attach them to your answer.",
-            "当前有待回答的提问：在卡片中选择或输入后点「提交」；也可直接发送图片/文件补充到你的回答。",
+            "当前有待回答的提问：在卡片中选择或输入后点击「提交」；也可直接发送图片/文件补充到你的回答。",
         ),
         // 无在途提问时。
         "autoChannel.helpNoQuestion" => pick(lang, "No question is in progress right now.", "当前暂无进行中的提问。"),
@@ -840,24 +840,24 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.helpSwitchHint" => pick(
             lang,
             "Tip: send any text to route questions to this channel.",
-            "提示：发送任意文字即可把提问切到此渠道接收。",
+            "提示：发送任意文字即可将提问切换到此渠道接收。",
         ),
 
         // —— 作答内容被接受的即时确认（spec R2）：仅内容确实被接受进答案时由渠道会话发送。 ——
         "autoChannel.ackImageCard" => pick(
             lang,
             "✅ Got it — this image will be attached to your answer. Tap Submit on the card to finish.",
-            "✅ 已收到，将把该图片加入你的回答；请在卡片点「提交」完成。",
+            "✅ 已收到，将把该图片加入你的回答；请在卡片上点击「提交」完成。",
         ),
         "autoChannel.ackFileCard" => pick(
             lang,
             "✅ Got it — this file will be attached to your answer. Tap Submit on the card to finish.",
-            "✅ 已收到，将把该文件加入你的回答；请在卡片点「提交」完成。",
+            "✅ 已收到，将把该文件加入你的回答；请在卡片上点击「提交」完成。",
         ),
         "autoChannel.ackTextCard" => pick(
             lang,
             "✅ Got it — this text will be added to your answer. Tap Submit on the card to finish.",
-            "✅ 已收到，将把该内容加入你的回答；请在卡片点「提交」完成。",
+            "✅ 已收到，将把该内容加入你的回答；请在卡片上点击「提交」完成。",
         ),
         "autoChannel.ackImageFallback" => pick(
             lang,
@@ -901,27 +901,27 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "watch.pickHint" => pick(
             lang,
             "Send {p}watch <n> to follow one with a live status card.",
-            "发送 {p}watch <编号> 即可用一张实时状态卡关注该 agent。",
+            "发送 {p}watch <编号> 即可用一张实时状态卡关注该 Agent。",
         ),
         "watch.pickHintWorkingOnly" => pick(
             lang,
-            "Send {p}watch <n> to follow a working agent with a live status card.",
+            "Send {p}watch <n> to follow a working Agent with a live status card.",
             "发送 {p}watch <编号> 可关注一个工作中的 Agent，获取实时状态卡片。",
         ),
         "watch.listTitle" => pick(lang, "Watching:", "正在关注："),
         // /unwatch：确认与提示。
         "watch.unwatchDone" => pick(lang, "Stopped watching [{id}].", "已取消关注 [{id}]。"),
         "watch.unwatchAllDone" => pick(lang, "Stopped watching all ({n}).", "已取消全部关注（{n} 个）。"),
-        "watch.unwatchNone" => pick(lang, "Not watching any agent.", "当前没有关注任何 agent。"),
+        "watch.unwatchNone" => pick(lang, "Not watching any Agent.", "当前没有关注任何 Agent。"),
         "watch.unwatchWhich" => pick(
             lang,
-            "Watching more than one agent — send {p}unwatch <n> to pick one, or {p}unwatch all:",
-            "正在关注多个 agent，请用 {p}unwatch <编号> 指定，或 {p}unwatch all 全部取消：",
+            "Watching more than one Agent — send {p}unwatch <n> to pick one, or {p}unwatch all:",
+            "正在关注多个 Agent，请用 {p}unwatch <编号> 指定，或 {p}unwatch all 全部取消：",
         ),
         "watch.notWatching" => pick(
             lang,
-            "Not watching agent [{id}]. Send {p}watch to list current watches.",
-            "没有关注编号为 {id} 的 agent。发送 {p}watch 查看当前关注。",
+            "Not watching Agent [{id}]. Send {p}watch to list current watches.",
+            "没有关注编号为 {id} 的 Agent。发送 {p}watch 查看当前关注。",
         ),
         // 发卡失败（飞书配置/网络问题）。
         "watch.sendFailed" => pick(lang, "Failed to send the watch card: {e}", "发送关注卡片失败：{e}"),
@@ -973,15 +973,15 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // 卡片标题（按命令种类）。
         "select.titleWatch" => pick(
             lang,
-            "Pick an agent to watch (one tap starts):",
-            "选择要实时关注的 Agent（点一下即开始）：",
+            "Pick an Agent to watch (one tap starts):",
+            "选择要实时关注的 Agent（点击即开始）：",
         ),
-        "select.titleStatus" => pick(lang, "Pick an agent to view:", "选择要查看的 Agent："),
-        "select.titleUnwatch" => pick(lang, "Pick an agent to unwatch:", "选择要取消关注的 Agent："),
+        "select.titleStatus" => pick(lang, "Pick an Agent to view:", "选择要查看的 Agent："),
+        "select.titleUnwatch" => pick(lang, "Pick an Agent to unwatch:", "选择要取消关注的 Agent："),
         // `/msg` 无编号选择卡标题（发送插话；仅列工作中·非 grok）。
         "select.titleMsg" => pick(
             lang,
-            "Pick an agent to message:",
+            "Pick an Agent to message:",
             "选择要发送消息的 Agent：",
         ),
         // 每行触发按钮文案（按动作种类）。
@@ -999,17 +999,17 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "select.btnTodoRmEntry" => pick(lang, "Delete", "删除"),
         "select.titleDiff" => pick(
             lang,
-            "Pick an agent for unstaged diff:",
+            "Pick an Agent for unstaged diff:",
             "选择要查看未暂存 diff 的 Agent：",
         ),
         "select.titleStage" => pick(
             lang,
-            "Pick an agent to stage changes:",
+            "Pick an Agent to stage changes:",
             "选择要暂存改动的 Agent：",
         ),
         "select.titleTranscript" => pick(
             lang,
-            "Pick an agent for full transcript:",
+            "Pick an Agent for full transcript:",
             "选择要导出完整会话的 Agent：",
         ),
         // —— /todo · /todo-rm（spec todo-whats-next D8）——
@@ -1026,7 +1026,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "select.titleTodoRmEntries" => pick(
             lang,
             "Todos of \"{project}\" (tap Delete to remove):",
-            "「{project}」的待办（点删除即移除）：",
+            "「{project}」的待办（点击「删除」即移除）：",
         ),
         "select.todoRmAllDoneCard" => pick(
             lang,
@@ -1038,7 +1038,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "select.titleYolo" => pick(
             lang,
             "Sessions with YOLO mode on (tap to end YOLO mode):",
-            "开启 YOLO 模式的会话（点关闭即结束 YOLO）：",
+            "开启 YOLO 模式的会话（点击「关闭」即结束 YOLO）：",
         ),
         "select.btnYoloOff" => pick(lang, "Turn off", "关闭"),
         "select.yoloNone" => pick(
@@ -1071,7 +1071,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "select.titleTodoAutoEntries" => pick(
             lang,
             "Todos of \"{project}\" (tap Toggle to switch auto-run; ⚡ = auto):",
-            "「{project}」的待办（点切换开/关自动执行；⚡＝已自动）：",
+            "「{project}」的待办（点击「切换」开启或关闭自动执行；⚡＝已自动）：",
         ),
         "select.todoAutoEmptyCard" => pick(
             lang,
@@ -1130,7 +1130,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todoIm.noAgents" => pick(
             lang,
-            "No live agent sessions; cannot locate a project. Todos can still be managed via the popup, tray window, or `AskHuman todo`.",
+            "No live Agent sessions; cannot locate a project. Todos can still be managed via the popup, tray window, or `AskHuman todo`.",
             "当前没有存活的 Agent 会话，无法定位项目。仍可在弹窗、托盘待办窗口或 `AskHuman todo` 命令中管理待办。",
         ),
         "todoIm.noProjects" => pick(
@@ -1152,12 +1152,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todoIm.addFailed" => pick(lang, "Failed to add the todo.", "新增待办失败。"),
         "todoIm.notFound" => pick(
             lang,
-            "No agent with number {n}. Send {p}status to list.",
-            "没有编号为 {n} 的 agent。发送 {p}status 查看列表。",
+            "No Agent with number {n}. Send {p}status to list.",
+            "没有编号为 {n} 的 Agent。发送 {p}status 查看列表。",
         ),
         "todoIm.noProject" => pick(
             lang,
-            "That agent has no working directory; cannot locate its project.",
+            "That Agent has no working directory; cannot locate its project.",
             "该 Agent 没有工作目录，无法定位项目。",
         ),
         "todoIm.rmEmpty" => pick(
@@ -1214,10 +1214,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // —— /diff · /stage · /transcript 文本 ——
         "export.notFound" => pick(
             lang,
-            "No agent with number {n}. Send {p}status to list.",
-            "没有编号为 {n} 的 agent。发送 {p}status 查看列表。",
+            "No Agent with number {n}. Send {p}status to list.",
+            "没有编号为 {n} 的 Agent。发送 {p}status 查看列表。",
         ),
-        "export.noCwd" => pick(lang, "This agent has no working directory.", "该 agent 没有工作目录。"),
+        "export.noCwd" => pick(lang, "This Agent has no working directory.", "该 Agent 没有工作目录。"),
         "export.notGit" => pick(
             lang,
             "Not a git repository (no .git above {path}).",
@@ -1236,8 +1236,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "export.noTranscript" => pick(
             lang,
-            "Could not find transcript for this agent session.",
-            "找不到该 agent 会话的 transcript 文件。",
+            "Could not find transcript for this Agent session.",
+            "找不到该 Agent 会话的会话记录文件。",
         ),
         "export.sendFailed" => pick(lang, "Failed to send file: {err}", "发送文件失败：{err}"),
         // 选项超上限截断说明（{n} = 实际展示数）。
@@ -1320,15 +1320,15 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "preview.diffReadFailed" => pick(lang, "Could not read this attachment. Check whether the original file is still available.", "无法读取此附件，请检查原始文件是否仍然可用。"),
         "preview.diffPlain" => pick(lang, "Content without a supported, complete unified diff hunk is shown as plain text; no line numbers are inferred for it.", "不属于受支持的完整 unified diff 变更块的内容按原文展示，不推测行号。"),
         "cmd.invalidAttachmentIndex" => pick(lang, "Invalid attachment index", "无效的附件索引"),
-        "cmd.readFileFailed" => pick(lang, "Failed to read file: {e}", "读取文件失败: {e}"),
+        "cmd.readFileFailed" => pick(lang, "Failed to read file: {e}", "读取文件失败：{e}"),
         "cmd.fileIconUnsupported" => pick(
             lang,
             "Getting a file icon is not supported on this platform",
             "当前平台不支持获取文件图标",
         ),
-        "cmd.openFailed" => pick(lang, "Failed to open: {e}", "打开失败: {e}"),
-        "cmd.locateExeFailed" => pick(lang, "Failed to locate the program path: {e}", "无法定位程序路径: {e}"),
-        "cmd.testPopupFailed" => pick(lang, "Failed to launch the test popup: {e}", "启动测试弹窗失败: {e}"),
+        "cmd.openFailed" => pick(lang, "Failed to open: {e}", "打开失败：{e}"),
+        "cmd.locateExeFailed" => pick(lang, "Failed to locate the program path: {e}", "无法定位程序路径：{e}"),
+        "cmd.testPopupFailed" => pick(lang, "Failed to open the test window: {e}", "弹出测试窗口失败：{e}"),
         "cmd.hookInstalled" => pick(lang, "Cursor Hook installed", "已安装 Cursor Hook"),
         "cmd.hookRemoved" => pick(lang, "Cursor Hook removed", "已移除 Cursor Hook"),
         "cmd.ruleInstalled" => pick(lang, "Rule written", "已写入规则文件"),
@@ -1350,7 +1350,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "cmd.skillInstalled" => pick(lang, "Skill written", "已写入 skill 文件"),
         "cmd.skillRemoved" => pick(lang, "Skill removed", "已移除 skill 文件"),
-        "cmd.unknownAgent" => pick(lang, "Unknown agent", "未知的 Agent"),
+        "cmd.unknownAgent" => pick(lang, "Unknown Agent", "未知的 Agent"),
         "cmd.unknownMode" => pick(lang, "Unknown mode", "未知的模式"),
         "cmd.unknownArtifact" => pick(lang, "Unknown artifact", "未知的产物"),
         "cmd.lifecycleInstalled" => pick(lang, "Lifecycle tracking enabled", "已开启生命周期追踪"),
@@ -1395,7 +1395,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "cmd.iosProbeNoEcho" => pick(
             lang,
             "Connected via {via}, but a test message did not come back: check the broker's access rules for topics under ah/<username>/.",
-            "已通过 {via} 连上，但测试消息没有回来：请检查 Broker 的访问规则是否放行了 ah/<用户名>/ 下的话题。",
+            "已通过 {via} 连接，但未收到测试消息的回传：请检查 Broker 的访问规则是否放行 ah/<用户名>/ 下的话题。",
         ),
         "cmd.iosProbeTimedOut" => pick(
             lang,
@@ -1410,12 +1410,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "cmd.iosProbeFailed" => pick(
             lang,
             "The test could not run: {reason}.",
-            "测试没能进行：{reason}。",
+            "测试未能进行：{reason}。",
         ),
         "cmd.iosIsolationLeak" => pick(
             lang,
             "The broker let this account publish to and read from a topic outside its own (ah/<username>/…). Anyone with an account on this broker could read or disturb other accounts' topics; message contents stay end-to-end encrypted. Limit each account to ah/<username>/# in the broker's access rules.",
-            "Broker 放行了这个账号在自己话题（ah/<用户名>/…）之外的发布和订阅。这个 Broker 上的任何账号都能读取或干扰其他账号的话题；消息内容仍然是端到端加密的。请在 Broker 的访问规则里把每个账号限制在 ah/<用户名>/# 之内。",
+            "Broker 允许该账号在其自有话题（ah/<用户名>/…）之外发布和订阅。该 Broker 上的任何账号都可能读取或干扰其他账号的话题；消息内容仍为端到端加密。请在 Broker 的访问规则中将每个账号限制在 ah/<用户名>/# 之内。",
         ),
         "cmd.iosRelayOk" => pick(
             lang,
@@ -1430,7 +1430,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "cmd.iosRelayNoApns" => pick(
             lang,
             "The broker works and the relay answered in {ms} ms, but the relay has no APNs key configured, so it cannot send pushes.",
-            "Broker 正常，中继也在 {ms} ms 内响应，但中继没有配置 APNs 密钥，无法发送推送。",
+            "Broker 正常，中继也在 {ms} ms 内响应，但中继未配置 APNs 密钥，无法发送推送。",
         ),
         "cmd.iosRelayFailed" => pick(
             lang,
@@ -1583,7 +1583,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.agentNoLongerWorking" => pick(
             lang,
             "This Agent is no longer working or available. No message was sent.",
-            "这个 Agent 已不在工作中或暂时不可用，未发送消息。",
+            "该 Agent 已不在工作中或暂时不可用，未发送消息。",
         ),
         "tray.agentFocusTerminal" => pick(lang, "Focus Terminal", "聚焦终端"),
         "tray.rexRemoteControlRequired" => pick(

@@ -300,7 +300,7 @@ impl ProtectionIssue {
                 "An enabled Cursor profile has outdated rules or hooks; update it in Settings -> Agents"
             }
             (Self::RestoreFailed, Lang::Zh) => {
-                "未能还原某个 Cursor 窗口里的后台完成续跑拦截；请重新加载受影响的窗口或关闭 Cursor"
+                "未能还原某个 Cursor 窗口中的后台完成续跑拦截；请重新加载受影响的窗口或关闭 Cursor"
             }
             (Self::RestoreFailed, Lang::En) => {
                 "Could not restore a Cursor completion adapter; reload the affected window or close Cursor"

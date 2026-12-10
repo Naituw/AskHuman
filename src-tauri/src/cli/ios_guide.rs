@@ -341,9 +341,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 `AskHuman channel test ios` 的结果或手机上的现象 → 可能的原因 → 做法：
 
 - 「Broker 拒绝了凭据」：用户名或密码不对。EMQX：要用部署里「客户端认证」添加的那一对，不是 EMQX 账号的登录信息；flespi：用户名是 token 的编号（只有数字），密码是完整的 token，token 过期或被删除也会被拒；用户名只能含字母和数字。用户名可以对照控制台核对；密码对不上（或无法确认）时，在控制台里重设一个新密码，再用 `--password-stdin` 保存同一个。
-- 「测试消息没有回来」：已登录，但访问规则拦下了测试消息。检查这个账号是否被允许发布和订阅 `ah/<用户名>/#`：EMQX 在「用户名」标签下，flespi 看 token 的 ACL 主题，Mosquitto 看 ACL 文件。
+- 「未收到测试消息的回传」：已登录，但访问规则拦下了测试消息。检查这个账号是否被允许发布和订阅 `ah/<用户名>/#`：EMQX 在「用户名」标签下，flespi 看 token 的 ACL 主题，Mosquitto 看 ACL 文件。
 - 「超时」：主机或端口不对（EMQX 用部署概览里的「连接地址」和 8883；flespi 是 `mqtt.flespi.io`、8883、WSS 443）；证书不是公共 CA 签发的（自签不被接受）；EMQX 部署可能已经停止（免费额度用完，或连续 30 天没有活跃客户端，要到控制台手动启动）；flespi 在大陆偶尔超时，先再试一次。
-- 警告「Broker 放行了这个账号在自己话题…之外的发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
+- 警告「Broker 允许该账号在其自有话题…之外发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
 - 配对码过期（5 分钟有效）：重新运行第 3 步的第 1 行。
 - 手机上提示「这个配对码所属的 Broker 账号与你已配对的 Mac 不同」：这部手机已经配对过另一台 Mac，用的是另一个 Broker 账号，一部手机一次只能用一个。按第 1 步里「这部手机已经配对过另一台 Mac」的做法，导入那台 Mac 的连接串（会替换这台 Mac 上的 Broker 设置），再重新配对。不要让用户在手机上「忘记所有配对」：那会断开所有已配对的 Mac，要不要这样只由用户决定。
 - 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用设置里的二维码扫码。
@@ -1651,13 +1651,13 @@ mod tests {
             ),
             (
                 "cmd.iosProbeNoEcho",
-                &["测试消息没有回来"],
+                &["未收到测试消息的回传"],
                 &["a test message did not come back"],
             ),
             ("cmd.iosProbeTimedOut", &["超时"], &["Timed out"]),
             (
                 "cmd.iosIsolationLeak",
-                &["Broker 放行了这个账号在自己话题", "之外的发布和订阅"],
+                &["Broker 允许该账号在其自有话题", "之外发布和订阅"],
                 &["The broker let this account publish to and read from a topic outside its own"],
             ),
         ];
@@ -1739,7 +1739,7 @@ mod tests {
         assert!(zh.contains("配置指南") && !zh.contains("setup guide"));
         assert!(en.contains("setup guide") && !en.contains("配置指南"));
         // Troubleshooting keys off the messages `channel test ios` prints in the same language.
-        assert!(zh.contains("Broker 拒绝了凭据") && zh.contains("测试消息没有回来"));
+        assert!(zh.contains("Broker 拒绝了凭据") && zh.contains("未收到测试消息的回传"));
         assert!(
             en.contains("The broker rejected the credentials")
                 && en.contains("a test message did not come back")
