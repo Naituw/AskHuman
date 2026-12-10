@@ -1168,8 +1168,8 @@ fn build_specs(
         nodes.push(Node::item(
             "st.handoff_failed",
             match lang {
-                Lang::Zh => "自动换新失败，请手动启动守护进程",
-                Lang::En => "Automatic restart failed; start the daemon manually",
+                Lang::Zh => "自动重启失败，请手动启动后台服务",
+                Lang::En => "Automatic restart failed; start the background service manually",
             }
             .to_string(),
             false,
@@ -3562,11 +3562,11 @@ mod tests {
         };
         assert_eq!(
             pending_update_text(true, &data, Lang::En),
-            "↑ v1.2.0 installed — waiting for daemon to restart…"
+            "↑ v1.2.0 installed — waiting for the background service to restart…"
         );
         assert_eq!(
             pending_update_text(false, &data, Lang::En),
-            "↑ v1.2.0 installed — updated daemon starts on next use"
+            "↑ v1.2.0 installed — the updated background service starts on next use"
         );
 
         let restarting = TrayData {
@@ -3575,7 +3575,7 @@ mod tests {
         };
         assert_eq!(
             pending_update_text(true, &restarting, Lang::Zh),
-            "↑ v1.2.0 已安装 — daemon 正在重启…"
+            "↑ v1.2.0 已安装 — 后台服务正在重启…"
         );
     }
 

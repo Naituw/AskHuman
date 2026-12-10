@@ -1546,18 +1546,18 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "tray.updatePendingRestarting" => pick(
             lang,
-            "↑ {v} installed — restarting daemon…",
-            "↑ {v} 已安装 — daemon 正在重启…",
+            "↑ {v} installed — restarting the background service…",
+            "↑ {v} 已安装 — 后台服务正在重启…",
         ),
         "tray.updatePendingSwitching" => pick(
             lang,
-            "↑ {v} installed — waiting for daemon to restart…",
-            "↑ {v} 已安装 — 正在等待 daemon 重启…",
+            "↑ {v} installed — waiting for the background service to restart…",
+            "↑ {v} 已安装 — 正在等待后台服务重启…",
         ),
         "tray.updatePendingNextStart" => pick(
             lang,
-            "↑ {v} installed — updated daemon starts on next use",
-            "↑ {v} 已安装 — 下次使用时启动新版 daemon",
+            "↑ {v} installed — the updated background service starts on next use",
+            "↑ {v} 已安装 — 下次使用时启动新版后台服务",
         ),
         // 操作区。
         "tray.openSetup" => pick(lang, "Setup Guide…", "设置向导…"),
@@ -1673,14 +1673,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "⚠ Menu Bar App restart failed: {e}",
             "⚠ 菜单栏应用重启失败：{e}",
         ),
-        "tray.startDaemon" => pick(lang, "Start Daemon", "启动 daemon"),
-        "tray.restartDaemon" => pick(lang, "Restart Daemon", "重启 daemon"),
-        "tray.stopDaemon" => pick(lang, "Stop Daemon", "停止 daemon"),
+        "tray.startDaemon" => pick(lang, "Start Background Service", "启动后台服务"),
+        "tray.restartDaemon" => pick(lang, "Restart Background Service", "重启后台服务"),
+        "tray.stopDaemon" => pick(lang, "Stop Background Service", "停止后台服务"),
         // 有「工作中」agent 时隐藏「停止」项（停了也会被 hook/下次 ask 立即拉起），代以本行灰色说明。
         "tray.stopDaemonBlocked" => pick(
             lang,
-            "An agent is working — Daemon stays active",
-            "有 Agent 工作中，Daemon 将保持激活",
+            "An Agent is working — the background service stays active",
+            "有 Agent 工作中，后台服务将保持运行",
         ),
         "tray.quit" => pick(lang, "Quit Menu Bar Icon", "退出菜单栏图标"),
         // tooltip 概要。
