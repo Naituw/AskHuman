@@ -844,6 +844,7 @@ function markdownContextMenu(event: MouseEvent) {
       @click="onBodyClick"
       @markdown-content-updated="onBodyContentUpdated"
     >
+      <p v-if="previewContent?.kind === 'text' && previewContent.degraded" class="attachment-preview-notice" data-testid="attachment-degraded-notice">{{ t('popup.preview.degraded') }}</p>
       <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
       <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" class="attachment-preview-markdown" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" />
       <template v-else-if="previewContent?.kind === 'diff'">

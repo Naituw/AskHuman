@@ -24,6 +24,10 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 - Production push relay (`askhuman-relay`) enforces per-instance concurrency 8 and 256 MB reserved quota (16 concurrent slots); never expose `Environment`/`Variables` or call `GetFunctionAddress`, and never set quota to 128 MB.
 - Cross-language wire fixtures live in `ios/Fixtures/wire-v1/`, `ios/Fixtures/multiplex-v1/`, and `todo-sync-helper/Fixtures/rpc-v1/`; update fixtures before changing wire types and run both Rust and Swift tests.
 
+## Attachment preview
+- One limit table serves every surface (Mac popup and history, Mac interconnect, iOS): `src-tauri/src/attachment_preview/limits.rs` and `ios/Packages/AskHumanKit/Sources/AHProtocol/PreviewLimits.swift`, both pinned by `ios/Fixtures/preview-limits/cases.json`. Change the fixture first, then both implementations; `SOURCE_BYTES` must equal the wire `MAX_ASSET_BYTES`, so a file that can be delivered can always be viewed.
+- A previewable file is shown rendered, or as its complete source when it is too large to render, or handed to the system viewer. It is never shown as a truncated prefix.
+
 ## Common verification commands
 - Frontend & script lints/tests: `pnpm run typecheck && pnpm test`
 - Rust tests & clippy: `cargo test --manifest-path src-tauri/Cargo.toml` / `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`

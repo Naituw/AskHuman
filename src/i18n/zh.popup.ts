@@ -228,7 +228,8 @@ export default {
       raw: "查看原文", rendered: "查看预览", back: "返回", more: "更多操作", fit: "适应", zoomIn: "放大", zoomOut: "缩小",
       reveal: { mac: "在访达中显示", windows: "在资源管理器中显示", linux: "在文件管理器中显示" },
       unsupported: "暂不支持预览此文件", encoding: "无法可靠识别文本编码", readFailed: "无法读取附件", missing: "文件已不存在", limit: "附件超出预览资源上限，请使用默认应用打开", imageFailed: "无法显示此图片", actionFailed: "文件管理器未能定位附件，请重试或使用打开",
-      diffPlain: "部分内容无法解析，已保留原文" },
+      diffPlain: "部分内容无法解析，已保留原文",
+      degraded: "文件较大，未做渲染，已完整显示源码" },
     find: {
       scope: "查找范围", question: "提问", attachment: "当前附件", attachmentPlaceholder: "查找附件内容",
       attachmentShortcut: "查找当前附件内容（⌘F / Ctrl+F）",

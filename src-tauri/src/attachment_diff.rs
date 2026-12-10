@@ -4,9 +4,11 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_LINES: usize = 20_000;
-const MAX_LINE_BYTES: usize = 16_384;
+use crate::attachment_preview::limits;
+
+const MAX_BYTES: usize = limits::RENDER_BYTES;
+const MAX_LINES: usize = limits::RENDER_LINES;
+const MAX_LINE_BYTES: usize = limits::DIFF_LINE_BYTES;
 
 pub fn supports(path: &str) -> bool {
     Path::new(path)

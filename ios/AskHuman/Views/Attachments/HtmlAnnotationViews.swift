@@ -689,9 +689,12 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         }
 
         let dark = colorScheme == .dark
-        let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p"):\(source.hashValue):\(source.utf8.count)"
-        if coord.loadedKey != key {
+        // The document is compared by value rather than hashed: documents run to megabytes and this runs on every update, while
+        // comparing the very string that was loaded costs nothing.
+        let key = "\(dark ? "d" : "l"):\(enableAnnotator ? "a" : "p")"
+        if coord.loadedKey != key || coord.loadedSource != source {
             coord.loadedKey = key
+            coord.loadedSource = source
             coord.isReady = false
             view.hasTextSelection = false
             let nonce = UUID().uuidString
@@ -750,11 +753,12 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         <style data-ah-sandbox-theme>\(css)</style>
         <script data-ah-sandbox-theme>if(document.documentElement)document.documentElement.setAttribute("data-theme","\(theme)");</script>\(annotatorTag)
         """
-        if let range = source.range(of: #"<head\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
-            return String(source[..<range.upperBound]) + "\n" + inject + "\n" + String(source[range.upperBound...])
+        // A byte scan with the meaning of /<head\b[^>]*>/i: a regular-expression search costs ~175 ms per scan on a 10 MiB document.
+        if let end = HtmlOpenTag.end(of: "head", in: source) {
+            return String(source[..<end]) + "\n" + inject + "\n" + String(source[end...])
         }
-        if let range = source.range(of: #"<html\b[^>]*>"#, options: [.regularExpression, .caseInsensitive]) {
-            return String(source[..<range.upperBound]) + "\n<head>\n" + inject + "\n</head>\n" + String(source[range.upperBound...])
+        if let end = HtmlOpenTag.end(of: "html", in: source) {
+            return String(source[..<end]) + "\n<head>\n" + inject + "\n</head>\n" + String(source[end...])
         }
         return "<!doctype html>\n<html data-theme=\"\(theme)\">\n<head>\n\(inject)\n</head>\n<body>\n\(source)\n</body>\n</html>"
     }
@@ -775,6 +779,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         var onEvent: (HtmlSandboxEvent) -> Void
         weak var webView: AnnotatableHtmlWKWebView?
         var loadedKey: String?
+        var loadedSource: String?
         var nonce: String = ""
         var isReady = false
         var pendingTool: HtmlAnnotationTool = .browse

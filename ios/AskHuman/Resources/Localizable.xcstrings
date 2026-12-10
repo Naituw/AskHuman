@@ -6017,16 +6017,6 @@
         }
       }
     },
-    "Showing the first 1 MB only." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅显示前 1 MB。"
-          }
-        }
-      }
-    },
     "Skills" : {
       "localizations" : {
         "en" : {
@@ -7615,6 +7605,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件过大，无法下载"
+          }
+        }
+      }
+    },
+    "Too large to render. The complete source is shown." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件较大，未做渲染，已完整显示源码。"
           }
         }
       }

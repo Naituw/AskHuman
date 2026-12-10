@@ -178,7 +178,7 @@ mod tests {
         let source = dir.path().join("large.md");
         std::fs::write(
             &source,
-            vec![b'x'; crate::attachment_preview::TEXT_BYTES + 1],
+            vec![b'x'; crate::attachment_preview::limits::RENDER_BYTES + 1],
         )
         .unwrap();
         assert_eq!(

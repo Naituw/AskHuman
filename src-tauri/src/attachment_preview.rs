@@ -1,7 +1,9 @@
 //! Bounded readers for attachments already assigned to a preview owner: the current Popup
 //! request, or one entry of the history window.
+pub mod limits;
+
 pub use crate::image_resource::IMAGE_BYTES;
-use crate::image_resource::{checked_pixels, read};
+use crate::image_resource::{checked_pixels, read, SVG_BYTES};
 use base64::Engine;
 use serde::Serialize;
 use std::path::Path;
@@ -46,9 +48,9 @@ impl ReadGeneration {
         self.0.lock().unwrap()[HISTORY_SLOT] = Default::default();
     }
 }
-pub const TEXT_BYTES: usize = 2 * 1024 * 1024;
 pub const NATIVE_BYTES: u64 = 100 * 1024 * 1024;
-const MAX_LINES: usize = 20_000;
+/// List thumbnails stay cheap whatever the full preview allows.
+const THUMBNAIL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -69,6 +71,9 @@ pub enum Content {
     },
     Text {
         text: String,
+        /// The file has a richer format that was too large to render; this is its complete source.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        degraded: bool,
     },
     Image {
         url: String,
@@ -133,9 +138,6 @@ fn text(bytes: &[u8], utf16: bool) -> Result<String, &'static str> {
         .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
     {
         return Err("unsupported");
-    }
-    if text.lines().take(MAX_LINES + 1).count() > MAX_LINES {
-        return Err("limit");
     }
     Ok(text)
 }
@@ -352,60 +354,103 @@ fn render_png(
         },
     )
 }
+/// Loads a file as its format's own rendering only; a file too large to render is refused rather
+/// than shown as source.
 pub fn load(path: &str) -> Content {
-    load_with(path, &data_image)
+    load_with(path, &data_image, false)
 }
-fn load_with(path: &str, render: &ImageRenderer<'_>) -> Content {
+fn load_with(path: &str, render: &ImageRenderer<'_>, degrade: bool) -> Content {
     let path = Path::new(path);
     let extension = ext(path);
     if cfg!(target_os = "macos") && system_document_extension(&extension) {
         return native_content(path).unwrap_or_else(unavailable);
     }
     let image = image_extension(&extension);
-    let max = if image && extension != "svg" {
-        IMAGE_BYTES
-    } else {
-        TEXT_BYTES
+    let max = match (image, extension.as_str()) {
+        (true, "svg") => SVG_BYTES,
+        (true, _) => IMAGE_BYTES,
+        (false, _) => limits::SOURCE_BYTES,
     };
     let result = (|| {
         let bytes = read(path, max)?;
         if image {
             return image_content_with(bytes, &extension, render);
         }
-        let diff = crate::attachment_diff::supports(path.to_str().unwrap_or(""));
+        let name = path.to_str().unwrap_or("");
+        let diff = crate::attachment_diff::supports(name);
         let html = html_extension(&extension);
+        let markdown = crate::attachment_markdown::supports(name);
         let source = match text(&bytes, !diff) {
             Ok(text) => text,
             Err(reason)
                 if cfg!(target_os = "macos")
                     && !diff
                     && !html
-                    && !crate::attachment_markdown::supports(path.to_str().unwrap_or(""))
+                    && !markdown
                     && matches!(reason, "unsupported" | "encoding") =>
             {
                 return native_content(path)
             }
             Err(reason) => return Err(reason),
         };
-        if diff {
-            let parsed = crate::attachment_diff::parse(&source).map_err(|_| "limit")?;
-            Ok(Content::Diff {
-                text: source,
-                parsed,
-            })
+        let kind = if diff {
+            limits::Kind::Diff
         } else if html {
-            Ok(Content::Html { text: source })
-        } else if crate::attachment_markdown::supports(path.to_str().unwrap_or("")) {
-            let html = crate::attachment_markdown::render_popup(&source)?;
-            if html.len() > 8 * 1024 * 1024 {
-                return Err("limit");
-            }
-            Ok(Content::Markdown { text: source, html })
+            limits::Kind::Html
+        } else if markdown {
+            limits::Kind::Markdown
         } else {
-            Ok(Content::Text { text: source })
-        }
+            limits::Kind::Text
+        };
+        text_content(kind, source, degrade)
     })();
     result.unwrap_or_else(unavailable)
+}
+
+enum Rich {
+    Diff(crate::attachment_diff::ParsedDiff),
+    Markdown(String),
+    Html,
+}
+
+/// Picks the format's renderer or, when the shared limits (or a renderer's own safety valve) rule
+/// it out, the complete source. A prefix of the file is never returned.
+fn text_content(
+    kind: limits::Kind,
+    source: String,
+    degrade: bool,
+) -> Result<Content, &'static str> {
+    let tier = limits::decide(kind, &limits::Measure::of(kind, &source));
+    let rich = match (tier, kind) {
+        (limits::Tier::External, _) => return Err("limit"),
+        (limits::Tier::Rich, limits::Kind::Diff) => {
+            crate::attachment_diff::parse(&source).ok().map(Rich::Diff)
+        }
+        (limits::Tier::Rich, limits::Kind::Markdown) => {
+            crate::attachment_markdown::render_popup(&source)
+                .ok()
+                .map(Rich::Markdown)
+        }
+        (limits::Tier::Rich, limits::Kind::Html) => Some(Rich::Html),
+        _ => None,
+    };
+    match rich {
+        Some(Rich::Diff(parsed)) => Ok(Content::Diff {
+            text: source,
+            parsed,
+        }),
+        Some(Rich::Markdown(html)) => Ok(Content::Markdown { text: source, html }),
+        Some(Rich::Html) => Ok(Content::Html { text: source }),
+        None if kind == limits::Kind::Text => Ok(Content::Text {
+            text: source,
+            degraded: false,
+        }),
+        None if degrade => Ok(Content::Text {
+            text: source,
+            degraded: true,
+        }),
+        None => Err("limit"),
+    }
 }
 
 fn url_image(
@@ -437,7 +482,7 @@ pub fn load_url(path: &str, registry: &crate::local_image::Registry, window: &st
     let source = Path::new(path);
     let extension = ext(source);
     if !image_extension(&extension) {
-        return load(path);
+        return load_with(path, &data_image, true);
     }
     let converts = (cfg!(target_os = "macos")
         && (system_image_extension(&extension) || extension == "ico"))
@@ -455,11 +500,15 @@ pub fn load_url(path: &str, registry: &crate::local_image::Registry, window: &st
         Ok(stamp) => stamp,
         Err(reason) => return unavailable(reason),
     };
-    load_with(path, &|bytes, _| {
-        url_image(registry, window, |scope| {
-            registry.prepare_generated(window, scope, source, stamp, &bytes)
-        })
-    })
+    load_with(
+        path,
+        &|bytes, _| {
+            url_image(registry, window, |scope| {
+                registry.prepare_generated(window, scope, source, stamp, &bytes)
+            })
+        },
+        true,
+    )
 }
 
 impl Content {
@@ -477,7 +526,7 @@ pub fn thumbnail(path: &str) -> Option<String> {
     if !image_extension(&ext(Path::new(path))) {
         return None;
     }
-    let bytes = read(Path::new(path), TEXT_BYTES).ok()?;
+    let bytes = read(Path::new(path), THUMBNAIL_SOURCE_BYTES).ok()?;
     #[cfg(target_os = "macos")]
     if system_image_extension(&ext(Path::new(path))) || ext(Path::new(path)) == "ico" {
         return match crate::macos_attachment_preview::decode_image(&bytes, true).ok()? {
@@ -593,7 +642,7 @@ mod tests {
         );
         let cases = [
             ("dense.patch", dense),
-            ("long.json", "x".repeat(TEXT_BYTES)),
+            ("long.json", "x".repeat(limits::RENDER_BYTES)),
             ("tables.md", table),
             (
                 "large.md",
@@ -788,7 +837,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(load(p.to_str().unwrap()), Content::Diff { .. }));
-        std::fs::write(&p, vec![b'x'; TEXT_BYTES + 1]).unwrap();
+        std::fs::write(&p, vec![b'x'; limits::RENDER_BYTES + 1]).unwrap();
         assert!(matches!(
             load(p.to_str().unwrap()),
             Content::Unavailable { reason: "limit" }
@@ -800,6 +849,138 @@ mod tests {
             }
         ));
     }
+    fn panel(path: &std::path::Path) -> Content {
+        load_with(path.to_str().unwrap(), &data_image, true)
+    }
+
+    #[test]
+    fn html_renders_far_beyond_the_old_text_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.html");
+        // About 5 MiB over 48,000 lines: past the old 2 MiB and 20,000-line gates, well inside the
+        // element budget that actually drives layout cost.
+        let source = format!("<p>{}</p>\n", "x".repeat(100)).repeat(48_000);
+        assert!(source.len() > 4 * 1024 * 1024);
+        std::fs::write(&path, &source).unwrap();
+        for content in [load(path.to_str().unwrap()), panel(&path)] {
+            match content {
+                Content::Html { text } => assert_eq!(text, source),
+                _ => panic!("a deliverable HTML file must render"),
+            }
+        }
+    }
+
+    #[test]
+    fn html_with_too_many_elements_falls_back_to_its_complete_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dense.html");
+        let source = "<i>a</i>".repeat(limits::HTML_ELEMENTS + 1);
+        std::fs::write(&path, &source).unwrap();
+        match panel(&path) {
+            Content::Text { text, degraded } => {
+                assert!(degraded);
+                assert_eq!(text, source, "the source is complete, never a prefix");
+            }
+            _ => panic!("expected the source fallback"),
+        }
+        assert!(matches!(
+            load(path.to_str().unwrap()),
+            Content::Unavailable { reason: "limit" }
+        ));
+    }
+
+    #[test]
+    fn oversized_markdown_and_diff_fall_back_to_complete_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let markdown = dir.path().join("big.md");
+        let source = "word ".repeat(limits::RENDER_BYTES / 5 + 1);
+        std::fs::write(&markdown, &source).unwrap();
+        match panel(&markdown) {
+            Content::Text { text, degraded } => {
+                assert!(degraded);
+                assert_eq!(text, source);
+            }
+            _ => panic!("expected the source fallback"),
+        }
+        assert!(matches!(
+            load(markdown.to_str().unwrap()),
+            Content::Unavailable { reason: "limit" }
+        ));
+        let patch = dir.path().join("wide.patch");
+        let source = format!(
+            "--- a/x\n+++ b/x\n@@ -1 +1 @@\n+{}\n",
+            "x".repeat(limits::DIFF_LINE_BYTES + 1)
+        );
+        std::fs::write(&patch, &source).unwrap();
+        match panel(&patch) {
+            Content::Text { text, degraded } => {
+                assert!(degraded);
+                assert_eq!(text, source);
+            }
+            _ => panic!("expected the source fallback"),
+        }
+    }
+
+    #[test]
+    fn plain_text_is_complete_up_to_the_delivery_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let line = format!("{}\n", "x".repeat(99));
+        let source = line.repeat(limits::SOURCE_BYTES / line.len() - 1);
+        assert!(source.len() > limits::SOURCE_BYTES - 1024);
+        std::fs::write(&path, &source).unwrap();
+        match panel(&path) {
+            Content::Text { text, degraded } => {
+                assert!(!degraded, "plain text is not a degraded format");
+                assert_eq!(text.len(), source.len());
+            }
+            _ => panic!("a deliverable text file must be shown"),
+        }
+        std::fs::write(&path, vec![b'a'; limits::SOURCE_BYTES + 1]).unwrap();
+        assert!(matches!(
+            panel(&path),
+            Content::Unavailable { reason: "limit" }
+        ));
+    }
+
+    #[test]
+    fn text_with_too_many_lines_is_opened_externally_not_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines.txt");
+        std::fs::write(&path, "a\n".repeat(limits::SOURCE_LINES)).unwrap();
+        assert!(matches!(
+            panel(&path),
+            Content::Text {
+                degraded: false,
+                ..
+            }
+        ));
+        std::fs::write(&path, "a\n".repeat(limits::SOURCE_LINES + 1)).unwrap();
+        assert!(matches!(
+            panel(&path),
+            Content::Unavailable { reason: "limit" }
+        ));
+    }
+
+    #[test]
+    fn degraded_flag_is_only_serialized_when_set() {
+        let plain = serde_json::to_value(Content::Text {
+            text: "a".into(),
+            degraded: false,
+        })
+        .unwrap();
+        assert_eq!(plain, serde_json::json!({ "kind": "text", "text": "a" }));
+        let degraded = serde_json::to_value(Content::Text {
+            text: "a".into(),
+            degraded: true,
+        })
+        .unwrap();
+        assert_eq!(
+            degraded,
+            serde_json::json!({ "kind": "text", "text": "a", "degraded": true })
+        );
+    }
+
     #[test]
     fn image_header_limits_and_svg_structure() {
         assert!(checked_pixels(10000, 10000).is_err());
