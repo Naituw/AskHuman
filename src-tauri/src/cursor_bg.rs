@@ -7,7 +7,7 @@
 //!    children in a dedicated session/process group.
 //! 2. `pre_tool_use_shell_denial` to steer Cursor `Shell` calls away from native background shells
 //!    and unawaited `&` escapes.
-//! 3. B1+ post-end wakeup guardrails (`mark_session_ended`, `should_block_post_end_wakeup`, etc.)
+//! 3. B1+ post-end wakeup guardrails (`mark_session_ended`, `post_end_wakeup_decision`, etc.)
 //!    so synthetic background-completion turns after a turn ends cannot hijack the next turn.
 
 use regex::Regex;
@@ -2193,20 +2193,16 @@ pub fn is_synthetic_cursor_wakeup_prompt(text: &str) -> bool {
     })
 }
 
-/// Decide whether an incoming Cursor tool call or AskHuman MCP call belongs to a post-end
-/// synthetic wakeup turn that must be blocked. Fails open (`false`) if the session is not
-/// marked ended, if the marker expired, or if a real human prompt was appended after turn end.
-pub fn should_block_post_end_wakeup(session_id: &str, transcript_path: Option<&Path>) -> bool {
-    should_block_post_end_wakeup_in(&crate::paths::state_dir(), session_id, transcript_path)
-}
-
-/// Testable helper for [`should_block_post_end_wakeup`] rooted at `base_state_dir`.
-pub fn should_block_post_end_wakeup_in(
-    base_state_dir: &Path,
+/// Decides whether an incoming Cursor tool call or AskHuman call belongs to a post-end synthetic
+/// wakeup turn that must be blocked, reporting which branch decided so the caller can audit it.
+/// Fails open (`block == false`) if the session is not marked ended, if the marker expired, if its
+/// recorded position no longer applies to the transcript or prompt store, or if a real human
+/// prompt was appended after turn end.
+pub fn post_end_wakeup_decision(
     session_id: &str,
     transcript_path: Option<&Path>,
-) -> bool {
-    post_end_wakeup_decision_in(base_state_dir, session_id, transcript_path).block
+) -> PostEndDecision {
+    post_end_wakeup_decision_in(&crate::paths::state_dir(), session_id, transcript_path)
 }
 
 /// Outcome of [`post_end_wakeup_decision_in`]: whether the call must be blocked, plus the branch
@@ -2253,6 +2249,61 @@ impl PostEndDecision {
     fn with_detail(mut self, detail: String) -> Self {
         self.detail = detail;
         self
+    }
+
+    /// Text for the `reason` of an `askhuman_guard` audit line: a stable prefix, the deciding
+    /// branch and its counters. Identifier-only by construction (names, offsets, lengths, ages and
+    /// prompt-store sequence keys), so it may enter the daemon log.
+    pub fn audit_reason(&self) -> String {
+        format!("cursor_post_end_wakeup:{} {}", self.branch, self.detail)
+            .trim_end()
+            .to_string()
+    }
+}
+
+/// Where a post-end decision was consulted, for the `askhuman_guard` audit line it may leave.
+pub struct PostEndAudit<'a> {
+    /// The guard that consulted the decision (`pre_tool_guard`, `mcp_tool`, ...).
+    pub component: &'a str,
+    /// Action recorded when the call is blocked; a pass that consumed a marker is `released`.
+    pub block_action: &'static str,
+    pub tool: Option<&'a str>,
+    pub session_id: &'a str,
+    pub thread_id: Option<&'a str>,
+    pub turn_id: Option<&'a str>,
+}
+
+impl PostEndAudit<'_> {
+    /// The audit action for `decision`, or `None` when it leaves no trace: a block is always
+    /// traced, and so is a leftover marker resolved in the call's favour (healthy hooks clear the
+    /// marker at `beforeSubmitPrompt`, so that is rare). A plain pass leaves nothing.
+    fn action_for(&self, decision: &PostEndDecision) -> Option<&'static str> {
+        if decision.block {
+            Some(self.block_action)
+        } else if decision.marker_cleared {
+            Some("released")
+        } else {
+            None
+        }
+    }
+
+    /// Appends the audit line for `decision`, if it warrants one.
+    pub fn log(&self, decision: &PostEndDecision) {
+        let Some(action) = self.action_for(decision) else {
+            return;
+        };
+        let reason = decision.audit_reason();
+        crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+            component: self.component,
+            action,
+            reason: &reason,
+            tool: self.tool,
+            agent: Some("cursor"),
+            thread_source: None,
+            session_id: Some(self.session_id),
+            thread_id: self.thread_id,
+            turn_id: self.turn_id,
+        });
     }
 }
 
@@ -2301,9 +2352,7 @@ fn transcript_offset_mismatch(
     None
 }
 
-/// Decides whether an incoming Cursor tool call or AskHuman MCP call belongs to a post-end
-/// synthetic wakeup turn, reporting which branch decided so the caller can audit a denial.
-/// Same contract as [`should_block_post_end_wakeup_in`].
+/// Testable helper for [`post_end_wakeup_decision`] rooted at `base_state_dir`.
 pub fn post_end_wakeup_decision_in(
     base_state_dir: &Path,
     session_id: &str,
@@ -2581,6 +2630,36 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
+    /// Verdict-only view of [`post_end_wakeup_decision_in`] for tests that do not inspect the branch.
+    fn should_block_post_end_wakeup_in(
+        base_state_dir: &Path,
+        session_id: &str,
+        transcript_path: Option<&Path>,
+    ) -> bool {
+        post_end_wakeup_decision_in(base_state_dir, session_id, transcript_path).block
+    }
+
+    /// The audit reason enters the daemon log, so it may only carry names and numbers: no paths,
+    /// prompt text or JSON.
+    fn assert_audit_reason_is_identifier_only(decision: &PostEndDecision) {
+        let reason = decision.audit_reason();
+        assert!(
+            reason.starts_with("cursor_post_end_wakeup:"),
+            "unexpected audit reason: {reason}"
+        );
+        assert!(
+            reason
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '=' | '-' | ' ')),
+            "audit reason must be identifier-only: {reason}"
+        );
+        assert_eq!(
+            reason,
+            reason.trim_end(),
+            "no trailing whitespace: {reason:?}"
+        );
+    }
+
     #[test]
     fn pre_tool_use_shell_denial_handles_native_bg_and_unawaited_escapes() {
         // Native Cursor BackgroundShell omits `timeout`.
@@ -2839,6 +2918,51 @@ mod tests {
         assert!(!should_block_post_end_wakeup_in(dir.path(), sid, None));
     }
 
+    #[test]
+    fn post_end_decision_audit_reason_names_the_branch_and_trims_an_empty_detail() {
+        let with_detail = PostEndDecision::block("transcript_unchanged")
+            .with_detail("end_len=1 file_len=1 marker_age_ms=5".to_string());
+        assert_eq!(
+            with_detail.audit_reason(),
+            "cursor_post_end_wakeup:transcript_unchanged end_len=1 file_len=1 marker_age_ms=5"
+        );
+        assert_audit_reason_is_identifier_only(&with_detail);
+
+        let without_detail = PostEndDecision::pass("no_marker");
+        assert_eq!(
+            without_detail.audit_reason(),
+            "cursor_post_end_wakeup:no_marker"
+        );
+        assert_audit_reason_is_identifier_only(&without_detail);
+    }
+
+    #[test]
+    fn post_end_audit_traces_blocks_and_released_markers_but_not_plain_passes() {
+        let audit = PostEndAudit {
+            component: "mcp_tool",
+            block_action: "suppressed",
+            tool: Some("ask"),
+            session_id: "cursor-sess-audit",
+            thread_id: None,
+            turn_id: None,
+        };
+        assert_eq!(
+            audit.action_for(&PostEndDecision::block("transcript_unchanged")),
+            Some("suppressed")
+        );
+        assert_eq!(
+            audit.action_for(&PostEndDecision::pass_and_clear(
+                "transcript_human_prompt_after_end"
+            )),
+            Some("released")
+        );
+        assert_eq!(audit.action_for(&PostEndDecision::pass("no_marker")), None);
+        assert_eq!(
+            audit.action_for(&PostEndDecision::pass("molten_last_prompt_not_synthetic")),
+            None
+        );
+    }
+
     /// Two-record Cursor transcript used by the offset-trust tests below.
     const OFFSET_TEST_HISTORY: &str = concat!(
         r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Mon</timestamp>\n<user_query>first task</user_query>"}]}}"#,
@@ -2884,6 +3008,7 @@ mod tests {
         assert!(end_len < (OFFSET_TEST_HISTORY.len() + OFFSET_TEST_HUMAN_PROMPT.len()) as u64);
 
         let decision = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert_audit_reason_is_identifier_only(&decision);
         assert!(!decision.block, "rebuilt transcript must fail open");
         assert_eq!(decision.branch, "transcript_replaced_offset_mid_record");
         assert!(decision.marker_cleared);
@@ -2920,6 +3045,7 @@ mod tests {
         drop(f);
 
         let decision = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert_audit_reason_is_identifier_only(&decision);
         assert!(!decision.block);
         assert_eq!(decision.branch, "transcript_replaced_created_after_marker");
         assert!(!is_session_ended_in(dir.path(), sid));
@@ -2941,6 +3067,7 @@ mod tests {
 
         // Nothing appended yet.
         let unchanged = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert_audit_reason_is_identifier_only(&unchanged);
         assert!(unchanged.block);
         assert!(!unchanged.marker_cleared);
         assert_eq!(unchanged.branch, "transcript_unchanged");
@@ -2951,6 +3078,7 @@ mod tests {
         drop(f);
         let file_len = std::fs::metadata(&transcript).unwrap().len();
         let wakeup = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert_audit_reason_is_identifier_only(&wakeup);
         assert!(wakeup.block);
         assert_eq!(wakeup.branch, "transcript_no_human_prompt_after_end");
         assert!(
@@ -2967,6 +3095,7 @@ mod tests {
         writeln!(f, "{OFFSET_TEST_HUMAN_PROMPT}").unwrap();
         drop(f);
         let human = post_end_wakeup_decision_in(dir.path(), sid, Some(&transcript));
+        assert_audit_reason_is_identifier_only(&human);
         assert!(!human.block);
         assert!(human.marker_cleared);
         assert_eq!(human.branch, "transcript_human_prompt_after_end");
@@ -3130,6 +3259,7 @@ mod tests {
 
             // Control: the same store with nothing new after the end still blocks.
             let unchanged = post_end_wakeup_decision_in(state_dir.path(), sid, None);
+            assert_audit_reason_is_identifier_only(&unchanged);
             assert!(unchanged.block);
             assert_eq!(unchanged.branch, "molten_no_human_prompt_after_end");
 
@@ -3142,6 +3272,7 @@ mod tests {
             drop(conn);
 
             let decision = post_end_wakeup_decision_in(state_dir.path(), sid, None);
+            assert_audit_reason_is_identifier_only(&decision);
             assert!(!decision.block, "a shrunk store must fail open");
             assert_eq!(decision.branch, "molten_store_replaced");
             assert!(decision.marker_cleared);

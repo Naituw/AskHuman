@@ -295,33 +295,6 @@ fn cursor_pre_tool_guard_denial(
     )
 }
 
-/// Leaves a daemon-log trace of a post-end wake-up decision taken from a leftover marker: the
-/// deciding branch plus counters (offsets, lengths, marker age), never transcript content. A denial
-/// tells the agent to stop its turn, so a wrong one has to be diagnosable.
-fn log_post_end_decision(
-    session_id: &str,
-    stdin: Option<&Value>,
-    action: &'static str,
-    decision: &crate::cursor_bg::PostEndDecision,
-) {
-    let reason = format!(
-        "cursor_post_end_wakeup:{} {}",
-        decision.branch, decision.detail
-    );
-    let tool = stdin.and_then(tool_name);
-    crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
-        component: "pre_tool_guard",
-        action,
-        reason: reason.trim_end(),
-        tool: tool.as_deref(),
-        agent: Some("cursor"),
-        thread_source: None,
-        session_id: Some(session_id),
-        thread_id: None,
-        turn_id: None,
-    });
-}
-
 fn is_direct_askhuman_handoff_call(stdin: Option<&Value>) -> bool {
     let Some(v) = stdin else {
         return false;
@@ -396,21 +369,27 @@ fn cursor_pre_tool_guard_denial_in(
         .or_else(|| fallback_transcript(session_id));
     let post_end =
         crate::cursor_bg::post_end_wakeup_decision_in(state_dir, session_id, tp.as_deref());
+    // A denial tells the agent to stop its turn, so a wrong one has to be diagnosable: the audit
+    // line carries the deciding branch and counters, never transcript content.
+    let tool = stdin.and_then(tool_name);
+    let audit = crate::cursor_bg::PostEndAudit {
+        component: "pre_tool_guard",
+        block_action: "denied",
+        tool: tool.as_deref(),
+        session_id,
+        thread_id: None,
+        turn_id: None,
+    };
     if post_end.block {
         if !is_direct_askhuman_handoff_call(stdin) {
-            log_post_end_decision(session_id, stdin, "denied", &post_end);
+            audit.log(&post_end);
             return Some(cursor_deny_value(
                 &crate::cursor_bg::post_end_pre_tool_denial_reason(),
             ));
         }
         return None;
     }
-    if post_end.marker_cleared {
-        // A leftover marker was resolved in favour of the turn (a human prompt followed it, or
-        // its transcript offset no longer applies). Healthy hook setups clear the marker at
-        // `beforeSubmitPrompt`, so reaching this point is rare and worth a trace.
-        log_post_end_decision(session_id, stdin, "released", &post_end);
-    }
+    audit.log(&post_end);
 
     // Step B: Intercept native background shells and unawaited foreground `&` escapes.
     let v = stdin?;

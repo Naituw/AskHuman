@@ -327,24 +327,23 @@ fn cursor_post_end_wakeup_guard_with(
         return None;
     }
     let tp = transcript_lookup(&binding.session_id);
-    if !crate::cursor_bg::should_block_post_end_wakeup_in(
+    let decision = crate::cursor_bg::post_end_wakeup_decision_in(
         state_dir,
         &binding.session_id,
         tp.as_deref(),
-    ) {
-        return None;
-    }
-    crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+    );
+    crate::cursor_bg::PostEndAudit {
         component: "mcp_tool",
-        action: "suppressed",
-        reason: "cursor_post_end_wakeup",
+        block_action: "suppressed",
         tool: Some(tool),
-        agent: Some("cursor"),
-        thread_source: None,
-        session_id: Some(&binding.session_id),
+        session_id: &binding.session_id,
         thread_id: None,
         turn_id: None,
-    });
+    }
+    .log(&decision);
+    if !decision.block {
+        return None;
+    }
     Some(CallToolResult::success(vec![ContentBlock::text(
         crate::cursor_bg::post_end_askhuman_silent_receipt(),
     )]))
