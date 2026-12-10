@@ -272,7 +272,7 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
     ],
     test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。若用户此次只需要关联另一台 Mac，跳过此步，直接看「关联另一台 Mac」。",
     pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在设置 →「远程控制」→「多设备互联」里点「配对新手机」（`AskHuman --settings remote/ios` 直达），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
-    keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在设置 →「远程控制」→「多设备互联」里开启「保持这台 Mac 随时可连」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
+    keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在设置 →「远程控制」→「多设备互联」里开启「保持此 Mac 随时可连接」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
     mac_section: "\
 ## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
 
@@ -293,7 +293,7 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - **路径 B（无 SSH，同 Apple ID 有通用剪贴板）**：
   在邀请方 Mac 运行 `AskHuman channel ios mac invite | pbcopy`（纯邀请码直入剪贴板，不进对话上下文）；用 AskHuman 请用户在另一台 Mac 打开设置 →「远程控制」→「多设备互联」→「关联 Mac」，在输入框粘贴并点「加入」（或跑 `pbpaste | AskHuman channel ios mac join -`），并把出现的 **6 位安全码**填回回答里（或直接在手机/弹窗点批准）。
 - **路径 C（无 SSH，不同 Apple ID 无通用剪贴板）**：
-  请用户在邀请方 Mac 的设置 →「远程控制」→「多设备互联」→「关联 Mac」点「生成 24h 邀请码」复制，经 AirDrop 或备忘录等私密方式带到另一台 Mac 的剪贴板（切勿发进聊天框），再在另一台 Mac 设置页粘贴或由该机 Agent 执行 `pbpaste | AskHuman channel ios mac join -` 读出 **6 位安全码**。
+  请用户在邀请方 Mac 的设置 →「远程控制」→「多设备互联」→「关联 Mac」点「生成邀请码（24 小时有效）」复制，经 AirDrop 或备忘录等私密方式带到另一台 Mac 的剪贴板（切勿发进聊天框），再在另一台 Mac 设置页粘贴或由该机 Agent 执行 `pbpaste | AskHuman channel ios mac join -` 读出 **6 位安全码**。
 
 ### 3. 核对 6 位安全码并批准
 1. 在邀请方 Mac 每 2 秒轮询一次 `AskHuman channel ios mac status --json`（两台均在线时一般 30 秒内就绪），用刚才 `stderr` 里的票据前缀找到对应条目，待 `stage` 变为 `requested` 后读取 `claims.<claimId>.sas`。
@@ -349,10 +349,10 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用设置里的二维码扫码。
 - 确认码不一致，或用户输错了：运行 `deny`，再重新配对。
 - 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；`AskHuman channel ios devices --json` 里 `push` 不是 `ok`（`gone`：在手机上重新打开 App）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，设置里的「推送时机」可以改成「立即」。
-- 手机上显示这台 Mac 离线：开启「保持这台 Mac 随时可连」。
+- 手机上显示这台 Mac 离线：开启「保持此 Mac 随时可连接」。
 - 关联 Mac 提示 Broker 或账号不一致：两台 Mac 必须连在同一个 Broker 主机和用户名下；先用 `export` / `import -` 同步连接串再重新邀请。
 - 关联 Mac 状态变为 `contested`（离线竞争）：同一条 24h 邀请码被超过一台 Mac 同时加入；取消该邀请（`channel ios mac invite-cancel <票据>`）后重新生成一条新邀请码。
-- 已关联 Mac 显示离线：确认对方 Mac 已开启「保持这台 Mac 随时可连」，且未处于休眠断网状态。",
+- 已关联 Mac 显示离线：确认对方 Mac 已开启「保持此 Mac 随时可连接」，且未处于休眠断网状态。",
     commands_title: "## 命令",
     tiers: ["可以直接运行：", "只在用户要求时运行："],
 };
@@ -430,7 +430,7 @@ Before starting, confirm whether you have SSH access to the other Mac and whethe
 - **Path B (no SSH, same Apple ID with Universal Clipboard)**:
   On the inviting Mac run `AskHuman channel ios mac invite | pbcopy` (puts only the raw code on the clipboard, out of chat context); ask the user via AskHuman to open Settings → Remote control → Multi-Device → Paired Macs on the other Mac, paste it and click Join (or run `pbpaste | AskHuman channel ios mac join -`), then type back the **6-digit SAS** shown there (or tap Approve directly on their iPhone / Mac popup).
 - **Path C (no SSH, different Apple IDs / no Universal Clipboard)**:
-  Ask the user to click \"Create Mac invite\" in Settings on the inviting Mac and transfer it privately (e.g. AirDrop or Notes, never in chat) to the other Mac's clipboard, then paste it in Settings or have that Mac's Agent run `pbpaste | AskHuman channel ios mac join -` and read back the **6-digit SAS**.
+  Ask the user to click \"Create 24-hour invite\" in Settings on the inviting Mac and transfer it privately (e.g. AirDrop or Notes, never in chat) to the other Mac's clipboard, then paste it in Settings or have that Mac's Agent run `pbpaste | AskHuman channel ios mac join -` and read back the **6-digit SAS**.
 
 ### 3. Verify the 6-digit SAS and approve
 1. On the inviting Mac, poll `AskHuman channel ios mac status --json` every 2 s (typically ready within 30 s when both Macs are online). Match the ticket prefix printed on `stderr` until `stage` is `requested`, then read `claims.<claimId>.sas`.
@@ -751,7 +751,7 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
         ),
     };
     lines.push(if zh {
-        format!("- 保持这台 Mac 随时可连：{keep}")
+        format!("- 保持此 Mac 随时可连接：{keep}")
     } else {
         format!("- Keep this Mac reachable: {keep}")
     });
@@ -1088,12 +1088,12 @@ mod tests {
         for (keep, zh, en) in [
             (
                 KeepAlive::Off,
-                "- 保持这台 Mac 随时可连：未开启",
+                "- 保持此 Mac 随时可连接：未开启",
                 "- Keep this Mac reachable: off",
             ),
             (
                 KeepAlive::On,
-                "- 保持这台 Mac 随时可连：已开启",
+                "- 保持此 Mac 随时可连接：已开启",
                 "- Keep this Mac reachable: on",
             ),
             (

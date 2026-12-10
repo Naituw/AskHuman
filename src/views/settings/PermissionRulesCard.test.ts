@@ -119,7 +119,7 @@ describe("PermissionRulesCard", () => {
     expect(dialog.textContent).toContain("Permanent rules");
 
     const confirm = Array.from(dialog.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "Reset Grants",
+      (button) => button.textContent?.trim() === "Reset grants",
     ) as HTMLButtonElement;
     confirm.click();
     await flushPromises();

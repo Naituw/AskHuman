@@ -109,7 +109,7 @@ describe("PopupPage", () => {
       const { wrapper } = setup();
       expect(wrapper.get("h1").text()).toBe("Question window");
       expect(groupTitles(wrapper)).toEqual([
-        "Popup behavior",
+        "Window behavior",
         "Look and sound",
         "Default size",
         "Voice input",
@@ -127,7 +127,7 @@ describe("PopupPage", () => {
 
     it("leaves out what only exists on a Mac, and the sound when the system has none", () => {
       const { wrapper } = setup({ mac: false, sound: { kind: "none" } });
-      expect(groupTitles(wrapper)).toEqual(["Popup behavior", "Default size"]);
+      expect(groupTitles(wrapper)).toEqual(["Window behavior", "Default size"]);
       expect(wrapper.find("#window-effect").exists()).toBe(false);
       expect(wrapper.find("#speech").exists()).toBe(false);
     });
@@ -305,7 +305,7 @@ describe("PopupPage", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = setup();
     expect(wrapper.get("h1").text()).toBe("提问窗口");
-    expect(groupTitles(wrapper)).toContain("弹窗行为");
+    expect(groupTitles(wrapper)).toContain("窗口行为");
     expect(wrapper.get('[data-testid="popup-test"]').text()).toBe("弹出测试窗口");
   });
 });

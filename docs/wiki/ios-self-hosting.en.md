@@ -39,7 +39,7 @@ You only need it if you **build and install the app with your own Apple develope
 
 ## 4. Point the Mac at your relay
 
-In AskHuman Settings → **Remote control** → **Multi-Device**, open "Connection" and then "More settings", choose "Use my own relay", enter the function URL and click **Test connection**, then pair your own signed app with this Mac again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
+In AskHuman Settings → **Remote control** → **Multi-Device**, open "Connection" and then "More settings", choose "Use a self-hosted relay", enter the function URL and click **Test connection**, then pair your own signed app with this Mac again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
 
 ## Cost
 

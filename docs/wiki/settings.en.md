@@ -16,13 +16,13 @@ See [iCloud todo sync](todo-sync.en.md) for requirements, setup, and limitations
 **Settings → General**
 
 - **Appearance** — theme (system / light / dark) and interface language.
-- **Menu bar & background** — the status icon (Off / When running / Always), launch at login, and the daemon lifecycle (On activity / Keep alive).
+- **Menu bar & background** — the status icon (Off / When running / Always), launch at login, and how the background service runs (On demand / Always running).
 - **Reply-history retention** — defaults to 200; set it to `0` to stop recording and clear existing entries. When the existing count exceeds the limit, a "Clean up now" button appears to trim immediately. Todo history has its own limit.
 
 **Settings → Question window**
 
 - **Enable the question window on this Mac** — when it is off, this computer shows no question windows and questions go only to the remote channels that are on; "Open a test window" at the top right of the page checks that it works.
-- **Popup behavior** — always on top, submit shortcut, popup pre-warm, and showing multiple questions vertically.
+- **Window behavior** — always on top, submit shortcut, window pre-warming, and showing multiple questions vertically.
 - **Look & sound** — window material (macOS only): macOS 11–25 offers solid / blur, while macOS 26+ also offers glass. The default is blur; solid is fully opaque; older systems resolve an existing glass preference to blur without rewriting the config. Appear animation (macOS only): None / Document / Alert. And the popup sound.
 - **Default size** — whether to remember the window size, plus the default width and height.
 - **Voice input** (macOS only) — recognition language and trigger shortcut.
@@ -30,7 +30,7 @@ See [iCloud todo sync](todo-sync.en.md) for requirements, setup, and limitations
 
 ## Answer windows
 
-Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **Question window → Popup behavior → Pre-warm popup**.
+Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **Question window → Window behavior → Pre-warm window**.
 
 The legacy **Independent** window mode has been retired in favor of the merged window. Users who previously configured independent mode see a one-time notice at the top of **Question window** that can be dismissed with **Got it**.
 
