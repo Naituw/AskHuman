@@ -50,6 +50,7 @@ extension MockData {
         AssetRef(assetId: "asset-find-pdf", name: "spec.pdf", size: 3_000, mime: "application/pdf", isImage: false),
         AssetRef(assetId: "asset-find-huge", name: "huge.log", size: 9_000_000, mime: "text/plain", isImage: false),
         AssetRef(assetId: "asset-find-locked", name: "locked.pdf", size: 1_500, mime: "application/pdf", isImage: false),
+        AssetRef(assetId: "asset-find-bin", name: "capture.bin", size: 64, mime: "application/octet-stream", isImage: false),
     ]
 
     /// The request: a message, two questions (3 hits between them: the first question and its first option, and the second
@@ -250,6 +251,9 @@ extension MockData {
             return findPDF(password: "secret")
         case "asset-find-huge":
             return findHuge()
+        case "asset-find-bin":
+            // A file the system viewer shows: it is not text, so the viewer has no search.
+            return Data((0..<64).map { UInt8(truncatingIfNeeded: $0 &* 37) })
         default:
             return nil
         }

@@ -50,6 +50,7 @@ struct ReplyAttachmentBar: View {
                 url: composer.url(of: attachment),
                 annotatable: allowsAnnotations
             )
+            .coversFind()
         }
     }
 }
@@ -144,6 +145,7 @@ struct AttachmentMenu: View {
                 if let data = image.jpegData(compressionQuality: 0.9) { addImage(data, name: "Photo.jpg") }
             }
             .ignoresSafeArea()
+            .coversFind()
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }

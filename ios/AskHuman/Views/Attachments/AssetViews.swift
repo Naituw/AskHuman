@@ -64,6 +64,7 @@ struct AssetList: View {
                     macId: macId, images: images, start: start,
                     composer: composer, annotatable: allowsAnnotations
                 )
+                .coversFind()
             case .file(let asset):
                 AssetViewer(
                     macId: macId, asset: asset,
@@ -215,7 +216,7 @@ struct AssetViewer: View {
                     htmlComposer: composer, allowsHtmlAnnotations: allowsHtmlRenderedAnnotations
                 )
             }
-            .findable(find)
+            .findable(find, enabled: asset.kind.hasSearchableText)
             .navigationTitle(asset.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -255,6 +256,7 @@ struct AssetViewer: View {
                         composer: composer,
                         host: markdownHost
                     )
+                    .coversFind()
                 }
             }
             .sheet(isPresented: $showNoteComposer) {
@@ -319,6 +321,7 @@ struct AssetViewer: View {
                         }
                     }
                 }
+                .coversFind()
                 .presentationDetents([.medium, .large])
             }
         }
