@@ -4,6 +4,8 @@ import RenderedMarkdown from "../../components/RenderedMarkdown.vue";
 // 历史/设置）。多根组件：navbar 之外还含自更新浮层背板与「更新待生效」横条（保持 .popup 的
 // flex 子级顺序）。待办按钮直接打开待办窗口（预选当前项目）；在页内清单里添加待办见
 // docs/specs/todo-list-actions.md。
+// A remote popup keeps both shortcuts: the Agents button opens the origin Mac's session, and the todo button goes to
+// the page's own todo list (that Mac's project has no Todos window here), offered only while the page has one.
 import { computed } from "vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
@@ -58,7 +60,8 @@ const {
   shrinkWindow,
   agentConsoleAvailable,
   openAgentConsoleWindow,
-  openTodosWindow,
+  todosShortcutAvailable,
+  onTodosShortcut,
   openHistoryWindow,
   openSettingsWindow,
 } = usePopupContext();
@@ -282,11 +285,11 @@ usePopupWindowTitle(sessionTitle, popupActive);
           </svg>
         </button>
         <button
-          v-if="!isRemote"
+          v-if="todosShortcutAvailable"
           class="nav-btn"
           type="button"
           :title="t('popup.nav.todos')"
-          @click="openTodosWindow"
+          @click="onTodosShortcut"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="16" rx="3" />

@@ -19,6 +19,7 @@ import {
   cancelPopup,
   openSettings,
   openAgentConsole,
+  openConsoleTarget,
   openHistory,
   openTodos,
   openPath,
@@ -901,8 +902,13 @@ export function usePopupCore(scope?: PopupScope) {
       (!!agentPid.value || !!agentLaunchId.value) &&
       isFocusableTerminal(agentTerminal.value)
   );
-  const agentConsoleAvailable = computed(
-    () => !isRemote.value && agentConsoleSessionId.value.length > 0
+  // A local popup needs the session the daemon matched strictly; a remote one needs the origin Mac and the session
+  // that Mac's own request view named (`agentSessionId` is split from the view's agent key), as the Agents window
+  // lists that Mac's sessions under the same pair.
+  const agentConsoleAvailable = computed(() =>
+    isRemote.value
+      ? remoteHostId.value.length > 0 && agentSessionId.value.length > 0
+      : agentConsoleSessionId.value.length > 0
   );
 
   // 点击 agent badge：聚焦该 agent 所在终端的 tab（仅在需要用户操作时提示，其余静默记录日志）。
@@ -919,9 +925,14 @@ export function usePopupCore(scope?: PopupScope) {
     }
   }
 
-  // daemon 已严格匹配会话时才会显示；后端从自身状态取目标 session，前端不参与寻址。
+  // Local: shown only once the daemon matched the session strictly; the backend takes the target session from its own
+  // state, so the frontend takes no part in addressing. Remote: the Agent runs on the origin Mac, so the window opens
+  // on that Mac and the session its request view named.
   function openAgentConsoleWindow() {
-    openAgentConsole(scope?.requestId).catch((err) => {
+    const opened = isRemote.value
+      ? openConsoleTarget(remoteHostId.value, agentSessionId.value)
+      : openAgentConsole(scope?.requestId);
+    opened.catch((err) => {
       console.warn("open agent console failed", err);
     });
   }
@@ -2556,6 +2567,15 @@ export function usePopupCore(scope?: PopupScope) {
     remoteRequestId: computed(() => (isRemote.value ? (scope?.requestId ?? request.value?.id ?? null) : null)),
   });
 
+  // The navbar's todo shortcut. A local popup opens the Todos window for its project. A remote popup's project lives
+  // on the origin Mac, which has no Todos window to open from here, so its shortcut is the one of ⌘T: the todo list the
+  // page itself shows (the section or the live queue). It is offered only while the page has such a list.
+  const todosShortcutAvailable = computed(() => !isRemote.value || hasTodoList.value);
+  function onTodosShortcut() {
+    if (isRemote.value) void todoActions.focusTodoAdd();
+    else openTodosWindow();
+  }
+
   // ===== Quick-reply menu in the footer (docs/specs/special-replies.md D19–D21) =====
   const quickReply = useQuickReply({
     request,
@@ -3920,6 +3940,8 @@ export function usePopupCore(scope?: PopupScope) {
     openAgentConsoleWindow,
     openSettingsWindow,
     openTodosWindow,
+    todosShortcutAvailable,
+    onTodosShortcut,
     openHistoryWindow,
     // Quick-reply menu, the directive armed from it, and the escalation banner
     armedDirective,
