@@ -12,6 +12,7 @@ import {
   parseSandboxMessage,
   registerSandboxUrl,
 } from "./htmlSandbox";
+import { buildFindBootstrap } from "./htmlFind";
 
 describe("htmlSandbox", () => {
   it("detects explicit html preview fences vs plain html fences", () => {
@@ -41,6 +42,28 @@ describe("htmlSandbox", () => {
     expect(authorScriptIdx).toBeGreaterThan(bridgeIdx);
     expect(doc).toContain("--ah-bg: #1e1e20");
     expect(doc).toContain("ah-html-height");
+  });
+
+  it("injects the find runtime only on request, ahead of author scripts and behind the bridge", () => {
+    const options = {
+      source: "<!doctype html><html><head><script>alert(1)</script></head><body><p>Hi</p></body></html>",
+      theme: "light" as const,
+      nonce: "nonce-find",
+      measureHeight: false,
+    };
+    const plain = buildSandboxedHtmlDocument(options);
+    expect(plain).not.toContain("data-ah-sandbox-find");
+    expect(plain).not.toContain("ah-html-find");
+
+    const doc = buildSandboxedHtmlDocument({ ...options, enableFind: true });
+    const bridgeIdx = doc.indexOf("data-ah-sandbox-bridge");
+    const findIdx = doc.indexOf("data-ah-sandbox-find");
+    expect(findIdx).toBeGreaterThan(bridgeIdx);
+    expect(doc.indexOf("<script>alert(1)</script>")).toBeGreaterThan(findIdx);
+    const bootstrap = buildFindBootstrap("nonce-find", "light");
+    const start = doc.indexOf(bootstrap);
+    expect(start).toBeGreaterThan(findIdx);
+    expect(doc.slice(start + bootstrap.length, start + bootstrap.length + "</script>".length)).toBe("</script>");
   });
 
   it("wraps bare HTML fragments into a complete themed document", () => {

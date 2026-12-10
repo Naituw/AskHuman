@@ -3,6 +3,7 @@ import { ref, shallowRef } from "vue";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import { openPath } from "../../lib/ipc";
+import { desktopPlatform } from "../../lib/platform";
 import type { FileAttachment } from "../../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPanelContext";
 import { newReadingState } from "./useAttachmentContent";
@@ -49,7 +50,7 @@ const html = [
   '<a href="">dead</a></p><h2 id="sec">Sec</h2>',
 ].join("");
 
-function setup(overrides: Record<string, unknown> = {}) {
+function setup(overrides: Record<string, unknown> = {}, extras: { props?: Record<string, unknown>; stubs?: Record<string, boolean> } = {}) {
   const calls = {
     activateLink: vi.fn(), showLinkMenu: vi.fn(), goBack: vi.fn(), showPreview: vi.fn(), stopPreview: vi.fn(),
   };
@@ -71,7 +72,8 @@ function setup(overrides: Record<string, unknown> = {}) {
     ...overrides,
   } as unknown as AttachmentPanelContext;
   const wrapper = mount(AttachmentPreviewPanel, {
-    global: { plugins: [i18n], provide: { [AttachmentPanelKey as symbol]: context } }, attachTo: document.body,
+    props: extras.props,
+    global: { plugins: [i18n], provide: { [AttachmentPanelKey as symbol]: context }, stubs: extras.stubs }, attachTo: document.body,
   });
   return { wrapper, context, ...calls };
 }
@@ -221,6 +223,135 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     expect(wrapper.get(".attachment-preview-text").text()).toBe("<h1>Live Demo</h1>");
 
     wrapper.unmount();
+  });
+
+  describe("find inside a rendered HTML preview", () => {
+    const htmlFile = (extra: Record<string, unknown> = {}) => ({
+      previewFile: ref<FileAttachment>({ path: "/project/demo.html", name: "demo.html", size: 24, isImage: false }),
+      previewName: ref("demo.html"),
+      panelContent: ref({ kind: "html", text: "<h1>Live Demo</h1>" }),
+      ...extra,
+    });
+    const registeredDocument = () => {
+      const docs = [...sandboxDocs.values()];
+      return docs[docs.length - 1] ?? "";
+    };
+    // The key goes in as the window's primary modifier: Command on a Mac, Control elsewhere.
+    const primary = desktopPlatform === "mac" ? { metaKey: true } : { ctrlKey: true };
+    function sayFromFrame(wrapper: ReturnType<typeof setup>["wrapper"], data: Record<string, unknown>) {
+      const nonce = /initAskHumanHtmlFind\(\{ nonce: "([^"]+)"/.exec(registeredDocument())?.[1];
+      expect(nonce).toBeTruthy();
+      const event = new MessageEvent("message", { data: { nonce, ...data } });
+      Object.defineProperty(event, "source", { value: (wrapper.get("iframe").element as HTMLIFrameElement).contentWindow });
+      window.dispatchEvent(event);
+    }
+    const key = (name: string, extra: Record<string, unknown> = {}) =>
+      ({ type: "ah-html-find-key", key: name, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...extra });
+
+    it("offers the find button and loads the search runtime into the sandbox", async () => {
+      const { wrapper, context } = setup(htmlFile({ findSupported: true }));
+      await flushPromises();
+      expect(registeredDocument()).toContain("data-ah-sandbox-find");
+      await wrapper.get(".attachment-preview-find").trigger("click");
+      expect(context.openFind).toHaveBeenCalledExactlyOnceWith(true, "attachment");
+    });
+
+    it("keeps the button and the runtime out of a window that cannot search", async () => {
+      const { wrapper } = setup(htmlFile({ findSupported: false }));
+      await flushPromises();
+      expect(wrapper.find(".attachment-preview-find").exists()).toBe(false);
+      expect(registeredDocument()).not.toContain("data-ah-sandbox-find");
+    });
+
+    it("no longer hides the button for the preview, only for a diagram or the reply image", async () => {
+      const diagram = setup({
+        findSupported: true,
+        activeBlock: ref({ id: "m", kind: "mermaid", title: "d", text: "graph TD" }),
+        isInlineBlockPreview: ref(true),
+        panelContent: ref({ kind: "inlineBlock", block: { id: "m", kind: "mermaid", title: "d", text: "graph TD" } }),
+      });
+      await flushPromises();
+      expect(diagram.wrapper.find(".attachment-preview-find").exists()).toBe(false);
+      diagram.wrapper.unmount();
+
+      const block = { id: "h", kind: "html", title: "Preview", text: "<p>x</p>" };
+      const inline = setup({
+        findSupported: true, activeBlock: ref(block), isInlineBlockPreview: ref(true),
+        panelContent: ref({ kind: "inlineBlock", block }),
+      });
+      await flushPromises();
+      expect(inline.wrapper.find(".attachment-preview-find").exists()).toBe(true);
+      expect(registeredDocument()).toContain("data-ah-sandbox-find");
+    });
+
+    it("opens the attachment find when the shortcut is typed inside the preview", async () => {
+      const { wrapper, context } = setup(htmlFile({ findSupported: true }));
+      await flushPromises();
+      sayFromFrame(wrapper, key("f", primary));
+      expect(context.openFind).toHaveBeenCalledExactlyOnceWith(true, "attachment");
+
+      // Another modifier, Alt or Shift is not the find shortcut.
+      const other = desktopPlatform === "mac" ? { ctrlKey: true } : { metaKey: true };
+      sayFromFrame(wrapper, key("f", other));
+      sayFromFrame(wrapper, key("f", { ...primary, altKey: true }));
+      sayFromFrame(wrapper, key("f", { ...primary, shiftKey: true }));
+      expect(context.openFind).toHaveBeenCalledTimes(1);
+    });
+
+    it("steps and closes the attachment find from inside the preview only while it is open", async () => {
+      const find = { goFind: vi.fn(async () => {}), closeFind: vi.fn() };
+      const findActive = ref(false);
+      const { wrapper } = setup(htmlFile({ findSupported: true, findActive, findScope: ref("attachment") }), {
+        props: { find }, stubs: { FindBar: true },
+      });
+      await flushPromises();
+      sayFromFrame(wrapper, key("g", primary));
+      sayFromFrame(wrapper, key("Escape"));
+      expect(find.goFind).not.toHaveBeenCalled();
+      expect(find.closeFind).not.toHaveBeenCalled();
+
+      findActive.value = true;
+      sayFromFrame(wrapper, key("g", primary));
+      sayFromFrame(wrapper, key("g", { ...primary, shiftKey: true }));
+      sayFromFrame(wrapper, key("Escape"));
+      expect(find.goFind.mock.calls).toEqual([[1], [-1]]);
+      expect(find.closeFind).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the keys alone while a dialog or the question's own find has the window", async () => {
+      const find = { goFind: vi.fn(async () => {}), closeFind: vi.fn() };
+      const blocked = ref(true);
+      const scope = ref("attachment");
+      const { wrapper, context } = setup(htmlFile({
+        findSupported: true, findActive: ref(true), findScope: scope, nativePreviewBlocked: blocked,
+      }), { props: { find }, stubs: { FindBar: true } });
+      await flushPromises();
+      sayFromFrame(wrapper, key("f", primary));
+      sayFromFrame(wrapper, key("g", primary));
+      sayFromFrame(wrapper, key("Escape"));
+      expect(context.openFind).not.toHaveBeenCalled();
+      expect(find.goFind).not.toHaveBeenCalled();
+      expect(find.closeFind).not.toHaveBeenCalled();
+
+      blocked.value = false;
+      scope.value = "question";
+      sayFromFrame(wrapper, key("g", primary));
+      sayFromFrame(wrapper, key("Escape"));
+      expect(find.goFind).not.toHaveBeenCalled();
+      expect(find.closeFind).not.toHaveBeenCalled();
+    });
+
+    it("ignores shortcut messages that do not come from its frame or carry its nonce", async () => {
+      const { wrapper, context } = setup(htmlFile({ findSupported: true }));
+      await flushPromises();
+      const forged = new MessageEvent("message", { data: { nonce: "forged", ...key("f", primary) } });
+      Object.defineProperty(forged, "source", { value: (wrapper.get("iframe").element as HTMLIFrameElement).contentWindow });
+      window.dispatchEvent(forged);
+      const stranger = new MessageEvent("message", { data: { nonce: /nonce: "([^"]+)"/.exec(registeredDocument())?.[1], ...key("f", primary) } });
+      Object.defineProperty(stranger, "source", { value: window });
+      window.dispatchEvent(stranger);
+      expect(context.openFind).not.toHaveBeenCalled();
+    });
   });
 
   it("explains why a too-large document shows as source, with the source complete and no mode toggle", async () => {

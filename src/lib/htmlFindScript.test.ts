@@ -1,0 +1,518 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import script from "./htmlFindScript.js?raw";
+
+interface FindApi {
+  handleCommand: (msg: unknown) => void;
+  onKeydown: (event: unknown) => void;
+}
+type Posted = Record<string, unknown>;
+
+const NONCE = "nonce-1";
+const factory = new Function(`${script}\nreturn initAskHumanHtmlFind;`)() as (cfg: unknown) => FindApi;
+
+class FakeHighlight extends Set<Range> {
+  priority = 0;
+}
+
+// jsdom has no layout, so tests that need boxes install their own; whatever it ships natively is put back.
+const nativeGetClientRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+
+let registry: Map<string, FakeHighlight>;
+let scrollBy: ReturnType<typeof vi.fn>;
+let listeners: Array<{ target: EventTarget; type: string; fn: EventListenerOrEventListenerObject; capture: unknown }> = [];
+
+// Every load() hooks window and document; unhook them so one test's runtime never answers another test's events.
+function trackListeners() {
+  for (const target of [window, document] as EventTarget[]) {
+    const original = target.addEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation((type, fn, options) => {
+      listeners.push({ target, type, fn: fn as EventListenerOrEventListenerObject, capture: options });
+      original(type, fn as EventListener, options);
+    });
+  }
+}
+
+function load(options: { overlayOnly?: boolean; theme?: "light" | "dark"; mac?: boolean } = {}) {
+  const posted: Posted[] = [];
+  const api = factory({
+    nonce: NONCE,
+    theme: options.theme ?? "light",
+    mac: options.mac ?? true,
+    overlayOnly: options.overlayOnly,
+    post: (message: Posted) => posted.push(message),
+  });
+  return { api, posted };
+}
+
+let seq = 0;
+function find(api: FindApi, posted: Posted[], query: string, extra: Record<string, unknown> = {}) {
+  api.handleCommand({ type: "ah-html-find", seq: ++seq, query, caseSensitive: false, navigate: false, current: 0, ...extra });
+  return lastResult(posted);
+}
+function go(api: FindApi, posted: Posted[], delta: number) {
+  api.handleCommand({ type: "ah-html-find-go", seq: ++seq, delta });
+  return lastResult(posted);
+}
+function lastResult(posted: Posted[]) {
+  const results = posted.filter((m) => m.type === "ah-html-find-result");
+  const last = results[results.length - 1];
+  return last ? { seq: last.seq, total: last.total, current: last.current } : null;
+}
+const texts = (name: string) => [...(registry.get(name) ?? [])].map((range) => range.toString());
+
+function rectOf(top: number, left = 300) {
+  return { top, bottom: top + 20, left, right: left + 60, width: 60, height: 20 } as DOMRect;
+}
+
+beforeEach(() => {
+  registry = new Map();
+  // Every text node gets a box unless a test says otherwise.
+  Range.prototype.getClientRects = (() => [rectOf(250)]) as unknown as Range["getClientRects"];
+  scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {}) as unknown as ReturnType<typeof vi.fn>;
+  vi.stubGlobal("CSS", { highlights: registry });
+  vi.stubGlobal("Highlight", FakeHighlight);
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  // The overlay host sits outside <body>, so clearing the body leaves a previous test's behind.
+  document.querySelectorAll("ah-find-root").forEach((host) => host.remove());
+  trackListeners();
+});
+
+afterEach(() => {
+  for (const { target, type, fn, capture } of listeners) target.removeEventListener(type, fn, capture as boolean);
+  listeners = [];
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  if (nativeGetClientRects) Object.defineProperty(Range.prototype, "getClientRects", nativeGetClientRects);
+  else delete (Range.prototype as { getClientRects?: unknown }).getClientRects;
+  delete (document as { readyState?: unknown }).readyState;
+  window.getSelection()?.removeAllRanges();
+});
+
+describe("htmlFindScript matching", () => {
+  it("finds text across inline elements and ignores letter case by default", () => {
+    document.body.innerHTML = "<p>Foo <b>fo</b>o bar</p><p>FOO</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "foo")).toMatchObject({ total: 3, current: 0 });
+    expect(texts("ah-find")).toEqual(["Foo", "foo", "FOO"]);
+    expect(texts("ah-find-current")).toEqual(["Foo"]);
+  });
+
+  it("matches case exactly on request", () => {
+    document.body.innerHTML = "<p>Foo foo FOO</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "Foo", { caseSensitive: true })).toMatchObject({ total: 1 });
+    expect(texts("ah-find")).toEqual(["Foo"]);
+  });
+
+  it("reads whitespace the way it renders, mapping hits back to the source text", () => {
+    document.body.innerHTML = "<p>a   b\n c</p><p>x\u00a0y</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "a b c")).toMatchObject({ total: 1 });
+    expect(texts("ah-find")).toEqual(["a   b\n c"]);
+    expect(find(api, posted, "a  b\tc")).toMatchObject({ total: 1 });
+    expect(find(api, posted, "x y")).toMatchObject({ total: 1 });
+  });
+
+  it("reads runs of spaces and line breaks in preformatted text as single spaces", () => {
+    document.body.innerHTML = "<pre>a   b\nc</pre>";
+    const { api, posted } = load();
+    expect(find(api, posted, "a b c")).toMatchObject({ total: 1 });
+    expect(texts("ah-find")).toEqual(["a   b\nc"]);
+    expect(find(api, posted, "a   b")).toMatchObject({ total: 1 });
+  });
+
+  it("never matches across block boundaries or line breaks", () => {
+    document.body.innerHTML = "<div>foo</div><div>bar</div><p>baz<br>qux</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "foobar")).toMatchObject({ total: 0 });
+    expect(find(api, posted, "foo bar")).toMatchObject({ total: 0 });
+    expect(find(api, posted, "bazqux")).toMatchObject({ total: 0 });
+    expect(find(api, posted, "baz")).toMatchObject({ total: 1 });
+  });
+
+  it("searches text that is rendered and skips what is not", () => {
+    document.body.innerHTML = [
+      "<style>.needle { color: red }</style>",
+      "<script>var needle = 1;</script>",
+      '<div style="display: none">needle</div>',
+      '<p style="visibility: hidden">needle</p>',
+      "<textarea>needle</textarea>",
+      "<template>needle</template>",
+      "<p>a needle here</p>",
+    ].join("");
+    const { api, posted } = load();
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+    expect(texts("ah-find")).toEqual(["needle"]);
+  });
+
+  it("shows only the summary of a closed details, and the rest once it is open", () => {
+    document.body.innerHTML = "<details><summary>Sum needle</summary><p>hidden needle</p>loose needle</details><details><p>bare needle</p></details>";
+    const { api, posted } = load();
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+    expect(texts("ah-find")).toEqual(["needle"]);
+    document.querySelectorAll("details").forEach((d) => { d.open = true; });
+    expect(find(api, posted, "needle")).toMatchObject({ total: 4 });
+  });
+
+  it("leaves out what form controls and media draw themselves, and cuts the text around them", () => {
+    document.body.innerHTML = "<p>pre<select><option>needle</option></select>post <video>needle fallback</video> <canvas>needle</canvas> needle</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+    expect(find(api, posted, "prepost")).toMatchObject({ total: 0 });
+    expect(find(api, posted, "post")).toMatchObject({ total: 1 });
+  });
+
+  it("reads text on both sides of a hidden element as one", () => {
+    document.body.innerHTML = '<p>foo<span style="display: none">hidden</span>bar<script>var x</script>baz</p>';
+    const { api, posted } = load();
+    expect(find(api, posted, "foobarbaz")).toMatchObject({ total: 1 });
+    expect(find(api, posted, "hidden")).toMatchObject({ total: 0 });
+  });
+
+  it("keeps the space between two inline elements as a space", () => {
+    document.body.innerHTML = "<p><b>left</b> <i>right</i></p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "left right")).toMatchObject({ total: 1 });
+  });
+
+  it("walks a document nested deeper than the call stack allows", () => {
+    // jsdom attaches and styles nested trees recursively, so the deep tree stays detached and is served as the body.
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ display: "inline", visibility: "visible" } as CSSStyleDeclaration);
+    let node: HTMLElement = document.createElement("span");
+    node.textContent = "deep needle";
+    for (let level = 0; level < 20000; level++) {
+      const span = document.createElement("span");
+      span.appendChild(node);
+      node = span;
+    }
+    vi.spyOn(document, "body", "get").mockReturnValue(node as HTMLBodyElement);
+    const { api, posted } = load();
+    expect(find(api, posted, "needle")).toMatchObject({ total: 1 });
+  });
+
+  it("drops the previous hits when the query becomes empty", () => {
+    document.body.innerHTML = "<p>one one</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "one")).toMatchObject({ total: 2 });
+    expect(find(api, posted, "")).toEqual(expect.objectContaining({ total: 0, current: -1 }));
+    expect(registry.size).toBe(0);
+  });
+});
+
+describe("htmlFindScript navigation and painting", () => {
+  it("steps through the hits, wrapping at both ends", () => {
+    document.body.innerHTML = "<p>x x x</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "x")).toMatchObject({ total: 3, current: 0 });
+    expect(go(api, posted, 1)).toMatchObject({ current: 1 });
+    expect(go(api, posted, 1)).toMatchObject({ current: 2 });
+    expect(go(api, posted, 1)).toMatchObject({ current: 0 });
+    expect(go(api, posted, -1)).toMatchObject({ current: 2 });
+  });
+
+  it("restores a remembered hit, clamped into range", () => {
+    document.body.innerHTML = "<p>x x x</p>";
+    const { api, posted } = load();
+    expect(find(api, posted, "x", { current: 2 })).toMatchObject({ total: 3, current: 2 });
+    expect(find(api, posted, "x", { current: 99 })).toMatchObject({ total: 3, current: 2 });
+    expect(find(api, posted, "x", { current: -4 })).toMatchObject({ total: 3, current: 0 });
+  });
+
+  it("echoes the request's sequence number so the host can drop stale answers", () => {
+    document.body.innerHTML = "<p>x</p>";
+    const { api, posted } = load();
+    api.handleCommand({ type: "ah-html-find", seq: 41, query: "x", caseSensitive: false, navigate: false, current: 0 });
+    expect(lastResult(posted)).toMatchObject({ seq: 41 });
+    api.handleCommand({ type: "ah-html-find-go", seq: 42, delta: 1 });
+    expect(lastResult(posted)).toMatchObject({ seq: 42 });
+  });
+
+  it("paints every hit and the current one through the highlight registry, and removes them on clear", () => {
+    document.body.innerHTML = "<p>ab ab ab</p>";
+    const { api, posted } = load();
+    find(api, posted, "ab");
+    expect(registry.get("ah-find")?.size).toBe(3);
+    expect(registry.get("ah-find-current")?.size).toBe(1);
+    expect(registry.get("ah-find-current")?.priority).toBe(1);
+    const first = [...registry.get("ah-find-current")!][0];
+    go(api, posted, 1);
+    expect([...registry.get("ah-find-current")!][0]).not.toBe(first);
+    expect(registry.get("ah-find")?.size).toBe(3);
+    api.handleCommand({ type: "ah-html-find-clear" });
+    expect(registry.size).toBe(0);
+    expect(go(api, posted, 1)).toMatchObject({ total: 0, current: -1 });
+  });
+
+  it("colours hits for the theme without touching the document's own styles", () => {
+    document.body.innerHTML = "<p>ab</p>";
+    const dark = load({ theme: "dark" });
+    find(dark.api, dark.posted, "ab");
+    const style = document.head.querySelector("style[data-ah-find-style]");
+    expect(style?.textContent).toContain("::highlight(ah-find)");
+    expect(style?.textContent).toContain("rgba(255, 214, 10, 0.42)");
+    expect(document.head.querySelectorAll("style[data-ah-find-style]")).toHaveLength(1);
+    find(dark.api, dark.posted, "ab");
+    expect(document.head.querySelectorAll("style[data-ah-find-style]")).toHaveLength(1);
+  });
+
+  // The overlay lives in a closed shadow root; keep hold of the roots the runtime creates.
+  function captureShadows() {
+    const shadows: ShadowRoot[] = [];
+    const attach = Element.prototype.attachShadow;
+    vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element, init) {
+      const root = attach.call(this, init);
+      shadows.push(root);
+      return root;
+    });
+    return shadows;
+  }
+
+  it("draws the overlay only inside the scroll container that holds the hit", () => {
+    document.body.innerHTML = '<div id="pane" style="overflow-y: auto"><p>ab</p></div>';
+    document.getElementById("pane")!.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 200 }) as DOMRect;
+    const shadows = captureShadows();
+    let rect = rectOf(60, 20);
+    Range.prototype.getClientRects = (() => [rect]) as unknown as Range["getClientRects"];
+    const { api, posted } = load({ overlayOnly: true });
+    find(api, posted, "ab");
+    expect((shadows[0].firstElementChild as HTMLElement).style.height).toBe("20px");
+
+    // Straddling the container's edge: only the part inside is drawn.
+    rect = rectOf(90, 20);
+    go(api, posted, 0);
+    expect((shadows[0].firstElementChild as HTMLElement).style.height).toBe("10px");
+
+    // Scrolled out of the container: nothing is drawn over what lies around it.
+    rect = rectOf(150, 20);
+    go(api, posted, 0);
+    expect(shadows[0].childElementCount).toBe(0);
+  });
+
+  it("falls back to an overlay on the current hit where highlights are unavailable", () => {
+    document.body.innerHTML = "<p>ab ab</p>";
+    const shadows = captureShadows();
+    Range.prototype.getClientRects = (() => [rectOf(40, 25)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load({ overlayOnly: true });
+    find(api, posted, "ab");
+    expect(registry.size).toBe(0);
+    const host = document.querySelector("ah-find-root");
+    expect(host).not.toBeNull();
+    expect(host?.getAttribute("style")).toContain("pointer-events: none");
+    expect(shadows).toHaveLength(1);
+    const box = shadows[0].firstElementChild as HTMLElement;
+    expect(shadows[0].childElementCount).toBe(1);
+    expect(box.style.left).toBe("25px");
+    expect(box.style.top).toBe("40px");
+    go(api, posted, 1);
+    expect(shadows[0].childElementCount).toBe(1);
+    api.handleCommand({ type: "ah-html-find-clear" });
+    expect(document.querySelector("ah-find-root")).toBeNull();
+  });
+});
+
+describe("htmlFindScript scrolling", () => {
+  function viewport() {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    return scrollBy;
+  }
+
+  it("centres the hit in the viewport only when asked to navigate", () => {
+    document.body.innerHTML = "<p>needle</p>";
+    const scrollBy = viewport();
+    Range.prototype.getClientRects = (() => [rectOf(2000)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load();
+    find(api, posted, "needle", { navigate: false });
+    expect(scrollBy).not.toHaveBeenCalled();
+    find(api, posted, "needle", { navigate: true });
+    expect(scrollBy).toHaveBeenCalledWith(0, 1710);
+  });
+
+  it("leaves a hit that is comfortably in view where it is", () => {
+    document.body.innerHTML = "<p>needle needle</p>";
+    const scrollBy = viewport();
+    Range.prototype.getClientRects = (() => [rectOf(250)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load();
+    find(api, posted, "needle", { navigate: true });
+    go(api, posted, 1);
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("scrolls the nested container that holds the hit before the page", () => {
+    document.body.innerHTML = '<div id="pane" style="overflow-y: auto; overflow-x: hidden"><p>needle</p></div>';
+    const scrollBy = viewport();
+    const pane = document.getElementById("pane")!;
+    let scrollTop = 0;
+    Object.defineProperty(pane, "scrollTop", { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; } });
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 100 });
+    pane.getBoundingClientRect = () => ({ top: 100, bottom: 200, left: 0, right: 700 }) as DOMRect;
+    Range.prototype.getClientRects = (() => [rectOf(500)]) as unknown as Range["getClientRects"];
+    const { api, posted } = load();
+    find(api, posted, "needle", { navigate: true });
+    expect(scrollTop).toBe(360);
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+});
+
+describe("htmlFindScript reports", () => {
+  it("answers only commands from the parent window that carry its nonce", () => {
+    document.body.innerHTML = "<p>x</p>";
+    const { posted } = load();
+    const send = (data: unknown, source: unknown = window.parent) => {
+      const event = new MessageEvent("message", { data });
+      Object.defineProperty(event, "source", { value: source });
+      window.dispatchEvent(event);
+    };
+    const command = { type: "ah-html-find", seq: 9, query: "x", caseSensitive: false, navigate: false, current: 0 };
+    send({ ...command, nonce: "forged" });
+    send({ ...command });
+    send({ ...command, nonce: NONCE }, {});
+    send("ah-html-find");
+    expect(lastResult(posted)).toBeNull();
+    send({ ...command, nonce: NONCE });
+    expect(lastResult(posted)).toMatchObject({ seq: 9, total: 1 });
+  });
+
+  it("announces readiness once the document is parsed", () => {
+    Object.defineProperty(document, "readyState", { configurable: true, get: () => "loading" });
+    const { posted } = load();
+    expect(posted).toEqual([]);
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(posted).toEqual([{ type: "ah-html-find-ready", nonce: NONCE }]);
+  });
+
+  it("announces readiness at once when the document is already parsed", () => {
+    const { posted } = load();
+    expect(posted).toEqual([{ type: "ah-html-find-ready", nonce: NONCE }]);
+  });
+
+  it("hands over the selection a moment after it settles, tidied and bounded", () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "<p>  some   chosen\n text  </p>";
+    const { posted } = load();
+    posted.length = 0;
+    const select = () => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("p")!);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    };
+    select();
+    select();
+    expect(posted).toEqual([]);
+    vi.advanceTimersByTime(130);
+    expect(posted).toEqual([{ type: "ah-html-find-selection", nonce: NONCE, text: "some chosen text" }]);
+    select();
+    vi.advanceTimersByTime(130);
+    expect(posted).toHaveLength(1);
+    document.body.innerHTML = `<p>${"w".repeat(500)}</p>`;
+    select();
+    vi.advanceTimersByTime(130);
+    expect((posted[1].text as string).length).toBe(200);
+  });
+
+  describe("find shortcuts", () => {
+    const keydown = (over: Record<string, unknown>) => ({
+      isTrusted: true, isComposing: false, key: "f", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false,
+      preventDefault: vi.fn(), ...over,
+    });
+
+    it("hands ⌘F, ⌘G, ⇧⌘G and Escape to the host on macOS", () => {
+      const { api, posted } = load({ mac: true });
+      posted.length = 0;
+      const open = keydown({ key: "F" });
+      api.onKeydown(open);
+      const next = keydown({ key: "g" });
+      api.onKeydown(next);
+      api.onKeydown(keydown({ key: "G", shiftKey: true }));
+      const escape = keydown({ key: "Escape", metaKey: false });
+      api.onKeydown(escape);
+      expect(posted.map((m) => [m.type, m.key, m.metaKey, m.ctrlKey, m.shiftKey])).toEqual([
+        ["ah-html-find-key", "f", true, false, false],
+        ["ah-html-find-key", "g", true, false, false],
+        ["ah-html-find-key", "g", true, false, true],
+        ["ah-html-find-key", "Escape", false, false, false],
+      ]);
+      expect(posted.every((m) => m.nonce === NONCE)).toBe(true);
+      expect(open.preventDefault).toHaveBeenCalled();
+      expect(next.preventDefault).toHaveBeenCalled();
+      // Escape belongs to the page too: the host only learns of it.
+      expect(escape.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("hands Ctrl+F and Ctrl+G over elsewhere and leaves ⌘ chords to the page", () => {
+      const { api, posted } = load({ mac: false });
+      posted.length = 0;
+      const open = keydown({ key: "f", metaKey: false, ctrlKey: true });
+      api.onKeydown(open);
+      api.onKeydown(keydown({ key: "g", metaKey: false, ctrlKey: true, shiftKey: true }));
+      const meta = keydown({ key: "f" });
+      api.onKeydown(meta);
+      expect(posted.map((m) => [m.key, m.metaKey, m.ctrlKey, m.shiftKey])).toEqual([
+        ["f", false, true, false],
+        ["g", false, true, true],
+      ]);
+      expect(open.preventDefault).toHaveBeenCalled();
+      expect(meta.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("leaves Ctrl+F to the page on macOS, where it is a text-editing binding", () => {
+      const { api, posted } = load({ mac: true });
+      posted.length = 0;
+      const emacs = keydown({ key: "f", metaKey: false, ctrlKey: true });
+      api.onKeydown(emacs);
+      api.onKeydown(keydown({ key: "g", metaKey: true, ctrlKey: true }));
+      expect(posted).toEqual([]);
+      expect(emacs.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("delivers a selection still waiting out its delay ahead of the key that reads it", () => {
+      vi.useFakeTimers();
+      document.body.innerHTML = "<p>pick me</p>";
+      const { api, posted } = load();
+      posted.length = 0;
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("p")!);
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      api.onKeydown(keydown({ key: "f" }));
+      expect(posted.map((m) => m.type)).toEqual(["ah-html-find-selection", "ah-html-find-key"]);
+      expect(posted[0].text).toBe("pick me");
+      // The flushed report is not sent a second time when its timer would have fired.
+      vi.advanceTimersByTime(200);
+      expect(posted).toHaveLength(2);
+      // With no selection change pending, a key sends nothing extra.
+      api.onKeydown(keydown({ key: "g" }));
+      expect(posted.map((m) => m.type)).toEqual(["ah-html-find-selection", "ah-html-find-key", "ah-html-find-key"]);
+    });
+
+    it("ignores other keys, synthesized events, composition and Alt chords", () => {
+      const { api, posted } = load();
+      posted.length = 0;
+      const other = keydown({ key: "a" });
+      for (const event of [
+        other,
+        keydown({ key: "w" }),
+        keydown({ key: "Enter", metaKey: false }),
+        keydown({ isTrusted: false }),
+        keydown({ isComposing: true }),
+        keydown({ altKey: true }),
+        keydown({ metaKey: false, ctrlKey: false }),
+      ]) api.onKeydown(event);
+      expect(posted).toEqual([]);
+      expect(other.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it("listens on the window in the capture phase so page handlers cannot swallow the keys", () => {
+      load();
+      const added = (window.addEventListener as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      expect(added.some(([type, , capture]) => type === "keydown" && capture === true)).toBe(true);
+    });
+  });
+});

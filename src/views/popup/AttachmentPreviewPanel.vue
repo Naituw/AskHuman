@@ -13,6 +13,7 @@ import {
   targetKey,
 } from "../../lib/attachmentAnnotations";
 import type { AttachmentAnnotationTarget, DiffSide, TextAnnotationViewMode } from "../../lib/types";
+import type { HtmlFindHandle, HtmlFindKey } from "../../lib/htmlFind";
 import { useAttachmentPanelContext } from "./attachmentPanelContext";
 import { useNativeAttachmentPreview } from "./useNativeAttachmentPreview";
 import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
@@ -102,9 +103,23 @@ const { adapter, diffQuery, diffCaseSensitive, diffCurrent } = useAttachmentFind
   loading: previewLoading, raw: computed(() => isInlineBlockPreview.value ? blockMode.value : raw.value), active: popupActive,
   enabled: computed(() => findActive.value && findScope.value === "attachment"),
   body, nativeBody, failed: reason, restoreScroll, syncNative: syncNativePreview, setTop: value => { top.value = value; },
+  html: computed<HtmlFindHandle | null>(() => htmlSurfaceRef.value),
 });
 const unregisterAttachmentFind = registerAttachmentFind(adapter);
 if (unregisterAttachmentFind) onBeforeUnmount(unregisterAttachmentFind);
+// Keystrokes inside the sandboxed preview never reach this window; its find shortcuts arrive as messages and run
+// the same actions as typed here (the window's own handler is not involved, so its dialog gating is repeated).
+function onHtmlFindKey(key: HtmlFindKey) {
+  if (!findSupported || nativePreviewBlocked.value) return;
+  if (key.key !== "Escape" && (!primaryModifierPressed(key) || key.altKey)) return;
+  if (key.key === "f") {
+    if (!key.shiftKey) openFind(true, "attachment");
+    return;
+  }
+  if (!props.find || !findActive.value || findScope.value !== "attachment") return;
+  if (key.key === "g") void props.find.goFind(key.shiftKey ? -1 : 1);
+  else props.find.closeFind();
+}
 // Capture the departing item's viewport before Vue replaces its body.
 watch(currentReadingState, (_, previous) => saveScroll(previous));
 watch(previewKey, () => {
@@ -735,7 +750,7 @@ function markdownContextMenu(event: MouseEvent) {
           <button type="button" :disabled="previewIndex === 0" :aria-label="t('popup.prev')" @click="showPreview((previewIndex ?? 0) - 1)">‹</button>
           <button type="button" :disabled="previewIndex === previewCount - 1" :aria-label="t('popup.next')" @click="showPreview((previewIndex ?? 0) + 1)">›</button>
         </template>
-        <button v-if="findSupported && !isReplyPreview && ((activeBlock?.kind !== 'mermaid' && activeBlock?.kind !== 'html') || blockMode) && (previewContent?.kind !== 'html' || raw)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
+        <button v-if="findSupported && !isReplyPreview && (activeBlock?.kind !== 'mermaid' || blockMode)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         </button>
         <template v-if="activeBlock">
@@ -770,6 +785,8 @@ function markdownContextMenu(event: MouseEvent) {
         @update-note="(id, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateHtmlEntryNote(currentTarget, id, note)"
         @delete-entry="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeHtmlEntry(currentTarget, id)"
         @select-entry="(id) => attachmentAnnotations && (attachmentAnnotations.activeHtmlEntryId.value = id)"
+        :enable-find="findSupported"
+        @find-key="onHtmlFindKey"
       />
       <div v-if="(activeBlock.kind !== 'mermaid' && activeBlock.kind !== 'html') || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
         <InlineBlockTable v-if="activeBlock.kind === 'table'" :html="activeBlock.html" :card="blockMode"
@@ -832,6 +849,8 @@ function markdownContextMenu(event: MouseEvent) {
       @update-note="(id, note) => attachmentAnnotations && currentTarget && attachmentAnnotations.updateHtmlEntryNote(currentTarget, id, note)"
       @delete-entry="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeHtmlEntry(currentTarget, id)"
       @select-entry="(id) => attachmentAnnotations && (attachmentAnnotations.activeHtmlEntryId.value = id)"
+      :enable-find="findSupported"
+      @find-key="onHtmlFindKey"
     />
     <div
       v-else

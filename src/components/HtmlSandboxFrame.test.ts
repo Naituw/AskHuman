@@ -1,0 +1,224 @@
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../i18n";
+import type { HtmlFindHandle } from "../lib/htmlFind";
+import HtmlSandboxFrame from "./HtmlSandboxFrame.vue";
+
+const sandbox = vi.hoisted(() => ({ nonceSeq: 0, tokenSeq: 0, docs: new Map<string, string>() }));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
+}));
+vi.mock("../lib/ipc", () => ({
+  openPath: vi.fn(async () => {}),
+  htmlSandboxRegister: vi.fn(async (html: string) => {
+    const token = `frame-${++sandbox.tokenSeq}`;
+    sandbox.docs.set(token, html);
+    return token;
+  }),
+  htmlSandboxRelease: vi.fn(async (token: string) => {
+    sandbox.docs.delete(token);
+  }),
+}));
+// A predictable nonce lets the test speak for the document: "nonce-1" is the first render, "nonce-2" the next.
+vi.mock("../lib/htmlSandbox", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/htmlSandbox")>()),
+  createSandboxNonce: () => `nonce-${++sandbox.nonceSeq}`,
+}));
+
+enableAutoUnmount(afterEach);
+
+beforeEach(() => {
+  sandbox.nonceSeq = 0;
+  sandbox.docs.clear();
+  i18n.global.locale.value = "en";
+});
+
+async function mountFrame(props: Record<string, unknown> = {}) {
+  const wrapper = mount(HtmlSandboxFrame, {
+    props: { source: "<p>one</p>", ...props },
+    global: { plugins: [i18n] },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  const frame = wrapper.vm as unknown as HtmlFindHandle;
+  // jsdom gives a navigated iframe a fresh window, so every window the frame has had is listened to.
+  const calls: Array<Record<string, unknown>> = [];
+  const watched = new WeakSet<Window>();
+  const currentWindow = () => {
+    const win = (wrapper.get("iframe").element as HTMLIFrameElement).contentWindow!;
+    if (!watched.has(win)) {
+      watched.add(win);
+      vi.spyOn(win, "postMessage").mockImplementation((message: unknown) => { calls.push(message as Record<string, unknown>); });
+    }
+    return win;
+  };
+  currentWindow();
+  // What the document says, as it arrives from the frame's window.
+  const say = (data: unknown) => {
+    const event = new MessageEvent("message", { data });
+    Object.defineProperty(event, "source", { value: currentWindow() });
+    window.dispatchEvent(event);
+  };
+  const sent = () => calls;
+  return { wrapper, frame, say, sent };
+}
+
+describe("HtmlSandboxFrame in-page find", () => {
+  it("holds a search until the document reports ready, then sends it once with the render's nonce", async () => {
+    const { frame, say, sent } = await mountFrame();
+    const pending = frame.find("foo", false, true, 0);
+    expect(sent()).toEqual([]);
+
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ type: "ah-html-find", nonce: "nonce-1", query: "foo", caseSensitive: false, navigate: true, current: 0 });
+
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[0].seq, total: 3, current: 1 });
+    await expect(pending).resolves.toEqual({ total: 3, current: 1 });
+  });
+
+  it("answers null to a search a newer one overtook, and ignores the old answer", async () => {
+    const { frame, say, sent } = await mountFrame();
+    const first = frame.find("fo", false, true, 0);
+    const second = frame.find("foo", false, true, 0);
+    await expect(first).resolves.toBeNull();
+
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    expect(sent().map((m) => m.query)).toEqual(["foo"]);
+
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: (sent()[0].seq as number) - 1, total: 9, current: 0 });
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[0].seq, total: 2, current: 0 });
+    await expect(second).resolves.toEqual({ total: 2, current: 0 });
+  });
+
+  it("steps through hits only once there is a search to step through", async () => {
+    const { frame, say, sent } = await mountFrame();
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    await expect(frame.findGo(1)).resolves.toBeNull();
+    expect(sent()).toEqual([]);
+
+    const found = frame.find("foo", false, false, 0);
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[0].seq, total: 3, current: 0 });
+    await found;
+    const step = frame.findGo(-1);
+    expect(sent()[1]).toMatchObject({ type: "ah-html-find-go", nonce: "nonce-1", delta: -1 });
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[1].seq, total: 3, current: 2 });
+    await expect(step).resolves.toEqual({ total: 3, current: 2 });
+  });
+
+  it("clears the document, settles what was pending and forgets the search for later reloads", async () => {
+    const { wrapper, frame, say, sent } = await mountFrame();
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    const pending = frame.find("foo", false, true, 0);
+    frame.findClear();
+    await expect(pending).resolves.toBeNull();
+    expect(sent().map((m) => m.type)).toEqual(["ah-html-find", "ah-html-find-clear"]);
+
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    say({ type: "ah-html-find-ready", nonce: "nonce-2" });
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("restores the search quietly in a reloaded document before a step that was waiting", async () => {
+    const { wrapper, frame, say, sent } = await mountFrame();
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    const found = frame.find("foo", true, true, 1);
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[0].seq, total: 4, current: 2 });
+    await found;
+
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    const step = frame.findGo(1);
+    // The old document can no longer speak for the new one.
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    expect(sent()).toHaveLength(1);
+
+    say({ type: "ah-html-find-ready", nonce: "nonce-2" });
+    expect(sent().slice(1)).toMatchObject([
+      { type: "ah-html-find", nonce: "nonce-2", query: "foo", caseSensitive: true, navigate: false, current: 2 },
+      { type: "ah-html-find-go", nonce: "nonce-2", delta: 1 },
+    ]);
+    say({ type: "ah-html-find-result", nonce: "nonce-2", seq: sent()[2].seq, total: 4, current: 3 });
+    await expect(step).resolves.toEqual({ total: 4, current: 3 });
+  });
+
+  it("restores the search of an idle document the moment it is ready", async () => {
+    const { wrapper, frame, say, sent } = await mountFrame();
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    const found = frame.find("foo", false, false, 0);
+    say({ type: "ah-html-find-result", nonce: "nonce-1", seq: sent()[0].seq, total: 4, current: 3 });
+    await found;
+
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    say({ type: "ah-html-find-ready", nonce: "nonce-2" });
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1]).toMatchObject({ type: "ah-html-find", nonce: "nonce-2", query: "foo", navigate: false, current: 3 });
+  });
+
+  it("keeps the latest selection from the document and the shortcut keys it forwards", async () => {
+    const { wrapper, frame, say } = await mountFrame();
+    expect(frame.findSelection()).toBe("");
+    say({ type: "ah-html-find-selection", nonce: "nonce-1", text: "chosen words" });
+    expect(frame.findSelection()).toBe("chosen words");
+    say({ type: "ah-html-find-selection", nonce: "forged", text: "other" });
+    expect(frame.findSelection()).toBe("chosen words");
+
+    say({ type: "ah-html-find-key", nonce: "nonce-1", key: "g", metaKey: true, shiftKey: true });
+    say({ type: "ah-html-find-key", nonce: "forged", key: "f", metaKey: true });
+    say({ type: "ah-html-find-key", nonce: "nonce-1", key: "Delete", metaKey: true });
+    expect(wrapper.emitted("findKey")).toEqual([
+      [{ key: "g", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }],
+    ]);
+
+    await wrapper.setProps({ source: "<p>two</p>" });
+    await flushPromises();
+    expect(frame.findSelection()).toBe("");
+  });
+
+  it("can focus the document so keys typed afterwards go to it", async () => {
+    const { wrapper, frame } = await mountFrame();
+    const iframe = wrapper.get("iframe").element as HTMLIFrameElement;
+    const focus = vi.spyOn(iframe, "focus");
+    frame.focusFrame();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a pending search with null when it goes away", async () => {
+    const { wrapper, frame } = await mountFrame();
+    const pending = frame.find("foo", false, true, 0);
+    wrapper.unmount();
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it("carries the find runtime in panel documents only, and only when find is wanted", async () => {
+    const registered = () => {
+      const docs = [...sandbox.docs.values()];
+      return docs[docs.length - 1];
+    };
+    await mountFrame();
+    expect(registered()).toContain("data-ah-sandbox-find");
+
+    sandbox.docs.clear();
+    await mountFrame({ enableFind: false });
+    expect(registered()).not.toContain("data-ah-sandbox-find");
+
+    sandbox.docs.clear();
+    await mountFrame({ mode: "inline" });
+    expect(registered()).not.toContain("data-ah-sandbox-find");
+  });
+
+  it("neither searches nor listens without the runtime", async () => {
+    const { wrapper, frame, say, sent } = await mountFrame({ enableFind: false });
+    await expect(frame.find("foo", false, true, 0)).resolves.toBeNull();
+    await expect(frame.findGo(1)).resolves.toBeNull();
+    say({ type: "ah-html-find-ready", nonce: "nonce-1" });
+    say({ type: "ah-html-find-key", nonce: "nonce-1", key: "f", metaKey: true });
+    say({ type: "ah-html-find-selection", nonce: "nonce-1", text: "x" });
+    expect(sent()).toEqual([]);
+    expect(wrapper.emitted("findKey")).toBeUndefined();
+    expect(frame.findSelection()).toBe("");
+  });
+});

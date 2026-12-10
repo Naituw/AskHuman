@@ -135,6 +135,9 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | `ah-html-sync-annotations` | `{ nonce, entries: SandboxRenderEntry[], activeId?: string, draft?: SandboxDraftHighlight }` | 同步当前目标下的已存标注（用于绘制 ①②③ 徽章、框选虚线、文本高亮）及正在编辑的草稿态高亮 |
 | `ah-html-focus-annotation` | `{ nonce, id: string }` | 从底部「附注」抽屉点击某条标注时，滚动到该锚点并播放 1.2s 脉冲高亮，同时回传当前最新视口坐标供宿主弹出气泡 |
 | `ah-html-set-theme` | `{ nonce, theme: "light" \| "dark" }` | 动态切换主题变量（无需重载 iframe 丢状态） |
+| `ah-html-find` | `{ nonce, seq, query, caseSensitive, navigate, current }` | 重新搜索并高亮；回传命中总数，把第 `current` 个设为当前命中，`navigate` 为真时滚动到它（详见 §3.5） |
+| `ah-html-find-go` | `{ nonce, seq, delta }` | 在命中之间前进 / 后退（首尾循环）并滚动到新的当前命中 |
+| `ah-html-find-clear` | `{ nonce }` | 清除全部高亮与命中状态 |
 
 #### Sandbox → Host（通过 `window.parent.postMessage` / iOS `WKScriptMessageHandler`）
 | `type` | 载荷 | 说明 |
@@ -148,10 +151,28 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 | `ah-html-badge-click` | `{ nonce, id, anchorRect }` | 用户点击已有 ①②③ 徽章或文字高亮，宿主在 `anchorRect` 旁打开编辑/只读气泡 |
 | `ah-html-scroll` | `{ nonce, scrollX, scrollY, activeAnchorRect? }` | 沙箱内滚动时节流通知宿主更新打开中的气泡位置（或滚出视口时自动收起） |
 | `ah-html-hint` | `{ nonce, code: "non_selectable_canvas" \| "button_text_fallback", fallbackPayload? }` | 物理不可选元素轻提示 |
+| `ah-html-find-ready` | `{ nonce }` | 查找运行时就绪（文档每次加载发一次）；宿主据此发出排队中的查找请求，或重放上一次搜索（§3.5） |
+| `ah-html-find-result` | `{ nonce, seq, total, current }` | 对 `ah-html-find` / `ah-html-find-go` 的应答，`seq` 原样回传；`total` 为 0 当且仅当 `current` 为 -1 |
+| `ah-html-find-selection` | `{ nonce, text }` | 文档内划选文字变化（120 ms 防抖，≤ 200 字符），宿主据此给 ⌘F 预填 |
+| `ah-html-find-key` | `{ nonce, key: "f" \| "g" \| "Escape", metaKey, ctrlKey, shiftKey, altKey }` | 焦点在 iframe 内时按下的查找快捷键（主修饰键 + F / G，以及 Esc）：键盘事件不会冒泡到宿主文档，只能由沙箱移交 |
 
 > **坐标系约定**：
 > - `bbox`（持久化 & 发给 Agent）：**文档绝对 CSS 像素坐标**（`x = rect.left + scrollX`, `y = rect.top + scrollY`, `w = rect.width`, `h = rect.height`，取整，防滚动漂移；同时记录创建时的 `viewport: { width, height }`）。
 > - `anchorRect`（仅实时气泡定位用，不持久化）：**相对于 iframe / WebView 视口的 CSS 像素坐标**（`left, top, width, height`），宿主加上 iframe 自身 `getBoundingClientRect()` 偏移即可把气泡精准贴放在标注外侧。
+
+### 3.5 内容查找（⌘F）
+
+**范围**：桌面 Popup 附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块。不覆盖消息流内联卡片（它们属于问题区的查找范围）、iOS 与历史窗口（后者 `findSupported: false`，不注入查找运行时）。
+
+**为什么搜索必须在沙箱里做**：沙箱是不带 `allow-same-origin` 的 opaque origin，宿主读不到 iframe 的 DOM；在 iframe 里敲的键也不会到达宿主文档。因此搜索、高亮与滚动都由随沙箱注入的 `src/lib/htmlFindScript.js` 完成（`<script data-ah-sandbox-find>`，位于 bridge / annotator 之后、作者脚本之前，原生 API 在闭包里先行快照），宿主只通过上表的消息收发查询、命中数与快捷键。
+
+- **文本模型**：每个块级元素的文本是一段 run，命中可以跨行内元素（`<b>fo</b>o`），但不会跨块边界、`<br>` 或替换元素；任意空白（查询与正文，`<pre>` 也一样）都读作一个空格，所以短语不受源码换行与缩进影响；大小写按字符折叠以保持下标对齐；上限 50000 个命中。
+- **不搜索**：`display: none` / `visibility: hidden` 的文字、`script` / `style` / `noscript` / `template`、表单控件与媒体元素内部、闭合 `<details>` 里除首个 `<summary>` 之外的内容、Shadow DOM 与嵌套 iframe 里的内容。是否闭合 `<details>` 用 DOM 判断而不是版面：各引擎对被跳过内容的盒子报告并不一致。
+- **绘制**：用 CSS Custom Highlight API（`::highlight(ah-find)` / `::highlight(ah-find-current)`，颜色与宿主自己的查找高亮一致，随主题切换）。不支持它的引擎（Safari 17.2 之前的 WebKit，WKWebView 用的是系统自带的那一份）退化为只画当前命中：半透明方框画在 closed ShadowRoot 里，按滚动容器裁剪，在 `scroll`（捕获）与 `resize` 时由 `requestAnimationFrame` 重绘。
+- **滚动**：当前命中沿其所在的每一层滚动容器由内向外居中（边距 48 px），最后滚动页面本身；已经舒适地在可视范围内时不动。
+- **事件驱动**：宿主在收到 `ah-html-find-ready` 之前不发请求，同一时刻只保留一个在途请求，被更新请求取代的请求以 `null` 结算；文档重载（例如切换主题）后用 `ready` 触发一次静默重放，恢复高亮与当前命中。没有轮询，也没有延迟重试；唯一的定时器是划选上报的 120 ms 防抖。
+- **快捷键**：沙箱在 `window` 的捕获阶段监听 `keydown`，把主修饰键 + F / G（含 ⇧）与 Esc 以 `ah-html-find-key` 交给宿主。主修饰键与宿主一致（macOS 为 ⌘，其余平台为 Ctrl，由宿主在生成引导脚本时传入），另一个修饰键留给页面自己（macOS 上 Ctrl+F 是文本框里的光标绑定）；F / G 会 `preventDefault`，Esc 不会；转发前先把尚在防抖中的划选上报出去，保证宿主读到的是按键那一刻的选区。宿主（`AttachmentPreviewPanel.onHtmlFindKey`）用与自身键盘一致的规则处理：F 打开附件范围的查找栏并以划选文字预填，G / ⇧G 跳转，Esc 仅在附件查找激活时关闭它。
+- **安全**：消息沿用每渲染随机 `nonce`；宿主逐字段校验（整数、`total ≤ 1_000_000`、`current ∈ [-1, total-1]`、按键白名单）。与标注一样，恶意作者脚本可以从宿主发来的消息里读到 `nonce`，但伪造这些消息最多只能打开 / 关闭查找栏、篡改命中数或给输入框预填一段 ≤ 200 字符的文字。
 
 ---
 

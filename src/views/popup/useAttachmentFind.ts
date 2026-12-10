@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isMac } from "../../lib/platform";
 import { applyFindMarks, clearFindMarks, findHighlightableRanges, scrollFindMarkIntoView, setCurrentFindMark } from "../../lib/findInDom";
+import type { HtmlFindHandle, HtmlFindResult } from "../../lib/htmlFind";
 import { DIFF_ROW_HEIGHT, diffFindMatches, type AttachmentFindAdapter, type AttachmentFindState, type DiffFindMatch } from "./attachmentFind";
 import type { PanelContent } from "./useAttachments";
 
@@ -11,13 +12,15 @@ export function useAttachmentFind(deps: {
   requestId: Ref<string>; index: Ref<number | null>; content: Ref<PanelContent | null>;
   loading: Ref<boolean>; raw: Ref<boolean>; active: Ref<boolean>; enabled: Ref<boolean>;
   body: Ref<HTMLElement | null>; nativeBody: Ref<HTMLElement | null>; failed: Ref<string | null>;
+  /** The mounted rendered-HTML preview, which searches inside its own sandboxed document. */
+  html: Ref<HtmlFindHandle | null>;
   restoreScroll: () => Promise<void>; syncNative: () => Promise<void>; setTop: (top: number) => void;
 }) {
   const state = ref<AttachmentFindState>({ total: 0, current: -1, status: "ready" });
   const query = ref("");
   const caseSensitive = ref(false);
   const diffMatches = ref<DiffFindMatch[]>([]);
-  let version = 0, disposed = false, pendingNavigation = false, nativeToken = 0;
+  let version = 0, disposed = false, pendingNavigation = false, nativeToken = 0, htmlAnswered = false;
   let nativeSelection = "", marked: HTMLElement | null = null;
   let rememberedCurrent = -1;
   let unlisten: (() => void) | undefined;
@@ -25,6 +28,10 @@ export function useAttachmentFind(deps: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const live = () => !disposed && deps.active.value && deps.enabled.value;
   const domRoot = () => deps.body.value?.querySelector<HTMLElement>(".attachment-preview-text, .attachment-preview-markdown, .inline-block-table") ?? null;
+  // The sandboxed document is the one body the host cannot walk: it is searched from inside.
+  const htmlRendered = (content: PanelContent | null) =>
+    !!content && !deps.raw.value && (content.kind === "html" || (content.kind === "inlineBlock" && content.block.kind === "html"));
+  const htmlActive = () => htmlRendered(deps.content.value);
   async function nativeAction(action: string, delta = 0) {
     if (!isMac || deps.index.value === null) return;
     const generation = action === "search" || action === "cancel" ? ++nativeGeneration : nativeToken;
@@ -42,8 +49,9 @@ export function useAttachmentFind(deps: {
   }
   function clearMarks() { if (marked) clearFindMarks(marked); marked = null; }
   function clear() {
-    version++; clearTimeout(timer); pendingNavigation = false; clearMarks();
+    version++; clearTimeout(timer); pendingNavigation = false; htmlAnswered = false; clearMarks();
     if (deps.content.value?.kind === "native") void nativeAction("cancel").catch(() => {});
+    else if (htmlActive()) deps.html.value?.findClear();
   }
   function scrollTo(el: HTMLElement) {
     const viewport = deps.body.value;
@@ -74,6 +82,32 @@ export function useAttachmentFind(deps: {
     setCurrentFindMark(marks, state.value.current);
     if (navigate && marks[state.value.current]) scrollTo(marks[state.value.current]!);
   }
+  function showHtmlResult(result: HtmlFindResult) {
+    rememberedCurrent = result.current;
+    state.value = { total: result.total, current: result.current, status: "ready" };
+  }
+  // The document answers asynchronously and a newer request makes it answer null; only the latest one lands.
+  async function rebuildHtml(token: number) {
+    const frame = deps.html.value;
+    if (!frame) { htmlAnswered = false; state.value = { total: 0, current: -1, status: "loading" }; return; }
+    if (!query.value) {
+      frame.findClear();
+      htmlAnswered = false;
+      pendingNavigation = false;
+      rememberedCurrent = -1;
+      state.value = { total: 0, current: -1, status: "ready" };
+      return;
+    }
+    // Once the document has answered, the counts stay on show while it works on the next keystroke.
+    if (!htmlAnswered) state.value = { total: 0, current: -1, status: "searching" };
+    let result: HtmlFindResult | null;
+    try { result = await frame.find(query.value, caseSensitive.value, pendingNavigation, Math.max(0, rememberedCurrent)); }
+    catch { if (token === version && live()) { htmlAnswered = false; state.value = { total: 0, current: -1, status: "error" }; } return; }
+    if (!result || token !== version || !live()) return;
+    pendingNavigation = false;
+    htmlAnswered = true;
+    showHtmlResult(result);
+  }
   async function rebuild(navigate: boolean, reset: boolean, restore = false) {
     const token = ++version;
     clearTimeout(timer);
@@ -87,14 +121,12 @@ export function useAttachmentFind(deps: {
     if (
       failure ||
       content.kind === "image" ||
-      (content.kind === "html" && !deps.raw.value) ||
-      (content.kind === "inlineBlock" &&
-        (content.block.kind === "mermaid" || content.block.kind === "html") &&
-        !deps.raw.value)
+      (content.kind === "inlineBlock" && content.block.kind === "mermaid" && !deps.raw.value)
     ) {
       state.value = { total: 0, current: -1, status: failure === "readFailed" ? "readFailed" : failure === "limit" ? "limit" : "unsupported" };
       pendingNavigation = false; return;
     }
+    if (htmlRendered(content)) { await rebuildHtml(token); return; }
     if (restore) await deps.restoreScroll();
     await nextTick();
     if (token !== version || !live()) return;
@@ -136,6 +168,11 @@ export function useAttachmentFind(deps: {
     async go(delta) {
       if (!live() || state.value.status !== "ready" || !state.value.total) return;
       if (deps.content.value?.kind === "native") { await nativeAction("go", delta).catch(() => { state.value.status = "error"; }); return; }
+      if (htmlActive()) {
+        const result = await deps.html.value?.findGo(delta);
+        if (result && live()) showHtmlResult(result);
+        return;
+      }
       state.value.current = (state.value.current + delta + state.value.total) % state.value.total;
       rememberedCurrent = state.value.current;
       await paint(true);
@@ -143,6 +180,7 @@ export function useAttachmentFind(deps: {
     refresh() { void rebuild(false, false); },
     clear,
     selection() {
+      if (htmlActive()) return deps.html.value?.findSelection() ?? "";
       const selection = window.getSelection();
       const root = deps.body.value;
       return root && selection?.anchorNode && root.contains(selection.anchorNode) && selection.focusNode && root.contains(selection.focusNode)
@@ -150,10 +188,11 @@ export function useAttachmentFind(deps: {
     },
     restoreFocus() {
       if (deps.content.value?.kind === "native") void nativeAction("focus").catch(() => {});
+      else if (htmlActive()) deps.html.value?.focusFrame();
       else deps.body.value?.focus({ preventScroll: true });
     },
   };
-  watch([deps.index, deps.content, deps.raw, deps.loading, deps.failed], (values, old) => {
+  watch([deps.index, deps.content, deps.raw, deps.loading, deps.failed, deps.html], (values, old) => {
     if (!live()) return;
     const changedFile = values[0] !== old[0] || (values[1]?.kind === "inlineBlock" && values[1] !== old[1]);
     nativeSelection = "";

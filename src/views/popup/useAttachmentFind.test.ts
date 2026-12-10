@@ -1,7 +1,8 @@
 import { defineComponent, h, nextTick, ref } from "vue";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreviewContent } from "./useAttachmentContent";
+import type { PanelContent } from "./useAttachments";
+import type { HtmlFindHandle, HtmlFindResult } from "../../lib/htmlFind";
 import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
 import { useAttachmentFind } from "./useAttachmentFind";
 
@@ -12,21 +13,41 @@ vi.mock("../../lib/platform", () => ({ isMac: true }));
 enableAutoUnmount(afterEach);
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }); });
 afterEach(() => { vi.useRealTimers(); });
-function setup(initial: PreviewContent) {
-  const content = ref<PreviewContent | null>(initial), index = ref<number | null>(0), raw = ref(false), active = ref(true), enabled = ref(true), loading = ref(false);
+function setup(initial: PanelContent, frame: HtmlFindHandle | null = null) {
+  const content = ref<PanelContent | null>(initial), index = ref<number | null>(0), raw = ref(false), active = ref(true), enabled = ref(true), loading = ref(false);
+  const html = ref<HtmlFindHandle | null>(frame);
   const body = ref<HTMLElement | null>(null), top = ref(0);
   let result!: ReturnType<typeof useAttachmentFind>;
   const component = defineComponent({ setup() {
     result = useAttachmentFind({ requestId: ref("request"), index, content, loading, raw, active, enabled,
-      body, nativeBody: ref(null), failed: ref(null), restoreScroll: async () => {}, syncNative: async () => {}, setTop: value => { top.value = value; },
+      body, nativeBody: ref(null), failed: ref(null), html, restoreScroll: async () => {}, syncNative: async () => {}, setTop: value => { top.value = value; },
     });
     return () => h("div", { ref: body }, content.value?.kind === "diff" && !raw.value
       ? h(AttachmentDiffPreview, { parsed: content.value.parsed, viewport: body.value, top: top.value, query: result.diffQuery.value, caseSensitive: result.diffCaseSensitive.value, current: result.diffCurrent.value })
       : h("pre", { class: "attachment-preview-text" }, content.value && "text" in content.value ? content.value.text : ""));
   }});
   const wrapper = mount(component, { attachTo: document.body });
-  return { result, content, index, raw, active, enabled, loading, body, wrapper };
+  return { result, content, index, raw, active, enabled, loading, body, html, wrapper };
 }
+// A preview frame that finds `total` hits for any query but "none", and walks them like the real one.
+function fakeFrame(total = 3) {
+  let current = -1;
+  const reply = (query: string): HtmlFindResult => ({ total: query === "none" ? 0 : total, current: query === "none" ? -1 : current });
+  let lastQuery = "";
+  return {
+    find: vi.fn<HtmlFindHandle["find"]>(async (query, _caseSensitive, _navigate, start) => {
+      lastQuery = query;
+      current = Math.max(0, Math.min(start, total - 1));
+      return reply(query);
+    }),
+    findGo: vi.fn<HtmlFindHandle["findGo"]>(async (delta) => { current = (current + delta + total) % total; return reply(lastQuery); }),
+    findClear: vi.fn<HtmlFindHandle["findClear"]>(),
+    findSelection: vi.fn<HtmlFindHandle["findSelection"]>(() => "from the page"),
+    focusFrame: vi.fn<HtmlFindHandle["focusFrame"]>(),
+  };
+}
+const htmlFile = (text = "<p>needle</p>"): PanelContent => ({ kind: "html", text });
+const htmlBlock = (): PanelContent => ({ kind: "inlineBlock", block: { id: "b1", kind: "html", title: "Preview", text: "<p>needle</p>" } });
 async function settle() { await flushPromises(); for (let i = 0; i < 4; i++) await nextTick(); }
 
 describe("attachment content find", () => {
@@ -75,5 +96,151 @@ describe("attachment content find", () => {
     reply(latest, "other"); expect(result.adapter.state.value.status).toBe("searching");
     reply(latest); expect(result.adapter.state.value.total).toBe(12);
     active.value = false; await nextTick(); reply(latest); expect(result.adapter.state.value.total).toBe(12);
+  });
+});
+
+describe("attachment content find in a rendered HTML preview", () => {
+  it("has the frame search, steps through its hits and reports its counts", async () => {
+    const frame = fakeFrame();
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("needle", false, true); await settle();
+    expect(frame.find).toHaveBeenLastCalledWith("needle", false, true, 0);
+    expect(result.adapter.state.value).toEqual({ total: 3, current: 0, status: "ready" });
+
+    await result.adapter.go(1); await settle();
+    expect(frame.findGo).toHaveBeenLastCalledWith(1);
+    expect(result.adapter.state.value).toEqual({ total: 3, current: 1, status: "ready" });
+    await result.adapter.go(1); await settle();
+    expect(result.adapter.state.value.current).toBe(2);
+
+    // A changed option searches again from the hit that was on show, without jumping there.
+    result.adapter.search("needle", true, false, false); await settle();
+    expect(frame.find).toHaveBeenLastCalledWith("needle", true, false, 2);
+    expect(result.adapter.state.value.current).toBe(2);
+  });
+
+  it("treats no match as a finished search that has nothing to step through", async () => {
+    const frame = fakeFrame();
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("none", false, true); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready" });
+    await result.adapter.go(1);
+    expect(frame.findGo).not.toHaveBeenCalled();
+  });
+
+  it("shows searching until the frame answers, and drops an answer a newer search overtook", async () => {
+    const frame = fakeFrame();
+    const gates: Array<(result: HtmlFindResult | null) => void> = [];
+    frame.find.mockImplementation(() => new Promise((resolve) => { gates.push(resolve); }));
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("a", false, true); await settle();
+    expect(result.adapter.state.value.status).toBe("searching");
+    result.adapter.search("ab", false, true); await settle();
+
+    gates[0]!({ total: 9, current: 4 }); await settle();
+    expect(result.adapter.state.value.status).toBe("searching");
+    gates[1]!({ total: 2, current: 0 }); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 2, current: 0, status: "ready" });
+  });
+
+  it("keeps the counts on show while the next keystroke is being searched", async () => {
+    const frame = fakeFrame();
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("a", false, true); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 3, current: 0, status: "ready" });
+
+    let answer!: (result: HtmlFindResult | null) => void;
+    frame.find.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    result.adapter.search("ab", false, true); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 3, current: 0, status: "ready" });
+    answer({ total: 1, current: 0 }); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 1, current: 0, status: "ready" });
+
+    // An emptied box starts over: the next first keystroke shows the search is under way.
+    result.adapter.search("", false, true); await settle();
+    frame.find.mockImplementationOnce(() => new Promise(() => {}));
+    result.adapter.search("x", false, true); await settle();
+    expect(result.adapter.state.value.status).toBe("searching");
+  });
+
+  it("keeps quiet when the frame answers null because something overtook the request", async () => {
+    const frame = fakeFrame();
+    frame.find.mockResolvedValueOnce(null);
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("needle", false, true); await settle();
+    expect(result.adapter.state.value.status).toBe("searching");
+  });
+
+  it("reports a failed search as an error", async () => {
+    const frame = fakeFrame();
+    frame.find.mockRejectedValueOnce(new Error("frame gone"));
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("needle", false, true); await settle();
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "error" });
+  });
+
+  it("waits for the frame to mount, then runs the search that was asked for meanwhile", async () => {
+    const { result, html } = setup(htmlFile());
+    result.adapter.search("needle", false, true); await settle();
+    expect(result.adapter.state.value.status).toBe("loading");
+
+    const frame = fakeFrame();
+    html.value = frame; await settle();
+    expect(frame.find).toHaveBeenCalledWith("needle", false, true, 0);
+    expect(result.adapter.state.value).toEqual({ total: 3, current: 0, status: "ready" });
+  });
+
+  it("clears the frame for an empty query instead of searching for nothing", async () => {
+    const frame = fakeFrame();
+    const { result } = setup(htmlFile(), frame);
+    result.adapter.search("needle", false, true); await settle();
+    result.adapter.search("", false, true); await settle();
+    expect(frame.find).toHaveBeenCalledTimes(1);
+    expect(frame.findClear).toHaveBeenCalled();
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready" });
+  });
+
+  it("hands selection, focus and clearing to the frame, and clears it when the request leaves", async () => {
+    const frame = fakeFrame();
+    const { result, active } = setup(htmlFile(), frame);
+    expect(result.adapter.selection()).toBe("from the page");
+    result.adapter.restoreFocus();
+    expect(frame.focusFrame).toHaveBeenCalledTimes(1);
+
+    result.adapter.search("needle", false, true); await settle();
+    result.adapter.clear();
+    expect(frame.findClear).toHaveBeenCalledTimes(1);
+
+    result.adapter.search("needle", false, true); await settle();
+    active.value = false; await nextTick();
+    expect(frame.findClear).toHaveBeenCalledTimes(2);
+  });
+
+  it("searches an inline HTML block in its frame, and its source in the page", async () => {
+    const frame = fakeFrame();
+    const { result, raw, html } = setup(htmlBlock(), frame);
+    result.adapter.search("needle", false, true); await settle();
+    expect(frame.find).toHaveBeenCalledTimes(1);
+    expect(result.adapter.state.value.total).toBe(3);
+
+    // Source view: the frame is gone and the text is the page's own.
+    raw.value = true; html.value = null; await settle();
+    expect(frame.find).toHaveBeenCalledTimes(1);
+    expect(result.adapter.state.value.status).toBe("ready");
+  });
+
+  it("searches an HTML file's source in the page when it is shown as source", async () => {
+    const frame = fakeFrame();
+    const { result, raw, html } = setup(htmlFile("<p>needle</p>"), frame);
+    raw.value = true; html.value = null; await settle();
+    result.adapter.search("needle", false, true); await settle();
+    expect(frame.find).not.toHaveBeenCalled();
+    expect(result.adapter.state.value).toMatchObject({ total: 1, current: 0, status: "ready" });
+  });
+
+  it("still cannot search a diagram, which has no text to read", async () => {
+    const { result } = setup({ kind: "inlineBlock", block: { id: "m", kind: "mermaid", title: "d", text: "graph TD" } }, fakeFrame());
+    result.adapter.search("graph", false, true); await settle();
+    expect(result.adapter.state.value.status).toBe("unsupported");
   });
 });

@@ -14,6 +14,7 @@ import {
   type SandboxDraftHighlight,
   type SandboxRenderEntry,
 } from "../lib/htmlAnnotations";
+import type { HtmlFindHandle, HtmlFindKey } from "../lib/htmlFind";
 import type { LocalHtmlAnnotationEntry } from "../views/popup/useAttachmentAnnotations";
 
 const props = withDefaults(
@@ -26,6 +27,8 @@ const props = withDefaults(
     entries: LocalHtmlAnnotationEntry[];
     activeEntryId?: string | null;
     canAdd?: boolean;
+    /** Whether the hosting window can search inside the preview; a window without find leaves the script out. */
+    enableFind?: boolean;
   }>(),
   {
     annotatable: false,
@@ -33,6 +36,7 @@ const props = withDefaults(
     tool: "browse",
     activeEntryId: null,
     canAdd: true,
+    enableFind: true,
   },
 );
 
@@ -42,6 +46,8 @@ const emit = defineEmits<{
   "update-note": [entryId: string, note: string];
   "delete-entry": [entryId: string];
   "select-entry": [entryId: string | null];
+  /** A find shortcut typed inside the preview, where the host document cannot see it. */
+  findKey: [key: HtmlFindKey];
 }>();
 
 const { t } = useI18n();
@@ -332,6 +338,16 @@ function focusAnnotation(id: string) {
   frameRef.value?.focusAnnotation(id);
 }
 
+// In-page find reaches the frame through here: the attachment find holds this surface, not the frame.
+const findHandle: HtmlFindHandle = {
+  find: (query, caseSensitive, navigate, current) =>
+    frameRef.value?.find(query, caseSensitive, navigate, current) ?? Promise.resolve(null),
+  findGo: (delta) => frameRef.value?.findGo(delta) ?? Promise.resolve(null),
+  findClear: () => frameRef.value?.findClear(),
+  findSelection: () => frameRef.value?.findSelection() ?? "",
+  focusFrame: () => frameRef.value?.focusFrame(),
+};
+
 watch(
   () => props.source,
   () => {
@@ -360,7 +376,7 @@ const tools: Array<{ id: HtmlAnnotationTool; keyHint: string }> = [
   { id: "text", keyHint: "T" },
 ];
 
-defineExpose({ focusAnnotation, closeEditor });
+defineExpose({ focusAnnotation, closeEditor, ...findHandle });
 </script>
 
 <template>
@@ -438,12 +454,14 @@ defineExpose({ focusAnnotation, closeEditor });
         mode="panel"
         :title="title"
         :enable-annotator="enableSandboxAnnotator"
+        :enable-find="enableFind"
         :tool="tool"
         :readonly="readonly || !annotatable"
         :entries="sandboxEntries"
         :active-id="editor?.entryId ?? activeEntryId"
         :draft="draftHighlight"
         @annotator-event="onAnnotatorEvent"
+        @find-key="emit('findKey', $event)"
       />
 
       <!-- Host-rendered frosted glass popover matching ImageAnnotationOverlay & doc-an-editor -->
