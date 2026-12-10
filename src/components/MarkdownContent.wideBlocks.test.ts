@@ -5,6 +5,7 @@ import MarkdownIt from "markdown-it";
 import { i18n } from "../i18n";
 import { anchorFromRange, highlight, textOf } from "../lib/annotations";
 import { collectFindableText, findHighlightableRanges } from "../lib/findInDom";
+import { isWebKitEngine } from "../lib/inlineWideBlocks";
 import { markdownReady, renderMarkdown } from "../lib/markdown";
 import type { InlineBlockPayload } from "../lib/wideBlocks";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "../views/popup/attachmentPanelContext";
@@ -428,5 +429,86 @@ describe("desktop inline wide blocks", () => {
     viewport -= 20;
     observer.resize();
     expect(wrappedSiblings).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+});
+
+const WKWEBVIEW_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+const WEBVIEW2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0";
+
+describe("isWebKitEngine", () => {
+  it.each([
+    ["a macOS WKWebView", WKWEBVIEW_MAC, true],
+    ["Safari", `${WKWEBVIEW_MAC} Version/17.4 Safari/605.1.15`, true],
+    ["an iOS WKWebView", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", true],
+    ["Windows WebView2", WEBVIEW2, false],
+    ["Chrome", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", false],
+    ["Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0", false],
+  ])("recognises %s", (_name, userAgent, expected) => expect(isWebKitEngine(userAgent)).toBe(expected));
+});
+
+describe("wheel latch guard", () => {
+  // jsdom cannot list listeners, so mirror every wheel add and remove per element.
+  function trackWheelListeners() {
+    const live = new Map<EventTarget, Array<{ listener: unknown; options: unknown }>>();
+    const add = EventTarget.prototype.addEventListener;
+    const remove = EventTarget.prototype.removeEventListener;
+    vi.spyOn(EventTarget.prototype, "addEventListener").mockImplementation(function (
+      this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions,
+    ) {
+      if (type === "wheel") live.set(this, [...(live.get(this) ?? []), { listener, options }]);
+      return add.call(this, type, listener, options);
+    });
+    vi.spyOn(EventTarget.prototype, "removeEventListener").mockImplementation(function (
+      this: EventTarget, type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions,
+    ) {
+      if (type === "wheel") live.set(this, (live.get(this) ?? []).filter(entry => entry.listener !== listener));
+      return remove.call(this, type, listener, options);
+    });
+    return (element: Element) => (live.get(element) ?? []).map(entry => entry.options);
+  }
+  const withCode = source + "\n\n```ts\n" + prose + "\n```";
+  const nonPassive = [{ passive: false }];
+
+  it("registers a non-passive wheel listener only while a WebKit block overflows sideways", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(WKWEBVIEW_MAC);
+    const wheelOptions = trackWheelListeners();
+    const wrapper = await render(withCode);
+    const [wrapped, , explicit] = wrapper.findAll(".code-block");
+    const table = wrapper.get(".table-block");
+    const tableScroll = table.get(".table-scroll").element;
+    const explicitPre = explicit.get("pre").element;
+    // Prose is wrapped, so it never scrolls sideways; the wide table and the explicit-language code block do.
+    expect(wrapped.classes()).toContain("is-wrapped");
+    expect([tableScroll, explicitPre, wrapped.get("pre").element].map(wheelOptions)).toEqual([nonPassive, nonPassive, []]);
+
+    const observer = TestResizeObserver.instances[0];
+    viewport = 2000;
+    observer.resize();
+    expect([tableScroll, explicitPre].map(wheelOptions)).toEqual([[], []]);
+    viewport = 300;
+    observer.resize();
+    expect([tableScroll, explicitPre].map(wheelOptions)).toEqual([nonPassive, nonPassive]);
+
+    await table.get('[aria-label="Cards"]').trigger("click");
+    expect(wheelOptions(tableScroll)).toEqual([]);
+    await table.get('[aria-label="Table"]').trigger("click");
+    expect(wheelOptions(tableScroll)).toEqual(nonPassive);
+
+    wrapper.unmount();
+    expect([tableScroll, explicitPre].map(wheelOptions)).toEqual([[], []]);
+  });
+
+  it("never registers a wheel listener on a Chromium WebView", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(WEBVIEW2);
+    const wheelOptions = trackWheelListeners();
+    const wrapper = await render(withCode);
+    expect(wrapper.get(".table-block").classes()).toContain("has-bar");
+    const scrollers = [wrapper.get(".table-scroll").element, ...wrapper.findAll(".code-block pre").map(pre => pre.element)];
+    expect(scrollers.map(wheelOptions)).toEqual(scrollers.map(() => []));
+    viewport = 2000;
+    TestResizeObserver.instances[0].resize();
+    viewport = 300;
+    TestResizeObserver.instances[0].resize();
+    expect(scrollers.map(wheelOptions)).toEqual(scrollers.map(() => []));
   });
 });
