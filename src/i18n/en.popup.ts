@@ -99,6 +99,13 @@ export default {
       reloadNow: "Reload",
       reloading: "Reloading popup and preserving drafts…",
       reloaded: "Popup reloaded. Your drafts were preserved.",
+      // The short words of the window's title-strip notice; the sentences above are its hover text and what a screen reader hears.
+      notice: {
+        updating: "Updating AskHuman", updatingNote: "Input kept",
+        reloading: "Reloading, keeping drafts…",
+        outdated: "New version ready",
+        recovered: "Window reopened", recoveredNote: "Check unsubmitted input",
+      },
       sending: "Sending…", submitting: "Submitting…",
       batchMemberUnavailable: "This card is not ready to send.",
       batchAnswerChanged: "Answer the question before sending.",

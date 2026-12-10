@@ -99,6 +99,13 @@ export default {
       reloadNow: "重新加载",
       reloading: "正在保留草稿并重新加载弹窗…",
       reloaded: "弹窗已重新加载，当前草稿已保留。",
+      // The short words of the window's title-strip notice; the sentences above are its hover text and what a screen reader hears.
+      notice: {
+        updating: "正在更新 AskHuman", updatingNote: "输入已保留",
+        reloading: "正在保留草稿并重新加载…",
+        outdated: "新版本已就绪",
+        recovered: "窗口已重新打开", recoveredNote: "请检查未提交的内容",
+      },
       sending: "发送中…", submitting: "提交中…",
       batchMemberUnavailable: "这张卡暂时无法发送。",
       batchAnswerChanged: "请先作答再发送。",

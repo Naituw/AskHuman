@@ -100,31 +100,68 @@ describe("Popup Host explicit lossless reload", () => {
     await flushPromises();
   }
 
-  it("shows the outdated banner on event without auto-reloading, and triggers reload on explicit click", async () => {
+  it("shows the outdated notice on event without auto-reloading, and triggers reload on explicit click", async () => {
     await mountWith({ recovered: false, requests: [request("a"), request("b")] });
-    expect(wrapper.find(".inbox-outdated").exists()).toBe(false);
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
 
     emit("popup-host-outdated", true);
     await flushPromises();
-    expect(wrapper.find(".inbox-outdated").exists()).toBe(true);
-    expect(wrapper.find(".inbox-outdated").text()).toContain(en.popup.inbox.hostOutdated);
+    expect(wrapper.find('.host-notice[data-kind="outdated"]').exists()).toBe(true);
+    expect(wrapper.find(".host-notice").text()).toContain(en.popup.inbox.hostOutdated);
     expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_reload")).toEqual([]);
 
-    await wrapper.find(".inbox-reload-btn").trigger("click");
+    await wrapper.find('[data-testid="host-notice-reload"]').trigger("click");
     await flushPromises();
     expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_reload")).toEqual([
       ["popup_inbox_reload"],
     ]);
   });
 
-  it("allows dismissing the outdated banner without triggering reload", async () => {
+  it("allows dismissing the outdated notice without triggering reload", async () => {
     await mountWith({ recovered: false, outdated: true, requests: [request("a")] });
-    expect(wrapper.find(".inbox-outdated").exists()).toBe(true);
+    expect(wrapper.find(".host-notice").exists()).toBe(true);
 
-    await wrapper.find(".inbox-dismiss-btn").trigger("click");
+    await wrapper.find('[data-testid="host-notice-dismiss"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find(".inbox-outdated").exists()).toBe(false);
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
     expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_reload")).toEqual([]);
+  });
+
+  it("hands the title strip to the notice only while there is one", async () => {
+    await mountWith({ recovered: false, requests: [request("a")] });
+    // The body says so, and the stylesheet hides the Agent session title under that mark.
+    expect(wrapper.get(".inbox-body").attributes("data-host-notice")).toBeUndefined();
+
+    emit("popup-host-outdated", true);
+    await flushPromises();
+    expect(wrapper.get(".inbox-body").attributes("data-host-notice")).toBe("outdated");
+
+    emit("popup-host-outdated", false);
+    await flushPromises();
+    expect(wrapper.get(".inbox-body").attributes("data-host-notice")).toBeUndefined();
+  });
+
+  it("keeps the title strip draggable while the page reloads, and gives it back when the reload is abandoned", async () => {
+    await mountWith({ recovered: false, outdated: true, requests: [request("a"), request("b")] });
+    expect(wrapper.find(".inbox-drag-shield").exists()).toBe(false);
+
+    emit("popup-host-reload", { handoffId: "123e4567-e89b-12d3-a456-426614174000" });
+    await flushPromises();
+    // The page is disabled: the body is inert and with it the drag regions inside the body and the list.
+    const body = wrapper.get(".inbox-body");
+    expect(body.attributes("inert")).toBe("true");
+    expect(wrapper.get(".host-notice").attributes("data-kind")).toBe("reloading");
+    // The strip that still moves the window lives outside every disabled subtree.
+    const shield = wrapper.get(".inbox-drag-shield");
+    expect(shield.attributes("data-tauri-drag-region")).toBeDefined();
+    expect(body.element.contains(shield.element)).toBe(false);
+    expect(wrapper.find(".inbox-sidebar").element.contains(shield.element)).toBe(false);
+
+    emit("popup-host-reload-aborted", null);
+    await flushPromises();
+    expect(wrapper.find(".inbox-drag-shield").exists()).toBe(false);
+    expect(body.attributes("inert")).toBe("false");
+    expect(wrapper.get(".host-notice").attributes("data-kind")).toBe("outdated");
   });
 
   it("snapshots all mounted ask and confirm drafts plus view state when popup-host-reload arrives", async () => {
@@ -200,6 +237,6 @@ describe("Popup Host explicit lossless reload", () => {
     expect(mock.scopes.get("a")?.secondary?.value).toBe(true);
     expect(mock.scopes.get("b")?.reloaded?.value).toBe(true);
     expect(wrapper.find(".inbox-notice").text()).toContain(en.popup.inbox.reloaded);
-    expect(wrapper.find(".inbox-recovery").exists()).toBe(false);
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
   });
 });
