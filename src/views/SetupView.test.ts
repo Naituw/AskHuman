@@ -1016,20 +1016,20 @@ describe("setup wizard", () => {
 
       describe("the buttons", () => {
         it.each([
-          ["off", () => {}, "channel#channel-ios#start"],
-          ["stopped", () => { payload = settings(IOS_SET_UP); }, "channel#channel-ios#start"],
-          ["incomplete", () => { payload = settings({ ios: true }); }, "channel#channel-ios"],
-          ["configured", () => setUp(), "channel#channel-ios"],
-          ["await", () => { setUp(); gatewayValue = gateway(); }, "channel#channel-ios"],
+          ["off", () => {}, "remote/ios#channel-ios#start"],
+          ["stopped", () => { payload = settings(IOS_SET_UP); }, "remote/ios#channel-ios#start"],
+          ["incomplete", () => { payload = settings({ ios: true }); }, "remote/ios#channel-ios"],
+          ["configured", () => setUp(), "remote/ios#channel-ios"],
+          ["await", () => { setUp(); gatewayValue = gateway(); }, "remote/ios#channel-ios"],
           [
             "issue",
             () => { setUp(); gatewayValue = gateway({ connected: false, lastError: "refused" }); },
-            "channel#channel-ios",
+            "remote/ios#channel-ios",
           ],
           [
             "paired",
             () => { setUp(); gatewayValue = gateway({ phones: [phone("Alice's iPhone")] }); },
-            "channel#channel-ios",
+            "remote/ios#channel-ios",
           ],
         ])(
           "open the iOS card in Settings from the %s state; only a card that is off is started",
@@ -1360,7 +1360,7 @@ describe("setup wizard", () => {
         await click(w, "channel-guide");
         expect(ipc.openPath).toHaveBeenCalledWith(expect.stringContaining("telegram-setup.en.md"));
         await click(w, "channel-more");
-        expect(ipc.openSettings).toHaveBeenCalledWith("channel#channel-telegram");
+        expect(ipc.openSettings).toHaveBeenCalledWith("remote/telegram");
       });
 
       it("goes back to the list", async () => {
@@ -1683,7 +1683,7 @@ describe("setup wizard", () => {
       expect(text(w, "summary-channel-feishu")).toContain(message("settings.channels.feishuTitle"));
       expect(text(w, "summary-capabilities")).toContain("Lifecycle tracking · Stop confirmation");
       await click(w, "summary-adjust");
-      expect(ipc.openSettings).toHaveBeenCalledWith("integration");
+      expect(ipc.openSettings).toHaveBeenCalledWith("agents");
     });
 
     it("says none yet when nothing is configured, and hides the capabilities row", async () => {

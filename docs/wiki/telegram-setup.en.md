@@ -18,7 +18,7 @@ Send and receive questions through a Telegram bot — no public callback needed 
 
 ## 3. Fill in AskHuman
 
-Open Settings → Channels → Telegram, enable it, and fill in:
+Open Settings → Remote control → Telegram, enable it, and fill in:
 
 | Field | Notes |
 | --- | --- |

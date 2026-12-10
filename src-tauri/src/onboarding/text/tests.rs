@@ -1224,7 +1224,9 @@ fn declining_the_test_and_the_pairing_says_where_to_pair_later() {
         "{said}"
     );
     assert!(
-        said.contains("Pair later with `AskHuman channel ios pair`, or in Settings → Channels."),
+        said.contains(
+            "Pair later with `AskHuman channel ios pair`, or in Settings → Remote control."
+        ),
         "{said}"
     );
     // The gateway cannot be asked: the row says no more than "enabled".
@@ -1289,7 +1291,7 @@ fn the_agent_option_prints_the_prompt_and_changes_nothing() {
     }
     assert!(io
         .said()
-        .contains("You can follow its progress in Settings → Channels."));
+        .contains("You can follow its progress in Settings → Remote control."));
     // Nothing was configured, tested or paired; the iOS row is what it was.
     for call in ["configure ios", "test ios", "pair ios"] {
         assert!(!deps.called(call), "{call}: {:?}", deps.calls);
@@ -1338,7 +1340,10 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
     ] {
         assert!(io.said.iter().any(|said| said == line), "{line}");
     }
-    assert!(said.contains("之后可在「设置 → 渠道」里看进度。"), "{said}");
+    assert!(
+        said.contains("之后可在「设置 → 远程控制」里看进度。"),
+        "{said}"
+    );
     assert!(io.prompted("请选择 [1]: "));
 }
 
@@ -1808,9 +1813,9 @@ fn the_summary_says_where_to_allow_agent_tasks_when_they_stay_off() {
     let (_, io) = run_en(&mut deps, &["", "", "", "", "n"]);
     let said = squeezed(&io.said());
     assert!(said.contains(HINT), "{said}");
-    // The switch sits on each remote channel's card, so a channel added later is where to find it.
+    // The switch is on the Agent tasks page of Remote control.
     assert!(
-        said.contains("on a remote channel's card or under Advanced"),
+        said.contains("in Settings → Remote control → Agent tasks"),
         "{said}"
     );
 

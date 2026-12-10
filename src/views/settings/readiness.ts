@@ -1,4 +1,4 @@
-// Settings → Advanced → "Agent readiness" and the setup wizard's Agent-task offer: whether a task can
+// Settings → Remote control → Agent tasks → "Agent readiness" and the setup wizard's Agent-task offer: whether a task can
 // be started on an Agent, and what it still lacks when it cannot. The verdict is the backend's — the
 // same one the phone and IM act on — so no screen can call an Agent unready that the phone starts
 // (`integrations::agent_start`). Each lacking thing is an orange cross in the readiness matrix that

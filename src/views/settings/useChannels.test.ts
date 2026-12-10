@@ -1,12 +1,12 @@
-// The state a channel card's status tag shows in Settings → Channels, and the poll that feeds it
-// (docs/specs/settings-agents-channels-cards.md).
+// The state a channel's status pill shows on the remote-control pages and the overview, and the poll
+// that feeds it (docs/specs/settings-agents-channels-cards.md).
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, h, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import type { AppConfig, ChannelIssue, SecretsPresent, SetupChannelStatus } from "../../lib/types";
 import { channelRow, config, secrets } from "../setup/setup.testkit";
-import type { SettingsCore, Tab } from "./context";
+import type { SettingsCore } from "./context";
 import { useChannels } from "./useChannels";
 
 const ipc = vi.hoisted(() => ({
@@ -21,19 +21,19 @@ describe("channelCardState", () => {
   let api!: ReturnType<typeof useChannels>;
   let cfg: Ref<AppConfig | null>;
   let present: Ref<SecretsPresent>;
-  let tab: Ref<Tab>;
+  let watching: Ref<boolean>;
 
   async function mountIt() {
     const core: SettingsCore = {
       config: cfg,
-      activeTab: tab,
+      everydayIntegrationsReadOnly: ref(false),
       secretsPresent: present,
       persist: vi.fn(async () => {}),
     };
     wrapper = mount(
       defineComponent({
         setup() {
-          api = useChannels(core);
+          api = useChannels(core, watching);
           return () => h("div");
         },
       }),
@@ -64,7 +64,7 @@ describe("channelCardState", () => {
     i18n.global.locale.value = "en";
     cfg = ref<AppConfig | null>(config());
     present = ref(secrets());
-    tab = ref<Tab>("channel");
+    watching = ref(true);
     issues([]);
     live([]);
   });
@@ -166,14 +166,14 @@ describe("channelCardState", () => {
     expect(api.channelCardState("feishu")).toBe("unconfigured");
   });
 
-  it("polls both reads while the Channels tab is open, and only then", async () => {
+  it("polls both reads while something shows channel state, and only then", async () => {
     vi.useFakeTimers();
-    tab.value = "general";
+    watching.value = false;
     await mountIt();
     expect(ipc.channelHealth).not.toHaveBeenCalled();
     expect(ipc.setupChannelStatus).not.toHaveBeenCalled();
 
-    tab.value = "channel";
+    watching.value = true;
     await flushPromises();
     expect(ipc.channelHealth).toHaveBeenCalledTimes(1);
     expect(ipc.setupChannelStatus).toHaveBeenCalledTimes(1);
@@ -182,7 +182,7 @@ describe("channelCardState", () => {
     expect(ipc.channelHealth).toHaveBeenCalledTimes(2);
     expect(ipc.setupChannelStatus).toHaveBeenCalledTimes(2);
 
-    tab.value = "integration";
+    watching.value = false;
     await flushPromises();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(ipc.channelHealth).toHaveBeenCalledTimes(2);

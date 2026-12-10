@@ -2,29 +2,37 @@
 
 [简体中文](./settings.md) | English
 
-Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. It has three tabs: **General**, **Agents**, and **Channels**. This page covers the **General** preferences. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
+Run `AskHuman --settings` (or click the gear in the popup's top-right) to open the settings UI. The list on the left has **Overview**; **General**, **Question window** and **Away mode** for this Mac; **Agents** (with a page per Agent) and **Remote control** (with Multi-Device, each IM channel and Agent tasks) for connections; and **Labs** and **About & updates**. The search at the top (⌘F / Ctrl+F) jumps to a setting by name or description, and `AskHuman --settings <page>` opens one page directly, for example `agents/cursor`, `remote/ios` or `remote/telegram`. This page covers the preferences on these pages. Agent integration is in Settings → Agents (or run `AskHuman setup` again), and each channel has its own guide, linked from the [README](../../README.md#documentation).
 
 ## Agent collaboration styles
 
-Choose the default collaboration style at the top of Settings → Agents. At the end of the details in each connected Agent card, choose Follow default, Aligned, Autonomous or Custom, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. Folded cards show the saved style. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.
+Choose the default collaboration style at the top of Settings → Agents. On an Agent's own page (for example Agents → Codex), choose Follow default, Aligned, Autonomous or Custom under Collaboration style, then click Save and apply. Each Agent keeps its own complete custom paragraph and retains its draft when you switch styles. The Agents list shows the style each Agent uses. To use a paragraph only with Codex, save it as Codex’s custom style and choose the default for the other Agents. Codex loads it on a subsequent session protocol injection. Open a new session for Agents using rule files.
 
-## General
+## General and the question window
 
-iCloud todo sync stays under Experimental and requires enabling experimental features first.
+iCloud todo sync is under Labs (turn on the master switch at the top of that page first).
 See [iCloud todo sync](todo-sync.en.md) for requirements, setup, and limitations.
 
-- **Theme** — system / light / dark.
-- **Always on top** — keep the popup above other windows.
-- **Appear animation** (macOS only) — None / Document / Alert.
-- **Window material** (macOS only) — macOS 11–25 offers solid / blur, while macOS 26+ also offers glass. The default is blur; solid is fully opaque; older systems resolve an existing glass preference to blur without rewriting the config.
-- **Speech input** (macOS only) — recognition language and trigger shortcut.
-- **Reply-history retention** — defaults to 200; set it to `0` to stop recording and clear existing entries. When the existing count exceeds the limit, a "Clean up now" button appears to trim immediately.
+**Settings → General**
+
+- **Appearance** — theme (system / light / dark) and interface language.
+- **Menu bar & background** — the status icon (Off / When running / Always), launch at login, and the daemon lifecycle (On activity / Keep alive).
+- **Reply-history retention** — defaults to 200; set it to `0` to stop recording and clear existing entries. When the existing count exceeds the limit, a "Clean up now" button appears to trim immediately. Todo history has its own limit.
+
+**Settings → Question window**
+
+- **Enable the question window on this Mac** — when it is off, this computer shows no question windows and questions go only to the remote channels that are on; "Open a test window" at the top right of the page checks that it works.
+- **Popup behavior** — always on top, submit shortcut, popup pre-warm, and showing multiple questions vertically.
+- **Look & sound** — window material (macOS only): macOS 11–25 offers solid / blur, while macOS 26+ also offers glass. The default is blur; solid is fully opaque; older systems resolve an existing glass preference to blur without rewriting the config. Appear animation (macOS only): None / Document / Alert. And the popup sound.
+- **Default size** — whether to remember the window size, plus the default width and height.
+- **Voice input** (macOS only) — recognition language and trigger shortcut.
+- **Quick replies** — see below.
 
 ## Answer windows
 
-Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **General → Popup behavior → Popup prewarm**.
+Requests from multiple agents appear in one unified window, grouped by project in the sidebar. Each request retains its own draft, and the window hides after all requests finish. Whether to keep a hidden popup host ready for faster opening is controlled by **Question window → Popup behavior → Pre-warm popup**.
 
-The legacy **Independent** window mode has been retired in favor of the merged window. Users who previously configured independent mode see a one-time notice at the top of **General → Popup behavior** that can be dismissed with **Got it**.
+The legacy **Independent** window mode has been retired in favor of the merged window. Users who previously configured independent mode see a one-time notice at the top of **Question window** that can be dismissed with **Got it**.
 
 ## Reply history
 
@@ -40,7 +48,7 @@ Every reply (a "send" completed in the popup or any channel, plus a cancel you t
 
 The **Quick reply** button in the popup footer (⌘K / Ctrl+K) lists your preset replies: click one, or press the digits 1–9 (0 for the tenth), and it is **sent at once**. Questions you have already answered keep your answers; the ones without an answer all receive that sentence; once every question is answered the presets grey out. What's next and choose-only questions have no presets. The phone's answer screen has the same menu in its bottom bar — one tap sends; the presets are those of the Mac the question came from, and the phone does not edit them.
 
-Edit them under **Settings → General → Quick replies** (or "Manage quick replies…" at the bottom of the menu):
+Edit them under **Settings → Question window → Quick replies** (or "Manage quick replies…" at the bottom of the menu):
 
 - Five come built in ("Continue", "Use your own judgement, don't wait for me", …) in the interface language; changing any one of them makes the list yours.
 - One input per row, saved when it loses focus; clearing a row deletes it; drag the handle on the left (or press ↑ / ↓ on it) to reorder; up to 10 replies of at most 200 characters; "Restore defaults" returns to the built-in list.
@@ -53,14 +61,14 @@ The other two entries in the menu are **instructions**: they do not send anythin
   - **Visible**: the tray icon carries a moon, the console shows a banner, on macOS a desktop capsule sits at the top centre of the screen (hover or click to expand, draggable, can be turned off in Settings), and the phone app shows a teal strip above the tab bar.
   - **Turn on**: "Away mode…" in the menu, the tray menu, the "AskHuman" menu in a console session header, the moon button on the phone's Agents page, `AskHuman away on [note] [--session]`, or `/away [note]` in IM.
   - **Turn off**: only you can — "End away mode" at the top of an escalated popup, the tray, the console, the capsule, "End" on the phone, `AskHuman away off` (refused inside an Agent process), or `/back` in IM. On macOS, when you return to the computer after five idle minutes, a "Welcome back" summary appears; it only reminds, it never ends away mode.
-  - **Settings → General → Away mode**: the desktop capsule, the welcome-back reminder, and "Wait before pushing to the phone" (default: Mac idle for 1 minute; the shorter of this and the iOS channel's own push timing applies).
+  - **Settings → Away mode**: the desktop capsule, the welcome-back reminder, and "Wait before pushing to the phone" (default: Mac idle for 1 minute; the shorter of this and the "Push timing" under Remote control → Multi-Device applies).
 - **Stop using AskHuman in this session**: this answer tells the Agent "the user chose not to use AskHuman, don't use it again"; afterwards any call from that session (including `--whats-next`) gets the same reminder immediately, and the Stop confirmation stops interrupting. Permission approvals and error notifications still work. To undo it, switch "Stop using" off for that session in the tray's Agent submenu, the console session header's "AskHuman" menu, or the phone's session row: at its next tool call the Agent reads "you may use AskHuman again" (delivered through the interject queue, so nothing is sent to the original chat and no new billed turn starts).
 
 Stop confirmations, permission approvals, error cards and Codex native questions have no such button and are not affected by away mode.
 
 ## Cursor Desktop session protection
 
-On macOS, **Agents → Cursor → Cursor session protection (experimental)** is off by default and
+On macOS, **Agents → Cursor → Cursor only → Cursor session protection (experimental)** is off by default and
 available while CLI/MCP integration is active. It applies to every local Cursor Desktop chat,
 including chats that have not called AskHuman. One switch controls these protections.
 
@@ -93,22 +101,30 @@ includes `cursorDesktop` diagnostics (counts of ignored unloads only; no chat ID
 
 ## Creating Cursor tasks
 
-**Where tasks run.** The "Agents → Cursor" integration card lets you choose where new tasks run: the CLI (default) or the
-Agents window (experimental, macOS only). This only decides which route is tried first: when it is not usable and the other one is,
-the other one is used automatically and the card's status line says why. So with only Cursor Desktop installed and no CLI, the phone,
+**Where tasks run.** "Default runtime" under New tasks on the "Agents → Cursor" page lets you choose where new tasks run: the CLI
+(default) or the Agents window (experimental, macOS only). This only decides which route is tried first: when it is not usable and the
+other one is, the other one is used automatically and the page's status line says why. So with only Cursor Desktop installed and no CLI, the phone,
 IM and GUI can still create Cursor tasks (through the Agents window). On the Agents window route, Cursor tasks created from the GUI,
 IM `/new` or the phone start a chat in your already-open Cursor Agents window and send the task automatically. Cursor must be
 running with exactly one Agents window, and the project must already be added there. Once a task has started in the Agents window,
 a failure never falls back to the CLI.
 
 **Max mode.** On the old request-based plan, Max mode is billed at API rates and burns through credits quickly, so AskHuman
-turns Max off by default when it creates a Cursor task (Advanced → "Max mode for Cursor tasks"):
+turns Max off by default when it creates a Cursor task ("Max mode" on the Agents → Cursor page):
 
 - The "Allow Max" switch in the new-task window and on the phone is off by default, is chosen per task, and is never saved; turning it on runs with Cursor's default behavior. IM `/new` has no switch and follows the default policy.
 - The Cursor model list marks which models need Max. A model that needs Max does not start while Max is not allowed, and you are told to pick another model or allow Max for this task. When AskHuman cannot tell, the task still starts with a notice and is re-checked after launch.
 - The CLI route turns off the CLI's global Max switch, which is a sticky global setting: manual CLI runs afterwards stay off until you turn it back on with `/max-mode`. The Agents window route only affects the chat it creates.
 - If Max is found switched on again after launch, an ordinary question card alerts you.
 - The policy can be changed to "Follow Cursor's current setting", which means no intervention, no blocking and no notices. The new token-based plans have no Max mode; the plan type is detected automatically and can be set manually, and on a new plan all related UI is hidden and Cursor's settings are left untouched.
+
+## Remote control and Agent tasks
+
+**Settings → Remote control** gathers the ways to respond when you are away from the computer.
+
+- **Channels** — Multi-Device (iPhone and other Macs) and Feishu / Telegram / DingTalk / Slack each have a page, with their own switch at the top; several can be on at once. Setup steps are in each guide: [iOS](ios-setup.en.md), [Telegram](telegram-setup.en.md), [Feishu](feishu-setup.en.md), [DingTalk](dingtalk-setup.en.md), [Slack](slack-setup.en.md).
+- **Agent tasks** — "Allow creating Agent tasks from phone or IM" is one switch shared by the phone app and every IM channel; turning it on keeps the background service running and starting at login. The environment, permissions and safety, and the places where tasks may start are on that page; Cursor, Codex and Antigravity keep their own new-task options on their Agent pages.
+- **IM delivery** (on the Remote control page) — "On-demand IM delivery" and "Auto-stop watches when the active channel switches".
 
 ## Codex MCP environment overrides
 

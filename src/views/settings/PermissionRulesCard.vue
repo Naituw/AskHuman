@@ -1,11 +1,13 @@
 <script setup lang="ts">
-// Codex permission preferences stay in the Advanced tab; remembered grants are managed in a
-// separate macOS-style sheet so a growing session list never expands the settings page itself.
+// Codex's permission preferences, on the Codex page; remembered grants are managed in a separate
+// macOS-style sheet so a growing session list never expands the settings page itself.
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { permissionRulesPanel } from "../../lib/ipc";
-import BrandBadge from "../setup/BrandBadge.vue";
 import { useSettingsContext } from "./context";
+import SGroup from "./shell/SGroup.vue";
+import SRow from "./shell/SRow.vue";
+import SSwitch from "./shell/SSwitch.vue";
 import type {
   PermissionRuleInfo,
   PermissionSessionGroup,
@@ -256,39 +258,35 @@ const resetDescription = computed(() => {
 </script>
 
 <template>
-  <div class="card permission-rules-card">
-    <div class="agent-card-title">
-      <BrandBadge id="codex" :label="t('settings.permissionRules.title')" />
-      <p class="card-title">{{ t("settings.permissionRules.title") }}</p>
-    </div>
-    <p class="card-desc">{{ t("settings.permissionRules.desc") }}</p>
-    <div class="row">
-      <span class="label">{{ t("settings.permissionRules.relaxedTitle") }}</span>
-      <span class="spacer"></span>
-      <label class="switch">
-        <input
-          type="checkbox"
-          v-model="config.permissions.codexRelaxedShell"
-          @change="persist"
-        />
-        <span class="track"></span>
-      </label>
-    </div>
-    <p class="card-desc">{{ t("settings.permissionRules.relaxedDesc") }}</p>
-    <hr class="divider" />
-    <div class="row">
-      <div class="col">
-        <span class="label">{{ t("settings.permissionRules.savedTitle") }}</span>
-        <span class="card-desc">{{ t("settings.permissionRules.manageHint") }}</span>
-      </div>
-      <span class="spacer"></span>
+  <SGroup
+    id="permission-rules"
+    class="permission-rules-card"
+    :title="t('settings.ui.agent.only', { agent: 'Codex' })"
+  >
+    <SRow
+      id="permission-relaxed-shell"
+      :title="t('settings.permissionRules.relaxedTitle')"
+      :desc="t('settings.integration.brief.relaxed')"
+      :tip="t('settings.permissionRules.relaxedDesc')"
+    >
+      <SSwitch
+        v-model="config.permissions.codexRelaxedShell"
+        :label="t('settings.permissionRules.relaxedTitle')"
+        @change="persist"
+      />
+    </SRow>
+    <SRow
+      :title="t('settings.permissionRules.savedTitle')"
+      :desc="t('settings.permissionRules.manageHint')"
+      :tip="t('settings.permissionRules.desc')"
+    >
       <button class="btn" type="button" @click="openPanel">
         {{ t("settings.permissionRules.manage") }}
       </button>
-    </div>
-  </div>
+    </SRow>
+  </SGroup>
 
-  <Teleport to=".settings">
+  <Teleport to=".sx">
     <div v-if="opened" class="workspace-panel-backdrop">
       <section
         class="workspace-panel permission-panel"

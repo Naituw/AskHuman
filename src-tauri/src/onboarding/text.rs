@@ -1006,8 +1006,8 @@ impl Flow<'_> {
             }
         } else {
             self.say(
-                "  Pair later with `AskHuman channel ios pair`, or in Settings → Channels.",
-                "  之后可用 `AskHuman channel ios pair` 配对，或在「设置 → 渠道」里操作。",
+                "  Pair later with `AskHuman channel ios pair`, or in Settings → Remote control.",
+                "  之后可用 `AskHuman channel ios pair` 配对，或在「设置 → 远程控制」里操作。",
             );
         }
         Ok(())
@@ -1024,8 +1024,8 @@ impl Flow<'_> {
             self.io.say(line);
         }
         self.say(
-            "You can follow its progress in Settings → Channels.",
-            "之后可在「设置 → 渠道」里看进度。",
+            "You can follow its progress in Settings → Remote control.",
+            "之后可在「设置 → 远程控制」里看进度。",
         );
     }
 
@@ -1345,12 +1345,11 @@ impl Flow<'_> {
             "Next time, just use your Agent as usual. Run `AskHuman setup` any time to change this.",
             "下次直接在 Agent 里使用即可；随时运行 `AskHuman setup` 重新调整。",
         );
-        // Left off: say where to allow it later. The switch sits on each remote channel's card, so it
-        // is found where a channel is added.
+        // Left off: say where to allow it later, on the Agent tasks page of Remote control.
         if self.deps.agent_tasks_supported() && !config.agent_tasks.enabled {
             self.say(
-                "To allow creating Agent tasks from your phone or IM later, turn on \"Allow creating Agent tasks from phone or IM\" in Settings, on a remote channel's card or under Advanced.",
-                "想以后允许从手机 / IM 创建 Agent 任务：到「设置」里打开「允许从手机 / IM 创建 Agent 任务」，在任一远程渠道的卡片里，或「高级」里都有。",
+                "To allow creating Agent tasks from your phone or IM later, turn on \"Allow creating Agent tasks from phone or IM\" in Settings → Remote control → Agent tasks.",
+                "想以后允许从手机 / IM 创建 Agent 任务：到「设置 → 远程控制 → Agent 任务」里打开「允许从手机 / IM 创建 Agent 任务」。",
             );
         }
     }

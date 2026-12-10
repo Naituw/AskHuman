@@ -40,7 +40,6 @@ import type {
 } from "../../lib/types";
 import { isMac, isWindows, supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
-import { useAgentDetails } from "./useAgentDetails";
 
 const PI_MINIMUM_VERSION = "0.82.0";
 
@@ -537,6 +536,29 @@ export function useIntegration(
 
   const updateAllBusy = ref(false);
 
+  // Bring every stale artifact of one Agent up to date (the whole-mode update is idempotent).
+  async function applyAgentUpdate(agent: AgentId) {
+    modeBusy.value[agent] = true;
+    modeMessage.value[agent] = null;
+    try {
+      await agentModeUpdate(agent);
+      modeError.value[agent] = false;
+    } catch (e) {
+      modeMessage.value[agent] = String(e);
+      modeError.value[agent] = true;
+    } finally {
+      modeBusy.value[agent] = false;
+    }
+    await refreshMode(agent);
+  }
+
+  /** The overview's per-Agent "Update": one Agent, the same call as the all-Agents button makes. */
+  async function updateAgent(agent: AgentId) {
+    if (modeBusy.value[agent]) return;
+    await applyAgentUpdate(agent);
+    if (supportsAgentTasks) await refreshAgentTaskSettings(false);
+  }
+
   // 一键更新所有 Agent 的过期产物（逐家调用整模式更新，幂等）。
   async function updateAll() {
     if (updateAllBusy.value) return;
@@ -544,14 +566,7 @@ export function useIntegration(
     try {
       for (const a of AGENTS) {
         if (!modes.value[a.id].needsUpdate) continue;
-        try {
-          await agentModeUpdate(a.id);
-          modeError.value[a.id] = false;
-        } catch (e) {
-          modeMessage.value[a.id] = String(e);
-          modeError.value[a.id] = true;
-        }
-        await refreshMode(a.id);
+        await applyAgentUpdate(a.id);
       }
     } finally {
       updateAllBusy.value = false;
@@ -738,11 +753,7 @@ tool_timeout_sec = 86400`,
     await Promise.all(AGENTS.map((a) => refreshMode(a.id)));
   }
 
-  // Which cards have their details open (and the rule that opens one when something needs the user).
-  const details = useAgentDetails(AGENTS, modes, modeReadError, piVersionLoading);
-
   return {
-    ...details,
     revealLabel,
     prompt,
     promptCopied,
@@ -781,6 +792,7 @@ tool_timeout_sec = 86400`,
     updateArtifact,
     updateSummary,
     updateAllBusy,
+    updateAgent,
     updateAll,
     addProfile,
     toggleProfile,

@@ -254,7 +254,7 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 
 选了「这部手机已经配对过另一台 Mac」时，不要走第 2、3 行（一部手机一次只能用一个 Broker 账号，新建的账号它会拒绝），改为沿用那台 Mac 的设置，并跳过第 2 步（App 已经装好）：
 
-- 用 AskHuman 请用户先在那台 Mac 上复制连接串：设置 →「iOS App」卡片 →「连接设置」→「复制连接串」，或让那台 Mac 上的 Agent 运行 `AskHuman channel ios export | pbcopy`；再复制到这台 Mac 的剪贴板（两台 Mac 登录同一个 Apple ID 时会自动同步，否则请用户自己带过来），好了答复你。连接串里有密码，用户不要写进回答。
+- 用 AskHuman 请用户先在那台 Mac 上复制连接串：设置 →「远程控制」→「多设备互联」→「连接设置」→「复制连接串」，或让那台 Mac 上的 Agent 运行 `AskHuman channel ios export | pbcopy`；再复制到这台 Mac 的剪贴板（两台 Mac 登录同一个 Apple ID 时会自动同步，否则请用户自己带过来），好了答复你。连接串里有密码，用户不要写进回答。
 - 运行 `pbpaste | AskHuman channel ios import -` 和 `AskHuman channel enable ios`，照第 4 行验证，然后清掉剪贴板：`printf '' | pbcopy`。",
         "\
 手机已经配对过另一台 Mac 时，App 已经装好，直接做第 3 步。
@@ -271,8 +271,8 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 4. 运行 `AskHuman channel ios devices` 核对：出现一台状态为 `active` 的设备。然后清掉剪贴板：`printf '' | pbcopy`。",
     ],
     test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。若用户此次只需要关联另一台 Mac，跳过此步，直接看「关联另一台 Mac」。",
-    pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在「iOS App」卡片上点「配对新手机」（`AskHuman --settings` 打开设置），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
-    keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在「iOS App」卡片里开启「保持这台 Mac 随时可连」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
+    pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在设置 →「远程控制」→「多设备互联」里点「配对新手机」（`AskHuman --settings remote/ios` 直达），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
+    keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在设置 →「远程控制」→「多设备互联」里开启「保持这台 Mac 随时可连」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
     mac_section: "\
 ## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
 
@@ -283,7 +283,7 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 ### 1. 确保两台 Mac 连在同一个 Broker 账号
 - 若另一台 Mac 尚未配置相同 Broker：
   - **有 SSH**：直接管道同步 `AskHuman channel ios export | ssh <host> '~/.local/bin/AskHuman channel ios import - && ~/.local/bin/AskHuman channel enable ios'`（macOS 非交互 SSH 的 `$PATH` 常不含 `~/.local/bin`，建议写完整路径）。
-  - **无 SSH**：请用户在已配置好的 Mac 复制连接串（设置 →「多设备互联」→「连接设置」→「复制连接串」，或 `AskHuman channel ios export | pbcopy`），再到另一台 Mac 执行 `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios`（导入后清空剪贴板 `printf '' | pbcopy`）。
+  - **无 SSH**：请用户在已配置好的 Mac 复制连接串（设置 →「远程控制」→「多设备互联」→「连接设置」→「复制连接串」，或 `AskHuman channel ios export | pbcopy`），再到另一台 Mac 执行 `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios`（导入后清空剪贴板 `printf '' | pbcopy`）。
 
 ### 2. 传递 24h 一次性邀请码（零秘密落地）
 `AskHuman channel ios mac invite` 会把票据编号（如 `pxbdd2sm`）打到 `stderr`，`stdout` **仅输出纯 `ahmac1.…` 邀请码**。切勿不接管道直接运行 `mac invite` 或 `mac invite --json`。
@@ -291,9 +291,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
   `AskHuman channel ios mac invite | ssh <host> '~/.local/bin/AskHuman channel ios mac join -'`
   从远端输出中记下 **6 位安全码**（输出为 `832 063` 形式，比对时忽略空格）。
 - **路径 B（无 SSH，同 Apple ID 有通用剪贴板）**：
-  在邀请方 Mac 运行 `AskHuman channel ios mac invite | pbcopy`（纯邀请码直入剪贴板，不进对话上下文）；用 AskHuman 请用户在另一台 Mac 打开设置 →「多设备互联」→「加入另一台 Mac」粘贴（或跑 `pbpaste | AskHuman channel ios mac join -`），并把出现的 **6 位安全码**填回回答里（或直接在手机/弹窗点批准）。
+  在邀请方 Mac 运行 `AskHuman channel ios mac invite | pbcopy`（纯邀请码直入剪贴板，不进对话上下文）；用 AskHuman 请用户在另一台 Mac 打开设置 →「远程控制」→「多设备互联」→「关联 Mac」，在输入框粘贴并点「加入」（或跑 `pbpaste | AskHuman channel ios mac join -`），并把出现的 **6 位安全码**填回回答里（或直接在手机/弹窗点批准）。
 - **路径 C（无 SSH，不同 Apple ID 无通用剪贴板）**：
-  请用户在邀请方 Mac 设置页点「生成 Mac 邀请码」复制，经 AirDrop 或备忘录等私密方式带到另一台 Mac 的剪贴板（切勿发进聊天框），再在另一台 Mac 设置页粘贴或由该机 Agent 执行 `pbpaste | AskHuman channel ios mac join -` 读出 **6 位安全码**。
+  请用户在邀请方 Mac 的设置 →「远程控制」→「多设备互联」→「关联 Mac」点「生成 24h 邀请码」复制，经 AirDrop 或备忘录等私密方式带到另一台 Mac 的剪贴板（切勿发进聊天框），再在另一台 Mac 设置页粘贴或由该机 Agent 执行 `pbpaste | AskHuman channel ios mac join -` 读出 **6 位安全码**。
 
 ### 3. 核对 6 位安全码并批准
 1. 在邀请方 Mac 每 2 秒轮询一次 `AskHuman channel ios mac status --json`（两台均在线时一般 30 秒内就绪），用刚才 `stderr` 里的票据前缀找到对应条目，待 `stage` 变为 `requested` 后读取 `claims.<claimId>.sas`。
@@ -346,9 +346,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - 警告「Broker 放行了这个账号在自己话题…之外的发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
 - 配对码过期（5 分钟有效）：重新运行第 3 步的第 1 行。
 - 手机上提示「这个配对码所属的 Broker 账号与你已配对的 Mac 不同」：这部手机已经配对过另一台 Mac，用的是另一个 Broker 账号，一部手机一次只能用一个。按第 1 步里「这部手机已经配对过另一台 Mac」的做法，导入那台 Mac 的连接串（会替换这台 Mac 上的 Broker 设置），再重新配对。不要让用户在手机上「忘记所有配对」：那会断开所有已配对的 Mac，要不要这样只由用户决定。
-- 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用卡片扫码。
+- 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用设置里的二维码扫码。
 - 确认码不一致，或用户输错了：运行 `deny`，再重新配对。
-- 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；`AskHuman channel ios devices --json` 里 `push` 不是 `ok`（`gone`：在手机上重新打开 App）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，卡片里的「推送时机」可以改成「立即」。
+- 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；`AskHuman channel ios devices --json` 里 `push` 不是 `ok`（`gone`：在手机上重新打开 App）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，设置里的「推送时机」可以改成「立即」。
 - 手机上显示这台 Mac 离线：开启「保持这台 Mac 随时可连」。
 - 关联 Mac 提示 Broker 或账号不一致：两台 Mac 必须连在同一个 Broker 主机和用户名下；先用 `export` / `import -` 同步连接串再重新邀请。
 - 关联 Mac 状态变为 `contested`（离线竞争）：同一条 24h 邀请码被超过一台 Mac 同时加入；取消该邀请（`channel ios mac invite-cancel <票据>`）后重新生成一条新邀请码。
@@ -391,7 +391,7 @@ Installing the app (step 2) does not depend on the broker: if you can wait for a
 
 If they chose \"This phone is already paired with another Mac\", skip lines 2 and 3 (a phone can only use one broker account at a time, and it rejects a newly created one) and reuse that Mac's settings instead; skip step 2 as well (the app is already installed):
 
-- Ask the user with AskHuman to copy the connection string on that Mac first: Settings → the \"iOS App\" card → \"Connection\" → \"Copy connection string\", or have the Agent on that Mac run `AskHuman channel ios export | pbcopy`; then copy it onto this Mac's clipboard (it syncs by itself when both Macs use the same Apple ID, otherwise the user brings it over), and answer you when done. The connection string contains the password: the user must not type it into the answer.
+- Ask the user with AskHuman to copy the connection string on that Mac first: Settings → Remote control → Multi-Device → \"Connection\" → \"Copy connection string\", or have the Agent on that Mac run `AskHuman channel ios export | pbcopy`; then copy it onto this Mac's clipboard (it syncs by itself when both Macs use the same Apple ID, otherwise the user brings it over), and answer you when done. The connection string contains the password: the user must not type it into the answer.
 - Run `pbpaste | AskHuman channel ios import -` and `AskHuman channel enable ios`, verify as in line 4, then clear the clipboard: `printf '' | pbcopy`.",
         "\
 When the phone is already paired with another Mac, the app is installed: go straight to step 3.
@@ -408,8 +408,8 @@ Start once the user has installed the app (the pairing code is valid for 5 minut
 4. Check with `AskHuman channel ios devices`: a device with state `active` appears. Then clear the clipboard: `printf '' | pbcopy`.",
     ],
     test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it. If the user only wants to link another Mac, skip this step and go straight to \"Link another Mac\".",
-    pair_fallback: "Without a shared clipboard (not macOS, or the phone and the Mac use different Apple IDs): ask the user to click \"Pair a new phone\" in the \"iOS App\" card (`AskHuman --settings` opens the settings), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
-    keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" in the \"iOS App\" card keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
+    pair_fallback: "Without a shared clipboard (not macOS, or the phone and the Mac use different Apple IDs): ask the user to click \"Pair a new phone\" under Settings → Remote control → Multi-Device (`AskHuman --settings remote/ios` opens it), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
+    keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" under Settings → Remote control → Multi-Device keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
     mac_section: "\
 ## Link another Mac (Mac-only or alongside an iPhone)
 
@@ -420,7 +420,7 @@ Before starting, confirm whether you have SSH access to the other Mac and whethe
 ### 1. Ensure both Macs share the same broker account
 - If the other Mac is not on the same broker yet:
   - **With SSH**: pipe directly: `AskHuman channel ios export | ssh <host> '~/.local/bin/AskHuman channel ios import - && ~/.local/bin/AskHuman channel enable ios'` (non-interactive macOS SSH shells often omit `~/.local/bin` from `$PATH`, so use the full path).
-  - **Without SSH**: ask the user to copy the connection string from the configured Mac (Settings → Multi-Device Interconnect → Connection → Copy connection string, or `AskHuman channel ios export | pbcopy`), then on the other Mac run `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios` (clear the clipboard afterward with `printf '' | pbcopy`).
+  - **Without SSH**: ask the user to copy the connection string from the configured Mac (Settings → Remote control → Multi-Device → Connection → Copy connection string, or `AskHuman channel ios export | pbcopy`), then on the other Mac run `pbpaste | AskHuman channel ios import - && AskHuman channel enable ios` (clear the clipboard afterward with `printf '' | pbcopy`).
 
 ### 2. Transfer the 24h one-time invite code (zero-leak)
 `AskHuman channel ios mac invite` prints the short ticket id (e.g. `pxbdd2sm`) to `stderr` and **only the raw `ahmac1.…` code to `stdout`**. Never run `mac invite` or `mac invite --json` unpiped.
@@ -428,7 +428,7 @@ Before starting, confirm whether you have SSH access to the other Mac and whethe
   `AskHuman channel ios mac invite | ssh <host> '~/.local/bin/AskHuman channel ios mac join -'`
   Record the **6-digit SAS** printed by the remote Mac (formatted like `832 063`; ignore spaces when comparing).
 - **Path B (no SSH, same Apple ID with Universal Clipboard)**:
-  On the inviting Mac run `AskHuman channel ios mac invite | pbcopy` (puts only the raw code on the clipboard, out of chat context); ask the user via AskHuman to open Settings → Multi-Device Interconnect → Join another Mac on the other Mac and paste (or run `pbpaste | AskHuman channel ios mac join -`), then type back the **6-digit SAS** shown there (or tap Approve directly on their iPhone / Mac popup).
+  On the inviting Mac run `AskHuman channel ios mac invite | pbcopy` (puts only the raw code on the clipboard, out of chat context); ask the user via AskHuman to open Settings → Remote control → Multi-Device → Paired Macs on the other Mac, paste it and click Join (or run `pbpaste | AskHuman channel ios mac join -`), then type back the **6-digit SAS** shown there (or tap Approve directly on their iPhone / Mac popup).
 - **Path C (no SSH, different Apple IDs / no Universal Clipboard)**:
   Ask the user to click \"Create Mac invite\" in Settings on the inviting Mac and transfer it privately (e.g. AirDrop or Notes, never in chat) to the other Mac's clipboard, then paste it in Settings or have that Mac's Agent run `pbpaste | AskHuman channel ios mac join -` and read back the **6-digit SAS**.
 
@@ -483,9 +483,9 @@ The result of `AskHuman channel test ios`, or what happens on the phone → like
 - Warning \"The broker let this account publish to and read from a topic outside its own\": it does not block saving or pairing and works for one person; on a broker shared by several people it must be fixed: limit each account to `ah/<username>/#` as in \"Providers\".
 - The pairing code expired (valid for 5 minutes): run line 1 of step 3 again.
 - The phone says \"This code belongs to a different broker account than the Macs you already paired\": the phone has already paired another Mac, on another broker account, and it can only use one at a time. Do what step 1 says for \"This phone is already paired with another Mac\": import that Mac's connection string (it replaces the broker settings on this Mac), then pair again. Do not have the user \"Forget all pairings\" on the phone: that disconnects every Mac already paired, and only the user decides whether to do that.
-- The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; if the phone and the Mac do not use the same Apple ID, use the card's QR code instead.
+- The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; if the phone and the Mac do not use the same Apple ID, scan the QR code in Settings instead.
 - The check codes differ, or the user mistyped: run `deny`, then pair again.
-- The phone gets no notification: check that notifications are allowed on the phone and AskHuman has been opened; in `AskHuman channel ios devices --json`, `push` is not `ok` (`gone`: open the app on the phone again); notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in the card can be set to \"Immediately\".
+- The phone gets no notification: check that notifications are allowed on the phone and AskHuman has been opened; in `AskHuman channel ios devices --json`, `push` is not `ok` (`gone`: open the app on the phone again); notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in Settings → Remote control → Multi-Device can be set to \"Immediately\".
 - The phone shows this Mac as offline: turn on \"Keep this Mac reachable\".
 - Linking Macs reports a broker or account mismatch: both Macs must use the same broker host and username; sync the connection string via `export` / `import -`, then create a new invite.
 - A Mac invite enters `contested`: more than one Mac tried to join the same 24h invite while the inviter was offline; cancel it (`channel ios mac invite-cancel <ticketId>`) and create a new invite.

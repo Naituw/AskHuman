@@ -1,5 +1,5 @@
-// The Settings banner for an unanswered Agent question, and the always-present wizard card
-// (docs/specs/onboarding.md D2, D15, D17).
+// The Settings banner for an unanswered Agent question (docs/specs/onboarding.md D2, D15, D17). The
+// always-present wizard entry is a row of the overview (pages/OverviewPage.test.ts).
 import { mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,6 @@ import { i18n } from "../../i18n";
 import type { SetupStatus } from "../../lib/types";
 import { status } from "../setup/setup.testkit";
 import SetupBanner from "./SetupBanner.vue";
-import SetupCard from "./SetupCard.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 const openSetup = vi.hoisted(() => vi.fn(async () => {}));
@@ -57,20 +56,5 @@ describe("SetupBanner", () => {
     await w.get('[data-testid="setup-banner-dismiss"]').trigger("click");
     expect(dismissSetupBanner).toHaveBeenCalledTimes(1);
     expect(openSetup).not.toHaveBeenCalled();
-  });
-});
-
-describe("SetupCard", () => {
-  beforeEach(() => {
-    i18n.global.locale.value = "en";
-    vi.clearAllMocks();
-  });
-
-  it("is always there, with no status behind it, and opens the wizard from its first page", async () => {
-    const w = mount(SetupCard, { global: { plugins: [i18n] } });
-    expect(w.text()).toContain("Setup wizard");
-    await w.get('[data-testid="setup-card-open"]').trigger("click");
-    expect(openSetup).toHaveBeenCalledTimes(1);
-    expect(openSetup).toHaveBeenCalledWith();
   });
 });

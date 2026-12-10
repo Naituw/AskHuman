@@ -1,0 +1,243 @@
+// The settings window itself, with its context's data and its pages replaced by stand-ins: what
+// belongs to the window rather than to a page. The bar over the page (it takes over naming the page
+// once the page has scrolled, and says "saved" after a change) and the one floating tip of the "i".
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../i18n";
+import { settings } from "./setup/setup.testkit";
+import SettingsView from "./SettingsView.vue";
+
+const state = vi.hoisted(() => ({ ctx: null as any }));
+const ipc = vi.hoisted(() => ({ getSettings: vi.fn() }));
+
+vi.mock("../lib/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/ipc")>()),
+  getSettings: ipc.getSettings,
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("tauri-plugin-liquid-glass-api", () => ({ isGlassSupported: vi.fn(async () => false) }));
+// The real route, with the rest of the context's state as plain refs: the window only reads them.
+vi.mock("./settings/context", async () => {
+  const { ref } = await import("vue");
+  const { useSettingsRoute } = await import("./settings/useSettingsRoute");
+  return {
+    createSettingsContext: () => {
+      const everydayIntegrationsReadOnly = ref(false);
+      state.ctx = {
+        ...useSettingsRoute(everydayIntegrationsReadOnly, { page: "overview", child: "" }),
+        config: ref(null),
+        everydayIntegrationsReadOnly,
+        secretsPresent: ref({}),
+        searchActive: ref(false),
+        searchQuery: ref(""),
+        savedTick: ref(0),
+        runLoads: vi.fn(async () => {}),
+        goTo: vi.fn(async () => {}),
+      };
+      return state.ctx;
+    },
+    useSettingsContext: () => state.ctx,
+  };
+});
+vi.mock("./settings/pages/OverviewPage.vue", () => ({
+  default: {
+    template:
+      '<div class="overview-stub"><span class="sx-info" data-tip="The long print of a row">i</span><span class="plain">no tip</span></div>',
+  },
+}));
+vi.mock("./settings/pages/GeneralPage.vue", () => ({ default: { template: '<div class="general-stub" />' } }));
+vi.mock("./settings/SettingsSidebar.vue", () => ({ default: { template: "<nav />" } }));
+vi.mock("./settings/SettingsOverlays.vue", () => ({ default: { template: "<div />" } }));
+vi.mock("./settings/SettingsSearchResults.vue", () => ({ default: { template: '<div class="results-stub" />' } }));
+vi.mock("./settings/SetupBanner.vue", () => ({ default: { template: "<div />" } }));
+
+let wrapper: VueWrapper | undefined;
+
+async function mountWindow() {
+  const payload = settings();
+  payload.config.general.language = "en";
+  ipc.getSettings.mockResolvedValue(payload);
+  wrapper = mount(SettingsView, { attachTo: document.body, global: { plugins: [i18n] } });
+  await flushPromises();
+  return wrapper;
+}
+
+const bar = () => wrapper!.get('[data-testid="settings-bar"]');
+const savedNote = () => wrapper!.get('[data-testid="saved-note"]');
+const tipBubble = () => wrapper!.get(".sx-tip");
+
+/** Scroll the page to `top`, as the person's hand would. */
+async function scrollTo(top: number) {
+  const page = wrapper!.get(".sx-scroll");
+  (page.element as HTMLElement).scrollTop = top;
+  await page.trigger("scroll");
+}
+
+beforeEach(() => {
+  i18n.global.locale.value = "en";
+});
+
+afterEach(() => {
+  wrapper?.unmount();
+  wrapper = undefined;
+  vi.useRealTimers();
+  document.body.innerHTML = "";
+});
+
+describe("the bar over the page", () => {
+  it("is plain while the page's own head is in view, and marked once the page has moved under it", async () => {
+    await mountWindow();
+    expect(bar().classes()).not.toContain("scrolled");
+
+    await scrollTo(40);
+    expect(bar().classes()).toContain("scrolled");
+
+    await scrollTo(0);
+    expect(bar().classes()).not.toContain("scrolled");
+  });
+
+  it("does not mind the page being nudged a few pixels", async () => {
+    await mountWindow();
+    await scrollTo(6);
+    expect(bar().classes()).not.toContain("scrolled");
+    await scrollTo(7);
+    expect(bar().classes()).toContain("scrolled");
+  });
+
+  it("names the page where the window is", async () => {
+    await mountWindow();
+    expect(wrapper!.get('[data-testid="bar-title"]').text()).toBe("Overview");
+  });
+
+  it("returns the page to its top, and the bar to rest, when the window goes to another place", async () => {
+    await mountWindow();
+    const page = wrapper!.get(".sx-scroll").element as HTMLElement;
+    const scrollToTop = vi.fn();
+    page.scrollTo = scrollToTop as unknown as typeof page.scrollTo;
+    await scrollTo(120);
+    expect(bar().classes()).toContain("scrolled");
+
+    state.ctx.navigate({ page: "general", child: "" });
+    await nextTick();
+
+    expect(scrollToTop).toHaveBeenCalledWith({ top: 0 });
+    expect(bar().classes()).not.toContain("scrolled");
+    expect(wrapper!.find(".general-stub").exists()).toBe(true);
+    expect(wrapper!.get('[data-testid="bar-title"]').text()).toBe("General");
+  });
+
+  it("names search results instead of a page while a search is showing", async () => {
+    await mountWindow();
+    state.ctx.searchActive.value = true;
+    state.ctx.searchQuery.value = "theme";
+    await nextTick();
+    expect(wrapper!.find(".results-stub").exists()).toBe(true);
+    expect(wrapper!.get('[data-testid="bar-title"]').text()).toBe("Search results");
+  });
+});
+
+describe("saving", () => {
+  it("says nothing until something is saved", async () => {
+    await mountWindow();
+    expect(savedNote().classes()).not.toContain("on");
+  });
+
+  it("says saved for a moment after each change that is saved", async () => {
+    await mountWindow();
+    vi.useFakeTimers();
+
+    state.ctx.savedTick.value += 1;
+    await nextTick();
+    expect(savedNote().classes()).toContain("on");
+    expect(savedNote().text()).toBe("Saved");
+
+    vi.advanceTimersByTime(1499);
+    await nextTick();
+    expect(savedNote().classes()).toContain("on");
+
+    vi.advanceTimersByTime(1);
+    await nextTick();
+    expect(savedNote().classes()).not.toContain("on");
+  });
+
+  it("stays a full moment after the last of several quick changes", async () => {
+    await mountWindow();
+    vi.useFakeTimers();
+
+    state.ctx.savedTick.value += 1;
+    await nextTick();
+    vi.advanceTimersByTime(1000);
+    state.ctx.savedTick.value += 1;
+    await nextTick();
+
+    vi.advanceTimersByTime(1400);
+    await nextTick();
+    expect(savedNote().classes()).toContain("on");
+
+    vi.advanceTimersByTime(100);
+    await nextTick();
+    expect(savedNote().classes()).not.toContain("on");
+  });
+});
+
+describe("the floating tip of an \"i\"", () => {
+  it("shows what the control carries on hover, and goes when the pointer leaves", async () => {
+    await mountWindow();
+    expect(tipBubble().classes()).not.toContain("on");
+
+    const info = wrapper!.get(".sx-info");
+    await info.trigger("mouseover");
+    await flushPromises();
+    expect(tipBubble().classes()).toContain("on");
+    expect(tipBubble().text()).toBe("The long print of a row");
+
+    await info.trigger("mouseout");
+    expect(tipBubble().classes()).not.toContain("on");
+  });
+
+  it("shows on keyboard focus as well", async () => {
+    await mountWindow();
+    const info = wrapper!.get(".sx-info");
+    await info.trigger("focusin");
+    await flushPromises();
+    expect(tipBubble().classes()).toContain("on");
+    await info.trigger("focusout");
+    expect(tipBubble().classes()).not.toContain("on");
+  });
+
+  it("is not for what carries no text", async () => {
+    await mountWindow();
+    await wrapper!.get(".plain").trigger("mouseover");
+    await flushPromises();
+    expect(tipBubble().classes()).not.toContain("on");
+  });
+
+  it("goes away when the page scrolls under it", async () => {
+    await mountWindow();
+    await wrapper!.get(".sx-info").trigger("mouseover");
+    await flushPromises();
+    expect(tipBubble().classes()).toContain("on");
+
+    await scrollTo(30);
+    expect(tipBubble().classes()).not.toContain("on");
+  });
+
+  it("goes away when the window moves to another place", async () => {
+    await mountWindow();
+    (wrapper!.get(".sx-scroll").element as HTMLElement).scrollTo = vi.fn() as never;
+    await wrapper!.get(".sx-info").trigger("mouseover");
+    await flushPromises();
+    expect(tipBubble().classes()).toContain("on");
+
+    state.ctx.navigate({ page: "general", child: "" });
+    await nextTick();
+    expect(tipBubble().classes()).not.toContain("on");
+  });
+
+  it("is a bubble for the eye alone: the control itself carries the text for a screen reader", async () => {
+    await mountWindow();
+    expect(tipBubble().attributes("role")).toBe("tooltip");
+    expect(tipBubble().attributes("aria-hidden")).toBe("true");
+  });
+});

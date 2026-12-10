@@ -572,11 +572,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         // /status 单行占位（标题 / 项目缺失时）。
         "autoChannel.noTitle" => pick(lang, "(untitled)", "（未命名）"),
         "autoChannel.noProject" => pick(lang, "unknown project", "未知项目"),
-        // /status empty state points to lifecycle inside the Agent integration card.
+        // /status empty state points to lifecycle on the Agent's own settings page.
         "autoChannel.statusEmpty" => pick(
             lang,
-            "No working or idle agents right now.\n(Agent status relies on Lifecycle Tracking; check the relevant Agent card under Settings → Agents.)",
-            "当前没有工作中或空闲的 agent。\n（Agent 状态依赖生命周期追踪；请在 设置 → Agents 的对应 Agent 卡中检查。）",
+            "No working or idle agents right now.\n(Agent status relies on Lifecycle Tracking; check the relevant Agent's page under Settings → Agents.)",
+            "当前没有工作中或空闲的 agent。\n（Agent 状态依赖生命周期追踪；请在 设置 → Agents 的对应 Agent 页面中检查。）",
         ),
         // /status <编号> 详情：未找到该编号。`{p}` 为渠道命令前缀（Slack 用 `!`，其余 `/`）。
         "autoChannel.statusDetailNotFound" => pick(
@@ -1506,7 +1506,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.pendingQuestions" => pick(lang, "{n} pending question(s)", "{n} 个待答"),
         "tray.pendingUntitled" => pick(lang, "(no preview)", "（无预览）"),
         "tray.imConnections" => pick(lang, "Channels: {list}", "渠道：{list}"),
-        // 渠道故障警示行（R7）：可点击，打开设置渠道 tab 查看错误详情。
+        // Channel fault warning row (R7): clickable; opens that channel's settings page.
         "tray.channelIssue" => pick(lang, "⚠ {ch} issue ({t})", "⚠ {ch}异常（{t}）"),
         "tray.integrationUpdateOne" => pick(
             lang,

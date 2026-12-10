@@ -1,243 +1,172 @@
+// The search field's behaviour: what a query lists, the keys that pick and open a hit, and the
+// hotkey that brings the field up from anywhere in the window. What the index lists is in
+// searchIndex.test.ts.
 import { mount } from "@vue/test-utils";
-import { defineComponent, h, nextTick, ref } from "vue";
-import { describe, expect, it, vi } from "vitest";
-import { i18n } from "../../i18n";
-import type { AppConfig } from "../../lib/types";
-import type { Tab } from "./context";
-import { useSettingsSearch } from "./useSearch";
+import { computed, defineComponent, h, nextTick } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SearchEntry } from "./searchIndex";
+import { MAX_SEARCH_RESULTS, useSettingsSearch } from "./useSearch";
 
-describe("useSettingsSearch", () => {
-  it.each([
-    ["zh", "窗口置顶", ["窗口置顶"], ["提问窗口模式", "独立窗口", "合并窗口"]],
-    ["en", "Always on top", ["Always on top"], ["Question window mode", "window mode"]],
-  ] as const)("navigates to a visible General row and omits retired window mode in %s", async (locale, title, queries, retiredQueries) => {
-    i18n.global.locale.value = locale;
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const activeTab = ref<Tab>("channel");
-    const wrapper = mount(defineComponent({
+vi.mock("../../lib/platform", () => ({ isMac: true }));
+
+function entry(title: string, patch: Partial<SearchEntry> = {}): SearchEntry {
+  return {
+    route: { page: "popup", child: "" },
+    element: title.toLowerCase().replace(/\s+/g, "-"),
+    action: "",
+    title,
+    crumb: "Question window",
+    extra: [],
+    ...patch,
+  };
+}
+
+const ENTRIES = [
+  entry("Always on top", { extra: ["pin"] }),
+  entry("Sound"),
+  entry("Sound effects", { route: { page: "away", child: "" } }),
+  entry("Quick replies"),
+];
+
+function mountSearch(entries: SearchEntry[] = ENTRIES) {
+  const open = vi.fn(async (_target: SearchEntry) => {});
+  let search!: ReturnType<typeof useSettingsSearch>;
+  const wrapper = mount(
+    defineComponent({
       setup() {
-        search = useSettingsSearch({ config: ref<AppConfig | null>(null), activeTab });
-        return () => h("div", { class: "settings-body" }, activeTab.value === "general"
-          ? h("div", { class: "row" }, h("span", { class: "label" }, title)) : []);
+        search = useSettingsSearch({ entries: computed(() => entries), open });
+        return () => h("div");
       },
-    }), { attachTo: document.body, global: { plugins: [i18n] } });
-    const scroll = vi.fn();
-    const previous = HTMLElement.prototype.scrollIntoView;
-    HTMLElement.prototype.scrollIntoView = scroll;
-    vi.useFakeTimers();
-    try {
-      for (const query of retiredQueries) {
-        search.searchQuery.value = query;
-        await nextTick();
-        expect(search.searchResults.value).toEqual([]);
-      }
-      for (const query of queries) {
-        search.searchQuery.value = query;
-        await nextTick();
-        expect(search.searchResults.value).toContainEqual({ tab: "general", title, extra: expect.any(Array) });
-      }
-      await search.gotoSearchResult(search.searchResults.value.find(entry => entry.title === title)!);
-      expect(activeTab.value).toBe("general");
-      expect(wrapper.find(".row").classes()).toContain("search-hit-highlight");
-      expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
-      vi.runAllTimers();
-    } finally {
-      wrapper.unmount();
-      HTMLElement.prototype.scrollIntoView = previous;
-      vi.useRealTimers();
-      i18n.global.locale.value = "en";
-    }
-  });
-  it("indexes collaboration controls only while the Agent integration is available", async () => {
-    i18n.global.locale.value = "en";
-    const available = ref(false);
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const wrapper = mount(defineComponent({
-      setup() {
-        search = useSettingsSearch({
-          config: ref<AppConfig | null>(null),
-          activeTab: ref<Tab>("integration"),
-          collaborationAvailable: (agent) => agent === "codex" && available.value,
-        });
-        return () => null;
-      },
-    }), { global: { plugins: [i18n] } });
-    search.searchQuery.value = "codex collaboration";
+    }),
+  );
+  return { wrapper, search, open };
+}
+
+function key(key: string, init: KeyboardEventInit = {}) {
+  return new KeyboardEvent("keydown", { key, cancelable: true, ...init });
+}
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("useSettingsSearch: the results", () => {
+  it("lists nothing for an empty or blank query", async () => {
+    const { search } = mountSearch();
+    expect(search.searchResults.value).toEqual([]);
+    search.searchQuery.value = "   ";
     await nextTick();
     expect(search.searchResults.value).toEqual([]);
-    available.value = true;
-    await nextTick();
-    expect(search.searchResults.value).toContainEqual(expect.objectContaining({ target: "collaboration-codex" }));
-    available.value = false;
-    await nextTick();
-    expect(search.searchResults.value).toEqual([]);
-    wrapper.unmount();
   });
 
-  it("indexes the Pi integration card", async () => {
-    i18n.global.locale.value = "en";
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const harness = defineComponent({
-      setup() {
-        search = useSettingsSearch({
-          config: ref<AppConfig | null>(null),
-          activeTab: ref<Tab>("general"),
-        });
-        return () => null;
-      },
-    });
-    const wrapper = mount(harness, { global: { plugins: [i18n] } });
-
-    search.searchQuery.value = "pi";
-    await nextTick();
-
-    expect(search.searchResults.value).toContainEqual({
-      tab: "integration",
-      title: "Pi",
-      extra: ["Agent"],
-    });
-
-    search.searchQuery.value = "lifecycle tracking";
-    await nextTick();
-    expect(search.searchResults.value).toContainEqual({
-      tab: "integration",
-      title: "Lifecycle tracking",
-      extra: expect.any(Array),
-    });
-    wrapper.unmount();
-  });
-  it("leaves out the Agents tab when this window has none", async () => {
-    i18n.global.locale.value = "en";
-    const readOnly = ref(true);
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const wrapper = mount(
-      defineComponent({
-        setup() {
-          search = useSettingsSearch({
-            config: ref<AppConfig | null>(null),
-            activeTab: ref<Tab>("general"),
-            everydayIntegrationsReadOnly: readOnly,
-          });
-          return () => null;
-        },
-      }),
-      { global: { plugins: [i18n] } },
-    );
-
-    for (const query of ["antigravity", "lifecycle tracking", "pi"]) {
-      search.searchQuery.value = query;
-      await nextTick();
-      expect(search.searchResults.value.every((entry) => entry.tab !== "integration")).toBe(
-        true,
-      );
-    }
-    // Other tabs stay searchable.
+  it("lists what matches the title or the extra wording, in the order of the index", async () => {
+    const { search } = mountSearch();
     search.searchQuery.value = "sound";
     await nextTick();
-    expect(search.searchResults.value.some((entry) => entry.tab === "general")).toBe(true);
-
-    // The restriction is live: results come back when it lifts.
-    search.searchQuery.value = "antigravity";
-    readOnly.value = false;
+    expect(search.searchResults.value.map((hit) => hit.title)).toEqual(["Sound", "Sound effects"]);
+    search.searchQuery.value = "PIN";
     await nextTick();
-    expect(search.searchResults.value.some((entry) => entry.tab === "integration")).toBe(true);
+    expect(search.searchResults.value.map((hit) => hit.title)).toEqual(["Always on top"]);
+  });
+
+  it("lists at most as many hits as are worth scrolling", async () => {
+    const many = Array.from({ length: MAX_SEARCH_RESULTS + 8 }, (_unused, index) => entry(`Option ${index}`));
+    const { search } = mountSearch(many);
+    search.searchQuery.value = "option";
+    await nextTick();
+    expect(search.searchResults.value).toHaveLength(MAX_SEARCH_RESULTS);
+  });
+
+  it("starts from the first hit again whenever the query changes", async () => {
+    const { search } = mountSearch();
+    search.searchQuery.value = "sound";
+    await nextTick();
+    search.onSearchKeydown(key("ArrowDown"));
+    expect(search.searchSelected.value).toBe(1);
+    search.searchQuery.value = "sounds";
+    await nextTick();
+    expect(search.searchSelected.value).toBe(0);
+  });
+});
+
+describe("useSettingsSearch: the keys of the field", () => {
+  it("moves the pick with the arrows, round the ends, without moving the caret", async () => {
+    const { search } = mountSearch();
+    search.searchQuery.value = "sound";
+    await nextTick();
+    const down = key("ArrowDown");
+    search.onSearchKeydown(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(search.searchSelected.value).toBe(1);
+    search.onSearchKeydown(key("ArrowDown"));
+    expect(search.searchSelected.value).toBe(0);
+    search.onSearchKeydown(key("ArrowUp"));
+    expect(search.searchSelected.value).toBe(1);
+  });
+
+  it("opens the picked hit with Enter and leaves the search", async () => {
+    const { search, open } = mountSearch();
+    search.openSearch();
+    search.searchQuery.value = "sound";
+    await nextTick();
+    search.onSearchKeydown(key("ArrowDown"));
+    search.onSearchKeydown(key("Enter"));
+    await nextTick();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0].title).toBe("Sound effects");
+    expect(search.searchActive.value).toBe(false);
+    expect(search.searchQuery.value).toBe("");
+  });
+
+  it("does nothing on Enter while nothing is listed", async () => {
+    const { search, open } = mountSearch();
+    search.searchQuery.value = "zzz";
+    await nextTick();
+    search.onSearchKeydown(key("Enter"));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("clears the query with Escape, and leaves the search with the next one", async () => {
+    const { search } = mountSearch();
+    search.openSearch();
+    search.searchQuery.value = "sound";
+    await nextTick();
+    search.onSearchKeydown(key("Escape"));
+    expect(search.searchQuery.value).toBe("");
+    expect(search.searchActive.value).toBe(true);
+    search.onSearchKeydown(key("Escape"));
+    expect(search.searchActive.value).toBe(false);
+  });
+});
+
+describe("useSettingsSearch: the hotkey", () => {
+  it("brings the field up with Cmd+F, from anywhere in the window", async () => {
+    const { search, wrapper } = mountSearch();
+    const event = key("f", { metaKey: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(search.searchActive.value).toBe(true);
     wrapper.unmount();
   });
-  it("indexes the Antigravity integration card", async () => {
-    i18n.global.locale.value = "en";
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const wrapper = mount(
-      defineComponent({
-        setup() {
-          search = useSettingsSearch({
-            config: ref<AppConfig | null>(null),
-            activeTab: ref<Tab>("general"),
-          });
-          return () => null;
-        },
-      }),
-      { global: { plugins: [i18n] } },
-    );
 
-    search.searchQuery.value = "antigravity";
-    await nextTick();
-
-    expect(search.searchResults.value).toContainEqual({
-      tab: "integration",
-      title: "Antigravity",
-      extra: ["Agent"],
-    });
-    wrapper.unmount();
-  });
   it.each([
-    ["en", ["iphone", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"], "Multi-Device Interconnect (iOS & Mac)"],
-    ["zh", ["iPhone", "保持这台 Mac", "发一条测试问题", "多设备", "互联", "邀请", "暂停"], "多设备互联（iOS & Mac）"],
-  ] as const)("finds the Multi-Device Interconnect card on the Channels tab in %s and anchors on the card itself", async (locale, queries, expectedTitle) => {
-    i18n.global.locale.value = locale;
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const activeTab = ref<Tab>("general");
-    const wrapper = mount(
-      defineComponent({
-        setup() {
-          search = useSettingsSearch({ config: ref<AppConfig | null>(null), activeTab });
-          return () =>
-            h("div", { class: "settings-body" }, h("div", { id: "channel-ios", class: "card" }));
-        },
-      }),
-      { attachTo: document.body, global: { plugins: [i18n] } },
-    );
-    const scroll = vi.fn();
-    const previous = HTMLElement.prototype.scrollIntoView;
-    HTMLElement.prototype.scrollIntoView = scroll;
-    vi.useFakeTimers();
-    try {
-      for (const query of queries) {
-        search.searchQuery.value = query;
-        await nextTick();
-        expect(search.searchResults.value).toContainEqual(
-          expect.objectContaining({ tab: "channel", title: expectedTitle, target: "channel-ios" }),
-        );
-      }
-      await search.gotoSearchResult(search.searchResults.value.find((entry) => entry.title === expectedTitle)!);
-      expect(activeTab.value).toBe("channel");
-      expect(wrapper.get("#channel-ios").classes()).toContain("search-hit-highlight");
-      expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
-      vi.runAllTimers();
-    } finally {
-      wrapper.unmount();
-      HTMLElement.prototype.scrollIntoView = previous;
-      vi.useRealTimers();
-      i18n.global.locale.value = "en";
-    }
-  });
-  it.each([
-    ["en", "wizard", "Setup wizard"],
-    ["zh", "向导", "设置向导"],
-  ] as const)("indexes the setup wizard card on the General tab in %s", async (locale, query, title) => {
-    i18n.global.locale.value = locale;
-    let search!: ReturnType<typeof useSettingsSearch>;
-    const wrapper = mount(
-      defineComponent({
-        setup() {
-          search = useSettingsSearch({
-            config: ref<AppConfig | null>(null),
-            activeTab: ref<Tab>("integration"),
-          });
-          return () => null;
-        },
-      }),
-      { global: { plugins: [i18n] } },
-    );
-
-    search.searchQuery.value = query;
-    await nextTick();
-
-    expect(search.searchResults.value).toContainEqual({
-      tab: "general",
-      title,
-      extra: expect.any(Array),
-    });
+    ["without the modifier", { }],
+    ["with Shift", { metaKey: true, shiftKey: true }],
+    ["with Alt", { metaKey: true, altKey: true }],
+    ["with Ctrl instead of Cmd on a Mac", { ctrlKey: true }],
+  ])("leaves the key alone %s", (_name, init) => {
+    const { search, wrapper } = mountSearch();
+    const event = key("f", init);
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(search.searchActive.value).toBe(false);
     wrapper.unmount();
-    i18n.global.locale.value = "en";
+  });
+
+  it("stops listening once the window is gone", () => {
+    const { search, wrapper } = mountSearch();
+    wrapper.unmount();
+    window.dispatchEvent(key("f", { metaKey: true }));
+    expect(search.searchActive.value).toBe(false);
   });
 });

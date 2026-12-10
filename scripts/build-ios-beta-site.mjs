@@ -50,7 +50,7 @@ const copy = {
     steps: [
       `Install <a href="${TESTFLIGHT_APP}">TestFlight</a> on your iPhone. AskHuman needs iOS 17 or later.`,
       'Tap the button above, then install AskHuman in TestFlight and allow notifications.',
-      'On your Mac, open AskHuman → Settings → Channels → iOS App and follow the steps.',
+      'On your Mac, open AskHuman → Settings → Remote control → Multi-Device and follow the steps.',
     ],
     closed: 'The beta is invitation-only. Use the TestFlight invitation supplied by the maintainer.',
     guide: ['Setup guide', `${WIKI}/ios-setup.en.md`],
@@ -63,7 +63,7 @@ const copy = {
     steps: [
       `在 iPhone 上安装 <a href="${TESTFLIGHT_APP}">TestFlight</a>，需要 iOS 17 或更高版本。`,
       '点上面的按钮，在 TestFlight 里安装 AskHuman，并允许通知。',
-      '回到 Mac，打开 AskHuman → 设置 → 通信渠道 → iOS App，按步骤完成设置。',
+      '回到 Mac，打开 AskHuman → 设置 → 远程控制 → 多设备互联，按步骤完成设置。',
     ],
     closed: '目前仅限邀请。请使用维护者发来的 TestFlight 邀请。',
     guide: ['设置指南', `${WIKI}/ios-setup.md`],

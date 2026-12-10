@@ -1,5 +1,5 @@
 // Agent task settings: enable confirmation, readiness, and working-directory management.
-import { nextTick, onBeforeUnmount, ref } from "vue";
+import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -23,7 +23,7 @@ import type {
 import { supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
 import type { ReadinessIssue } from "./readiness";
-import { actOnSettingsTarget, revealSettingsTarget } from "./reveal";
+import type { SettingsNav } from "./useSettingsRoute";
 
 /** Each Agent's official install guide: the readiness "CLI unavailable" link opens it, and the New Task window reuses it. */
 export const AGENT_INSTALL_DOCS: Record<AgentKind, string> = {
@@ -35,9 +35,9 @@ export const AGENT_INSTALL_DOCS: Record<AgentKind, string> = {
   antigravity: "https://www.agy.dev/docs/",
 };
 
-export function useAgentTasks(core: SettingsCore) {
+export function useAgentTasks(core: SettingsCore, nav: Pick<SettingsNav, "navigate" | "gotoSettingsTarget">) {
   const { t } = useI18n();
-  const { config, activeTab, persist } = core;
+  const { config, persist } = core;
 
   const taskWorkspaces = ref<AgentTaskWorkspace[]>([]);
   const taskReadiness = ref<AgentTaskReadiness[]>([]);
@@ -217,50 +217,19 @@ export function useAgentTasks(core: SettingsCore) {
     });
   }
 
-  const settingsTargetHighlight = ref("");
-  let settingsTargetTimer: number | undefined;
-
-  /**
-   * Scroll to a target element of the current tab (the tab must already be switched to) and
-   * highlight it briefly. Cross-window anchor jumps (`tab#elementId` of `open_settings`, spec
-   * gui-agent-task-launch G5) reuse it. `fallback` is where to go when the target element does
-   * not exist, e.g. only an integrated Agent card has a lifecycle row, so any other card falls
-   * back to the card itself. `action` (`tab#elementId#action`) is handed to the element's owner
-   * once the jump is done.
-   */
-  async function gotoSettingsTarget(target: string, fallback?: string, action?: string) {
-    await nextTick();
-    const id = fallback && !document.getElementById(target) ? fallback : target;
-    settingsTargetHighlight.value = id;
-    const el = document.getElementById(id);
-    // A target inside a folded card: open the card before scrolling to it.
-    await revealSettingsTarget(el);
-    el?.scrollIntoView({ behavior: "smooth", block: "center" });
-    if (settingsTargetTimer) window.clearTimeout(settingsTargetTimer);
-    settingsTargetTimer = window.setTimeout(() => {
-      settingsTargetHighlight.value = "";
-      settingsTargetTimer = undefined;
-    }, 2200);
-    if (action) actOnSettingsTarget(el, action);
-  }
-
   async function openReadinessIssue(kind: AgentKind, issue: ReadinessIssue) {
     if (issue === "binary") {
       await openPath(AGENT_INSTALL_DOCS[kind]);
       return;
     }
-    activeTab.value = "integration";
-    // The lifecycle row exists only in an integrated Agent's card; for any other Agent the person
-    // lands on the card, where the integration mode is switched on first.
-    await gotoSettingsTarget(
+    nav.navigate({ page: "agents", child: kind });
+    // The lifecycle row exists only in an integrated Agent's page; for any other Agent the person
+    // lands on its integration group, where the integration mode is switched on first.
+    await nav.gotoSettingsTarget(
       issue === "lifecycle" ? `lifecycle-${kind}` : `integration-${kind}`,
       `integration-${kind}`,
     );
   }
-
-  onBeforeUnmount(() => {
-    if (settingsTargetTimer) window.clearTimeout(settingsTargetTimer);
-  });
 
   async function changeAgentTaskTerminal(terminal: AgentTaskTerminal) {
     if (!config.value) return;
@@ -309,8 +278,6 @@ export function useAgentTasks(core: SettingsCore) {
     toggleWorkspaceMenu,
     workspaceAgents,
     workspaceLastUsed,
-    settingsTargetHighlight,
-    gotoSettingsTarget,
     openReadinessIssue,
     changeAgentTaskTerminal,
     changeRexSessionMode,

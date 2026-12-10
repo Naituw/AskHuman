@@ -287,7 +287,7 @@ describe("window input on a real mixed request page", () => {
     await flushPromises();
     await view().get('[data-item="manage"]').trigger("click");
     expect(invocations("open_settings")).toEqual([
-      ["open_settings", { tab: null }], ["open_settings", { tab: "general#quick-replies" }],
+      ["open_settings", { tab: null }], ["open_settings", { tab: "popup#quick-replies" }],
     ]);
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     try {

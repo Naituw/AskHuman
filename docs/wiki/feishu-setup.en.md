@@ -92,7 +92,7 @@ Scopes only decide "which APIs you can call". For the bot to actually **receive*
 
 ## 2. Fill in AskHuman
 
-Open AskHuman Settings → Channels → Feishu, enable it, and fill in:
+Open AskHuman Settings → Remote control → Feishu, enable it, and fill in:
 
 | Field | Notes |
 | --- | --- |

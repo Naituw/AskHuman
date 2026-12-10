@@ -1,7 +1,13 @@
 <script setup lang="ts">
+// How an Agent collaborates with the person (ask first, or decide alone, or by their own text): the
+// default every Agent without its own setting follows, or one Agent's own. Rows of a group; the page
+// puts them in one (the Agents page for the default, an Agent's page for its own).
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentId, CollaborationStyle, CollaborationStyleApplyResult, GeneralConfig } from "../../lib/types";
+import SRow from "./shell/SRow.vue";
+import SSeg from "./shell/SSeg.vue";
+import { useTargetHighlight } from "./shell/useTargetHighlight";
 
 const props = defineProps<{
   general: GeneralConfig;
@@ -33,6 +39,22 @@ const dirty = computed(() => style.value !== (saved.value.style ?? "inherit")
 const effectiveStyle = computed(() => style.value === "inherit" ? props.general.collaborationStyle : style.value);
 const styles: CollaborationStyle[] = ["aligned", "autonomous", "custom"];
 const label = (value: CollaborationStyle) => t(`settings.integration.collab${value[0].toUpperCase()}${value.slice(1)}`);
+const styleOptions = computed<{ value: CollaborationStyle | "inherit"; label: string }[]>(() =>
+  styles.map((value) => ({ value, label: label(value) })),
+);
+// One line says what the chosen style means; the full explanation is behind the "i".
+const shownStyle = computed(() => (style.value === "inherit" ? effectiveStyle.value : style.value));
+const summary = computed(() =>
+  style.value === "inherit"
+    ? t("settings.integration.collabEffective", { style: label(effectiveStyle.value) })
+    : t(`settings.integration.brief.collab${style.value[0].toUpperCase()}${style.value.slice(1)}`),
+);
+const explanation = computed(() =>
+  t(`settings.integration.collab${shownStyle.value[0].toUpperCase()}${shownStyle.value.slice(1)}Desc`),
+);
+const sectionId = computed(() => (props.agent ? `collaboration-${props.agent}` : "collaboration-default"));
+const highlighted = useTargetHighlight(() => sectionId.value);
+const failures = computed(() => (props.results ?? []).filter((result) => result.error));
 const emptyCustom = computed(() => style.value === "custom" && !customText.value?.trim());
 
 function selectStyle(value: CollaborationStyle | "inherit") {
@@ -49,16 +71,17 @@ function selectStyle(value: CollaborationStyle | "inherit") {
 </script>
 
 <template>
-  <section :id="agent ? `collaboration-${agent}` : 'collaboration-default'" class="collab-style-editor">
-    <div class="row">
-      <label :for="agent ? `collaboration-choice-${agent}` : undefined" :class="agent ? 'label' : 'card-title'">
-        {{ t(agent ? "settings.integration.collabTitle" : "settings.integration.collabDefaultTitle") }}
-      </label>
-      <span class="spacer"></span>
+  <section :id="sectionId" class="collab-style-editor" :class="{ 'settings-target-highlight': highlighted }">
+    <SRow
+      :title="t(agent ? 'settings.integration.collabTitle' : 'settings.integration.collabDefaultTitle')"
+      :desc="summary"
+      :tip="explanation"
+    >
       <select
         v-if="agent"
         :id="`collaboration-choice-${agent}`"
-        class="input collab-choice"
+        class="select"
+        :aria-label="t('settings.integration.collabTitle')"
         :value="style"
         :disabled="busy"
         @change="selectStyle(($event.target as HTMLSelectElement).value as CollaborationStyle | 'inherit')"
@@ -66,49 +89,60 @@ function selectStyle(value: CollaborationStyle | "inherit") {
         <option value="inherit">{{ t("settings.integration.collabInherit") }}</option>
         <option v-for="option in styles" :key="option" :value="option">{{ label(option) }}</option>
       </select>
-      <div v-else class="segmented">
-        <button v-for="option in styles" :key="option" type="button" class="seg"
-          :class="{ active: style === option }" :disabled="busy" @click="selectStyle(option)">
-          {{ label(option) }}
-        </button>
-      </div>
-    </div>
-    <p v-if="!agent" class="card-desc">{{ t("settings.integration.collabDefaultHint") }}</p>
-    <p v-if="style === 'inherit'" class="card-desc">
-      {{ t("settings.integration.collabEffective", { style: label(effectiveStyle) }) }}
-    </p>
-    <p v-else-if="style === 'aligned'" class="card-desc">{{ t("settings.integration.collabAlignedDesc") }}</p>
-    <p v-else-if="style === 'autonomous'" class="card-desc">{{ t("settings.integration.collabAutonomousDesc") }}</p>
-    <template v-else>
-      <p class="card-desc">{{ t("settings.integration.collabCustomDesc") }}</p>
-      <textarea :value="customText ?? ''" class="input collab-custom-input" rows="8" spellcheck="false"
-        :aria-label="t('settings.integration.collabCustom')" :disabled="busy"
-        @input="customText = ($event.target as HTMLTextAreaElement).value" />
-      <p v-if="emptyCustom" class="card-desc">{{ t("settings.integration.collabEmptyHint") }}</p>
-    </template>
-    <div v-if="agent || style === 'custom'" class="row collab-save-row">
-      <span class="spacer"></span>
-      <button type="button" class="btn" :disabled="busy || !dirty"
-        @click="emit('save', style === 'inherit' ? null : style, customText)">
+      <SSeg
+        v-else
+        :model-value="style"
+        :options="styleOptions"
+        :label="t('settings.integration.collabDefaultTitle')"
+        :disabled="busy"
+        @change="selectStyle"
+      />
+      <button
+        v-if="agent || style === 'custom'"
+        type="button"
+        class="btn"
+        :disabled="busy || !dirty"
+        @click="emit('save', style === 'inherit' ? null : style, customText)"
+      >
         {{ t("settings.integration.collabSave") }}
       </button>
-    </div>
-    <p v-if="error" class="result err">{{ error }}</p>
-    <p v-if="message" class="result ok">{{ message }}</p>
-    <template v-for="result in results" :key="result.agent">
-      <div v-if="result.error" class="result err row">
-        <span>{{ t("settings.integration.collabApplyFailed", { agent: result.agent, error: result.error }) }}</span>
-        <span class="spacer"></span>
-        <button type="button" class="btn" :disabled="busy" @click="emit('retry', result.agent)">
-          {{ t("settings.integration.update") }}
-        </button>
-      </div>
-    </template>
+      <template v-if="style === 'custom'" #below>
+        <textarea
+          :value="customText ?? ''"
+          class="input collab-custom-input"
+          rows="8"
+          spellcheck="false"
+          :aria-label="t('settings.integration.collabCustom')"
+          :disabled="busy"
+          @input="customText = ($event.target as HTMLTextAreaElement).value"
+        />
+        <p v-if="emptyCustom" class="sx-line">{{ t("settings.integration.collabEmptyHint") }}</p>
+      </template>
+    </SRow>
+    <SRow v-if="error">
+      <template #desc><span class="sx-sub-err">{{ error }}</span></template>
+    </SRow>
+    <SRow v-if="message">
+      <template #desc><span class="sx-sub-ok">{{ message }}</span></template>
+    </SRow>
+    <SRow v-for="result in failures" :key="result.agent">
+      <template #desc>
+        <span class="sx-sub-err">{{
+          t("settings.integration.collabApplyFailed", { agent: result.agent, error: result.error })
+        }}</span>
+      </template>
+      <button type="button" class="btn" :disabled="busy" @click="emit('retry', result.agent)">
+        {{ t("settings.integration.update") }}
+      </button>
+    </SRow>
   </section>
 </template>
 
 <style scoped>
-.collab-choice { width: auto; max-width: 65%; }
-.collab-custom-input { width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--font-mono, monospace); }
-.collab-save-row { margin-top: 8px; }
+.collab-custom-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--font-mono, monospace);
+}
 </style>

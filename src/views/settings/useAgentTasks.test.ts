@@ -1,12 +1,11 @@
 // useAgentTasks: where a readiness link goes (docs/specs/settings-agents-channels-cards.md §8).
 import { mount } from "@vue/test-utils";
-import { defineComponent, h, nextTick, ref } from "vue";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defineComponent, h, ref } from "vue";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import type { AppConfig } from "../../lib/types";
 import type { SettingsCore } from "./context";
 import { AGENT_INSTALL_DOCS, useAgentTasks } from "./useAgentTasks";
-import { SETTINGS_ACTION_EVENT, SETTINGS_REVEAL_EVENT } from "./reveal";
 
 const ipc = vi.hoisted(() => ({
   agentTaskReadiness: vi.fn(),
@@ -24,173 +23,70 @@ vi.mock("../../lib/ipc", () => ipc);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 function mountComposable() {
-  const activeTab = ref("advanced");
   const core = {
     config: ref<AppConfig | null>(null),
-    activeTab,
+    everydayIntegrationsReadOnly: ref(false),
     secretsPresent: ref({}),
     persist: vi.fn(async () => {}),
   } as unknown as SettingsCore;
+  const nav = { navigate: vi.fn(), gotoSettingsTarget: vi.fn(async () => {}) };
   let api!: ReturnType<typeof useAgentTasks>;
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useAgentTasks(core);
+        api = useAgentTasks(core, nav);
         return () => h("div");
       },
     }),
     { global: { plugins: [i18n] } },
   );
-  return { wrapper, api, activeTab };
-}
-
-/** Put an element with `id` in the document; it records the scroll and the reveal request it gets. */
-function addTarget(id: string) {
-  const el = document.createElement("div");
-  el.id = id;
-  const scrollIntoView = vi.fn();
-  el.scrollIntoView = scrollIntoView;
-  const revealed = vi.fn();
-  el.addEventListener(SETTINGS_REVEAL_EVENT, revealed);
-  document.body.appendChild(el);
-  return { el, scrollIntoView, revealed };
+  return { wrapper, api, nav };
 }
 
 describe("useAgentTasks: readiness links", () => {
   beforeEach(() => {
-    document.body.innerHTML = "";
     ipc.openPath.mockClear();
   });
 
-  afterEach(() => {
-    document.body.innerHTML = "";
-    vi.useRealTimers();
-  });
-
-  it("opens the Agent's official install guide for a missing CLI, without leaving the tab", async () => {
-    const { api, activeTab } = mountComposable();
+  it("opens the Agent's official install guide for a missing CLI, without leaving the page", async () => {
+    const { api, nav } = mountComposable();
 
     await api.openReadinessIssue("claude", "binary");
 
     expect(ipc.openPath).toHaveBeenCalledWith(AGENT_INSTALL_DOCS.claude);
-    expect(activeTab.value).toBe("advanced");
+    expect(nav.navigate).not.toHaveBeenCalled();
+    expect(nav.gotoSettingsTarget).not.toHaveBeenCalled();
   });
 
-  it("goes to the lifecycle row of an integrated Agent", async () => {
-    const { api, activeTab } = mountComposable();
-    const row = addTarget("lifecycle-claude");
-    const card = addTarget("integration-claude");
+  it("goes to the lifecycle row on the Agent's page, falling back to its integration group", async () => {
+    const { api, nav } = mountComposable();
 
     await api.openReadinessIssue("claude", "lifecycle");
 
-    expect(activeTab.value).toBe("integration");
-    expect(row.revealed).toHaveBeenCalledTimes(1);
-    expect(row.scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(api.settingsTargetHighlight.value).toBe("lifecycle-claude");
-    expect(card.scrollIntoView).not.toHaveBeenCalled();
+    expect(nav.navigate).toHaveBeenCalledWith({ page: "agents", child: "claude" });
+    // Only an integrated Agent has a lifecycle row; any other lands on its integration group.
+    expect(nav.gotoSettingsTarget).toHaveBeenCalledWith("lifecycle-claude", "integration-claude");
   });
 
-  it("falls back to the Agent's card when it has no lifecycle row, instead of doing nothing", async () => {
-    const { api, activeTab } = mountComposable();
-    // A card that is not integrated has no lifecycle row; only the card itself is there.
-    const card = addTarget("integration-codex");
-
-    await api.openReadinessIssue("codex", "lifecycle");
-
-    expect(activeTab.value).toBe("integration");
-    expect(card.revealed).toHaveBeenCalledTimes(1);
-    expect(card.scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(api.settingsTargetHighlight.value).toBe("integration-codex");
-  });
-
-  it("goes to the Agent's card for an unavailable integration", async () => {
-    const { api } = mountComposable();
-    const card = addTarget("integration-grok");
+  it("goes to the Agent's integration group for an unavailable integration", async () => {
+    const { api, nav } = mountComposable();
 
     await api.openReadinessIssue("grok", "integration");
 
-    expect(card.scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(api.settingsTargetHighlight.value).toBe("integration-grok");
+    expect(nav.navigate).toHaveBeenCalledWith({ page: "agents", child: "grok" });
+    expect(nav.gotoSettingsTarget).toHaveBeenCalledWith("integration-grok", "integration-grok");
   });
 
-  it("keeps a missing target without a fallback as it was: nothing to scroll to", async () => {
-    const { api } = mountComposable();
-
-    await expect(api.gotoSettingsTarget("lifecycle-nobody")).resolves.toBeUndefined();
-
-    expect(api.settingsTargetHighlight.value).toBe("lifecycle-nobody");
-  });
-
-  it("clears the highlight a moment after the jump", async () => {
-    vi.useFakeTimers();
-    const { api } = mountComposable();
-    addTarget("integration-pi");
-
-    await api.gotoSettingsTarget("lifecycle-pi", "integration-pi");
-    await nextTick();
-    expect(api.settingsTargetHighlight.value).toBe("integration-pi");
-
-    vi.advanceTimersByTime(2300);
-    expect(api.settingsTargetHighlight.value).toBe("");
-  });
-});
-
-describe("useAgentTasks: the action of a jump (tab#elementId#action)", () => {
-  beforeEach(() => {
-    document.body.innerHTML = "";
-  });
-
-  afterEach(() => {
-    document.body.innerHTML = "";
-  });
-
-  it("hands the action to the target only after the target is on screen", async () => {
-    const { api } = mountComposable();
-    const card = addTarget("channel-ios");
+  it("navigates before it jumps, so the target is on the page it scrolls", async () => {
+    const { api, nav } = mountComposable();
     const order: string[] = [];
-    card.el.scrollIntoView = vi.fn(() => {
-      order.push("scroll");
-    });
-    card.el.addEventListener(SETTINGS_ACTION_EVENT, (event) => {
-      order.push(`act ${(event as CustomEvent<{ action: string }>).detail.action}`);
+    nav.navigate.mockImplementation(() => order.push("navigate"));
+    nav.gotoSettingsTarget.mockImplementation(async () => {
+      order.push("jump");
     });
 
-    await api.gotoSettingsTarget("channel-ios", undefined, "start");
+    await api.openReadinessIssue("codex", "integration");
 
-    expect(order).toEqual(["scroll", "act start"]);
-  });
-
-  it("hands over nothing when the link has no action", async () => {
-    const { api } = mountComposable();
-    const card = addTarget("channel-ios");
-    const heard = vi.fn();
-    card.el.addEventListener(SETTINGS_ACTION_EVENT, heard);
-
-    await api.gotoSettingsTarget("channel-ios");
-
-    expect(heard).not.toHaveBeenCalled();
-    expect(card.scrollIntoView).toHaveBeenCalledTimes(1);
-  });
-
-  it("hands over nothing when the target is not there", async () => {
-    const { api } = mountComposable();
-    const heard = vi.fn();
-    document.addEventListener(SETTINGS_ACTION_EVENT, heard);
-
-    await api.gotoSettingsTarget("channel-nobody", undefined, "start");
-    document.removeEventListener(SETTINGS_ACTION_EVENT, heard);
-
-    expect(heard).not.toHaveBeenCalled();
-  });
-
-  it("hands the action to the fallback when that is what the jump landed on", async () => {
-    const { api } = mountComposable();
-    const card = addTarget("integration-pi");
-    const heard = vi.fn();
-    card.el.addEventListener(SETTINGS_ACTION_EVENT, heard);
-
-    await api.gotoSettingsTarget("lifecycle-pi", "integration-pi", "open");
-
-    expect(heard).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["navigate", "jump"]);
   });
 });

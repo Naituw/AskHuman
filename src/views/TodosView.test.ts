@@ -592,7 +592,7 @@ describe("TodosView iCloud sync", () => {
     const footer = wrapper.get('[data-testid="sync-footer"]');
     expect(footer.text()).toContain("仅本机");
     await footer.get(".td-sync-action").trigger("click");
-    expect(ipc.openSettings).toHaveBeenCalledWith("experimental#todo-sync-card");
+    expect(ipc.openSettings).toHaveBeenCalledWith("labs#todo-sync-card");
     wrapper.unmount();
   });
 

@@ -56,7 +56,7 @@ Since 2021 Slack **disables users from messaging a bot by default** (it's now op
 
 ## 7. Fill in AskHuman
 
-Open AskHuman settings → "Channels" → "Slack", enable the toggle, then fill in:
+Open AskHuman settings → "Remote control" → "Slack", enable the toggle, then fill in:
 
 | Field | Description |
 | --- | --- |

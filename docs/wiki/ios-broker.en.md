@@ -6,7 +6,7 @@ The AskHuman iOS channel relays messages between your Mac and your iPhone throug
 
 This page lists the **requirements** first, then three **tested** paths side by side: EMQX Cloud Serverless, flespi and a self-hosted Mosquitto. Any MQTT broker that meets the requirements works; run the repository's [compatibility suite](#verify-a-broker-yourself) against it to find out.
 
-The broker steps on the iOS App card (Settings → Channels) summarize the paths below.
+The broker steps under Settings → Remote control → Multi-Device summarize the paths below.
 
 ## What the broker must do
 
@@ -126,7 +126,7 @@ Compatibility suite (Mosquitto 2.1.2, macOS, installed with Homebrew, a throwawa
 
 ## Verify a broker yourself
 
-**Everyday check:** "Test connection" in the iOS channel card of Settings (on the command line, `AskHuman channel test ios`) connects to the broker, sends a test message to itself and waits for the echo, then publishes one non-retained message to a random topic outside its own namespace. If that message comes back within about 1.5 seconds, it warns that the account can read and write topics outside its own. Being refused, dropped or disconnected all count as isolated. The warning never blocks saving or pairing. It checks only this; the compatibility suite below checks everything.
+**Everyday check:** "Test connection" under Settings → Remote control → Multi-Device (on the command line, `AskHuman channel test ios`) connects to the broker, sends a test message to itself and waits for the echo, then publishes one non-retained message to a random topic outside its own namespace. If that message comes back within about 1.5 seconds, it warns that the account can read and write topics outside its own. Being refused, dropped or disconnected all count as isolated. The warning never blocks saving or pairing. It checks only this; the compatibility suite below checks everything.
 
 The repository's compatibility suite works with any broker: it connects the way the app does (MQTT 3.1.1, over TLS and WSS), checks every requirement above and ends with `COMPATIBLE`, `COMPATIBLE (with warnings)` or `NOT COMPATIBLE`.
 

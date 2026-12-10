@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Quick replies card (general tab, docs/specs/special-replies.md D27): the list the popup's Quick reply menu and the
+// Quick replies group (question window page, docs/specs/special-replies.md D27): the list the popup's Quick reply menu and the
 // phone's reply menu offer. `null` in the config means "never edited": the card then shows the factory replies in the
 // interface language, and the first edit turns them into the user's own list. Rows are plain text inputs that save when
 // they lose focus; the handle at the left drags a row (or moves it with ↑ / ↓) and the cross deletes it.
@@ -9,6 +9,7 @@ import { quickReplyDefaults } from "../../lib/ipc";
 import type { QuickReplyDefaults } from "../../lib/types";
 import { useSettingsContext } from "./context";
 import { QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, sanitizeQuickReplies } from "./quickReplies";
+import SGroup from "./shell/SGroup.vue";
 
 interface Row {
   /** Stable across reordering, so each input keeps its own focus and caret. */
@@ -19,7 +20,7 @@ interface Row {
 const { t, locale } = useI18n();
 const ctx = useSettingsContext();
 const { persist } = ctx;
-// The parent only renders this card once the config has loaded.
+// The page only renders this group once the config has loaded.
 const config = computed(() => ctx.config.value!);
 
 const root = ref<HTMLElement | null>(null);
@@ -138,95 +139,95 @@ function onHandleUp() {
   dragId.value = null;
   commit();
 }
-
-const highlighted = computed(() => ctx.settingsTargetHighlight?.value === "quick-replies");
 </script>
 
 <template>
-  <div
+  <SGroup
     id="quick-replies"
-    ref="root"
-    class="card quick-replies-card"
-    :class="{ 'settings-target-highlight': highlighted }"
+    :title="t('settings.quickReplies.title')"
+    :footer="t('settings.quickReplies.hint', { max: QUICK_REPLIES_MAX })"
     data-testid="quick-replies-card"
   >
-    <p class="card-title">{{ t("settings.quickReplies.title") }}</p>
-    <p class="card-desc">{{ t("settings.quickReplies.hint", { max: QUICK_REPLIES_MAX }) }}</p>
-    <ul v-if="rows.length" class="qrc-list">
-      <li
-        v-for="(row, i) in rows"
-        :key="row.id"
-        class="qrc-row"
-        :class="{ dragging: dragId === row.id }"
-        :data-row-id="row.id"
-        data-testid="quick-reply-row"
-      >
-        <button
-          class="qrc-handle"
-          type="button"
-          data-testid="quick-reply-handle"
-          :title="t('settings.quickReplies.drag')"
-          :aria-label="t('settings.quickReplies.drag')"
-          @pointerdown="onHandleDown($event, i)"
-          @pointermove="onHandleMove"
-          @pointerup="onHandleUp"
-          @pointercancel="onHandleUp"
-          @keydown="onHandleKey($event, i)"
+    <div ref="root" class="qrc">
+      <ul v-if="rows.length" class="qrc-list">
+        <li
+          v-for="(row, i) in rows"
+          :key="row.id"
+          class="qrc-row"
+          :class="{ dragging: dragId === row.id }"
+          :data-row-id="row.id"
+          data-testid="quick-reply-row"
         >
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-            <circle cx="9" cy="6" r="1.6" />
-            <circle cx="15" cy="6" r="1.6" />
-            <circle cx="9" cy="12" r="1.6" />
-            <circle cx="15" cy="12" r="1.6" />
-            <circle cx="9" cy="18" r="1.6" />
-            <circle cx="15" cy="18" r="1.6" />
-          </svg>
+          <button
+            class="qrc-handle"
+            type="button"
+            data-testid="quick-reply-handle"
+            :title="t('settings.quickReplies.drag')"
+            :aria-label="t('settings.quickReplies.drag')"
+            @pointerdown="onHandleDown($event, i)"
+            @pointermove="onHandleMove"
+            @pointerup="onHandleUp"
+            @pointercancel="onHandleUp"
+            @keydown="onHandleKey($event, i)"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <circle cx="9" cy="6" r="1.6" />
+              <circle cx="15" cy="6" r="1.6" />
+              <circle cx="9" cy="12" r="1.6" />
+              <circle cx="15" cy="12" r="1.6" />
+              <circle cx="9" cy="18" r="1.6" />
+              <circle cx="15" cy="18" r="1.6" />
+            </svg>
+          </button>
+          <input
+            v-model="row.text"
+            class="input qrc-input"
+            type="text"
+            data-testid="quick-reply-input"
+            :maxlength="QUICK_REPLY_MAX_CHARS"
+            :placeholder="t('settings.quickReplies.placeholder')"
+            @change="onChange(i)"
+            @blur="dropIfBlank(row.id)"
+            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+          />
+          <button
+            class="qrc-remove"
+            type="button"
+            data-testid="quick-reply-remove"
+            :title="t('settings.quickReplies.remove')"
+            :aria-label="t('settings.quickReplies.remove')"
+            @click="remove(i)"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </li>
+      </ul>
+      <p v-if="usingDefaults" class="qrc-note" data-testid="quick-reply-defaults-hint">
+        {{ t("settings.quickReplies.usingDefaults") }}
+      </p>
+      <div class="qrc-actions">
+        <button class="btn" type="button" data-testid="quick-reply-add" :disabled="full" @click="add">
+          {{ t("settings.quickReplies.add") }}
         </button>
-        <input
-          v-model="row.text"
-          class="input qrc-input"
-          type="text"
-          data-testid="quick-reply-input"
-          :maxlength="QUICK_REPLY_MAX_CHARS"
-          :placeholder="t('settings.quickReplies.placeholder')"
-          @change="onChange(i)"
-          @blur="dropIfBlank(row.id)"
-          @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-        />
-        <button
-          class="qrc-remove"
-          type="button"
-          data-testid="quick-reply-remove"
-          :title="t('settings.quickReplies.remove')"
-          :aria-label="t('settings.quickReplies.remove')"
-          @click="remove(i)"
-        >
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
+        <span v-if="full" class="qrc-note qrc-full">{{ t("settings.quickReplies.full", { max: QUICK_REPLIES_MAX }) }}</span>
+        <span class="qrc-spacer"></span>
+        <button v-if="!usingDefaults" class="btn" type="button" data-testid="quick-reply-restore" @click="restore">
+          {{ t("settings.quickReplies.restore") }}
         </button>
-      </li>
-    </ul>
-    <p v-if="usingDefaults" class="card-desc" data-testid="quick-reply-defaults-hint">
-      {{ t("settings.quickReplies.usingDefaults") }}
-    </p>
-    <div class="row qrc-actions">
-      <button class="btn" type="button" data-testid="quick-reply-add" :disabled="full" @click="add">
-        {{ t("settings.quickReplies.add") }}
-      </button>
-      <span v-if="full" class="card-desc qrc-full">{{ t("settings.quickReplies.full", { max: QUICK_REPLIES_MAX }) }}</span>
-      <span class="spacer"></span>
-      <button v-if="!usingDefaults" class="btn" type="button" data-testid="quick-reply-restore" @click="restore">
-        {{ t("settings.quickReplies.restore") }}
-      </button>
+      </div>
     </div>
-  </div>
+  </SGroup>
 </template>
 
 <style scoped>
+.qrc {
+  padding: 10px 14px 12px;
+}
 .qrc-list {
   list-style: none;
-  margin: var(--space-3) 0 var(--space-2);
+  margin: 0 0 8px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -268,18 +269,28 @@ const highlighted = computed(() => ctx.settingsTargetHighlight?.value === "quick
 .qrc-handle:hover,
 .qrc-remove:hover {
   color: var(--text-primary);
-  background: var(--control-hover-bg);
+  background: var(--sx-hover);
 }
 .qrc-handle:focus-visible,
 .qrc-remove:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
+.qrc-note {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .qrc-actions {
-  gap: var(--space-3);
-  margin-top: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .qrc-full {
   margin: 0;
+}
+.qrc-spacer {
+  flex: 1 1 auto;
 }
 </style>

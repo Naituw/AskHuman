@@ -25,6 +25,10 @@ vi.mock("../../lib/platform", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 let wrapper: VueWrapper | undefined;
+
+/** What a card says: its text plus what its rows keep behind their "i". */
+const shown = (card: VueWrapper) =>
+  [card.text(), ...card.findAll("[data-tip]").map((el) => el.attributes("data-tip"))].join("\n");
 const config = ref<{ antigravityDesktop: { launchPreference: string; manageSidecars: boolean } }>({
   antigravityDesktop: { launchPreference: "desktop", manageSidecars: false },
 });
@@ -99,7 +103,7 @@ it("starts with managing off, says what it allows, and has no sidecar to show", 
   const row = await mountRow();
   expect((manageSwitch(row).element as HTMLInputElement).checked).toBe(false);
   expect(row.text()).toContain("Allow AskHuman to manage Antigravity sidecars");
-  expect(row.text()).toContain("your other Antigravity settings and permissions are never touched");
+  expect(shown(row)).toContain("your other Antigravity settings and permissions are never touched");
   expect(row.find('[data-testid="antigravity-no-sidecars"]').exists()).toBe(true);
   expect(api.persist).not.toHaveBeenCalled();
   expect(operations()).toEqual([{ op: "sidecars" }]);

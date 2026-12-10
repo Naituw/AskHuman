@@ -1,7 +1,9 @@
-// 设置页共享上下文：SettingsView 在 setup 里调用 createSettingsContext() 组装各域
-// 组合式函数（provide），各 tab 子组件用 useSettingsContext() 注入取用。类型由
-// createSettingsContext 的返回值推导，无须手工维护巨型 interface。
-import { inject, provide, ref, type InjectionKey, type Ref } from "vue";
+// The settings window's shared context: SettingsView assembles the domain composables in
+// `createSettingsContext()` and provides them; the pages and their parts take what they need with
+// `useSettingsContext()`. The type is inferred from what `createSettingsContext` returns, so there
+// is no giant interface to keep in step by hand.
+import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { saveSettings } from "../../lib/ipc";
 import type {
   AppConfig,
@@ -16,26 +18,23 @@ import { useAgentTasks } from "./useAgentTasks";
 import { useChannels } from "./useChannels";
 import { useSettingsSearch } from "./useSearch";
 import { useSetupStatus } from "./useSetupStatus";
-import { guardedTab } from "./tabData";
-import { parseSettingsTarget } from "./settingsTarget";
+import { useSettingsRoute } from "./useSettingsRoute";
+import { buildSearchIndex } from "./searchIndex";
+import { provideTargetHighlight } from "./shell/useTargetHighlight";
+import { pageLoads, type SettingsLoad } from "./pageData";
+import {
+  resolveSettingsTarget,
+  routeAddress,
+  type ResolvedTarget,
+  type SettingsRoute,
+} from "./nav";
 import { isMac, isWindows, supportsAgentTasks } from "../../lib/platform";
 
 export { isMac, isWindows, supportsAgentTasks };
 
-export type Tab = "general" | "integration" | "channel" | "advanced" | "experimental";
-export const TABS: readonly Tab[] = ["general", "integration", "channel", "advanced", "experimental"];
-
-function parseInitialTab(): Tab {
-  // 初始定位 tab 经窗口 URL 传入（如托盘「渠道异常」行 → ?tab=channel），无监听时序问题。
-  // 支持 `tab#elementId` 锚点后缀（跨窗口定位，spec gui-agent-task-launch G5）：此处只取 tab 段，
-  // 锚点滚动由 SettingsView 挂载完成后处理。
-  const { tab } = parseSettingsTarget(new URLSearchParams(window.location.search).get("tab") ?? "");
-  return TABS.includes(tab as Tab) ? (tab as Tab) : "general";
-}
-
 export interface SettingsCore {
   config: Ref<AppConfig | null>;
-  activeTab: Ref<Tab>;
+  everydayIntegrationsReadOnly: Ref<boolean>;
   secretsPresent: Ref<SecretsPresent>;
   persist: () => Promise<void>;
 }
@@ -53,9 +52,8 @@ type ClearedKey =
 export function createCore() {
   const config = ref<AppConfig | null>(null);
   // Set from `get_settings`: true when this window must not change the everyday Agent integration
-  // (a Dev instance), in which case the Agents tab does not exist.
+  // (a Dev instance), in which case the Agents page does not exist.
   const everydayIntegrationsReadOnly = ref(false);
-  const activeTab = guardedTab(parseInitialTab(), everydayIntegrationsReadOnly);
 
   // Secrets are never loaded into the UI; we only know whether each is configured (for the
   // placeholder) and track an explicit "cleared" intent until the next save.
@@ -76,6 +74,8 @@ export function createCore() {
     iosBroker: false,
   });
   const SECRET_PLACEHOLDER = "••••••••";
+  // Counts the saves that went through, so the page bar can say "saved" each time one does.
+  const savedTick = ref(0);
 
   // Build a secret's edit intent: a typed value wins (set); else an explicit clear; else unchanged.
   function secretActionFor(value: string, cleared: boolean): SecretAction {
@@ -111,6 +111,7 @@ export function createCore() {
       ),
     };
     await saveSettings(config.value, actions);
+    savedTick.value += 1;
     // Reflect the saved state: a set secret becomes a "Saved" placeholder, a cleared one becomes
     // empty. Wipe the field so the secret is never re-sent on subsequent saves.
     finalizeSecret(actions.dingdingSecret, "dingdingSecret", "dingding");
@@ -158,36 +159,106 @@ export function createCore() {
 
   return {
     config,
-    activeTab,
     everydayIntegrationsReadOnly,
     secretsPresent,
     SECRET_PLACEHOLDER,
+    savedTick,
     persist,
     clearSecret,
   };
 }
 
 export function createSettingsContext() {
+  const { t } = useI18n();
   const core = createCore();
+  const nav = useSettingsRoute(core.everydayIntegrationsReadOnly);
   const general = useGeneralSettings(core);
   const updates = useAboutUpdates();
-  const tasks = useAgentTasks(core);
+  const tasks = useAgentTasks(core, nav);
   const integration = useIntegration(core, tasks);
-  const channels = useChannels(core);
+  // Channel state is shown on the remote pages and on the overview, so it is read only while one is open.
+  const channelsWatched = computed(
+    () => nav.route.value.page === "remote" || nav.route.value.page === "overview",
+  );
+  const channels = useChannels(core, channelsWatched);
   const setup = useSetupStatus();
-  const search = useSettingsSearch({
-    config: core.config,
-    activeTab: core.activeTab,
-    everydayIntegrationsReadOnly: core.everydayIntegrationsReadOnly,
-    collaborationAvailable: (agent) =>
-      integration.modes.value[agent].mode !== "none" && !integration.modeReadError.value[agent],
-  });
+
+  function runLoad(load: SettingsLoad): Promise<void> {
+    switch (load.type) {
+      case "integration-status":
+        return integration.ensureIntegration();
+      case "pi-version":
+        return integration.ensurePiVersion();
+      case "codex-version":
+        return integration.ensureCodexVersion();
+      case "general":
+        return general.ensureGeneral();
+      case "about":
+        return updates.ensureAbout();
+      case "agent-tasks":
+        return tasks.ensureAgentTaskSettings(load.force);
+    }
+  }
+
+  async function runLoads(loads: SettingsLoad[]): Promise<void> {
+    await Promise.all(loads.map(runLoad));
+  }
+
+  /** Start what a place needs (it is cheap to call again: each load is guarded by its own state). */
+  function loadPage(route: SettingsRoute): Promise<void> {
+    return runLoads(pageLoads(route, nav.limits.value));
+  }
+
+  // Whatever way the window gets to a place (sidebar, link in a page, search, deep link), the place
+  // starts the data it needs.
+  watch(
+    () => routeAddress(nav.route.value),
+    () => void loadPage(nav.route.value),
+  );
+
+  /** Go to a resolved place, wait for its data, then scroll to and light up its element and do its action. */
+  async function openTarget(target: ResolvedTarget): Promise<void> {
+    nav.navigate(target.route);
+    nav.jumpElement.value = target.element;
+    await loadPage(nav.route.value);
+    if (target.element) {
+      await nav.gotoSettingsTarget(target.element, undefined, target.action);
+    }
+  }
+
+  /** `page[/child][#element[#action]]` (or an old tab address): false when it names nothing here. */
+  async function goTo(address: string): Promise<boolean> {
+    const target = resolveSettingsTarget(address);
+    if (!target) return false;
+    await openTarget(target);
+    return true;
+  }
+
+  const searchIndex = computed(() =>
+    buildSearchIndex({
+      t,
+      limits: nav.limits.value,
+      isMac,
+      agentFacts: (agent) => {
+        const mode = integration.modes.value[agent];
+        if (mode.mode === "none" || integration.modeReadError.value[agent]) return null;
+        return {
+          stop: mode.stop.supported,
+          askQuestion: mode.askQuestion.supported,
+          permission: mode.permission.supported,
+          delegated: mode.delegated.supported,
+        };
+      },
+    }),
+  );
+  const search = useSettingsSearch({ entries: searchIndex, open: openTarget });
 
   const ctx = {
     isMac,
     isWindows,
     supportsAgentTasks,
     ...core,
+    ...nav,
     ...general,
     ...updates,
     ...integration,
@@ -195,8 +266,13 @@ export function createSettingsContext() {
     ...channels,
     ...setup,
     ...search,
+    runLoads,
+    loadPage,
+    openTarget,
+    goTo,
   };
   provide(SettingsCtxKey, ctx);
+  provideTargetHighlight(ctx.settingsTargetHighlight);
   return ctx;
 }
 

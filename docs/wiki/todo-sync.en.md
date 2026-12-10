@@ -10,7 +10,7 @@ continue to support macOS 11 or later.
 ## Enable
 
 1. Install or update AskHuman on each Mac with `npm install -g askhuman`.
-2. Enable Experimental features in Settings, then open Experimental → Todo storage.
+2. Open Settings → Labs, turn on Experimental features at the top of the page, then go to Todo storage.
 3. Select iCloud sync. AskHuman installs the component included in the release; no separate download
    or Xcode installation is required.
 4. If macOS asks you to approve the background item, open System Settings → General → Login Items

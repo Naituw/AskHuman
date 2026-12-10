@@ -3732,7 +3732,7 @@ pub async fn agent_task_readiness(
     .map_err(|e| e.to_string())
 }
 
-/// Status of optional terminal backends shown in Settings → Advanced.
+/// Status of optional terminal backends shown in Settings → Remote control → Agent tasks.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTaskTerminalStatus {
@@ -4602,7 +4602,7 @@ pub(crate) fn apply_theme_to_windows(app: &AppHandle, theme: &str) {
 }
 
 /// 从弹窗导航栏打开设置窗口（同进程内创建，不影响弹窗等待）。
-/// `tab` 可选：打开后定位到指定 tab（如 R6 引导跳「渠道」）。
+/// `tab` is optional: the place to open at, such as `remote/telegram` (see `src/views/settings/nav.ts`).
 #[tauri::command]
 pub fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
     // Route to the unified Host; fall back to an in-process window if Host startup fails.
@@ -4624,8 +4624,9 @@ pub fn apply_window_effect(app: AppHandle, effect: WindowEffect) {
     crate::app::apply_window_effect_to_all(&app, effect);
 }
 
-/// 渠道健康快照（R7）：向 daemon 查询各渠道最近未恢复的故障，设置页渠道 tab 据此显示错误横幅。
-/// daemon 未运行或不可达时返回空列表。
+/// Channel health snapshot (R7): asks the daemon for each channel's latest unrecovered failure, which
+/// the channel's settings page and the overview show. Empty when the daemon is not running or cannot
+/// be reached.
 #[tauri::command]
 pub async fn channel_health() -> Vec<crate::ipc::ChannelIssueInfo> {
     crate::client::request_status()

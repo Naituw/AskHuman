@@ -84,8 +84,8 @@ test("the landing page with a link has the button and the three steps in both la
   assert.doesNotMatch(body, /invitation-only|目前仅限邀请/);
   assert.match(body, /<section lang="en">[\s\S]*Join the beta in TestFlight[\s\S]*<section lang="zh-Hans">[\s\S]*在 TestFlight 中加入测试/);
   assert.match(body, /iOS 17/);
-  assert.match(body, /Settings → Channels → iOS App/);
-  assert.match(body, /设置 → 通信渠道 → iOS App/);
+  assert.match(body, /Settings → Remote control → Multi-Device/);
+  assert.match(body, /设置 → 远程控制 → 多设备互联/);
   assert.doesNotMatch(body, /<script/i);
 });
 

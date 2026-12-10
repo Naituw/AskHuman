@@ -829,7 +829,7 @@ describe("the quick-reply menu", () => {
       await trigger(wrapper).trigger("click");
       await wrapper.find(".qr-item[data-item='manage']").trigger("click");
       await flushPromises();
-      expect(calls("open_settings")).toEqual([{ tab: "general#quick-replies" }]);
+      expect(calls("open_settings")).toEqual([{ tab: "popup#quick-replies" }]);
       expect(menu(wrapper).exists()).toBe(false);
       expect(calls("submit_popup")).toEqual([]);
     });

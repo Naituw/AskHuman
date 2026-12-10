@@ -2336,9 +2336,10 @@ where
                 lang,
                 "title.settings",
             )))
-            .inner_size(560.0, 640.0)
-            // 最小宽度：保证标题栏内居中的 tab 不会与左上角红绿灯重叠。
-            .min_inner_size(480.0, 520.0)
+            // A sidebar and a page side by side: below 780 px the sidebar folds into a rail of icons
+            // (see `shell.css`), which the minimum width still leaves a page to read in.
+            .inner_size(920.0, 650.0)
+            .min_inner_size(680.0, 480.0)
             .center()
             .always_on_top(pin_above_popup)
             .theme(theme);

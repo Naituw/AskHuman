@@ -1,7 +1,7 @@
-/* 设置页样式（原 SettingsView.vue 的 scoped 样式）。
-   拆分 tab 子组件后改为普通样式表：设置 chunk 只在设置窗口加载，作用域天然隔离；
-   且搜索/就绪度跳转会在运行时给任意 tab 内节点加高亮 class（search-hit-highlight /
-   settings-target-highlight），scoped 属性选择器无法跨组件命中，普通选择器可以。 */
+/* The settings window's plain (unscoped) stylesheet. Its chunk only loads in the settings window, so
+   nothing leaks out of it; and a jump to a row (a deep link, a search hit) lights it up with
+   `settings-target-highlight` from any component, which a scoped attribute selector could not reach.
+   The page frame, the groups and the rows are in shell/shell.css and shell/pages.css. */
 
 .settings {
   position: relative;
@@ -590,24 +590,6 @@
   margin-top: 6px;
   opacity: 0.85;
 }
-/* 渠道 Tab：引导开启「按需发送」的 tip 卡（accent 描边 + 淡底，与普通卡同间距） */
-.channels-tip {
-  border-color: color-mix(in srgb, var(--accent, #3b82f6) 40%, var(--border));
-  background: color-mix(in srgb, var(--accent, #3b82f6) 12%, var(--card-bg));
-}
-.channels-tip-title {
-  margin: 0 0 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.channels-tip-body {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-primary);
-  opacity: 0.88;
-}
 /* 关于区：版本值、发布链接、更新日志容器 */
 .row .value {
   font-size: 13px;
@@ -627,42 +609,6 @@
   margin-left: var(--space-2);
   flex: 0 0 auto;
   white-space: nowrap;
-}
-/* 外部 IM 渠道按推荐顺序展示；本地弹窗与引导卡保持在所有 IM 渠道之前。 */
-.channel-card-feishu { order: 10; }
-.channel-card-telegram { order: 20; }
-.channel-card-dingtalk { order: 30; }
-.channel-card-slack { order: 40; }
-.channel-recommended-badge {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  color: var(--rec-badge-fg);
-  background: color-mix(in srgb, var(--accent-green) 20%, transparent);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 17px;
-  white-space: nowrap;
-}
-/* 渠道卡标题行：标志 + 名称 + 状态标签；名称区可换行，窄窗口下标签落到名称下面而不是挤开开关。 */
-.channel-head .brand-badge {
-  --size: 36px;
-}
-.channel-id {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px var(--space-2);
-}
-.channel-head .card-title {
-  margin: 0;
-}
-.channel-head .guide-link {
-  margin-left: 0;
 }
 .release-notes {
   max-height: 220px;
@@ -698,33 +644,6 @@
   display: flex;
   flex-direction: column;
 }
-.integration-auto { order: 1; }
-.integration-manual { order: 2; }
-.integration-auto,
-.integration-manual { width: 100%; }
-.integration-manual .section-title {
-  margin-top: var(--space-4);
-}
-/* 子设置项：缩进 + 左侧竖线，表明从属于上方的父开关（如「自动结束 watch」属「按需发送」） */
-.sub-setting {
-  margin-top: var(--space-3);
-  padding-left: var(--space-3);
-  border-left: 2px solid var(--border);
-}
-.sub-setting .card-desc {
-  margin-bottom: 0;
-}
-/* 空态视图（实验 Tab 暂无功能时） */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: var(--space-2);
-  min-height: 200px;
-  padding: var(--space-4);
-}
 .empty-title {
   font-size: 14px;
   font-weight: 600;
@@ -758,143 +677,9 @@
   margin: 0;
   border-width: 1.5px;
 }
-.empty-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  margin: 0;
-  max-width: 320px;
-}
-/* Agent 集成页：顶部原理说明 + 「手动/自动集成」分组标题 */
-.section-intro {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  margin: 0 0 var(--space-4);
-}
-.section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin: 0 0 var(--space-2);
-}
-/* 标题前若紧邻上一组的卡片，补足分组间距 */
-.card + .section-title {
-  margin-top: var(--space-4);
-}
 /* 删除 promptDesc 后，参考提示词与上方标题行需补回间距 */
 .code-area {
   margin-top: var(--space-3);
-}
-/* Agent 分组卡：压缩留白，避免页面过高 */
-.agent-card {
-  padding-top: var(--space-3);
-  padding-bottom: var(--space-3);
-}
-.agent-card .card-title {
-  margin-bottom: var(--space-2);
-}
-.agent-card .agent-row {
-  min-height: 28px;
-}
-.agent-card .divider {
-  margin: var(--space-2) 0;
-}
-/* Agent card header (always shown): badge, name with its status tags and the way to connect. It
-   wraps in a narrow window: the segmented control drops below the name. */
-.agent-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-}
-.agent-head .brand-badge {
-  --size: 36px;
-}
-.agent-id {
-  flex: 1 1 150px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-.agent-name-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px var(--space-2);
-  min-width: 0;
-}
-.agent-card .agent-name-row .card-title {
-  margin: 0;
-}
-/* The "Details" bar: a full-width, button-looking row right under the header. A small text link was
-   too easy to miss, and a folded card then looked like it had nothing but its mode switch. */
-.agent-disclosure {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: 34px;
-  margin-top: var(--space-3);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--control-border);
-  border-radius: var(--radius-md);
-  background: var(--control-bg);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  line-height: 16px;
-  text-align: left;
-  cursor: default;
-  box-shadow: var(--clickable-shadow);
-}
-.agent-disclosure:hover {
-  background: var(--control-hover-bg);
-  color: var(--text-primary);
-}
-.agent-disclosure:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring), var(--clickable-shadow);
-}
-.agent-disclosure-label {
-  flex: none;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.agent-disclosure-hint {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-disclosure-chevron {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  transition: transform 0.15s ease;
-}
-.agent-disclosure-chevron.open {
-  transform: rotate(180deg);
-}
-.agent-head + .card-desc,
-.agent-head + .btn {
-  margin-top: var(--space-2);
-}
-/* A card that is only its header plus a line of text (not integrated, or unreadable) ends right
-   under that line: the card's own padding is enough. */
-.agent-card > .card-desc:last-child,
-.agent-card > .result:last-child {
-  margin-bottom: 0;
-}
-.agent-details {
-  margin-top: var(--space-3);
-}
-.agent-details > .divider:first-child {
-  margin-top: 0;
 }
 /* 文件路径：等宽小字，可断行 */
 .agent-path {
@@ -992,190 +777,6 @@
   width: 13px;
   height: 13px;
 }
-.readiness-hint {
-  margin: var(--space-2) 0 0;
-}
-/* Each sentence on its own line: no stray space between a Chinese full stop and the next sentence. */
-.readiness-hint-line {
-  display: block;
-}
-.readiness-hint-line + .readiness-hint-line {
-  margin-top: 2px;
-}
-/* A card that belongs to one Agent (Cursor's Max mode, Codex's grants): a small badge in front of the
-   title; the description below keeps the card's full width. */
-.agent-card-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-1);
-}
-.agent-card-title .brand-badge {
-  --size: 24px;
-}
-.agent-card-title .card-title {
-  margin: 0;
-}
-.readiness-target-row {
-  margin-right: -6px;
-  margin-left: -6px;
-  padding: 4px 6px;
-  border-radius: 8px;
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-}
-.readiness-target-row.settings-target-highlight {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
-}
-
-/* ===== 设置搜索（R9） ===== */
-/* 常态只显示右上角放大镜；点击进入搜索态：tab 隐藏、输入框占据 tabbar。 */
-.tabbar {
-  position: relative;
-}
-/* 保持高于 controls.css 的 `.tabbar button`，否则其水平 padding 会挤掉 SVG 内容区。 */
-.tabbar .tab-search-toggle {
-  position: absolute;
-  right: var(--space-4);
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  color: var(--text-secondary);
-}
-.tab-search-toggle:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-.tab-search-toggle svg {
-  width: 15px;
-  height: 15px;
-}
-.tab-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  max-width: 420px;
-  margin: 0 auto;
-}
-/* macOS：tabbar 兼作标题栏，左上角有红绿灯（约 78px 宽），搜索条从安全区起排避免重叠。 */
-.tab-search.mac {
-  margin-left: 84px;
-}
-.tab-search-input {
-  flex: 1;
-  padding: 5px 10px;
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--text-primary);
-  background: var(--control-bg);
-  border: var(--hairline) solid var(--control-border);
-  border-radius: var(--radius-sm);
-  outline: none;
-  box-shadow: var(--clickable-shadow);
-}
-.tab-search-input:focus,
-.tab-search-input:focus-visible {
-  box-shadow: var(--focus-ring), var(--clickable-shadow);
-}
-.tabbar .tab-search-close {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: default;
-}
-.tab-search-close:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-/* 结果弹层：不透明实底，避免与下方内容透叠看不清。 */
-.tab-search-results {
-  position: absolute;
-  left: 0;
-  right: 30px;
-  top: calc(100% + 6px);
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 4px;
-  background: var(--surface-overlay);
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-  z-index: 120;
-}
-.tab-search-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: none;
-  background: transparent;
-  border-radius: var(--radius-sm);
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: default;
-}
-.tab-search-item.selected {
-  background: var(--accent);
-}
-.tab-search-item.selected .tab-search-title,
-.tab-search-item.selected .tab-search-tab {
-  color: #fff;
-}
-.tab-search-item.selected .tab-search-tab {
-  background: rgba(255, 255, 255, 0.22);
-}
-.tab-search-tab {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-.tab-search-title {
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tab-search-empty {
-  margin: 6px 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-/* 搜索跳转后的短暂高亮（行或整卡）。 */
-.search-hit-highlight {
-  background: color-mix(in srgb, var(--accent) 12%, transparent) !important;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
-  border-radius: var(--radius-sm);
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-}
-.agent-card {
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-.agent-card.settings-target-highlight,
-.channel-card.settings-target-highlight {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.agent-hint {
-  margin-top: 4px;
-}
 .badge.muted {
   opacity: 0.55;
 }
@@ -1224,19 +825,6 @@
   color: #fff;
   background: color-mix(in srgb, #fff 28%, transparent);
 }
-.mcp-example-label {
-  margin: var(--space-2) 0 4px;
-}
-.mcp-example-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.mcp-example-head .mcp-example-label {
-  margin: var(--space-2) 0 4px;
-}
-
 /* 「更新」按钮：边框/背景同普通按钮，仅文字与前置圆点用橙色提示有更新 */
 .btn-update {
   display: inline-flex;
@@ -1269,37 +857,6 @@
   border-radius: 50%;
   background: var(--accent-orange);
 }
-.overview-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.overview-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-.overview-counts {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-secondary, #888);
-}
-.overview-counts .sep {
-  margin: 0 6px;
-  opacity: 0.6;
-}
-/* Agents Tab 待更新提示点（沿用更新色，与单项更新点一致） */
-.tab-update-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 5px;
-  vertical-align: middle;
-  border-radius: 50%;
-  background: var(--accent-orange);
-}
-
 /* 「打开」下拉菜单：在文件管理器中显示 / 打开文件 */
 .menu-wrap {
   position: relative;
@@ -1351,10 +908,6 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
-/* Collaboration style card (integration tab) */
-.collab-style-card {
-  margin-bottom: 16px;
-}
 .collab-custom-input {
   width: 100%;
   margin-top: 8px;
@@ -1368,21 +921,6 @@
   margin: 8px 0 0;
   font-size: 12px;
   color: #ff453a;
-}
-
-/* iOS App channel card (docs/specs/ios-setup-experience.md): one card for the whole setup. Built on the
-   settings vocabulary (.card / .row / .field / .input / .btn / .switch / .status-tag / .link). */
-.ios-card .channel-head {
-  gap: var(--space-3);
-}
-.ios-desc {
-  margin: var(--space-2) 0 0;
-}
-.ios-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
 }
 
 /* "Ask an Agent to do it": a visible prompt with a copy button, never a hidden clipboard write. */
@@ -1416,17 +954,6 @@
   user-select: text;
 }
 
-/* Guide header and step list. */
-.ios-guide-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-4) 0 var(--space-2);
-}
-.ios-guide-title {
-  font-size: 12.5px;
-  font-weight: 600;
-}
 .ios-progress {
   font-size: 11.5px;
   color: var(--text-secondary);
@@ -1813,14 +1340,6 @@
   flex: none;
   white-space: nowrap;
 }
-.ios-section {
-  margin: 0 0 var(--space-2);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.row > .ios-section {
-  margin: 0;
-}
 .ios-subdesc {
   margin: 2px 0 0;
   font-size: 12px;
@@ -1893,48 +1412,6 @@
 }
 .setup-banner .btn,
 .setup-card .btn {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.setup-banner-text {
-  flex: 1 1 auto;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-primary);
-}
-.setup-banner-close {
-  flex: 0 0 auto;
-  padding: 4px 7px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: default;
-}
-.setup-banner-close:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-/* One-time migration notice shown only to legacy windowMode="independent" configs. */
-.window-mode-notice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin: 0 0 var(--space-3);
-  padding: 8px 10px;
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-.window-mode-notice-text {
-  flex: 1 1 auto;
-}
-.window-mode-notice .btn {
   flex: 0 0 auto;
   white-space: nowrap;
 }

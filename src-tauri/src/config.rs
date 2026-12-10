@@ -90,7 +90,7 @@ pub enum MenuBarIconMode {
     Always,
 }
 
-/// 守护进程生命周期模式（跨平台；实验 Tab）。
+/// Daemon lifecycle mode (cross-platform; set under Settings → General → Menu bar & background).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DaemonLifecycleMode {

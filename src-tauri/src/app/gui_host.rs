@@ -103,7 +103,7 @@ pub struct TrayData {
     pub pending_requests: Vec<ipc::PendingRequestInfo>,
     /// 活动 agent 摘要（托盘「Agent 状态」子菜单逐条列出，spec agent-interject D7）。
     pub agents: Vec<ipc::TrayAgentInfo>,
-    /// 各渠道最近未恢复的故障（R7：托盘警示项，点击打开设置渠道 tab）。
+    /// Each channel's latest unrecovered fault (R7: a tray warning row that opens that channel's settings page).
     pub channel_issues: Vec<ipc::ChannelIssueInfo>,
     /// Away mode and per-session mute (icon moon badge, menu group, per-Agent toggles, capsule).
     pub away: Option<crate::daemon::away::AwaySnapshot>,
@@ -1222,7 +1222,7 @@ fn build_specs(
                 false,
             ));
         }
-        // 渠道故障警示（R7）：逐渠道一行，可点击 → 打开设置渠道 tab 看错误详情。
+        // Channel fault warning (R7): one clickable row per channel; it opens that channel's settings page, which shows the error.
         for issue in &data.channel_issues {
             nodes.push(Node::item(
                 format!("chissue:{}", issue.channel),
@@ -1831,13 +1831,13 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         }
         return;
     }
-    // 渠道故障警示行（R7）：打开设置并定位到渠道 tab（错误详情显示在渠道卡片上）。
-    if id.starts_with("chissue:") {
-        open_window_settings_tab(app, "channel");
+    // Channel problem rows (R7): open the settings page of that channel, which shows the error.
+    if let Some(channel) = id.strip_prefix("chissue:") {
+        open_window_settings_tab(app, &format!("remote/{channel}"));
         return;
     }
     if id == "integration_updates" {
-        open_window_settings_tab(app, "integration");
+        open_window_settings_tab(app, "agents");
         return;
     }
     // Agent 子菜单「添加待办」：打开（或聚焦）待办窗口并预选该 agent 的项目（cwd → git 根）。
@@ -2406,8 +2406,9 @@ pub(crate) fn open_window(
     }
 }
 
-/// 打开（或聚焦）设置窗口并定位到指定 tab（R7 托盘渠道故障行使用）。
-/// 已开窗 → `create_settings_window` 内经 `settings-goto-tab` 事件切 tab；新开 → tab 进初始 URL。
+/// Open (or focus) the settings window at `place`, a page or sub-page such as `remote/telegram`
+/// (used by the tray's channel problem rows). An open window is moved through the
+/// `settings-goto-tab` event in `create_settings_window`; a new one takes the place in its URL.
 fn open_window_settings_tab(app: &AppHandle, tab: &str) {
     open_window(
         app,

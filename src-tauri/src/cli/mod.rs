@@ -106,6 +106,46 @@ fn is_ask_leading_flag(flag: &str) -> bool {
     ASK_LEADING_FLAGS.contains(&flag) && (flag != "--async" || notes_on())
 }
 
+/// The pages of the settings window and the sub-pages that some of them have: `place` or
+/// `place/child` is where `AskHuman --settings <place>` opens it. Keep in step with
+/// `src/views/settings/nav.ts` (a test there reads this file to check it).
+const SETTINGS_PAGES: &[&str] = &[
+    "overview", "general", "popup", "away", "agents", "remote", "labs", "about",
+];
+const SETTINGS_AGENT_PAGES: &[&str] = &["cursor", "claude", "codex", "grok", "antigravity", "pi"];
+const SETTINGS_REMOTE_PAGES: &[&str] = &["ios", "feishu", "telegram", "dingding", "slack", "tasks"];
+/// What the window used to be divided into; it still takes these names (and finds them a new place).
+const SETTINGS_OLD_TABS: &[&str] = &[
+    "integration",
+    "channel",
+    "advanced",
+    "experimental",
+    "development",
+];
+
+/// Whether `arg` names somewhere in the settings window: a page (`remote`), a sub-page
+/// (`agents/claude`), either with the element to show after a `#` (`remote/ios#channel-ios`, and
+/// after another `#` what to do there), or one of the old tab names.
+fn is_settings_place(arg: &str) -> bool {
+    let mut parts = arg.split('#');
+    let place = parts.next().unwrap_or_default();
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !parts.all(is_name) {
+        return false;
+    }
+    match place.split_once('/') {
+        None => SETTINGS_PAGES.contains(&place) || SETTINGS_OLD_TABS.contains(&place),
+        Some(("agents", child)) => SETTINGS_AGENT_PAGES.contains(&child),
+        Some(("remote", child)) => SETTINGS_REMOTE_PAGES.contains(&child),
+        Some(_) => false,
+    }
+}
+
 /// 入口分发：在创建任何窗口前按 argv 分流。
 pub fn dispatch() {
     let mut early_args = std::env::args_os().skip(1);
@@ -369,20 +409,7 @@ pub fn dispatch() {
         // Route every desktop platform through the unified GUI Host (global single windows).
         // 失败（极端：宿主起不来）兜底本进程直接建窗，保证窗口至少能打开。
         "--settings" => {
-            let tab = argv
-                .get(2)
-                .filter(|tab| {
-                    matches!(
-                        tab.as_str(),
-                        "general"
-                            | "integration"
-                            | "channel"
-                            | "advanced"
-                            | "experimental"
-                            | "development"
-                    )
-                })
-                .cloned();
+            let tab = argv.get(2).filter(|tab| is_settings_place(tab)).cloned();
             if crate::gui_host::host_open(
                 crate::gui_host::WindowKind::Settings,
                 false,
@@ -1255,6 +1282,49 @@ fn read_stdin_message(lang: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_places_cover_pages_sub_pages_and_the_old_tab_names() {
+        for place in [
+            "overview",
+            "general",
+            "popup",
+            "away",
+            "agents",
+            "remote",
+            "labs",
+            "about",
+            "agents/claude",
+            "agents/antigravity",
+            "remote/ios",
+            "remote/tasks",
+            "remote/telegram#channel-telegram",
+            "remote/ios#channel-ios#start",
+            "popup#quick-replies",
+            "channel",
+            "integration",
+            "experimental",
+            "advanced",
+        ] {
+            assert!(is_settings_place(place), "{place}");
+        }
+        for place in [
+            "",
+            "settings",
+            "agents/",
+            "agents/other",
+            "remote/claude",
+            "popup/ios",
+            "general/x",
+            "remote#",
+            "remote##start",
+            "remote#two words",
+            "../remote",
+            "--history",
+        ] {
+            assert!(!is_settings_place(place), "{place}");
+        }
+    }
 
     fn suggestion(text: &str, recommended: bool) -> args::OptArg {
         args::OptArg {

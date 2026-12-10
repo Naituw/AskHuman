@@ -21,7 +21,7 @@ describe("per-Agent collaboration settings", () => {
   function harness() {
     const payload = settings();
     const core: SettingsCore = {
-      config: ref(payload.config), activeTab: ref("integration"),
+      config: ref(payload.config), everydayIntegrationsReadOnly: ref(false),
       secretsPresent: ref(payload.secretsPresent), persist: vi.fn(),
     };
     let integration!: ReturnType<typeof useIntegration>;
