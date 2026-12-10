@@ -11,6 +11,24 @@ const HELLO_COOLDOWN_MS: i64 = 30_000;
 pub(super) const MAX_MAC_BODY_BYTES: usize = 10 * 1024 * 1024;
 pub(super) const BODY_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const SUBMISSION_TIMEOUT_MS: i64 = 30_000;
+const MAX_UNRESOLVED_EMPTY_REPLIES: u8 = 3;
+
+#[derive(Clone, Copy, Debug)]
+struct UnresolvedEntry {
+    since_ms: i64,
+    empty_replies: u8,
+    awaiting_reply: bool,
+}
+
+impl UnresolvedEntry {
+    fn new(now: i64) -> Self {
+        Self {
+            since_ms: now,
+            empty_replies: 0,
+            awaiting_reply: false,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Fetch {
@@ -34,8 +52,8 @@ pub(super) struct HostSession {
     agents: BTreeMap<String, AgentView>,
     pending_at_origin: BTreeSet<String>,
     held: BTreeSet<String>,
-    // IDs missing from the pending snapshot, with the time they first disappeared.
-    unresolved_held: BTreeMap<String, i64>,
+    // IDs missing from the pending snapshot, tracked with bounded outcome probe counts.
+    unresolved_held: BTreeMap<String, UnresolvedEntry>,
     last_outcome_query: Option<i64>,
     receive_rev: u64,
     synced_receive_rev: Option<u64>,
@@ -67,6 +85,11 @@ impl HostSession {
         self.assets.clear();
         self.watch_seq = 0;
         self.last_submit.clear();
+        self.last_outcome_query = None;
+        for entry in self.unresolved_held.values_mut() {
+            entry.awaiting_reply = false;
+            entry.empty_replies = 0;
+        }
     }
     pub(super) fn ready(&self) -> bool {
         self.online && self.acked && self.inbox_rev.is_some()
@@ -91,6 +114,25 @@ impl IosGateway {
     pub async fn remote_send<M: Msg>(&self, origin: &str, message: &M) -> Result<(), String> {
         self.remote_command(origin, M::TYPE, message.to_value())
             .await
+    }
+
+    /// Withdraw one unacknowledged durable submission from the persisted peer outbox.
+    pub fn remote_withdraw_submission(&self, origin: &str, client_msg_id: &str) {
+        let origin = origin.to_owned();
+        let client_msg_id = client_msg_id.to_owned();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            a.withdraw_peer_submission(&origin, &client_msg_id);
+        })));
+    }
+
+    /// Withdraw unacknowledged request submissions and local mirror tracking for one remote
+    /// request (used when the user explicitly dismisses a remote popup locally).
+    pub fn remote_withdraw_request(&self, origin: &str, request_id: &str) {
+        let origin = origin.to_owned();
+        let request_id = request_id.to_owned();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |a| {
+            a.withdraw_peer_request(&origin, &request_id);
+        })));
     }
 
     pub async fn remote_watch(
@@ -380,8 +422,9 @@ impl Actor {
 
     fn tick_client(&mut self, id: &str, s: &mut HostSession, now: i64) {
         let paused = self.store.mesh.peers[id].receive_paused;
-        s.unresolved_held
-            .retain(|_, at| now.saturating_sub(*at) < mesh::OUTCOME_TTL_DAYS * 86_400_000);
+        s.unresolved_held.retain(|_, entry| {
+            now.saturating_sub(entry.since_ms) < mesh::OUTCOME_TTL_DAYS * 86_400_000
+        });
         self.tick_hello(id, s, now, paused);
         if s.ready() && s.synced_receive_rev == Some(s.receive_rev) && !paused {
             let idle = self.host.mac_idle_secs();
@@ -486,16 +529,28 @@ impl Actor {
             .filter(|(_, item)| item.host_id == id)
             .collect();
         queued.sort_by_key(|(_, item)| item.enqueue_seq);
-        for (position, (op, item)) in queued.into_iter().enumerate() {
+        // Request answers/confirmations are independent compare-and-set decisions per requestId,
+        // so one stuck or unresolved request must never head-of-line block other requests or
+        // ordered control writes (away/todo/interject/task). Control writes keep strict FIFO.
+        let mut control_head_taken = false;
+        let mut request_heads = std::collections::HashSet::<String>::new();
+        for (op, item) in queued {
             if !item.timeout_reported && now - item.created_at_ms >= SUBMISSION_TIMEOUT_MS {
                 expired.push(op.clone());
             }
-            if position == 0
+            let is_request_op =
+                matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE);
+            let eligible_lane = if is_request_op {
+                let req_id = item.body["requestId"].as_str().unwrap_or_default();
+                let is_head = request_heads.insert(req_id.to_owned());
+                is_head && !s.unresolved_held.contains_key(req_id)
+            } else {
+                let is_head = !control_head_taken;
+                control_head_taken = true;
+                is_head
+            };
+            if eligible_lane
                 && s.ready()
-                && (!matches!(item.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
-                    || item.body["requestId"]
-                        .as_str()
-                        .is_none_or(|req| !s.unresolved_held.contains_key(req)))
                 && s.last_submit.get(op).is_none_or(|at| now - at >= RETRY_MS)
             {
                 self.uplink(id, &s.nonce, &item.msg_type, item.body.clone(), None);
@@ -657,15 +712,83 @@ impl Actor {
             let query = mx::RequestOutcomeGet {
                 ids: s.unresolved_held.keys().cloned().collect(),
             };
-            self.uplink(
+            if self.uplink(
                 id,
                 &s.nonce,
                 mx::RequestOutcomeGet::TYPE,
                 query.to_value(),
                 None,
-            );
-            s.last_outcome_query = Some(now);
+            ) {
+                for entry in s.unresolved_held.values_mut() {
+                    entry.awaiting_reply = true;
+                }
+                s.last_outcome_query = Some(now);
+            }
         }
+    }
+
+    fn withdraw_peer_submission(&mut self, host: &str, client_msg_id: &str) {
+        let key = format!("{host}/{client_msg_id}");
+        if self.store.mesh.peer_outbox.contains_key(&key) {
+            let mut next = self.store.mesh.clone();
+            next.peer_outbox.remove(&key);
+            let result = self.store.save_mesh(next);
+            self.report_mac_error(result);
+            self.refresh_status();
+        }
+        if let Some(s) = self.host_sessions.get_mut(host) {
+            s.last_submit.remove(&key);
+        }
+    }
+
+    fn withdraw_peer_request(&mut self, host: &str, request_id: &str) {
+        let removed_keys: Vec<String> = self
+            .store
+            .mesh
+            .peer_outbox
+            .iter()
+            .filter(|(_, op)| {
+                op.host_id == host
+                    && matches!(op.msg_type.as_str(), t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
+                    && op.body["requestId"].as_str() == Some(request_id)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !removed_keys.is_empty() {
+            let mut next = self.store.mesh.clone();
+            for key in &removed_keys {
+                next.peer_outbox.remove(key);
+            }
+            let result = self.store.save_mesh(next);
+            self.report_mac_error(result);
+            self.refresh_status();
+        }
+        if let Some(s) = self.host_sessions.get_mut(host) {
+            for key in &removed_keys {
+                s.last_submit.remove(key);
+            }
+            s.held.remove(request_id);
+            s.unresolved_held.remove(request_id);
+            s.bodies.remove(request_id);
+        }
+    }
+
+    fn resolve_unresolved_as_expired(&mut self, host: &str, s: &mut HostSession, request_id: &str) {
+        s.unresolved_held.remove(request_id);
+        s.held.remove(request_id);
+        s.bodies.remove(request_id);
+        self.authoritative_resolution(
+            host,
+            s,
+            &wire::ResolvedOutcome {
+                this_desktop_won: Some(false),
+                id: request_id.to_owned(),
+                how: "expired".into(),
+                by: None,
+                cancel_reason: Some("origin_unresolved".into()),
+                resolved_at_ms: self.now(),
+            },
+        );
     }
 
     pub(super) fn receive_peer_message(&mut self, id: &str, plain: Plain, blob: Option<Vec<u8>>) {
@@ -761,6 +884,19 @@ impl Actor {
                     s.held.remove(&o.id);
                     s.bodies.remove(&o.id);
                     self.authoritative_resolution(id, s, &o);
+                }
+                let mut vanished = Vec::new();
+                for (req_id, entry) in &mut s.unresolved_held {
+                    if entry.awaiting_reply {
+                        entry.awaiting_reply = false;
+                        entry.empty_replies = entry.empty_replies.saturating_add(1);
+                        if entry.empty_replies >= MAX_UNRESOLVED_EMPTY_REPLIES {
+                            vanished.push(req_id.clone());
+                        }
+                    }
+                }
+                for req_id in vanished {
+                    self.resolve_unresolved_as_expired(id, s, &req_id);
                 }
             }
             t::AGENTS_SNAPSHOT => {
@@ -867,7 +1003,7 @@ impl Actor {
                 {
                     s.unresolved_held
                         .entry(e.reference.clone())
-                        .or_insert_with(|| self.now());
+                        .or_insert_with(|| UnresolvedEntry::new(self.now()));
                     self.query_unresolved(id, s, self.now());
                 }
                 self.host.on_remote_error(id, &e.reference, &e.code);
@@ -894,7 +1030,10 @@ impl Actor {
             if let Some(request) = b["requestId"].as_str() {
                 s.pending_at_origin.remove(request);
                 if s.held.contains(request) || s.unresolved_held.contains_key(request) {
-                    s.unresolved_held.insert(request.into(), self.now());
+                    // Origin is ready and confirmed this held request is neither pending nor in
+                    // its outcomes history; converge immediately instead of deadlocking the queue.
+                    self.resolve_unresolved_as_expired(id, s, request);
+                    s.last_submit.remove(&op);
                     return;
                 }
             }
@@ -924,16 +1063,20 @@ impl Actor {
         outcome: &wire::ResolvedOutcome,
     ) {
         s.pending_at_origin.remove(&outcome.id);
-        if self
+        let removed_keys: Vec<String> = self
             .store
             .mesh
             .peer_outbox
-            .values()
-            .any(|op| op.host_id == host && op.body["requestId"] == outcome.id)
-        {
+            .iter()
+            .filter(|(_, op)| op.host_id == host && op.body["requestId"] == outcome.id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !removed_keys.is_empty() {
             let mut next = self.store.mesh.clone();
-            next.peer_outbox
-                .retain(|_, op| op.host_id != host || op.body["requestId"] != outcome.id);
+            for key in &removed_keys {
+                next.peer_outbox.remove(key);
+                s.last_submit.remove(key);
+            }
             let result = self.store.save_mesh(next);
             self.report_mac_error(result);
             self.refresh_status();
@@ -969,7 +1112,9 @@ impl Actor {
                 .collect();
             let now = self.now();
             for missing in s.held.difference(&current) {
-                s.unresolved_held.entry(missing.clone()).or_insert(now);
+                s.unresolved_held
+                    .entry(missing.clone())
+                    .or_insert_with(|| UnresolvedEntry::new(now));
             }
             for req in self
                 .store
@@ -983,7 +1128,9 @@ impl Actor {
                 .filter_map(|item| item.body["requestId"].as_str())
                 .filter(|req| !current.contains(*req))
             {
-                s.unresolved_held.entry(req.to_owned()).or_insert(now);
+                s.unresolved_held
+                    .entry(req.to_owned())
+                    .or_insert_with(|| UnresolvedEntry::new(now));
             }
             s.unresolved_held.retain(|key, _| !current.contains(key));
             self.query_unresolved(id, s, now);

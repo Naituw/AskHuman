@@ -608,3 +608,149 @@ fn receiver_refuses_inline_views_outside_either_negotiated_limit() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_head_submission_does_not_block_later_requests_or_control_ops_and_converges() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin_id = net.nodes["origin"].mac_id.clone();
+
+    // Deliver two requests: "ghost" disappears from Origin without a recorded outcome, while
+    // "live" stays pending and answerable.
+    deliver(&net.nodes["origin"], "ghost", "vanished on origin");
+    let live_sink = deliver(&net.nodes["origin"], "live", "still pending");
+    net.settle_until(|| net.nodes["peer"].host.remote_values("body").len() == 2)
+        .await;
+
+    // Simulate Origin losing "ghost" from pending without recording an outcome (e.g. crash/retire).
+    let (done, wait) = oneshot::channel();
+    net.nodes["origin"]
+        .gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            actor.requests.pending.retain(|p| p.view.id != "ghost");
+            let _ = done.send(());
+        })))
+        .unwrap();
+    wait.await.unwrap();
+
+    // 1) Direct submission to an online Origin that returns status="unresolved" converges
+    //    immediately and removes itself from peer_outbox instead of sticking for 7 days.
+    let ghost_answer = serde_json::from_value::<wire::AnswerSubmit>(
+        json!({"clientMsgId":"op-ghost-1","requestId":"ghost","action":"send","answers":[]}),
+    )
+    .unwrap();
+    net.command("peer", "origin", &ghost_answer).await;
+    net.settle_until(|| {
+        net.disk("peer").mesh.peer_outbox.is_empty()
+            && net.nodes["peer"]
+                .host
+                .remote_values("outcome")
+                .iter()
+                .any(|o| o["id"] == "ghost" && o["cancelReason"] == "origin_unresolved")
+    })
+    .await;
+
+    // 2) Take Peer offline, enqueue a zombie request submission ahead of both a live request
+    //    submission and an away.set control write, then restart Peer so snapshot puts "zombie"
+    //    into unresolved_held at enqueue_seq=1.
+    net.offline("peer");
+    net.settle().await;
+    let zombie = serde_json::from_value::<wire::AnswerSubmit>(
+        json!({"clientMsgId":"op-zombie","requestId":"zombie-missing","action":"send","answers":[]}),
+    )
+    .unwrap();
+    let live = serde_json::from_value::<wire::AnswerSubmit>(
+        json!({"clientMsgId":"op-live","requestId":"live","action":"send","answers":[]}),
+    )
+    .unwrap();
+    let away = wire::AwaySet {
+        client_msg_id: "op-away".into(),
+        on: true,
+        note: None,
+        mute_all: None,
+    };
+    net.command("peer", "origin", &zombie).await;
+    net.command("peer", "origin", &live).await;
+    net.command("peer", "origin", &away).await;
+    assert_eq!(net.disk("peer").mesh.peer_outbox.len(), 3);
+
+    net.restart("peer").await;
+    net.online("peer").await;
+
+    // "live" and "away.set" must commit immediately without waiting behind "zombie-missing".
+    net.settle_until(|| {
+        !live_sink.results.lock().unwrap().is_empty()
+            && net.nodes["origin"].host.away().unwrap().global.is_some()
+    })
+    .await;
+    assert_eq!(live_sink.results.lock().unwrap().len(), 1);
+    assert!(
+        net.disk("peer")
+            .mesh
+            .peer_outbox
+            .contains_key(&format!("{origin_id}/op-zombie")),
+        "zombie stays tracked briefly while probing Origin outcomes"
+    );
+
+    // After 3 consecutive empty request.outcome replies (~10-15s), "zombie-missing" converges
+    // and clears out of peer_outbox instead of polling for 7 days.
+    advance(16).await;
+    net.settle_until(|| net.disk("peer").mesh.peer_outbox.is_empty())
+        .await;
+    assert!(net.nodes["peer"]
+        .host
+        .remote_values("outcome")
+        .iter()
+        .any(|o| o["id"] == "zombie-missing" && o["cancelReason"] == "origin_unresolved"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn origin_records_mac_outcome_after_surface_drop_without_leaking_phone_only_approvals() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    deliver(&net.nodes["origin"], "dropped", "hello");
+    net.settle_until(|| !net.nodes["peer"].host.remote_values("body").is_empty())
+        .await;
+
+    // Drop the pending slot on Origin as if gateway retired or surface_lost occurred.
+    let (done, wait) = oneshot::channel();
+    net.nodes["origin"]
+        .gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            actor.requests.pending.retain(|p| p.view.id != "dropped");
+            let _ = done.send(());
+        })))
+        .unwrap();
+    wait.await.unwrap();
+
+    // Phone-only pairing approval privacy must still refuse recording a Mac-visible outcome.
+    net.nodes["origin"]
+        .gateway
+        .resolve_and_wait_with_privacy(
+            "private-pairing-card",
+            Resolution::Cancelled("Popup".into()),
+            true,
+        )
+        .await;
+    assert!(!net
+        .disk("origin")
+        .mesh
+        .outcomes
+        .contains_key("private-pairing-card"));
+
+    // Ordinary request finishes locally -> fallback outcome persists and reaches Peer.
+    net.nodes["origin"]
+        .gateway
+        .record_mac_outcome("dropped", Resolution::AnsweredElsewhere("Popup".into()));
+    net.settle_until(|| {
+        net.disk("origin").mesh.outcomes.contains_key("dropped")
+            && net.nodes["peer"]
+                .host
+                .remote_values("outcome")
+                .iter()
+                .any(|o| o["id"] == "dropped" && o["how"] == "answeredElsewhere")
+    })
+    .await;
+}

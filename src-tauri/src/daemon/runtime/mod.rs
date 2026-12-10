@@ -3219,6 +3219,17 @@ async fn handle_submit_confirm_recoverable(
         }
         _ = wait_cli_eof(&mut reader) => {
             entry.coordinator.cancel();
+            if entry.pairing.is_none() {
+                if let Some(gateway) = ios_gateway(state) {
+                    gateway.record_mac_outcome(
+                        &request_id,
+                        crate::ios::gateway::requests::Resolution::Abandoned {
+                            by: String::new(),
+                            reason: "caller_disconnected",
+                        },
+                    );
+                }
+            }
             update_popup_focus(state, |focus| focus.terminal(&request_id));
             entry.cancel.notify_waiters();
             state.registry.remove_confirm(&request_id);
@@ -3259,6 +3270,42 @@ async fn handle_submit_confirm_recoverable(
         }
     }
     entry.mark_deliveries_terminal();
+    if entry.pairing.is_none() {
+        if let Some(gateway) = ios_gateway(state) {
+            let lang = crate::i18n::Lang::resolve(&entry.lang);
+            let resolution = match entry.coordinator.terminal_kind() {
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result))
+                    if result.source_channel_id == "ios" =>
+                {
+                    crate::ios::gateway::requests::Resolution::Answered
+                }
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result)) => {
+                    crate::ios::gateway::requests::Resolution::AnsweredElsewhere(
+                        crate::app::coordinator::display_name(&result.source_channel_id, lang),
+                    )
+                }
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(
+                    ConfirmFallbackReason::Expired,
+                )) => crate::ios::gateway::requests::Resolution::Expired,
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Cancelled) => {
+                    crate::ios::gateway::requests::Resolution::Abandoned {
+                        by: String::new(),
+                        reason: "caller_disconnected",
+                    }
+                }
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::DaemonStopped) => {
+                    crate::ios::gateway::requests::Resolution::Abandoned {
+                        by: String::new(),
+                        reason: "daemon_stop",
+                    }
+                }
+                Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(_)) | None => {
+                    crate::ios::gateway::requests::Resolution::Cancelled(String::new())
+                }
+            };
+            gateway.record_mac_outcome(&request_id, resolution);
+        }
+    }
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
@@ -3923,7 +3970,16 @@ async fn handle_submit_recoverable(
             ));
             // Cancel the whole request: IM cards finalize to "Cancelled by caller", popup closes.
             let caller = crate::i18n::tr(lang, "channel.sourceCaller").to_string();
-            entry.coordinator.cancel_request(caller, "caller");
+            entry.coordinator.cancel_request(caller.clone(), "caller");
+            if let Some(gateway) = ios_gateway(state) {
+                gateway.record_mac_outcome(
+                    &request_id,
+                    crate::ios::gateway::requests::Resolution::Abandoned {
+                        by: caller,
+                        reason: "caller_disconnected",
+                    },
+                );
+            }
             update_popup_focus(state, |focus| focus.terminal(&request_id));
             entry.cancel.notify_waiters();
             // Remove first so an immediate Agent retry cannot coalesce onto a terminal request.
@@ -4064,6 +4120,21 @@ async fn finish_request_bookkeeping(
                 set_active_channel(state, &winner).await;
             }
         }
+    }
+    if let Some(gateway) = ios_gateway(state) {
+        let lang = crate::i18n::Lang::resolve(&entry.show.lang);
+        let resolution = match entry.coordinator.winner_channel_id() {
+            Some(winner) if entry.coordinator.answered() => {
+                crate::ios::gateway::requests::Resolution::AnsweredElsewhere(
+                    crate::app::coordinator::display_name(&winner, lang),
+                )
+            }
+            Some(winner) => crate::ios::gateway::requests::Resolution::Cancelled(
+                crate::app::coordinator::display_name(&winner, lang),
+            ),
+            None => crate::ios::gateway::requests::Resolution::Cancelled(String::new()),
+        };
+        gateway.record_mac_outcome(request_id, resolution);
     }
     update_popup_focus(state, |focus| focus.terminal(request_id));
     entry.cancel.notify_waiters();

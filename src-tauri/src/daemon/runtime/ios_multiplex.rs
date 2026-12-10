@@ -11,8 +11,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap as Map};
+use std::collections::{BTreeMap, HashMap as Map, VecDeque};
 use tokio::sync::broadcast;
+
+const MAX_WITHDRAWN_SUBMISSIONS: usize = 256;
 
 pub(super) async fn transcript_page(
     state: Option<&ServerState>,
@@ -128,6 +130,9 @@ struct BridgeState {
     hosts: BTreeMap<String, HostView>,
     retained: Map<(String, String), PopupRef>,
     pending: BTreeMap<String, DesktopOp>,
+    /// Recently withdrawn/timed-out submission keys (`"{host}/{client_msg_id}"`) so an in-flight
+    /// IPC retry from `popup_recovery` cannot re-enqueue a submission that already timed out.
+    withdrawn_submissions: VecDeque<String>,
     bodies: Map<PopupRef, u64>,
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
@@ -137,6 +142,28 @@ struct BridgeState {
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
     interject: Map<(String, String), String>,
 }
+impl BridgeState {
+    fn mark_withdrawn(&mut self, key: String) {
+        if self
+            .withdrawn_submissions
+            .iter()
+            .any(|existing| existing == &key)
+        {
+            return;
+        }
+        if self.withdrawn_submissions.len() >= MAX_WITHDRAWN_SUBMISSIONS {
+            self.withdrawn_submissions.pop_front();
+        }
+        self.withdrawn_submissions.push_back(key);
+    }
+
+    fn is_withdrawn(&self, key: &str) -> bool {
+        self.withdrawn_submissions
+            .iter()
+            .any(|existing| existing == key)
+    }
+}
+
 pub(super) struct RemoteBridge {
     pub(super) store_dir: std::path::PathBuf,
     inner: Mutex<BridgeState>,
@@ -529,8 +556,12 @@ impl RemoteBridge {
                     return;
                 };
                 let status = b["status"].as_str().unwrap_or("invalid");
-                if matches!(status, "accepted" | "lost" | "expired" | "invalid") {
+                if matches!(
+                    status,
+                    "accepted" | "lost" | "expired" | "invalid" | "unresolved"
+                ) {
                     inner.pending.remove(&key);
+                    inner.mark_withdrawn(key);
                 }
                 DesktopEvent::PopupSubmissionAck {
                     request,
@@ -713,11 +744,14 @@ impl RemoteBridge {
 pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
     let (submission, assets, todos) = {
         let mut inner = state.remote.inner.lock().unwrap();
+        let sub_key = format!("{host}/{op}");
         let submission = inner
             .pending
-            .get(&format!("{host}/{op}"))
-            .and_then(DesktopOp::request)
-            .cloned();
+            .remove(&sub_key)
+            .and_then(|op| op.request().cloned());
+        if submission.is_some() {
+            inner.mark_withdrawn(sub_key);
+        }
         let mut failed = Vec::new();
         inner.assets.retain(|(origin, id, variant), targets| {
             if origin != host || id != op {
@@ -733,12 +767,22 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         (submission, failed, todos)
     };
     if let Some(request) = submission {
+        // Withdraw the unacknowledged popup submission from the durable peer outbox so the user
+        // can safely edit or retry without a stale background reply racing ahead later.
+        if let Some(g) = ios_gateway(state) {
+            g.remote_withdraw_submission(host, op);
+        }
+        let status = if reason == "timeout" {
+            "timeout"
+        } else {
+            "failed"
+        };
         emit(
             state,
             DesktopEvent::PopupSubmissionAck {
                 request,
                 client_msg_id: op.into(),
-                status: "retry".into(),
+                status: status.into(),
                 this_desktop_won: false,
                 winner: None,
                 error: Some(reason.into()),
@@ -869,15 +913,24 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         .remote_by_origin(host, &r.origin_request_id)
         .filter(|e| e.request == *r);
     if matches!(op, DesktopOp::PopupClosed { .. }) {
+        let has_inflight_submission = {
+            let mut inner = state.remote.inner.lock().unwrap();
+            if entry.is_none() {
+                let key = (host.clone(), r.origin_request_id.clone());
+                if inner.retained.get(&key) != Some(r) {
+                    return Err("unknown popup reference".into());
+                }
+                inner.retained.remove(&key);
+            }
+            inner.pending.values().any(|op| op.request() == Some(r))
+        };
         if let Some(entry) = entry {
             entry.held.store(false, Ordering::SeqCst);
-        } else {
-            let key = (host.clone(), r.origin_request_id.clone());
-            let mut inner = state.remote.inner.lock().unwrap();
-            if inner.retained.get(&key) != Some(r) {
-                return Err("unknown popup reference".into());
+        }
+        if !has_inflight_submission {
+            if let Some(g) = ios_gateway(state) {
+                g.remote_withdraw_request(host, &r.origin_request_id);
             }
-            inner.retained.remove(&key);
         }
         state.popup_inbox.lock().unwrap().remove(&r.ui_key);
         subs::broadcast_tray_state(state);
@@ -1139,14 +1192,11 @@ pub(super) async fn persist_submission(
     let key = format!("{host}/{id}");
     let inserted = {
         use std::collections::btree_map::Entry;
-        match state
-            .remote
-            .inner
-            .lock()
-            .unwrap()
-            .pending
-            .entry(key.clone())
-        {
+        let mut inner = state.remote.inner.lock().unwrap();
+        if inner.is_withdrawn(&key) {
+            return Err("submission already timed out or cancelled".into());
+        }
+        match inner.pending.entry(key.clone()) {
             Entry::Vacant(slot) => {
                 slot.insert(op.clone());
                 true

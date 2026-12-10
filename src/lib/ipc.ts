@@ -165,6 +165,8 @@ export interface RemoteTodoAck {
 }
 export const popupRemoteSeen = (requestId: string) =>
   invoke<void>("popup_remote_seen", { requestId });
+export const popupRemoteDismiss = (requestId: string) =>
+  invoke<void>("popup_remote_dismiss", { requestId });
 export const popupRemoteRetryBody = (requestId: string, generation: number) =>
   invoke<void>("popup_remote_retry_body", { requestId, generation });
 export const popupRemoteTodosGet = (requestId: string) =>

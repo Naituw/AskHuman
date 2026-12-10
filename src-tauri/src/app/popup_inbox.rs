@@ -15,6 +15,10 @@ use tokio::time::Instant;
 /// bound on a page that never answers, not an expected wait. Past it the draft counts as given up,
 /// so one lost reply cannot stall the host, or a later card, twice.
 const DRAFT_SETTLE: Duration = Duration::from_secs(3);
+/// Upper bound on waiting for a remote Mac submission acknowledgement while the local daemon is
+/// not mid-update. Slightly exceeds `peer_client::SUBMISSION_TIMEOUT_MS` (30s) so the daemon's
+/// structured timeout event arrives first, while guaranteeing the popup can never hang forever.
+const REMOTE_SUBMIT_FALLBACK_TIMEOUT: Duration = Duration::from_secs(35);
 
 type SubmissionReply = oneshot::Sender<Result<(), String>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -505,6 +509,7 @@ impl Inbox {
         completion: Option<CompletionFeedback>,
     ) -> Result<(), String> {
         let message = self.address_submission(id, message).await?;
+        let is_remote = matches!(&message, ClientMsg::DesktopV7(_));
         let (reply, result) = oneshot::channel();
         {
             let mut state = self.inner.lock().unwrap();
@@ -531,6 +536,7 @@ impl Inbox {
             return Err(error);
         }
         let mut result = result;
+        let mut remote_elapsed = Duration::ZERO;
         loop {
             match tokio::time::timeout(std::time::Duration::from_secs(5), &mut result).await {
                 Ok(Ok(result)) => return result,
@@ -540,7 +546,18 @@ impl Inbox {
                     );
                 }
                 Err(_) => {
-                    if self.recoverable || self.inner.lock().unwrap().updating {
+                    if self.inner.lock().unwrap().updating {
+                        continue;
+                    }
+                    if is_remote {
+                        remote_elapsed += Duration::from_secs(5);
+                        if remote_elapsed < REMOTE_SUBMIT_FALLBACK_TIMEOUT {
+                            continue;
+                        }
+                        self.inner.lock().unwrap().expire_submission(id);
+                        return Err("timeout".into());
+                    }
+                    if self.recoverable {
                         continue;
                     }
                     self.inner.lock().unwrap().expire_submission(id);
@@ -552,7 +569,10 @@ impl Inbox {
     fn finish(&self, app: &AppHandle, id: String, winner: String, keep_draft: bool) {
         self.finish_decision(app, id, winner.clone(), winner == "popup", keep_draft, None)
     }
-    fn finish_decision(
+    pub(super) fn clear_submission(&self, id: &str) {
+        self.inner.lock().unwrap().submissions.remove(id);
+    }
+    pub(super) fn finish_decision(
         &self,
         app: &AppHandle,
         id: String,
@@ -714,7 +734,12 @@ impl Inbox {
                     error,
                     ..
                 } => {
-                    if matches!(status.as_str(), "accepted" | "lost" | "expired") {
+                    if matches!(
+                        status.as_str(),
+                        "accepted" | "lost" | "expired" | "unresolved"
+                    ) {
+                        let cancel_reason =
+                            (status == "unresolved").then(|| "origin_unresolved".to_string());
                         self.finish_decision(
                             app,
                             request.ui_key,
@@ -727,9 +752,10 @@ impl Inbox {
                             }),
                             this_desktop_won,
                             false,
-                            None,
+                            cancel_reason,
                         );
-                    } else if matches!(status.as_str(), "invalid" | "retry") {
+                    } else if matches!(status.as_str(), "invalid" | "retry" | "timeout" | "failed")
+                    {
                         self.inner
                             .lock()
                             .unwrap()
@@ -1494,5 +1520,51 @@ mod tests {
         for waiter in waiters {
             assert!(waiter.await.unwrap());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_submission_respects_fallback_timeout_even_when_recoverable() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Arc::new(Inbox::new(tx, 1, false).with_recovery(true));
+        let mut remote = show("remote/r-timeout");
+        remote.origin = Some(crate::ipc::PopupOrigin::Remote(Box::new(
+            crate::ipc::RemoteOrigin {
+                host_id: "mac-a".into(),
+                host_name: "Mac A".into(),
+                origin_request_id: "orig-1".into(),
+                origin_project_key: "/repo".into(),
+                display_project: "repo".into(),
+                origin_sequence: None,
+                agent_key: None,
+                body_state: "ready".into(),
+                popup_kind: "ask".into(),
+                from_snapshot: false,
+                draft_fingerprint: String::new(),
+                view: None,
+                attachments: vec![],
+            },
+        )));
+        inbox.inner.lock().unwrap().insert(remote);
+        // Pause during daemon updating, then verify the bounded fallback fires once updating ends.
+        inbox.inner.lock().unwrap().updating = true;
+        let submit = {
+            let inbox = inbox.clone();
+            tokio::spawn(async move {
+                inbox
+                    .submit("remote/r-timeout", message("remote/r-timeout"))
+                    .await
+            })
+        };
+        let sent = rx.recv().await.unwrap();
+        assert!(matches!(sent, ClientMsg::DesktopV7(_)));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !submit.is_finished(),
+            "must pause timeout while daemon is updating"
+        );
+        inbox.inner.lock().unwrap().updating = false;
+        tokio::time::advance(Duration::from_secs(36)).await;
+        assert_eq!(submit.await.unwrap(), Err("timeout".into()));
     }
 }

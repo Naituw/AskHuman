@@ -80,6 +80,81 @@ fn id_of(message: &ClientMsg) -> Option<&str> {
     }
 }
 
+fn handle_outgoing_state(
+    message: &ClientMsg,
+    known: &mut HashSet<String>,
+    refs: &mut HashMap<String, ipc::PopupRef>,
+    pending: &mut HashMap<String, ClientMsg>,
+    ready: &mut HashMap<String, Vec<ClientMsg>>,
+) {
+    if let Some(id) = id_of(message).map(str::to_owned) {
+        match message {
+            ClientMsg::DesktopV7(op)
+                if matches!(op.as_ref(), ipc::DesktopOp::PopupClosed { .. }) =>
+            {
+                known.remove(&id);
+                refs.remove(&id);
+                ready.remove(&id);
+                pending.remove(&id);
+            }
+            ClientMsg::DesktopV7(_) if pending_id(message).is_some() => {
+                pending.insert(id, message.clone());
+            }
+            ClientMsg::Answer { .. } | ClientMsg::ConfirmAnswer { .. } => {
+                pending.insert(id, message.clone());
+            }
+            ClientMsg::PopupReady { .. } | ClientMsg::ConfirmReady { .. } => {
+                let list = ready.entry(id).or_default();
+                let discriminant = std::mem::discriminant(message);
+                list.retain(|previous| std::mem::discriminant(previous) != discriminant);
+                list.push(message.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Apply a DesktopV7 event to bridge tracking state. Returns `true` when the event should be
+/// swallowed (transient retry) rather than forwarded to the popup inbox.
+fn handle_desktop_v7_event(
+    event: &ipc::DesktopEvent,
+    known: &mut HashSet<String>,
+    refs: &mut HashMap<String, ipc::PopupRef>,
+    pending: &mut HashMap<String, ClientMsg>,
+    ready: &mut HashMap<String, Vec<ClientMsg>>,
+) -> bool {
+    match event {
+        ipc::DesktopEvent::Cancel { request, .. } => {
+            refs.remove(&request.ui_key);
+            pending.remove(&request.ui_key);
+            ready.remove(&request.ui_key);
+            known.remove(&request.ui_key);
+            false
+        }
+        ipc::DesktopEvent::PopupSubmissionAck {
+            request,
+            client_msg_id,
+            status,
+            ..
+        } if pending.get(&request.ui_key).and_then(pending_id).as_ref() == Some(client_msg_id) => {
+            if status == "retry" {
+                return true;
+            }
+            pending.remove(&request.ui_key);
+            if matches!(
+                status.as_str(),
+                "accepted" | "lost" | "expired" | "unresolved"
+            ) {
+                refs.remove(&request.ui_key);
+                ready.remove(&request.ui_key);
+                known.remove(&request.ui_key);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn bridge(
     reader: Reader,
     writer: Writer,
@@ -120,26 +195,7 @@ pub(super) fn bridge(
                 message = reader.read::<ServerMsg>() => message,
                 outgoing = messages.recv() => {
                     let Some(message) = outgoing else { return; };
-                    if let Some(id) = id_of(&message).map(str::to_owned) {
-                        match &message {
-                            ClientMsg::DesktopV7(op) if matches!(op.as_ref(), ipc::DesktopOp::PopupClosed { .. }) => {
-                                known.remove(&id);
-                                refs.remove(&id);
-                                ready.remove(&id);
-                            }
-                            ClientMsg::DesktopV7(_) if pending_id(&message).is_some() => {
-                                pending.insert(id, message.clone());
-                            }
-                            ClientMsg::Answer { .. } | ClientMsg::ConfirmAnswer { .. } => { pending.insert(id, message.clone()); }
-                            ClientMsg::PopupReady { .. } | ClientMsg::ConfirmReady { .. } => {
-                                let list = ready.entry(id).or_default();
-                                let discriminant = std::mem::discriminant(&message);
-                                list.retain(|previous| std::mem::discriminant(previous) != discriminant);
-                                list.push(message.clone());
-                            }
-                            _ => {}
-                        }
-                    }
+                    handle_outgoing_state(&message, &mut known, &mut refs, &mut pending, &mut ready);
                     if ipc::write_msg(&mut writer, &message).await.is_ok() { continue; }
                     continue;
                 }
@@ -295,33 +351,17 @@ pub(super) fn bridge(
                         ready.remove(request_id);
                     }
                 }
-                ServerMsg::DesktopV7(event) => match event.as_ref() {
-                    ipc::DesktopEvent::Cancel { request, .. } => {
-                        refs.remove(&request.ui_key);
-                        pending.remove(&request.ui_key);
-                        ready.remove(&request.ui_key);
-                        known.remove(&request.ui_key);
+                ServerMsg::DesktopV7(event) => {
+                    if handle_desktop_v7_event(
+                        event.as_ref(),
+                        &mut known,
+                        &mut refs,
+                        &mut pending,
+                        &mut ready,
+                    ) {
+                        continue;
                     }
-                    ipc::DesktopEvent::PopupSubmissionAck {
-                        request,
-                        client_msg_id,
-                        status,
-                        ..
-                    } if pending.get(&request.ui_key).and_then(pending_id).as_ref()
-                        == Some(client_msg_id) =>
-                    {
-                        if status == "retry" {
-                            continue;
-                        }
-                        pending.remove(&request.ui_key);
-                        if matches!(status.as_str(), "accepted" | "lost" | "expired") {
-                            refs.remove(&request.ui_key);
-                            ready.remove(&request.ui_key);
-                            known.remove(&request.ui_key);
-                        }
-                    }
-                    _ => {}
-                },
+                }
                 ServerMsg::Cancel { request_id, .. } => {
                     known.remove(request_id);
                     pending.remove(request_id);
@@ -340,4 +380,81 @@ pub(super) fn bridge(
         }
     });
     (tx, Box::pin(BufReader::new(output)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_v7_handler_swallows_retry_forwards_timeout_and_clears_on_closed() {
+        let req = ipc::PopupRef {
+            ui_key: "remote/u1".into(),
+            target_host: "mac-a".into(),
+            origin_request_id: "orig-1".into(),
+        };
+        let mut known = HashSet::from([req.ui_key.clone()]);
+        let mut refs = HashMap::from([(req.ui_key.clone(), req.clone())]);
+        let mut pending = HashMap::new();
+        let mut ready = HashMap::new();
+
+        let submit = ClientMsg::DesktopV7(Box::new(ipc::DesktopOp::PopupAnswer {
+            request: req.clone(),
+            submission: serde_json::from_value(serde_json::json!({
+                "clientMsgId": "op-1",
+                "requestId": "orig-1",
+                "action": "send",
+                "answers": []
+            }))
+            .unwrap(),
+        }));
+        handle_outgoing_state(&submit, &mut known, &mut refs, &mut pending, &mut ready);
+        assert!(pending.contains_key(&req.ui_key));
+
+        let retry_ack = ipc::DesktopEvent::PopupSubmissionAck {
+            request: req.clone(),
+            client_msg_id: "op-1".into(),
+            status: "retry".into(),
+            this_desktop_won: false,
+            winner: None,
+            error: Some("waiting for Origin reconciliation".into()),
+        };
+        assert!(handle_desktop_v7_event(
+            &retry_ack,
+            &mut known,
+            &mut refs,
+            &mut pending,
+            &mut ready
+        ));
+        assert!(pending.contains_key(&req.ui_key));
+
+        let timeout_ack = ipc::DesktopEvent::PopupSubmissionAck {
+            request: req.clone(),
+            client_msg_id: "op-1".into(),
+            status: "timeout".into(),
+            this_desktop_won: false,
+            winner: None,
+            error: Some("timeout".into()),
+        };
+        assert!(!handle_desktop_v7_event(
+            &timeout_ack,
+            &mut known,
+            &mut refs,
+            &mut pending,
+            &mut ready
+        ));
+        assert!(!pending.contains_key(&req.ui_key));
+        assert!(known.contains(&req.ui_key));
+        assert!(refs.contains_key(&req.ui_key));
+
+        // Local dismissal clears all tracking including any pending submission.
+        handle_outgoing_state(&submit, &mut known, &mut refs, &mut pending, &mut ready);
+        let close = ClientMsg::DesktopV7(Box::new(ipc::DesktopOp::PopupClosed {
+            request: req.clone(),
+        }));
+        handle_outgoing_state(&close, &mut known, &mut refs, &mut pending, &mut ready);
+        assert!(!pending.contains_key(&req.ui_key));
+        assert!(!known.contains(&req.ui_key));
+        assert!(!refs.contains_key(&req.ui_key));
+    }
 }

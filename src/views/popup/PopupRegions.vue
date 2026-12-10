@@ -275,7 +275,18 @@ const find = computed(() => props.visitFind ? props.visitFind.session : facePage
     <template #status>
       <MemberProvider v-if="face" :key="face.id" :contexts="face.contexts">
         <p v-if="updating" class="popup-connection-notice" role="status">{{ t("popup.inbox.updating") }}</p>
-        <p v-if="facePage.submissionError.value && !(facePage.isNote.value && flatNotes)" class="status-error popup-submission-error" role="alert">{{ t("popup.inbox.submitError", { message: facePage.submissionError.value }) }}</p>
+        <p v-if="facePage.submissionError.value && !(facePage.isNote.value && flatNotes)" class="status-error popup-submission-error" :class="{ 'has-remote-dismiss': facePage.isRemote.value }" role="alert">
+          <span>{{ t("popup.inbox.submitError", { message: facePage.submissionError.value }) }}</span>
+          <button
+            v-if="facePage.isRemote.value"
+            type="button"
+            class="remote-dismiss-btn"
+            :disabled="facePage.dismissingRemote.value"
+            @click="facePage.dismissRemoteLocally()"
+          >
+            {{ t("popup.remote.dismissLocally") }}
+          </button>
+        </p>
         <!-- What became of files dropped on a standalone popup (an inbox page shows its own notice). -->
         <p v-if="facePage.dropNotice.value" class="drop-notice" :data-level="facePage.dropNotice.value.level" :role="facePage.dropNotice.value.level === 'warn' ? 'alert' : 'status'">{{ facePage.dropNotice.value.text }}</p>
       </MemberProvider>

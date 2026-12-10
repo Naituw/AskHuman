@@ -163,6 +163,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_inbox_reload_commit,
         crate::commands::popup_reload_draft_take,
         crate::commands::popup_remote_seen,
+        crate::commands::popup_remote_dismiss,
         crate::commands::popup_remote_retry_body,
         crate::commands::popup_remote_todos_get,
         crate::commands::popup_remote_todo_op,

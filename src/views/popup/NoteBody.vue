@@ -22,7 +22,7 @@ const props = defineProps<{
 const replyRoot = ref<HTMLElement | null>(null);
 
 const { t } = useI18n();
-const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered } = usePopupContext();
+const { pageLink, popupRequestId: id, noteReplyFilled, noteReplyDisabled, inputByQ, messageText, submitKeyLabel, submissionError, pageCancelCovered, isRemote, dismissingRemote, dismissRemoteLocally } = usePopupContext();
 
 const state = computed(() => {
   if (!props.grouped) return undefined;
@@ -141,6 +141,17 @@ function onFocusOut(event: FocusEvent) {
       </template>
     </AnswerComposer>
     <!-- Why this note did not go, when the page stopped at it (H7). -->
-    <p v-if="grouped && submissionError" class="status-error ng-error" role="alert">{{ t("popup.inbox.submitError", { message: submissionError }) }}</p>
+    <p v-if="grouped && submissionError" class="status-error ng-error" :class="{ 'has-remote-dismiss': isRemote }" role="alert">
+      <span>{{ t("popup.inbox.submitError", { message: submissionError }) }}</span>
+      <button
+        v-if="isRemote"
+        type="button"
+        class="remote-dismiss-btn"
+        :disabled="dismissingRemote"
+        @click="dismissRemoteLocally()"
+      >
+        {{ t("popup.remote.dismissLocally") }}
+      </button>
+    </p>
   </div>
 </template>

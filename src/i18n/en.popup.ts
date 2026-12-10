@@ -130,6 +130,8 @@ export default {
       bodyFailed: "Could not load full request from {mac}: {error}",
       retryLoad: "Retry",
       readOnlyAttachment: "Read-only preview from {mac}",
+      dismissLocally: "Dismiss locally",
+      submitTimeout: "{mac} did not respond (timed out)",
     },
     note: {
       tag: "Note · no reply needed",

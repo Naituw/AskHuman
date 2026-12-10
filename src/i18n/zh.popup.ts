@@ -129,6 +129,8 @@ export default {
       bodyFailed: "无法从 {mac} 加载完整请求内容：{error}",
       retryLoad: "重试",
       readOnlyAttachment: "来自 {mac} 的只读预览",
+      dismissLocally: "仅在本机关闭",
+      submitTimeout: "{mac} 未响应（超时）",
     },
     note: {
       tag: "留言 · 无需回复",

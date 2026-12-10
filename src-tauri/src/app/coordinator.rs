@@ -798,7 +798,7 @@ impl Coordinator {
 }
 
 /// 渠道 id → 赢家端展示名（按界面语言）。
-fn display_name(id: &str, lang: Lang) -> String {
+pub(crate) fn display_name(id: &str, lang: Lang) -> String {
     match id {
         "popup" => i18n::tr(lang, "channel.sourcePopup").to_string(),
         "telegram" => i18n::tr(lang, "channel.sourceTelegram").to_string(),
