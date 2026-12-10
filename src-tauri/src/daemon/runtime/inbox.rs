@@ -340,6 +340,7 @@ pub(super) fn show_entry(
     let mut show = entry.show();
     if let InteractionEntry::Remote(remote) = entry {
         remote.held.store(true, Ordering::SeqCst);
+        remote.shown.store(true, Ordering::SeqCst);
         let _ = tx.send(ServerMsg::Show(show));
         return;
     }

@@ -793,6 +793,7 @@ impl Coordinator {
             r#async: request.r#async,
             away_report: request.away_report,
             note_reply,
+            remote: None,
         }
     }
 }

@@ -21,6 +21,9 @@ pub struct RemoteEntry {
     pub sequence: u64,
     pub mirror: Mutex<Mirror>,
     pub held: AtomicBool,
+    /// Set once the request was handed to the popup UI of this Mac. Closing its form clears `held`, so only this
+    /// tells a request the user was shown from one that never got in front of them; the latter leaves no history.
+    pub shown: AtomicBool,
 }
 impl RemoteEntry {
     pub fn new(mirror: Mirror) -> Self {
@@ -29,6 +32,7 @@ impl RemoteEntry {
             sequence: mirror.sequence,
             mirror: Mutex::new(mirror),
             held: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
         }
     }
     pub fn show(&self) -> ipc::ShowPayload {

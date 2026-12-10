@@ -531,6 +531,7 @@ mod tests {
             r#async: false,
             away_report: false,
             note_reply: None,
+            remote: None,
         }
     }
 

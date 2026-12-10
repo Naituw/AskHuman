@@ -20,6 +20,8 @@ import {
   draftOf as draftOfEntry,
   historySessionOf,
   noteReplyOf,
+  remoteOf,
+  replyIsElsewhere,
   shortSessionId,
   workspaceNameOf,
 } from "../lib/history";
@@ -94,9 +96,14 @@ const sessionPlainText = computed(() => {
   }
   return "";
 });
+// A request another Mac asked and this one only received: where it came from, and how it ended.
+const remote = computed(() => remoteOf(props.entry));
+// What the Agent's relative links resolve against lives on the Mac that asked, so a remote request has none here.
+const baseDirectory = computed(() => (remote.value ? "" : props.entry.project));
 const hasMeta = computed(
   () =>
     isNote.value ||
+    !!remote.value ||
     !!agentLabel.value ||
     !!customSource.value ||
     !!sessionLabel.value ||
@@ -104,7 +111,8 @@ const hasMeta = computed(
 );
 
 function openWorkspace() {
-  if (props.entry.project) openPath(props.entry.project).catch(() => {});
+  // The directory of a remote request is on the Mac that asked it.
+  if (props.entry.project && !remote.value) openPath(props.entry.project).catch(() => {});
 }
 
 const isMulti = computed(() => props.entry.questions.length > 1);
@@ -136,11 +144,29 @@ function channelName(id: string): string {
 }
 
 const statusText = computed(() => {
+  const r = remote.value;
+  // What this Mac did itself reads like any reply; the other endings are told in the words of a remote request.
+  if (r && r.outcome !== "answered") {
+    return r.outcome === "answeredElsewhere" && r.by
+      ? t("history.remote.status.answeredBy", { by: r.by })
+      : t(`history.remote.status.${r.outcome}`);
+  }
   const ch = channelName(props.entry.channel);
   if (isNote.value) return t("history.statusNoteHandled", { channel: ch });
   return isCancel.value
     ? t("history.statusCancelled", { channel: ch })
     : t("history.statusSubmitted", { channel: ch });
+});
+
+// A reply from another device is neither this Mac's nor a cancellation.
+const bannerTone = computed(() =>
+  replyIsElsewhere(props.entry) ? "elsewhere" : isCancel.value ? "cancel" : ""
+);
+
+/** What stands where a question has no reply: that another device holds it, or that nothing was sent. */
+const unansweredText = computed(() => {
+  if (replyIsElsewhere(props.entry)) return t("history.remote.noReply");
+  return remote.value?.outcome === "answered" ? t("history.noReply") : t("history.unanswered");
 });
 
 const absoluteTime = computed(() => {
@@ -183,7 +209,8 @@ function buildPlainText(): string {
   if (sessionPlainText.value) {
     meta.push(t("history.copySession", { session: sessionPlainText.value }));
   }
-  if (e.project) meta.push(e.project);
+  if (remote.value) meta.push(t("history.remote.from", { host: remote.value.hostName }));
+  else if (e.project) meta.push(e.project);
   if (meta.length) lines.push(meta.join(" · "));
 
   if (e.message.text.trim()) {
@@ -216,7 +243,7 @@ function buildPlainText(): string {
     }
     const a = answerOf(i);
     if (isAnswerEmpty(a)) {
-      lines.push(t("history.unanswered"));
+      lines.push(unansweredText.value);
       return;
     }
     lines.push(...replyLines(a));
@@ -390,7 +417,7 @@ const thumbs = images.urls;
 <template>
   <div class="detail">
     <!-- Status banner -->
-    <div class="status-banner" :class="{ cancel: isCancel }">
+    <div class="status-banner" :class="bannerTone">
       <span class="status-dot"></span>
       <span class="status-text">{{ statusText }}</span>
       <span class="status-time">{{ absoluteTime }}</span>
@@ -425,6 +452,14 @@ const thumbs = images.urls;
 
     <!-- Source meta: agent family / session / custom source name / workspace -->
     <div v-if="hasMeta" class="meta-row">
+      <span
+        v-if="remote"
+        class="meta-chip meta-host"
+        :title="t('history.remote.fromTitle', { host: remote.hostName })"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+        <span class="meta-host-name">{{ t("history.remote.from", { host: remote.hostName }) }}</span>
+      </span>
       <span v-if="isNote" class="meta-chip note-chip" :data-away-report="entry.awayReport || undefined">
         <svg v-if="entry.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
         {{ t(entry.awayReport ? "popup.note.awayCardTag" : "history.note") }}
@@ -456,12 +491,13 @@ const thumbs = images.urls;
         v-if="workspaceName"
         type="button"
         class="meta-chip meta-workspace"
-        :title="entry.project"
+        :disabled="!!remote"
+        :title="remote ? undefined : entry.project"
         @click.stop="openWorkspace"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
         <span class="meta-ws-name">{{ workspaceName }}</span>
-        <svg class="meta-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9" /></svg>
+        <svg v-if="!remote" class="meta-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9" /></svg>
       </button>
     </div>
 
@@ -470,7 +506,7 @@ const thumbs = images.urls;
       <MarkdownContent
         v-if="entry.message.text && entry.isMarkdown"
         :source="entry.message.text"
-        :base-directory="entry.project"
+        :base-directory="baseDirectory"
       />
       <pre v-else-if="entry.message.text" class="plain-body">{{ entry.message.text }}</pre>
 
@@ -511,7 +547,7 @@ const thumbs = images.urls;
       <MarkdownContent
         v-if="entry.isMarkdown && q.message"
         :source="q.message"
-        :base-directory="entry.project"
+        :base-directory="baseDirectory"
       />
       <pre v-else-if="q.message" class="plain-body">{{ q.message }}</pre>
 
@@ -529,7 +565,7 @@ const thumbs = images.urls;
       </div>
 
       <!-- Unanswered -->
-      <p v-if="isAnswerEmpty(answerOf(i))" class="unanswered">{{ t("history.unanswered") }}</p>
+      <p v-if="isAnswerEmpty(answerOf(i))" class="unanswered">{{ unansweredText }}</p>
 
       <template v-else>
         <!-- Reply text -->
@@ -742,6 +778,9 @@ const thumbs = images.urls;
 .status-banner.cancel {
   background: color-mix(in srgb, #ff453a 14%, transparent);
 }
+.status-banner.elsewhere {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
 .status-dot {
   width: 8px;
   height: 8px;
@@ -796,6 +835,9 @@ const thumbs = images.urls;
 }
 .status-banner.cancel .status-dot {
   background: #ff453a;
+}
+.status-banner.elsewhere .status-dot {
+  background: var(--accent);
 }
 .status-text {
   flex: 1 1 auto;
@@ -897,6 +939,17 @@ const thumbs = images.urls;
 }
 .meta-workspace:hover {
   background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+/* The directory of a remote request is on the Mac that asked it: shown, not opened. */
+.meta-workspace:disabled {
+  cursor: default;
+}
+.meta-workspace:disabled:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.meta-host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .meta-ws-name {
   overflow: hidden;

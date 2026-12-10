@@ -94,6 +94,38 @@ pub struct WinnerDevice {
     pub name: String,
 }
 
+/// How a request that another Mac asked ended, as that Mac told this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteOutcome {
+    /// This Mac answered it (or cancelled it): the entry holds what was sent.
+    Answered,
+    /// Another device answered it first; what it sent never reached this Mac.
+    AnsweredElsewhere,
+    /// The origin withdrew it: the Agent went away, or the question was cancelled there.
+    Cancelled,
+    /// It ran out of time at the origin.
+    Expired,
+    /// It ended while this Mac could not hear the origin; the reason is unknown.
+    Ended,
+}
+
+/// Where an entry came from when the request was asked on another Mac (Mac Multiplex) and this Mac only
+/// received it. Such an entry keeps the request as this Mac showed it and how it ended, like the history of
+/// the iOS app; its `project` is the origin's key namespaced by the origin (`mac:{host_id}:{key}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRecord {
+    /// The origin Mac's pairing id.
+    pub host_id: String,
+    /// The origin's name as this Mac showed it when the request ended.
+    pub host_name: String,
+    pub outcome: RemoteOutcome,
+    /// The device that answered instead of this Mac (`AnsweredElsewhere`), as the origin named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 /// One recorded reply (one per request: the winning terminal result).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +191,10 @@ pub struct HistoryEntry {
     /// Acknowledgements carry no reply. Replies retain their original delivery route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_reply: Option<NoteReply>,
+    /// Set when another Mac asked this request and this one only received it. Omitted otherwise, so
+    /// older entries and older builds are unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteRecord>,
 }
 
 /// The route used when the user responded, before any later queue consumption.
@@ -474,12 +510,20 @@ fn claim_draft_at(
     Some(claimed)
 }
 
+/// Whether the entry records a reply to one of this Mac's own requests. What another Mac asked and this one only
+/// received is listed in the History window like the rest, yet no Agent here got a reply to it: the lookups
+/// that stand for what this Mac's Agents received or did leave it out.
+fn is_own(entry: &HistoryEntry) -> bool {
+    entry.remote.is_none()
+}
+
 fn has_agent_origin_at(path: &Path) -> bool {
     read_all_at(path).iter().any(|entry| {
-        entry
-            .agent_kind
-            .as_deref()
-            .is_some_and(|kind| !kind.trim().is_empty())
+        is_own(entry)
+            && entry
+                .agent_kind
+                .as_deref()
+                .is_some_and(|kind| !kind.trim().is_empty())
     })
 }
 
@@ -500,7 +544,12 @@ fn recent_sends_at(
 ) -> RecentSends {
     let mut matching: Vec<HistoryEntry> = read_all_at(path)
         .into_iter()
-        .filter(|entry| !entry.r#async && entry.action == ChannelAction::Send && predicate(entry))
+        .filter(|entry| {
+            is_own(entry)
+                && !entry.r#async
+                && entry.action == ChannelAction::Send
+                && predicate(entry)
+        })
         .collect();
     matching.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp_ms));
     let total = matching.len();
@@ -555,7 +604,8 @@ fn sends_for_session_before_at(
     let mut matching: Vec<HistoryEntry> = read_all_at(path)
         .into_iter()
         .filter(|entry| {
-            entry.action == ChannelAction::Send
+            is_own(entry)
+                && entry.action == ChannelAction::Send
                 && entry.agent_kind.as_deref() == Some(agent_kind)
                 && entry.agent_session_id.as_deref() == Some(session_id)
                 && older(entry)
@@ -582,7 +632,8 @@ fn count_sends_after_at(
     read_all_at(path)
         .into_iter()
         .filter(|entry| {
-            !entry.r#async
+            is_own(entry)
+                && !entry.r#async
                 && entry.action == ChannelAction::Send
                 && entry.timestamp_ms > after_ms
                 && predicate(entry)
@@ -593,20 +644,39 @@ fn count_sends_after_at(
 fn projects_at(path: &Path) -> Vec<ProjectInfo> {
     let entries = read_all_at(path);
     let mut map: HashMap<String, (usize, i64)> = HashMap::new();
+    // The Mac that asked a remote project, from its newest entry: two Macs may both have an `app`.
+    let mut hosts: HashMap<String, (i64, String)> = HashMap::new();
     for e in &entries {
         let slot = map.entry(e.project.clone()).or_insert((0, 0));
         slot.0 += 1;
         if e.timestamp_ms > slot.1 {
             slot.1 = e.timestamp_ms;
         }
+        if let Some(remote) = &e.remote {
+            let newest = hosts
+                .get(&e.project)
+                .is_none_or(|(timestamp, _)| e.timestamp_ms >= *timestamp);
+            if newest {
+                hosts.insert(
+                    e.project.clone(),
+                    (e.timestamp_ms, remote.host_name.clone()),
+                );
+            }
+        }
     }
     let mut out: Vec<ProjectInfo> = map
         .into_iter()
-        .map(|(key, (count, last_ms))| ProjectInfo {
-            name: crate::project::display_name(&key),
-            key,
-            count,
-            last_ms,
+        .map(|(key, (count, last_ms))| {
+            let name = crate::project::display_name(&key);
+            ProjectInfo {
+                name: match hosts.get(&key) {
+                    Some((_, host)) if !host.is_empty() => format!("{name} · {host}"),
+                    _ => name,
+                },
+                key,
+                count,
+                last_ms,
+            }
         })
         .collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.last_ms));
@@ -814,6 +884,7 @@ mod tests {
             r#async: false,
             away_report: false,
             note_reply: None,
+            remote: None,
         }
     }
 

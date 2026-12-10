@@ -1327,6 +1327,27 @@ export default {
     statusSubmitted: "由 {channel} 提交",
     statusCancelled: "由 {channel} 取消",
     statusNoteHandled: "由 {channel} 处理",
+    // A request another Mac asked that this Mac only received (Mac Multiplex): where it came from and how it ended.
+    remote: {
+      from: "来自 {host}",
+      fromTitle: "在 {host} 上提出",
+      outcome: {
+        answered: "已回答",
+        answeredElsewhere: "他处已答",
+        cancelled: "已取消",
+        expired: "已超时",
+        ended: "已结束",
+      },
+      status: {
+        answered: "已在本机回答",
+        answeredBy: "已在 {by} 上回答",
+        answeredElsewhere: "已在其他设备上回答",
+        cancelled: "已取消",
+        expired: "已超时",
+        ended: "已结束，结果未知",
+      },
+      noReply: "回复来自其他设备，本机没有留存副本。",
+    },
     note: "留言",
     noteReceived: "已收到",
     noteRoute: { interject: "插话", wake: "唤醒" },
@@ -1390,6 +1411,8 @@ export default {
       // Automatic replies of away mode / "stop using AskHuman" (docs/specs/special-replies.md D13).
       away: "离开自动回复",
       mute: "停用自动回复",
+      // How a request another Mac asked ended when this Mac did not answer it (the entry's `remote` says how).
+      remote: "其他设备",
       unknown: "未知",
     },
     time: {

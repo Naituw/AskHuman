@@ -1340,6 +1340,27 @@ export default {
     statusSubmitted: "Submitted via {channel}",
     statusCancelled: "Cancelled via {channel}",
     statusNoteHandled: "Handled via {channel}",
+    // A request another Mac asked that this Mac only received (Mac Multiplex): where it came from and how it ended.
+    remote: {
+      from: "From {host}",
+      fromTitle: "Asked on {host}",
+      outcome: {
+        answered: "Answered",
+        answeredElsewhere: "Answered elsewhere",
+        cancelled: "Cancelled",
+        expired: "Timed out",
+        ended: "Ended",
+      },
+      status: {
+        answered: "Answered on this Mac",
+        answeredBy: "Answered on {by}",
+        answeredElsewhere: "Answered on another device",
+        cancelled: "Cancelled",
+        expired: "Timed out",
+        ended: "Ended; how is unknown",
+      },
+      noReply: "The reply was sent from another device; this Mac keeps no copy of it.",
+    },
     note: "Note",
     noteReceived: "Received",
     noteRoute: { interject: "Interjected", wake: "Woke the Agent" },
@@ -1405,6 +1426,8 @@ export default {
       // Automatic replies of away mode / "stop using AskHuman" (docs/specs/special-replies.md D13).
       away: "Away auto-reply",
       mute: "Muted auto-reply",
+      // How a request another Mac asked ended when this Mac did not answer it (the entry's `remote` says how).
+      remote: "Another device",
       unknown: "Unknown",
     },
     time: {

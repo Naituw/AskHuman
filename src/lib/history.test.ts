@@ -10,6 +10,8 @@ import {
   historySessionOf,
   historySessionToken,
   matchesHistorySession,
+  remoteOf,
+  replyIsElsewhere,
   shortSessionId,
   shownReplies,
   workspaceNameOf,
@@ -185,5 +187,27 @@ describe("the unsent content of a cancelled ask (docs/specs/popup-draft-on-cance
     expect(shownReplies(entry({ action: "cancel", draft: typed }))).toBe(typed.answers);
     expect(shownReplies(entry({ action: "cancel" }))).toEqual([]);
     expect(shownReplies(entry({ action: "send", answers: sent, draft: typed }))).toBe(sent);
+  });
+});
+
+describe("requests another Mac asked (Mac Multiplex)", () => {
+  const remote = (outcome: "answered" | "answeredElsewhere" | "cancelled") =>
+    entry({ remote: { hostId: "studio", hostName: "Mac Studio", outcome, by: null } });
+
+  it("are told from this Mac's own entries by their marks", () => {
+    expect(remoteOf(entry())).toBeNull();
+    expect(remoteOf(entry({ remote: null }))).toBeNull();
+    expect(remoteOf(remote("answered"))?.hostName).toBe("Mac Studio");
+  });
+
+  it("have a reply held elsewhere only when another device answered", () => {
+    expect(replyIsElsewhere(remote("answeredElsewhere"))).toBe(true);
+    expect(replyIsElsewhere(remote("answered"))).toBe(false);
+    expect(replyIsElsewhere(remote("cancelled"))).toBe(false);
+    expect(replyIsElsewhere(entry())).toBe(false);
+  });
+
+  it("name their workspace by the directory of the Mac that asked", () => {
+    expect(workspaceNameOf(entry({ project: "mac:studio:/Users/me/app" }))).toBe("app");
   });
 });
