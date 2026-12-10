@@ -312,6 +312,22 @@ final class AskHumanFindUITests: XCTestCase {
         closeAttachment()
     }
 
+    /// A file that is left to the system viewer is not searched: its viewer has no search button, and the keys of a find open no
+    /// bar over it (nor the bar of the page under it).
+    func testFileOfTheSystemViewerHasNoSearch() {
+        launch(web: false)
+        scrollTo("asset-file-asset-find-bin")
+        element("asset-file-asset-find-bin").tap()
+        requireElement("asset-close")
+        XCTAssertFalse(element("find-button").exists, "the viewer of a file that cannot be searched has a search button")
+        for _ in 0..<3 { app.typeKey("f", modifierFlags: .command) }
+        XCTAssertFalse(element("find-bar").waitForExistence(timeout: 3), "⌘F opened a search over a file that has none")
+        closeAttachment()
+        // The page has the keys again.
+        pressFind()
+        closeFind()
+    }
+
     func testHugeLogIsSearchedInAcceptableTime() {
         launch(web: false)
         scrollTo("asset-file-asset-find-huge")
@@ -369,6 +385,23 @@ final class AskHumanFindUITests: XCTestCase {
             if element("find-bar").waitForExistence(timeout: 2) { return }
         }
         XCTFail("⌘F did not open the bar", file: file, line: line)
+    }
+
+    /// A sheet over the page that has no search of its own (the session info) takes the keys of a find: they do not reach the
+    /// page under it, whose bar would open behind the sheet and take the keyboard from it.
+    func testTheKeysOfTheFindDoNotReachThePageUnderASheet() {
+        launch(web: false)
+        pressFind()
+        closeFind()
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet")
+        for _ in 0..<3 { app.typeKey("f", modifierFlags: .command) }
+        XCTAssertFalse(element("find-bar").waitForExistence(timeout: 3), "the page under the sheet took ⌘F")
+        requireElement("session-info-done").tap()
+        waitFor("the sheet did not close") { !self.element("session-info-sheet").exists }
+        // The page has the keys again.
+        pressFind()
+        closeFind()
     }
 
     /// The exchanges of the session shown above the request: an open card is searched like the page, a closed one (which

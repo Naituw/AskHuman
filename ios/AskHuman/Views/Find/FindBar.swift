@@ -121,27 +121,33 @@ struct FindBar: View {
 /// (⌘F, ⌘G, ⇧⌘G, Esc). The session goes to everything below through the environment.
 private struct FindableScreen: ViewModifier {
     let session: FindSession
+    /// Whether there is anything on the screen to search. A screen without (a picture) still lies over the ones below it, so
+    /// the keys that are not its own do not reach them.
+    let enabled: Bool
     @State private var identity = UUID()
 
     func body(content: Content) -> some View {
-        withBar(content.environment(\.findSession, session))
+        withBar(content.environment(\.findSession, enabled ? session : nil))
             .animation(.snappy(duration: 0.2), value: session.isPresented)
             .background {
                 // The shortcuts are buttons nobody sees: a screen with a hardware keyboard answers to them. They act on the screen
                 // that is on top, which is not always the one whose button the system picked (a viewer over its page).
-                Group {
-                    Button("Find") { FindScreens.top?.present() }.keyboardShortcut("f", modifiers: .command)
-                    Button("Next match") { FindScreens.top?.next() }.keyboardShortcut("g", modifiers: .command)
-                    Button("Previous match") { FindScreens.top?.previous() }.keyboardShortcut("g", modifiers: [.command, .shift])
-                    if session.isPresented {
-                        Button("Done") { FindScreens.top?.dismiss() }.keyboardShortcut(.escape, modifiers: [])
+                if enabled {
+                    Group {
+                        Button("Find") { FindScreens.top?.present() }.keyboardShortcut("f", modifiers: .command)
+                        Button("Next match") { FindScreens.top?.next() }.keyboardShortcut("g", modifiers: .command)
+                        Button("Previous match") { FindScreens.top?.previous() }.keyboardShortcut("g", modifiers: [.command, .shift])
+                        if session.isPresented {
+                            Button("Done") { FindScreens.top?.dismiss() }.keyboardShortcut(.escape, modifiers: [])
+                        }
                     }
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
                 }
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
             }
-            .onAppear { FindScreens.appear(identity, session: session) }
+            .onAppear { FindScreens.appear(identity, session: enabled ? session : nil) }
+            .onChange(of: enabled) { FindScreens.appear(identity, session: enabled ? session : nil) }
             .onDisappear { FindScreens.disappear(identity) }
     }
 
@@ -179,9 +185,10 @@ private struct CoversFind: ViewModifier {
 }
 
 extension View {
-    /// Gives the screen a search: its bar, its shortcuts, and `session` for the participants below to join.
-    func findable(_ session: FindSession) -> some View {
-        modifier(FindableScreen(session: session))
+    /// Gives the screen a search: its bar, its shortcuts, and `session` for the participants below to join. With `enabled`
+    /// off (a screen with nothing to search) there is no search, and the screen only covers the ones under it.
+    func findable(_ session: FindSession, enabled: Bool = true) -> some View {
+        modifier(FindableScreen(session: session, enabled: enabled))
     }
 
     /// Marks a screen (a sheet, a cover) that has no search and lies over screens that do.
