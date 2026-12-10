@@ -242,8 +242,10 @@ const runCodex = (scenario, nonce) => (scenario === "mcp" ? runCodexAppServer(sc
 
 // ---- Grok headless ----
 async function runGrok(scenario, nonce) {
+  // One leader socket per run: a leader that outlives a run keeps its persistent shell, so a later run would inherit
+  // the earlier run's `unset` instead of the environment this scenario defines.
   const env = { ...baseEnv, ...environments[scenario] };
-  const argv = ["-p", promptFor(scenario, nonce), "-m", grokModel, "--reasoning-effort", "low", "--output-format", "stream-json", "--permission-mode", "bypassPermissions", "--max-turns", "12", "--no-memory", "--no-subagents", "--disable-web-search", "--cwd", work, "--leader-socket", path.join(root, `grok-${scenario}.sock`)];
+  const argv = ["-p", promptFor(scenario, nonce), "-m", grokModel, "--reasoning-effort", "low", "--output-format", "stream-json", "--permission-mode", "bypassPermissions", "--max-turns", "12", "--no-memory", "--no-subagents", "--disable-web-search", "--cwd", work, "--leader-socket", path.join(root, `grok-${nonce}.sock`)];
   const child = spawn(grokProgram, argv, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
   const steps = [], messages = []; let final = "", status = "unknown", stderr = "";
