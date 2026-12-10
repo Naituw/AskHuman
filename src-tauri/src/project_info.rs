@@ -141,15 +141,17 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
         }
     }
     #[cfg(target_os = "macos")]
-    let status = Command::new("/usr/bin/open")
-        .args(["-a", "Terminal"])
-        .arg(path)
-        .status();
+    let status = {
+        let mut cmd = Command::new("/usr/bin/open");
+        crate::development::routing::scrub_external_command_env(&mut cmd);
+        cmd.args(["-a", "Terminal"]).arg(path).status()
+    };
     #[cfg(windows)]
     let status = {
         use std::os::windows::process::CommandExt;
-        Command::new("wt.exe")
-            .args(["-w", "new", "new-tab", "--startingDirectory"])
+        let mut cmd = Command::new("wt.exe");
+        crate::development::routing::scrub_external_command_env(&mut cmd);
+        cmd.args(["-w", "new", "new-tab", "--startingDirectory"])
             .arg(path)
             .creation_flags(0x08000000)
             .status()
@@ -168,8 +170,9 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
             })
         })
         .ok_or("no supported terminal is available")?;
-        Command::new(terminal.0)
-            .arg(terminal.1)
+        let mut cmd = Command::new(terminal.0);
+        crate::development::routing::scrub_external_command_env(&mut cmd);
+        cmd.arg(terminal.1)
             .arg(path)
             .spawn()
             .map(|_| ())

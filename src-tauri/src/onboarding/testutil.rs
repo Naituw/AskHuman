@@ -41,8 +41,8 @@ pub fn run_in_child_with(module_path: &str, name: &str, prepare: impl FnOnce(&st
         .env_remove("CODEX_HOME")
         .env_remove(crate::development::session::PROFILE_ENV)
         .env_remove(crate::development::workbench::WINDOW_ENV)
-        // A resolved target, such as the one `AskHuman __bg` puts into every background command,
-        // pins `paths::integration_home()` and `paths::config_dir()` to the real account whatever
+        // A resolved target (if leaked from an older launcher or inherited shell) pins
+        // `paths::integration_home()` and `paths::config_dir()` to the real account whatever
         // `HOME` and `ASKHUMAN_HOME` say. Left in, a test that resets "the home" resets the real one.
         .env_remove(crate::development::routing::TARGET_ENV)
         .output()
@@ -104,7 +104,7 @@ mod tests {
 
     const LEAK_PARENT: &str = "ASKHUMAN_TEST_TARGET_LEAK_PARENT";
 
-    /// What a command started through `AskHuman __bg` carries: a System target naming the account.
+    /// What an uncleaned launcher environment carries: a System target naming the account.
     fn leaked_system_target(account: &Path) -> String {
         serde_json::to_string(&Target {
             version: 1,

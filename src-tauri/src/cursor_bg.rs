@@ -105,6 +105,11 @@ struct ReadOutputResult {
 
 // ===== Public CLI Entry Point =====
 
+/// Direct pre-routing entry point for `AskHuman __bg __shim ...` (`args` are arguments after `__shim`).
+pub(crate) fn run_shim(args: &[String]) -> i32 {
+    cmd_shim(args)
+}
+
 /// CLI entry point for `AskHuman __bg <subcommand> ...` (`args` are arguments after `__bg`).
 pub fn run(args: &[String]) -> i32 {
     let Some(sub) = args.first().map(String::as_str) else {
@@ -617,6 +622,7 @@ fn cmd_start(base_state_dir: &Path, args: &[String]) -> i32 {
 
     let mut cmd = Command::new(exe);
     let _ = crate::executable::inherit_launch_entry(&mut cmd);
+    crate::development::routing::scrub_external_command_env(&mut cmd);
     cmd.arg("__bg")
         .arg("__shim")
         .arg(&job_dir)
@@ -1016,6 +1022,7 @@ fn build_direct_command(parts: &[String]) -> Result<Command, String> {
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "missing executable in command arguments".to_string())?;
     let mut cmd = Command::new(program);
+    crate::development::routing::scrub_external_command_env(&mut cmd);
     cmd.args(&parts[idx + 1..]);
     for (k, v) in env_pairs {
         cmd.env(k, v);
@@ -1038,6 +1045,7 @@ fn build_shell_command(command: &str) -> Command {
             "/bin/sh"
         };
         let mut cmd = Command::new(shell);
+        crate::development::routing::scrub_external_command_env(&mut cmd);
         cmd.arg("-c").arg(command);
         cmd
     }
@@ -1046,6 +1054,7 @@ fn build_shell_command(command: &str) -> Command {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         let mut cmd = Command::new("powershell.exe");
+        crate::development::routing::scrub_external_command_env(&mut cmd);
         cmd.args([
             "-NoLogo",
             "-NoProfile",
@@ -3364,6 +3373,166 @@ mod tests {
         assert!(
             !is_pid_alive(grandchild_pid),
             "detached grandchild in session pgid must be reaped even after leader exited"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_and_exec_commands_never_leak_resolved_target_or_internal_launch_env() {
+        use std::collections::HashMap;
+
+        const POLLUTED_CALLER_ENV: &str = "ASKHUMAN_TEST_BG_POLLUTED_CALLER";
+
+        let inspect = |cmd: &Command| -> HashMap<String, Option<String>> {
+            cmd.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+
+        let explicit_home = "/tmp/askhuman-bg-explicit-home";
+        let direct = build_exec_command(&StartExecSpec::DirectArgv(vec![
+            format!("ASKHUMAN_HOME={explicit_home}"),
+            "/usr/bin/env".to_string(),
+        ]))
+        .unwrap();
+        let direct_envs = inspect(&direct);
+        assert_eq!(
+            direct_envs.get(crate::development::routing::TARGET_ENV),
+            Some(&None)
+        );
+        assert_eq!(
+            direct_envs.get(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV),
+            Some(&None)
+        );
+        assert_eq!(
+            direct_envs.get(crate::dev_instance::ASKHUMAN_HOME_ENV),
+            Some(&Some(explicit_home.to_string())),
+            "leading KEY=VAL assignments after `--` must override scrubbed defaults"
+        );
+
+        let shell = build_exec_command(&StartExecSpec::ShellScript("true".to_string())).unwrap();
+        let shell_envs = inspect(&shell);
+        assert_eq!(
+            shell_envs.get(crate::development::routing::TARGET_ENV),
+            Some(&None)
+        );
+        assert_eq!(
+            shell_envs.get(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV),
+            Some(&None)
+        );
+
+        if std::env::var_os(POLLUTED_CALLER_ENV).is_none() {
+            let fake_account = TempDir::new().unwrap();
+            let fake_target = serde_json::json!({
+                "version": 1,
+                "kind": "system",
+                "binary": fake_account.path().join(".local/bin/AskHuman"),
+                "home": fake_account.path().join(".askhuman"),
+                "worktree": null,
+                "reason": "simulated leaked caller target",
+                "noKeychain": false,
+            });
+            let test_filter =
+                "cursor_bg::tests::shim_and_exec_commands_never_leak_resolved_target_or_internal_launch_env";
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test_filter, "--nocapture"])
+                .env(POLLUTED_CALLER_ENV, "1")
+                .env(
+                    crate::development::routing::TARGET_ENV,
+                    fake_target.to_string(),
+                )
+                .env(
+                    crate::executable::INTERNAL_LAUNCH_ENTRY_ENV,
+                    fake_account.path().join("AskHuman"),
+                )
+                .env(
+                    crate::development::session::PROFILE_ENV,
+                    "simulated-dev-profile",
+                )
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && stdout.contains("running 1 test"),
+                "polluted child failed\nstdout: {stdout}\nstderr: {stderr}"
+            );
+            return;
+        }
+
+        // Running inside the polluted subprocess: confirm the parent environment really carries the
+        // leaked markers, then execute `run_shim` in both `--shell` and `--argv` modes.
+        assert!(std::env::var_os(crate::development::routing::TARGET_ENV).is_some());
+        assert!(std::env::var_os(crate::executable::INTERNAL_LAUNCH_ENTRY_ENV).is_some());
+        assert!(std::env::var_os(crate::development::session::PROFILE_ENV).is_some());
+
+        let state_root = TempDir::new().unwrap();
+        let work_cwd = TempDir::new().unwrap();
+
+        // Mode 1: `--shell`
+        let shell_job_dir = bg_job_dir(state_root.path(), "sess-env", "bg-shell");
+        ensure_private_dir(&shell_job_dir).unwrap();
+        let rc = run_shim(&[
+            shell_job_dir.to_string_lossy().into_owned(),
+            "sess-env".to_string(),
+            "bg-shell".to_string(),
+            work_cwd.path().to_string_lossy().into_owned(),
+            String::new(),
+            "--shell".to_string(),
+            "/usr/bin/env".to_string(),
+        ]);
+        assert_eq!(rc, 0);
+        let shell_exit: JobExit = read_json(&shell_job_dir.join(EXIT_FILE)).unwrap();
+        assert_eq!(shell_exit.exit_code, Some(0));
+        let shell_out = std::fs::read_to_string(shell_job_dir.join(OUTPUT_FILE)).unwrap();
+        for forbidden in [
+            "ASKHUMAN_RESOLVED_TARGET_V1=",
+            "ASKHUMAN_INTERNAL_LAUNCH_ENTRY=",
+            "ASKHUMAN_DEV_SESSION_PROFILE_V1=",
+        ] {
+            assert!(
+                !shell_out.lines().any(|line| line.starts_with(forbidden)),
+                "`--shell` leaked {forbidden} into child output:\n{shell_out}"
+            );
+        }
+
+        // Mode 2: `--argv` with an explicit leading `ASKHUMAN_HOME=...` override.
+        let argv_job_dir = bg_job_dir(state_root.path(), "sess-env", "bg-argv");
+        ensure_private_dir(&argv_job_dir).unwrap();
+        let override_home = state_root.path().join("explicit-child-home");
+        let rc = run_shim(&[
+            argv_job_dir.to_string_lossy().into_owned(),
+            "sess-env".to_string(),
+            "bg-argv".to_string(),
+            work_cwd.path().to_string_lossy().into_owned(),
+            String::new(),
+            "--argv".to_string(),
+            format!("ASKHUMAN_HOME={}", override_home.display()),
+            "/usr/bin/env".to_string(),
+        ]);
+        assert_eq!(rc, 0);
+        let argv_exit: JobExit = read_json(&argv_job_dir.join(EXIT_FILE)).unwrap();
+        assert_eq!(argv_exit.exit_code, Some(0));
+        let argv_out = std::fs::read_to_string(argv_job_dir.join(OUTPUT_FILE)).unwrap();
+        for forbidden in [
+            "ASKHUMAN_RESOLVED_TARGET_V1=",
+            "ASKHUMAN_INTERNAL_LAUNCH_ENTRY=",
+            "ASKHUMAN_DEV_SESSION_PROFILE_V1=",
+        ] {
+            assert!(
+                !argv_out.lines().any(|line| line.starts_with(forbidden)),
+                "`--argv` leaked {forbidden} into child output:\n{argv_out}"
+            );
+        }
+        let expected_home_line = format!("ASKHUMAN_HOME={}", override_home.display());
+        assert!(
+            argv_out.lines().any(|line| line == expected_home_line),
+            "`--argv` did not preserve explicit ASKHUMAN_HOME override:\n{argv_out}"
         );
     }
 }
