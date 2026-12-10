@@ -728,6 +728,12 @@
   max-width: none;
   justify-content: flex-end;
 }
+/* The runtime choice and its Refresh button are wider than their share of the row in English, so the
+   button drops to its own line instead of running past the edge of the card. */
+.sx-row-ctl:has(> .refresh-runtime) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .sx-row-lead {
   flex: 0 0 auto;
   display: flex;
