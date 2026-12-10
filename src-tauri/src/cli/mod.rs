@@ -752,7 +752,22 @@ pub fn dispatch() {
                                 crate::agents::AgentKind::Cursor,
                                 sid,
                             );
-                            if crate::cursor_bg::should_block_post_end_wakeup(sid, tp.as_deref()) {
+                            let decision =
+                                crate::cursor_bg::post_end_wakeup_decision(sid, tp.as_deref());
+                            crate::cursor_bg::PostEndAudit {
+                                component: "cli_ask",
+                                block_action: "suppressed",
+                                tool: Some(if parsed.whats_next {
+                                    "whats_next"
+                                } else {
+                                    "ask"
+                                }),
+                                session_id: sid,
+                                thread_id: None,
+                                turn_id: None,
+                            }
+                            .log(&decision);
+                            if decision.block {
                                 let receipt = crate::cursor_bg::post_end_askhuman_silent_receipt();
                                 if parsed.output_format == crate::models::OutputFormat::Json {
                                     print_line(&output::auto_reply_json(

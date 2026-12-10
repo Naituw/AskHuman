@@ -166,27 +166,28 @@ fn run_inner(args: &[String]) -> Option<Value> {
         && crate::config::AppConfig::load_without_secrets()
             .cursor_desktop
             .suppress_background_completion_follow_up
-        && crate::cursor_bg::should_block_post_end_wakeup(&session_id, cursor_tp.as_deref())
     {
-        let _ = crate::cursor_bg::clean_session(&session_id);
-        crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+        let decision =
+            crate::cursor_bg::post_end_wakeup_decision(&session_id, cursor_tp.as_deref());
+        crate::cursor_bg::PostEndAudit {
             component: "stop_confirmation",
-            action: "suppressed",
-            reason: "cursor_post_end_wakeup",
+            block_action: "suppressed",
             tool: None,
-            agent: Some(kind.as_str()),
-            thread_source: None,
-            session_id: Some(&session_id),
+            session_id: &session_id,
             thread_id: input
                 .get("thread_id")
                 .or_else(|| input.get("threadId"))
                 .and_then(Value::as_str),
             turn_id: cursor_turn_id.as_deref(),
-        });
-        if track || confirm {
-            report_turn_end(kind, session_id, cwd, &input);
         }
-        return None;
+        .log(&decision);
+        if decision.block {
+            let _ = crate::cursor_bg::clean_session(&session_id);
+            if track || confirm {
+                report_turn_end(kind, session_id, cwd, &input);
+            }
+            return None;
+        }
     }
 
     let last_message = last_assistant_message(kind, &input);
