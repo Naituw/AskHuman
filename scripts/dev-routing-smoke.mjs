@@ -77,20 +77,28 @@ try {
     assert.equal(target.home, path.join(tree.root, '.askhuman-dev/home'));
   }
   assert.equal(json(['dev', 'target'], b.root).kind, 'system');
-  // ASKHUMAN_HOME never selects an instance: left in a persistent shell it must fail the next
-  // command with the way out, and must not create the sandbox it names.
+  // ASKHUMAN_HOME never selects an instance: left in a persistent shell it is ignored with a notice, the
+  // command still runs on the instance the command line selected, and the sandbox it names is never created.
   const staleHome = path.join(temp, 'stale-sandbox');
-  for (const args of [['--instance', 'system', 'dev', 'target'], ['dev', 'target'], ['todo', 'add', 'leaked-sentinel']]) {
-    const stale = run(args, a.root, { ASKHUMAN_HOME: staleHome }, false);
-    assert.match(stale.stderr, /does not select an instance by itself/, args.join(' '));
-    assert.match(stale.stderr, /unset ASKHUMAN_HOME/);
-    assert.match(stale.stderr, /--instance isolated --home/);
+  for (const args of [['--instance', 'system', 'dev', 'target'], ['dev', 'target']]) {
+    const stale = run(args, a.root, { ASKHUMAN_HOME: staleHome });
+    assert.match(stale.stderr, /ignoring ASKHUMAN_HOME=.*never selects an instance/, args.join(' '));
+    assert.match(stale.stderr, /--instance isolated --home <dir>/);
+    assert.equal(JSON.parse(stale.stdout).kind, 'system', args.join(' '));
   }
+  const naming = run(['--instance', 'system', 'dev', 'target'], a.root, { ASKHUMAN_HOME: path.join(a.root, '.askhuman-dev/home') });
+  assert.match(naming.stderr, /ignoring ASKHUMAN_HOME=/);
+  assert.equal(JSON.parse(naming.stdout).kind, 'system', 'a worktree home in the environment must not select the Dev instance');
+  // A command that changes an instance is stopped by the leftover when the command line names none (here the
+  // working directory would pick the Dev instance), and runs once the command line names it. `config path`
+  // stands in for it: it only prints.
+  const stopped = run(['config', 'path'], a.root, { ASKHUMAN_HOME: staleHome }, false);
+  assert.match(stopped.stderr, /the command was not run/); assert.match(stopped.stderr, /--instance system/);
+  assert.equal(stopped.stdout, '');
+  const namedDev = run(['--instance', 'dev', 'config', 'path'], a.root, { ASKHUMAN_HOME: staleHome });
+  assert.match(namedDev.stderr, /ignoring ASKHUMAN_HOME=/);
+  assert.ok(namedDev.stdout.trim().startsWith(path.join(a.root, '.askhuman-dev')), namedDev.stdout);
   assert.equal(fs.existsSync(staleHome), false, 'a stale ASKHUMAN_HOME must not be created as an instance');
-  assert.match(
-    run(['--instance', 'system', 'dev', 'target'], a.root, { ASKHUMAN_HOME: path.join(a.root, '.askhuman-dev/home') }, false).stderr,
-    /does not select an instance by itself/,
-  );
   assert.match(run(['--instance','dev','--worktree',b.root,'--output','text','must not ask the human'],temp,{},false).stderr, /dev ask/);
   const frames = await new Promise((resolve,reject)=>{
     const socket=createConnection(path.join(b.root,'.askhuman-dev/home/daemon.sock'));

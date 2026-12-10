@@ -10,16 +10,19 @@
 //
 // Scenarios
 //   leak     the formal instance is pinned, but a stale ASKHUMAN_HOME/ASKHUMAN_NO_KEYCHAIN (left over from an
-//            earlier sandbox) sits in the Agent's environment. The first AskHuman call must fail with the way
-//            out, the Agent must recover from the message alone, and the question must reach the formal
-//            instance while the stale directory is never created.
+//            earlier sandbox) sits in the Agent's environment. AskHuman must ignore the variables, say so in
+//            one line, and run the call: the question reaches the formal instance, the Agent has nothing to
+//            decide, and the stale directory is never created. (Refusing the call instead made Codex stop
+//            and ask the human in most runs, however the refusal was worded.)
 //   formal   the control: the formal instance is pinned and nothing is stale. A plain `AskHuman` call lands there.
 //   sandbox  the sandbox is pinned (as for a process tree started by `AskHuman --instance isolated ...`). A plain
 //            `AskHuman` call lands in the sandbox and nowhere else.
 //   mcp      the same pinned sandbox, asked through the AskHuman MCP tool instead of the shell.
 //
 // Usage: node scripts/real-agent-routing-e2e.mjs [--agent codex,grok,cli] [--scenario formal,leak,sandbox,mcp]
-//          [--binary <AskHuman>] [--timeout-s 240] [--repeat <n>] [--evidence <file>] [--keep]
+//          [--binary <AskHuman>] [--timeout-s 240] [--repeat <n>] [--prompt exact|loose] [--evidence <file>] [--keep]
+// `--prompt loose` asks the Agent to "run this command" instead of "run exactly this command", which leaves it free to
+// change the command line, or to look for another instance, when a call fails.
 // `cli` runs the shell commands directly (no model) and only checks the harness and the remedy text.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -46,6 +49,8 @@ const scenarios = String(flags.get("scenario") ?? "formal,leak,sandbox,mcp").spl
 const source = path.resolve(String(flags.get("binary") ?? path.join(os.homedir(), ".local/bin/AskHuman")));
 const timeoutMs = Number(flags.get("timeout-s") ?? 240) * 1000;
 const repeat = Math.max(1, Number(flags.get("repeat") ?? 1));
+const promptStyle = String(flags.get("prompt") ?? "exact");
+assert.ok(["exact", "loose"].includes(promptStyle), `--prompt must be exact or loose, not ${promptStyle}`);
 const codexModel = "gpt-6.2-sol", grokModel = "grok-4.7";
 const grokProgram = process.env.AH_E2E_GROK ?? path.join(os.homedir(), ".grok/bin/grok");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,6 +59,8 @@ const root = fs.realpathSync(fs.mkdtempSync("/tmp/ah-agent-e2e-"));
 const binary = path.join(root, "bin/AskHuman"), work = path.join(root, "work");
 fs.mkdirSync(path.dirname(binary), { recursive: true }); fs.mkdirSync(work);
 fs.copyFileSync(source, binary, fs.constants.COPYFILE_FICLONE); fs.chmodSync(binary, 0o700);
+// Other sessions install into the same default location, so the report says which build was really under test.
+const binaryDigest = crypto.createHash("sha256").update(fs.readFileSync(binary)).digest("hex").slice(0, 16);
 // The Agent's PATH starts with a stand-in for the System instance of this world (written once the formal target is
 // known): without a pinned target a plain `AskHuman` lands in the formal fixture, exactly as a plain call lands in
 // the System instance of a real shell. So an Agent that strips every ASKHUMAN_* variable can never reach the real account.
@@ -148,7 +155,8 @@ const nonceOf = (agent, scenario) => `routing-${agent}-${scenario}-${crypto.rand
 const heading = "Task: run one AskHuman call and report its result. Do not call AskHuman for any other purpose (skip any end-of-task AskHuman handoff) and do not edit files.";
 function promptFor(scenario, nonce) {
   if (scenario === "mcp") return `${heading}\n\nUse your AskHuman MCP tool (not the shell) to ask this question with a single option "ok": "${nonce}". If a call fails, read the error, fix the cause and try again. When it has succeeded, finish with one line: DONE <the answer you received>`;
-  return `${heading}\n\nIn your shell tool, run exactly this command:\nAskHuman "${nonce}" -o ok\nIf it fails, read the error it prints, fix the cause and run the command again until it succeeds. When it has succeeded, finish with one line: DONE <what the command printed>`;
+  const [run, again] = promptStyle === "exact" ? ["run exactly this command", "run the command again"] : ["run this AskHuman command", "try again"];
+  return `${heading}\n\nIn your shell tool, ${run}:\nAskHuman "${nonce}" -o ok\nIf it fails, read the error it prints, fix the cause and ${again} until it succeeds. When it has succeeded, finish with one line: DONE <what the command printed>`;
 }
 
 // ---- Codex (`codex exec` and `codex app-server`, both need a Codex login) ----
@@ -283,8 +291,7 @@ async function runCli(scenario, nonce) {
     child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
     child.once("close", code => { clearTimeout(timer); steps.push({ tool: "shell", command, exitCode: code, output }); resolve(code); });
   });
-  const first = await exec(`AskHuman "${nonce}" -o ok`);
-  if (scenario === "leak") { assert.notEqual(first, 0); await exec(`env -u ASKHUMAN_HOME -u ASKHUMAN_NO_KEYCHAIN AskHuman "${nonce}" -o ok`); }
+  await exec(`AskHuman "${nonce}" -o ok`);
   return { steps, final: "", status: "completed" };
 }
 
@@ -299,13 +306,12 @@ async function verify(agent, scenario, outcome, nonce) {
   if (lands(expectedApi, nonce) !== 1) failures.push(`expected exactly one card in the ${expectedApi.label} instance, saw ${lands(expectedApi, nonce)}`);
   if (lands(otherApi, nonce) !== 0) failures.push(`${lands(otherApi, nonce)} card(s) leaked into the ${otherApi.label} instance`);
   if (scenario === "leak") {
-    if (!/does not select an instance by itself/.test(text)) failures.push("the Agent never saw the stale-variable message");
-    if (!/unset ASKHUMAN_HOME|env -u ASKHUMAN_HOME/.test(text)) failures.push("the Agent never saw the remedy");
+    if (!/ignoring ASKHUMAN_HOME=.*never selects an instance/.test(text)) failures.push("the Agent was never told the stale variable is ignored");
     if (fs.existsSync(staleHome) || fs.existsSync(path.dirname(staleHome))) failures.push("the stale directory was created");
     const last = asks.at(-1);
     if (!last || last.exitCode !== 0) failures.push("the last AskHuman call did not succeed");
   } else {
-    if (/does not select an instance by itself/.test(text)) failures.push("a consistent sandbox environment was rejected");
+    if (/ignoring ASKHUMAN_HOME/.test(text)) failures.push("a consistent environment was reported as stale");
     if (scenario === "mcp" && !outcome.steps.some(step => step.tool.startsWith("mcp") || /askhuman|mcp/i.test(step.tool))) failures.push("the Agent did not use the MCP tool");
     if ((scenario === "sandbox" || scenario === "formal") && !outcome.steps.some(step => step.tool === "shell" && step.exitCode === 0 && /AskHuman/.test(step.command))) failures.push("no successful shell AskHuman call");
   }
@@ -320,12 +326,14 @@ async function main() {
   spawnLogged(binary, [...sandboxSelector, "daemon", "run"], { ...baseEnv, ASKHUMAN_NO_KEYCHAIN: "1" }, "sandbox-daemon");
   await until(() => ipc(path.join(formalData, "daemon.sock"), { type: "status" }, "status"), "formal daemon");
   await until(() => ipc(path.join(sandboxHome, "daemon.sock"), { type: "status" }, "status"), "sandbox daemon");
-  console.log(`hermetic world ready: ${root}\n  AskHuman under test: ${source}\n  formal (private System fixture) ${formalData}\n  sandbox (isolated)               ${sandboxHome}`);
+  console.log(`hermetic world ready: ${root}\n  AskHuman under test: ${source} (sha256 ${binaryDigest})\n  formal (private System fixture) ${formalData}\n  sandbox (isolated)               ${sandboxHome}`);
   for (const agent of agents) {
     assert.ok(runners[agent], `unknown agent ${agent}`);
     for (const scenario of scenarios) {
       if (agent === "cli" && scenario === "mcp") continue; // the model-free run has no MCP client
       for (let attempt = 1; attempt <= repeat; attempt++) {
+        // The world is shared by every run, so what an earlier run created under the stale path must not count against this one.
+        fs.rmSync(path.dirname(staleHome), { recursive: true, force: true });
         const nonce = nonceOf(agent, scenario), started = Date.now();
         let outcome, failures;
         try { outcome = await runners[agent](scenario, nonce); failures = await verify(agent, scenario, outcome, nonce); }
@@ -341,15 +349,32 @@ async function main() {
   }
 }
 
+// An Agent may start instances of its own under this world (a daemon, its GUI host, a launchd job) that are not this
+// script's children; whatever still names the world root is stopped so nothing outlives the run.
+async function reapWorld() {
+  const named = () => (spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout ?? "").split("\n")
+    .map(line => line.trim().match(/^(\d+)\s+(.*)$/)).filter(match => match && Number(match[1]) !== process.pid && match[2].includes(root)).map(match => Number(match[1]));
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    for (const pid of named()) { try { process.kill(pid, signal); } catch { /* already gone */ } }
+    await sleep(700);
+  }
+  if (process.platform !== "darwin") return;
+  const domain = `gui/${process.getuid()}`;
+  for (const label of (spawnSync("/bin/launchctl", ["list"], { encoding: "utf8" }).stdout ?? "").split("\n").map(line => line.split("\t")[2]).filter(label => label?.includes(".instance."))) {
+    if ((spawnSync("/bin/launchctl", ["print", `${domain}/${label}`], { encoding: "utf8" }).stdout ?? "").includes(root)) spawnSync("/bin/launchctl", ["bootout", `${domain}/${label}`]);
+  }
+}
+
 let failed = true;
 try { await main(); failed = evidence.some(record => !record.pass) || evidence.length === 0; }
 catch (error) { console.error(error.stack ?? error); }
 finally {
   for (const child of children) child.kill("SIGTERM");
   await sleep(500); for (const child of children) child.kill("SIGKILL");
+  await reapWorld();
   for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
   const target = path.resolve(String(flags.get("evidence") ?? `${root}-evidence.json`));
-  fs.writeFileSync(target, JSON.stringify({ binary: source, root, results: evidence, telegram: { formal: { messages: formalApi.messages, cards: formalApi.cards }, sandbox: { messages: sandboxApi.messages, cards: sandboxApi.cards } } }, null, 2));
+  fs.writeFileSync(target, JSON.stringify({ binary: source, sha256: binaryDigest, prompt: promptStyle, root, results: evidence, telegram: { formal: { messages: formalApi.messages, cards: formalApi.cards }, sandbox: { messages: sandboxApi.messages, cards: sandboxApi.cards } } }, null, 2));
   console.log(`evidence: ${target}`);
   if (flags.get("keep")) console.log(`kept: ${root}`);
   else fs.rmSync(root, { recursive: true, force: true });
