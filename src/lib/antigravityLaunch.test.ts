@@ -39,10 +39,10 @@ it("names both problems when neither route works, the preferred one leading", ()
   i18n.global.locale.value = "en";
   const stuck = status({ target: null, desktopAvailable: false, desktopReason: "appNotInstalled", terminalReason: "cliNotDetected" });
   expect(antigravityLaunchDescription(stuck, t)).toBe(
-    "Unable to start: The Antigravity App was not detected; The agy command was not detected",
+    "Unable to start: the Antigravity App was not detected; the agy command was not detected",
   );
   expect(antigravityLaunchDescription({ ...stuck, preference: "terminal" }, t)).toBe(
-    "Unable to start: The agy command was not detected; The Antigravity App was not detected",
+    "Unable to start: the agy command was not detected; the Antigravity App was not detected",
   );
 });
 

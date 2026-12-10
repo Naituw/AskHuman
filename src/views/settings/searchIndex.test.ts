@@ -223,6 +223,18 @@ describe("wording", () => {
       expect.objectContaining({ route: { page: "popup", child: "" }, element }),
     );
   });
+
+  it.each([
+    ["en", ["open test window", "test window", "test popup"]],
+    ["zh", ["弹出测试窗口", "测试窗口", "弹窗"]],
+  ] as const)("finds the test window on the overview by its name and as a popup, in %s", (locale, queries) => {
+    const entries = build(locale);
+    for (const query of queries) {
+      expect(find(entries, query), query).toContainEqual(
+        expect.objectContaining({ route: { page: "overview", child: "" }, element: "test-popup" }),
+      );
+    }
+  });
 });
 
 describe("matchesQuery", () => {

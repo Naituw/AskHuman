@@ -150,7 +150,7 @@ it("explains why the App is not what will be used, in the words of the backend's
   );
   const row = await mountRow();
   expect(statusText(row)).toBe(
-    "Unable to start: AskHuman is not allowed to manage Antigravity sidecars yet (turn it on in Settings); The agy command was not detected",
+    "Unable to start: AskHuman is not allowed to manage Antigravity sidecars yet (turn it on in Settings); the agy command was not detected",
   );
   expect(row.find("button.refresh-runtime").exists()).toBe(true);
 });
@@ -162,7 +162,7 @@ it("saves a changed preference and re-reads what it resolves to", async () => {
   await flushPromises();
   expect(config.value.antigravityDesktop.launchPreference).toBe("terminal");
   expect(api.persist).toHaveBeenCalledTimes(1);
-  expect(statusText(row)).toBe("New tasks will use the Antigravity App (The agy command was not detected)");
+  expect(statusText(row)).toBe("New tasks will use the Antigravity App (the agy command was not detected)");
 });
 
 it("rolls back a preference that could not be saved", async () => {
