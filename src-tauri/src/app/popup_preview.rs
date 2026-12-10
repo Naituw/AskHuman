@@ -724,7 +724,10 @@ fn settle(window: &Window, initial: Target, rollback: Option<Target>, version: u
                         let _ = tx.send((false, false, None));
                         return;
                     };
-                    if primary_button_down(&w) {
+                    // This closure runs on the main thread, as the press check needs. A press on this
+                    // window means the user took the frame from us; where the platform can tell, a
+                    // button held elsewhere does not.
+                    if super::popup_gesture::pressed_on(&w) {
                         let _ = tx.send((true, true, None));
                         return;
                     }
@@ -880,10 +883,8 @@ pub fn moved(window: &Window) {
     c.notice_move(&n);
     c.publish(window, &n);
 }
-#[cfg(target_os = "macos")]
-pub(super) fn primary_button_down(_: &Window) -> bool {
-    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0
-}
+/// The system-wide primary button state, for the platforms whose press check cannot be narrowed to a
+/// window yet (`popup_gesture::pressed_on`). macOS asks the window itself.
 #[cfg(target_os = "windows")]
 pub(super) fn primary_button_down(_: &Window) -> bool {
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) < 0 }

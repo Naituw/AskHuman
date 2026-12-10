@@ -14,6 +14,7 @@ pub mod popup_activation;
 pub(crate) mod popup_canvas;
 pub mod popup_draft;
 mod popup_drag_front;
+mod popup_gesture;
 pub mod popup_inbox;
 pub mod popup_inbox_geometry;
 mod popup_navigation;

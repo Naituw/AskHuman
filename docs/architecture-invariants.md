@@ -28,6 +28,9 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 - One limit table serves every surface (Mac popup and history, Mac interconnect, iOS): `src-tauri/src/attachment_preview/limits.rs` and `ios/Packages/AskHumanKit/Sources/AHProtocol/PreviewLimits.swift`, both pinned by `ios/Fixtures/preview-limits/cases.json`. Change the fixture first, then both implementations; `SOURCE_BYTES` must equal the wire `MAX_ASSET_BYTES`, so a file that can be delivered can always be viewed.
 - A previewable file is shown rendered, or as its complete source when it is too large to render, or handed to the system viewer. It is never shown as a truncated prefix.
 
+## Popup readiness
+- A popup becomes ready through a layout transaction, then the page's `ready`, then `PopupReady`; the daemon drops the popup surface when that takes longer than `GUI_CONNECT_TIMEOUT_SECS` (10 s). Nothing on that path may wait without a bound, or on system-wide input state (a button held in another app, or stuck). Giving way to the user's own drag is scoped to a press on that window, never waits for a hidden window, and always ends (`src-tauri/src/app/popup_gesture.rs`).
+
 ## Common verification commands
 - Frontend & script lints/tests: `pnpm run typecheck && pnpm test`
 - Rust tests & clippy: `cargo test --manifest-path src-tauri/Cargo.toml` / `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`

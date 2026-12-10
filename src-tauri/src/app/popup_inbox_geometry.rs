@@ -648,10 +648,13 @@ pub async fn wait_idle(window: &Window) -> Result<(), String> {
 }
 pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, String> {
     wait_idle(window).await?;
-    // A held primary button normally means an edge drag in progress; a file drag over the window
-    // holds it on purpose, and the spring-loaded expansion has to happen while it is held.
+    // A primary button held on this window normally means a drag of its title bar, edge or divider
+    // in progress; a file drag over the window holds it on purpose, and the spring-loaded expansion
+    // has to happen while it is held. A button held elsewhere, or a window that is not shown yet,
+    // never delays a transaction: this wait is on the popup's readiness path.
     if !request.dragging {
-        wait_for_pointer(window).await;
+        super::popup_gesture::yield_to_press(window, "prepare", super::popup_gesture::STEP_WAIT)
+            .await;
     }
     let (frame, page_scale, work, special) = native(window)?;
     let native_scale = window.scale_factor().map_err(|e| e.to_string())?;
@@ -703,8 +706,12 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
     let revision = allocation.revision;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        if super::popup_preview::primary_button_down(&owner) {
-            wait_for_pointer(&owner).await;
+        // The commit may still be giving way to a drag on the window; leave it the time it was
+        // promised, then a short grace period to finish.
+        let waited =
+            super::popup_gesture::yield_to_press(&owner, "expiry", super::popup_gesture::STEP_WAIT)
+                .await;
+        if waited != super::popup_gesture::Waited::Idle {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
         let expired = {
@@ -760,7 +767,8 @@ pub async fn commit_frame(
     let webview = webview(window)?;
     if !special {
         if !dragging {
-            wait_for_pointer(window).await;
+            super::popup_gesture::yield_to_press(window, "commit", super::popup_gesture::STEP_WAIT)
+                .await;
         }
         {
             let state = state(window);
@@ -1206,15 +1214,17 @@ pub fn moved(window: &Window) {
     if reconcile {
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
-            wait_for_pointer(&window).await;
+            // The window changed work area because it is being dragged: reconcile once the drag is
+            // over, not while the user still holds the title bar.
+            super::popup_gesture::yield_to_press(
+                &window,
+                "reconcile",
+                super::popup_gesture::RECONCILE_WAIT,
+            )
+            .await;
             self::state(&window).lock().unwrap().inbox.reconcile_queued = false;
             let _ = window.emit("popup-inbox-reconcile", ());
         });
-    }
-}
-async fn wait_for_pointer(window: &Window) {
-    while super::popup_preview::primary_button_down(window) {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 pub async fn reset(window: &Window) -> Result<(), String> {
