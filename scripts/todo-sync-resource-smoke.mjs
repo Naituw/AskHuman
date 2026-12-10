@@ -27,9 +27,11 @@ const temporary = mkdtempSync(join(tmpdir(), "askhuman-resource-delivery-"));
 const home = join(temporary, "home");
 const state = join(temporary, "state");
 mkdirSync(home);
-const environment = { ...process.env, HOME: home, ASKHUMAN_HOME: state };
+const environment = { ...process.env, HOME: home };
+// The sandbox is named on the command line; ASKHUMAN_HOME never selects an instance.
+const sandbox = ["--instance", "isolated", "--home", state];
 for (const key of Object.keys(environment)) {
-  if (key.startsWith("ASKHUMAN_DEV_") || key === "ASKHUMAN_RESOLVED_TARGET_V1") delete environment[key];
+  if (key.startsWith("ASKHUMAN_DEV_") || key === "ASKHUMAN_RESOLVED_TARGET_V1" || key === "ASKHUMAN_HOME") delete environment[key];
 }
 const run = (program, argv, options = {}) => {
   const result = spawnSync(program, argv, { env: environment, encoding: "utf8", ...options });
@@ -38,10 +40,10 @@ const run = (program, argv, options = {}) => {
 };
 const expected = createHash("sha256").update(readFileSync(archive)).digest("hex");
 const check = (program) => {
-  const info = JSON.parse(run(program, ["todo-sync", "resource-info", "--require-bundled"]));
+  const info = JSON.parse(run(program, [...sandbox, "todo-sync", "resource-info", "--require-bundled"]));
   assert.equal(info.bundled, true);
   assert.equal(info.sha256, expected);
-  const verified = spawnSync(program, ["todo-sync", "resource-verify"], { env: environment, encoding: "utf8" });
+  const verified = spawnSync(program, [...sandbox, "todo-sync", "resource-verify"], { env: environment, encoding: "utf8" });
   if (expectUnnotarized) {
     assert.equal(verified.status, 1, "an unnotarized resource must fail trust validation");
     assert.match(verified.stderr, /code failed to satisfy specified code requirement/);

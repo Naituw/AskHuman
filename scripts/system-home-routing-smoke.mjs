@@ -113,6 +113,26 @@ try {
   }
   assert.ok(!fs.existsSync(path.join(poison, ".askhuman")));
   console.log("PASS: ordinary and explicit System ignore temporary or empty HOME");
+
+  // ASKHUMAN_HOME never selects an instance: left in a shell it fails the next command with the
+  // way out, while the same directory named on the command line is an explicit sandbox.
+  const stale = sync(candidate, ["dev", "target"], { ...clean, ASKHUMAN_HOME: poison }, false);
+  assert.notEqual(stale.status, 0); assert.match(stale.stderr, /does not select an instance by itself/);
+  assert.match(stale.stderr, /unset ASKHUMAN_HOME/); assert.match(stale.stderr, /--instance isolated --home/);
+  const sandbox = JSON.parse(sync(candidate, ["--instance", "isolated", "--home", poison, "dev", "target"]).stdout);
+  assert.equal(sandbox.kind, "isolated"); assert.equal(sandbox.home, poison); assert.equal(sandbox.noKeychain, true);
+  const agreeing = JSON.parse(sync(candidate, ["--instance", "isolated", "--home", poison, "dev", "target"], { ...clean, ASKHUMAN_HOME: poison }).stdout);
+  assert.equal(agreeing.home, poison);
+  assert.notEqual(sync(candidate, ["--instance", "isolated", "--home", path.join(root, "other"), "dev", "target"], { ...clean, ASKHUMAN_HOME: poison }, false).status, 0);
+  for (const overlapping of [expected, os.userInfo().homedir, path.join(expected, "state")]) {
+    const refused = sync(candidate, ["--instance", "isolated", "--home", overlapping, "dev", "target"], clean, false);
+    assert.notEqual(refused.status, 0, overlapping); assert.match(refused.stderr, /overlaps the System instance data/);
+  }
+  for (const invalid of [["--instance", "isolated", "dev", "target"], ["--home", poison, "dev", "target"], ["--instance", "system", "--home", poison, "dev", "target"]]) {
+    assert.notEqual(sync(candidate, invalid, clean, false).status, 0, invalid.join(" "));
+  }
+  assert.ok(!fs.existsSync(path.join(poison, ".askhuman")));
+  console.log("PASS: ASKHUMAN_HOME never selects; an explicit sandbox never overlaps the account's System data");
   const oldHelper = sync(candidate, ["todo-sync", "tick", "--reason", "old-helper"], {
     ...clean, HOME: poison, ASKHUMAN_TODO_SYNC_CALLER: "helper",
     ASKHUMAN_TODO_SYNC_DIR: path.join(poison, ".askhuman/state/todo-sync"),
@@ -140,10 +160,14 @@ try {
   const rejected = sync(candidate, ["--development-capabilities", fixtureFlag, badAccount, "--", "dev", "target"], clean, false);
   assert.notEqual(rejected.status, 0); assert.match(rejected.stderr, /redirection|conflicts/);
   const deniedManagement = sync(candidate, protectedArgs(fixture, ["dev", "target"]), { ...clean, ASKHUMAN_HOME: expected }, false);
-  assert.notEqual(deniedManagement.status, 0); assert.match(deniedManagement.stderr, /conflicts with production/);
+  assert.notEqual(deniedManagement.status, 0); assert.match(deniedManagement.stderr, /does not select an instance by itself/);
   assert.ok(!deniedManagement.stderr.includes(ack));
+  // A sandbox named on the command line that is production data, or a link into it, is refused too.
+  const deniedSandbox = sync(candidate, protectedArgs(fixture, ["--instance", "isolated", "--home", expected, "dev", "target"]), clean, false);
+  assert.notEqual(deniedSandbox.status, 0); assert.match(deniedSandbox.stderr, /conflicts with production/);
+  assert.ok(!deniedSandbox.stderr.includes(ack));
   const managementAlias = path.join(root, "management-alias"); fs.symlinkSync(expected, managementAlias);
-  const deniedDescendant = sync(candidate, protectedArgs(fixture, ["dev", "target"]), { ...clean, ASKHUMAN_HOME: path.join(managementAlias, "fixture-must-not-create") }, false);
+  const deniedDescendant = sync(candidate, protectedArgs(fixture, ["--instance", "isolated", "--home", path.join(managementAlias, "fixture-must-not-create"), "dev", "target"]), clean, false);
   assert.notEqual(deniedDescendant.status, 0); assert.match(deniedDescendant.stderr, /conflicts with production/);
   assert.ok(!fs.existsSync(path.join(expected, "fixture-must-not-create")));
   console.log("PASS: fixture data-root aliases are rejected before business dispatch");

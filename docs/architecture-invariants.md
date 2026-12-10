@@ -12,7 +12,9 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 ## Keychain & state boundaries
 - Non-secret paths (language, theme, read-only status/list/help commands, window creation) MUST call `AppConfig::load_without_secrets()` — never `AppConfig::load()`, which touches macOS Keychain.
 - Read-only CLI commands like `AskHuman away status` read `~/.askhuman/state/away.json` directly without starting the Daemon or accessing Keychain.
-- `ASKHUMAN_HOME` isolates daemon/state/config paths but does NOT isolate user-level Agent files (`~/.cursor/`, `~/.codex/`, `~/.claude/`); never `export ASKHUMAN_HOME` in a persistent shell.
+- The command line, never the environment, names the instance a command talks to. A plain `AskHuman` is always the formal (System) instance; `--instance isolated --home <dir>` selects a hermetic sandbox (own daemon, socket and config, no keychain, never reaches the phone or the Mac mesh); `--instance dev` and `dev ask` verify a worktree build. `ASKHUMAN_HOME` never selects: it is only checked against the command-line selection (`development::routing::validate_home`) and fails the command when they disagree, because an `export` left in an Agent's persistent shell would otherwise carry every later conversation into a sandbox the human never sees.
+- A process tree that must stay in a sandbox (a real Agent harness whose hooks and MCP servers are spawned by the Agent, not by the test) inherits `ASKHUMAN_RESOLVED_TARGET_V1` taken from `AskHuman --instance isolated --home <dir> dev target`.
+- A sandbox isolates daemon/state/config paths but NOT user-level Agent files (`~/.cursor/`, `~/.codex/`, `~/.claude/`).
 
 ## Away / mute safety
 - Agents must never disable away mode: `AskHuman away off` is refused when invoked inside an Agent session.

@@ -12,7 +12,7 @@
 // all built in) so the numbers are comparable across time and machines.
 //
 // The canonical scenario, per run:
-//   * Throwaway $HOME + ASKHUMAN_HOME -> its own daemon/socket/perf.log/launchd label; never touches
+//   * Throwaway $HOME + `--instance isolated --home` -> its own daemon/socket/perf.log/launchd label; never touches
 //     the user's real daemon, and ASKHUMAN_NO_KEYCHAIN keeps it from reading/clobbering the real
 //     OS keychain secrets.
 //   * Local mock IM (scripts/perf-mock-im.mjs) with all four channels enabled (DingTalk/Feishu/
@@ -135,18 +135,24 @@ function startCaffeinate() {
 
 // ---- canonical isolated environment ----------------------------------------
 
-/** Base env shared by every spawned process: isolated HOME, no keychain, IM base URLs -> mock.
- *  ASKHUMAN_HOME makes it an instance (own launchd label, no writes to the user's login items or
- *  agent hook files); overriding HOME alone is not enough to keep the real daemon out of reach. */
+/** Command-line prefix that makes every spawned AskHuman an instance of its own (own launchd label,
+ *  no writes to the user's login items or agent hook files); overriding HOME alone is not enough to
+ *  keep the real daemon out of reach, and ASKHUMAN_HOME never selects an instance. */
+function sandboxArgs(home) {
+  return ["--instance", "isolated", "--home", join(home, ".askhuman")];
+}
+
+/** Base env shared by every spawned process: isolated HOME, no keychain, IM base URLs -> mock. */
 function childEnv(home, urls) {
-  return {
+  const env = {
     ...process.env,
     HOME: home,
-    ASKHUMAN_HOME: join(home, ".askhuman"),
     ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_DINGTALK_API_BASE: urls.dingtalk,
     ASKHUMAN_SLACK_API_BASE: urls.slack,
   };
+  delete env.ASKHUMAN_HOME;
+  return env;
 }
 
 /** Write the canonical config.json (all four channels enabled, pointed at the mock).
@@ -174,7 +180,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Run a daemon control subcommand against the isolated HOME (blocking). */
 function daemonCmd(bin, home, urls, args) {
-  return spawnSync(bin, ["daemon", ...args], { stdio: "ignore", env: childEnv(home, urls) });
+  return spawnSync(bin, [...sandboxArgs(home), "daemon", ...args], { stdio: "ignore", env: childEnv(home, urls) });
 }
 
 /** True iff a prewarmed popup helper for this HOME's daemon socket is currently running. */
@@ -206,7 +212,7 @@ function runOnce(bin, home, urls) {
     const spawnTs = Date.now();
     const child = spawn(
       bin,
-      ["AskHuman perf probe", "-q", "perf probe (auto-dismiss)", "-o", "ok", "-o", "cancel"],
+      [...sandboxArgs(home), "AskHuman perf probe", "-q", "perf probe (auto-dismiss)", "-o", "ok", "-o", "cancel"],
       {
         stdio: "ignore",
         env: {

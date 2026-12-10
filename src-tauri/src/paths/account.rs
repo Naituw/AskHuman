@@ -48,7 +48,7 @@ fn query() -> Result<PathBuf, String> {
             ))
         };
         return result.map_err(|error| format!(
-            "cannot resolve account home for uid {uid}: {error}; repair the account record or select a private instance with ASKHUMAN_HOME=/absolute/path"
+            "cannot resolve account home for uid {uid}: {error}; repair the account record or select a private sandbox with `--instance isolated --home /absolute/path`"
         ));
     }
 }

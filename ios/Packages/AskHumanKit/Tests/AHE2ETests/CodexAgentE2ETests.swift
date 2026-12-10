@@ -67,8 +67,9 @@ final class CodexStopHookE2ETests: CodexE2ECase {
 /// codex-cli 0.163.0. What they check, and what they cannot, is in docs/plans/special-replies.md ("真实 Codex 端到端").
 ///
 /// Isolation. Codex gets the real HOME (its login and its hooks are there) but a minimal environment and the throwaway
-/// `ASKHUMAN_HOME`, and its MCP server is told that home on the command line. Every hook and tool call therefore lands
-/// in the throwaway Mac. Each test ends by checking it: the working directory of the run is named uniquely, and that
+/// Mac's resolved target (`ASKHUMAN_RESOLVED_TARGET_V1`: hooks and tools cannot carry a command-line selector, and an
+/// `ASKHUMAN_HOME` would select nothing), and its MCP server is given the same on the command line. Every hook and tool
+/// call therefore lands in the throwaway Mac. Each test ends by checking it: the working directory of the run is named uniquely, and that
 /// name has to be found in the throwaway home and nowhere in a real AskHuman home. The Codex config of the user is not
 /// read (`--ignore-user-config`; `--dangerously-bypass-hook-trust` lets the hooks run without the trust records that live
 /// in it). The threads a run creates are archived afterwards (reversible: Codex moves them to `archived_sessions`).
@@ -79,6 +80,8 @@ final class CodexAgentE2ETests: CodexE2ECase {
     }
 
     private var codex = ""
+    /// The throwaway Mac as the resolved target every `AskHuman` below Codex inherits.
+    private var sandboxEnvironment: [String: String] = [:]
     private var workdir: URL!
     private var runs: [CodexRun] = []
 
@@ -96,6 +99,7 @@ final class CodexAgentE2ETests: CodexE2ECase {
         }
         try await super.setUp()
         codex = executable
+        sandboxEnvironment = try await mac.targetEnvironment()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ah-codex-e2e-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         workdir = folder
@@ -133,8 +137,8 @@ final class CodexAgentE2ETests: CodexE2ECase {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    /// A minimal environment: the real HOME (the login and the hooks are there), the throwaway AskHuman home, and of the
-    /// real environment nothing but what Codex itself reads.
+    /// A minimal environment: the real HOME (the login and the hooks are there), the throwaway Mac's resolved target, and of
+    /// the real environment nothing but what Codex itself reads.
     private func codexEnvironment() -> [String: String] {
         let real = ProcessInfo.processInfo.environment
         var env: [String: String] = [:]
@@ -146,8 +150,7 @@ final class CodexAgentE2ETests: CodexE2ECase {
         }
         env["TERM"] = "dumb"
         env["NO_COLOR"] = "1"
-        env["ASKHUMAN_HOME"] = mac.configDir.path
-        env["ASKHUMAN_NO_KEYCHAIN"] = "1"
+        env.merge(sandboxEnvironment) { _, sandbox in sandbox }
         precondition(mac.configDir.path.hasPrefix(FileManager.default.temporaryDirectory.path))
         return env
     }
@@ -161,7 +164,7 @@ final class CodexAgentE2ETests: CodexE2ECase {
             "-c", "model_reasoning_effort=\"low\"",
             "-c", "mcp_servers.askhuman.command=\(Self.toml(environment.askHumanBinary))",
             "-c", "mcp_servers.askhuman.args=[\"mcp\"]",
-            "-c", "mcp_servers.askhuman.env={ASKHUMAN_HOME=\(Self.toml(mac.configDir.path)), ASKHUMAN_NO_KEYCHAIN=\"1\"}",
+            "-c", "mcp_servers.askhuman.env={\(sandboxEnvironment.sorted { $0.key < $1.key }.map { "\($0.key)=\(Self.toml($0.value))" }.joined(separator: ", "))}",
             "-c", "mcp_servers.askhuman.startup_timeout_sec=30",
             "-c", "mcp_servers.askhuman.tool_timeout_sec=900",
             "-c", "mcp_servers.askhuman.default_tools_approval_mode=\"approve\"",

@@ -8,7 +8,7 @@
 //   * --update-baseline -> overwrite the baseline with the current numbers.
 //
 // Scenario, per data tier:
-//   * Throwaway $HOME + ASKHUMAN_HOME (its own GUI host, socket, perf.log; ASKHUMAN_NO_KEYCHAIN keeps
+//   * Throwaway $HOME + `--instance isolated --home` (its own GUI host, socket, perf.log; ASKHUMAN_NO_KEYCHAIN keeps
 //     it off the real keychain) holding synthetic todos.json / agent-workspaces.json:
 //       real   = the SHAPE of a real data set (8 projects, 19 todos, 72 history entries, 12 workspaces),
 //       stress = 200 projects, 2000 todos, 2000 history entries, 50 workspaces.
@@ -27,6 +27,8 @@
 // comparable between runs, so the candidate is measured against a reference binary instead. Both
 // binaries run the same scenario INTERLEAVED (ref, cand, cand, ref, ...), which makes the machine
 // load common-mode; the gate is then candidate vs reference. The baseline file is not touched.
+// Both binaries are driven through `--instance isolated --home`, so a reference binary built before
+// that entry existed cannot be used.
 //
 // Usage:
 //   node scripts/perf-todos-window.mjs
@@ -307,16 +309,23 @@ function writeTierData(home, tierName) {
 
 // ---- processes -------------------------------------------------------------
 
+/** Command-line prefix that makes every spawned AskHuman an instance of its own; ASKHUMAN_HOME never
+ *  selects an instance. */
+function sandboxArgs(home) {
+  return ["--instance", "isolated", "--home", join(home, ".askhuman")];
+}
+
 function childEnv(home, perfId) {
-  return {
+  const env = {
     ...process.env,
     HOME: home,
-    ASKHUMAN_HOME: join(home, ".askhuman"),
     ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_PERF: "1",
     ASKHUMAN_PERF_ID: perfId,
     ASKHUMAN_PERF_AUTODISMISS: "1",
   };
+  delete env.ASKHUMAN_HOME;
+  return env;
 }
 
 /** Hosts that are currently running, so an interrupted run can still stop them. */
@@ -325,7 +334,7 @@ const liveHosts = new Set();
 function startHost(bin, home, perfId) {
   const sock = join(home, ".askhuman", "gui-host.sock");
   rmSync(sock, { force: true });
-  const child = spawn(bin, ["--gui-host"], {
+  const child = spawn(bin, [...sandboxArgs(home), "--gui-host"], {
     cwd: home,
     stdio: "ignore",
     env: childEnv(home, perfId),
@@ -357,7 +366,7 @@ async function stopHost(host, bin, home) {
   if (host.child.exitCode === null) {
     try { host.child.kill("SIGKILL"); } catch { /* ignore */ }
   }
-  spawnSync(bin, ["daemon", "stop", "--force"], { stdio: "ignore", env: childEnv(home, "") });
+  spawnSync(bin, [...sandboxArgs(home), "daemon", "stop", "--force"], { stdio: "ignore", env: childEnv(home, "") });
   rmSync(join(home, ".askhuman", "gui-host.sock"), { force: true });
   rmSync(join(home, ".askhuman", "gui-host.lock"), { force: true });
 }
@@ -378,7 +387,7 @@ function readMarks(path, perfId) {
 /** Open the window once (`AskHuman --todos`) and wait for its first paint. Returns the stage map. */
 async function openOnce(bin, home, perfId, cwd, perfLog) {
   const t0 = Date.now();
-  const child = spawn(bin, ["--todos"], { cwd, stdio: "ignore", env: childEnv(home, perfId) });
+  const child = spawn(bin, [...sandboxArgs(home), "--todos"], { cwd, stdio: "ignore", env: childEnv(home, perfId) });
   child.on("error", () => {});
   const deadline = t0 + RUN_TIMEOUT_MS;
   let marks = [];
