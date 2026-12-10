@@ -1960,6 +1960,7 @@ mod tests {
                 ])
                 .env(CHILD, "1")
                 .env(NOT_UNICODE, std::ffi::OsStr::from_bytes(b"caf\xff"))
+                .env_remove(crate::development::routing::TARGET_ENV)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);

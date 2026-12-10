@@ -394,6 +394,8 @@ async fn mac_answer_interrupts_the_origin_popup_and_records_one_result_for_four_
             .args(["--exact", TEST])
             .env("ASKHUMAN_HOME", dir.path())
             .env("ASKHUMAN_P3_RACE_CHILD", "1")
+            // An inherited target would pin the child's home to the real account.
+            .env_remove(crate::development::routing::TARGET_ENV)
             .status()
             .unwrap();
         assert!(status.success());
@@ -559,6 +561,8 @@ async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_retur
             .args(["--exact", TEST, "--nocapture"])
             .env("ASKHUMAN_HOME", dir.path())
             .env("ASKHUMAN_P3_RECEIVER_CHILD", "1")
+            // An inherited target would pin the child's home to the real account.
+            .env_remove(crate::development::routing::TARGET_ENV)
             .status()
             .unwrap();
         assert!(status.success());

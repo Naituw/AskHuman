@@ -1006,4 +1006,48 @@ mod tests {
         assert!(validate_home(&target, Some(&target.home)).is_err());
         assert!(validate_home(&target, None).is_ok());
     }
+
+    /// A test that re-executes the test binary under a throwaway home marks the child with an
+    /// `ASKHUMAN_*CHILD*` variable. An inherited target (every `AskHuman __bg` command carries one)
+    /// would pin such a child's paths to the real account, so each spawn must drop it. This
+    /// happened: a reset-the-home test emptied the real home of the developer who ran the suite.
+    #[test]
+    fn test_children_under_a_throwaway_home_drop_the_inherited_target() {
+        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        assert!(!files.is_empty());
+        let mut offenders = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                // The marker assignment: `.env(CHILD, "1")`, `.env("ASKHUMAN_..._CHILD", "1")`.
+                if !(line.contains(".env(") && line.contains("CHILD") && line.contains("\"1\")")) {
+                    continue;
+                }
+                let end = (index + 12).min(lines.len());
+                if !lines[index..end]
+                    .iter()
+                    .any(|next| next.contains("TARGET_ENV"))
+                {
+                    offenders.push(format!("{}:{}", file.display(), index + 1));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "these child spawns must `.env_remove(TARGET_ENV)`: {offenders:#?}"
+        );
+    }
 }
