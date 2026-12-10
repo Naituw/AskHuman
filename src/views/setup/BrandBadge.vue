@@ -9,7 +9,7 @@ const props = withDefaults(
     /** Agent or channel id; unknown ids fall back to the first letter of `label`. */
     id: string;
     label?: string;
-    size?: "md" | "sm" | "chip" | "row" | "list" | "detail" | "arrival";
+    size?: "md" | "sm" | "chip" | "row" | "nav" | "list" | "detail" | "arrival";
     title?: string;
   }>(),
   { label: "", size: "md" },
@@ -40,6 +40,7 @@ const vars = computed<Record<string, string>>(() => {
     :class="[size === 'md' || size === 'sm' ? size : `size-${size}`, { 'own-colours': ownColours }]"
     :style="vars"
     :data-badge="id"
+    :data-shade="spec?.shade"
     :data-size="size"
     :title="title || undefined"
     aria-hidden="true"

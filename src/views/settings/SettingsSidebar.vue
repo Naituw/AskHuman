@@ -185,7 +185,7 @@ const shortcut = isMac ? "⌘F" : "Ctrl+F";
               :data-testid="`nav-${page}-${child}`"
               @click="go({ page, child })"
             >
-              <BrandBadge :id="child" :label="routeLabel({ page, child }, t)" size="list" />
+              <BrandBadge :id="child" :label="routeLabel({ page, child }, t)" size="nav" />
               <span class="sx-nav-label">{{ routeLabel({ page, child }, t) }}</span>
               <span
                 v-if="status.dots[`${page}/${child}`]"
