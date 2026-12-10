@@ -132,7 +132,7 @@ private struct DetailCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(confirm.title).font(.title3.weight(.semibold))
+            FindableText(text: confirm.title).font(.title3.weight(.semibold))
             if !confirm.context.isEmpty {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                     ForEach(confirm.context, id: \.id) { field in
@@ -149,7 +149,7 @@ private struct DetailCard: View {
                 WebMarkdownView(text: body, onSettled: onSettled)
             } else if !confirm.detail.summary.isEmpty {
                 Divider()
-                Text(verbatim: confirm.detail.summary).font(.body).textSelection(.enabled)
+                FindableText(text: confirm.detail.summary).font(.body).textSelection(.enabled)
             }
         }
         .card()
@@ -159,7 +159,7 @@ private struct DetailCard: View {
     private func value(of field: ConfirmFieldView) -> some View {
         switch field.kind {
         case "path":
-            Text(verbatim: field.value)
+            FindableText(text: field.value)
                 .font(.system(.footnote, design: .monospaced))
                 .lineLimit(2)
                 .truncationMode(.middle)
@@ -169,10 +169,10 @@ private struct DetailCard: View {
                 Text(Date(timeIntervalSince1970: ms / 1000), format: .dateTime.month().day().hour().minute().second())
                     .font(.footnote)
             } else {
-                Text(verbatim: field.value).font(.footnote)
+                FindableText(text: field.value).font(.footnote)
             }
         default:
-            Text(verbatim: field.value).font(.footnote).textSelection(.enabled)
+            FindableText(text: field.value).font(.footnote).textSelection(.enabled)
         }
     }
 }
@@ -189,9 +189,9 @@ private struct ChoiceRow: View {
                     .font(.title3)
                     .foregroundStyle(selected ? tint : Color(.tertiaryLabel))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: choice.label).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    FindableText(text: choice.label).font(.body.weight(.semibold)).foregroundStyle(.primary)
                     if !choice.description.isEmpty {
-                        Text(verbatim: choice.description).font(.footnote).foregroundStyle(.secondary)
+                        FindableText(text: choice.description).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

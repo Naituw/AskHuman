@@ -239,7 +239,7 @@ struct MessageCard: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
-                        Text(verbatim: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        FindableText(text: text).font(.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 if !ask.message.files.isEmpty {
@@ -356,7 +356,7 @@ struct OptionRow: View {
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 OptionMark(single: single, selected: selected, pops: !reduceMotion)
-                Text(verbatim: text)
+                FindableText(text: text)
                     .font(.body)
                     .foregroundStyle(sending ? .secondary : .primary)
                     .multilineTextAlignment(.leading)

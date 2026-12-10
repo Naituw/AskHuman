@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AHCore
+import AHMarkdown
 import AHProtocol
 
 /// The files that came with a request: the pictures as a grid of squares, the other files as rows.
@@ -134,7 +135,7 @@ struct FileRow: View {
                 .foregroundStyle(.tint)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text(asset.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                FindableText(text: asset.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
                 Text(asset.tooLarge ? String(localized: "Too large to download") : Int(asset.size).formatted(.file))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -178,6 +179,8 @@ struct AssetViewer: View {
     @State private var quoteDraft = ""
     @State private var noteDraft = ""
     @State private var lineDraft = ""
+    /// The search of the file (see `Find/`).
+    @State private var find = FindSession()
 
     private var allowsHtmlRenderedAnnotations: Bool {
         guard allowsAnnotations, let composer else { return false }
@@ -212,6 +215,7 @@ struct AssetViewer: View {
                     htmlComposer: composer, allowsHtmlAnnotations: allowsHtmlRenderedAnnotations
                 )
             }
+            .findable(find)
             .navigationTitle(asset.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -220,6 +224,7 @@ struct AssetViewer: View {
                         .accessibilityIdentifier("asset-close")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if asset.kind.hasSearchableText { FindToolbarButton(session: find) }
                     if canAnnotateDocument && (showRaw || (asset.kind != .markdown && asset.kind != .html)) {
                         Button {
                             quoteDraft = ""
@@ -495,6 +500,8 @@ private struct AssetContent: View {
             }
         case .text:
             TextFile(url: url, kind: .text) { text, _ in SourceText(text: text, url: url) }
+        case .pdf:
+            PDFContent(url: url)
         case .other:
             QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
         }
@@ -622,23 +629,54 @@ private struct TextFile<Content: View>: View {
 
 struct DiffView: View {
     let text: String
+    /// The search of the screen (see `Find/`): the lines are searched as data, and the rows that are drawn mark their hits.
+    @Environment(\.findSession) private var session
+    @State private var find = TextFind()
 
     var body: some View {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line.isEmpty ? " " : line)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(background(for: line))
+        ScrollViewReader { proxy in
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                        FindLeafText(text: AttributedString(line.isEmpty ? " " : line), path: [index])
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(background(for: line))
+                    }
                 }
+                .frame(minWidth: 320, alignment: .leading)
             }
-            .frame(minWidth: 320, alignment: .leading)
+            .environment(\.textFind, session == nil ? nil : find)
+            .onAppear {
+                // The rows are drawn as they come near, so a hit is brought into view by the scroll view, not by a row.
+                find.scroller = { path, anchor in
+                    guard let row = path.first else { return }
+                    withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(row, anchor: anchor)
+                    }
+                }
+                syncFind(lines)
+            }
+            .onChange(of: text) { syncFind(lines) }
+            .onChange(of: session.map(ObjectIdentifier.init)) { syncFind(lines) }
+            .onDisappear { find.leave() }
         }
+    }
+
+    private func syncFind(_ lines: [String]) {
+        guard session != nil else {
+            find.setLeaves([])
+            find.join(nil)
+            return
+        }
+        find.setLeaves(lines.enumerated().compactMap { index, line in
+            line.isEmpty ? nil : FindLeaf(path: [index], text: line, collapsesWhitespace: false)
+        })
+        find.join(session)
     }
 
     private func background(for line: String) -> Color {

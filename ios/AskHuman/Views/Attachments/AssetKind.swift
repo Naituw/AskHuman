@@ -4,7 +4,7 @@ import AHProtocol
 
 /// How an attachment is previewed.
 enum AssetKind {
-    case image, markdown, html, diff, text, other
+    case image, markdown, html, diff, text, pdf, other
 
     init(asset: AssetRef) {
         let ext = (asset.name as NSString).pathExtension.lowercased()
@@ -18,6 +18,8 @@ enum AssetKind {
             self = .diff
         } else if asset.mime.hasPrefix("text/") || Self.textExtensions.contains(ext) || asset.mime == "application/json" {
             self = .text
+        } else if ext == "pdf" || asset.mime == "application/pdf" {
+            self = .pdf
         } else {
             self = .other
         }
@@ -29,6 +31,14 @@ enum AssetKind {
         "kt", "kts", "sh", "zsh", "bash", "fish", "sql", "graphql", "proto", "gradle", "lock", "vue", "svelte", "dockerfile", "makefile",
     ]
 
+    /// Whether the file is text the viewer can search (an image and the files left to the system viewer cannot).
+    var hasSearchableText: Bool {
+        switch self {
+        case .markdown, .html, .diff, .text, .pdf: true
+        case .image, .other: false
+        }
+    }
+
     var symbol: String {
         switch self {
         case .image: "photo"
@@ -36,6 +46,7 @@ enum AssetKind {
         case .html: "globe"
         case .diff: "plusminus"
         case .text: "doc.text"
+        case .pdf: "doc.richtext.fill"
         case .other: "doc"
         }
     }

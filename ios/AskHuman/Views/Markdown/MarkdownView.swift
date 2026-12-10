@@ -7,6 +7,9 @@ struct MarkdownView: View {
     var baseFont: Font = .body
 
     @Environment(LinkPresenter.self) private var links
+    /// The search of the screen, which the text takes part in (see `Find/`).
+    @Environment(\.findSession) private var session
+    @State private var find = TextFind()
 
     var body: some View {
         // Isolate `.id(text)` inside a concrete container so MarkdownView never exposes an explicit
@@ -15,10 +18,20 @@ struct MarkdownView: View {
             MarkdownBlocks(blocks: MarkdownCache.blocks(for: text), baseFont: baseFont)
                 .id(text)
         }
+        .environment(\.textFind, session == nil ? nil : find)
         .modifier(WideBlockPresentation())
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in links.request(url) })
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { syncFind() }
+        .onChange(of: text) { syncFind() }
+        .onChange(of: session.map(ObjectIdentifier.init)) { syncFind() }
+        .onDisappear { find.leave() }
+    }
+
+    private func syncFind() {
+        find.setLeaves(session == nil ? [] : MarkdownBlock.findLeaves(of: MarkdownCache.blocks(for: text)))
+        find.join(session)
     }
 }
 
@@ -60,11 +73,13 @@ enum MarkdownCache {
 private struct MarkdownBlocks: View {
     let blocks: [MarkdownBlock]
     let baseFont: Font
+    /// Where the blocks are in the document (`MarkdownBlock.findLeaves`): what each leaf looks for to mark its hits.
+    var path: FindPath = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block, baseFont: baseFont)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                MarkdownBlockView(block: block, baseFont: baseFont, path: path + [index])
             }
         }
     }
@@ -73,34 +88,36 @@ private struct MarkdownBlocks: View {
 private struct MarkdownBlockView: View {
     let block: MarkdownBlock
     let baseFont: Font
+    /// The block's own place in the document.
+    let path: FindPath
 
     var body: some View {
         switch block {
         case .heading(let level, let text):
-            Text(text.withCodeBackground)
+            FindLeafText(text: text.withCodeBackground, path: path)
                 .font(Self.headingFont(level))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 2 ? 4 : 0)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Text(text.withCodeBackground)
+            FindLeafText(text: text.withCodeBackground, path: path)
                 .font(baseFont)
                 .fixedSize(horizontal: false, vertical: true)
         case .list(let ordered, let start, let items):
-            MarkdownList(ordered: ordered, start: start, items: items, baseFont: baseFont)
+            MarkdownList(ordered: ordered, start: start, items: items, baseFont: baseFont, path: path)
         case .quote(let blocks):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5).fill(Color(.tertiaryLabel)).frame(width: 3)
-                MarkdownBlocks(blocks: blocks, baseFont: baseFont)
+                MarkdownBlocks(blocks: blocks, baseFont: baseFont, path: path)
                     .foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
         case .code(let language, let text):
-            CodeBlock(language: language, text: text)
+            CodeBlock(language: language, text: text, path: path)
         case .table(let table):
-            MarkdownTableView(table: table)
+            MarkdownTableView(table: table, path: path)
         case .image(_, let alt):
-            ImagePlaceholder(alt: alt)
+            ImagePlaceholder(alt: alt, path: path)
         case .rule:
             Divider()
         }
@@ -121,6 +138,7 @@ private struct MarkdownList: View {
     let start: Int
     let items: [MarkdownListItem]
     let baseFont: Font
+    let path: FindPath
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -130,7 +148,7 @@ private struct MarkdownList: View {
                         .font(baseFont)
                         .foregroundStyle(.secondary)
                         .frame(minWidth: ordered ? 22 : 10, alignment: .trailing)
-                    MarkdownBlocks(blocks: item.blocks, baseFont: baseFont)
+                    MarkdownBlocks(blocks: item.blocks, baseFont: baseFont, path: path + [index])
                 }
             }
         }
@@ -140,17 +158,19 @@ private struct MarkdownList: View {
 private struct CodeBlock: View {
     let language: String?
     let text: String
+    let path: FindPath
     @Environment(\.expandMarkdownBlock) private var expand
     @State private var wrapped: Bool
 
-    init(language: String?, text: String) {
+    init(language: String?, text: String, path: FindPath) {
         self.language = language
         self.text = text
+        self.path = path
         _wrapped = State(initialValue: WideBlockHeuristic.shouldDefaultWrap(language: language, text: text))
     }
 
     private var code: some View {
-        Text(verbatim: text).font(.system(.footnote, design: .monospaced))
+        CodeText(text: text, path: path)
     }
 
     var body: some View {
@@ -178,6 +198,25 @@ private struct CodeBlock: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// The code of a block, in its monospaced font, with the hits of a search marked.
+private struct CodeText: View {
+    let text: String
+    let path: FindPath
+    @Environment(\.textFind) private var find
+
+    var body: some View {
+        Group {
+            if let find {
+                Text(AttributedString(text).marked(find.hits[path]))
+                    .background(FindProbe(find: find, path: path))
+            } else {
+                Text(verbatim: text)
+            }
+        }
+        .font(.system(.footnote, design: .monospaced))
     }
 }
 
@@ -254,6 +293,7 @@ private struct BlockCopyButton: View {
 
 private struct MarkdownTableView: View {
     let table: MarkdownTable
+    let path: FindPath
     @Environment(\.expandMarkdownBlock) private var expand
     @State private var card = false
     @State private var viewport: CGFloat = 0
@@ -264,17 +304,17 @@ private struct MarkdownTableView: View {
         if card {
             VStack(alignment: .leading, spacing: 6) {
                 controls
-                MarkdownTableCards(table: table)
+                MarkdownTableCards(table: table, path: path)
             }
         } else {
             ViewThatFits(in: .horizontal) {
                 FittingTableWidth {
                     MarkdownTableGrid(table: table).hidden()
-                    MarkdownTableGrid(table: table, uncapped: true)
+                    MarkdownTableGrid(table: table, uncapped: true, path: path)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     controls
-                    ScrollView(.horizontal) { MarkdownTableGrid(table: table, viewport: viewport) }
+                    ScrollView(.horizontal) { MarkdownTableGrid(table: table, viewport: viewport, path: path) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
                 }
             }
@@ -317,29 +357,45 @@ private struct FittingTableWidth: Layout {
     }
 }
 
+/// The text of a table cell, with its hits marked when the cell takes part in a search.
+private struct FindCellText: View {
+    let text: AttributedString
+    let path: FindPath?
+
+    var body: some View {
+        if let path {
+            FindLeafText(text: text, path: path)
+        } else {
+            Text(text)
+        }
+    }
+}
+
 struct MarkdownTableGrid: View {
     let table: MarkdownTable
     var viewport: CGFloat = 0
     var uncapped = false
+    /// Where the table is in the document, when its cells take part in a search (a copy that is only measured has none).
+    var path: FindPath?
 
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            row(table.header, header: true)
+            row(table.header, header: true, number: 0)
             ForEach(table.rows.indices, id: \.self) { index in
                 Divider().gridCellUnsizedAxes(.horizontal)
-                row(table.rows[index], header: false)
+                row(table.rows[index], header: false, number: 1 + index)
             }
         }
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(.separator), lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func row(_ cells: [AttributedString], header: Bool) -> some View {
+    private func row(_ cells: [AttributedString], header: Bool, number: Int) -> some View {
         GridRow(alignment: .top) {
             ForEach(cells.indices, id: \.self) { column in
                 let align = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
                 let position: Alignment = align == .leading ? .topLeading : align == .center ? .top : .topTrailing
-                let cell = Text(cells[column].withCodeBackground)
+                let cell = FindCellText(text: cells[column].withCodeBackground, path: path.map { $0 + [number, column] })
                     .font(header ? .subheadline.weight(.semibold) : .subheadline)
                     .multilineTextAlignment(align == .leading ? .leading : align == .center ? .center : .trailing)
                     .fixedSize(horizontal: false, vertical: true)
@@ -364,6 +420,8 @@ struct MarkdownTableGrid: View {
 
 struct MarkdownTableCards: View {
     let table: MarkdownTable
+    /// Where the table is in the document, when its cells take part in a search.
+    var path: FindPath?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -372,9 +430,9 @@ struct MarkdownTableCards: View {
                     ForEach(table.rows[index].indices, id: \.self) { column in
                         GridRow(alignment: .top) {
                             if table.header.indices.contains(column) {
-                                Text(table.header[column]).foregroundStyle(.secondary)
+                                FindCellText(text: table.header[column], path: path.map { $0 + [0, column] }).foregroundStyle(.secondary)
                             }
-                            Text(table.rows[index][column].withCodeBackground)
+                            FindCellText(text: table.rows[index][column].withCodeBackground, path: path.map { $0 + [1 + index, column] })
                         }
                     }
                 }
@@ -390,11 +448,12 @@ struct MarkdownTableCards: View {
 /// Pictures in the text are not fetched yet; the alt text stands in for them.
 private struct ImagePlaceholder: View {
     let alt: String
+    let path: FindPath
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "photo").foregroundStyle(.secondary)
-            Text(alt.isEmpty ? String(localized: "Image") : alt)
+            FindLeafText(text: AttributedString(alt.isEmpty ? String(localized: "Image") : alt), path: path)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
