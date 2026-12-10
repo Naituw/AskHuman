@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { htmlSandboxRegister, htmlSandboxRelease, openPath } from "../lib/ipc";
@@ -19,6 +19,7 @@ import {
   parseSandboxMessage,
   registerSandboxUrl,
 } from "../lib/htmlSandbox";
+import { parseFindSandboxMessage, type HtmlFindKey, type HtmlFindResult } from "../lib/htmlFind";
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +27,8 @@ const props = withDefaults(
     mode?: "inline" | "panel";
     title?: string;
     enableAnnotator?: boolean;
+    /** Let the host search inside the frame; panel previews do, inline cards do not. */
+    enableFind?: boolean;
     tool?: HtmlAnnotationTool;
     readonly?: boolean;
     entries?: SandboxRenderEntry[];
@@ -35,6 +38,7 @@ const props = withDefaults(
   {
     mode: "panel",
     enableAnnotator: false,
+    enableFind: undefined,
     tool: "browse",
     readonly: false,
     entries: () => [],
@@ -46,12 +50,15 @@ const props = withDefaults(
 const emit = defineEmits<{
   heightChange: [height: number];
   annotatorEvent: [event: HtmlSandboxAnnotatorMessage];
+  /** A find shortcut typed inside the frame, where the host document cannot see it. */
+  findKey: [key: HtmlFindKey];
 }>();
 
 const { t } = useI18n();
 const frame = ref<HTMLIFrameElement | null>(null);
 const documentUrl = ref("");
 const inlineHeight = ref(HTML_INLINE_DEFAULT_HEIGHT);
+const findEnabled = computed(() => props.enableFind ?? props.mode === "panel");
 
 let activeNonce = "";
 let activeToken: string | null = null;
@@ -89,7 +96,96 @@ function focusAnnotation(id: string) {
   postToFrame({ type: "ah-html-focus-annotation", id });
 }
 
-defineExpose({ focusAnnotation });
+// ===== In-page find (the document searches itself; see lib/htmlFind.ts) =====
+interface FindRequest {
+  seq: number;
+  message: Record<string, unknown>;
+  resolve: (result: HtmlFindResult | null) => void;
+}
+interface FindQuery {
+  query: string;
+  caseSensitive: boolean;
+  current: number;
+}
+
+let findReady = false;
+let findSeq = 0;
+// The one request awaiting an answer: a newer one supersedes it, and it is (re)sent once the document is ready.
+let findRequest: FindRequest | null = null;
+// The search the document should show; replayed quietly after a reload so highlights survive a theme switch.
+let lastFind: FindQuery | null = null;
+let replaySeq = -1;
+let selectedText = "";
+
+function postFind(message: Record<string, unknown>) {
+  const win = frame.value?.contentWindow;
+  if (!win || !activeNonce) return;
+  win.postMessage({ ...message, nonce: activeNonce }, "*");
+}
+
+function settleFind(result: HtmlFindResult | null) {
+  const request = findRequest;
+  findRequest = null;
+  request?.resolve(result);
+}
+
+function requestFind(message: Record<string, unknown>): Promise<HtmlFindResult | null> {
+  settleFind(null);
+  const seq = ++findSeq;
+  return new Promise((resolve) => {
+    findRequest = { seq, message: { ...message, seq }, resolve };
+    if (findReady) postFind(findRequest.message);
+  });
+}
+
+function replayFind(query: FindQuery) {
+  replaySeq = ++findSeq;
+  postFind({ type: "ah-html-find", seq: replaySeq, ...query, navigate: false });
+}
+
+function find(query: string, caseSensitive: boolean, navigate: boolean, current: number) {
+  if (!findEnabled.value) return Promise.resolve(null);
+  lastFind = { query, caseSensitive, current };
+  return requestFind({ type: "ah-html-find", query, caseSensitive, navigate, current });
+}
+
+function findGo(delta: number) {
+  if (!findEnabled.value || !lastFind) return Promise.resolve(null);
+  return requestFind({ type: "ah-html-find-go", delta });
+}
+
+function findClear() {
+  lastFind = null;
+  settleFind(null);
+  if (findReady) postFind({ type: "ah-html-find-clear" });
+}
+
+function onFindReady() {
+  findReady = true;
+  const pending = findRequest;
+  // A reloaded document starts without matches: restore them before a pending step through them.
+  if (lastFind && pending?.message.type !== "ah-html-find") replayFind(lastFind);
+  if (pending) postFind(pending.message);
+}
+
+function onFindResult(seq: number, result: HtmlFindResult) {
+  if (findRequest?.seq === seq) {
+    if (lastFind) lastFind.current = result.current;
+    settleFind(result);
+  } else if (seq === replaySeq && lastFind) {
+    lastFind.current = result.current;
+  }
+}
+
+function findSelection() {
+  return selectedText;
+}
+
+function focusFrame() {
+  frame.value?.focus();
+}
+
+defineExpose({ focusAnnotation, find, findGo, findClear, findSelection, focusFrame });
 
 function releaseCurrentToken() {
   if (activeToken) {
@@ -103,6 +199,8 @@ async function rebuildDocument() {
   const seq = ++loadSeq;
   releaseCurrentToken();
   annotatorReady = false;
+  findReady = false;
+  selectedText = "";
   const nonce = createSandboxNonce();
   activeNonce = nonce;
   if (props.mode === "inline") {
@@ -114,6 +212,7 @@ async function rebuildDocument() {
     nonce,
     measureHeight: props.mode === "inline",
     enableAnnotator: props.enableAnnotator,
+    enableFind: findEnabled.value,
   });
   const { url, token } = await registerSandboxUrl(html, htmlSandboxRegister, convertFileSrc);
   if (disposed || seq !== loadSeq) {
@@ -145,6 +244,14 @@ function onWindowMessage(event: MessageEvent) {
     }
     return;
   }
+  const found = findEnabled.value ? parseFindSandboxMessage(event.data, activeNonce) : null;
+  if (found) {
+    if (found.type === "findReady") onFindReady();
+    else if (found.type === "findResult") onFindResult(found.seq, { total: found.total, current: found.current });
+    else if (found.type === "findSelection") selectedText = found.text;
+    else emit("findKey", found.key);
+    return;
+  }
   if (!props.enableAnnotator) return;
   const annotatorEvent = parseAnnotatorSandboxMessage(event.data, activeNonce);
   if (!annotatorEvent) return;
@@ -157,7 +264,7 @@ function onWindowMessage(event: MessageEvent) {
 }
 
 watch(
-  [() => props.source, () => props.mode, () => props.enableAnnotator, effectiveColorScheme],
+  [() => props.source, () => props.mode, () => props.enableAnnotator, findEnabled, effectiveColorScheme],
   () => {
     void rebuildDocument();
   },
@@ -184,6 +291,7 @@ onBeforeUnmount(() => {
   disposed = true;
   loadSeq += 1;
   window.removeEventListener("message", onWindowMessage);
+  settleFind(null);
   releaseCurrentToken();
 });
 </script>

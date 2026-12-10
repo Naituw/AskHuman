@@ -10,9 +10,12 @@
  *   prototypes/charts while network access and external resources remain blocked.
  * - Bridges only height measurements (inline mode) and trusted `http(s):`/`mailto:` anchor clicks
  *   using a per-render random nonce captured in a private closure before author scripts run.
+ * - Panel documents also carry the find runtime (`htmlFindScript.js`): it searches inside the frame and the
+ *   host only exchanges nonce-tagged queries, counts and shortcut keys with it (see `htmlFind.ts`).
  */
 
 import { buildAnnotatorBootstrap } from "./htmlAnnotations";
+import { buildFindBootstrap } from "./htmlFind";
 
 export const HTML_PREVIEW_MAX_BYTES = 256 * 1024;
 export const HTML_PREVIEW_MAX_AUTO_BLOCKS = 4;
@@ -36,6 +39,8 @@ export interface SandboxBuildOptions {
   nonce: string;
   measureHeight: boolean;
   enableAnnotator?: boolean;
+  /** Inject the in-page find runtime (panel previews); inline cards never search inside. */
+  enableFind?: boolean;
 }
 
 export type ParsedSandboxMessage =
@@ -179,7 +184,10 @@ function headInjection(options: SandboxBuildOptions): string {
   const annotator = options.enableAnnotator
     ? `\n<script data-ah-sandbox-annotator>${buildAnnotatorBootstrap(options.nonce)}</script>`
     : "";
-  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}\n${themeStyle}\n${bridge}${annotator}`;
+  const find = options.enableFind
+    ? `\n<script data-ah-sandbox-find>${buildFindBootstrap(options.nonce, options.theme)}</script>`
+    : "";
+  return `${charsetMeta}\n${cspMeta}\n${referrerMeta}\n${viewportMeta}\n${schemeMeta}\n${themeStyle}\n${bridge}${annotator}${find}`;
 }
 
 /**
