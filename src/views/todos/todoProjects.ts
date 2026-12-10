@@ -82,7 +82,7 @@ export interface SidebarModel {
 export interface SidebarOptions {
   /** `todo_sync_projects`; empty or absent = local mode. */
   sync?: ReadonlyArray<TodoSyncProject> | null;
-  /** The "No todos yet" section is unfolded. */
+  /** The "Projects without todos" section is unfolded. */
   emptyOpen?: boolean;
 }
 
@@ -311,7 +311,7 @@ export function buildSidebarModel(
 
 /**
  * iCloud mode: one row per repository. Projects with pending or finished todos go in "iCloud
- * projects" or the local-only section. The rest are folded into "No todos yet".
+ * projects" or the local-only section. The rest are folded into "Projects without todos".
  */
 function buildSyncedSidebarModel(
   projects: ReadonlyArray<TodoProjectInfo>,

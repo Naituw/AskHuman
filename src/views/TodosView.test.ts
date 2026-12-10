@@ -476,7 +476,7 @@ describe("TodosView sidebar", () => {
     const wrapper = await open();
     await wrapper.get(`[data-key="${ALL_KEY}"]`).trigger("click");
     await flushPromises();
-    expect(wrapper.get(".empty-title").text()).toBe("还没有待办");
+    expect(wrapper.get(".empty-title").text()).toBe("暂无待办");
     wrapper.unmount();
   });
 
@@ -760,7 +760,7 @@ describe("TodosView iCloud projects", () => {
     ]);
     const keys = wrapper.findAll("[role=option]").map((o) => o.attributes("data-key"));
     expect(keys).toEqual([ALL_KEY, APP_WT, DOTS_KEY, NOTES]);
-    expect(wrapper.get(".td-side-fold").text()).toContain("还没有待办的项目（1）");
+    expect(wrapper.get(".td-side-fold").text()).toContain("暂无待办的项目（1）");
     // The first project is selected by the row's key; the header speaks of the repository.
     expect(wrapper.get(".td-project").text()).toBe("app");
     expect(wrapper.get(".td-path").text()).toBe(APP);

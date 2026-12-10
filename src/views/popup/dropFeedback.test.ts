@@ -77,7 +77,7 @@ describe("what a drop came to, as the log tells it", () => {
 
 describe("a drop that was turned away", () => {
   it.each([
-    ["no_paths", "No files received", "没有收到文件"],
+    ["no_paths", "No files received", "未收到文件"],
     ["on_preview", "The attachment preview does not take files", "右侧预览区不接收文件"],
     ["busy", "The window is busy", "窗口正忙"],
   ] as const)("is told as a warning: %s", (reason, english, chinese) => {
@@ -135,8 +135,8 @@ describe("a drop that was handed to a request", () => {
       expect(text).toBe("No permission to read “shot.png”. macOS restricts access to Desktop: open System Settings → Privacy & Security → Files & Folders, "
         + "allow AskHuman (or the terminal or editor that started it) to access Desktop, then drop again");
       expect(describeResult(refused, words("en", true), lone)!.level).toBe("warn");
-      expect(describeResult(refused, words("zh", true), lone)!.text).toBe("没有权限读取「shot.png」。macOS 限制了对「桌面」的访问：到 系统设置 → 隐私与安全性 → 文件和文件夹，"
-        + "允许 AskHuman（或启动它的终端 / 编辑器）访问「桌面」，再拖一次");
+      expect(describeResult(refused, words("zh", true), lone)!.text).toBe("没有权限读取「shot.png」。macOS 限制了对「桌面」的访问：请前往「系统设置 → 隐私与安全性 → 文件和文件夹」，"
+        + "允许 AskHuman（或启动它的终端 / 编辑器）访问「桌面」，然后重新拖入");
     });
 
     it.each([
@@ -183,7 +183,7 @@ describe("a drop that was handed to a request", () => {
     it("counts what was added and what was not when only some could be read", () => {
       const some = result({ requested: 3, files: 1, images: 1, failures: [failure("not_found", "downloads", "gone.png")] });
       expect(describeResult(some, words(), several)).toEqual({ level: "warn", text: "Added 2 files, 1 could not be read (file not found)" });
-      expect(describeResult(some, words("zh"), several)!.text).toBe("已添加 2 个文件，另有 1 个没能读取（找不到文件）");
+      expect(describeResult(some, words("zh"), several)!.text).toBe("已添加 2 个文件，另有 1 个未能读取（找不到文件）");
       const one = result({ requested: 2, files: 1, failures: [failure("not_found")] });
       expect(describeResult(one, words(), lone)!.text).toBe("Added 1 file, 1 could not be read (file not found)");
     });

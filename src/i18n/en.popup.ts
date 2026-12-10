@@ -208,7 +208,7 @@ export default {
       loadingSnapshot: "Reading the local file snapshot…",
       status: {
         payload_only:
-          "The original file could not be read. This diff comes only from the agent payload and may be inaccurate.",
+          "The original file could not be read. This diff comes only from the Agent payload and may be inaccurate.",
         snapshot_ready: "Combined with a local file snapshot",
         new_file: "New file (the path does not currently exist)",
         protected_path:
@@ -303,7 +303,7 @@ export default {
     },
     confirmClose: {
       title: "Close and deny this permission request?",
-      desc: "Closing is an explicit denial. The agent will receive a deny decision.",
+      desc: "Closing is an explicit denial. The Agent will receive a deny decision.",
       descWithReason:
         "Closing is an explicit denial. Your current reason will be sent with the deny decision.",
       keep: "Return to request",
@@ -464,9 +464,9 @@ export default {
         "This device does not support speech recognition for the selected language ({locale})",
       noAudioFormat: "Unable to get a compatible audio format",
       noMonoFormat: "Unable to create a mono audio format",
-      localeUnresolved: "Recognition language not resolved",
+      localeUnresolved: "Could not determine the recognition language",
       authDenied: "Microphone or speech recognition not authorized",
-      bridgeNotReady: "Speech bridge not ready",
+      bridgeNotReady: "Voice input is not ready",
       startFailed: "Failed to start voice input",
       generic: "Speech recognition error: {message}",
     },
@@ -524,16 +524,16 @@ export default {
   agents: {
     title: "Agents",
     loading: "Loading…",
-    empty: "No agents tracked yet",
+    empty: "No Agents tracked yet",
     emptyHint:
-      "Only integrated agents with lifecycle tracking enabled appear here once they start.",
+      "Only integrated Agents with lifecycle tracking enabled appear here once they start.",
     untitled: "(untitled)",
     unknownProject: "Unknown project",
     focusTerminal: "Focus terminal",
     rexRemoteControlRequired:
       "Could not switch to the exact Rex tab: turn on Remote Control in Rex Settings → General.",
     markIdle: "Mark idle",
-    markIdleConfirm: "Mark this agent as idle?",
+    markIdleConfirm: "Mark this Agent as idle?",
     confirmOk: "Mark idle",
     confirmCancel: "Cancel",
     sendMessage: "Send message",

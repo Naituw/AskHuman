@@ -177,7 +177,7 @@ describe("a card that comes up with an abandoned ask's draft", () => {
   it("speaks the language of the interface", async () => {
     claim = async () => draft([answer({ userInput: "text" })], { missingImages: 2 });
     const { wrapper } = await mountRequest({ locale: "zh" });
-    expect(notice(wrapper).text()).toBe("已载入上次未提交的内容；有 2 张图片的文件已被清理，没能带出");
+    expect(notice(wrapper).text()).toBe("已载入上次未提交的内容；有 2 张图片因文件已被清理而无法载入");
   });
 
   it("lets the line be dismissed and keeps what was loaded", async () => {
