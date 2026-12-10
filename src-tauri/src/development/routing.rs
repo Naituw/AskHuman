@@ -432,15 +432,18 @@ fn home_conflict(target: &Target, external: &Path) -> String {
         TargetKind::Dev => "the Dev instance",
         TargetKind::Isolated => "the isolated instance",
     };
+    // The first way out is the default, because the variable is far more often a leftover than a
+    // choice; selecting the sandbox explicitly is the exception and comes second.
     format!(
         concat!(
-            "ASKHUMAN_HOME={external} is set, but this command selects {selected} at {home}, ",
-            "and ASKHUMAN_HOME does not select an instance by itself.",
-            "\n  - To use {selected}, remove the stale variable: ",
-            "`unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN` ",
-            "(one command: `env -u ASKHUMAN_HOME -u ASKHUMAN_NO_KEYCHAIN AskHuman ...`; ",
-            "PowerShell: `Remove-Item Env:ASKHUMAN_HOME`).",
-            "\n  - To use the sandbox at {external}, select it explicitly: ",
+            "the command was not run. ASKHUMAN_HOME={external} is set, but this command selects ",
+            "{selected} at {home}, and ASKHUMAN_HOME does not select an instance by itself.",
+            "\nUnless the human asked you to work in the sandbox at {external}, the variable is a ",
+            "leftover from an earlier session. Remove it and run the same command again:",
+            "\n  unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN",
+            "\n  (one command: `env -u ASKHUMAN_HOME -u ASKHUMAN_NO_KEYCHAIN AskHuman ...`; ",
+            "PowerShell: `Remove-Item Env:ASKHUMAN_HOME`)",
+            "\nOnly if you were told to use that sandbox, select it explicitly instead: ",
             "`AskHuman --instance isolated --home {external} ...`.",
         ),
         external = external.display(),
@@ -1186,6 +1189,20 @@ mod tests {
         assert!(message.contains("unset ASKHUMAN_HOME"), "{message}");
         assert!(
             message.contains("--instance isolated --home /tmp/sandbox"),
+            "{message}"
+        );
+        // Removing the leftover is the default way out and comes first; the sandbox is the exception.
+        assert!(
+            message.find("unset ASKHUMAN_HOME").unwrap()
+                < message.find("--instance isolated").unwrap(),
+            "{message}"
+        );
+        assert!(
+            message.contains("leftover from an earlier session"),
+            "{message}"
+        );
+        assert!(
+            message.contains("does not select an instance by itself"),
             "{message}"
         );
         // A sandbox accepts the variable only when it names that same directory.
