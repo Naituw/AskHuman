@@ -9,6 +9,7 @@ pub mod popup_focus;
 pub mod popup_inbox;
 pub mod recovery;
 mod remote_entry;
+mod remote_history;
 pub mod request;
 pub mod restart_guard;
 pub mod spawn;

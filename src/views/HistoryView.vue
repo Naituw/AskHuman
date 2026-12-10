@@ -29,6 +29,8 @@ import {
   historySessionOf,
   historySessionToken,
   matchesHistorySession,
+  remoteOf,
+  replyIsElsewhere,
   shortSessionId,
   workspaceNameOf,
 } from "../lib/history";
@@ -161,7 +163,24 @@ function haystackOf(e: HistoryEntry): string {
   if (sessionTitles.value[token]) parts.push(sessionTitles.value[token]);
   if (e.source) parts.push(e.source);
   parts.push(e.channel, channelName(e.channel));
+  // A request another Mac asked is found by that Mac's name, by how it ended and by who answered it.
+  const remote = remoteOf(e);
+  if (remote) {
+    parts.push(remote.hostName, t(`history.remote.outcome.${remote.outcome}`));
+    if (remote.by) parts.push(remote.by);
+  }
   return parts.join("\n").toLowerCase();
+}
+
+/** What the first badge of a row says: the channel that answered, or, for a request another Mac asked, how it ended. */
+function badgeTextOf(e: HistoryEntry): string {
+  const remote = remoteOf(e);
+  return remote ? t(`history.remote.outcome.${remote.outcome}`) : channelName(e.channel);
+}
+
+/** The colour of that badge: a reply from elsewhere is neither one of this Mac's nor a cancellation. */
+function badgeToneOf(e: HistoryEntry): string {
+  return replyIsElsewhere(e) ? "elsewhere" : e.action;
 }
 
 const projectEntries = computed(() =>
@@ -1105,7 +1124,15 @@ onBeforeUnmount(() => {
             />
             <div class="entry-body">
               <div class="entry-top">
-                <span class="badge" :class="e.action">{{ channelName(e.channel) }}</span>
+                <span class="badge" :class="badgeToneOf(e)">{{ badgeTextOf(e) }}</span>
+                <span
+                  v-if="e.remote"
+                  class="host-badge"
+                  :title="t('history.remote.fromTitle', { host: e.remote.hostName })"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+                  <span class="host-name">{{ e.remote.hostName }}</span>
+                </span>
                 <span v-if="agentLabelOf(e) && !hasAgentBadge(agentKindOf(e))" class="agent-badge">{{ agentLabelOf(e) }}</span>
                 <span v-if="e.async" class="note-badge" :data-away-report="e.awayReport || undefined">
                   <svg v-if="e.awayReport" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
@@ -1682,9 +1709,13 @@ onBeforeUnmount(() => {
   margin-bottom: 4px;
 }
 .entry-top:has(> .note-badge[data-away-report]) { flex-wrap: wrap; }
+/* The ending badge and the Mac that asked are long together; let the row wrap before a label breaks. */
+.entry-top:has(> .host-badge) { flex-wrap: wrap; row-gap: 4px; }
 .badge {
   display: inline-flex;
   align-items: center;
+  flex: none;
+  white-space: nowrap;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 10px;
@@ -1695,6 +1726,34 @@ onBeforeUnmount(() => {
 .badge.cancel {
   background: color-mix(in srgb, #ff453a 16%, transparent);
   color: #ff453a;
+}
+.badge.elsewhere {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+}
+/* The Mac that asked a request this Mac only received. */
+.host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 112px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+}
+.host-badge svg {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+}
+.host-badge .host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .agent-badge {
   display: inline-flex;

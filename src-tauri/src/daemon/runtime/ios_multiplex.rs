@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, HashMap as Map, VecDeque};
 use tokio::sync::broadcast;
 
 const MAX_WITHDRAWN_SUBMISSIONS: usize = 256;
+/// How many accepted answers wait for their request to be reported ended. One only stays when that report
+/// never comes, which a request that was won here and then unpaired is.
+const MAX_ACCEPTED_ANSWERS: usize = 64;
 
 pub(super) async fn transcript_page(
     state: Option<&ServerState>,
@@ -133,6 +136,9 @@ struct BridgeState {
     /// Recently withdrawn/timed-out submission keys (`"{host}/{client_msg_id}"`) so an in-flight
     /// IPC retry from `popup_recovery` cannot re-enqueue a submission that already timed out.
     withdrawn_submissions: VecDeque<String>,
+    /// The answers an origin accepted from this Mac, by `(host, origin request id)`, oldest first. The history
+    /// entry of the request they won is made from them when the origin reports it ended.
+    accepted: VecDeque<((String, String), wire::AnswerSubmit)>,
     bodies: Map<PopupRef, u64>,
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
@@ -161,6 +167,42 @@ impl BridgeState {
         self.withdrawn_submissions
             .iter()
             .any(|existing| existing == key)
+    }
+
+    /// Keeps the answer an origin accepted. Only an answer is: a confirmation is no ask, and no history is
+    /// made of it.
+    fn keep_accepted(&mut self, host: &str, request_id: &str, op: Option<DesktopOp>) {
+        let Some(DesktopOp::PopupAnswer { submission, .. }) = op else {
+            return;
+        };
+        if self.accepted.len() >= MAX_ACCEPTED_ANSWERS {
+            self.accepted.pop_front();
+        }
+        self.accepted
+            .push_back(((host.to_owned(), request_id.to_owned()), submission));
+    }
+
+    /// The answer this Mac sent for a request that has ended: the one its origin accepted or, when the report
+    /// that the request ended came before the origin's reply to the answer, the one still waiting for that reply.
+    /// Takes the answers of the request out of both places.
+    fn take_sent(&mut self, host: &str, request_id: &str) -> Option<wire::AnswerSubmit> {
+        let accepted = self
+            .accepted
+            .iter()
+            .rposition(|((h, id), _)| h == host && id == request_id)
+            .and_then(|index| self.accepted.remove(index))
+            .map(|(_, submission)| submission);
+        let mut waiting = None;
+        self.pending.retain(|_, op| {
+            let ours = op
+                .request()
+                .is_some_and(|r| r.target_host == host && r.origin_request_id == request_id);
+            if let (true, DesktopOp::PopupAnswer { submission, .. }) = (ours, &*op) {
+                waiting = Some(submission.clone());
+            }
+            !ours
+        });
+        accepted.or(waiting)
     }
 }
 
@@ -365,20 +407,19 @@ impl RemoteBridge {
     }
 
     pub(super) fn resolved(state: &Arc<ServerState>, host: &str, outcome: &wire::ResolvedOutcome) {
-        let retained = {
+        let (retained, sent) = {
             let mut inner = state.remote.inner.lock().unwrap();
-            inner.pending.retain(|_, op| {
-                op.request()
-                    .is_none_or(|r| r.target_host != host || r.origin_request_id != outcome.id)
-            });
-            inner.retained.remove(&(host.into(), outcome.id.clone()))
+            let sent = inner.take_sent(host, &outcome.id);
+            (
+                inner.retained.remove(&(host.into(), outcome.id.clone())),
+                sent,
+            )
         };
-        if let Some(request) = state
-            .registry
-            .remove_mirror(host, &outcome.id)
-            .map(|e| e.request.clone())
-            .or(retained)
-        {
+        let mirror = state.registry.remove_mirror(host, &outcome.id);
+        if let Some(entry) = &mirror {
+            Self::keep_history(state, entry, outcome, sent.as_ref());
+        }
+        if let Some(request) = mirror.map(|e| e.request.clone()).or(retained) {
             let keep_draft = matches!(
                 outcome.cancel_reason.as_deref(),
                 Some("caller_disconnected")
@@ -396,6 +437,26 @@ impl RemoteBridge {
             );
             state.popup_inbox.lock().unwrap().remove(&request.ui_key);
             subs::broadcast_tray_state(state);
+        }
+    }
+
+    /// Records a request another Mac asked in the history of this one, so the History window lists it beside the
+    /// replies to this Mac's own. Only a request that was put in front of the user is, and only while the history
+    /// is on.
+    fn keep_history(
+        state: &ServerState,
+        entry: &RemoteEntry,
+        outcome: &wire::ResolvedOutcome,
+        sent: Option<&wire::AnswerSubmit>,
+    ) {
+        let limit = state.config_snapshot().general.history_limit;
+        if limit == 0 || !entry.shown.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(kept) =
+            crate::daemon::remote_history::entry(entry, outcome, sent, crate::history::now_ms())
+        {
+            crate::history::record(kept, limit);
         }
     }
 
@@ -560,7 +621,10 @@ impl RemoteBridge {
                     status,
                     "accepted" | "lost" | "expired" | "invalid" | "unresolved"
                 ) {
-                    inner.pending.remove(&key);
+                    let sent = inner.pending.remove(&key);
+                    if status == "accepted" {
+                        inner.keep_accepted(&host, &request.origin_request_id, sent);
+                    }
                     inner.mark_withdrawn(key);
                 }
                 DesktopEvent::PopupSubmissionAck {
@@ -866,6 +930,7 @@ impl RemoteBridge {
         }
         let mut inner = state.remote.inner.lock().unwrap();
         inner.pending.clear();
+        inner.accepted.clear();
         inner.retained.clear();
     }
     pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
@@ -875,6 +940,7 @@ impl RemoteBridge {
             inner
                 .pending
                 .retain(|_, op| op.request().is_none_or(|r| r.target_host != host));
+            inner.accepted.retain(|((h, _), _)| h != host);
         }
         for id in state.remote.held_ids(&state.registry, host) {
             Self::resolved(

@@ -211,6 +211,7 @@ fn auto_reply_history_entry(
         r#async: task.r#async,
         away_report: false,
         note_reply: None,
+        remote: None,
     }
 }
 

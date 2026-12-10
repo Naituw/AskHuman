@@ -943,6 +943,23 @@ export interface HistoryEntry {
   awayReport?: boolean;
   /** What the user wrote back to a note, with the route it took; absent when the note was only received. */
   noteReply?: NoteReply | null;
+  /** Set when another Mac asked this request and this one only received it (Mac Multiplex); absent on this Mac's own. */
+  remote?: RemoteHistory | null;
+}
+
+/** How a request another Mac asked ended, as this Mac learned it. */
+export type RemoteOutcome = "answered" | "answeredElsewhere" | "cancelled" | "expired" | "ended";
+
+/**
+ * The marks of a request another Mac asked (backend `history::RemoteRecord`). Only this Mac's own answer is kept in
+ * `answers`: a reply another device sent never reached this Mac.
+ */
+export interface RemoteHistory {
+  hostId: string;
+  hostName: string;
+  outcome: RemoteOutcome;
+  /** The device that answered instead of this Mac, when the asking Mac named it. */
+  by?: string | null;
 }
 
 /** How a reply to a note reached its Agent: queued behind the work in progress, or by starting a new turn. */

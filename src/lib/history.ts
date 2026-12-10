@@ -7,6 +7,7 @@ import type {
   HistorySessionGroup,
   HistorySessionRef,
   NoteReply,
+  RemoteHistory,
 } from "./types";
 
 /** Default caller source name (backend `models::DEFAULT_SOURCE_NAME`). */
@@ -50,6 +51,19 @@ export function customSourceOf(e: HistoryEntry, agentLabel: string): string {
   if (!s || s === DEFAULT_SOURCE_NAME) return "";
   if (agentLabel && s.toLowerCase() === agentLabel.trim().toLowerCase()) return "";
   return s;
+}
+
+/** The marks of a request another Mac asked, or null for an entry of this Mac's own. */
+export function remoteOf(e: HistoryEntry): RemoteHistory | null {
+  return e.remote ?? null;
+}
+
+/**
+ * Whether the reply to a remote request is a text the window cannot show: another device sent it and this Mac never
+ * received a copy. Other endings have no reply at all, and an answer this Mac sent is kept in the entry.
+ */
+export function replyIsElsewhere(e: HistoryEntry): boolean {
+  return remoteOf(e)?.outcome === "answeredElsewhere";
 }
 
 /** The reply the user wrote to a note, or null for an ordinary entry and for a note that was only received. */

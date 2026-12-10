@@ -7,6 +7,7 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 - CLI `stdout` is strictly structured result blocks; all diagnostics go to `stderr`.
 - Coordinator accepts only the first terminal answer per request, cancels all other channels, and records history at that single convergence point.
 - Daemon `Status`, tray, and shutdown must never block waiting on IM/iOS channel connection slots.
+- A request another Mac asked (Mac Multiplex) is recorded in the receiving Mac's history when it ends and only if its popup was shown (`daemon/remote_history.rs`, hooked in `Bridge::resolved`). Such entries carry `remote`; every lookup that means "what this Mac's Agents received" (`show_last`, session history for the phone, `has_agent_origin`) must skip them through `history::is_own`.
 
 ## Keychain & state boundaries
 - Non-secret paths (language, theme, read-only status/list/help commands, window creation) MUST call `AppConfig::load_without_secrets()` — never `AppConfig::load()`, which touches macOS Keychain.

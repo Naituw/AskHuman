@@ -994,6 +994,7 @@ fn try_whats_next_auto(project: &str, message: &crate::models::MessagePrompt, la
                 r#async: false,
                 away_report: false,
                 note_reply: None,
+                remote: None,
             },
             limit,
         );

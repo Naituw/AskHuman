@@ -744,3 +744,160 @@ async fn remote_submission_timeout_withdraws_outbox_emits_timeout_and_blocks_sta
         .unwrap();
     assert!(peer.gateway.has_pending_outbound());
 }
+
+// ------------------------------------------------------------------ remote requests in the history
+
+/// A remote request that was put in front of the user, the only kind that leaves a history entry.
+fn shown_mirror(
+    state: &Arc<ServerState>,
+    peer: &str,
+    id: &str,
+) -> Arc<crate::daemon::request::RemoteEntry> {
+    let entry = open_mirror(state, peer, id);
+    entry.shown.store(true, Ordering::SeqCst);
+    entry
+}
+
+fn ended(id: &str, how: &str, won: bool, by: Option<&str>) -> wire::ResolvedOutcome {
+    wire::ResolvedOutcome {
+        this_desktop_won: Some(won),
+        id: id.into(),
+        how: how.into(),
+        by: by.map(str::to_owned),
+        cancel_reason: None,
+        resolved_at_ms: now_ms() as i64,
+    }
+}
+
+/// Runs in a child process with a home of its own: these tests write the history file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_request_the_user_was_shown_is_kept_when_another_device_answers() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        testutil::run_in_child(
+            module_path!(),
+            "a_remote_request_the_user_was_shown_is_kept_when_another_device_answers",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    state.config.lock().unwrap().general.history_limit = 50;
+    let h = host(&state);
+    shown_mirror(&state, "a", "r1");
+    let outcome = ended("r1", "answeredElsewhere", false, Some("iPhone 15"));
+    h.on_remote_resolved("a", &outcome);
+
+    let kept = crate::history::entry_by_id("mac:a:r1").expect("the request is in the history");
+    assert_eq!(kept.project, "mac:a:/tmp/proj");
+    assert_eq!(kept.agent_kind.as_deref(), Some("claude"));
+    assert_eq!(kept.agent_session_id.as_deref(), Some("shared"));
+    assert_eq!(kept.message.text, "Pick a deployment strategy");
+    assert_eq!(kept.questions.len(), 2);
+    let remote = kept.remote.expect("it is marked as another Mac's");
+    assert_eq!(remote.host_id, "a");
+    assert_eq!(
+        remote.outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(remote.by.as_deref(), Some("iPhone 15"));
+
+    // Hearing the same outcome again, as a reconnecting origin replays it, adds nothing.
+    h.on_remote_resolved("a", &outcome);
+    assert_eq!(crate::history::count(), 1);
+    // No Agent of this Mac got a reply to it.
+    assert_eq!(
+        crate::history::recent_sends_for_session("claude", "shared", 5).total,
+        0
+    );
+    assert!(!crate::history::has_agent_origin());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_request_this_mac_won_is_kept_with_the_answer_it_sent() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        testutil::run_in_child(
+            module_path!(),
+            "a_remote_request_this_mac_won_is_kept_with_the_answer_it_sent",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    state.config.lock().unwrap().general.history_limit = 50;
+    let h = host(&state);
+    // The origin's reply to the answer arrives before it reports the request ended.
+    let accepted = shown_mirror(&state, "origin", "r2");
+    let op = submission(accepted.request.clone(), "answer-1");
+    super::super::ios_multiplex::persist_submission(&state, &op, "origin", "answer-1", async {
+        Ok(())
+    })
+    .await
+    .unwrap();
+    h.on_remote_submit_ack(RemoteReply {
+        origin: "origin",
+        message_type: wire::t::ANSWER_ACK,
+        body: &json!({"requestId":"r2","clientMsgId":"answer-1","status":"accepted"}),
+    });
+    h.on_remote_resolved("origin", &ended("r2", "answered", true, None));
+    // And the other way round: the report comes while the answer still waits for its reply.
+    let waiting = shown_mirror(&state, "origin", "r3");
+    let op = submission(waiting.request.clone(), "answer-2");
+    super::super::ios_multiplex::persist_submission(&state, &op, "origin", "answer-2", async {
+        Ok(())
+    })
+    .await
+    .unwrap();
+    h.on_remote_resolved("origin", &ended("r3", "answered", true, None));
+
+    for id in ["mac:origin:r2", "mac:origin:r3"] {
+        let kept = crate::history::entry_by_id(id).unwrap_or_else(|| panic!("{id} is kept"));
+        assert_eq!(kept.action, ChannelAction::Send, "{id}");
+        assert_eq!(kept.channel, "popup", "{id}");
+        assert_eq!(kept.answers[0].user_input.as_deref(), Some("yes"), "{id}");
+        assert_eq!(
+            kept.remote.unwrap().outcome,
+            crate::history::RemoteOutcome::Answered,
+            "{id}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_request_nobody_saw_or_whose_pairing_ended_is_not_kept() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        testutil::run_in_child(
+            module_path!(),
+            "a_remote_request_nobody_saw_or_whose_pairing_ended_is_not_kept",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let h = host(&state);
+    // The history is off.
+    state.config.lock().unwrap().general.history_limit = 0;
+    shown_mirror(&state, "a", "off");
+    h.on_remote_resolved("a", &ended("off", "answeredElsewhere", false, None));
+    // The request never reached the popup UI of this Mac.
+    state.config.lock().unwrap().general.history_limit = 50;
+    open_mirror(&state, "a", "unseen");
+    h.on_remote_resolved("a", &ended("unseen", "answeredElsewhere", false, None));
+    // The Mac that asked it was unpaired.
+    shown_mirror(&state, "gone", "unpaired");
+    h.on_remote_unpaired("gone");
+    assert_eq!(crate::history::count(), 0);
+    // The same setup does record a request that was shown while the history is on.
+    shown_mirror(&state, "a", "seen");
+    h.on_remote_resolved("a", &ended("seen", "expired", false, None));
+    assert_eq!(crate::history::count(), 1);
+    assert!(crate::history::entry_by_id("mac:a:seen").is_some());
+}
