@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isMac } from "../../lib/platform";
 import { applyFindMarks, clearFindMarks, findHighlightableRanges, scrollFindMarkIntoView, setCurrentFindMark } from "../../lib/findInDom";
 import type { HtmlFindHandle, HtmlFindResult } from "../../lib/htmlFind";
-import { DIFF_ROW_HEIGHT, diffFindMatches, type AttachmentFindAdapter, type AttachmentFindState, type DiffFindMatch } from "./attachmentFind";
+import { DIFF_ROW_HEIGHT, diffFindMatches, type AttachmentFindAdapter, type AttachmentFindState, type AttachmentFindStatus, type DiffFindMatch } from "./attachmentFind";
 import type { PanelContent } from "./useAttachments";
 
 let nativeGeneration = 0;
@@ -21,6 +21,8 @@ export function useAttachmentFind(deps: {
   const caseSensitive = ref(false);
   const diffMatches = ref<DiffFindMatch[]>([]);
   let version = 0, disposed = false, pendingNavigation = false, nativeToken = 0, htmlAnswered = false;
+  // The native view has given a final answer to a search of this file, and has not been given another one yet.
+  let nativeAnswered = false, nativeBusy = false;
   let nativeSelection = "", marked: HTMLElement | null = null;
   let rememberedCurrent = -1;
   let unlisten: (() => void) | undefined;
@@ -49,7 +51,7 @@ export function useAttachmentFind(deps: {
   }
   function clearMarks() { if (marked) clearFindMarks(marked); marked = null; }
   function clear() {
-    version++; clearTimeout(timer); pendingNavigation = false; htmlAnswered = false; clearMarks();
+    version++; clearTimeout(timer); pendingNavigation = false; htmlAnswered = false; nativeAnswered = false; nativeBusy = false; clearMarks();
     if (deps.content.value?.kind === "native") void nativeAction("cancel").catch(() => {});
     else if (htmlActive()) deps.html.value?.findClear();
   }
@@ -132,7 +134,9 @@ export function useAttachmentFind(deps: {
     await nextTick();
     if (token !== version || !live()) return;
     if (content.kind === "native") {
-      state.value = { total: 0, current: -1, status: query.value ? "searching" : "loading" };
+      // The view is working on it: no status is announced, and what its last answer said stays on show.
+      nativeBusy = true;
+      if (!nativeAnswered) state.value = { total: 0, current: -1, status: "ready", pending: true };
       // Coalesce typing before loading a distinct, cancellable PDF search document.
       timer = setTimeout(async () => {
         if (token !== version || !live()) return;
@@ -140,7 +144,9 @@ export function useAttachmentFind(deps: {
           await deps.syncNative();
           if (token !== version || !live()) return;
           await nativeAction("search");
-        } catch { if (token === version && live()) state.value = { total: 0, current: -1, status: "error" }; }
+        } catch {
+          if (token === version && live()) { nativeBusy = false; nativeAnswered = true; state.value = { total: 0, current: -1, status: "error" }; }
+        }
       }, 100);
       return;
     }
@@ -168,7 +174,12 @@ export function useAttachmentFind(deps: {
     },
     async go(delta) {
       if (!live() || state.value.status !== "ready" || !state.value.total) return;
-      if (deps.content.value?.kind === "native") { await nativeAction("go", delta).catch(() => { state.value.status = "error"; }); return; }
+      if (deps.content.value?.kind === "native") {
+        // A search under way is rewriting the hits that stepping would walk.
+        if (nativeBusy) return;
+        await nativeAction("go", delta).catch(() => { state.value.status = "error"; });
+        return;
+      }
       if (htmlActive()) {
         const result = await deps.html.value?.findGo(delta);
         if (result && live()) showHtmlResult(result);
@@ -197,18 +208,29 @@ export function useAttachmentFind(deps: {
     if (!live()) return;
     const changedFile = values[0] !== old[0] || (values[1]?.kind === "inlineBlock" && values[1] !== old[1]);
     nativeSelection = "";
+    // What another file answered says nothing about this one.
+    if (changedFile) { htmlAnswered = false; nativeAnswered = false; }
     void rebuild(changedFile, changedFile, values[1]?.kind !== "inlineBlock");
   }, { flush: "post" });
   watch(deps.active, active => { if (!active) clear(); }, { flush: "sync" });
   function ensureNativeListener(): Promise<void> {
     if (listenerReady) return listenerReady;
-    listenerReady = listen<AttachmentFindState & { requestId: string; index: number; generation: number; selection?: string }>("popup-preview-find", event => {
+    listenerReady = listen<Omit<AttachmentFindState, "status"> & {
+      requestId: string; index: number; generation: number; selection?: string;
+      // The native view also reports that it is working: the file is still loading, or its search is under way.
+      status: AttachmentFindStatus | "searching";
+    }>("popup-preview-find", event => {
     const result = event.payload;
     if (!live() || result.requestId !== deps.requestId.value || result.index !== deps.index.value || result.generation !== nativeToken) return;
+    if (result.status === "loading" || result.status === "searching") {
+      if (!nativeAnswered) state.value = { total: 0, current: -1, status: "ready", pending: true };
+      return;
+    }
+    nativeBusy = false; nativeAnswered = true;
     state.value = { total: result.total, current: result.current, status: result.status };
     if (result.status === "ready" || result.status === "noText") rememberedCurrent = result.current;
     nativeSelection = result.selection ?? "";
-    if (result.status !== "loading" && result.status !== "searching") pendingNavigation = false;
+    pendingNavigation = false;
     }).then(off => { if (disposed) off(); else unlisten = off; });
     return listenerReady;
   }

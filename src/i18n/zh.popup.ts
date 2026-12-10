@@ -233,7 +233,7 @@ export default {
     find: {
       scope: "查找范围", question: "提问", attachment: "当前附件", attachmentPlaceholder: "查找附件内容",
       attachmentShortcut: "查找当前附件内容（⌘F / Ctrl+F）",
-      status: { loading: "加载中", searching: "搜索中", unsupported: "此预览暂不支持内容查找", noText: "未检测到可搜索文字", readFailed: "无法读取附件内容", limit: "附件超过预览资源限制", error: "无法搜索附件内容" },
+      status: { loading: "加载中", unsupported: "此预览暂不支持内容查找", noText: "未检测到可搜索文字", readFailed: "无法读取附件内容", limit: "附件超过预览资源限制", error: "无法搜索附件内容" },
       label: "在弹窗中查找",
       placeholder: "查找",
       prev: "上一个匹配",

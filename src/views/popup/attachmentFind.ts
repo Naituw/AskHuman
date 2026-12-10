@@ -3,7 +3,7 @@ import type { DiffRow, ParsedDiff } from "./useAttachmentContent";
 import { findAllRanges, type TextRange } from "../../lib/findInDom";
 
 export type FindScope = "question" | "attachment";
-export type AttachmentFindStatus = "ready" | "loading" | "searching" | "unsupported" | "noText" | "readFailed" | "limit" | "error";
+export type AttachmentFindStatus = "ready" | "loading" | "unsupported" | "noText" | "readFailed" | "limit" | "error";
 export interface AttachmentFindState {
   total: number;
   current: number;

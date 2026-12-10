@@ -85,7 +85,7 @@ onBeforeUnmount(() => {
         :title="t('popup.find.caseSensitive')"
         :aria-label="t('popup.find.caseSensitive')"
         :aria-pressed="find.findCaseSensitive.value"
-        :disabled="!['ready', 'searching'].includes(find.findStatus.value)"
+        :disabled="find.findStatus.value !== 'ready'"
         @click="find.toggleFindCase"
       >
         Aa
@@ -104,7 +104,7 @@ onBeforeUnmount(() => {
       </button>
       <span v-if="find.findStatus.value !== 'ready'" class="popup-find-status" role="status">
         {{ t(`popup.find.status.${find.findStatus.value}`) }}
-        <button v-if="openOriginal && !['loading', 'searching'].includes(find.findStatus.value)" type="button" @click="openOriginal?.()">{{ t('popup.preview.openOriginal') }}</button>
+        <button v-if="openOriginal && find.findStatus.value !== 'loading'" type="button" @click="openOriginal?.()">{{ t('popup.preview.openOriginal') }}</button>
       </span>
     </div>
 </template>
