@@ -191,7 +191,7 @@ pub fn title_yolo(lang: Lang) -> String {
     i18n::tr(lang, "select.titleYolo").to_string()
 }
 
-/// `/todo-rm` 逐条删除卡标题：`「<项目名>」的待办（点删除即移除）：`。
+/// Title of the `/todo-rm` per-item delete card: the project's todos, with a hint to tap Delete.
 pub fn title_todo_rm_entries(project_name: &str, lang: Lang) -> String {
     i18n::tr(lang, "select.titleTodoRmEntries").replace("{project}", project_name)
 }
@@ -200,7 +200,7 @@ pub fn title_todo_auto(lang: Lang) -> String {
     i18n::tr(lang, "select.titleTodoAuto").to_string()
 }
 
-/// `/todo-auto` 切换卡标题：`「<项目名>」的待办（点切换开/关自动执行）：`。
+/// Title of the `/todo-auto` per-item toggle card: the project's todos, with a hint to tap Toggle.
 pub fn title_todo_auto_entries(project_name: &str, lang: Lang) -> String {
     i18n::tr(lang, "select.titleTodoAutoEntries").replace("{project}", project_name)
 }

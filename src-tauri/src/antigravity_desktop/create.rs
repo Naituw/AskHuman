@@ -121,7 +121,7 @@ impl Problem {
                 format!("Antigravity's App cannot create the task: {}.", reason.text(lang))
             }
             (Problem::TooManySidecars, Lang::Zh) => format!(
-                "AskHuman 管理的 Antigravity sidecar 已达上限（{} 个，每个项目目录一个）。请在设置里移除不用的，再重试。",
+                "AskHuman 管理的 Antigravity sidecar 已达上限（{} 个，每个项目目录一个）。请在设置中移除不再使用的项目，然后重试。",
                 sidecar::LIMIT
             ),
             (Problem::TooManySidecars, Lang::En) => format!(
@@ -129,7 +129,7 @@ impl Problem {
                 sidecar::LIMIT
             ),
             (Problem::Conflict(reason), Lang::Zh) => format!(
-                "Antigravity 的 sidecar 目录里已有一个不是 AskHuman 创建的同名项目，AskHuman 不会改动它（{reason}）。"
+                "Antigravity 的 sidecar 目录中已有一个不是 AskHuman 创建的同名项目，AskHuman 不会改动它（{reason}）。"
             ),
             (Problem::Conflict(reason), Lang::En) => format!(
                 "Antigravity's sidecar folder already has an entry of that name that AskHuman did not make, so AskHuman leaves it alone ({reason})."
@@ -159,7 +159,7 @@ impl Problem {
                 "The Antigravity App did not start this folder's sidecar within {seconds} seconds; no task was created. The App needs a few seconds to read a new sidecar; check that it is running and the AskHuman plugin is on, and retry."
             ),
             (Problem::NoAgentapi, Lang::Zh) => {
-                "sidecar 在它的环境里找不到 agentapi（需要较新的 Antigravity App），没有创建任务。".into()
+                "sidecar 的环境中找不到 agentapi（需要较新版本的 Antigravity App），没有创建任务。".into()
             }
             (Problem::NoAgentapi, Lang::En) => {
                 "The sidecar cannot find agentapi in its environment (a newer Antigravity App is needed); no task was created.".into()
@@ -177,7 +177,7 @@ impl Problem {
                 format!("Antigravity refused to create the task (nothing was sent to a model): {detail}")
             }
             (Problem::Unclear { directory, detail }, Lang::Zh) => format!(
-                "无法确认任务是否已在 Antigravity 里创建。请先在 App 的会话列表里查看项目 {directory}，确认后再决定是否重新创建。{}",
+                "无法确认任务是否已在 Antigravity 中创建。请先在 App 的会话列表中查看项目 {directory}，确认后再决定是否重新创建。{}",
                 detail_suffix(detail.as_deref(), lang)
             ),
             (Problem::Unclear { directory, detail }, Lang::En) => format!(
