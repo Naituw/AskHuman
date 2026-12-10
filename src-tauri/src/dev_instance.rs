@@ -128,6 +128,35 @@ pub fn classify_command(argv: &[String]) -> CommandClass {
     }
 }
 
+/// Whether `argv` changes an instance's configuration or processes, or opens a window onto them
+/// (settings, history, todos). On the wrong instance these do real damage, so `development::routing`
+/// stops them when `ASKHUMAN_HOME` disagrees with an instance the command line did not name.
+/// Everything else (the ask, `todo`, `mcp`, hooks, ...) only talks to the human and is routed to the
+/// selected instance whatever that variable says.
+pub fn administers_instance(argv: &[String]) -> bool {
+    // `--caller-agent <name>` is the one prefix the dispatcher accepts before the command word.
+    let word = if argv.get(1).is_some_and(|first| first == "--caller-agent") {
+        argv.get(3)
+    } else {
+        argv.get(1)
+    };
+    matches!(
+        word.map(String::as_str),
+        Some(
+            "config"
+                | "channel"
+                | "setup"
+                | "daemon"
+                | "popup"
+                | "update"
+                | "agents"
+                | "--settings"
+                | "--history"
+                | "--todos"
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +253,53 @@ mod tests {
             CommandClass::Runtime
         );
         assert_eq!(classify_command(&prog(&["hello?"])), CommandClass::Runtime);
+    }
+
+    #[test]
+    fn administering_commands_are_the_ones_that_change_an_instance() {
+        let prog = |rest: &[&str]| {
+            let mut v = vec!["AskHuman".to_string()];
+            v.extend(rest.iter().map(|s| (*s).to_string()));
+            v
+        };
+        for word in [
+            "config",
+            "channel",
+            "setup",
+            "daemon",
+            "popup",
+            "update",
+            "agents",
+            "--settings",
+            "--history",
+            "--todos",
+        ] {
+            assert!(administers_instance(&prog(&[word, "x"])), "{word}");
+        }
+        assert!(administers_instance(&prog(&[
+            "--caller-agent",
+            "antigravity",
+            "config",
+            "set"
+        ])));
+        // What an Agent runs while talking to the human.
+        for rest in [
+            &["hello?"][..],
+            &["-q", "config", "-o", "yes"],
+            &["--whats-next"],
+            &["--async", "note"],
+            &["--show-last"],
+            &["todo", "add", "x"],
+            &["todo", "clear"],
+            &["mcp"],
+            &["__agent-hook", "codex", "stop"],
+            &["__bg", "status"],
+            &["doctor"],
+            &["dev", "target"],
+            &["--caller-agent", "antigravity", "hello?"],
+        ] {
+            assert!(!administers_instance(&prog(rest)), "{rest:?}");
+        }
+        assert!(!administers_instance(&["AskHuman".to_string()]));
     }
 }

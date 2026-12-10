@@ -413,43 +413,115 @@ pub fn dev_target(root: &Path) -> Result<Target, String> {
     })
 }
 
-/// `ASKHUMAN_HOME` never selects an instance on its own; it may only agree with the target the
-/// command line already selected. A variable that disagrees is almost always an `export` left in
-/// a persistent shell, which would otherwise carry every later command (an Agent's conversation
-/// with the human included) into a sandbox, so it fails here and says how to proceed.
-pub fn validate_home(target: &Target, external: Option<&Path>) -> Result<(), String> {
-    if let Some(home) = external {
-        if target.kind == TargetKind::System || !state::same_path(home, &target.home) {
-            return Err(home_conflict(target, home));
-        }
-    }
-    Ok(())
+/// `ASKHUMAN_HOME` never selects an instance; the command line does. The variable only counts when
+/// it names the very sandbox the command line selected. Anything else is a leftover (an `export`
+/// in a persistent shell, or the old way of naming a sandbox), and what happens to it depends on
+/// the command (`judge_home`).
+fn ignored_home<'a>(target: &Target, external: Option<&'a Path>) -> Option<&'a Path> {
+    external
+        .filter(|home| target.kind == TargetKind::System || !state::same_path(home, &target.home))
 }
 
-fn home_conflict(target: &Target, external: &Path) -> String {
-    let selected = match target.kind {
+#[derive(Debug, PartialEq, Eq)]
+enum HomeVerdict {
+    /// No variable, or it names the very sandbox the command line selected.
+    Agrees,
+    /// A leftover next to a command that only talks to the human: the command runs on the selected
+    /// instance and the caller is told once.
+    Ignored(String),
+    /// A leftover next to a command that changes an instance, with no instance named on the command
+    /// line: the command does not run.
+    Refused(String),
+}
+
+/// Refusing an Agent's ordinary question hands it a routing decision it cannot make. Measured on
+/// real Agents: Codex stops and asks the human in most runs however the refusal is worded, and some
+/// Agents go looking for the sandbox themselves and deliver the question to it. So a command that
+/// only talks to the human is routed by the command line and the leftover is ignored.
+///
+/// A command that changes an instance is different: the old way of naming a sandbox was this very
+/// variable, and `ASKHUMAN_HOME=<sandbox> AskHuman config set ...` must not turn into a change of the
+/// everyday instance. Those commands stop unless the command line names the instance (`named`).
+fn judge_home(
+    target: &Target,
+    external: Option<&Path>,
+    argv: &[String],
+    named: bool,
+) -> HomeVerdict {
+    let Some(home) = ignored_home(target, external) else {
+        return HomeVerdict::Agrees;
+    };
+    if !named && crate::dev_instance::administers_instance(argv) {
+        HomeVerdict::Refused(home_conflict(target, home))
+    } else {
+        HomeVerdict::Ignored(ignored_home_notice(target, home))
+    }
+}
+
+fn settle_home(
+    target: &Target,
+    external: Option<&Path>,
+    argv: &[String],
+    named: bool,
+) -> Result<(), String> {
+    match judge_home(target, external, argv, named) {
+        HomeVerdict::Agrees => Ok(()),
+        HomeVerdict::Ignored(notice) => {
+            eprintln!("{notice}");
+            Ok(())
+        }
+        HomeVerdict::Refused(message) => Err(message),
+    }
+}
+
+fn selected_instance(target: &Target) -> &'static str {
+    match target.kind {
         TargetKind::System => "the System (everyday) instance",
         TargetKind::Dev => "the Dev instance",
         TargetKind::Isolated => "the isolated instance",
-    };
-    // The first way out is the default, because the variable is far more often a leftover than a
-    // choice; selecting the sandbox explicitly is the exception and comes second.
+    }
+}
+
+fn ignored_home_notice(target: &Target, external: &Path) -> String {
     format!(
         concat!(
-            "the command was not run. ASKHUMAN_HOME={external} is set, but this command selects ",
-            "{selected} at {home}, and ASKHUMAN_HOME does not select an instance by itself.",
-            "\nUnless the human asked you to work in the sandbox at {external}, the variable is a ",
-            "leftover from an earlier session. Remove it and run the same command again:",
-            "\n  unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN",
-            "\n  (one command: `env -u ASKHUMAN_HOME -u ASKHUMAN_NO_KEYCHAIN AskHuman ...`; ",
-            "PowerShell: `Remove-Item Env:ASKHUMAN_HOME`)",
-            "\nOnly if you were told to use that sandbox, select it explicitly instead: ",
-            "`AskHuman --instance isolated --home {external} ...`.",
+            "AskHuman: ignoring ASKHUMAN_HOME={external}: it never selects an instance. ",
+            "This command uses {selected} at {home}. To work in a sandbox, select it on the ",
+            "command line: `AskHuman --instance isolated --home <dir> ...`.",
         ),
         external = external.display(),
-        selected = selected,
+        selected = selected_instance(target),
         home = target.home.display(),
     )
+}
+
+fn home_conflict(target: &Target, external: &Path) -> String {
+    format!(
+        concat!(
+            "the command was not run. ASKHUMAN_HOME={external} is set, but it never selects an ",
+            "instance, and this command changes an instance while the command line names none ",
+            "(it would use {selected} at {home}).",
+            "\nUnless the human asked you to work in the sandbox at {external}, the variable is a ",
+            "leftover from an earlier session. Name the instance you mean on the command line:",
+            "\n  the everyday instance:  `AskHuman --instance system ...`",
+            "\n  that sandbox:           `AskHuman --instance isolated --home {external} ...`",
+            "\nor remove the leftover: `unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN`.",
+        ),
+        external = external.display(),
+        selected = selected_instance(target),
+        home = target.home.display(),
+    )
+}
+
+/// Whether the caller asked for the keychain to stay untouched (a test and CI hatch). The old way of
+/// naming a sandbox set this variable together with `ASKHUMAN_HOME`, so when that one is ignored this
+/// one is a leftover too: kept, it would start a System daemon, which is handed every `ASKHUMAN_*`
+/// variable, without the keychain.
+fn withhold_keychain(requested: Option<&std::ffi::OsStr>, ignoring_home: bool) -> bool {
+    !ignoring_home
+        && requested
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 /// Resolve links for the part of `path` that exists, and refuse an unresolved `..` in the rest, so
@@ -699,13 +771,11 @@ pub fn diagnostic() -> Result<Target, String> {
             fixture: None,
         })?
     };
-    // Report the conflict the entry itself would refuse, not a target no command would reach.
-    validate_home(&target, external_home(&cwd).as_deref())?;
     Ok(target)
 }
 
-/// The `ASKHUMAN_HOME` the caller's environment carries. It is only ever checked against the
-/// target the command line selected; it never selects one.
+/// The `ASKHUMAN_HOME` the caller's environment carries. It is only ever compared with the target
+/// the command line selected (`judge_home`); it never selects one.
 fn external_home(cwd: &Path) -> Option<PathBuf> {
     std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV)
         .filter(|value| !value.is_empty())
@@ -891,7 +961,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                 }
                 return reexec(&target, &parsed.argv).map(|_| parsed.argv);
             }
-            validate_home(&target, home.as_deref())?;
+            settle_home(&target, home.as_deref(), &parsed.argv, true)?;
             apply(&target)?;
             configure_role_home(&parsed.argv)?;
             if protected_entry {
@@ -916,7 +986,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                         fixture: None,
                     })?
                 };
-                validate_home(&target, home.as_deref())?;
+                settle_home(&target, home.as_deref(), &parsed.argv, true)?;
                 apply(&target)?;
                 if protected_entry {
                     acknowledge_fixture(&target)?;
@@ -944,8 +1014,10 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             home: crate::paths::system_account_home()?.join(".askhuman"),
             worktree: None,
             reason: "explicit system entry".into(),
-            no_keychain: std::env::var("ASKHUMAN_NO_KEYCHAIN")
-                .is_ok_and(|v| !v.is_empty() && v != "0"),
+            no_keychain: withhold_keychain(
+                std::env::var_os("ASKHUMAN_NO_KEYCHAIN").as_deref(),
+                home.is_some(),
+            ),
             fixture: None,
         }
     } else if parsed.selection == Some(Selection::Isolated) {
@@ -983,7 +1055,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                     fixture: None,
                 })?;
                 validate_helper_directory(&parsed.argv, &target)?;
-                validate_home(&target, home.as_deref())?;
+                settle_home(&target, home.as_deref(), &parsed.argv, false)?;
                 if !state::same_path(&target.binary, &current) {
                     if protected_entry {
                         acknowledge_fixture(&target)?;
@@ -1006,8 +1078,10 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             home: crate::paths::system_account_home()?.join(".askhuman"),
             worktree: None,
             reason: "everyday system entry".into(),
-            no_keychain: std::env::var("ASKHUMAN_NO_KEYCHAIN")
-                .is_ok_and(|v| !v.is_empty() && v != "0"),
+            no_keychain: withhold_keychain(
+                std::env::var_os("ASKHUMAN_NO_KEYCHAIN").as_deref(),
+                home.is_some(),
+            ),
             fixture: None,
         }
     };
@@ -1018,7 +1092,12 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
             return Err("explicit target conflicts with the inherited resolved target".into());
         }
     }
-    validate_home(&target, home.as_deref())?;
+    settle_home(
+        &target,
+        home.as_deref(),
+        &parsed.argv,
+        parsed.selection.is_some(),
+    )?;
     if !state::same_path(&target.binary, &current) {
         if protected_entry {
             acknowledge_fixture(&target)?;
@@ -1171,9 +1250,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_stale_home_fails_with_the_way_out_and_never_selects_an_instance() {
-        let system = Target {
+    fn system_target() -> Target {
+        Target {
             version: 1,
             kind: TargetKind::System,
             binary: PathBuf::from("/bin/AskHuman"),
@@ -1182,39 +1260,128 @@ mod tests {
             reason: String::new(),
             no_keychain: false,
             fixture: None,
-        };
+        }
+    }
+
+    fn command(rest: &[&str]) -> Vec<String> {
+        std::iter::once("AskHuman")
+            .chain(rest.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn a_leftover_home_never_selects_an_instance() {
+        let system = system_target();
         let stale = Path::new("/tmp/sandbox");
-        let message = validate_home(&system, Some(stale)).unwrap_err();
-        assert!(message.contains("ASKHUMAN_HOME=/tmp/sandbox"), "{message}");
-        assert!(message.contains("unset ASKHUMAN_HOME"), "{message}");
+        assert_eq!(ignored_home(&system, Some(stale)), Some(stale));
+        assert_eq!(ignored_home(&system, None), None);
+        let notice = ignored_home_notice(&system, stale);
         assert!(
-            message.contains("--instance isolated --home /tmp/sandbox"),
-            "{message}"
+            notice.contains("ignoring ASKHUMAN_HOME=/tmp/sandbox"),
+            "{notice}"
         );
-        // Removing the leftover is the default way out and comes first; the sandbox is the exception.
+        assert!(notice.contains("never selects an instance"), "{notice}");
         assert!(
-            message.find("unset ASKHUMAN_HOME").unwrap()
-                < message.find("--instance isolated").unwrap(),
-            "{message}"
-        );
-        assert!(
-            message.contains("leftover from an earlier session"),
-            "{message}"
+            notice.contains("the System (everyday) instance at /home/user/.askhuman"),
+            "{notice}"
         );
         assert!(
-            message.contains("does not select an instance by itself"),
-            "{message}"
+            notice.contains("--instance isolated --home <dir>"),
+            "{notice}"
         );
-        // A sandbox accepts the variable only when it names that same directory.
+        // The notice never points an Agent at the leftover directory as a place to work in.
+        assert!(!notice.contains("--home /tmp/sandbox"), "{notice}");
+        // A sandbox counts the variable only when it names that same directory.
         let sandbox = Target {
             kind: TargetKind::Isolated,
             home: stale.to_path_buf(),
-            ..system.clone()
+            ..system
         };
-        assert!(validate_home(&sandbox, Some(stale)).is_ok());
-        assert!(validate_home(&sandbox, Some(Path::new("/tmp/other"))).is_err());
-        assert!(validate_home(&sandbox, None).is_ok());
-        assert!(validate_home(&system, None).is_ok());
+        assert_eq!(ignored_home(&sandbox, Some(stale)), None);
+        let other = Path::new("/tmp/other");
+        assert_eq!(ignored_home(&sandbox, Some(other)), Some(other));
+        assert_eq!(ignored_home(&sandbox, None), None);
+    }
+
+    #[test]
+    fn a_leftover_home_only_stops_commands_that_change_an_instance() {
+        let system = system_target();
+        let stale = Path::new("/tmp/sandbox");
+        // Talking to the human: the command runs on the selected instance and the caller is told.
+        for rest in [
+            &["hello?"][..],
+            &["-q", "ok?", "-o", "yes"],
+            &["--whats-next"],
+            &["todo", "add", "x"],
+            &["mcp"],
+            &["__agent-hook", "codex", "stop"],
+        ] {
+            match judge_home(&system, Some(stale), &command(rest), false) {
+                HomeVerdict::Ignored(notice) => assert!(
+                    notice.contains("ignoring ASKHUMAN_HOME=/tmp/sandbox"),
+                    "{notice}"
+                ),
+                other => panic!("{rest:?}: {other:?}"),
+            }
+        }
+        // Changing an instance while the command line names none: the command does not run.
+        let config = command(&["config", "set", "a", "b"]);
+        let HomeVerdict::Refused(message) = judge_home(&system, Some(stale), &config, false) else {
+            panic!("a config change next to a leftover must stop");
+        };
+        assert!(message.starts_with("the command was not run."), "{message}");
+        assert!(
+            message.contains("ASKHUMAN_HOME=/tmp/sandbox is set"),
+            "{message}"
+        );
+        assert!(
+            message.contains("the System (everyday) instance at /home/user/.askhuman"),
+            "{message}"
+        );
+        assert!(
+            message.contains("`AskHuman --instance system ...`"),
+            "{message}"
+        );
+        assert!(
+            message.contains("`AskHuman --instance isolated --home /tmp/sandbox ...`"),
+            "{message}"
+        );
+        assert!(
+            message.contains("unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN"),
+            "{message}"
+        );
+        // A command line that names the instance settles it, whatever the variable says.
+        assert!(matches!(
+            judge_home(&system, Some(stale), &config, true),
+            HomeVerdict::Ignored(_)
+        ));
+        // Nothing to say without the variable, or when it names the sandbox that was selected.
+        assert_eq!(
+            judge_home(&system, None, &config, false),
+            HomeVerdict::Agrees
+        );
+        let sandbox = Target {
+            kind: TargetKind::Isolated,
+            home: stale.to_path_buf(),
+            ..system
+        };
+        assert_eq!(
+            judge_home(&sandbox, Some(stale), &config, false),
+            HomeVerdict::Agrees
+        );
+    }
+
+    #[test]
+    fn a_leftover_home_takes_the_keychain_switch_with_it() {
+        use std::ffi::OsStr;
+        // Alone, the switch is the test and CI hatch it always was.
+        assert!(withhold_keychain(Some(OsStr::new("1")), false));
+        assert!(!withhold_keychain(Some(OsStr::new("0")), false));
+        assert!(!withhold_keychain(Some(OsStr::new("")), false));
+        assert!(!withhold_keychain(None, false));
+        // Next to an ignored home it is part of the same leftover.
+        assert!(!withhold_keychain(Some(OsStr::new("1")), true));
     }
 
     #[test]
@@ -1315,7 +1482,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_system_never_accepts_an_external_home_even_if_it_names_system_data() {
+    fn explicit_system_ignores_an_external_home_even_if_it_names_system_data() {
         let target = Target {
             version: 1,
             kind: TargetKind::System,
@@ -1326,8 +1493,11 @@ mod tests {
             no_keychain: false,
             fixture: None,
         };
-        assert!(validate_home(&target, Some(&target.home)).is_err());
-        assert!(validate_home(&target, None).is_ok());
+        assert_eq!(
+            ignored_home(&target, Some(&target.home)),
+            Some(target.home.as_path())
+        );
+        assert_eq!(ignored_home(&target, None), None);
     }
 
     /// A test that re-executes the test binary under a throwaway home marks the child with an
