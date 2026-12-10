@@ -276,6 +276,30 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * True for WebKit (WKWebView), false for Chromium-based WebViews such as Windows WebView2, whose user agent carries
+ * "Chrome/" and "Edg/" next to "AppleWebKit". Kept here, not in platform.ts, because the table lab bundles this module
+ * together with wideBlocks.ts only.
+ */
+export function isWebKitEngine(userAgent: string = navigator.userAgent): boolean {
+  return /AppleWebKit/i.test(userAgent) && !/Chrome|Chromium|Edg\//i.test(userAgent);
+}
+
+/**
+ * An intentionally empty, non-passive wheel listener for blocks that scroll sideways.
+ *
+ * After a phased horizontal gesture (a trackpad swipe, or a thumb wheel with smooth scrolling) WebKit keeps a stale
+ * scroll latch on a nested horizontal scroller. Phaseless vertical wheel input over that scroller is then swallowed, so
+ * the message around it stops scrolling until another phased gesture clears the latch. A scroller that does not
+ * overflow sideways never latches. Registering a non-passive wheel listener on the overflowing scroller avoids the stuck
+ * state (reproduced and verified against a minimal WKWebView page; CSS-only variants do not help). The listener never
+ * calls preventDefault, so native scrolling is unchanged. Chromium has no such latch and would only lose its
+ * compositor-only wheel path, so the guard is WebKit-only and exists only while the block really overflows sideways.
+ */
+function passThroughWheel() {
+  // Intentionally empty: registering the listener is the whole fix.
+}
+
 /** Attach controls to renderer-owned blocks. The content nodes also belong to find and annotations. */
 export function enhanceWideBlocks(root: HTMLElement, options: {
   t: Translate;
@@ -283,6 +307,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
   onPreviewHtml?: (block: HTMLElement, button: HTMLButtonElement) => void;
 } & ({ segment: string; activateBlock?: ActivateBlock } | { segment?: never; activateBlock?: never })): () => void {
   const { t, activateBlock, onPreviewHtml } = options;
+  const guardWheelLatch = isWebKitEngine();
   const blocks = root.querySelectorAll<HTMLElement>(".code-block, .table-block");
   const measurements = new Map<Element, Measurement>();
   const sentinels = new Map<Element, HTMLElement>();
@@ -392,8 +417,17 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       return bar;
     }
 
+    // Registered only while the block overflows sideways, so blocks that cannot latch keep native wheel dispatch.
+    let wheelGuarded = false;
+    function guardWheel(sideways: boolean) {
+      if (!guardWheelLatch || sideways === wheelGuarded) return;
+      wheelGuarded = sideways;
+      if (sideways) scroll.addEventListener("wheel", passThroughWheel, { passive: false });
+      else scroll.removeEventListener("wheel", passThroughWheel);
+    }
     function setEdges(left: number, width: number, scrollWidth: number) {
       const scrolled = !enabled && left > 0;
+      guardWheel(!enabled && scrollWidth > width + 1);
       block.classList.toggle("scrolled-x", !!table && scrolled);
       block.classList.toggle("fade-left", scrolled);
       block.classList.toggle("fade-right", !enabled && left + width + 1 < scrollWidth);
@@ -440,6 +474,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
     scroll.addEventListener("scroll", updateEdges, { passive: true });
     cleanups.push(() => {
       scroll.removeEventListener("scroll", updateEdges);
+      guardWheel(false);
       if (table) clearTableFitLayout(block, table);
       sentinel?.remove();
       bar?.remove();
