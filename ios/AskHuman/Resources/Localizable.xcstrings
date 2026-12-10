@@ -4338,22 +4338,22 @@
         }
       }
     },
-    "On the Mac, open AskHuman Settings → Channels → iOS App and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
+    "On the Mac, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上打开 AskHuman 设置 → 通信渠道 → iOS App，点“配对新手机”，会显示二维码和配对码。"
+            "value" : "在 Mac 上打开 AskHuman 设置 → 远程控制 → 多设备互联，点“配对新手机”，会显示二维码和配对码。"
           }
         }
       }
     },
-    "On the Mac, open AskHuman Settings → Channels → iOS App." : {
+    "On the Mac, open AskHuman Settings → Remote control → Multi-Device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上打开 AskHuman 设置 → 通信渠道 → iOS App。"
+            "value" : "在 Mac 上打开 AskHuman 设置 → 远程控制 → 多设备互联。"
           }
         }
       }
