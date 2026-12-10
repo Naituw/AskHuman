@@ -6,10 +6,13 @@ import { useI18n } from "vue-i18n";
 import type { FindScope } from "./attachmentFind";
 import type { FindBarState } from "./useFindSession";
 
-const { find, previewOpen, openOriginal } = defineProps<{
+const { find, previewOpen, openOriginal, label, questionLabel } = defineProps<{
   find: FindBarState;
   previewOpen: boolean;
   openOriginal?: () => void;
+  /** Names the bar, and the text it searches, for a page that is not a popup (the History window's record). */
+  label?: string;
+  questionLabel?: string;
 }>();
 
 const { t } = useI18n();
@@ -27,12 +30,12 @@ onBeforeUnmount(() => {
     <div
       class="popup-find-bar"
       role="search"
-      :aria-label="t('popup.find.label')"
+      :aria-label="label ?? t('popup.find.label')"
       @mousedown.stop
       @click.stop
     >
       <select class="popup-find-scope" :value="find.findScope.value" :aria-label="t('popup.find.scope')" @change="find.openFind(false, ($event.target as HTMLSelectElement).value as FindScope)">
-        <option value="question">{{ t('popup.find.question') }}</option>
+        <option value="question">{{ questionLabel ?? t('popup.find.question') }}</option>
         <option value="attachment" :disabled="!previewOpen">{{ t('popup.find.attachment') }}</option>
       </select>
       <input

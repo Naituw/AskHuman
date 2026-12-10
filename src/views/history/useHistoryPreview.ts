@@ -7,13 +7,14 @@ import { computed, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef,
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { createLocalImageLoader } from "../../lib/localImageUrls";
+import type { HtmlFindKey } from "../../lib/htmlFind";
 import type { FileAttachment, HistoryEntry, ImageAttachment } from "../../lib/types";
 import { shownReplies } from "../../lib/history";
-import type { FindScope } from "../popup/attachmentFind";
 import type { AttachmentPanelContext } from "../popup/attachmentPanelContext";
 import { HISTORY_LAYOUT_EVENT } from "../popup/useAttachmentPreview";
 import { useAttachmentAnnotations } from "../popup/useAttachmentAnnotations";
 import { useAttachments } from "../popup/useAttachments";
+import { useHistoryFind } from "./useHistoryFind";
 
 /** Owner ids of history entries start with this; the backend tells them from Popup request ids by it. */
 export const HISTORY_OWNER_PREFIX = "history:";
@@ -44,13 +45,20 @@ function replyImagesOf(entry: HistoryEntry | null, cache: Map<string, ImageAttac
   }));
 }
 
-interface NativeKey { requestId: string; index: number; key: string; metaKey: boolean }
+interface NativeKey {
+  requestId: string; index: number; key: string; metaKey: boolean;
+  shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean;
+  /** What is selected in the native view, when it reports ⌘F. */
+  selection?: string;
+}
 
 export function useHistoryPreview(deps: {
   /** The entry on screen, or null. */
   entry: Readonly<Ref<HistoryEntry | null>>;
   /** A window-level overlay (the delete confirmation) is up: keys and the native view yield to it. */
   blocked: Readonly<Ref<boolean>>;
+  /** The pane that scrolls the record: the find searches and paints inside it. */
+  contentRef: Readonly<Ref<HTMLElement | null>>;
 }) {
   // The preview follows this, not `deps.entry`: it moves to a new entry only after the panel has collapsed.
   const owner = shallowRef<HistoryEntry | null>(deps.entry.value);
@@ -130,9 +138,28 @@ export function useHistoryPreview(deps: {
     syncEntryAnnotations(next);
   }, { flush: "sync" });
 
+  // In-page find over the record on screen and, through the panel, over the attachment on show.
+  const find = useHistoryFind({
+    contentRef: deps.contentRef,
+    record: deps.entry,
+    recordId: computed(() => deps.entry.value?.id ?? null),
+    previewOpen: attach.previewOpen,
+    previewKey: attach.previewKey,
+  });
+
+  // The find takes its shortcuts first: with its bar open, Escape closes the bar before it closes the panel.
   function onKeydown(e: KeyboardEvent) {
     if (deps.blocked.value) return;
+    if (deps.entry.value && find.handleFindKeydown(e)) return;
     attach.handleAttachmentKey(e);
+  }
+
+  // A find shortcut typed inside an HTML card in the record never reaches the window's key handler: the card
+  // forwards it, and it is acted on as long as the window takes keys at all.
+  function onFindFrameKey(event: Event) {
+    if (deps.blocked.value || !deps.entry.value) return;
+    const { key, selection } = (event as CustomEvent<{ key: HtmlFindKey; selection: string }>).detail;
+    find.handleFrameKey(key, selection);
   }
 
   // The native system preview owns the keyboard while it is focused; the backend forwards the few keys the
@@ -143,8 +170,16 @@ export function useHistoryPreview(deps: {
       const key = event.payload;
       if (disposed || deps.blocked.value) return;
       if (key.requestId !== ownerId.value || key.index !== attach.previewIndex.value || attach.previewContent.value?.kind !== "native") return;
+      // Whatever is typed or clicked in the native view makes the attachment the region ⌘F searches.
+      find.noteFindRegion("attachment");
+      if (key.key === "interaction") return;
       if (key.key === "w" && key.metaKey) void getCurrentWebviewWindow().close();
-      else if (key.key === "Escape") attach.handleAttachmentKey(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      else if (key.key === "f" && key.metaKey && !key.altKey && !key.shiftKey) find.openFind(true, "attachment", key.selection);
+      else if (key.key === "f" || key.key === "g" || key.key === "Escape") {
+        onKeydown(new KeyboardEvent("keydown", {
+          key: key.key, metaKey: key.metaKey, shiftKey: key.shiftKey, ctrlKey: key.ctrlKey, altKey: key.altKey, cancelable: true,
+        }));
+      }
     });
     if (disposed) off(); else unlistenNativeKey = off;
   }
@@ -162,23 +197,26 @@ export function useHistoryPreview(deps: {
     loader.dispose();
   });
 
-  // The panel renders from this. History has no in-page find yet, so find stays off and inert.
+  // The panel renders from this.
   const panel: AttachmentPanelContext = {
     ...attach,
     ownerId,
     popupActive: ref(true),
     nativePreviewBlocked: deps.blocked,
     submitWithBareEnter: ref(false),
-    findSupported: false,
-    findActive: ref(false),
-    findScope: ref<FindScope>("question"),
-    openFind: () => {},
-    refreshFind: () => {},
-    registerAttachmentFind: () => {},
+    findSupported: true,
+    findActive: find.findActive,
+    findScope: find.findScope,
+    openFind: find.openFind,
+    refreshFind: find.refreshFind,
+    registerAttachmentFind: adapter => {
+      find.registerAttachmentFind(adapter);
+      return () => find.registerAttachmentFind(null);
+    },
     attachmentAnnotations,
   };
 
-  return { attach, panel, ownerId, attachmentAnnotations };
+  return { attach, panel, ownerId, attachmentAnnotations, find, onFindFrameKey };
 }
 
 export type HistoryPreview = ReturnType<typeof useHistoryPreview>;

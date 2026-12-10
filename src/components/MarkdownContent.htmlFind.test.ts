@@ -87,6 +87,31 @@ describe("MarkdownContent inline HTML preview and find", () => {
     reachable.unmount();
   });
 
+  it("is reached by the page's find when a block around the Markdown is what the page marks", async () => {
+    // The History window marks a whole question, not the Markdown inside it.
+    const block = document.createElement("div");
+    block.setAttribute("data-find-seg", "q-0");
+    document.body.appendChild(block);
+    const inside = mount(MarkdownContent, {
+      props: { source: AUTO, enableMermaid: false }, global: { plugins: [i18n] }, attachTo: block,
+    });
+    await flushPromises();
+    expect(documentOf(inside)).toContain("data-ah-sandbox-find");
+    say(inside, { type: "ah-html-find-ready" });
+    expect(frames(inside)).toHaveLength(1);
+    inside.unmount();
+
+    // A block that is not marked leaves the card alone, whatever surrounds it.
+    const bare = document.createElement("div");
+    document.body.appendChild(bare);
+    const outside = mount(MarkdownContent, {
+      props: { source: AUTO, enableMermaid: false }, global: { plugins: [i18n] }, attachTo: bare,
+    });
+    await flushPromises();
+    expect(documentOf(outside)).not.toContain("data-ah-sandbox-find");
+    outside.unmount();
+  });
+
   it("is searchable once the runtime is up, and only while the card shows its preview", async () => {
     const wrapper = mountContent(AUTO, true);
     await flushPromises();

@@ -57,7 +57,7 @@ function mountDetail(entry: HistoryEntry) {
   let preview!: HistoryPreview;
   const wrapper = mount(defineComponent({
     setup() {
-      preview = provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false) }));
+      preview = provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false), contentRef: ref(null) }));
       return () => h(HistoryDetail, { entry, key: entry.id });
     },
   }), { attachTo: document.body, global: { plugins: [i18n] } });

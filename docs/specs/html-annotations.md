@@ -163,7 +163,7 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 
 ### 3.5 内容查找（⌘F）
 
-**范围**：桌面 Popup 的两处：附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块（附件范围的查找）；消息流里的内联 ```` ```html preview ```` 卡片，以及点「预览」就地展开的 ```` ```html ```` 块（问题区范围的查找，见下文「内联卡片」）。不覆盖 iOS 与历史窗口：历史窗口 `findSupported: false`，内联卡片也只在 `MarkdownContent` 的根带 `data-find-seg`（问题区自己的 Markdown）时才注入查找运行时，其余场合的文档不带它。
+**范围**：桌面的两个窗口（Popup 与历史窗口）、两处：附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块（附件范围的查找）；消息流里的内联 ```` ```html preview ```` 卡片，以及点「预览」就地展开的 ```` ```html ```` 块（问题区范围的查找，见下文「内联卡片」与「历史窗口」）。内联卡片只在 `MarkdownContent` 自己或它所在的块带 `data-find-seg`（页面把这段文字交给自己的查找）时才注入查找运行时，其余场合的文档不带它。不覆盖 iOS。
 
 **为什么搜索必须在沙箱里做**：沙箱是不带 `allow-same-origin` 的 opaque origin，宿主读不到 iframe 的 DOM；在 iframe 里敲的键也不会到达宿主文档。因此搜索、高亮与滚动都由随沙箱注入的 `src/lib/htmlFindScript.js` 完成（`<script data-ah-sandbox-find>`，位于 bridge / annotator 之后、作者脚本之前，原生 API 在闭包里先行快照），宿主只通过上表的消息收发查询、命中数与快捷键。
 
@@ -176,11 +176,12 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 - **快捷键**：沙箱在 `window` 的捕获阶段监听 `keydown`，把主修饰键 + F / G（含 ⇧）与 Esc 以 `ah-html-find-key` 交给宿主。主修饰键与宿主一致（macOS 为 ⌘，其余平台为 Ctrl，由宿主在生成引导脚本时传入），另一个修饰键留给页面自己（macOS 上 Ctrl+F 是文本框里的光标绑定）；F / G 会 `preventDefault`，Esc 不会；转发前先把尚在防抖中的划选上报出去，保证宿主读到的是按键那一刻的选区。宿主（`AttachmentPreviewPanel.onHtmlFindKey`）用与自身键盘一致的规则处理：F 打开附件范围的查找栏并以划选文字预填，G / ⇧G 跳转，Esc 仅在附件查找激活时关闭它。
 - **安全**：消息沿用每渲染随机 `nonce`；宿主逐字段校验（整数、`total ≤ 1_000_000`、`current ∈ [-1, total-1]`、`rect` 各值有限且 |v| ≤ 1e6（不合格只丢掉矩形、保留命中数）、按键白名单）。与标注一样，恶意作者脚本可以从宿主发来的消息里读到 `nonce`，但伪造这些消息最多只能打开 / 关闭查找栏、篡改命中数、让问题区滚到别处，或给输入框预填一段 ≤ 200 字符的文字。
 - **内联卡片（问题区范围）**：宿主读不到卡片文档，所以卡片「自己搜自己」，宿主的会话（`useFindSession`）把它当作一个异步回答的单元并入自己的命中序列。
-  - **登记**：`MarkdownContent` 在根带 `data-find-seg` 时给卡片文档注入查找运行时，并经 `inlineHtmlFind.ts` 把卡片登记为 DOM 查找的「帧」（`findInDom.setFindFrame`）；只有运行时已就绪（`ah-html-find-ready`，宿主随即 `announceUpdate` 让打开着的查找把它算进来）且卡片正显示预览（没切到源码）时才参与。切到源码时参与查找的是源码文字，切回预览后卡片的命中数无需重算。
+  - **登记**：`MarkdownContent` 自己或它的某个祖先带 `data-find-seg`（`closest`）时给卡片文档注入查找运行时，并经 `inlineHtmlFind.ts` 把卡片登记为 DOM 查找的「帧」（`findInDom.setFindFrame`）；只有运行时已就绪（`ah-html-find-ready`，宿主随即 `announceUpdate` 让打开着的查找把它算进来）且卡片正显示预览（没切到源码）时才参与。切到源码时参与查找的是源码文字，切回预览后卡片的命中数无需重算。
   - **阅读顺序**：卡片在所在段落文本里的偏移与文本命中的偏移比大小，卡片的全部命中排在这个位置上（同一位置卡片在前），`n/total` 是合并后的序号与总数。
   - **异步，不等人**：计数请求是 `ah-html-find` + `current = -1`（全部命中画出、没有当前命中、不滚动），卡片答完才并入；文本命中从不等卡片，没回答的卡片只是暂时不计入。没有任何命中而卡片还在计数时，查找栏既不显示数量，也不标「无匹配」，更不添任何提示文字（见上文「等待时不出声」）。卡片的答案只改变命中的编号：用户正在看的命中不会被挪走，也不会因此再滚动一次；只有一次搜索原本无处可落（文本里没有命中）时，第一个到达的卡片命中才成为落点。宿主对一张卡片同一时刻只留一个在途请求（新请求取代旧请求），所以正在计数的卡片不会被发别的命令；落点发出的「选中」请求在发出时就记为已显示，被动重绘不会再补发一个（否则它会取代落点的请求，让滚动落空）。
   - **当前命中**：导航到卡片里的命中时，先让其他卡片取消当前（`ah-html-find-select`，`index = -1`），再让目标卡片 `select(index, navigate: true)`；卡片自己把命中带入卡片视口并回传 `rect`，宿主用卡片的 `getBoundingClientRect()` 加上 `rect` 算出命中在屏幕上的位置，把问题区滚到使它居中（边距 48 px，已舒适可见则不动）；没有 `rect` 时退而对准整张卡片。被动重绘（Markdown 更新、卡片就绪）从不滚动。
   - **快捷键**：卡片里按主修饰键 + F / G（⇧）与 Esc 经 `ah-html-find-key` 交给 `MarkdownContent`，它在根上派发冒泡的 `find-frame-key`（带卡片内的划选文字），`PopupRegions.onFindFrameKey` 在窗口不接受输入（`nativePreviewBlocked`）时丢弃，否则交给 `useFindSession.handleFrameKey`：F 打开问题区查找并以划选文字预填，G / ⇧G 跳转，Esc 仅在问题区查找激活时关闭它。
+  - **历史窗口**：同一套会话（`useFindSession`）直接用在所选记录上（`useHistoryFind`），问题区查找栏放在记录列上方（`.detail-find`，`FindBar` 以「在这条记录中查找 / 本条记录」命名），附件范围的查找栏仍在预览面板里，二者共用一个会话，⌘F 去往最后一次操作所在的区域（点击 / 滚轮 / Tab 进入记录或预览面板；原生预览里的点击由 `interaction` 键上报）。记录里被搜索的文字不由数据重建，而是读 `HistoryDetail` 里带 `data-find-seg` 的块（正文 `message`、附件名 `files`、提问块 `q-<i>`、留言的结果 `note`、批注 `annotations` / `draft-annotations`），按阅读顺序；窗口自己的字（「问题 1/2」「回复」「推荐」「附件（n）」「批注」、文件大小、勾号与文件图标、批注序号）用 `data-find-skip` 排除，所以找的永远是记录里写下的内容。块里的内联 HTML 卡片经 `find-frame-key` / `markdown-content-updated` 事件冒泡到记录窗格（`.detail-pane`），与 Popup 的处理一致。切换到另一条记录时，查找栏与查询保持，新记录从它的第一个命中开始；同一条记录重载只重画。原生预览（PDF / 系统预览）转发的 ⌘F / ⌘G / Esc 由 `useHistoryPreview` 交给同一个会话；Esc 先收起查找栏，再收起预览面板。删除确认弹层打开时不接收查找快捷键。
   - **边界**：宿主对单张卡片最多采纳 50 000 个命中；关闭查找、清空查询、窗口失活时对已画过的卡片发 `ah-html-find-clear`，改查询或切换 Aa 则让卡片重新计数；迟到的旧答案按查询 / 大小写 / 清除代次丢弃。卡片重新渲染（主题切换、内容更新）会产生新的 iframe，旧句柄随之作废、新卡片重新计数。
 
 ---

@@ -1286,6 +1286,7 @@ export default {
     emptyHint: "Your replies will appear here.",
     searchPlaceholder: "Search history (space-separated keywords)…",
     searchClear: "Clear search",
+    find: { label: "Find in this record", record: "This record" },
     searchEmpty: "No matching entries",
     searchEmptyHint: "Try different keywords.",
     searchEmptyHintAttach: "Loosen the keywords or attachment filters and try again.",

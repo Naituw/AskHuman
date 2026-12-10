@@ -45,7 +45,7 @@ function formatBytes(n: number): string {
 
 <template>
   <div class="attachments">
-    <div class="att-caption">
+    <div class="att-caption" data-find-skip>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
       </svg>
@@ -75,17 +75,17 @@ function formatBytes(n: number): string {
         </span>
         <span class="att-meta">
           <span class="att-name">{{ file.name }}</span>
-          <span class="att-size">{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
+          <span class="att-size" data-find-skip>{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
         </span>
       </div>
     </div>
     <!-- Opening in the browser failed for a file the panel is not showing: say so here, as the popup does. -->
-    <div v-if="browserActionError && browserErrorFile && holdsBrowserError && browserErrorIndex !== selectedFile" class="attachment-browser-error" role="alert">
+    <div v-if="browserActionError && browserErrorFile && holdsBrowserError && browserErrorIndex !== selectedFile" class="attachment-browser-error" role="alert" data-find-skip>
       <span>{{ browserErrorFile.name }} — {{ t(`popup.preview.${browserActionError}`) }}</span>
       <button type="button" @click="openFile(browserErrorFile)">{{ t("popup.preview.openOriginal") }}</button>
     </div>
     <!-- A drag of a file that is gone is refused: say why, as the popup does. -->
-    <div v-if="refusedDrag && files.some(file => file.path === refusedDrag!.path)" class="attachment-browser-error" role="alert">
+    <div v-if="refusedDrag && files.some(file => file.path === refusedDrag!.path)" class="attachment-browser-error" role="alert" data-find-skip>
       <span>{{ refusedDrag.name }} — {{ t("popup.preview.missing") }}</span>
     </div>
   </div>

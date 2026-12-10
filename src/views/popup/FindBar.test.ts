@@ -28,3 +28,26 @@ describe("find bar moving between sibling panes", () => {
     expect(document.activeElement).toBe(input.value);
   });
 });
+
+describe("find bar naming what it searches", () => {
+  const find = () => ({
+    findScope: ref<FindScope>("question"), findStatus: computed(() => "ready" as const),
+    openFind: vi.fn(), findTotal: computed(() => 0), findQuery: ref(""), findCaseSensitive: ref(false),
+    findCountLabel: computed(() => ""), findNoMatch: computed(() => false), findInputEl: ref<HTMLInputElement | null>(null),
+    closeFind: vi.fn(), goFind: vi.fn(), onFindQueryInput: vi.fn(), toggleFindCase: vi.fn(),
+  });
+  const bar = (props: { label?: string; questionLabel?: string }) =>
+    mount(FindBar, { props: { find: find(), previewOpen: true, ...props }, global: { plugins: [i18n] } });
+
+  it("speaks of the popup unless the page names its own text", () => {
+    i18n.global.locale.value = "en";
+    const popup = bar({});
+    expect(popup.get(".popup-find-bar").attributes("aria-label")).toBe("Find in popup");
+    expect(popup.get("option[value='question']").text()).toBe("Question");
+    const record = bar({ label: "Find in this record", questionLabel: "This record" });
+    expect(record.get(".popup-find-bar").attributes("aria-label")).toBe("Find in this record");
+    expect(record.get("option[value='question']").text()).toBe("This record");
+    // The attachment scope is the same wherever the bar is.
+    expect(record.get("option[value='attachment']").text()).toBe(popup.get("option[value='attachment']").text());
+  });
+});

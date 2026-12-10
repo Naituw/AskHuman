@@ -2,6 +2,7 @@ import { defineComponent, h, ref, shallowRef, type Ref } from "vue";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryEntry } from "../../lib/types";
+import type { AttachmentFindAdapter } from "../popup/attachmentFind";
 
 const mocks = vi.hoisted(() => ({
   content: { kind: "text", text: "hello" } as Record<string, unknown>,
@@ -46,11 +47,18 @@ function entryOf(id: string, files: string[] = [], replyImages: string[][] = [])
   };
 }
 
+// jsdom has no CSS.escape; the segment ids here are plain identifiers, so a minimal escape suffices.
+if (typeof globalThis.CSS === "undefined") {
+  (globalThis as unknown as { CSS: { escape: (s: string) => string } }).CSS = {
+    escape: (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, c => `\\${c}`),
+  };
+}
+
 let wrappers: VueWrapper[] = [];
-function host(entry: Ref<HistoryEntry | null>, blocked = ref(false)) {
+function host(entry: Ref<HistoryEntry | null>, blocked = ref(false), contentRef: Ref<HTMLElement | null> = ref(null)) {
   let preview!: HistoryPreview;
   const wrapper = mount(defineComponent({
-    setup() { preview = useHistoryPreview({ entry, blocked }); return () => h("div"); },
+    setup() { preview = useHistoryPreview({ entry, blocked, contentRef }); return () => h("div"); },
   }), { attachTo: document.body });
   wrappers.push(wrapper);
   return { preview, wrapper };
@@ -112,10 +120,12 @@ describe("history attachment preview controller", () => {
     expect(mocks.listeners.has("popup-preview-native-key")).toBe(true);
   });
 
-  it("hands the panel an owner-bound context without find", () => {
+  it("hands the panel an owner-bound context with the window's find, not yet open", () => {
     const { preview } = host(ref(entryOf("a", ["/tmp/a.md"])));
     expect(preview.panel.ownerId.value).toBe("history:a");
-    expect(preview.panel.findSupported).toBe(false);
+    expect(preview.panel.findSupported).toBe(true);
+    expect(preview.panel.findActive).toBe(preview.find.findActive);
+    expect(preview.panel.findScope).toBe(preview.find.findScope);
     expect(preview.panel.findActive.value).toBe(false);
     expect(preview.panel.popupActive.value).toBe(true);
   });
@@ -291,6 +301,198 @@ describe("history attachment preview controller", () => {
       expect(preview.attach.previewFile.value?.path).toBe("/tmp/b.md");
       expect(preview.attach.isLinkedPreview.value).toBe(false);
       expect(openPath).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("in-page find", () => {
+    const mod = desktopPlatform === "mac" ? { metaKey: true } : { ctrlKey: true };
+    const pressKey = (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      window.dispatchEvent(event);
+      return event;
+    };
+    // The detail pane as HistoryDetail marks it: blocks that hold text carry data-find-seg, chrome is skipped.
+    function record(blocks: Record<string, string>): HTMLElement {
+      const pane = document.createElement("div");
+      pane.innerHTML = Object.entries(blocks)
+        .map(([id, html]) => `<div data-find-seg="${id}">${html}</div>`).join("");
+      document.body.appendChild(pane);
+      return pane;
+    }
+    const hits = (pane: HTMLElement) => pane.querySelectorAll("mark[data-popup-find]").length;
+    function fakeAdapter() {
+      return {
+        state: ref({ total: 0, current: -1, status: "ready" as const }),
+        search: vi.fn(), go: vi.fn(), refresh: vi.fn(), clear: vi.fn(), selection: () => "", restoreFocus: vi.fn(),
+      } satisfies AttachmentFindAdapter;
+    }
+
+    it("searches the blocks the record marks, in reading order, and not the chrome around them", async () => {
+      const pane = record({ message: "alpha one <b>alpha</b> two", "q-0": "<span data-find-skip>alpha label</span>alpha answer" });
+      const { preview } = host(ref(entryOf("a")), ref(false), ref(pane));
+      expect(pressKey("f", mod).defaultPrevented).toBe(true);
+      expect(preview.find.findActive.value).toBe(true);
+      expect(preview.find.findScope.value).toBe("question");
+
+      preview.find.onFindQueryInput("alpha"); await settle();
+      expect(preview.find.findTotal.value).toBe(3);
+      expect(hits(pane)).toBe(3);
+      expect(preview.find.findCurrent.value).toBe(0);
+      expect(pressKey("g", mod).defaultPrevented).toBe(true); await settle();
+      expect(preview.find.findCurrent.value).toBe(1);
+      pressKey("g", { ...mod, shiftKey: true }); await settle();
+      expect(preview.find.findCurrent.value).toBe(0);
+
+      expect(pressKey("Escape").defaultPrevented).toBe(true);
+      expect(preview.find.findActive.value).toBe(false);
+      expect(hits(pane)).toBe(0);
+    });
+
+    it("counts a block nested in another one with the outer block only", async () => {
+      const pane = record({ outer: 'alpha <span data-find-seg="inner">alpha</span>' });
+      const { preview } = host(ref(entryOf("a")), ref(false), ref(pane));
+      pressKey("f", mod); preview.find.onFindQueryInput("alpha"); await settle();
+      expect(preview.find.findTotal.value).toBe(2);
+    });
+
+    it("takes no find shortcut with no record on screen, nor while an overlay is up", async () => {
+      const pane = record({ message: "alpha" });
+      const entry = ref<HistoryEntry | null>(null);
+      const blocked = ref(false);
+      const { preview } = host(entry, blocked, ref(pane));
+      expect(pressKey("f", mod).defaultPrevented).toBe(false);
+      expect(preview.find.findActive.value).toBe(false);
+      entry.value = entryOf("a");
+      blocked.value = true;
+      expect(pressKey("f", mod).defaultPrevented).toBe(false);
+      blocked.value = false;
+      expect(pressKey("f", mod).defaultPrevented).toBe(true);
+    });
+
+    it("keeps its bar and words across records and starts the new record at its first hit", async () => {
+      const pane = record({ message: "alpha beta alpha beta alpha" });
+      const entry = shallowRef<HistoryEntry | null>(entryOf("a"));
+      const { preview } = host(entry, ref(false), ref(pane));
+      pressKey("f", mod); preview.find.onFindQueryInput("beta"); await settle();
+      pressKey("g", mod); await settle();
+      expect(preview.find.findCurrent.value).toBe(1);
+
+      pane.innerHTML = '<div data-find-seg="message">beta then beta and beta</div>';
+      entry.value = entryOf("b"); await settle();
+      expect(preview.find.findActive.value).toBe(true);
+      expect(preview.find.findQuery.value).toBe("beta");
+      expect(preview.find.findTotal.value).toBe(3);
+      expect(preview.find.findCurrent.value).toBe(0);
+      expect(hits(pane)).toBe(3);
+    });
+
+    it("marks again, keeping the hit it was on, when a reload brings the same record with other text", async () => {
+      const pane = record({ message: "beta beta" });
+      const entry = shallowRef<HistoryEntry | null>(entryOf("a"));
+      const { preview } = host(entry, ref(false), ref(pane));
+      pressKey("f", mod); preview.find.onFindQueryInput("beta"); await settle();
+      pressKey("g", mod); await settle();
+      expect(preview.find.findCurrent.value).toBe(1);
+
+      pane.innerHTML = '<div data-find-seg="message">beta beta beta</div>';
+      entry.value = entryOf("a"); await settle();
+      expect(preview.find.findTotal.value).toBe(3);
+      expect(preview.find.findCurrent.value).toBe(1);
+    });
+
+    it("closes the bar with Escape before the panel, and the panel with the next one", async () => {
+      const pane = record({ message: "alpha" });
+      const { preview } = host(ref(entryOf("a", ["/tmp/a.md"])), ref(false), ref(pane));
+      preview.attach.selectFile(0); await settle();
+      // Opening the preview made it the region; a click on the record takes the reader back to it.
+      preview.find.noteFindRegion("question");
+      pressKey("f", mod); await settle();
+      expect(preview.find.findActive.value).toBe(true);
+      expect(preview.find.findScope.value).toBe("question");
+
+      expect(pressKey("Escape").defaultPrevented).toBe(true);
+      expect(preview.find.findActive.value).toBe(false);
+      expect(preview.attach.previewOpen.value).toBe(true);
+      expect(pressKey("Escape").defaultPrevented).toBe(true);
+      expect(preview.attach.previewOpen.value).toBe(false);
+    });
+
+    it("searches the attachment on show once it is the region last worked in, and gives the bar up with it", async () => {
+      const pane = record({ message: "alpha" });
+      const { preview } = host(ref(entryOf("a", ["/tmp/a.md"])), ref(false), ref(pane));
+      preview.attach.selectFile(0); await settle();
+      const adapter = fakeAdapter();
+      const unregister = preview.panel.registerAttachmentFind(adapter) as () => void;
+      // Opening the preview made it the region: ⌘F goes to the attachment, and its adapter does the searching.
+      pressKey("f", mod); await settle();
+      expect(preview.find.findScope.value).toBe("attachment");
+      preview.find.onFindQueryInput("needle");
+      expect(adapter.search).toHaveBeenLastCalledWith("needle", false, true);
+      pressKey("g", mod); await settle();
+      expect(adapter.go).toHaveBeenLastCalledWith(1);
+
+      preview.attach.stopPreview(); await settle();
+      expect(preview.find.findActive.value).toBe(false);
+      unregister();
+      expect(adapter.clear).toHaveBeenCalled();
+    });
+
+    it("answers the find keys the native system preview forwards, and notes where the reader is working", async () => {
+      const pane = record({ message: "alpha" });
+      const { preview } = host(ref(entryOf("a", ["/tmp/a.pdf"])), ref(false), ref(pane));
+      mocks.content = { kind: "native", imageCount: null };
+      preview.attach.selectFile(0); await settle();
+      const adapter = fakeAdapter();
+      preview.panel.registerAttachmentFind(adapter);
+      const native = mocks.listeners.get("popup-preview-native-key")!;
+      const key = (name: string, extra: Record<string, unknown> = {}) =>
+        native({ payload: { requestId: "history:a", index: 0, key: name, metaKey: true, ...extra } });
+
+      // A bar open on the record, then the reader asks the native view: the bar moves to the attachment.
+      preview.find.noteFindRegion("question");
+      pressKey("f", mod); await settle();
+      expect(preview.find.findScope.value).toBe("question");
+      key("f", { selection: "ignored" });
+      expect(preview.find.findScope.value).toBe("attachment");
+      key("Escape", { metaKey: false });
+      expect(preview.find.findActive.value).toBe(false);
+
+      // A click in the native view makes it the region ⌘F means, and what is selected there fills the bar.
+      preview.find.noteFindRegion("question");
+      key("interaction", { metaKey: false });
+      pressKey("f", mod); await settle();
+      expect(preview.find.findScope.value).toBe("attachment");
+      preview.find.closeFind();
+      key("f", { selection: "needle" });
+      expect(preview.find.findScope.value).toBe("attachment");
+      expect(preview.find.findQuery.value).toBe("needle");
+      expect(adapter.search).toHaveBeenCalledWith("needle", false, true);
+
+      // The native view is macOS's, which reports ⌘; the session reads the platform's own modifier, so the test
+      // sends the one it expects (jsdom is not a Mac).
+      const primary = { metaKey: mod.metaKey ?? false, ctrlKey: mod.ctrlKey ?? false };
+      key("g", primary); expect(adapter.go).toHaveBeenLastCalledWith(1);
+      key("g", { ...primary, shiftKey: true }); expect(adapter.go).toHaveBeenLastCalledWith(-1);
+      // Escape ends the search first, then the preview.
+      key("Escape", { metaKey: false });
+      expect(preview.find.findActive.value).toBe(false);
+      expect(preview.attach.previewOpen.value).toBe(true);
+      key("Escape", { metaKey: false });
+      expect(preview.attach.previewOpen.value).toBe(false);
+    });
+
+    it("hands the find keys of an embedded HTML card to the session, as the Popup does", async () => {
+      const pane = record({ message: "alpha" });
+      const blocked = ref(false);
+      const { preview } = host(ref(entryOf("a")), blocked, ref(pane));
+      const forwarded = (key: string) => preview.onFindFrameKey(new CustomEvent("find-frame-key", {
+        detail: { key: { key, metaKey: mod.metaKey ?? false, ctrlKey: mod.ctrlKey ?? false, shiftKey: false, altKey: false }, selection: "chosen" },
+      }));
+      blocked.value = true; forwarded("f");
+      expect(preview.find.findActive.value).toBe(false);
+      blocked.value = false; forwarded("f"); await settle();
+      expect(preview.find.findActive.value).toBe(true);
+      expect(preview.find.findQuery.value).toBe("chosen");
     });
   });
 });

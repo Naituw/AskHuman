@@ -49,6 +49,10 @@ export interface FindMatch {
 }
 
 const MAX_PREFILL = 200;
+// Where the question scope lives: the popup's main column, or any region a page declares with `data-find-region`
+// (the History window's record column), and the pane inside it that scrolls the text.
+const QUESTION_REGION = '.popup-main, [data-find-region="question"]';
+const QUESTION_READING_PANE = '.content, [data-find-region="question"]';
 // The find runtime of an embedded document stops at this many hits; a document claiming more is not believed.
 const MAX_FRAME_HITS = 50_000;
 
@@ -431,7 +435,7 @@ export function useFindSession(deps: {
     let prefill = "";
     if (prefillFromSelection && !wasActive) {
       const sel = window.getSelection();
-      const region = sel?.anchorNode?.parentElement?.closest(target === "attachment" ? ".attachment-preview-body" : ".content");
+      const region = sel?.anchorNode?.parentElement?.closest(target === "attachment" ? ".attachment-preview-body" : QUESTION_READING_PANE);
       const validSelection = region && deps.contentRef.value?.contains(region) && sel?.focusNode
         && deps.contentRef.value.contains(sel.focusNode) && !sel.anchorNode?.parentElement?.closest("textarea, input");
       // A selection made inside an embedded document is not the window's; the document reports it with the key.
@@ -624,7 +628,7 @@ export function useFindSession(deps: {
       findTabFocus = false;
     }
     if (element.closest(".attachment-preview")) noteFindRegion("attachment");
-    else if (element.closest(".popup-main") && !element.closest(".navbar")) noteFindRegion("question");
+    else if (element.closest(QUESTION_REGION) && !element.closest(".navbar")) noteFindRegion("question");
   }
   function registerAttachmentFind(ownerId: string, adapter: AttachmentFindAdapter | null): void {
     if (!adapter && registeredAttachment.value?.ownerId !== ownerId) return;

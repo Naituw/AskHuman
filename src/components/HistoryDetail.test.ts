@@ -6,6 +6,7 @@ import { i18n } from "../i18n";
 import type { HistoryEntry } from "../lib/types";
 import { attachmentsExist, localImagePrepare, localImageReleaseScope, openPath, readImageDataUrl } from "../lib/ipc";
 import { provideHistoryPreview, useHistoryPreview, type HistoryPreview } from "../views/history/useHistoryPreview";
+import { collectFindableText } from "../lib/findInDom";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 
 const mocks = vi.hoisted(() => ({
@@ -59,7 +60,7 @@ function mountDetail(
   let preview!: HistoryPreview;
   const wrapper = mount(defineComponent({
     setup() {
-      preview = provideHistoryPreview(useHistoryPreview({ entry: current, blocked: ref(false) }));
+      preview = provideHistoryPreview(useHistoryPreview({ entry: current, blocked: ref(false), contentRef: ref(null) }));
       return () => h(HistoryDetail, { entry: current.value, sessionTitle, key: current.value.id });
     },
   }), { attachTo: document.body, global: { plugins: [i18n], stubs } });
@@ -462,5 +463,69 @@ describe("HistoryDetail", () => {
     const copied = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(copied).toContain("Session: Fix push duplicates (now: Audit history titles) · session-abcdef1234");
     wrapper.unmount();
+  });
+
+  // The window's find reads the blocks the detail marks (src/views/history/useHistoryFind.ts): every text of the
+  // record is in one of them, and the window's own words around the text are in none.
+  describe("what the window's find searches", () => {
+    // The Markdown renderer ends its blocks with a newline, which is not what is read.
+    const found = (wrapper: VueWrapper) => wrapper.findAll("[data-find-seg]").map(block => ({
+      id: block.attributes("data-find-seg"), text: collectFindableText(block.element as HTMLElement).replace(/\s+/g, " ").trim(),
+    }));
+
+    it("covers the message, its files, each question with its options and reply, and the notes written on it", () => {
+      const { wrapper } = mountDetail(baseEntry({
+        id: "all", isMarkdown: true,
+        message: { text: "Alpha message", files: [{ path: "/tmp/alpha.md", name: "alpha.md", size: 5, isImage: false }] },
+        questions: [
+          { message: "First?", predefinedOptions: [{ text: "Yes", recommended: true }, { text: "No", recommended: false }] },
+          { message: "Second?", predefinedOptions: [] },
+        ],
+        answers: [
+          { selectedOptions: ["Yes"], userInput: "typed one", images: [], files: ["/tmp/reply.log"] },
+          { selectedOptions: [], userInput: "typed two", images: [], files: [] },
+        ],
+        annotations: [{ quote: "Alpha", note: "a note" }],
+      }));
+      const blocks = found(wrapper);
+      expect(blocks.map(block => block.id)).toEqual(["message", "files", "q-0", "q-1", "annotations"]);
+      // Only what the record says: no "Question 1 of 2", "Recommended", "Reply", "Attachments", "Annotations", no
+      // file sizes, check marks, file icons or note numbers.
+      expect(blocks.map(block => block.text)).toEqual([
+        "Alpha message", "alpha.md", "First? YesNotyped onereply.log", "Second? typed two", "Alphaa note",
+      ]);
+      wrapper.unmount();
+    });
+
+    it("covers what became of a note, and a cancelled ask's draft notes", () => {
+      const { wrapper } = mountDetail(baseEntry({
+        id: "note", async: true,
+        message: { text: "Report attached.", files: [] },
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+        answers: [],
+        noteReply: {
+          delivery: "wake", text: "Please retry.",
+          attachments: [{ path: "/tmp/retry.log", name: "retry.log", size: 2048, isImage: false }],
+          annotations: [{ quote: "Report", note: "Which one?" }],
+        },
+      }));
+      expect(found(wrapper)).toEqual([
+        { id: "message", text: "Report attached." },
+        { id: "note", text: "Woke the AgentPlease retry.retry.log" },
+        { id: "annotations", text: "ReportWhich one?" },
+      ]);
+      wrapper.unmount();
+
+      const { wrapper: cancelled } = mountDetail(baseEntry({
+        id: "draft", action: "cancel",
+        questions: [{ message: "Go on?", predefinedOptions: [] }],
+        draft: { answers: [{ selectedOptions: [], userInput: "half typed", images: [], files: [] }], annotations: [{ quote: "Go", note: "unsent note" }] },
+      }));
+      expect(found(cancelled).map(block => block.id)).toEqual(["q-0", "draft-annotations"]);
+      // The ask was never answered; the half-typed words are the draft's, under the question.
+      expect(found(cancelled)[0]!.text).toBe("Go on?Not answeredhalf typed");
+      expect(found(cancelled)[1]!.text).toBe("Gounsent note");
+      cancelled.unmount();
+    });
   });
 });
