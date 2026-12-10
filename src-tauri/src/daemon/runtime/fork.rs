@@ -25,8 +25,8 @@ pub(super) async fn start_fork_flow(
         || crate::integrations::login_item::daemon_needs_update()
     {
         let text = match lang {
-            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，以启用 Daemon 保活与登录项。",
-            Lang::En => "This feature is not ready. Save it again in Settings to enable daemon keepalive and its login item.",
+            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，使后台服务保持常驻并随登录启动。",
+            Lang::En => "This feature is not ready. Save it again in Settings so the background service stays running and starts at login.",
         };
         let _ = reply_channel_text(channel_id, config, text).await;
         return;
@@ -132,8 +132,8 @@ pub(super) async fn start_fork_source(
         || crate::integrations::login_item::daemon_needs_update()
     {
         let text = match lang {
-            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，以启用 Daemon 保活与登录项。",
-            Lang::En => "This feature is not ready. Save it again in Settings to enable daemon keepalive and its login item.",
+            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，使后台服务保持常驻并随登录启动。",
+            Lang::En => "This feature is not ready. Save it again in Settings so the background service stays running and starts at login.",
         };
         let _ = reply_channel_text(channel_id, config, text).await;
         return;
