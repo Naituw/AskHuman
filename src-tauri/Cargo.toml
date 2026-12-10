@@ -142,6 +142,8 @@ hyper-util = { version = "0.1", features = ["tokio", "client", "http2"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 hyper = { version = "1", features = ["client", "server", "http2"] }
+# Runs the unit-test gate (`development::test_gate`) when the test binary starts, before any test.
+ctor = "0.8"
 
 # Unix 下用于在进入 GUI 事件循环前静默系统噪音日志（重定向 stderr）。
 [target.'cfg(unix)'.dependencies]

@@ -137,6 +137,8 @@ mod tests {
                 ])
                 .env(LEAK_PARENT, "1")
                 .env(TARGET_ENV, leaked_system_target(&account))
+                // The test binary refuses to start under such a target unless told it is on purpose.
+                .env(crate::development::test_gate::ALLOW_LEAKED_TARGET_ENV, "1")
                 .output()
                 .unwrap();
             assert!(
