@@ -58,7 +58,7 @@ While a Mac cannot be reached, "Send" on a request page is dimmed (nothing is qu
 
 When two or more Macs (for example, your home Mac and work Mac) share the **same MQTT broker account**, you can link them directly under **Settings → Remote control → Multi-Device → Paired Macs** — even with zero iPhones paired:
 
-1. **Create a 24h invite**: On Mac A, click **Create 24h Invite** (or run `AskHuman channel ios mac invite`) and share the one-time `ahmac1.…` code with Mac B. Invites are owned by the background daemon and stay valid even if you close Settings.
+1. **Create a 24h invite**: On Mac A, click **Create 24-hour invite** (or run `AskHuman channel ios mac invite`) and share the one-time `ahmac1.…` code with Mac B. Invites are owned by the background daemon and stay valid even if you close Settings.
 2. **Join and verify the 6-digit code**: On Mac B, paste the invite code into the field under **Paired Macs** and click **Join** (or run `AskHuman channel ios mac join -`, which reads the code without echoing it). Both Macs derive the same 6-digit check code.
 3. **Approve**: On Mac A (in Settings, on the local approval popup, on your paired iPhone, or via `AskHuman channel ios mac approve <id>`), verify the 6-digit check code and approve the link.
 4. **Daily workflow**:

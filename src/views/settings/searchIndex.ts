@@ -74,11 +74,17 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.menuBar.always"),
     t("settings.menuBar.loginItemMissing"),
   ]);
+  // The row is called "Background service"; the older names for it ("daemon", "keep alive") still
+  // find it, as people who know the process by those names will type them.
   add(general, "daemon-lifecycle", t("settings.experimental.daemonLifecycleTitle"), [
     t("settings.experimental.daemonLifecycleLabel"),
     t("settings.experimental.daemonLifecycleActivity"),
     t("settings.experimental.daemonLifecycleKeepalive"),
     t("settings.experimental.daemonLifecycleHint"),
+    "daemon",
+    "守护进程",
+    "keepalive",
+    "保活",
   ]);
   add(general, "history", t("settings.history.title"), [t("settings.history.limitHint")]);
   add(general, "history-limit", t("settings.history.limit"), [t("settings.history.limitHint")]);
@@ -91,12 +97,16 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.channels.popupTitle"),
     t("settings.ui.popup.offFooter"),
   ]);
-  add(popup, "popup-behavior", t("settings.popupBehavior.title"));
+  add(popup, "popup-behavior", t("settings.popupBehavior.title"), ["popup", "弹窗"]);
   add(popup, "always-on-top", t("settings.popupBehavior.alwaysOnTop"));
   add(popup, "submit-key", t("settings.popupBehavior.submitKey"), [
     t("settings.popupBehavior.submitKeyEnter"),
   ]);
-  add(popup, "prewarm", t("settings.popupBehavior.prewarm"), [t("settings.popupBehavior.prewarmHint")]);
+  add(popup, "prewarm", t("settings.popupBehavior.prewarm"), [
+    t("settings.popupBehavior.prewarmHint"),
+    "popup",
+    "弹窗",
+  ]);
   add(popup, "vertical-questions", t("settings.experimental.verticalQuestionsTitle"), [
     t("settings.experimental.verticalQuestionsDesc"),
   ]);

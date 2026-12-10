@@ -54,7 +54,7 @@ A second Mac does not need the broker set up again. On the first one, open "Conn
 
 ## Keeping the Mac visible on the phone
 
-The iOS channel does not force the background service to stay up: it is running while your Agents work, and when it has stopped the phone shows that Mac as offline. To keep the Mac visible at all times turn on "Keep this Mac reachable" on the page (the same as setting the daemon lifecycle to keepalive in Settings → General → Menu bar & background; turning on "Allow creating Agent tasks from phone or IM" keeps it on).
+The iOS channel does not force the background service to stay up: it is running while your Agents work, and when it has stopped the phone shows that Mac as offline. To keep the Mac visible at all times turn on "Keep this Mac reachable" on the page (the same as setting "Background service" to "Always running" in Settings → General → Menu bar & background; turning on "Allow creating Agent tasks from phone or IM" keeps it on).
 
 ## How it works, and who can see what
 

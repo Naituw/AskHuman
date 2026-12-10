@@ -196,6 +196,33 @@ describe("wording", () => {
     expect(find(entries, "bot token").some((entry) => routeAddress(entry.route) === "remote/telegram")).toBe(true);
     expect(find(entries, "app secret").some((entry) => routeAddress(entry.route) === "remote/feishu")).toBe(true);
   });
+
+  it.each([
+    ["en", ["background service", "on demand", "always running", "daemon", "keepalive"]],
+    ["zh", ["后台服务", "按需启动", "常驻", "守护进程", "保活"]],
+  ] as const)("finds the background service by its name and by the older names for it, in %s", (locale, queries) => {
+    const entries = build(locale);
+    for (const query of queries) {
+      expect(find(entries, query), query).toContainEqual(
+        expect.objectContaining({ route: { page: "general", child: "" }, element: "daemon-lifecycle" }),
+      );
+    }
+  });
+
+  it.each([
+    ["en", "window behavior", "popup-behavior"],
+    ["en", "pre-warm", "prewarm"],
+    ["en", "popup", "popup-behavior"],
+    ["en", "popup", "prewarm"],
+    ["zh", "窗口行为", "popup-behavior"],
+    ["zh", "窗口预热", "prewarm"],
+    ["zh", "弹窗", "popup-behavior"],
+    ["zh", "弹窗", "prewarm"],
+  ] as const)("finds the question window's behaviour rows by name and as a popup, in %s: %s", (locale, query, element) => {
+    expect(find(build(locale), query)).toContainEqual(
+      expect.objectContaining({ route: { page: "popup", child: "" }, element }),
+    );
+  });
 });
 
 describe("matchesQuery", () => {

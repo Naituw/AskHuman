@@ -34,7 +34,7 @@ You can decline notification or camera access, change permissions in iOS Setting
 
 You can delete answer-history entries in the app, unpair a Mac, or use “Forget all pairings” in the Macs tab. Revoke the phone on the Mac as well, especially if either device is offline. These actions do not erase records already kept by your Mac, agent provider, MQTT provider or Apple. Deleting a history entry is not a promise to remove every attachment cache. Removing the app removes its application-container data according to iOS behavior, but Keychain pairing information can survive reinstallation; forget pairings before uninstalling if you do not want to restore them.
 
-Stop using our relay by choosing "Use my own relay" in your Mac's iOS channel settings (and entering the address of a relay you run) and unpairing the phone. A stateless routing handle is not a centrally managed user account. Contact us for help with feedback you have sent us; we may need enough information to identify it. Do not include passwords, pairing codes, private keys or confidential agent transcripts in public issues.
+Stop using our relay by choosing "Use a self-hosted relay" in your Mac's iOS channel settings (and entering the address of a relay you run) and unpairing the phone. A stateless routing handle is not a centrally managed user account. Contact us for help with feedback you have sent us; we may need enough information to identify it. Do not include passwords, pairing codes, private keys or confidential agent transcripts in public issues.
 
 ## Contact and changes
 

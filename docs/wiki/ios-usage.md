@@ -59,7 +59,7 @@ Mac 够不到时，请求页的「发送」是灰的（不排队，草稿保留�
 
 如果你的多台 Mac（例如家里 Mac 与公司 Mac）配置了**同一个 Broker 账号**，可以直接在「设置 → 远程控制 → 多设备互联」的「关联 Mac」里把它们关联起来（即使没有 iPhone 也可以纯 Mac 互联）：
 
-1. **生成 24 小时邀请码**：在第一台 Mac 点击「生成 24h 邀请码」（或运行 `AskHuman channel ios mac invite`），把一次性 `ahmac1.…` 邀请码发给另一台 Mac。邀请由后台服务持有，关闭设置页不会取消。
+1. **生成 24 小时邀请码**：在第一台 Mac 点击「生成邀请码（24 小时有效）」（或运行 `AskHuman channel ios mac invite`），把一次性 `ahmac1.…` 邀请码发给另一台 Mac。邀请由后台服务持有，关闭设置页不会取消。
 2. **加入并核对 6 位安全码**：在另一台 Mac 的「关联 Mac」里粘贴邀请码并点「加入」（或运行 `AskHuman channel ios mac join -`，经 stdin 隐藏读入），两台 Mac 会各自算出同一个 6 位安全码。
 3. **批准**：在第一台 Mac 的设置页、弹出的本地批准卡、已配对的 iPhone 或命令行 `AskHuman channel ios mac approve <id>` 中核对 6 位安全码并点击「批准」。
 4. **日常使用**：
