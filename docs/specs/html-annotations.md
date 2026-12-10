@@ -163,11 +163,11 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
 
 ### 3.5 内容查找（⌘F）
 
-**范围**：桌面的两个窗口（Popup 与历史窗口）、两处：附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块（附件范围的查找）；消息流里的内联 ```` ```html preview ```` 卡片，以及点「预览」就地展开的 ```` ```html ```` 块（问题区范围的查找，见下文「内联卡片」与「历史窗口」）。内联卡片只在 `MarkdownContent` 自己或它所在的块带 `data-find-seg`（页面把这段文字交给自己的查找）时才注入查找运行时，其余场合的文档不带它。不覆盖 iOS。
+**范围**：桌面的两个窗口（Popup 与历史窗口）、两处：附件预览面板里渲染态的 `.html` 附件与展开的 ```` ```html preview ```` 块（附件范围的查找）；消息流里的内联 ```` ```html preview ```` 卡片，以及点「预览」就地展开的 ```` ```html ```` 块（问题区范围的查找，见下文「内联卡片」与「历史窗口」）。内联卡片只在 `MarkdownContent` 自己或它所在的块带 `data-find-seg`（页面把这段文字交给自己的查找）时才注入查找运行时，其余场合的文档不带它。iOS 见本节末尾的「iOS」。
 
 **为什么搜索必须在沙箱里做**：沙箱是不带 `allow-same-origin` 的 opaque origin，宿主读不到 iframe 的 DOM；在 iframe 里敲的键也不会到达宿主文档。因此搜索、高亮与滚动都由随沙箱注入的 `src/lib/htmlFindScript.js` 完成（`<script data-ah-sandbox-find>`，位于 bridge / annotator 之后、作者脚本之前，原生 API 在闭包里先行快照），宿主只通过上表的消息收发查询、命中数与快捷键。
 
-- **文本模型**：每个块级元素的文本是一段 run，命中可以跨行内元素（`<b>fo</b>o`），但不会跨块边界、`<br>` 或替换元素；任意空白（查询与正文，`<pre>` 也一样）都读作一个空格，所以短语不受源码换行与缩进影响；大小写按字符折叠以保持下标对齐；上限 50000 个命中。
+- **文本模型**：每个块级元素的文本是一段 run，命中可以跨行内元素（`<b>fo</b>o`），但不会跨块边界、`<br>` 或替换元素；任意空白（查询与正文，`<pre>` 也一样）都读作一个空格，所以短语不受源码换行与缩进影响；大小写折叠不改变下标（整串小写，含大写西格玛 / 带点大写 I 的文本回退逐字符）；上限 50000 个命中。run 按文本节点分段存放，只记下被折叠掉的空白的位置，不为每个字符存数组，所以 9 MB 的日志一次查询约 0.1 s（逐字符存数组时约 0.6 s，每敲一个字都要付一次）。
 - **不搜索**：`display: none` / `visibility: hidden` 的文字、`script` / `style` / `noscript` / `template`、表单控件与媒体元素内部、闭合 `<details>` 里除首个 `<summary>` 之外的内容、Shadow DOM 与嵌套 iframe 里的内容。是否闭合 `<details>` 用 DOM 判断而不是版面：各引擎对被跳过内容的盒子报告并不一致。
 - **绘制**：用 CSS Custom Highlight API（`::highlight(ah-find)` / `::highlight(ah-find-current)`，颜色与宿主自己的查找高亮一致，随主题切换）。不支持它的引擎（Safari 17.2 之前的 WebKit，WKWebView 用的是系统自带的那一份）退化为只画当前命中：半透明方框画在 closed ShadowRoot 里，按滚动容器裁剪，在 `scroll`（捕获）与 `resize` 时由 `requestAnimationFrame` 重绘。
 - **滚动**：当前命中沿其所在的每一层滚动容器由内向外居中（边距 48 px），最后滚动页面本身；已经舒适地在可视范围内时不动。
@@ -183,6 +183,15 @@ AskHuman 已支持离线沙箱渲染 `.html` / `.htm` 附件与消息内联 ````
   - **快捷键**：卡片里按主修饰键 + F / G（⇧）与 Esc 经 `ah-html-find-key` 交给 `MarkdownContent`，它在根上派发冒泡的 `find-frame-key`（带卡片内的划选文字），`PopupRegions.onFindFrameKey` 在窗口不接受输入（`nativePreviewBlocked`）时丢弃，否则交给 `useFindSession.handleFrameKey`：F 打开问题区查找并以划选文字预填，G / ⇧G 跳转，Esc 仅在问题区查找激活时关闭它。
   - **历史窗口**：同一套会话（`useFindSession`）直接用在所选记录上（`useHistoryFind`），问题区查找栏放在记录列上方（`.detail-find`，`FindBar` 以「在这条记录中查找 / 本条记录」命名），附件范围的查找栏仍在预览面板里，二者共用一个会话，⌘F 去往最后一次操作所在的区域（点击 / 滚轮 / Tab 进入记录或预览面板；原生预览里的点击由 `interaction` 键上报）。记录里被搜索的文字不由数据重建，而是读 `HistoryDetail` 里带 `data-find-seg` 的块（正文 `message`、附件名 `files`、提问块 `q-<i>`、留言的结果 `note`、批注 `annotations` / `draft-annotations`），按阅读顺序；窗口自己的字（「问题 1/2」「回复」「推荐」「附件（n）」「批注」、文件大小、勾号与文件图标、批注序号）用 `data-find-skip` 排除，所以找的永远是记录里写下的内容。块里的内联 HTML 卡片经 `find-frame-key` / `markdown-content-updated` 事件冒泡到记录窗格（`.detail-pane`），与 Popup 的处理一致。切换到另一条记录时，查找栏与查询保持，新记录从它的第一个命中开始；同一条记录重载只重画。原生预览（PDF / 系统预览）转发的 ⌘F / ⌘G / Esc 由 `useHistoryPreview` 交给同一个会话；Esc 先收起查找栏，再收起预览面板。删除确认弹层打开时不接收查找快捷键。
   - **边界**：宿主对单张卡片最多采纳 50 000 个命中；关闭查找、清空查询、窗口失活时对已画过的卡片发 `ah-html-find-clear`，改查询或切换 Aa 则让卡片重新计数；迟到的旧答案按查询 / 大小写 / 清除代次丢弃。卡片重新渲染（主题切换、内容更新）会产生新的 iframe，旧句柄随之作废、新卡片重新计数。
+- **iOS**（`ios/AskHuman/Views/Find/`）：同一份运行时（`ios/AskHuman/Resources/WebMarkdown/htmlFindScript.js`，与本文件逐字节相同，由测试保证）也跑在手机上，但会话在原生一侧。
+  - **会话与入口**：每个屏幕一个 `FindSession`（请求页、历史详情、附件预览、确认页），页面里各段可搜索的文字作为「参与者」登记，会话按它们在屏幕上的位置（`findPosition`）把命中并成一个序列，`n/total` 是合并后的序号与总数。入口是请求页「⋯」→「查找」、历史详情与附件预览右上角的放大镜、外接键盘的 ⌘F（⌘G / ⇧⌘G 跳转，按键交给最上层带查找的屏幕：附件查看器盖在页面上时是查看器的，下面的页面接不到（`FindScreens`）；Esc 关闭按标准做法接了两处——输入框的 `onKeyPress` 与屏幕的快捷键——但测试跑起来的 Esc 到不了应用，⌘F / ⌘G 能，所以 Esc 没有验证过）；查找栏在导航栏下方（iOS 26 起是 `safeAreaBar`，页面内容在栏下渐隐，之前是带材质的 inset），区分大小写在放大镜菜单里。与桌面一样，等待时不出声：没有「搜索中」，计数在原处变化。
+  - **消息页（WKWebView）**：由页面控制器 `find.js`（`window.AHFind`）驱动共享运行时，并把页面里的内联 HTML 预览卡片并入同一序列，规则同上文「内联卡片」（卡片自己搜自己，序号按阅读顺序合并，卡片的答案从不挪走用户正在看的命中）；页面自己的界面（带 `data-find-skip` 的代码块工具条、图表与预览的状态行）不在搜索范围内。消息页与屏幕上的原生文字（问题、选项、回答、批注、附件名）各自是参与者，所以一次搜索横跨它们。
+  - **消息页自己不滚**：它和文字一样高，躺在 App 的滚动视图里，所以引擎以 `hostScrolls` 创建：只移动页面里的滚动容器（代码块、宽表格），不再 `scrollBy` 页面本身（在 WKWebView 里那会把页面推进过度滚动区）；命中回传 `rect`，由 `FindScrolling` 把外层所有 `UIScrollView` 滚到命中处（边距 44，居于可视区约 35% 处，已舒适可见则不动，水平同理）。独立文档（文本 / HTML 附件）仍由引擎自己滚，滚动量被夹在文档的范围内（`withinPage`）。
+  - **独立文档**：文本、Markdown 源码、HTML 源码（`SourceText`）与 HTML 预览（`AnnotatableHtmlWebView`）是各自的 WKWebView，查找运行时作为 user script 装在独立的 `WKContentWorld`（`askhuman-find`）里，文档自己的脚本够不着；两者的命中数与当前命中同样经 `find` 消息回传。HTML 预览在查找栏打开时让出键盘（平时为批注卡片留的「忽略键盘安全区」暂时取消），否则页尾的命中会被键盘盖住而无法滚上来。
+  - **原生文字**：原生 Markdown（`-AHWebMarkdown NO`，以及问题 / 选项 / 回答等）按「叶子」搜索：每个 `Text` 叶子带一条路径，`AHMarkdown.FindMatcher` 在叶子文本上匹配（与引擎同一套规范：折叠空白、不区分大小写时逐字符小写、50000 条上限；代码块保留换行与缩进），命中用 `AttributedString` 的背景色画出（当前 `systemOrange`、其余 `systemYellow`），叶子背后的探针视图报告它在屏幕上的位置供滚动。diff 是惰性列表，按模型搜索（行文本），用 `ScrollViewReader` 滚到命中所在行。折叠的会话历史卡片只截取一部分内容，所以只有展开的卡片参与。
+  - **PDF**：用 PDFKit 的 `PDFView` 自己显示（系统预览没有我们的查找），`beginFindString` 逐个回报命中，当前命中用选区高亮并 `go(to:)`；`PDFView` 在查找栏打开时同样让出键盘。
+  - **当前命中的画法**：始终只用同一个 `Highlight` 对象承载当前命中并换其范围（`clear()` + `add()`）：换掉注册表里的对象，WebKit 会让上一个当前命中继续以当前色留在页面上。
+  - **不搜索**：图片内容、各页顶部的元数据（时间、来源）与界面自己的字，以及 Mac 上同样不搜的部分（隐藏的文字、脚本与样式等）。
 
 ---
 

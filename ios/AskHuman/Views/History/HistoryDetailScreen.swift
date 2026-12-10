@@ -15,6 +15,8 @@ struct HistoryDetailScreen: View {
     /// The picture just tapped: it opens the viewer, or says why there is nothing to open.
     @State private var tapped: AssetRef?
     @State private var showSessionInfo = false
+    /// The search of the page (see `Find/`).
+    @State private var find = FindSession()
 
     private var compactModel: String? {
         TaskTexts.compactModel(
@@ -55,8 +57,10 @@ struct HistoryDetailScreen: View {
             .padding(.vertical)
         }
         .background(Color(.systemGroupedBackground))
+        .findable(find)
         .navigationTitle(entry.request.agent.label)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .primaryAction) { FindToolbarButton(session: find) } }
         .task(id: entry.id) { exchange = await store.historyExchange(for: entry) }
         .historyPictureOpening(
             macId: entry.macId,
@@ -66,6 +70,7 @@ struct HistoryDetailScreen: View {
         )
         .sheet(isPresented: $showSessionInfo) {
             SessionInfoSheet(detail: SessionInfoDetail(entry: entry))
+                .coversFind()
         }
     }
 
@@ -154,7 +159,7 @@ struct HistoryDetailScreen: View {
                     ask.noteChip
                 }
                 if !message.isEmpty {
-                    if ask.isMarkdown { WebMarkdownView(text: message) } else { Text(verbatim: message).textSelection(.enabled) }
+                    if ask.isMarkdown { WebMarkdownView(text: message) } else { FindableText(text: message).textSelection(.enabled) }
                 }
                 if !pictures.message.isEmpty {
                     HistoryPictureGrid(pictures: pictures.message, idPrefix: "history-picture-m") { tapped = $0 }
@@ -187,8 +192,8 @@ struct HistoryDetailScreen: View {
                     HStack(alignment: .top, spacing: 12) {
                         AnnotationNumber(number: index + 1)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                            Text(verbatim: item.note).font(.body).textSelection(.enabled)
+                            FindableText(text: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                            FindableText(text: item.note).font(.body).textSelection(.enabled)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -205,8 +210,8 @@ struct HistoryDetailScreen: View {
                                 HStack(alignment: .top, spacing: 12) {
                                     AnnotationNumber(number: ei + 1)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(verbatim: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                                        Text(verbatim: item.note).font(.body).textSelection(.enabled)
+                                        FindableText(text: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                        FindableText(text: item.note).font(.body).textSelection(.enabled)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -222,7 +227,7 @@ struct HistoryDetailScreen: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(mark.geometry.kindName.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                         if let note = mark.note, !note.isEmpty {
-                                            Text(verbatim: note).font(.body).textSelection(.enabled)
+                                            FindableText(text: note).font(.body).textSelection(.enabled)
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -248,8 +253,8 @@ struct HistoryDetailScreen: View {
                                         if let loc = item.location {
                                             Text(verbatim: loc).font(.caption.monospaced()).foregroundStyle(.purple)
                                         }
-                                        Text(verbatim: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                                        Text(verbatim: item.note).font(.body).textSelection(.enabled)
+                                        FindableText(text: "“\(item.quote)”").font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                        FindableText(text: item.note).font(.body).textSelection(.enabled)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -269,7 +274,7 @@ struct HistoryDetailScreen: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(mark.geometry.kindName.capitalized).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                         if let note = mark.note, !note.isEmpty {
-                                            Text(verbatim: note).font(.body).textSelection(.enabled)
+                                            FindableText(text: note).font(.body).textSelection(.enabled)
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,9 +305,9 @@ struct HistoryDetailScreen: View {
                     case let .text(quote, _, _, _, selector, _): return "“\(quote)” · \(selector)"
                     }
                 }()
-                Text(verbatim: summary).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
+                FindableText(text: summary).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
                 if let note = item.note, !note.isEmpty {
-                    Text(verbatim: note).font(.body).textSelection(.enabled)
+                    FindableText(text: note).font(.body).textSelection(.enabled)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -331,18 +336,18 @@ struct HistoryDetailScreen: View {
             let answer = entry.answers.first { $0.q == index }
             VStack(alignment: .leading, spacing: 10) {
                 if ask.questions.count > 1 { Text("Question \(index + 1)").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                if ask.isMarkdown { MarkdownView(text: question.text, baseFont: .body.weight(.semibold)) } else { Text(verbatim: question.text).font(.body.weight(.semibold)) }
+                if ask.isMarkdown { MarkdownView(text: question.text, baseFont: .body.weight(.semibold)) } else { FindableText(text: question.text).font(.body.weight(.semibold)) }
                 ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
                     let chosen = answer?.sel.contains(optionIndex) == true
                     HStack(spacing: 8) {
                         Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(chosen ? Color.accentColor : Color(.tertiaryLabel))
-                        Text(verbatim: option.text).fontWeight(chosen ? .semibold : .regular).foregroundStyle(chosen ? .primary : .secondary)
+                        FindableText(text: option.text).fontWeight(chosen ? .semibold : .regular).foregroundStyle(chosen ? .primary : .secondary)
                     }
                 }
                 if let text = answer?.text, !text.isEmpty {
                     Divider()
-                    Text(verbatim: text).font(.body).textSelection(.enabled)
+                    FindableText(text: text).font(.body).textSelection(.enabled)
                 }
                 replyAttachments(answer, pictures: pictures, index: index)
                 if answer == nil, entry.outcome == .answered {
@@ -388,16 +393,16 @@ struct HistoryDetailScreen: View {
     @ViewBuilder
     private func confirmContent(_ confirm: ConfirmView) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(confirm.title).font(.title3.weight(.semibold))
+            FindableText(text: confirm.title).font(.title3.weight(.semibold))
             let body = confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !body.isEmpty { WebMarkdownView(text: body) } else if !confirm.detail.summary.isEmpty { Text(verbatim: confirm.detail.summary).textSelection(.enabled) }
+            if !body.isEmpty { WebMarkdownView(text: body) } else if !confirm.detail.summary.isEmpty { FindableText(text: confirm.detail.summary).textSelection(.enabled) }
         }
         .card()
         if let choice = entry.confirmChoice {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Your response").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(verbatim: choice).font(.body.weight(.semibold))
-                if let input = entry.confirmInput, !input.isEmpty { Text(verbatim: input).font(.body).foregroundStyle(.secondary) }
+                FindableText(text: choice).font(.body.weight(.semibold))
+                if let input = entry.confirmInput, !input.isEmpty { FindableText(text: input).font(.body).foregroundStyle(.secondary) }
             }
             .card()
         }

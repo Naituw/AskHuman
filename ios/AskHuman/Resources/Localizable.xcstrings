@@ -369,6 +369,16 @@
         }
       }
     },
+    "%lld found" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找到 %lld 处"
+          }
+        }
+      }
+    },
     "%lld images" : {
       "localizations" : {
         "en" : {
@@ -3010,6 +3020,26 @@
         }
       }
     },
+    "Find" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查找"
+          }
+        }
+      }
+    },
+    "Find options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查找选项"
+          }
+        }
+      }
+    },
     "Finished" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3576,6 +3606,16 @@
         }
       }
     },
+    "Match Case" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "区分大小写"
+          }
+        }
+      }
+    },
     "Max" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3806,6 +3846,16 @@
         }
       }
     },
+    "Next match" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个匹配"
+          }
+        }
+      }
+    },
     "Next question" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4018,6 +4068,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无需回复"
+          }
+        }
+      }
+    },
+    "No results" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无结果"
           }
         }
       }
@@ -4955,6 +5015,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "预览"
+          }
+        }
+      }
+    },
+    "Previous match" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一个匹配"
           }
         }
       }
