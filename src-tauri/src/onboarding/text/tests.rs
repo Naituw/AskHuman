@@ -1330,7 +1330,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         "{said}"
     );
     assert!(
-        said.contains("  2) 让 Agent 帮我配置（打印一段提示词，发给你的 Agent）"),
+        said.contains("  2) 交给 Agent 配置（打印一段提示词，发给你的 Agent）"),
         "{said}"
     );
     for line in [
@@ -1341,7 +1341,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         assert!(io.said.iter().any(|said| said == line), "{line}");
     }
     assert!(
-        said.contains("之后可在「设置 → 远程控制」里看进度。"),
+        said.contains("之后可在「设置 → 远程控制」中查看进度。"),
         "{said}"
     );
     assert!(io.prompted("请选择 [1]: "));
@@ -1844,7 +1844,7 @@ fn the_agent_task_question_speaks_chinese_when_asked_to() {
         "{said}"
     );
     assert!(
-        said.contains("允许后，你选的这些渠道就能远程创建这些 Agent 的任务。"),
+        said.contains("允许后，所选渠道可以远程创建这些 Agent 的任务。"),
         "{said}"
     );
     assert!(
