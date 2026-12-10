@@ -4,6 +4,8 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "./context";
+import SGroup from "./shell/SGroup.vue";
+import SRow from "./shell/SRow.vue";
 import { injectIosChannel } from "./iosChannelContext";
 import {
   ALERT_AFTER_PRESETS,
@@ -14,7 +16,7 @@ import {
 } from "./iosAlertTiming";
 
 const { t } = useI18n();
-const { persist } = useSettingsContext();
+const { persist, goTo } = useSettingsContext();
 const { ios, state } = injectIosChannel();
 
 function durationText(d: SplitDuration): string {
@@ -42,16 +44,33 @@ const macIdleText = computed(() => {
 </script>
 
 <template>
-  <p class="ios-section">{{ t("settings.channels.ios.alertTimingTitle") }}</p>
-  <div class="row ios-alert-after">
-    <span class="label">{{ t("settings.channels.ios.alertAfterLabel") }}</span>
-    <span class="spacer"></span>
-    <select class="select" v-model.number="ios.alertAfterSecs" @change="persist">
-      <option v-for="option in alertAfterOptions" :key="option.secs" :value="option.secs">
-        {{ option.label }}
-      </option>
-    </select>
-  </div>
-  <p class="ios-subdesc">{{ t("settings.channels.ios.alertAfterHint") }}</p>
-  <p v-if="macIdleText" class="ios-subdesc ios-idle">{{ macIdleText }}</p>
+  <SGroup id="ios-timing" :title="t('settings.channels.ios.alertTimingTitle')">
+    <SRow
+      class="ios-alert-after"
+      :title="t('settings.channels.ios.alertAfterLabel')"
+      :desc="t('settings.ui.brief.iosAlertAfter')"
+      :tip="t('settings.channels.ios.alertAfterHint')"
+    >
+      <select
+        v-model.number="ios.alertAfterSecs"
+        class="select"
+        :aria-label="t('settings.channels.ios.alertAfterLabel')"
+        @change="persist"
+      >
+        <option v-for="option in alertAfterOptions" :key="option.secs" :value="option.secs">
+          {{ option.label }}
+        </option>
+      </select>
+    </SRow>
+    <SRow
+      link
+      :title="t('settings.ui.ios.awayPushLabel')"
+      :desc="t('settings.ui.ios.awayPushSub')"
+      data-testid="ios-away-push-link"
+      @click="goTo('away#away-push-after')"
+    />
+    <template v-if="macIdleText" #footer>
+      <span class="ios-idle">{{ macIdleText }}</span>
+    </template>
+  </SGroup>
 </template>

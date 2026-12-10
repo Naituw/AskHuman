@@ -48,7 +48,7 @@ export function useUpdateState(deps: {
   async function applyUpdateFromPopup() {
     if (updateApplyMode.value !== "automatic") {
       try {
-        await openSettings("general#manual-update");
+        await openSettings("about#manual-update");
         updatePopoverOpen.value = false;
       } catch (e) {
         updateError.value = `${t("popup.update.failed")}: ${String(e)}`;

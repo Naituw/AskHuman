@@ -1,0 +1,318 @@
+// What settings search can find, as a static index: one entry per setting (or group of settings)
+// with the place it lives on, the id of its element there, the text shown, and the extra wording
+// that also matches (descriptions, option names, the English or Chinese name people may type).
+// A hit opens the place and lights up the element, so every `element` below is the `id` of a group or
+// row in that page (searchIndex.test.ts keeps the two in step).
+import type { AgentId } from "../../lib/types";
+import { AGENT_IDS, IM_CHANNEL_IDS, isValidRoute, type NavLimits, type ResolvedTarget, type SettingsRoute } from "./nav";
+import { AGENT_TITLES, routeCrumb, routeLabel, type Translate } from "./navLabels";
+
+export interface SearchEntry extends ResolvedTarget {
+  /** What the result is called. */
+  title: string;
+  /** Where it is, for the line under the title (`Agents › Claude Code`). */
+  crumb: string;
+  /** Wording that also matches but is not shown. */
+  extra: string[];
+}
+
+/** What an integrated Agent supports, so search lists only the rows its page has. */
+export interface AgentSearchFacts {
+  stop: boolean;
+  askQuestion: boolean;
+  permission: boolean;
+  delegated: boolean;
+}
+
+export interface SearchIndexDeps {
+  t: Translate;
+  limits: NavLimits;
+  isMac: boolean;
+  /** Null for an Agent that is not integrated (its page has only the mode switch). */
+  agentFacts: (agent: AgentId) => AgentSearchFacts | null;
+}
+
+export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
+  const { t, limits, isMac } = deps;
+  const entries: SearchEntry[] = [];
+
+  const at = (page: SettingsRoute["page"], child = "") => ({ page, child }) as SettingsRoute;
+  const add = (route: SettingsRoute, element: string, title: string, extra: string[] = []) => {
+    if (!isValidRoute(route, limits)) return;
+    entries.push({ route, element, action: "", title, crumb: routeCrumb(route, t), extra });
+  };
+  /** The place itself: found by its name, opened at the top. */
+  const addPlace = (route: SettingsRoute, extra: string[] = []) =>
+    add(route, "", routeLabel(route, t), extra);
+
+  // ——— Overview ———
+  addPlace(at("overview"));
+  add(at("overview"), "setup-wizard", t("settings.setup.cardTitle"), [t("settings.setup.cardDesc")]);
+  add(at("overview"), "test-popup", t("settings.popupBehavior.testPopup"), [t("settings.ui.overview.testPopupSub")]);
+
+  // ——— General ———
+  const general = at("general");
+  addPlace(general);
+  add(general, "appearance", t("settings.appearance.title"), [
+    t("settings.appearance.theme"),
+    t("settings.appearance.language"),
+  ]);
+  add(general, "theme", t("settings.appearance.theme"), [
+    t("settings.appearance.themeSystem"),
+    t("settings.appearance.themeLight"),
+    t("settings.appearance.themeDark"),
+  ]);
+  add(general, "language", t("settings.appearance.language"), [t("settings.appearance.languageSystem")]);
+  add(general, "background", t("settings.ui.general.background"), [
+    t("settings.menuBar.title"),
+    t("settings.menuBar.hint"),
+  ]);
+  add(general, "menu-bar-icon", t("settings.menuBar.icon"), [
+    t("settings.menuBar.title"),
+    t("settings.menuBar.off"),
+    t("settings.menuBar.active"),
+    t("settings.menuBar.always"),
+    t("settings.menuBar.loginItemMissing"),
+  ]);
+  add(general, "daemon-lifecycle", t("settings.experimental.daemonLifecycleTitle"), [
+    t("settings.experimental.daemonLifecycleLabel"),
+    t("settings.experimental.daemonLifecycleActivity"),
+    t("settings.experimental.daemonLifecycleKeepalive"),
+    t("settings.experimental.daemonLifecycleHint"),
+  ]);
+  add(general, "history", t("settings.history.title"), [t("settings.history.limitHint")]);
+  add(general, "history-limit", t("settings.history.limit"), [t("settings.history.limitHint")]);
+  add(general, "todo-history-limit", t("settings.history.todoLimit"), [t("settings.history.todoLimitHint")]);
+
+  // ——— Question window ———
+  const popup = at("popup");
+  addPlace(popup, [t("settings.channels.popupTitle")]);
+  add(popup, "popup-enable", t("settings.ui.popup.enable"), [
+    t("settings.channels.popupTitle"),
+    t("settings.ui.popup.enableOn"),
+    t("settings.ui.popup.offFooter"),
+  ]);
+  add(popup, "popup-behavior", t("settings.popupBehavior.title"));
+  add(popup, "always-on-top", t("settings.popupBehavior.alwaysOnTop"));
+  add(popup, "submit-key", t("settings.popupBehavior.submitKey"), [
+    t("settings.popupBehavior.submitKeyEnter"),
+  ]);
+  add(popup, "prewarm", t("settings.popupBehavior.prewarm"), [t("settings.popupBehavior.prewarmHint")]);
+  add(popup, "vertical-questions", t("settings.experimental.verticalQuestionsTitle"), [
+    t("settings.experimental.verticalQuestionsDesc"),
+  ]);
+  add(popup, "", t("settings.popupBehavior.testPopup"), [t("settings.ui.popup.testAction")]);
+  add(popup, "popup-look", t("settings.ui.popup.look"));
+  if (isMac) {
+    add(popup, "window-effect", t("settings.popupBehavior.windowEffect"), [
+      t("settings.popupBehavior.effectSolid"),
+      t("settings.popupBehavior.effectBlur"),
+      t("settings.popupBehavior.effectGlass"),
+    ]);
+    add(popup, "appear-animation", t("settings.popupBehavior.appearAnimation"));
+  }
+  add(popup, "sound", t("settings.popupBehavior.sound"));
+  add(popup, "popup-size", t("settings.ui.popup.size"), [
+    t("settings.channels.rememberSize"),
+    t("settings.channels.defaultWidth"),
+    t("settings.channels.defaultHeight"),
+  ]);
+  if (isMac) {
+    add(popup, "speech", t("settings.speech.title"), [
+      t("settings.speech.language"),
+      t("settings.speech.shortcut"),
+    ]);
+  }
+  add(popup, "quick-replies", t("settings.quickReplies.title"), [t("settings.quickReplies.hint")]);
+
+  // ——— Away mode ———
+  const away = at("away");
+  addPlace(away, [t("settings.away.title")]);
+  add(away, "away-capsule", t("settings.away.capsule"), [t("settings.away.capsuleHint")]);
+  if (isMac) {
+    add(away, "away-welcome-back", t("settings.away.welcomeBack"), [t("settings.away.welcomeBackHint")]);
+  }
+  add(away, "away-push-after", t("settings.away.pushAfter"), [t("settings.away.pushHint")]);
+  add(away, "away-howto", t("settings.ui.away.howto"), [
+    t("settings.ui.away.howStart"),
+    t("settings.ui.away.howEnd"),
+  ]);
+
+  // ——— Agents ———
+  const agents = at("agents");
+  addPlace(agents, ["Agent"]);
+  add(agents, "collaboration-default", t("settings.integration.collabDefaultTitle"), [
+    t("settings.integration.collabDefaultHint"),
+  ]);
+  add(agents, "manual-integration", t("settings.integration.manualTitle"), [
+    t("settings.integration.promptTitle"),
+    t("settings.integration.mcpExampleJson"),
+    t("settings.integration.mcpExampleToml"),
+  ]);
+  for (const id of AGENT_IDS) {
+    const route = at("agents", id);
+    const name = AGENT_TITLES[id];
+    addPlace(route, ["Agent"]);
+    add(route, `integration-${id}`, `${name} · ${t("settings.ui.agent.mode")}`, [
+      t("settings.integration.modeCli"),
+      t("settings.integration.modeMcp"),
+      t("settings.integration.modeNone"),
+    ]);
+    const facts = deps.agentFacts(id);
+    if (!facts) continue;
+    add(route, `collaboration-${id}`, t("settings.integration.collabAgentTitle", { agent: name }), [
+      "collaboration style",
+    ]);
+    add(route, `lifecycle-${id}`, `${name} · ${t("settings.integration.lifecycleTitle")}`, [
+      t("settings.integration.lifecycleHint"),
+    ]);
+    if (facts.stop) {
+      add(route, `stop-${id}`, `${name} · ${t("settings.integration.stopTitle")}`, [
+        t("settings.integration.stopHint"),
+      ]);
+    }
+    if (facts.askQuestion) {
+      add(route, `ask-question-${id}`, `${name} · ${t("settings.integration.askQuestionTitle")}`, [
+        t("settings.integration.askQuestionHint"),
+      ]);
+    }
+    if (facts.permission) {
+      add(route, `permission-${id}`, `${name} · ${t("settings.integration.permissionTitle")}`, [
+        t("settings.integration.permissionClaudeHint"),
+      ]);
+    }
+    if (facts.delegated) {
+      add(route, `delegated-${id}`, `${name} · ${t("settings.integration.delegatedTitle")}`, [
+        t("settings.integration.delegatedHint"),
+      ]);
+    }
+  }
+  add(at("agents", "cursor"), "cursor-desktop", t("cursorDesktop.title"), [t("cursorDesktop.hint")]);
+  add(at("agents", "cursor"), "cursor-max", t("settings.cursorMax.title"), [
+    t("settings.cursorMax.description"),
+    t("settings.cursorMax.policy"),
+    t("settings.cursorMax.plan"),
+  ]);
+  add(at("agents", "codex"), "permission-rules", t("settings.permissionRules.title"), [
+    t("settings.permissionRules.desc"),
+  ]);
+  add(at("agents", "antigravity"), "antigravity-desktop", t("antigravityDesktop.manage.title"), [
+    t("antigravityDesktop.manage.hint"),
+    t("antigravityDesktop.launch.preference"),
+    t("antigravityDesktop.sidecars.hint"),
+  ]);
+
+  // ——— Remote control ———
+  const remote = at("remote");
+  addPlace(remote);
+  add(remote, "remote-delivery", t("settings.ui.remote.delivery"));
+  add(remote, "auto-activation", t("settings.channels.autoActivationTitle"), [
+    t("settings.channels.autoActivationDesc"),
+  ]);
+  add(remote, "auto-end-watch", t("settings.channels.autoEndWatchTitle"), [
+    t("settings.channels.autoEndWatchDesc"),
+  ]);
+
+  const ios = at("remote", "ios");
+  add(ios, "channel-ios", t("settings.channels.ios.title"), [
+    t("settings.channels.ios.desc"),
+    t("settings.channels.ios.step.broker"),
+    t("settings.channels.ios.step.app"),
+    t("settings.channels.ios.step.pair"),
+    "iOS App",
+    "iPhone",
+    "Mac",
+    "Multi-Mac",
+    "Interconnect",
+    "多设备",
+    "互联",
+    "手机",
+  ]);
+  add(ios, "ios-connection", t("settings.channels.ios.connectionTitle"), [
+    t("settings.channels.ios.host"),
+    t("settings.channels.ios.username"),
+    t("settings.channels.ios.password"),
+    t("settings.channels.ios.relayTitle"),
+  ]);
+  add(ios, "ios-devices", t("settings.channels.ios.devicesTitle"), [t("settings.channels.ios.testQuestion.send")]);
+  add(ios, "ios-macs", t("settings.channels.ios.mac.title"), [
+    t("settings.channels.ios.mac.inviteButton"),
+    t("settings.channels.ios.mac.joinTitle"),
+    t("settings.channels.ios.mac.pause"),
+  ]);
+  add(ios, "ios-timing", t("settings.channels.ios.alertTimingTitle"), [
+    t("settings.channels.ios.alertAfterLabel"),
+    t("settings.ui.ios.awayPushLabel"),
+  ]);
+  add(ios, "ios-keepalive", t("settings.channels.ios.keep.title"));
+
+  // A channel's page is found by its name, or by what its form asks for (a token, an App ID).
+  for (const id of IM_CHANNEL_IDS) {
+    const route = at("remote", id);
+    add(route, `channel-${id}`, routeLabel(route, t), [
+      "IM",
+      t("settings.channels.setupGuide"),
+      ...IM_FIELD_LABELS[id].map((key) => t(key)),
+    ]);
+  }
+
+  const tasks = at("remote", "tasks");
+  addPlace(tasks);
+  add(tasks, "agent-tasks", t("settings.agentTasks.title"), [t("settings.agentTasks.description")]);
+  add(tasks, "task-terminal", t("settings.agentTasks.terminalLabel"), [
+    t("settings.agentTasks.terminalSystemMac"),
+    t("settings.agentTasks.terminalRex"),
+    t("settings.agentTasks.testTerminal"),
+    t("settings.agentTasks.terminalHint"),
+  ]);
+  add(tasks, "task-permission", t("settings.agentTasks.permission"), [
+    t("settings.agentTasks.permissionAsk"),
+    t("settings.agentTasks.permissionDefault"),
+    t("settings.agentTasks.permissionYolo"),
+  ]);
+  add(tasks, "task-readiness", t("settings.agentTasks.readiness"), [t("settings.agentTasks.readinessHint")]);
+  add(tasks, "task-workspaces", t("settings.agentTasks.workspaces"), [
+    t("settings.agentTasks.manageWorkspaces"),
+  ]);
+
+  // ——— Labs ———
+  const labs = at("labs");
+  addPlace(labs);
+  add(labs, "labs-master", t("settings.experimental.enableLabel"), [t("settings.experimental.enableHint")]);
+  add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc")]);
+  add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
+
+  // ——— About ———
+  const about = at("about");
+  addPlace(about);
+  add(about, "about-version", t("settings.about.title"), [
+    t("settings.about.currentVersion"),
+    t("settings.about.latestVersion"),
+    t("settings.about.check"),
+  ]);
+  add(about, "release-notes", t("settings.about.currentNotesTitle"), [t("settings.about.releaseNotes")]);
+
+  return entries;
+}
+
+/** The i18n keys of each IM channel's form labels (what the credentials are called), for matching. */
+const IM_FIELD_LABELS: Record<(typeof IM_CHANNEL_IDS)[number], readonly string[]> = {
+  feishu: ["settings.channels.appId", "settings.channels.appSecret", "settings.channels.openId", "settings.channels.feishuBaseUrl"],
+  telegram: ["settings.channels.botToken", "settings.channels.chatId", "settings.channels.apiBaseUrl"],
+  dingding: [
+    "settings.channels.clientId",
+    "settings.channels.clientSecret",
+    "settings.channels.userId",
+    "settings.channels.cardTemplateId",
+    "settings.channels.inlineSmallText",
+    "settings.channels.convertTextToDocx",
+  ],
+  slack: ["settings.channels.slackBotToken", "settings.channels.slackAppToken", "settings.channels.slackUserId"],
+};
+
+/** Case-insensitive substring match of a query against an entry's title and extra wording. */
+export function matchesQuery(entry: SearchEntry, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  return entry.title.toLowerCase().includes(q) || entry.extra.some((x) => x.toLowerCase().includes(q));
+}

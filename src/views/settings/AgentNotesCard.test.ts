@@ -6,7 +6,7 @@ import AgentNotesCard from "./AgentNotesCard.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 vi.mock("./context", () => ({ useSettingsContext }));
-// The tab also holds the todo storage card, which has its own tests and talks to the backend.
+// The Labs page also holds the todo storage card, which has its own tests and talks to the backend.
 vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='todo-sync' />" } }));
 
 const persist = vi.fn(async () => {});
@@ -49,22 +49,29 @@ it("turning it off is saved too", async () => {
 });
 
 it.each([
-  ["en", "Agent notes", "Off by default; while off, Cursor away reports keep their previous card"],
-  ["zh", "Agent 留言", "默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片"],
-])("says what it is and what off means in %s", (locale, title, off) => {
+  ["en", "Agent notes", "Lets Agents send notes that need no answer.", "Off by default; while off, Cursor away reports keep their previous card"],
+  ["zh", "Agent 留言", "让 Agent 发来无需回答的留言。", "默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片"],
+])("says what it is, and what off means in the hint, in %s", (locale, title, sub, off) => {
   i18n.global.locale.value = locale as "en" | "zh";
   const { wrapper } = mountCard(false);
-  expect(wrapper.get(".card-title").text()).toBe(title);
-  expect(wrapper.get(".card-desc").text()).toContain(off);
+  expect(wrapper.get(".sx-row-label").text()).toContain(title);
+  expect(wrapper.get(".sx-row-sub").text()).toBe(sub);
+  expect(wrapper.get(".sx-info").attributes("data-tip")).toContain(off);
 });
 
-it("sits on the experimental tab next to the todo storage card", async () => {
-  const { default: ExperimentalTab } = await import("./ExperimentalTab.vue");
+it("is a row with the id search and links jump to", () => {
+  const { wrapper } = mountCard(false);
+  expect(wrapper.get(".sx-row").attributes("id")).toBe("agent-notes");
+});
+
+it("sits on the Labs page next to the todo storage card", async () => {
+  const { default: LabsPage } = await import("./pages/LabsPage.vue");
   useSettingsContext.mockReturnValue({
     config: ref({ experimental: reactive({ enabled: true, verticalQuestions: true, agentNotes: false }) }),
     persist,
+    jumpElement: ref(""),
   });
-  const wrapper = mount(ExperimentalTab, { global: { plugins: [i18n] } });
+  const wrapper = mount(LabsPage, { global: { plugins: [i18n] } });
   expect(wrapper.find("[data-testid=agent-notes-switch]").exists()).toBe(true);
   expect(wrapper.find("[data-testid=todo-sync]").exists()).toBe(true);
 });

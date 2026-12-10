@@ -53,7 +53,7 @@ describe("TodoSyncCard", () => {
   }
 
   beforeEach(() => {
-    document.body.innerHTML = '<div class="settings"><div id="mount"></div></div>';
+    document.body.innerHTML = '<div class="sx"><div id="mount"></div></div>';
     i18n.global.locale.value = "en";
     Object.values(ipc).forEach((fn) => "mockReset" in fn && fn.mockReset());
     ipc.todoSyncOpenLoginItems.mockResolvedValue(undefined);

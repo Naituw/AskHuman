@@ -1,0 +1,161 @@
+// General: the look of the app, how it lives in the menu bar and the background, and how much history
+// it keeps. The page draws the state and hands each change to the context's handler.
+import { mount } from "@vue/test-utils";
+import { reactive, ref } from "vue";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../../i18n";
+import GeneralPage from "./GeneralPage.vue";
+
+const useSettingsContext = vi.hoisted(() => vi.fn());
+
+vi.mock("../context", () => ({ useSettingsContext }));
+
+const t = (key: string, params?: Record<string, unknown>) => i18n.global.t(key, params ?? {});
+
+describe("GeneralPage", () => {
+  const actions = {
+    changeTheme: vi.fn(),
+    changeLanguage: vi.fn(),
+    changeMenuBarIcon: vi.fn(),
+    changeDaemonLifecycle: vi.fn(),
+    changeHistoryLimit: vi.fn(),
+    changeTodoHistoryLimit: vi.fn(),
+    cleanHistoryNow: vi.fn(),
+  };
+
+  function setup(opts: { agentTasks?: boolean; overLimit?: boolean; lifecycle?: "activity" | "keepalive" } = {}) {
+    const config = ref(
+      reactive({
+        general: {
+          theme: "system",
+          language: "en",
+          menuBarIcon: "always",
+          daemonLifecycle: opts.lifecycle ?? "activity",
+          historyLimit: 200,
+          todoHistoryLimit: 100,
+        },
+        agentTasks: { enabled: opts.agentTasks ?? false },
+      }),
+    );
+    useSettingsContext.mockReturnValue({
+      ...actions,
+      config,
+      overLimit: ref(opts.overLimit ?? false),
+      setupState: ref(null),
+      enableLoginItem: vi.fn(),
+      loginItemBusy: ref(false),
+      loginItemError: ref(""),
+    });
+    return { config, wrapper: mount(GeneralPage, { global: { plugins: [i18n] } }) };
+  }
+
+  beforeEach(() => {
+    i18n.global.locale.value = "en";
+    useSettingsContext.mockReset();
+    for (const action of Object.values(actions)) action.mockReset();
+  });
+
+  it("is named after the page, with a line on what it holds", () => {
+    const { wrapper } = setup();
+    expect(wrapper.get("h1").text()).toBe("General");
+    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.general.sub"));
+  });
+
+  it("has the look, the menu bar and background, and the history, in that order", () => {
+    const { wrapper } = setup();
+    expect(wrapper.findAll(".sx-group").map((group) => group.attributes("id"))).toEqual([
+      "appearance",
+      "background",
+      "history",
+    ]);
+  });
+
+  describe("the look", () => {
+    it("hands a chosen theme to its handler", async () => {
+      const { wrapper } = setup();
+      await wrapper.findAll("#theme .seg")[2].trigger("click");
+      expect(actions.changeTheme).toHaveBeenCalledWith("dark");
+    });
+
+    it("hands a chosen language to its handler", async () => {
+      const { wrapper } = setup();
+      await wrapper.get("#language select").setValue("zh");
+      expect(actions.changeLanguage).toHaveBeenCalledWith("zh");
+    });
+  });
+
+  describe("the menu bar and the background", () => {
+    it("says what the icon is in one line, and what each mode does behind an \"i\"", () => {
+      const { wrapper } = setup();
+      const row = wrapper.get("#menu-bar-icon");
+      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.menuBar"));
+      expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.menuBar.hint"));
+    });
+
+    it("hands a chosen icon mode to its handler", async () => {
+      const { wrapper } = setup();
+      await wrapper.findAll("#menu-bar-icon .seg")[0].trigger("click");
+      expect(actions.changeMenuBarIcon).toHaveBeenCalledWith("off");
+    });
+
+    it("has nothing under the lifecycle choice while it can be changed, and explains it behind an \"i\"", async () => {
+      const { wrapper } = setup({ agentTasks: false });
+      const row = wrapper.get("#daemon-lifecycle");
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
+      expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.experimental.daemonLifecycleHint"));
+      for (const seg of row.findAll(".seg")) expect(seg.attributes("disabled")).toBeUndefined();
+      await row.findAll(".seg")[1].trigger("click");
+      expect(actions.changeDaemonLifecycle).toHaveBeenCalledWith("keepalive");
+    });
+
+    it("says why the lifecycle choice is locked while Agent tasks are on, and lets nothing through", async () => {
+      const { wrapper } = setup({ agentTasks: true, lifecycle: "keepalive" });
+      const row = wrapper.get("#daemon-lifecycle");
+      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.daemonLocked"));
+      for (const seg of row.findAll(".seg")) expect(seg.attributes("disabled")).toBeDefined();
+      await row.findAll(".seg")[0].trigger("click");
+      expect(actions.changeDaemonLifecycle).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the history", () => {
+    it("says what the reply limit counts in one line, and what zero does behind an \"i\"", () => {
+      const { wrapper } = setup();
+      const row = wrapper.get("#history-limit");
+      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.historyLimit"));
+      expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.history.limitHint"));
+    });
+
+    it("hands a changed reply limit to its handler as a number", async () => {
+      const { wrapper } = setup();
+      const input = wrapper.get("#history-limit input");
+      expect((input.element as HTMLInputElement).value).toBe("200");
+      await input.setValue("50");
+      expect(actions.changeHistoryLimit).toHaveBeenCalledWith(50);
+    });
+
+    it("offers a clean-up only while the history is over its limit", async () => {
+      expect(setup({ overLimit: false }).wrapper.find("#history .btn").exists()).toBe(false);
+      const { wrapper } = setup({ overLimit: true });
+      await wrapper.get("#history .btn").trigger("click");
+      expect(actions.cleanHistoryNow).toHaveBeenCalledTimes(1);
+    });
+
+    it("says what the to-do limit counts in one line, and what is dropped behind an \"i\"", async () => {
+      const { wrapper } = setup();
+      const row = wrapper.get("#todo-history-limit");
+      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.todoHistory"));
+      expect(row.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(t("settings.history.todoLimitHint"));
+      await row.get("input").setValue("20");
+      expect(actions.changeTodoHistoryLimit).toHaveBeenCalledWith(20);
+    });
+  });
+
+  it("speaks Chinese when the interface is Chinese", () => {
+    i18n.global.locale.value = "zh";
+    const { wrapper } = setup();
+    expect(wrapper.get("h1").text()).toBe("通用");
+    expect(wrapper.get("#menu-bar-icon .sx-row-sub").text()).toBe(t("settings.ui.brief.menuBar"));
+    expect(wrapper.get("#menu-bar-icon .sx-row-sub").text()).not.toBe("The AskHuman icon in the menu bar / system tray");
+  });
+});

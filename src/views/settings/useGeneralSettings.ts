@@ -1,5 +1,6 @@
-// 「通用」tab 相关状态与动作：外观 / 弹窗行为 / 菜单栏 / 历史 / 语音 / 窗口材质。
-// （daemonLifecycle 虽展示在「高级」tab，但同属 general 配置段，也放这里。）
+// State and actions of the `general` config section: appearance, popup behaviour, menu bar,
+// history, speech and window material. They are shown on the General, Question window and Labs
+// pages; the section is one unit in the config, so the logic stays together.
 import { computed, onBeforeUnmount, ref } from "vue";
 import { applyLanguage } from "../../i18n";
 import {
@@ -34,7 +35,7 @@ import type {
 import type { SettingsCore } from "./context";
 
 export function useGeneralSettings(core: SettingsCore) {
-  const { config, activeTab, persist } = core;
+  const { config, persist } = core;
 
   async function changeTheme(theme: ThemeMode) {
     if (!config.value) return;
@@ -220,15 +221,6 @@ export function useGeneralSettings(core: SettingsCore) {
     }
   }
 
-  // 打开「实验」开关时显露实验 Tab；关闭时若停留在实验 Tab 则退回通用。
-  async function toggleExperimental() {
-    if (!config.value) return;
-    if (!config.value.experimental.enabled && activeTab.value === "experimental") {
-      activeTab.value = "general";
-    }
-    await persist();
-  }
-
   // 通用域初始化：历史条数、弹窗声音支持、Liquid Glass 支持探测。
   async function initGeneral() {
     historyTotal.value = await historyCount();
@@ -285,7 +277,6 @@ export function useGeneralSettings(core: SettingsCore) {
     glassSupported,
     effectiveWindowEffect,
     changeWindowEffect,
-    toggleExperimental,
     initGeneral,
     ensureGeneral,
   };

@@ -1,35 +1,19 @@
-// 设置搜索（R9）：静态索引 + 搜索态交互（放大镜进入、↑↓ 选择、回车跳转、Esc 退出、
-// Cmd/Ctrl+F 快捷键）。
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
-import { useI18n } from "vue-i18n";
-import type { AgentId, AppConfig } from "../../lib/types";
-import { isMac, supportsAgentTasks } from "../../lib/platform";
-import type { Tab } from "./context";
-import { revealSettingsTarget } from "./reveal";
-import { tabAllowed } from "./tabData";
+// Settings search: the field's state and keys (type to filter, ↑↓ to pick, Enter to open, Esc to
+// clear and then to leave, Cmd/Ctrl+F from anywhere) over an index of what can be found
+// (searchIndex.ts). A hit opens through `open`, which goes to the place and lights up the element.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } from "vue";
+import { isMac } from "../../lib/platform";
+import { matchesQuery, type SearchEntry } from "./searchIndex";
 
-// 静态索引：每条 = 一个设置项（tab + 展示/锚定标题 + 参与匹配的额外文案）。标题文本
-// 与模板渲染文本同源（都经 t()），跳转后按文本在 DOM 里定位，无须给每行加 id。
-interface SearchEntry {
-  tab: Tab;
-  /** 结果展示文本，也是跳转后 DOM 定位的锚文本（须与渲染文本一致）。 */
-  title: string;
-  /** 额外参与匹配的文案（描述/子项等），不展示。 */
-  extra: string[];
-  target?: string;
-}
+/** The most hits listed; a query that matches more is too loose to be worth scrolling. */
+export const MAX_SEARCH_RESULTS = 12;
 
 export function useSettingsSearch(deps: {
-  config: Ref<AppConfig | null>;
-  activeTab: Ref<Tab>;
-  /** Hides results on tabs this window does not have (the Agents tab in a Dev instance). */
-  everydayIntegrationsReadOnly?: Ref<boolean>;
-  collaborationAvailable?: (agent: AgentId) => boolean;
+  entries: ComputedRef<SearchEntry[]>;
+  open: (target: SearchEntry) => Promise<void>;
 }) {
-  const { t } = useI18n();
-  const { activeTab } = deps;
-
-  // 搜索态：点放大镜进入（隐藏 tab、显示输入框并聚焦），Esc/✕/选中结果退出。
+  // The field is always on screen; "active" means it has something typed or has the focus, which
+  // is when the results replace the page.
   const searchActive = ref(false);
   const searchQuery = ref("");
   const searchSelected = ref(0);
@@ -37,12 +21,17 @@ export function useSettingsSearch(deps: {
 
   function openSearch() {
     searchActive.value = true;
-    searchQuery.value = "";
     searchSelected.value = 0;
     void nextTick(() => searchInputEl.value?.focus());
   }
 
-  // Cmd+F（macOS）/ Ctrl+F 直接进入搜索（已在搜索态则重新聚焦输入框）。
+  function closeSearch() {
+    searchActive.value = false;
+    searchQuery.value = "";
+    searchInputEl.value?.blur();
+  }
+
+  // Cmd+F (macOS) / Ctrl+F opens search from anywhere in the window.
   function onGlobalSearchHotkey(e: KeyboardEvent) {
     if (!(isMac ? e.metaKey : e.ctrlKey) || e.key.toLowerCase() !== "f") return;
     if (e.altKey || e.shiftKey) return;
@@ -53,12 +42,17 @@ export function useSettingsSearch(deps: {
   onMounted(() => window.addEventListener("keydown", onGlobalSearchHotkey));
   onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalSearchHotkey));
 
-  function closeSearch() {
-    searchActive.value = false;
-    searchQuery.value = "";
+  const searchResults = computed<SearchEntry[]>(() => {
+    if (!searchQuery.value.trim()) return [];
+    return deps.entries.value.filter((entry) => matchesQuery(entry, searchQuery.value)).slice(0, MAX_SEARCH_RESULTS);
+  });
+
+  async function gotoSearchResult(entry: SearchEntry) {
+    closeSearch();
+    await deps.open(entry);
   }
 
-  /** 键盘导航：↑↓ 移动选中（拦截默认的光标跳行为）、回车打开选中项、Esc 清空/退出。 */
+  /** ↑↓ move the pick (and keep the field's caret where it is), Enter opens it, Esc clears and then leaves. */
   function onSearchKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -79,251 +73,19 @@ export function useSettingsSearch(deps: {
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      const r = searchResults.value[searchSelected.value];
-      if (r) void gotoSearchResult(r);
+      const hit = searchResults.value[searchSelected.value];
+      if (hit) void gotoSearchResult(hit);
     }
   }
 
   watch(searchQuery, () => {
     searchSelected.value = 0;
   });
-  // 键盘上下移动选中时保持可见（结果列表可滚动）。
+  // Moving the pick with the keys keeps it in view (the list scrolls).
   watch(searchSelected, async () => {
     await nextTick();
-    document
-      .querySelector(".tab-search-item.selected")
-      ?.scrollIntoView({ block: "nearest" });
+    document.querySelector(".sx-hit.selected")?.scrollIntoView({ block: "nearest" });
   });
-
-  const searchIndex = computed<SearchEntry[]>(() => {
-    const e = (tab: Tab, titleKey: string, extraKeys: string[] = []): SearchEntry => ({
-      tab,
-      title: t(titleKey),
-      extra: extraKeys.map((k) => t(k)),
-    });
-    const lit = (tab: Tab, title: string, extra: string[] = []): SearchEntry => ({
-      tab,
-      title,
-      extra,
-    });
-    const list: SearchEntry[] = [
-      // 通用
-      e("general", "settings.appearance.title"),
-      e("general", "settings.appearance.theme", [
-        "settings.appearance.themeSystem",
-        "settings.appearance.themeLight",
-        "settings.appearance.themeDark",
-      ]),
-      e("general", "settings.appearance.language"),
-      e("general", "settings.popupBehavior.title"),
-      e("general", "settings.popupBehavior.alwaysOnTop"),
-      e("general", "settings.popupBehavior.submitKey"),
-      e("general", "settings.popupBehavior.prewarm", [
-        "settings.popupBehavior.prewarmHint",
-      ]),
-      e("general", "settings.popupBehavior.testPopup"),
-      e("general", "settings.history.title"),
-      e("general", "settings.history.limit", ["settings.history.limitHint"]),
-      e("general", "settings.quickReplies.title", ["settings.quickReplies.hint"]),
-      e("general", "settings.away.title", [
-        "settings.away.capsule",
-        "settings.away.welcomeBack",
-        "settings.away.pushAfter",
-      ]),
-      e("general", "settings.about.title", [
-        "settings.about.currentVersion",
-        "settings.about.latestVersion",
-      ]),
-      // Agents 集成
-      e("integration", "settings.integration.promptTitle"),
-      e("integration", "settings.integration.collabDefaultTitle", ["settings.integration.collabDefaultHint"]),
-      ...Object.entries({ cursor: "Cursor", claude: "Claude Code", codex: "Codex", grok: "Grok", pi: "Pi", antigravity: "Antigravity" })
-        .filter(([id]) => deps.collaborationAvailable?.(id as AgentId))
-        .map(([id, agent]) => ({
-        tab: "integration" as Tab,
-        title: t("settings.integration.collabAgentTitle", { agent }),
-        extra: ["collaboration style", "协作风格"],
-        target: `collaboration-${id}`,
-      })),
-      e("integration", "settings.integration.stopTitle"),
-      e("integration", "settings.integration.delegatedTitle", [
-        "settings.integration.delegatedHint",
-      ]),
-      e("integration", "cursorDesktop.title", ["cursorDesktop.hint"]),
-      e("integration", "antigravityDesktop.manage.title", [
-        "antigravityDesktop.manage.hint",
-        "antigravityDesktop.launch.preference",
-        "antigravityDesktop.sidecars.hint",
-      ]),
-      lit("integration", "Claude Code", ["Agent"]),
-      lit("integration", "Codex", ["Agent"]),
-      lit("integration", "Cursor", ["Agent"]),
-      lit("integration", "Grok", ["Agent"]),
-      lit("integration", "Antigravity", ["Agent"]),
-      lit("integration", "Pi", ["Agent"]),
-      e("integration", "settings.integration.lifecycleTitle", [
-        "settings.integration.lifecycleHint",
-        "settings.integration.manualLifecycleHint",
-      ]),
-      // 通信渠道
-      e("channel", "settings.channels.popupTitle", [
-        "settings.channels.rememberSize",
-        "settings.channels.defaultWidth",
-        "settings.channels.defaultHeight",
-      ]),
-      // The Multi-Device Interconnect (iOS & Mac) card sits right under the popup card; the card itself is the anchor.
-      {
-        ...e("channel", "settings.channels.ios.title", [
-          "settings.channels.ios.desc",
-          "settings.channels.ios.step.broker",
-          "settings.channels.ios.step.app",
-          "settings.channels.ios.step.pair",
-          "settings.channels.ios.host",
-          "settings.channels.ios.username",
-          "settings.channels.ios.keep.title",
-          "settings.channels.ios.testQuestion.send",
-          "settings.channels.ios.mac.title",
-          "settings.channels.ios.mac.inviteButton",
-          "settings.channels.ios.mac.joinTitle",
-          "settings.channels.ios.mac.pause",
-        ]),
-        extra: [
-          ...([
-            "settings.channels.ios.desc",
-            "settings.channels.ios.step.broker",
-            "settings.channels.ios.step.app",
-            "settings.channels.ios.step.pair",
-            "settings.channels.ios.host",
-            "settings.channels.ios.username",
-            "settings.channels.ios.keep.title",
-            "settings.channels.ios.testQuestion.send",
-            "settings.channels.ios.mac.title",
-            "settings.channels.ios.mac.inviteButton",
-            "settings.channels.ios.mac.joinTitle",
-            "settings.channels.ios.mac.pause",
-          ].map((k) => t(k))),
-          "iOS App",
-          "iPhone",
-          "Mac",
-          "Multi-Mac",
-          "Interconnect",
-          "Invite",
-          "Pause",
-          "多设备",
-          "互联",
-          "关联 Mac",
-          "邀请",
-          "暂停",
-        ],
-        target: "channel-ios",
-      },
-      e("channel", "settings.channels.feishuTitle", [
-        "settings.channels.appId",
-        "settings.channels.appSecret",
-      ]),
-      e("channel", "settings.channels.telegramTitle", [
-        "settings.channels.botToken",
-        "settings.channels.chatId",
-      ]),
-      e("channel", "settings.channels.dingtalkTitle", [
-        "settings.channels.clientId",
-        "settings.channels.clientSecret",
-        "settings.channels.userId",
-      ]),
-      e("channel", "settings.channels.slackTitle", [
-        "settings.channels.slackBotToken",
-        "settings.channels.slackAppToken",
-        "settings.channels.slackUserId",
-      ]),
-    ];
-    list.push(e("general", "settings.popupBehavior.sound"));
-    if (isMac) {
-      list.push(
-        e("general", "settings.popupBehavior.appearAnimation"),
-        e("general", "settings.speech.title", [
-          "settings.speech.language",
-          "settings.speech.shortcut",
-        ]),
-      );
-    }
-    if (isMac) {
-      list.push(e("general", "settings.popupBehavior.windowEffect"));
-    }
-    list.push(
-      e("general", "settings.setup.cardTitle", ["settings.setup.cardDesc"]),
-      e("general", "settings.menuBar.title", [
-        "settings.menuBar.icon",
-        "settings.menuBar.hint",
-      ]),
-      e("advanced", "settings.experimental.daemonLifecycleTitle", [
-        "settings.experimental.daemonLifecycleLabel",
-        "settings.experimental.daemonLifecycleActivity",
-        "settings.experimental.daemonLifecycleKeepalive",
-      ]),
-      e("advanced", "settings.channels.autoActivationTitle", [
-        "settings.channels.autoActivationDesc",
-      ]),
-      e("advanced", "settings.channels.autoEndWatchTitle", [
-        "settings.channels.autoEndWatchDesc",
-      ]),
-      // Permission details are loaded on demand; the static title/description remain searchable.
-      e("advanced", "settings.permissionRules.title", [
-        "settings.permissionRules.desc",
-      ]),
-    );
-    if (supportsAgentTasks) {
-      list.push(
-        e("advanced", "settings.agentTasks.title", [
-          "settings.agentTasks.description",
-          "settings.agentTasks.permission",
-          "settings.agentTasks.readiness",
-          "settings.agentTasks.workspaces",
-        ]),
-        e("advanced", "settings.cursorMax.title", [
-          "settings.cursorMax.description",
-          "settings.cursorMax.policy",
-          "settings.cursorMax.plan",
-        ]),
-      );
-    }
-    return list;
-  });
-
-  const searchResults = computed<SearchEntry[]>(() => {
-    const q = searchQuery.value.trim().toLowerCase();
-    if (!q) return [];
-    const readOnly = deps.everydayIntegrationsReadOnly?.value ?? false;
-    return searchIndex.value
-      .filter((s) => tabAllowed(s.tab, readOnly))
-      .filter(
-        (s) =>
-          s.title.toLowerCase().includes(q) ||
-          s.extra.some((x) => x.toLowerCase().includes(q)),
-      )
-      .slice(0, 12);
-  });
-
-  /** 跳到搜索结果：退出搜索态 → 切 tab → 按锚文本定位行/卡片 → 滚动居中 + 短暂高亮。 */
-  async function gotoSearchResult(entry: SearchEntry) {
-    closeSearch();
-    activeTab.value = entry.tab;
-    await nextTick();
-    const nodes = Array.from(
-      document.querySelectorAll(".settings-body .card-title, .settings-body .label"),
-    );
-    const anchor = entry.target ? document.getElementById(entry.target)
-      : nodes.find((n) => (n.textContent ?? "").trim().startsWith(entry.title));
-    if (!anchor) return;
-    // 行级条目高亮所在行，卡片标题条目高亮整卡。
-    const el = (entry.target ? anchor : anchor.classList.contains("label")
-      ? (anchor.closest(".row") ?? anchor.closest(".card") ?? anchor)
-      : (anchor.closest(".card") ?? anchor)) as HTMLElement;
-    // A hit inside a folded card: open the card first, or there is nothing to scroll to.
-    await revealSettingsTarget(el);
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.add("search-hit-highlight");
-    window.setTimeout(() => el.classList.remove("search-hit-highlight"), 2200);
-  }
 
   return {
     searchActive,

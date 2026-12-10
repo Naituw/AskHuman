@@ -4,7 +4,7 @@
 // channels that are set up, and the Agents they can create tasks for) and greys out whatever is
 // not there yet, because the switch is global and easy to miss when a channel or an Agent is added
 // later. Whether a task could start right now is deliberately not checked here: allowing is a
-// permission, not a promise, and Settings → Advanced shows what an Agent still needs.
+// permission, not a promise, and Settings → Remote control → Agent tasks shows what an Agent still needs.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import BrandBadge from "./BrandBadge.vue";

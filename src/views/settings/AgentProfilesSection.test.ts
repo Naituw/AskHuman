@@ -83,4 +83,75 @@ describe("AgentProfilesSection", () => {
     await confirmBtn.trigger("click");
     expect(wrapper.emitted("add")?.[0]).toEqual(["/tmp/custom-ag", "Custom", "manual"]);
   });
+
+  describe("as a group of its own", () => {
+    it("has a title, an add button beside it, and its explanation under the card", () => {
+      i18n.global.locale.value = "en";
+      const wrapper = mount(AgentProfilesSection, {
+        props: { agent: "claude", profiles: [], discovered: [], busy: false },
+        global: { plugins: [i18n] },
+      });
+      const group = wrapper.get("#agent-profiles-claude");
+      expect(group.classes()).toContain("sx-group");
+      expect(group.get("h2").text()).toBe("Extra config directories");
+      expect(group.get(".sx-group-act").find('[data-testid="agent-profile-add-toggle-claude"]').exists()).toBe(true);
+      expect(group.get(".sx-group-footer").text()).toBe(i18n.global.t("settings.integration.profiles.hint"));
+    });
+  });
+
+  describe("bare, inside a card that already exists", () => {
+    function mountBare(over: Partial<{ busy: boolean }> = {}) {
+      return mount(AgentProfilesSection, {
+        props: { agent: "claude", profiles: [], discovered: [], busy: false, bare: true, ...over },
+        global: { plugins: [i18n] },
+      });
+    }
+
+    it("is a row with the add button, and no card or title of its own", () => {
+      i18n.global.locale.value = "en";
+      const wrapper = mountBare();
+      expect(wrapper.find(".sx-group").exists()).toBe(false);
+      expect(wrapper.find(".sx-card").exists()).toBe(false);
+      const row = wrapper.get("#agent-profiles-claude");
+      expect(row.classes()).toContain("sx-row");
+      expect(row.get(".sx-row-label").text()).toBe("Extra config directories");
+      expect(row.find('[data-testid="agent-profile-add-toggle-claude"]').exists()).toBe(true);
+    });
+
+    it("says what it is for in one line, and the long print behind an \"i\"", () => {
+      i18n.global.locale.value = "en";
+      const row = mountBare().get("#agent-profiles-claude");
+      expect(row.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.integration.brief.profiles"));
+      expect(row.get(".sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.integration.profiles.hint"));
+    });
+
+    it("explains an isolated Antigravity directory differently", () => {
+      i18n.global.locale.value = "en";
+      const wrapper = mount(AgentProfilesSection, {
+        props: { agent: "antigravity", profiles: [], discovered: [], busy: false, bare: true },
+        global: { plugins: [i18n] },
+      });
+      expect(wrapper.get(".sx-info").attributes("data-tip")).toBe(
+        i18n.global.t("settings.integration.profiles.antigravityHint"),
+      );
+    });
+
+    it("opens the add form from the row's button and closes it again", async () => {
+      i18n.global.locale.value = "en";
+      const wrapper = mountBare();
+      const toggle = wrapper.get('[data-testid="agent-profile-add-toggle-claude"]');
+      expect(wrapper.find('[data-testid="profile-add-form-claude"]').exists()).toBe(false);
+      await toggle.trigger("click");
+      expect(wrapper.find('[data-testid="profile-add-form-claude"]').exists()).toBe(true);
+      expect(toggle.text()).toBe("Cancel");
+      await toggle.trigger("click");
+      expect(wrapper.find('[data-testid="profile-add-form-claude"]').exists()).toBe(false);
+    });
+
+    it("locks the add button while the Agent is busy", () => {
+      i18n.global.locale.value = "en";
+      const toggle = mountBare({ busy: true }).get('[data-testid="agent-profile-add-toggle-claude"]');
+      expect(toggle.attributes("disabled")).toBeDefined();
+    });
+  });
 });

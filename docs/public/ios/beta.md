@@ -25,7 +25,7 @@ Connect the agents you use in the wizard; you can skip other messaging tools. Re
 
 The broker is the relay station between your Mac and your phone. You bring it, and AskHuman is not tied to any one service.
 
-Run `AskHuman --settings`, open **Channels → iOS App** and click **Start setup**. Step 1 of the card covers EMQX Cloud Serverless (hosted in China), flespi (hosted in Europe) and self-hosted brokers such as Mosquitto, with the setup steps for each. The same facts, with each service's free allowance and drawbacks, are in **[Brokers: requirements, options and verification](https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md)**.
+Run `AskHuman --settings`, open **Remote control → Multi-Device** and click **Start setup**. Step 1 on that page covers EMQX Cloud Serverless (hosted in China), flespi (hosted in Europe) and self-hosted brokers such as Mosquitto, with the setup steps for each. The same facts, with each service's free allowance and drawbacks, are in **[Brokers: requirements, options and verification](https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md)**.
 
 Enter the host, username and password, then click **Test connection**. The account must only be able to read and write `ah/<username>/#`, so it cannot see anyone else's topics. Optionally turn on **Keep this Mac reachable**, so the phone never shows this Mac as offline; keep the Mac online and awake while you use it.
 

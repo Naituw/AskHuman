@@ -2624,7 +2624,7 @@ export function usePopupCore(scope?: PopupScope) {
       await submitWith(text);
     },
     openManage: () => {
-      openSettings("general#quick-replies").catch(() => {});
+      openSettings("popup#quick-replies").catch(() => {});
     },
   });
 

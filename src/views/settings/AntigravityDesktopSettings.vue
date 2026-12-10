@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The Antigravity card's task-creation part (docs/specs/antigravity-deep-integration.md §12.10):
-// the one-time allowance for AskHuman to manage sidecars, which route a new task tries first, and
+// The Antigravity page's task-creation part (docs/specs/antigravity-deep-integration.md §12.10):
+// which route a new task tries first, the one-time allowance for AskHuman to manage sidecars, and
 // the sidecars AskHuman keeps for the App (remove them, edit what a project's sidecar may do).
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -16,6 +16,12 @@ import {
 import { antigravityLaunchDescription } from "../../lib/antigravityLaunch";
 import { isMac } from "../../lib/platform";
 import { useSettingsContext } from "./context";
+import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
+import SPill from "./shell/SPill.vue";
+import SRow from "./shell/SRow.vue";
+import SSeg from "./shell/SSeg.vue";
+import SSwitch from "./shell/SSwitch.vue";
 
 const { t } = useI18n();
 const { config, persist, modeBusy } = useSettingsContext();
@@ -56,6 +62,19 @@ const launchChecking = ref(false);
 const launchResolving = ref(false);
 const launchError = ref("");
 const launchMismatch = computed(() => !!launchStatus.value && launchStatus.value.target !== launchStatus.value.preference);
+const launchOptions = computed<{ value: "desktop" | "terminal"; label: string; disabled?: boolean }[]>(() => [
+  { value: "desktop", label: t("antigravityDesktop.launch.preferApp"), disabled: !isMac },
+  { value: "terminal", label: t("antigravityDesktop.launch.preferCli") },
+]);
+const launchText = computed(() =>
+  launchSaving.value || launchResolving.value || (!launchStatus.value && launchChecking.value)
+    ? t("desktop.checking")
+    : launchStatus.value
+      ? antigravityLaunchDescription(launchStatus.value, t)
+      : launchError.value
+        ? t("desktop.detectionFailed")
+        : t("desktop.checking"),
+);
 let launchGeneration = 0;
 
 async function refreshLaunch() {
@@ -259,112 +278,189 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("antigravityDesktop.manage.title") }}</span>
-    <span class="spacer" />
-    <label class="switch">
-      <input type="checkbox" :checked="managing" :aria-label="t('antigravityDesktop.manage.title')"
-        data-testid="antigravity-manage"
+  <SGroup id="antigravity-launch" :title="t('settings.ui.agent.tasks')">
+    <SRow :title="t('antigravityDesktop.launch.preference')" :tip="t('antigravityDesktop.launch.hint')">
+      <template #desc>
+        <span role="status" data-testid="antigravity-launch-status">{{ launchText }}</span>
+      </template>
+      <SSeg
+        :model-value="launchPreference"
+        :options="launchOptions"
+        :label="t('antigravityDesktop.launch.preference')"
+        :disabled="launchSaving || modeBusy.antigravity"
+        @change="chooseLaunch"
+      />
+      <button
+        v-if="launchMismatch && !launchResolving"
+        type="button"
+        class="btn refresh-runtime"
+        :disabled="launchChecking || launchSaving"
+        @click="refreshLaunch"
+      >
+        {{ t(launchChecking ? "desktop.checking" : "desktop.refresh") }}
+      </button>
+    </SRow>
+    <SRow v-if="launchError">
+      <template #desc><span class="sx-sub-err" role="alert">{{ launchError }}</span></template>
+    </SRow>
+  </SGroup>
+
+  <SGroup id="antigravity-desktop" :title="t('settings.ui.agent.only', { agent: 'Antigravity' })">
+    <SRow :title="t('antigravityDesktop.manage.title')" :tip="t('antigravityDesktop.manage.hint')">
+      <template #desc>
+        <span class="sx-line">{{ t("settings.integration.brief.antigravityManage") }}</span>
+        <span v-if="!isMac" class="sx-line">{{ t("antigravityDesktop.manage.macOnly") }}</span>
+        <span v-if="manageError" class="sx-line sx-sub-err" role="alert">{{ manageError }}</span>
+      </template>
+      <SSwitch
+        :model-value="managing"
+        :label="t('antigravityDesktop.manage.title')"
+        testid="antigravity-manage"
         :disabled="manageSaving || modeBusy.antigravity || !isMac"
-        @change="chooseManaging(($event.target as HTMLInputElement).checked)" />
-      <span class="track"></span>
-    </label>
-  </div>
-  <p class="card-desc agent-hint">{{ t("antigravityDesktop.manage.hint") }}</p>
-  <p v-if="!isMac" class="card-desc agent-hint">{{ t("antigravityDesktop.manage.macOnly") }}</p>
-  <p v-if="manageError" class="result err" role="alert">{{ manageError }}</p>
+        @change="chooseManaging"
+      />
+    </SRow>
+  </SGroup>
 
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("antigravityDesktop.launch.preference") }}</span>
-    <span class="spacer" />
-    <div class="segmented" :aria-label="t('antigravityDesktop.launch.preference')">
-      <button v-for="value in (['desktop', 'terminal'] as const)" :key="value"
-        type="button" class="seg" :class="{ active: launchPreference === value }"
-        :aria-pressed="launchPreference === value"
-        :disabled="launchSaving || modeBusy.antigravity || (value === 'desktop' && !isMac)"
-        @click="chooseLaunch(value)">{{ t(value === 'desktop' ? 'antigravityDesktop.launch.preferApp' : 'antigravityDesktop.launch.preferCli') }}</button>
-    </div>
-  </div>
-  <div class="row launch-result">
-    <p class="card-desc agent-hint" role="status" data-testid="antigravity-launch-status">
-      {{ launchSaving || launchResolving || (!launchStatus && launchChecking) ? t('desktop.checking') : launchStatus ? antigravityLaunchDescription(launchStatus, t) : launchError ? t('desktop.detectionFailed') : t('desktop.checking') }}
-    </p>
-    <button v-if="launchMismatch && !launchResolving" type="button" class="btn refresh-runtime"
-      :disabled="launchChecking || launchSaving" @click="refreshLaunch">{{ t(launchChecking ? 'desktop.checking' : 'desktop.refresh') }}</button>
-  </div>
-  <p class="card-desc agent-hint">{{ t("antigravityDesktop.launch.hint") }}</p>
-  <p v-if="launchError" class="result err" role="alert">{{ launchError }}</p>
-
-  <template v-if="isMac">
-    <hr class="divider" />
-    <div class="row agent-row">
-      <span class="label">{{ t("antigravityDesktop.sidecars.title", { n: sidecars.length, limit: list?.limit ?? 20 }) }}</span>
-      <span class="spacer" />
+  <SGroup
+    v-if="isMac"
+    id="antigravity-sidecars"
+  >
+    <template #title>
+      {{ t("antigravityDesktop.sidecars.title", { n: sidecars.length, limit: list?.limit ?? 20 }) }}
+      <SInfo :text="t('antigravityDesktop.sidecars.hint')" />
+    </template>
+    <template #action>
       <button type="button" class="btn" :disabled="listLoading" @click="refreshList">{{ t("desktop.refresh") }}</button>
       <template v-if="sidecars.length">
-        <button v-if="!confirmingRemoveAll" type="button" class="btn" data-testid="antigravity-remove-all"
-          :disabled="!!busyId" @click="confirmingRemoveAll = true">{{ t("antigravityDesktop.sidecars.removeAll") }}</button>
+        <button
+          v-if="!confirmingRemoveAll"
+          type="button"
+          class="btn"
+          data-testid="antigravity-remove-all"
+          :disabled="!!busyId"
+          @click="confirmingRemoveAll = true"
+        >
+          {{ t("antigravityDesktop.sidecars.removeAll") }}
+        </button>
         <template v-else>
-          <button type="button" class="btn btn-danger" data-testid="antigravity-remove-all-confirm"
-            :disabled="!!busyId" @click="removeAll">{{ t("antigravityDesktop.sidecars.removeAllConfirm", { n: sidecars.length }) }}</button>
-          <button type="button" class="btn" @click="confirmingRemoveAll = false">{{ t("antigravityDesktop.sidecars.cancel") }}</button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            data-testid="antigravity-remove-all-confirm"
+            :disabled="!!busyId"
+            @click="removeAll"
+          >
+            {{ t("antigravityDesktop.sidecars.removeAllConfirm", { n: sidecars.length }) }}
+          </button>
+          <button type="button" class="btn" @click="confirmingRemoveAll = false">
+            {{ t("antigravityDesktop.sidecars.cancel") }}
+          </button>
         </template>
       </template>
-    </div>
-    <p class="card-desc agent-hint">{{ t("antigravityDesktop.sidecars.hint") }}</p>
-    <p v-if="hasWide" class="card-desc agent-hint warn" data-testid="antigravity-wide-note">{{ t("antigravityDesktop.sidecars.wideNote") }}</p>
-    <p v-if="listError" class="result err" role="alert">{{ listError }}</p>
-    <p v-else-if="list && !sidecars.length" class="card-desc agent-hint" data-testid="antigravity-no-sidecars">{{ t("antigravityDesktop.sidecars.none") }}</p>
-    <ul v-if="sidecars.length" class="sidecar-list">
-      <li v-for="item in sidecars" :key="item.id" class="sidecar-item" :data-testid="`antigravity-sidecar-${item.id}`">
-        <div class="sidecar-head">
-          <span class="sidecar-name" :title="item.directory">{{ folderName(item) }}</span>
-          <span class="sidecar-kind" :class="{ wide: item.kind === 'yolo' }">{{ t(`antigravityDesktop.sidecars.kinds.${item.kind}`) }}</span>
-          <span class="sidecar-state" :class="{ on: item.online }">
-            <span class="dot" :class="item.online ? 'on' : 'off'"></span>{{ t(item.online ? 'antigravityDesktop.sidecars.online' : 'antigravityDesktop.sidecars.offline') }}
-          </span>
-          <span class="spacer" />
-          <button v-if="item.kind === 'workspace'" type="button" class="btn" :disabled="!managing || !!busyId"
-            :title="managing ? '' : t('antigravityDesktop.sidecars.rulesNeedAllowance')"
-            @click="toggleRules(item)">{{ t("antigravityDesktop.sidecars.rules", { n: item.rules.length }) }}</button>
-          <button type="button" class="btn" :disabled="!!busyId" @click="remove(item.id)">{{ t("antigravityDesktop.sidecars.remove") }}</button>
-        </div>
-        <p v-if="item.kind !== 'control'" class="sidecar-path" :title="item.directory">{{ item.directory }}</p>
-        <p class="sidecar-meta">{{ lastUsed(item) }}<template v-for="problem in problems(item)" :key="problem"> · <span class="sidecar-problem">{{ problem }}</span></template></p>
-        <div v-if="editingId === item.id" class="sidecar-rules">
-          <p class="card-desc agent-hint">{{ t("antigravityDesktop.sidecars.rulesHint") }}</p>
-          <textarea v-model="rulesDraft" class="sidecar-rules-input" rows="4" spellcheck="false"
-            :aria-label="t('antigravityDesktop.sidecars.rulesLabel')" placeholder="read_file(~/notes/**)"></textarea>
-          <p v-if="rulesError" class="result err" role="alert">{{ rulesError }}</p>
-          <div class="row">
-            <span class="spacer" />
-            <button type="button" class="btn" :disabled="rulesSaving" @click="editingId = null">{{ t("antigravityDesktop.sidecars.cancel") }}</button>
-            <button type="button" class="btn btn-primary" :disabled="rulesSaving" @click="saveRules">{{ t("antigravityDesktop.sidecars.saveRules") }}</button>
+    </template>
+    <SRow v-if="hasWide">
+      <template #desc>
+        <span class="sx-sub-warn" data-testid="antigravity-wide-note">{{ t("antigravityDesktop.sidecars.wideNote") }}</span>
+      </template>
+    </SRow>
+    <SRow v-if="listError">
+      <template #desc><span class="sx-sub-err" role="alert">{{ listError }}</span></template>
+    </SRow>
+    <SRow v-else-if="list && !sidecars.length">
+      <template #desc>
+        <span data-testid="antigravity-no-sidecars">{{ t("antigravityDesktop.sidecars.none") }}</span>
+      </template>
+    </SRow>
+    <SRow
+      v-for="item in sidecars"
+      :key="item.id"
+      class="sidecar-item"
+      :data-testid="`antigravity-sidecar-${item.id}`"
+    >
+      <template #title>
+        <span class="sidecar-name" :title="item.directory">{{ folderName(item) }}</span>
+        <SPill :tone="item.kind === 'yolo' ? 'warn' : 'muted'" flat>{{
+          t(`antigravityDesktop.sidecars.kinds.${item.kind}`)
+        }}</SPill>
+        <SPill :tone="item.online ? 'ok' : 'muted'" dot flat>{{
+          t(item.online ? "antigravityDesktop.sidecars.online" : "antigravityDesktop.sidecars.offline")
+        }}</SPill>
+      </template>
+      <template #desc>
+        <span v-if="item.kind !== 'control'" class="sx-line sx-path" :title="item.directory">{{ item.directory }}</span>
+        <span class="sx-line"
+          >{{ lastUsed(item)
+          }}<template v-for="problem in problems(item)" :key="problem">
+            · <span class="sx-sub-warn">{{ problem }}</span></template
+          ></span
+        >
+      </template>
+      <button
+        v-if="item.kind === 'workspace'"
+        type="button"
+        class="btn"
+        :disabled="!managing || !!busyId"
+        :title="managing ? '' : t('antigravityDesktop.sidecars.rulesNeedAllowance')"
+        @click="toggleRules(item)"
+      >
+        {{ t("antigravityDesktop.sidecars.rules", { n: item.rules.length }) }}
+      </button>
+      <button type="button" class="btn" :disabled="!!busyId" @click="remove(item.id)">
+        {{ t("antigravityDesktop.sidecars.remove") }}
+      </button>
+      <template v-if="editingId === item.id" #below>
+        <div class="sidecar-rules">
+          <p class="sx-line">{{ t("antigravityDesktop.sidecars.rulesHint") }}</p>
+          <textarea
+            v-model="rulesDraft"
+            class="input sidecar-rules-input"
+            rows="4"
+            spellcheck="false"
+            :aria-label="t('antigravityDesktop.sidecars.rulesLabel')"
+            placeholder="read_file(~/notes/**)"
+          ></textarea>
+          <p v-if="rulesError" class="sx-line sx-sub-err" role="alert">{{ rulesError }}</p>
+          <div class="sidecar-rules-actions">
+            <button type="button" class="btn" :disabled="rulesSaving" @click="editingId = null">
+              {{ t("antigravityDesktop.sidecars.cancel") }}
+            </button>
+            <button type="button" class="btn btn-primary" :disabled="rulesSaving" @click="saveRules">
+              {{ t("antigravityDesktop.sidecars.saveRules") }}
+            </button>
           </div>
         </div>
-      </li>
-    </ul>
-    <p v-if="actionError" class="result err" role="alert">{{ actionError }}</p>
-  </template>
+      </template>
+    </SRow>
+    <SRow v-if="actionError">
+      <template #desc><span class="sx-sub-err" role="alert">{{ actionError }}</span></template>
+    </SRow>
+  </SGroup>
 </template>
 
 <style scoped>
-.launch-result { align-items: center; gap: 12px; margin-top: 4px; }
-.launch-result .card-desc { flex: 1; min-width: 0; margin: 0; }
-.refresh-runtime { flex: none; }
-.warn { color: var(--accent-orange); }
-.sidecar-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.sidecar-item { border: var(--hairline) solid var(--border); border-radius: 8px; padding: 8px 10px; }
-.sidecar-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sidecar-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidecar-kind { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--control-bg); color: var(--text-secondary); flex: none; }
-.sidecar-kind.wide { background: color-mix(in srgb, var(--accent-orange) 18%, transparent); color: var(--accent-orange); }
-.sidecar-state { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); flex: none; }
-.sidecar-path { margin: 4px 0 0; font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidecar-meta { margin: 2px 0 0; font-size: 11px; color: var(--text-secondary); }
-.sidecar-problem { color: var(--accent-orange); }
-.sidecar-rules { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-.sidecar-rules-input { width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border: var(--hairline) solid var(--border); border-radius: 7px; background: var(--control-bg); color: var(--text-primary); padding: 6px 8px; resize: vertical; }
+.sidecar-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidecar-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+.sidecar-rules-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  resize: vertical;
+}
+.sidecar-rules-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 </style>

@@ -3,7 +3,7 @@
 // The wizard reuses the settings window's core (one `persist()`, the same "saved" placeholders and
 // secret clearing) and its channel logic (`useChannels`: connection test, auto-detect, health), and
 // only adds the step machine and the Agent-page state, so nothing here can drift from Settings.
-import { computed, inject, provide, reactive, ref, watch, type InjectionKey } from "vue";
+import { computed, inject, provide, reactive, ref, type InjectionKey } from "vue";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   agentModeStatus,
@@ -74,10 +74,11 @@ export type CapabilityKey = "lifecycle" | "permission" | "stop" | "askQuestion";
 
 export function createSetup(initialPage: SetupPage = "agents") {
   const core = createCore();
-  const channels = useChannels(core);
+  const page = ref<SetupPage>(initialPage);
+  // The remote page shows each channel's state, so the channel health is polled while it is showing.
+  const channels = useChannels(core, computed(() => page.value === "remote"));
   const { config, persist } = core;
 
-  const page = ref<SetupPage>(initialPage);
   const status = ref<SetupStatus | null>(null);
   /** The optional checks (popup, channel round trip, Agent question); none gates finishing. */
   const probes = createProbes();
@@ -89,16 +90,6 @@ export function createSetup(initialPage: SetupPage = "agents") {
     // The channel round trip belongs to that form.
     probes.release("channel");
   }
-
-  // The settings window's channel health poll only runs while its channel tab is "active"; the
-  // wizard's remote page stands in for that tab.
-  watch(
-    page,
-    (current) => {
-      core.activeTab.value = current === "remote" ? "channel" : "general";
-    },
-    { immediate: true },
-  );
 
   async function refreshStatus() {
     try {

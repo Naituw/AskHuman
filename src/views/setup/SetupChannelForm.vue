@@ -207,7 +207,7 @@ function secretSaved(field: ChannelDef["fields"][number]): boolean {
           class="link"
           href="#"
           data-testid="channel-more"
-          @click.prevent="openSettings(`channel#channel-${def.id}`)"
+          @click.prevent="openSettings(`remote/${def.id}`)"
         >
           {{ t("setup.remote.moreOptions") }} ↗
         </a>

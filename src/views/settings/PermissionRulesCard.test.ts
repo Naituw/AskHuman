@@ -29,7 +29,7 @@ const session = {
 
 describe("PermissionRulesCard", () => {
   beforeEach(() => {
-    document.body.innerHTML = '<div class="settings"></div><div id="mount"></div>';
+    document.body.innerHTML = '<div class="sx"></div><div id="mount"></div>';
     i18n.global.locale.value = "en";
     permissionRulesPanel.mockReset();
     permissionRulesPanel.mockImplementation(async (op: { op: string }) => {

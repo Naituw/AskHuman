@@ -1,10 +1,15 @@
 <script setup lang="ts">
+// The Codex page's task-creation part: which route a new Codex task tries first (the Desktop App or the
+// CLI in a terminal), and what the last check of that route found.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useI18n } from "vue-i18n";
 import { codexLaunchStatus, type CodexLaunchStatus } from "../../lib/ipc";
 import { codexLaunchDescription } from "../../lib/codexLaunch";
 import { useSettingsContext } from "./context";
+import SGroup from "./shell/SGroup.vue";
+import SRow from "./shell/SRow.vue";
+import SSeg from "./shell/SSeg.vue";
 
 const { t } = useI18n();
 const { config, persist, modes, modeBusy } = useSettingsContext();
@@ -15,6 +20,19 @@ const resolvingPreference = ref(false);
 const mismatch = computed(() => !!status.value && status.value.target !== status.value.preference);
 const error = ref("");
 const preference = computed(() => config.value?.codexDesktop?.launchPreference ?? "desktop");
+const launchOptions = computed<{ value: "desktop" | "terminal"; label: string }[]>(() => [
+  { value: "desktop", label: t("desktop.preferApp") },
+  { value: "terminal", label: t("desktop.preferCli") },
+]);
+const launchText = computed(() =>
+  saving.value || resolvingPreference.value || (!status.value && checking.value)
+    ? t("desktop.checking")
+    : status.value
+      ? codexLaunchDescription(status.value, t)
+      : error.value
+        ? t("desktop.detectionFailed")
+        : t("desktop.checking"),
+);
 let generation = 0;
 let disposed = false;
 let unlisten: UnlistenFn | undefined;
@@ -79,29 +97,30 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("desktop.preference") }}</span>
-    <span class="spacer" />
-    <div class="segmented" :aria-label="t('desktop.preference')">
-      <button v-for="value in (['desktop', 'terminal'] as const)" :key="value"
-        type="button" class="seg" :class="{ active: preference === value }"
-        :aria-pressed="preference === value" :disabled="saving || modeBusy.codex"
-        @click="choose(value)">{{ t(value === 'desktop' ? 'desktop.preferApp' : 'desktop.preferCli') }}</button>
-    </div>
-  </div>
-  <div class="row launch-result">
-    <p class="card-desc agent-hint" role="status">
-      {{ saving || resolvingPreference || (!status && checking) ? t('desktop.checking') : status ? codexLaunchDescription(status, t) : error ? t('desktop.detectionFailed') : t('desktop.checking') }}
-    </p>
-    <button v-if="mismatch && !resolvingPreference" type="button" class="btn refresh-runtime"
-      :disabled="checking || saving" @click="refresh">{{ t(checking ? 'desktop.checking' : 'desktop.refresh') }}</button>
-  </div>
-  <p v-if="error" class="result err" role="alert">{{ error }}</p>
+  <SGroup id="codex-launch" :title="t('settings.ui.agent.tasks')">
+    <SRow :title="t('desktop.preference')">
+      <template #desc>
+        <span role="status">{{ launchText }}</span>
+      </template>
+      <SSeg
+        :model-value="preference"
+        :options="launchOptions"
+        :label="t('desktop.preference')"
+        :disabled="saving || modeBusy.codex"
+        @change="choose"
+      />
+      <button
+        v-if="mismatch && !resolvingPreference"
+        type="button"
+        class="btn refresh-runtime"
+        :disabled="checking || saving"
+        @click="refresh"
+      >
+        {{ t(checking ? "desktop.checking" : "desktop.refresh") }}
+      </button>
+    </SRow>
+    <SRow v-if="error">
+      <template #desc><span class="sx-sub-err" role="alert">{{ error }}</span></template>
+    </SRow>
+  </SGroup>
 </template>
-
-<style scoped>
-.launch-result { align-items: center; gap: 12px; margin-top: 4px; }
-.launch-result .card-desc { flex: 1; min-width: 0; margin: 0; }
-.refresh-runtime { flex: none; }
-</style>

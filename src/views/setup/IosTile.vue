@@ -123,7 +123,7 @@ async function toggleAgent() {
 
 /** The card in Settings; a card that is still off starts its setup as it opens (`#start`, D7). */
 function openCard() {
-  const target = "channel#channel-ios";
+  const target = "remote/ios#channel-ios";
   void openSettings(iosTileStartsSetup(kind.value) ? `${target}#start` : target);
 }
 

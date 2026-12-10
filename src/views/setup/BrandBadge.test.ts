@@ -25,8 +25,15 @@ const AGENT_IDS: Record<AgentId, true> = {
 };
 
 describe("badge registry", () => {
-  it("has a badge for every Agent, direct AskHuman callers, every guided channel, iOS and the local popup", () => {
-    const ids = [...Object.keys(AGENT_IDS), "askhuman", ...CHANNEL_DEFS.map((def) => def.id), "ios", "popup"];
+  it("has a badge for every Agent, direct AskHuman callers, every guided channel, iOS, Agent tasks and the local popup", () => {
+    const ids = [
+      ...Object.keys(AGENT_IDS),
+      "askhuman",
+      ...CHANNEL_DEFS.map((def) => def.id),
+      "ios",
+      "tasks",
+      "popup",
+    ];
     for (const id of ids) expect(BADGES[id], id).toBeDefined();
   });
 

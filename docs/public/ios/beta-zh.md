@@ -25,7 +25,7 @@ AskHuman setup
 
 Broker 是 Mac 和手机之间的中转站，由你自备，AskHuman 不绑定某个服务。
 
-终端执行 `AskHuman --settings` 打开设置，进入「通信渠道」→「iOS App」，点「开始设置」。卡片的第 1 步包含 EMQX Cloud Serverless（国内托管）、flespi（欧洲托管）和自建 Broker（如 Mosquitto），每种都有对应的操作步骤。相同的事实，以及各服务的免费额度和缺点，见 **[Broker 的要求、选择与验证](https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md)**。
+终端执行 `AskHuman --settings` 打开设置，进入「远程控制」→「多设备互联」，点「开始设置」。页面里的第 1 步包含 EMQX Cloud Serverless（国内托管）、flespi（欧洲托管）和自建 Broker（如 Mosquitto），每种都有对应的操作步骤。相同的事实，以及各服务的免费额度和缺点，见 **[Broker 的要求、选择与验证](https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md)**。
 
 填写主机、用户名和密码，点「测试连接」。这个账号必须只能读写 `ah/<用户名>/#`，读不到别人的话题。可以开启「保持这台 Mac 随时可连」，手机上就不会显示这台 Mac 离线；使用期间保持 Mac 在线、唤醒。
 

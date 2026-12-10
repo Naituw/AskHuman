@@ -58,7 +58,7 @@ AskHuman ships with a **built-in advanced interactive-card template** that works
 
 ## 4. Fill in AskHuman
 
-Open Settings → Channels → DingTalk, enable it, and fill in:
+Open Settings → Remote control → DingTalk, enable it, and fill in:
 
 | Field | Notes |
 | --- | --- |

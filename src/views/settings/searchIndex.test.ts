@@ -1,0 +1,216 @@
+// The settings search index: what it lists for each window (language, platform, limits, what an Agent
+// supports), and that every element it points at is really on the page it names, so a hit never lands
+// on nothing.
+import { describe, expect, it } from "vitest";
+import { i18n } from "../../i18n";
+import type { AgentId } from "../../lib/types";
+import {
+  AGENT_IDS,
+  DEFAULT_LIMITS,
+  IM_CHANNEL_IDS,
+  PAGES,
+  routeAddress,
+  type NavLimits,
+} from "./nav";
+import { buildSearchIndex, matchesQuery, type AgentSearchFacts, type SearchEntry } from "./searchIndex";
+
+// The page and component sources, to see that an element the index names exists in them.
+const sources = import.meta.glob<string>(["./*.vue", "./pages/*.vue", "./shell/*.vue"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const allSource = Object.values(sources).join("\n");
+
+const ALL_FACTS: AgentSearchFacts = { stop: true, askQuestion: true, permission: true, delegated: true };
+
+function build(
+  locale: "en" | "zh" = "en",
+  options: {
+    limits?: Partial<NavLimits>;
+    isMac?: boolean;
+    facts?: (agent: AgentId) => AgentSearchFacts | null;
+  } = {},
+): SearchEntry[] {
+  i18n.global.locale.value = locale;
+  return buildSearchIndex({
+    t: (key, params) => i18n.global.t(key, params ?? {}),
+    limits: { ...DEFAULT_LIMITS, ...options.limits },
+    isMac: options.isMac ?? true,
+    agentFacts: options.facts ?? (() => ALL_FACTS),
+  });
+}
+
+function find(entries: SearchEntry[], query: string): SearchEntry[] {
+  return entries.filter((entry) => matchesQuery(entry, query));
+}
+
+describe("the elements the index points at", () => {
+  /**
+   * Whether a page source sets this id: as an attribute, as a string a component picks its id from, or
+   * in a template literal with the Agent / channel id last.
+   */
+  function onSomePage(element: string): boolean {
+    if ([`id="${element}"`, `"${element}"`, `'${element}'`].some((needle) => allSource.includes(needle))) return true;
+    const suffix = [...AGENT_IDS, ...IM_CHANNEL_IDS].find((id) => element.endsWith(`-${id}`));
+    if (!suffix) return false;
+    const prefix = element.slice(0, -suffix.length);
+    return allSource.includes(`${prefix}\${`);
+  }
+
+  it.each(["en", "zh"] as const)("are all on a page of the window (%s, on a Mac)", (locale) => {
+    const missing = build(locale)
+      .filter((entry) => entry.element && !onSomePage(entry.element))
+      .map((entry) => `${routeAddress(entry.route)}#${entry.element}`);
+    expect(missing).toEqual([]);
+  });
+
+  it("are all on a page of the window on other platforms too", () => {
+    const missing = build("en", { isMac: false })
+      .filter((entry) => entry.element && !onSomePage(entry.element))
+      .map((entry) => `${routeAddress(entry.route)}#${entry.element}`);
+    expect(missing).toEqual([]);
+  });
+});
+
+describe("the places", () => {
+  it("lists every page by its name, opened at the top", () => {
+    const places = build()
+      .filter((entry) => entry.element === "")
+      .map((entry) => routeAddress(entry.route));
+    for (const page of PAGES) expect(places, page).toContain(page);
+    for (const id of AGENT_IDS) expect(places, id).toContain(`agents/${id}`);
+    expect(places).toContain("remote/tasks");
+  });
+
+  it("lets every sub-page be found, by its name or by its first group", () => {
+    const entries = build();
+    for (const address of ["remote/ios", ...IM_CHANNEL_IDS.map((id) => `remote/${id}`)]) {
+      expect(
+        entries.some((entry) => routeAddress(entry.route) === address),
+        address,
+      ).toBe(true);
+    }
+  });
+
+  it("leaves out the Agents pages when this window has none, and the Agent tasks page when it cannot start any", () => {
+    const readOnly = build("en", { limits: { everydayIntegrationsReadOnly: true } });
+    expect(readOnly.some((entry) => entry.route.page === "agents")).toBe(false);
+    // Other pages stay searchable.
+    expect(find(readOnly, "sound").some((entry) => entry.route.page === "popup")).toBe(true);
+
+    const noTasks = build("en", { limits: { supportsAgentTasks: false } });
+    expect(noTasks.some((entry) => routeAddress(entry.route) === "remote/tasks")).toBe(false);
+  });
+
+  it("lists the Mac-only settings only on a Mac", () => {
+    for (const element of ["speech", "window-effect", "appear-animation", "away-welcome-back"]) {
+      expect(build("en", { isMac: true }).some((entry) => entry.element === element), `${element} on a Mac`).toBe(true);
+      expect(build("en", { isMac: false }).some((entry) => entry.element === element), `${element} elsewhere`).toBe(false);
+    }
+  });
+});
+
+describe("what an Agent's page offers", () => {
+  it("finds the Pi and Antigravity pages by name", () => {
+    const entries = build();
+    expect(entries).toContainEqual(
+      expect.objectContaining({ route: { page: "agents", child: "pi" }, element: "", title: "Pi", extra: ["Agent"] }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        route: { page: "agents", child: "antigravity" },
+        element: "",
+        title: "Antigravity",
+        extra: ["Agent"],
+      }),
+    );
+  });
+
+  it("lists the rows of an integrated Agent only while its integration is there", () => {
+    const withIntegration = build("en", { facts: (agent) => (agent === "codex" ? ALL_FACTS : null) });
+    expect(find(withIntegration, "lifecycle tracking").map((entry) => entry.element)).toEqual(["lifecycle-codex"]);
+    expect(withIntegration.some((entry) => entry.element === "collaboration-codex")).toBe(true);
+    expect(withIntegration.some((entry) => entry.element === "collaboration-claude")).toBe(false);
+    // The mode switch is on every Agent's page.
+    expect(withIntegration.some((entry) => entry.element === "integration-claude")).toBe(true);
+  });
+
+  it("lists a row an Agent does not support nowhere", () => {
+    const entries = build("en", {
+      facts: () => ({ stop: false, askQuestion: false, permission: false, delegated: false }),
+    });
+    for (const row of ["stop", "ask-question", "permission", "delegated"]) {
+      expect(
+        entries.some((entry) => AGENT_IDS.some((id) => entry.element === `${row}-${id}`)),
+        row,
+      ).toBe(false);
+    }
+    expect(entries.some((entry) => entry.element === "lifecycle-claude")).toBe(true);
+  });
+});
+
+describe("wording", () => {
+  it.each([
+    ["zh", "窗口置顶", ["提问窗口模式", "独立窗口", "合并窗口"]],
+    ["en", "Always on top", ["Question window mode", "window mode"]],
+  ] as const)("finds the visible Question window row and omits the retired window mode in %s", (locale, title, retired) => {
+    const entries = build(locale);
+    expect(find(entries, title)).toContainEqual(
+      expect.objectContaining({ route: { page: "popup", child: "" }, element: "always-on-top", title }),
+    );
+    for (const query of retired) expect(find(entries, query), query).toEqual([]);
+  });
+
+  it.each([
+    ["en", ["iphone", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"]],
+    ["zh", ["iPhone", "保持这台 Mac", "发一条测试问题", "多设备", "互联", "邀请", "暂停"]],
+  ] as const)("finds the multi-device page by what people call it, in %s", (locale, queries) => {
+    const entries = build(locale);
+    for (const query of queries) {
+      expect(
+        find(entries, query).some((entry) => routeAddress(entry.route) === "remote/ios"),
+        query,
+      ).toBe(true);
+    }
+    // The device itself: the page, anchored on its first group.
+    expect(find(entries, queries[0]).some((entry) => entry.element === "channel-ios")).toBe(true);
+  });
+
+  it.each([
+    ["en", "wizard", "Setup wizard"],
+    ["zh", "向导", "设置向导"],
+  ] as const)("finds the setup wizard on the overview in %s", (locale, query, title) => {
+    expect(find(build(locale), query)).toContainEqual(
+      expect.objectContaining({ route: { page: "overview", child: "" }, element: "setup-wizard", title }),
+    );
+  });
+
+  it("finds a channel by what its form asks for", () => {
+    const entries = build("en");
+    expect(find(entries, "bot token").some((entry) => routeAddress(entry.route) === "remote/telegram")).toBe(true);
+    expect(find(entries, "app secret").some((entry) => routeAddress(entry.route) === "remote/feishu")).toBe(true);
+  });
+});
+
+describe("matchesQuery", () => {
+  const entry: SearchEntry = {
+    route: { page: "popup", child: "" },
+    element: "sound",
+    action: "",
+    title: "Sound",
+    crumb: "Question window",
+    extra: ["Notification"],
+  };
+
+  it("matches the title and the extra wording, ignoring case and the space around the query", () => {
+    expect(matchesQuery(entry, "  SOUND ")).toBe(true);
+    expect(matchesQuery(entry, "notif")).toBe(true);
+  });
+
+  it("matches nothing for a blank query or a word that is not there", () => {
+    expect(matchesQuery(entry, "")).toBe(false);
+    expect(matchesQuery(entry, "   ")).toBe(false);
+    expect(matchesQuery(entry, "crumb")).toBe(false);
+  });
+});

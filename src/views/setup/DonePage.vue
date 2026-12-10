@@ -191,7 +191,7 @@ onMounted(async () => {
             class="link"
             href="#"
             data-testid="summary-adjust"
-            @click.prevent="openSettings('integration')"
+            @click.prevent="openSettings('agents')"
           >
             {{ t("setup.done.adjust") }} ↗
           </a>

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+// The Cursor page's task-creation and Cursor-only settings: which route a new Cursor task tries first
+// (the CLI in a terminal or Cursor's Agents window), what AskHuman does inside Cursor Desktop
+// (the background-completion guard) and whether a report made while away ends the task.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useI18n } from "vue-i18n";
@@ -6,6 +9,10 @@ import { cursorDesktopStatus, cursorLaunchStatus, type CursorDesktopStatus, type
 import { cursorLaunchDescription } from "../../lib/cursorLaunch";
 import { isMac } from "../../lib/platform";
 import { useSettingsContext } from "./context";
+import SGroup from "./shell/SGroup.vue";
+import SRow from "./shell/SRow.vue";
+import SSeg from "./shell/SSeg.vue";
+import SSwitch from "./shell/SSwitch.vue";
 
 const { t } = useI18n();
 const { config, persist, modes, modeBusy } = useSettingsContext();
@@ -52,6 +59,19 @@ const launchResolving = ref(false);
 const launchError = ref("");
 const launchPreference = computed(() => config.value?.cursorDesktop?.launchPreference ?? "terminal");
 const launchMismatch = computed(() => !!launchStatus.value && launchStatus.value.target !== launchStatus.value.preference);
+const launchOptions = computed<{ value: "terminal" | "desktop"; label: string; disabled?: boolean }[]>(() => [
+  { value: "terminal", label: t("cursorDesktop.launch.preferCli") },
+  { value: "desktop", label: t("cursorDesktop.launch.preferWindow"), disabled: !isMac },
+]);
+const launchText = computed(() =>
+  launchSaving.value || launchResolving.value || (!launchStatus.value && launchChecking.value)
+    ? t("desktop.checking")
+    : launchStatus.value
+      ? cursorLaunchDescription(launchStatus.value, t)
+      : launchError.value
+        ? t("desktop.detectionFailed")
+        : t("desktop.checking"),
+);
 let launchGeneration = 0;
 let generation = 0, disposed = false;
 let refreshing: number | undefined;
@@ -183,59 +203,61 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("cursorDesktop.title") }}</span>
-    <span class="spacer" />
-    <label class="switch">
-      <input type="checkbox" :checked="enabled" :aria-label="t('cursorDesktop.title')"
-        :disabled="saving || modeBusy.cursor || !isMac"
-        @change="choose(($event.target as HTMLInputElement).checked)" />
-      <span class="track"></span>
-    </label>
-  </div>
-  <p class="card-desc agent-hint">{{ t("cursorDesktop.hint") }}</p>
-  <p class="card-desc agent-hint">{{ t("cursorDesktop.experimental") }}</p>
-  <p class="card-desc agent-hint" role="status">{{ statusText }}</p>
-  <p v-if="detail" class="result err" role="alert">{{ detail }}</p>
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("cursorDesktop.awayReport.title") }}</span>
-    <span class="spacer" />
-    <label class="switch">
-      <input type="checkbox" :checked="endAwayReports" :aria-label="t('cursorDesktop.awayReport.title')"
-        :disabled="reportSaving || modeBusy.cursor"
-        @change="chooseEndAwayReports(($event.target as HTMLInputElement).checked)" />
-      <span class="track"></span>
-    </label>
-  </div>
-  <p class="card-desc agent-hint">{{ t("cursorDesktop.awayReport.hint") }}</p>
-  <p v-if="reportError" class="result err" role="alert">{{ reportError }}</p>
-  <hr class="divider" />
-  <div class="row agent-row">
-    <span class="label">{{ t("cursorDesktop.launch.preference") }}</span>
-    <span class="spacer" />
-    <div class="segmented" :aria-label="t('cursorDesktop.launch.preference')">
-      <button v-for="value in (['terminal', 'desktop'] as const)" :key="value"
-        type="button" class="seg" :class="{ active: launchPreference === value }"
-        :aria-pressed="launchPreference === value"
-        :disabled="launchSaving || modeBusy.cursor || (value === 'desktop' && !isMac)"
-        @click="chooseLaunch(value)">{{ t(value === 'desktop' ? 'cursorDesktop.launch.preferWindow' : 'cursorDesktop.launch.preferCli') }}</button>
-    </div>
-  </div>
-  <div class="row launch-result">
-    <p class="card-desc agent-hint" role="status">
-      {{ launchSaving || launchResolving || (!launchStatus && launchChecking) ? t('desktop.checking') : launchStatus ? cursorLaunchDescription(launchStatus, t) : launchError ? t('desktop.detectionFailed') : t('desktop.checking') }}
-    </p>
-    <button v-if="launchMismatch && !launchResolving" type="button" class="btn refresh-runtime"
-      :disabled="launchChecking || launchSaving" @click="refreshLaunch">{{ t(launchChecking ? 'desktop.checking' : 'desktop.refresh') }}</button>
-  </div>
-  <p class="card-desc agent-hint">{{ t("cursorDesktop.launch.hint") }}</p>
-  <p v-if="launchError" class="result err" role="alert">{{ launchError }}</p>
-</template>
+  <SGroup id="cursor-launch" :title="t('settings.ui.agent.tasks')">
+    <SRow :title="t('cursorDesktop.launch.preference')" :tip="t('cursorDesktop.launch.hint')">
+      <template #desc>
+        <span role="status">{{ launchText }}</span>
+      </template>
+      <SSeg
+        :model-value="launchPreference"
+        :options="launchOptions"
+        :label="t('cursorDesktop.launch.preference')"
+        :disabled="launchSaving || modeBusy.cursor"
+        @change="chooseLaunch"
+      />
+      <button
+        v-if="launchMismatch && !launchResolving"
+        type="button"
+        class="btn refresh-runtime"
+        :disabled="launchChecking || launchSaving"
+        @click="refreshLaunch"
+      >
+        {{ t(launchChecking ? "desktop.checking" : "desktop.refresh") }}
+      </button>
+    </SRow>
+    <SRow v-if="launchError">
+      <template #desc><span class="sx-sub-err" role="alert">{{ launchError }}</span></template>
+    </SRow>
+  </SGroup>
 
-<style scoped>
-.launch-result { align-items: center; gap: 12px; margin-top: 4px; }
-.launch-result .card-desc { flex: 1; min-width: 0; margin: 0; }
-.refresh-runtime { flex: none; }
-</style>
+  <SGroup id="cursor-desktop" :title="t('settings.ui.agent.only', { agent: 'Cursor' })">
+    <SRow :title="t('cursorDesktop.title')" :tip="`${t('cursorDesktop.hint')}\n${t('cursorDesktop.experimental')}`">
+      <template #desc>
+        <span class="sx-line">{{ t("settings.integration.brief.cursorGuard") }}</span>
+        <span class="sx-line" role="status">{{ statusText }}</span>
+        <span v-if="detail" class="sx-line sx-sub-err" role="alert">{{ detail }}</span>
+      </template>
+      <SSwitch
+        :model-value="enabled"
+        :label="t('cursorDesktop.title')"
+        :disabled="saving || modeBusy.cursor || !isMac"
+        @change="choose"
+      />
+    </SRow>
+    <SRow
+      :title="t('cursorDesktop.awayReport.title')"
+      :desc="t('settings.integration.brief.awayReport')"
+      :tip="t('cursorDesktop.awayReport.hint')"
+    >
+      <SSwitch
+        :model-value="endAwayReports"
+        :label="t('cursorDesktop.awayReport.title')"
+        :disabled="reportSaving || modeBusy.cursor"
+        @change="chooseEndAwayReports"
+      />
+    </SRow>
+    <SRow v-if="reportError">
+      <template #desc><span class="sx-sub-err" role="alert">{{ reportError }}</span></template>
+    </SRow>
+  </SGroup>
+</template>

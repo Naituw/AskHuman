@@ -18,6 +18,7 @@ import dingtalkSvg from "./logos/dingtalk.svg?raw";
 import feishuSvg from "./logos/feishu.svg?raw";
 import phoneSvg from "./logos/phone.svg?raw";
 import slackSvg from "./logos/slack.svg?raw";
+import tasksSvg from "./logos/tasks.svg?raw";
 import telegramSvg from "./logos/telegram.svg?raw";
 import windowSvg from "./logos/window.svg?raw";
 
@@ -117,7 +118,13 @@ export const BADGES: Readonly<Record<string, BadgeSpec>> = {
     hairline: LIGHT_HAIRLINE,
     mark: { svg: phoneSvg, scale: 0.5, paint: WHITE },
   },
-  // The local popup window, the one "channel" that is not a remote service (Settings → Channels).
+  // Starting Agent tasks from the phone or an IM (Settings → Remote control → Agent tasks).
+  tasks: {
+    tile: "linear-gradient(180deg, #ffb340, #ff9500)",
+    hairline: LIGHT_HAIRLINE,
+    mark: { svg: tasksSvg, scale: 0.54, paint: WHITE },
+  },
+  // The local popup window, the one "channel" that is not a remote service (Settings → Question window).
   popup: {
     tile: "linear-gradient(180deg, #4da3ff, #0a6cdb)",
     hairline: LIGHT_HAIRLINE,

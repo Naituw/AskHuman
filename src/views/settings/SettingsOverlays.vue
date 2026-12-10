@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// 设置页根级弹层：「允许从手机 / IM 创建 Agent 任务」的确认 + 工作目录管理面板。
-// 与实验 tab 逻辑同源（状态在 useAgentTasks），但渲染在 .settings 根层以覆盖整页。
+// The window's root-level overlays: the confirmation for "Allow creating Agent tasks from the phone / IM"
+// and the workspace manager. Their state is in useAgentTasks; they render at the `.sx` root so they
+// cover the whole window, sidebar included.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "./context";

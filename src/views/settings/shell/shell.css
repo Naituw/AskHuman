@@ -1,0 +1,1196 @@
+/* The settings window's frame: a sidebar of pages on the left, one page on the right, and the
+   primitives every page is built from (group, card, row, pill, callout). Everything is scoped to
+   `.sx` so the legacy controls of other windows (controls.css) are left alone; the few legacy
+   controls the pages still use are restyled here for the grouped-card look. */
+
+.sx {
+  /* Grouped surfaces. Translucent windows show the native material through the page, so the card
+     is a wash of white rather than a solid fill. */
+  --sx-card: rgba(255, 255, 255, 0.86);
+  --sx-card-edge: rgba(0, 0, 0, 0.06);
+  --sx-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --sx-line: rgba(0, 0, 0, 0.07);
+  --sx-ctl: rgba(0, 0, 0, 0.06);
+  --sx-ctl-hover: rgba(0, 0, 0, 0.1);
+  --sx-field: rgba(0, 0, 0, 0.05);
+  --sx-side: rgba(0, 0, 0, 0.035);
+  --sx-side-edge: rgba(0, 0, 0, 0.08);
+  --sx-hover: rgba(0, 0, 0, 0.05);
+  --sx-select: color-mix(in srgb, var(--accent) 22%, transparent);
+  --sx-seg-on: #fff;
+  --sx-ok: #248a3d;
+  --sx-warn: #b86e00;
+  --sx-err: #d70015;
+  --sx-info: #0a6bd6;
+  --sx-orange: #ff9500;
+  --sx-sidebar-w: 216px;
+  --sx-page-w: 640px;
+  --sx-tip-bg: #2b2b30;
+
+  position: relative;
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.theme-dark .sx {
+  --sx-card: rgba(255, 255, 255, 0.075);
+  --sx-card-edge: rgba(255, 255, 255, 0.07);
+  --sx-card-shadow: none;
+  --sx-line: rgba(255, 255, 255, 0.08);
+  --sx-ctl: rgba(255, 255, 255, 0.1);
+  --sx-ctl-hover: rgba(255, 255, 255, 0.16);
+  --sx-field: rgba(255, 255, 255, 0.08);
+  --sx-side: rgba(255, 255, 255, 0.04);
+  --sx-side-edge: rgba(255, 255, 255, 0.08);
+  --sx-hover: rgba(255, 255, 255, 0.07);
+  --sx-select: color-mix(in srgb, var(--accent) 38%, transparent);
+  --sx-seg-on: rgba(255, 255, 255, 0.2);
+  --sx-ok: #30d158;
+  --sx-warn: #ff9f0a;
+  --sx-err: #ff6961;
+  --sx-info: #64a8ff;
+  --sx-tip-bg: #47474e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sx {
+    --sx-card: rgba(255, 255, 255, 0.075);
+    --sx-card-edge: rgba(255, 255, 255, 0.07);
+    --sx-card-shadow: none;
+    --sx-line: rgba(255, 255, 255, 0.08);
+    --sx-ctl: rgba(255, 255, 255, 0.1);
+    --sx-ctl-hover: rgba(255, 255, 255, 0.16);
+    --sx-field: rgba(255, 255, 255, 0.08);
+    --sx-side: rgba(255, 255, 255, 0.04);
+    --sx-side-edge: rgba(255, 255, 255, 0.08);
+    --sx-hover: rgba(255, 255, 255, 0.07);
+    --sx-select: color-mix(in srgb, var(--accent) 38%, transparent);
+    --sx-seg-on: rgba(255, 255, 255, 0.2);
+    --sx-ok: #30d158;
+    --sx-warn: #ff9f0a;
+    --sx-err: #ff6961;
+    --sx-info: #64a8ff;
+    --sx-tip-bg: #47474e;
+  }
+}
+
+/* ===== Frame ===== */
+
+.sx-side {
+  flex: 0 0 var(--sx-sidebar-w);
+  width: var(--sx-sidebar-w);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--sx-side);
+  border-right: var(--hairline) solid var(--sx-side-edge);
+}
+/* The traffic lights sit over the top of the sidebar on macOS; the strip drags the window. */
+.sx-side-top {
+  flex: 0 0 auto;
+  height: 14px;
+}
+.macos .sx-side-top {
+  height: 40px;
+}
+.sx-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 12px;
+}
+.sx-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The page scrolls under the bar (the first 52px of its padding), so what scrolls past is seen
+   blurred through it. */
+.sx-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 52px 30px 36px;
+}
+.sx-page {
+  max-width: var(--sx-page-w);
+  margin: 0 auto;
+}
+
+/* ===== Sidebar: search ===== */
+
+.sx-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  margin: 0 0 8px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--sx-ctl);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.sx-search:hover {
+  background: var(--sx-ctl-hover);
+}
+.sx-search svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+}
+.sx-search-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sx-search-field {
+  cursor: text;
+  background: var(--sx-field);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: var(--focus-ring);
+  color: var(--text-primary);
+}
+.sx-search-field:hover {
+  background: var(--sx-field);
+}
+.sx-search-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+}
+.sx-search-field input::placeholder {
+  color: var(--text-tertiary);
+}
+.sx-search-clear {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.sx-search-clear:hover {
+  color: var(--text-primary);
+}
+.sx-search-clear svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* ===== Sidebar: pages ===== */
+
+.sx-nav-sec {
+  margin: 14px 8px 4px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.sx-nav-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.sx-nav-item {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.sx-nav-item.has-children {
+  padding-right: 30px;
+}
+.sx-nav-item:hover {
+  background: var(--sx-hover);
+}
+.sx-nav-item.active {
+  background: var(--sx-select);
+}
+.sx-nav-item.open {
+  font-weight: 600;
+}
+.sx-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sx-nav-badge {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--sx-orange);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.sx-nav-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sx-orange);
+}
+/* Folds and unfolds a page's children; a button of its own, so choosing the page never depends on a tiny target. */
+.sx-nav-fold {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  width: 22px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.sx-nav-fold svg {
+  width: 10px;
+  height: 10px;
+  transition: transform 0.12s ease;
+}
+.sx-nav-fold.open svg {
+  transform: rotate(90deg);
+}
+.sx-nav-children {
+  margin: 1px 0 2px;
+}
+.sx-nav-child {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 27px;
+  padding: 0 10px 0 18px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: default;
+}
+.sx-nav-child:hover {
+  background: var(--sx-hover);
+}
+.sx-nav-child.active {
+  background: var(--sx-select);
+}
+.sx-nav-child .brand-badge {
+  flex: 0 0 auto;
+}
+/* A child's state: green works, orange needs a look, a hollow ring is off or not set up. */
+.sx-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  border: 1.2px solid transparent;
+}
+.sx-dot.ok {
+  background: #30b350;
+}
+.sx-dot.warn {
+  background: var(--sx-orange);
+}
+.sx-dot.off {
+  border-color: var(--text-tertiary);
+}
+
+/* The page tile on the sidebar: a coloured rounded square with a white glyph. */
+.sx-tile {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: #fff;
+}
+.sx-tile svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sx-tile[data-tone="slate"] { background: linear-gradient(#8a93a6, #6b7488); }
+.sx-tile[data-tone="gray"] { background: linear-gradient(#a2a2a8, #85858b); }
+.sx-tile[data-tone="blue"] { background: linear-gradient(#3b9bff, #0a7aff); }
+.sx-tile[data-tone="indigo"] { background: linear-gradient(#7a79f0, #5856d6); }
+.sx-tile[data-tone="purple"] { background: linear-gradient(#cf7bf5, #af52de); }
+.sx-tile[data-tone="green"] { background: linear-gradient(#52c870, #2fb350); }
+.sx-tile[data-tone="pink"] { background: linear-gradient(#ff7a8c, #ff4d6a); }
+
+/* ===== Sidebar: footer ===== */
+
+.sx-side-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px 18px 14px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.sx-foot-name {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.sx-foot-upd {
+  margin-left: auto;
+  color: var(--sx-warn);
+  font-weight: 600;
+}
+.sx-foot-upd::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--sx-orange);
+  vertical-align: 1px;
+}
+.sx-nav-rule {
+  display: none;
+  height: var(--hairline);
+  margin: 10px 8px;
+  background: var(--sx-line);
+}
+
+/* ===== Narrow window: the sidebar folds into a rail of icons ===== */
+
+@media (max-width: 779px) {
+  .sx {
+    --sx-sidebar-w: 64px;
+  }
+  .sx-scroll {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  .sx-search {
+    justify-content: center;
+    padding: 0;
+  }
+  .sx-search-label,
+  .sx-nav-label,
+  .sx-nav-sec,
+  .sx-nav-children,
+  .sx-nav-fold,
+  .sx-side-foot {
+    display: none;
+  }
+  .sx-nav-rule {
+    display: block;
+  }
+  .sx-nav-item,
+  .sx-nav-item.has-children {
+    justify-content: center;
+    height: 36px;
+    padding: 0;
+  }
+  .sx-tile {
+    width: 26px;
+    height: 26px;
+  }
+  .sx-tile svg {
+    width: 16px;
+    height: 16px;
+  }
+  .sx-nav-badge {
+    position: absolute;
+    top: 3px;
+    right: 8px;
+    min-width: 8px;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    font-size: 0;
+  }
+  .sx-nav-dot {
+    position: absolute;
+    top: 4px;
+    right: 9px;
+  }
+  /* Searching needs the text field: it keeps its width and covers the rail. */
+  .sx-search-field {
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    left: 8px;
+    width: 220px;
+    justify-content: flex-start;
+    padding: 0 8px;
+  }
+}
+
+/* ===== Page head ===== */
+
+/* The bar over the page: the trail of a sub-page on the left, the page's name in the middle once the
+   head has scrolled away, and a quiet "saved" on the right. */
+.sx-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 22px;
+  border-bottom: var(--hairline) solid transparent;
+  transition:
+    border-color 0.2s,
+    background 0.2s;
+}
+.sx-bar.scrolled {
+  border-bottom-color: var(--sx-line);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+.sx-bar-title {
+  position: absolute;
+  left: 50%;
+  max-width: 46%;
+  overflow: hidden;
+  transform: translateX(-50%);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.18s;
+  pointer-events: none;
+}
+.sx-bar.scrolled .sx-bar-title,
+.sx-bar-title.always {
+  opacity: 1;
+}
+.sx-bar-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--sx-ok);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity 0.25s,
+    transform 0.25s;
+  pointer-events: none;
+}
+.sx-bar-saved.on {
+  opacity: 1;
+  transform: none;
+}
+.sx-bar-saved svg {
+  width: 13px;
+  height: 13px;
+}
+.sx-crumb {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sx-crumb-parent {
+  padding: 4px 5px 4px 2px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 400;
+  cursor: default;
+}
+.sx-crumb-parent:hover {
+  background: var(--sx-hover);
+  color: var(--text-primary);
+}
+.sx-crumb-parent:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.sx-crumb-sep {
+  display: inline-flex;
+  margin-right: 4px;
+  color: var(--text-tertiary);
+}
+.sx-crumb-sep svg {
+  width: 11px;
+  height: 11px;
+}
+.sx-head {
+  margin: 2px 0 22px;
+}
+.sx-head-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+.sx-head-line h1 {
+  min-width: 0;
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.012em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+/* A long title wraps; the mark, the status and the action keep their size. */
+.sx-head-line > :not(h1):not(.sx-head-spacer) {
+  flex: none;
+  white-space: nowrap;
+}
+.sx-head-spacer {
+  flex: 1 1 auto;
+}
+.sx-head-sub {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* ===== Group, card, row ===== */
+
+.sx-group {
+  margin: 0 0 24px;
+}
+.sx-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 7px 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.sx-group-title h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+.sx-group-act {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.sx-card {
+  border: var(--hairline) solid var(--sx-card-edge);
+  border-radius: 10px;
+  background: var(--sx-card);
+  box-shadow: var(--sx-card-shadow);
+}
+.sx-card + .sx-card {
+  margin-top: 12px;
+}
+.sx-group-footer {
+  margin: 7px 4px 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sx-group-footer a,
+.sx .link {
+  color: var(--accent);
+  text-decoration: none;
+  cursor: default;
+}
+
+.sx-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 11px 14px;
+}
+.sx-row + .sx-row {
+  border-top: var(--hairline) solid var(--sx-line);
+}
+.sx-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sx-row-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.sx-row-sub {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.sx-row-sub.warn {
+  color: var(--sx-warn);
+}
+.sx-row-sub.err {
+  color: var(--sx-err);
+}
+.sx-row-sub.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.sx-row-ctl {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 60%;
+}
+.sx-row-ctl.fill {
+  flex: 1 1 auto;
+  max-width: none;
+  justify-content: flex-end;
+}
+.sx-row-lead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+.sx-row-below {
+  flex: 1 0 100%;
+}
+.sx-row.stack {
+  flex-wrap: wrap;
+}
+.sx-row.is-link {
+  cursor: default;
+}
+.sx-row.is-link:hover {
+  background: var(--sx-hover);
+}
+.sx-row.is-link:first-child {
+  border-radius: 10px 10px 0 0;
+}
+.sx-row.is-link:last-child {
+  border-radius: 0 0 10px 10px;
+}
+.sx-row.is-link:only-child {
+  border-radius: 10px;
+}
+.sx-row.is-link:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.sx-chev {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 12px;
+  color: var(--text-tertiary);
+}
+.sx-row.disabled {
+  opacity: 0.55;
+}
+.sx-pad {
+  padding: 12px 14px;
+}
+
+/* A form row: a label in a column of its own width, so the fields of a form line up, and a field
+   that takes the rest. */
+.sx-field-row .sx-row-main {
+  flex: 0 0 150px;
+}
+.sx-field-row .sx-row-ctl {
+  flex: 1 1 auto;
+  max-width: none;
+}
+.sx-field-row .input,
+.sx-field-row .select {
+  width: 100%;
+}
+.sx-field-row .sx-row-ctl .btn {
+  flex: 0 0 auto;
+}
+
+/* ===== Pills, badges, callouts ===== */
+
+.sx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--sx-ctl);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.sx-pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sx-pill.ok {
+  background: color-mix(in srgb, #30b350 16%, transparent);
+  color: var(--sx-ok);
+}
+.sx-pill.warn {
+  background: color-mix(in srgb, var(--sx-orange) 18%, transparent);
+  color: var(--sx-warn);
+}
+.sx-pill.err {
+  background: color-mix(in srgb, #ff453a 15%, transparent);
+  color: var(--sx-err);
+}
+.sx-pill.info {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--sx-info);
+}
+.sx-pill.muted {
+  color: var(--text-secondary);
+}
+.sx-pill.flat {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+.sx-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--sx-info);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.sx-info {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.sx-info svg {
+  width: 13px;
+  height: 13px;
+}
+.sx-info:hover,
+.sx-info:focus-visible {
+  color: var(--accent);
+  outline: none;
+}
+.sx-info {
+  border-radius: 50%;
+  cursor: help;
+}
+
+/* The one floating tip of the window (shell/useTip.ts). */
+.sx-tip {
+  position: absolute;
+  z-index: 50;
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--sx-tip-bg);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
+  color: #f4f4f6;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0;
+  transform: translateY(3px);
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+  pointer-events: none;
+  white-space: pre-line;
+}
+.sx-tip.on {
+  opacity: 1;
+  transform: none;
+}
+
+/* Rows that most people never need, folded at the foot of a card (shell/SAdvanced.vue). */
+.sx-adv-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-top: var(--hairline) solid var(--sx-line);
+  border-radius: 0 0 10px 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: default;
+}
+.sx-adv-toggle.open {
+  border-radius: 0;
+}
+.sx-adv-toggle:hover {
+  background: var(--sx-hover);
+  color: var(--text-primary);
+}
+.sx-adv-toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.sx-adv-toggle svg {
+  width: 11px;
+  height: 11px;
+  transition: transform 0.22s;
+}
+.sx-adv-toggle.open svg {
+  transform: rotate(90deg);
+}
+/* A card that holds nothing but the fold: the toggle is its first row. */
+.sx-card > .sx-adv-toggle:first-child {
+  border-top: 0;
+  border-radius: 10px;
+}
+.sx-card > .sx-adv-toggle.open:first-child {
+  border-radius: 10px 10px 0 0;
+}
+.sx-adv-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s ease;
+}
+.sx-adv-wrap.open {
+  grid-template-rows: 1fr;
+}
+.sx-adv-wrap.instant {
+  transition: none;
+}
+.sx-adv {
+  min-height: 0;
+  overflow: hidden;
+}
+/* Whatever the fold holds is one more row of the card: a hairline above each. */
+.sx-adv > * {
+  border-top: var(--hairline) solid var(--sx-line);
+}
+
+/* A group without a card of its own: what it holds are cards themselves (the overview's tiles). */
+.sx-bare {
+  display: block;
+}
+
+.sx-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sx-orange) 15%, var(--sx-card));
+  color: var(--sx-warn);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sx-callout.err {
+  background: color-mix(in srgb, #ff453a 12%, var(--sx-card));
+  color: var(--sx-err);
+}
+.sx-callout.info {
+  background: color-mix(in srgb, var(--accent) 12%, var(--sx-card));
+  color: var(--sx-info);
+}
+.sx-callout.ok {
+  background: color-mix(in srgb, #30b350 13%, var(--sx-card));
+  color: var(--sx-ok);
+}
+.sx-callout-ic {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+}
+.sx-callout-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sx-callout-text strong {
+  display: block;
+  font-size: 13px;
+}
+.sx-callout-act {
+  flex: 0 0 auto;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sx-callout-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: default;
+}
+.sx-callout-close:hover {
+  opacity: 1;
+  background: var(--sx-hover);
+}
+.sx-callout-close svg {
+  width: 11px;
+  height: 11px;
+}
+
+.sx-empty {
+  margin: 0;
+  padding: 22px 14px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* ===== Controls inside the window ===== */
+
+.sx .btn {
+  padding: 5px 12px;
+  border-color: transparent;
+  background: var(--sx-ctl);
+  box-shadow: none;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+.sx .btn:hover {
+  background: var(--sx-ctl-hover);
+}
+.sx .btn:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.sx .btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.sx .btn-primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, black);
+}
+.sx .btn-update {
+  background: color-mix(in srgb, var(--sx-orange) 18%, transparent);
+  color: var(--sx-warn);
+}
+.sx .btn-update:hover {
+  background: color-mix(in srgb, var(--sx-orange) 28%, transparent);
+}
+.sx .btn-danger {
+  background: color-mix(in srgb, #ff453a 14%, transparent);
+  color: var(--sx-err);
+}
+.sx .input,
+.sx .select {
+  border-color: transparent;
+  background-color: var(--sx-field);
+  box-shadow: none;
+}
+.sx .input:focus,
+.sx .input:focus-visible,
+.sx .select:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.sx .input {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.sx .select {
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.sx .input.num {
+  width: 76px;
+}
+.sx .segmented {
+  background: var(--sx-ctl);
+}
+.sx .segmented button {
+  padding: 3px 12px;
+  font-size: 12.5px;
+}
+.sx .segmented button.active {
+  background: var(--sx-seg-on);
+  color: var(--text-primary);
+}
+.sx .segmented .seg-rec {
+  margin-left: 6px;
+}
+.sx .stepper button {
+  border-color: transparent;
+  background: var(--sx-ctl);
+  box-shadow: none;
+}
+.sx .switch input:focus-visible + .track {
+  box-shadow: var(--focus-ring);
+}
+.sx .switch input:disabled + .track {
+  opacity: 0.5;
+}
+
+/* ===== Legacy flat markup inside a card ===== */
+/* Several blocks (the iOS parts, the Agent integration rows, quick replies, …) are written as flat
+   `.row` / `.card-desc` / `hr.divider` runs. Inside a grouped card they take the same padding and
+   hairlines as `SRow`, so they sit in the page without being rewritten. */
+
+.sx-card .row {
+  min-height: 46px;
+  padding: 11px 14px;
+}
+.sx-card .row + .row {
+  margin-top: 0;
+}
+.sx-card .row .label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.sx-card .card-desc,
+.sx-card .agent-hint,
+.sx-card .agent-path {
+  margin: 0;
+  padding: 0 14px 10px;
+}
+.sx-card .row + .card-desc,
+.sx-card .row + .agent-hint {
+  margin-top: -4px;
+}
+.sx-card .card-title {
+  margin: 0;
+}
+.sx-card .divider {
+  margin: 0;
+  background: var(--sx-line);
+}
+.sx-card .result {
+  margin: 0;
+  padding: 0 14px 10px;
+}
+.sx-card .field {
+  padding: 8px 14px;
+}
+.sx-card .field + .field {
+  margin-top: 0;
+}
+.sx-card .code-area {
+  margin: 0 14px 12px;
+  width: calc(100% - 28px);
+}
+
+/* ===== Search results ===== */
+
+.sx-results {
+  overflow: hidden;
+}
+.sx-hit {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.sx-hit + .sx-hit {
+  border-top: var(--hairline) solid var(--sx-line);
+}
+.sx-hit.selected {
+  background: var(--sx-select);
+}
+.sx-hit-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sx-hit-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.sx-hit-crumb {
+  display: block;
+  margin-top: 1px;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+/* ===== Jump targets ===== */
+
+.sx .settings-target-highlight,
+.sx .search-hit-highlight {
+  animation: sx-flash 2.2s ease-out;
+}
+@keyframes sx-flash {
+  0%,
+  45% {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}

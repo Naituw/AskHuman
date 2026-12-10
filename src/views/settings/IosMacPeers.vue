@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // Paired Mac peers, daemon-owned 24h invites, join input, and pending approval decisions
-// (docs/specs/mac-multiplex.md §7.3). Closing Settings never cancels active 24h Mac invites.
+// (docs/specs/mac-multiplex.md §7.3), as one group of the iOS page. Closing Settings never cancels
+// active 24h Mac invites.
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { IosMacClaim, IosMacPeer } from "../../lib/types";
 import IosAgentBox from "./IosAgentBox.vue";
 import { injectIosChannel } from "./iosChannelContext";
+import SGroup from "./shell/SGroup.vue";
 
 const { t } = useI18n();
 const agentOpen = ref(false);
@@ -77,16 +79,9 @@ function peerMeta(peer: IosMacPeer): string {
 </script>
 
 <template>
-  <section class="ios-mac-section" data-testid="ios-mac-section">
-    <div class="row">
-      <p class="ios-section">{{ t("settings.channels.ios.mac.title") }}</p>
-      <span class="spacer"></span>
-      <button
-        class="btn"
-        type="button"
-        data-testid="mac-agent-toggle"
-        @click="agentOpen = !agentOpen"
-      >
+  <SGroup id="ios-macs" :title="t('settings.channels.ios.mac.title')" data-testid="ios-mac-section">
+    <template #action>
+      <button class="btn" type="button" data-testid="mac-agent-toggle" @click="agentOpen = !agentOpen">
         {{ t("settings.channels.ios.agentButton") }}
       </button>
       <button
@@ -98,9 +93,9 @@ function peerMeta(peer: IosMacPeer): string {
       >
         {{ macInviteBusy ? t("settings.channels.ios.mac.inviteCreating") : t("settings.channels.ios.mac.inviteButton") }}
       </button>
-    </div>
+    </template>
+
     <IosAgentBox v-if="agentOpen" />
-    <p class="ios-subdesc">{{ t("settings.channels.ios.mac.desc") }}</p>
 
     <p v-if="macNotice" class="result" :class="macNotice.kind === 'error' ? 'err' : 'ok'" data-testid="mac-notice">
       {{ macNotice.text }}
@@ -178,7 +173,7 @@ function peerMeta(peer: IosMacPeer): string {
     </ul>
 
     <!-- Join another Mac -->
-    <div class="row ios-mac-join" data-testid="mac-join-form">
+    <div class="sx-join" data-testid="mac-join-form">
       <input
         v-model="macJoinInput"
         class="input"
@@ -186,6 +181,7 @@ function peerMeta(peer: IosMacPeer): string {
         autocomplete="off"
         data-testid="mac-join-input"
         :placeholder="t('settings.channels.ios.mac.joinPlaceholder')"
+        :aria-label="t('settings.channels.ios.mac.joinPlaceholder')"
         :disabled="macJoinBusy || !state"
         @keydown.enter.prevent="submitMacJoin"
       />
@@ -227,7 +223,7 @@ function peerMeta(peer: IosMacPeer): string {
     </ul>
 
     <!-- Paired Macs list -->
-    <p v-if="!activeMacs.length" class="ios-subdesc" data-testid="mac-no-devices">
+    <p v-if="!activeMacs.length" class="sx-empty-line" data-testid="mac-no-devices">
       {{ t("settings.channels.ios.mac.noDevices") }}
     </p>
     <ul v-else class="ios-devices" data-testid="mac-peers-list">
@@ -263,5 +259,7 @@ function peerMeta(peer: IosMacPeer): string {
         </button>
       </li>
     </ul>
-  </section>
+
+    <template #footer>{{ t("settings.channels.ios.mac.desc") }}</template>
+  </SGroup>
 </template>

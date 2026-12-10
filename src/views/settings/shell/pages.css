@@ -1,0 +1,323 @@
+/* What the pages add to the shell's primitives (shell.css): text helpers for the lines inside a row,
+   the overview's status tiles, the About head, and how the older flat blocks (the iOS setup, the
+   readiness matrix, the Agent task folders) sit inside a grouped card. Scoped to `.sx`. */
+
+/* ===== Lines inside a row ===== */
+
+/* A description of several lines: each one on its own line, with a state's colour where it has one. */
+.sx-line {
+  display: block;
+}
+.sx-line + .sx-line {
+  margin-top: 2px;
+}
+.sx-sub-ok {
+  color: var(--sx-ok);
+}
+.sx-sub-warn {
+  color: var(--sx-warn);
+}
+.sx-sub-err {
+  color: var(--sx-err);
+}
+.sx-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  word-break: break-all;
+  user-select: text;
+}
+.sx-value {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.sx-code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--sx-field);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+}
+.sx .spacer {
+  flex: 1 1 auto;
+}
+
+/* A group whose rows are all conditional leaves no empty card behind. */
+.sx-card:empty {
+  display: none;
+}
+
+/* Buttons that sit under a row's text (the two ways to begin, a card's actions). */
+.sx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.sx-row + .sx-actions {
+  border-top: var(--hairline) solid var(--sx-line);
+}
+.sx .btn-icon-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sx .btn-icon-text svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+}
+
+/* ===== Overview: status tiles ===== */
+
+/* Each of the four things the app does is a card of its own, two to a row. */
+.sx-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.sx-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  padding: 14px;
+  border: var(--hairline) solid var(--sx-card-edge);
+  border-radius: 12px;
+  background: var(--sx-card);
+  box-shadow: var(--sx-card-shadow);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  transition:
+    transform 0.15s,
+    box-shadow 0.15s;
+}
+.sx-stat:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 var(--hairline) var(--sx-line),
+    0 6px 18px rgba(0, 0, 0, 0.08);
+}
+.sx-stat:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.sx-stat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-bottom: 6px;
+}
+.sx-tile.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.sx-tile.sm svg {
+  width: 15px;
+  height: 15px;
+}
+.sx-stat-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sx-stat-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+.sx-stat-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.sx-stat-dot.ok {
+  background: var(--sx-ok);
+}
+.sx-stat-dot.warn {
+  background: var(--sx-orange);
+}
+.sx-stat-dot.muted {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-tertiary);
+}
+.sx-stat-sub {
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* ===== About ===== */
+
+.sx-about-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+}
+.sx-about-text {
+  min-width: 0;
+}
+.sx-about-name {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.sx-about-tag {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+/* The release notes of a new version fill their card; under a row they keep a frame of their own. */
+.sx-pad > .release-notes {
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* ===== Flat blocks inside a grouped card ===== */
+
+/* The iOS setup guide: the card is the frame, so the list drops its own border and radius. */
+.sx-card .ios-steps {
+  border: 0;
+  border-radius: 0;
+}
+.sx-card .ios-step + .ios-step {
+  border-top-color: var(--sx-line);
+}
+.sx-card .ios-step-head {
+  padding: 10px 14px;
+}
+.sx-card .ios-step-head:hover {
+  background: var(--sx-hover);
+}
+.sx-card .ios-step-body {
+  padding: 0 14px 14px 48px;
+}
+.sx-card .ios-ready {
+  margin: 12px 14px;
+}
+.sx-card .ios-agent {
+  margin: 12px 14px;
+}
+.sx-card .ios-notice {
+  margin: 0 14px 12px;
+}
+.sx-card .ios-traffic {
+  padding: 10px 14px;
+}
+.sx-card .ios-traffic-details,
+.sx-card .ios-traffic-note {
+  margin-right: 14px;
+  margin-left: 14px;
+}
+.sx-card .ios-devices {
+  margin: 0;
+}
+.sx-card .ios-device {
+  padding: 10px 14px;
+}
+.sx-card .ios-device + .ios-device {
+  border-top-color: var(--sx-line);
+}
+.sx-card .ios-pair {
+  margin: 12px 14px;
+  border: 0;
+  background: var(--sx-field);
+}
+.sx-card .ios-conn {
+  padding: 0;
+}
+.sx-card .ios-conn-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  list-style: none;
+}
+.sx-card .ios-conn-summary::-webkit-details-marker {
+  display: none;
+}
+.sx-card .ios-conn-summary::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-right: 1.6px solid var(--text-tertiary);
+  border-bottom: 1.6px solid var(--text-tertiary);
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+.sx-card .ios-conn[open] > .ios-conn-summary::before {
+  transform: rotate(45deg);
+}
+.sx-card .ios-conn-summary .ios-subdesc {
+  margin-left: 0;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.sx-card .ios-conn-body {
+  margin-top: 0;
+  padding: 0 14px 14px;
+}
+
+/* The group of paired Macs: blocks one under another, set apart by hairlines. */
+#ios-macs .sx-card > * + * {
+  border-top: var(--hairline) solid var(--sx-line);
+}
+.sx-card .ios-pair-title {
+  margin: 0;
+  padding: 10px 14px 0;
+}
+.sx-join {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.sx-join .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sx-join .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.sx-empty-line {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* The readiness matrix and the loading line of the Agent tasks page. */
+.sx-card .readiness-matrix {
+  padding: 4px 14px 8px;
+}
+.sx-card .settings-section-loading {
+  padding: 14px;
+}

@@ -1,6 +1,6 @@
-// 「通信渠道」域：渠道健康横幅（R7）、配置指南外链、各渠道连接测试与自动识别、
-// 弹窗尺寸步进。
-import { onBeforeUnmount, ref, watch } from "vue";
+// The channels domain: channel health (live state and the last unrecovered error), setup-guide
+// links, each channel's connection test and auto-detect, and the popup size steppers.
+import { onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   channelHealth,
@@ -29,14 +29,19 @@ import {
 } from "../setup/channelDefs";
 import type { SettingsCore } from "./context";
 
-export function useChannels(core: SettingsCore) {
+/**
+ * `watching` says whether something on screen shows channel state (the remote pages, the
+ * overview, the setup wizard's remote step): the health is read when it turns true and polled
+ * lightly until it turns false, so a page that has no use for it costs nothing.
+ */
+export function useChannels(core: SettingsCore, watching: Ref<boolean> = ref(false)) {
   const { t, locale } = useI18n();
-  const { config, activeTab, persist } = core;
+  const { config, persist } = core;
 
-  // ===== 渠道健康（R7 渠道故障可见化）=====
-  // daemon 侧渠道故障快照：渠道 tab 可见期间拉取并轻量轮询（修好后横幅自动消失——
-  // daemon 在配置变更 / 下一次成功操作后即清除记录）。同一轮询也取各渠道的实时连接状态，
-  // 供渠道卡标题旁的状态标签使用。
+  // ===== Channel health =====
+  // The daemon's snapshot of channel faults, polled while `watching` (a fixed channel clears its
+  // record by itself after a config change or the next successful operation, so the banner goes
+  // away on its own). The same poll reads each channel's live connection for its status pill.
   const channelIssues = ref<ChannelIssue[]>([]);
   const channelLive = ref<SetupChannelStatus[]>([]);
   let channelHealthTimer: number | undefined;
@@ -104,13 +109,13 @@ export function useChannels(core: SettingsCore) {
   }
 
   watch(
-    activeTab,
-    (tab) => {
+    watching,
+    (on) => {
       if (channelHealthTimer) {
         window.clearInterval(channelHealthTimer);
         channelHealthTimer = undefined;
       }
-      if (tab === "channel") {
+      if (on) {
         void refreshChannelHealth();
         channelHealthTimer = window.setInterval(
           () => void refreshChannelHealth(),

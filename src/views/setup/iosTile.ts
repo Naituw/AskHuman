@@ -48,8 +48,8 @@ export function iosTileTone(kind: IosTileKind): "ok" | "warn" | "muted" {
 }
 
 /**
- * Whether the main button starts the setup in the card (`channel#channel-ios#start`): the card is
- * still off, so the click that opens it is also the click on its "Start setup".
+ * Whether the main button starts the setup on the iOS page (`remote/ios#channel-ios#start`): the channel
+ * is still off, so the click that opens the page is also the click on its "Start setup".
  */
 export function iosTileStartsSetup(kind: IosTileKind): boolean {
   return kind === "off" || kind === "stopped";

@@ -460,7 +460,7 @@ function selectAgent(item: AgentTaskReadiness): void {
   selectedKind.value = item.kind;
 }
 
-/** Missing readiness links: binary opens vendor docs; integration capabilities open the Agent card. */
+/** Missing readiness links: binary opens vendor docs; integration capabilities open the Agent's settings page. */
 async function openIssue(
   kind: AgentKind,
   issue: "binary" | "lifecycle" | "integration"
@@ -469,9 +469,9 @@ async function openIssue(
     if (issue === "binary") {
       await openPath(AGENT_INSTALL_DOCS[kind]);
     } else if (issue === "lifecycle") {
-      await openSettings(`integration#lifecycle-${kind}`);
+      await openSettings(`agents/${kind}#lifecycle-${kind}`);
     } else {
-      await openSettings(`integration#integration-${kind}`);
+      await openSettings(`agents/${kind}#integration-${kind}`);
     }
   } catch (err) {
     console.warn("new-task open issue failed", err);
