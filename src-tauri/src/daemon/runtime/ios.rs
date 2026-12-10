@@ -495,6 +495,15 @@ impl Host for DaemonHost {
         crate::i18n::tr(crate::i18n::Lang::current(), "todo.mergeLine").replace("{text}", text)
     }
 
+    fn project_repo(&self, project_key: &str) -> Option<String> {
+        use crate::todo_sync::identity::{FsResolver, IdentityResolver};
+        // Nothing is read while sync is off: no other Mac could use the answer.
+        if project_key.is_empty() || !crate::todo_sync::service::is_enabled() {
+            return None;
+        }
+        FsResolver.resolve(project_key, None, 0).p
+    }
+
     async fn session_history(&self, get: &wire::SessionHistoryGet) -> wire::SessionHistory {
         ios_history::session_history(get).await
     }

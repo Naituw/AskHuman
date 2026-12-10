@@ -1,5 +1,6 @@
 // The navbar shortcuts of a popup that came from another Mac (Mac Multiplex): the Agents window on the origin Mac's
-// session, and the page's own todo list in place of the Todos window (the origin Mac's project has none here).
+// session, and for the todos either this Mac's own Todos window (todo sync joins the origin Mac's project with one of
+// its projects) or, without such a project, the page's own todo list.
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +93,8 @@ describe("the navbar shortcuts of a remote popup", () => {
   const wrappers: VueWrapper[] = [];
   let init: PopupInit;
   let remoteTodos: () => Promise<unknown>;
+  let todosProject: () => Promise<string | null>;
+  let todosOpen: () => Promise<boolean>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -101,10 +104,14 @@ describe("the navbar shortcuts of a remote popup", () => {
       id: "proj-1", found: true, rev: 1, name: "app", canAuto: true,
       pending: [{ id: "td-1", text: "Fix flaky test", createdAtMs: 1 }],
     });
+    todosProject = async () => null;
+    todosOpen = async () => true;
     mocks.invoke.mockImplementation(async (command: string) => {
       switch (command) {
         case "popup_init": return init;
         case "popup_remote_todos_get": return remoteTodos();
+        case "popup_remote_todos_project": return todosProject();
+        case "popup_remote_todos_open": return todosOpen();
         case "popup_agent_resolved": return {};
         case "popup_update_state": return { available: false, pending: false };
         case "todos_list": return [];
@@ -179,6 +186,79 @@ describe("the navbar shortcuts of a remote popup", () => {
     const wrapper = await mountPopup();
     expect(navButton(wrapper, TODOS_TITLE).exists()).toBe(false);
     expect(navButton(wrapper, AGENTS_TITLE).exists()).toBe(true);
+  });
+
+  describe("when todo sync joins the project with one of this Mac's own", () => {
+    const REPO = "github.com/acme/app";
+
+    it("opens this Mac's Todos window on it, and leaves the page's own list alone", async () => {
+      init = remoteAsk({}, { originRepo: REPO });
+      todosProject = async () => "/Users/me/app";
+      const wrapper = await mountPopup();
+      expect(calls("popup_remote_todos_project")).toEqual([{ requestId: "remote/ask-1" }]);
+
+      await navButton(wrapper, TODOS_TITLE).trigger("click");
+      await flushPromises();
+      expect(calls("popup_remote_todos_open")).toEqual([{ requestId: "remote/ask-1" }]);
+      expect(addInput(wrapper).exists()).toBe(false);
+      // The backend opens it from the key it resolved; the origin's path means nothing to this Mac's `open_todos`.
+      expect(calls("open_todos")).toEqual([]);
+    });
+
+    it("offers the shortcut although the origin Mac's own list could not be read", async () => {
+      init = remoteAsk({}, { originRepo: REPO });
+      todosProject = async () => "icloud:github.com/acme/app";
+      remoteTodos = async () => { throw new Error("offline"); };
+      const wrapper = await mountPopup();
+      expect(navButton(wrapper, TODOS_TITLE).exists()).toBe(true);
+
+      await navButton(wrapper, TODOS_TITLE).trigger("click");
+      await flushPromises();
+      expect(calls("popup_remote_todos_open")).toHaveLength(1);
+    });
+
+    it("falls back to the page's own list when the window could not be opened for it any more", async () => {
+      init = remoteAsk({}, { originRepo: REPO });
+      todosProject = async () => "/Users/me/app";
+      todosOpen = async () => false;
+      const wrapper = await mountPopup();
+
+      await navButton(wrapper, TODOS_TITLE).trigger("click");
+      await flushPromises();
+      expect(calls("popup_remote_todos_open")).toHaveLength(1);
+      expect(addInput(wrapper).exists()).toBe(true);
+      expect(document.activeElement).toBe(addInput(wrapper).element);
+    });
+
+    it("is not what a project that this Mac has no todo of gets: the page's own list", async () => {
+      init = remoteAsk({}, { originRepo: REPO });
+      todosProject = async () => null;
+      const wrapper = await mountPopup();
+      expect(calls("popup_remote_todos_project")).toHaveLength(1);
+
+      await navButton(wrapper, TODOS_TITLE).trigger("click");
+      await flushPromises();
+      expect(calls("popup_remote_todos_open")).toEqual([]);
+      expect(addInput(wrapper).exists()).toBe(true);
+    });
+
+    it("has no shortcut at all when it is unknown here and the origin Mac's list could not be read", async () => {
+      init = remoteAsk({}, { originRepo: REPO });
+      todosProject = async () => null;
+      remoteTodos = async () => { throw new Error("offline"); };
+      const wrapper = await mountPopup();
+      expect(navButton(wrapper, TODOS_TITLE).exists()).toBe(false);
+    });
+
+    it("asks nothing while the origin Mac names no repository", async () => {
+      init = remoteAsk();
+      const wrapper = await mountPopup();
+      expect(calls("popup_remote_todos_project")).toEqual([]);
+
+      await navButton(wrapper, TODOS_TITLE).trigger("click");
+      await flushPromises();
+      expect(calls("popup_remote_todos_open")).toEqual([]);
+    });
   });
 
   describe("a popup of this Mac", () => {

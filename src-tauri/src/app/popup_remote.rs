@@ -528,6 +528,14 @@ impl Inbox {
         })))
     }
 
+    /// The origin of a remote popup, for commands that need more than the navigation data of the form.
+    pub fn remote_origin(&self, id: &str) -> Result<crate::ipc::RemoteOrigin, String> {
+        match self.request(id)?.origin {
+            Some(PopupOrigin::Remote(origin)) => Ok(*origin),
+            _ => Err("not a remote popup".to_string()),
+        }
+    }
+
     pub async fn remote_todos_get(&self, id: &str) -> Result<serde_json::Value, String> {
         let request = self
             .request(id)?
@@ -903,6 +911,7 @@ mod tests {
                 host_name: "Mac A".into(),
                 origin_request_id: "orig-1".into(),
                 origin_project_key: "/repo".into(),
+                origin_repo: None,
                 display_project: "repo".into(),
                 origin_sequence: Some(0),
                 agent_key: Some("claude:s:1".into()),

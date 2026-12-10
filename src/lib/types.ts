@@ -613,6 +613,8 @@ export interface RemoteOrigin {
   hostName: string;
   originRequestId: string;
   originProjectKey: string;
+  /** The normalized git remote the origin Mac names its project by (todo sync identity); absent while its sync is off. */
+  originRepo?: string | null;
   displayProject: string;
   originSequence?: number | null;
   agentKey?: string | null;

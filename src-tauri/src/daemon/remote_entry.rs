@@ -173,6 +173,11 @@ impl RemoteEntry {
             host_name: m.host_name.clone(),
             origin_request_id: s.id.clone(),
             origin_project_key: s.project.key.clone(),
+            origin_repo: s
+                .project
+                .repo
+                .clone()
+                .or_else(|| v.and_then(|v| v.project.repo.clone())),
             display_project: s.project.name.clone(),
             origin_sequence: v.and_then(|v| v.sequence),
             agent_key: key.clone(),
@@ -287,5 +292,58 @@ mod tests {
         assert_eq!(ask.message.files.len(), 1);
         assert_eq!(ask.message.files[0].path, "remote:mac-a:a1");
         assert_eq!(ask.message.files[0].name, "spec.pdf");
+    }
+
+    fn repo_entry(summary_repo: Option<&str>, view_repo: Option<&str>) -> RemoteEntry {
+        let project = |repo: Option<&str>| serde_json::json!({ "key": "/Users/me/app", "name": "app", "repo": repo });
+        let summary: wire::RequestSummary = serde_json::from_value(serde_json::json!({
+            "id": "r1", "kind": "ask", "project": project(summary_repo),
+            "agent": { "kind": "claude", "label": "Claude Code" }, "source": "Claude Code",
+            "createdAt": 1700000000000i64, "contentHash": "abc", "preview": "hello", "size": 10
+        }))
+        .unwrap();
+        let view: wire::RequestView = serde_json::from_value(serde_json::json!({
+            "id": "r1", "kind": "ask", "project": project(view_repo),
+            "agent": { "kind": "claude", "label": "Claude Code" }, "source": "Claude Code",
+            "createdAt": 1700000000000i64, "contentHash": "abc",
+            "ask": { "message": { "text": "body", "files": [] }, "questions": [],
+                     "isMarkdown": true, "selectOnly": false, "single": false }
+        }))
+        .unwrap();
+        RemoteEntry::new(Mirror {
+            request: ipc::PopupRef {
+                ui_key: "remote/u1".into(),
+                target_host: "mac-a".into(),
+                origin_request_id: "r1".into(),
+            },
+            sequence: 1,
+            host_name: "Studio Mac".into(),
+            summary,
+            view: Some(view),
+            from_snapshot: false,
+            draft_binding: None,
+        })
+    }
+
+    fn origin_repo_of(entry: &RemoteEntry) -> Option<String> {
+        match entry.show().origin {
+            Some(ipc::PopupOrigin::Remote(origin)) => origin.origin_repo,
+            _ => panic!("not a remote popup"),
+        }
+    }
+
+    #[test]
+    fn show_carries_the_repository_the_origin_named_for_the_project() {
+        // The summary comes first (the inbox snapshot), the body later; either may be the one that names it.
+        assert_eq!(
+            origin_repo_of(&repo_entry(Some("github.com/acme/app"), None)).as_deref(),
+            Some("github.com/acme/app")
+        );
+        assert_eq!(
+            origin_repo_of(&repo_entry(None, Some("github.com/acme/app"))).as_deref(),
+            Some("github.com/acme/app")
+        );
+        // An origin whose todo sync is off, or whose project has no git remote, names none.
+        assert_eq!(origin_repo_of(&repo_entry(None, None)), None);
     }
 }

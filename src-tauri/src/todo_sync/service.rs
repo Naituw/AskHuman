@@ -966,6 +966,27 @@ pub fn projects_with(env: &Env) -> Vec<SyncProject> {
     by_identity.into_values().collect()
 }
 
+impl SyncProject {
+    /// The key this Mac's Todos window opens the project under: a directory of this Mac when it has one
+    /// (the first of `keys`, which is sorted), the virtual key of the iCloud replica otherwise.
+    pub fn open_key(&self) -> Option<&str> {
+        self.keys
+            .first()
+            .or(self.cloud_key.as_ref())
+            .map(String::as_str)
+    }
+}
+
+/// The key under which this Mac's Todos window shows the project of `repo`, the identity another Mac
+/// named for one of its own projects (`wire::ProjectRef::repo`). `None` when sync does not know the
+/// repository here: it has no todo yet, or sync is off.
+pub fn key_for_repo<'a>(projects: &'a [SyncProject], repo: &str) -> Option<&'a str> {
+    projects
+        .iter()
+        .find(|project| project.identity == repo)
+        .and_then(SyncProject::open_key)
+}
+
 /// Which Mac a todo came from or was finished on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1389,5 +1410,47 @@ mod tests {
         // …and nothing was turned into an entity yet (they wait for the first pull).
         assert!(tick::peek(&env).unwrap().unwrap().entities.is_empty());
         cleanup(&env);
+    }
+
+    fn sync_project(identity: &str, keys: &[&str], cloud_key: Option<&str>) -> SyncProject {
+        SyncProject {
+            identity: identity.to_string(),
+            keys: keys.iter().map(|key| key.to_string()).collect(),
+            cloud_key: cloud_key.map(str::to_string),
+            macs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_repository_opens_under_a_directory_of_this_mac_before_the_icloud_replica() {
+        let projects = [
+            sync_project(
+                "github.com/acme/web",
+                &[],
+                Some("icloud:github.com/acme/web"),
+            ),
+            sync_project("github.com/acme/app", &["/work/app", "/work/app-wt"], None),
+        ];
+        assert_eq!(
+            key_for_repo(&projects, "github.com/acme/app"),
+            Some("/work/app")
+        );
+        // A repository this Mac has no checkout of is shown under its virtual key.
+        assert_eq!(
+            key_for_repo(&projects, "github.com/acme/web"),
+            Some("icloud:github.com/acme/web")
+        );
+    }
+
+    #[test]
+    fn an_unknown_repository_or_an_empty_registry_opens_nothing() {
+        let projects = [sync_project("github.com/acme/app", &["/work/app"], None)];
+        assert_eq!(key_for_repo(&projects, "github.com/acme/other"), None);
+        // Identities are normalized by their producers, so a different spelling is a different project.
+        assert_eq!(key_for_repo(&projects, "GitHub.com/acme/app"), None);
+        assert_eq!(key_for_repo(&[], "github.com/acme/app"), None);
+        // A registry row that somehow has neither a directory nor a replica has nowhere to open.
+        let hollow = [sync_project("github.com/acme/app", &[], None)];
+        assert_eq!(key_for_repo(&hollow, "github.com/acme/app"), None);
     }
 }

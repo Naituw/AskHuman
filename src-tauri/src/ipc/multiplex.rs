@@ -31,6 +31,10 @@ pub struct RemoteOrigin {
     pub host_name: String,
     pub origin_request_id: String,
     pub origin_project_key: String,
+    /// The origin project's repository as todo sync names it (`wire::ProjectRef::repo`), present when the
+    /// origin Mac has sync on. It is how this Mac finds its own todo project for the same repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_repo: Option<String>,
     pub display_project: String,
     pub origin_sequence: Option<u64>,
     pub agent_key: Option<String>,

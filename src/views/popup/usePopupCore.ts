@@ -36,6 +36,8 @@ import {
   popupRemoteDismiss,
   popupRemoteRetryBody,
   popupRemoteTodosGet,
+  popupRemoteTodosOpen,
+  popupRemoteTodosProject,
   popupReloadDraftTake,
 } from "../../lib/ipc";
 import { isFocusableTerminal } from "../../lib/terminals";
@@ -1504,8 +1506,44 @@ export function usePopupCore(scope?: PopupScope) {
     openHistory(scope?.requestId).catch(() => {});
   }
 
+  // The key of this Mac's own todo project that the project of a remote popup is joined with through todo sync (the
+  // same repository), or null: the origin Mac names no repository (its sync is off, or the project has no git remote),
+  // or this Mac has no todo of that repository. It is read once after the first paint; opening resolves it again, so a
+  // stale answer only costs the fallback to the page's own list.
+  const remoteTodosProject = ref<string | null>(null);
+  function remoteRequestId(): string | null {
+    return isRemote.value ? (scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id ?? null) : null;
+  }
+  function loadRemoteTodosProject() {
+    remoteTodosProject.value = null;
+    const id = remoteRequestId();
+    if (!id || !remoteOrigin.value?.originRepo) return;
+    popupRemoteTodosProject(id).then(
+      (key) => {
+        if (!disposed && remoteRequestId() === id) remoteTodosProject.value = typeof key === "string" && key ? key : null;
+      },
+      (err) => console.warn("remote popup todos project failed", err),
+    );
+  }
+  /** Opens this Mac's Todos window on the project of a remote popup; false when it has none (nothing was opened). */
+  async function openRemoteTodosWindow(): Promise<boolean> {
+    const id = remoteRequestId();
+    if (!id || remoteTodosProject.value === null) return false;
+    try {
+      const opened = await popupRemoteTodosOpen(id);
+      if (!opened) remoteTodosProject.value = null;
+      return opened;
+    } catch (err) {
+      console.warn("open todos window for a remote popup failed", err);
+      return false;
+    }
+  }
+
   function openTodosWindow() {
-    if (isRemote.value) return;
+    if (isRemote.value) {
+      void openRemoteTodosWindow();
+      return;
+    }
     openTodos(projectPath.value || null).catch(() => {});
   }
 
@@ -2588,12 +2626,19 @@ export function usePopupCore(scope?: PopupScope) {
   });
 
   // The navbar's todo shortcut. A local popup opens the Todos window for its project. A remote popup's project lives
-  // on the origin Mac, which has no Todos window to open from here, so its shortcut is the one of ⌘T: the todo list the
-  // page itself shows (the section or the live queue). It is offered only while the page has such a list.
-  const todosShortcutAvailable = computed(() => !isRemote.value || hasTodoList.value);
-  function onTodosShortcut() {
-    if (isRemote.value) void todoActions.focusTodoAdd();
-    else openTodosWindow();
+  // on the origin Mac; when todo sync joins it with a project of this Mac (the same repository) the shortcut opens
+  // this Mac's Todos window on it. Otherwise it is the one of ⌘T: the todo list the page itself shows (the section or
+  // the live queue), offered only while the page has such a list.
+  const todosShortcutAvailable = computed(
+    () => !isRemote.value || remoteTodosProject.value !== null || hasTodoList.value,
+  );
+  async function onTodosShortcut() {
+    if (!isRemote.value) {
+      openTodosWindow();
+      return;
+    }
+    if (await openRemoteTodosWindow()) return;
+    await todoActions.focusTodoAdd();
   }
 
   // ===== Quick-reply menu in the footer (docs/specs/special-replies.md D19–D21) =====
@@ -3398,7 +3443,10 @@ export function usePopupCore(scope?: PopupScope) {
     }
     let modePushed = false;
 
-    if (isRemote.value) void loadTodos();
+    if (isRemote.value) {
+      void loadTodos();
+      loadRemoteTodosProject();
+    }
     // Register all post-paint listeners and secondary fetches concurrently instead of serially.
     // Register `todos-updated` before reading the initial list so no edit is missed in between.
     const [

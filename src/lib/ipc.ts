@@ -175,6 +175,12 @@ export const popupRemoteTodoOp = (
   requestId: string,
   payload: { op: string; todoId?: string; text?: string; auto?: boolean; order?: string[]; clientMsgId?: string },
 ) => invoke<RemoteTodoAck>("popup_remote_todo_op", { requestId, ...payload });
+/** The key of this Mac's own todo project for the repository of a remote popup (todo sync), `null` when there is none. */
+export const popupRemoteTodosProject = (requestId: string) =>
+  invoke<string | null>("popup_remote_todos_project", { requestId });
+/** Opens this Mac's Todos window on that project; `false` when there is none (the popup falls back to its own list). */
+export const popupRemoteTodosOpen = (requestId: string) =>
+  invoke<boolean>("popup_remote_todos_open", { requestId });
 
 /** Any away-mode operation (console banner and per-session menu, desktop capsule); answers with the state afterwards. */
 export const awayApply = (op: AwayOp) => invoke<AwaySnapshot>("away_apply", { op });

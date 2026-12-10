@@ -789,6 +789,9 @@ impl Actor {
         if let (Some(ask), Some(display)) = (&req.ask, &mut original.ask) {
             display.quick_reply = Some(ask.quick_reply);
         }
+        // Only the Mac projection names the repository: a receiving Mac joins it with its own synced
+        // todo projects, while a phone has no use for it on a request.
+        original.project.repo = self.host.project_repo(&original.project.key);
         let mac_view = crate::ios::multiplex::view::MacView::defer(original);
         view.popup_kind = None;
         view.content_hash = String::new();
