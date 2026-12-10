@@ -128,17 +128,17 @@ describe("attachment content find in a rendered HTML preview", () => {
     expect(frame.findGo).not.toHaveBeenCalled();
   });
 
-  it("shows searching until the frame answers, and drops an answer a newer search overtook", async () => {
+  it("stays blank until the frame answers, and drops an answer a newer search overtook", async () => {
     const frame = fakeFrame();
     const gates: Array<(result: HtmlFindResult | null) => void> = [];
     frame.find.mockImplementation(() => new Promise((resolve) => { gates.push(resolve); }));
     const { result } = setup(htmlFile(), frame);
     result.adapter.search("a", false, true); await settle();
-    expect(result.adapter.state.value.status).toBe("searching");
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready", pending: true });
     result.adapter.search("ab", false, true); await settle();
 
     gates[0]!({ total: 9, current: 4 }); await settle();
-    expect(result.adapter.state.value.status).toBe("searching");
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready", pending: true });
     gates[1]!({ total: 2, current: 0 }); await settle();
     expect(result.adapter.state.value).toEqual({ total: 2, current: 0, status: "ready" });
   });
@@ -156,11 +156,11 @@ describe("attachment content find in a rendered HTML preview", () => {
     answer({ total: 1, current: 0 }); await settle();
     expect(result.adapter.state.value).toEqual({ total: 1, current: 0, status: "ready" });
 
-    // An emptied box starts over: the next first keystroke shows the search is under way.
+    // An emptied box starts over: the next first keystroke has nothing to show until the document answers.
     result.adapter.search("", false, true); await settle();
     frame.find.mockImplementationOnce(() => new Promise(() => {}));
     result.adapter.search("x", false, true); await settle();
-    expect(result.adapter.state.value.status).toBe("searching");
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready", pending: true });
   });
 
   it("keeps quiet when the frame answers null because something overtook the request", async () => {
@@ -168,7 +168,7 @@ describe("attachment content find in a rendered HTML preview", () => {
     frame.find.mockResolvedValueOnce(null);
     const { result } = setup(htmlFile(), frame);
     result.adapter.search("needle", false, true); await settle();
-    expect(result.adapter.state.value.status).toBe("searching");
+    expect(result.adapter.state.value).toEqual({ total: 0, current: -1, status: "ready", pending: true });
   });
 
   it("reports a failed search as an error", async () => {

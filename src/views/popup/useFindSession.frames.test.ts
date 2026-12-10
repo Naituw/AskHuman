@@ -1,10 +1,13 @@
 // In-page find over a message that holds embedded HTML previews: each preview searches itself and answers later, and
 // its hits are merged into the session in reading order without ever making the text results wait for it.
 import { nextTick, ref } from "vue";
+import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n";
 import { clearFindFrame, setFindFrame, type FindFrame } from "../../lib/findInDom";
 import type { HtmlFindResult } from "../../lib/htmlFind";
 import { isMac } from "../../lib/platform";
+import FindBar from "./FindBar.vue";
 import { usePopupFind } from "./usePopupFind";
 
 // jsdom has no CSS.escape; segment ids here are plain identifiers, so a minimal escape suffices.
@@ -147,6 +150,7 @@ const key = (name: "f" | "g" | "Escape", extra: Partial<{ shiftKey: boolean; alt
   ctrlKey: !isMac && (extra.primary ?? name !== "Escape"),
 });
 
+enableAutoUnmount(afterEach);
 afterEach(() => {
   document.body.innerHTML = "";
 });
@@ -189,7 +193,7 @@ describe("find over embedded HTML previews", () => {
     expect(log.slice(3)).toEqual(["doc:select(-1,false)"]);
   });
 
-  it("lets the first hit move to a document that stands before the text once it has answered", async () => {
+  it("keeps the hit it landed on when a document standing before it answers late, and only renumbers it", async () => {
     const log: string[] = [];
     const doc = fakeFrame("doc", log, { total: () => 2, manual: true });
     const { content } = mountMessage([doc.frame, "alpha one"]);
@@ -205,13 +209,44 @@ describe("find over embedded HTML previews", () => {
 
     doc.settle();
     await settle();
+    // The document's two hits come first in reading order, so the hit in front of the reader is now the third. The
+    // view is not taken away from it, and the document is asked for nothing but its count.
+    expect(find.findTotal.value).toBe(3);
+    expect(find.findCurrent.value).toBe(2);
+    expect(find.findCountLabel.value).toBe("3/3");
+    expect(content.querySelector(".popup-find-hit-current")?.textContent).toBe("alpha");
+    expect(log).toEqual(["doc:find(alpha,false,false,-1)"]);
+  });
+
+  it("lands on the first hit that turns up when the text has none, and stays there as the others answer", async () => {
+    const log: string[] = [];
+    const lower = fakeFrame("lower", log, { total: () => 3, manual: true });
+    const upper = fakeFrame("upper", log, { total: () => 2, manual: true });
+    const { content } = mountMessage([upper.frame, " in between ", lower.frame]);
+    const find = sessionOver(content, " in between ");
+
+    find.openFind(false);
+    find.onFindQueryInput("alpha");
+    await settle();
+    expect(find.findTotal.value).toBe(0);
+    expect(find.findCountLabel.value).toBe("");
+    expect(find.findNoMatch.value).toBe(false);
+
+    // The document lower down answers first: that is where the search lands.
+    lower.settle();
+    await settle();
     expect(find.findTotal.value).toBe(3);
     expect(find.findCurrent.value).toBe(0);
-    expect(content.querySelector(".popup-find-hit-current")).toBeNull();
-    expect(log).toEqual(["doc:find(alpha,false,false,-1)", "doc:select(0,true)"]);
-    doc.settle();
+    expect(log.slice(2)).toEqual(["lower:select(0,true)"]);
+
+    // The one above it joins in while the landing is still on its way: the hit in front of the reader is only
+    // renumbered, and neither document is asked again (a second request would overtake the landing's scroll).
+    upper.settle();
     await settle();
-    expect(doc.current()).toBe(0);
+    expect(find.findTotal.value).toBe(5);
+    expect(find.findCurrent.value).toBe(2);
+    expect(find.findCountLabel.value).toBe("3/5");
+    expect(log.slice(2)).toEqual(["lower:select(0,true)"]);
   });
 
   it("keeps the hit the reader moved to when a document answers late", async () => {
@@ -256,7 +291,7 @@ describe("find over embedded HTML previews", () => {
     expect(log).toEqual(["doc:find(alpha,false,false,-1)"]);
   });
 
-  it("is still searching, not empty, while the only possible hits are in a document that is counting", async () => {
+  it("says neither a count nor no match while the only possible hits are in a document that is counting", async () => {
     const log: string[] = [];
     const doc = fakeFrame("doc", log, { total: (query) => (query === "chart" ? 2 : 0), manual: true });
     const { content } = mountMessage(["no text hits here ", doc.frame]);
@@ -265,24 +300,58 @@ describe("find over embedded HTML previews", () => {
     find.openFind(false);
     find.onFindQueryInput("chart");
     await settle();
-    expect(find.findStatus.value).toBe("searching");
+    // The bar never adds a status of its own for the wait: the status stays what it always is.
+    expect(find.findStatus.value).toBe("ready");
     expect(find.findNoMatch.value).toBe(false);
     expect(find.findCountLabel.value).toBe("");
 
     doc.settle();
     await settle();
-    expect(find.findStatus.value).toBe("ready");
     expect(find.findTotal.value).toBe(2);
     expect(find.findCountLabel.value).toBe("1/2");
 
-    // A document that has nothing is an honest "no match".
+    // A document that has nothing is an honest "no match", once it has said so.
     find.onFindQueryInput("missing");
     await settle();
-    expect(find.findStatus.value).toBe("searching");
+    expect(find.findStatus.value).toBe("ready");
+    expect(find.findNoMatch.value).toBe(false);
+    expect(find.findCountLabel.value).toBe("");
     doc.settle();
     await settle();
-    expect(find.findStatus.value).toBe("ready");
     expect(find.findNoMatch.value).toBe(true);
+    expect(find.findCountLabel.value).toBe("0/0");
+  });
+
+  it("never adds a row to the find bar while a document counts, so typing does not make the page jump", async () => {
+    const doc = fakeFrame("doc", [], { total: () => 2, manual: true });
+    const { content } = mountMessage([doc.frame, " beta"]);
+    const find = sessionOver(content, " beta");
+    const bar = mount(FindBar, { props: { find, previewOpen: false }, global: { plugins: [i18n] } });
+    find.openFind(false);
+
+    // The status line is a full row of its own: every time it came or went, what stands below the bar moved.
+    for (const query of ["al", "alp", "alph"]) {
+      find.onFindQueryInput(query);
+      await settle();
+      expect(bar.find(".popup-find-status").exists()).toBe(false);
+      expect(bar.get(".popup-find-count").text()).toBe("");
+      expect(bar.get(".popup-find-count").classes()).not.toContain("empty");
+    }
+
+    doc.settle();
+    await settle();
+    expect(bar.find(".popup-find-status").exists()).toBe(false);
+    expect(bar.get(".popup-find-count").text()).toBe("1/2");
+
+    // An answer of "nothing" is the first moment the bar says so.
+    find.onFindQueryInput("alphx");
+    await settle();
+    expect(bar.get(".popup-find-count").text()).toBe("");
+    doc.settle({ total: 0, current: -1 });
+    await settle();
+    expect(bar.find(".popup-find-status").exists()).toBe(false);
+    expect(bar.get(".popup-find-count").text()).toBe("0/0");
+    expect(bar.get(".popup-find-count").classes()).toContain("empty");
   });
 
   it("ignores an answer that was overtaken, and one that belongs to an earlier query", async () => {

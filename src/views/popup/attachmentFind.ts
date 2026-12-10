@@ -4,7 +4,13 @@ import { findAllRanges, type TextRange } from "../../lib/findInDom";
 
 export type FindScope = "question" | "attachment";
 export type AttachmentFindStatus = "ready" | "loading" | "searching" | "unsupported" | "noText" | "readFailed" | "limit" | "error";
-export interface AttachmentFindState { total: number; current: number; status: AttachmentFindStatus }
+export interface AttachmentFindState {
+  total: number;
+  current: number;
+  status: AttachmentFindStatus;
+  /** A search is under way whose answer is not known yet: the bar shows neither a count nor "no match". */
+  pending?: boolean;
+}
 export interface AttachmentFindAdapter {
   state: Ref<AttachmentFindState>;
   search(query: string, caseSensitive: boolean, navigate: boolean, reset?: boolean): void;
