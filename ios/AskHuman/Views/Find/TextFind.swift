@@ -23,14 +23,26 @@ final class TextFind: FindParticipant {
     @ObservationIgnored private var current: Int?
     @ObservationIgnored private var query = ""
     @ObservationIgnored private var caseSensitive = false
+    /// The search this takes part in.
     @ObservationIgnored private weak var session: FindSession?
+    /// The search the owner of this asked to take part in: the same as `session`, but for a text that has not been drawn yet.
+    @ObservationIgnored private weak var wanted: FindSession?
     @ObservationIgnored private var probes: [FindPath: [WeakProbe]] = [:]
+    /// Whether this takes part only once a leaf of it is in a window. A text of one leaf that is a view of its own (a
+    /// `FindableText`) does: SwiftUI can make a second copy of a view that it never puts on screen (the label of a button, at
+    /// the accessibility text sizes) and still tell the copy that it appeared, and the copy would find the words again. A
+    /// document does not: its leaves are data, and the ones that are not drawn yet are searched all the same.
+    @ObservationIgnored private let requiresDrawing: Bool
     /// For a document whose leaves are drawn lazily (a list of lines): brings a leaf into view, drawing it if it has to,
     /// with the point of the leaf (as fractions of its size) to put near the middle of the screen.
     @ObservationIgnored var scroller: ((FindPath, UnitPoint) -> Void)?
 
     private struct WeakProbe {
         weak var view: UIView?
+    }
+
+    init(requiresDrawing: Bool = false) {
+        self.requiresDrawing = requiresDrawing
     }
 
     // MARK: what is searched
@@ -44,17 +56,36 @@ final class TextFind: FindParticipant {
 
     /// Takes part in the search of `newSession` (`nil`: in none).
     func join(_ newSession: FindSession?) {
-        guard session !== newSession else { return }
-        leave()
-        session = newSession
-        newSession?.register(self)
+        wanted = newSession
+        reconcile()
     }
 
     func leave() {
-        guard let session else { return }
-        self.session = nil
-        session.unregister(self)
-        reset()
+        wanted = nil
+        reconcile()
+    }
+
+    /// Puts this in the search it is to take part in, and out of the one it is to leave.
+    private func reconcile() {
+        let target = requiresDrawing && !isDrawn ? nil : wanted
+        guard session !== target else { return }
+        if let old = session {
+            session = nil
+            old.unregister(self)
+            reset()
+        }
+        session = target
+        target?.register(self)
+    }
+
+    private var isDrawn: Bool {
+        probes.values.contains { views in views.contains { $0.view?.window != nil } }
+    }
+
+    /// A leaf has been put in a window: a text that waited for that can join its search.
+    fileprivate func leafDidEnterWindow() {
+        guard requiresDrawing, session == nil, wanted != nil else { return }
+        reconcile()
     }
 
     private func reset() {
@@ -226,7 +257,7 @@ struct FindLeafText: View {
 struct FindableText: View {
     let text: String
     @Environment(\.findSession) private var session
-    @State private var find = TextFind()
+    @State private var find = TextFind(requiresDrawing: true)
 
     var body: some View {
         Group {
@@ -257,6 +288,11 @@ struct FindProbe: UIViewRepresentable {
     final class ProbeView: UIView {
         weak var find: TextFind?
         var path: FindPath = []
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { find?.leafDidEnterWindow() }
+        }
     }
 
     func makeUIView(context: Context) -> ProbeView {

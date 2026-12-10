@@ -387,6 +387,27 @@ final class AskHumanFindUITests: XCTestCase {
         XCTFail("⌘F did not open the bar", file: file, line: line)
     }
 
+    /// The words in the label of a button are found once at the largest accessibility text size. There SwiftUI on iOS 18 makes a
+    /// second copy of the label that it never draws and still tells that it appeared: it counted the words of every option, of
+    /// every file and of every choice twice.
+    func testTheLabelOfAButtonIsFoundOnceAtTheLargestTextSize() {
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        // The choices of a confirmation.
+        launch(web: false, open: "req-find-confirm", extra: largest)
+        openFindFromTheRequestMenu()
+        search("Run it once")
+        expectCount("1 / 1")
+        search("Allow lighthouse")
+        expectCount("1 / 2")
+        // The options of a question and the rows of the files.
+        launch(web: false, extra: largest)
+        openFindFromTheRequestMenu()
+        search("ship")
+        expectCount("1 / 2")
+        search("report-notes")
+        expectCount("1 / 1")
+    }
+
     /// A sheet over the page that has no search of its own (the session info) takes the keys of a find: they do not reach the
     /// page under it, whose bar would open behind the sheet and take the keyboard from it.
     func testTheKeysOfTheFindDoNotReachThePageUnderASheet() {
