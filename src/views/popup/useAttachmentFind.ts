@@ -98,8 +98,9 @@ export function useAttachmentFind(deps: {
       state.value = { total: 0, current: -1, status: "ready" };
       return;
     }
-    // Once the document has answered, the counts stay on show while it works on the next keystroke.
-    if (!htmlAnswered) state.value = { total: 0, current: -1, status: "searching" };
+    // Once the document has answered, the counts stay on show while it works on the next keystroke; before its first
+    // answer there is nothing to show, and the bar stays blank instead of announcing the wait.
+    if (!htmlAnswered) state.value = { total: 0, current: -1, status: "ready", pending: true };
     let result: HtmlFindResult | null;
     try { result = await frame.find(query.value, caseSensitive.value, pendingNavigation, Math.max(0, rememberedCurrent)); }
     catch { if (token === version && live()) { htmlAnswered = false; state.value = { total: 0, current: -1, status: "error" }; } return; }

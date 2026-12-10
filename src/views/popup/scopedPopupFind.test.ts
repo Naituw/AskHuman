@@ -105,4 +105,15 @@ describe("request-scoped find routing", () => {
     expect(find.findCountLabel.value).toBe("");
     find.closeFind(); expect(find.findCaseSensitive.value).toBe(false);
   });
+  it("says neither a count nor no match while a document has not answered its first search, and no text of its own", () => {
+    const { find, adapter } = setup();
+    find.openFind(false, "attachment"); find.onFindQueryInput("alpha");
+    adapter.state.value = { total: 0, current: -1, status: "ready", pending: true };
+    expect(find.findStatus.value).toBe("ready");
+    expect(find.findCountLabel.value).toBe("");
+    expect(find.findNoMatch.value).toBe(false);
+    adapter.state.value = { total: 0, current: -1, status: "ready" };
+    expect(find.findCountLabel.value).toBe("0/0");
+    expect(find.findNoMatch.value).toBe(true);
+  });
 });

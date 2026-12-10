@@ -115,24 +115,25 @@ export function useFindSession(deps: {
   // Bumped whenever the documents' highlights are cleared, so answers to older searches are not taken for current ones.
   let frameEpoch = 0;
   const pendingFrames = ref(0);
-  // The first hit stays current until the user moves; a document answering late may still put an earlier hit first.
-  let freshLanding = false;
 
   const findTotal = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.total ?? 0 : matches.value.length);
   const current = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.current ?? -1 : findCurrent.value);
-  // With no text hit and a document still counting, the answer is not "no match" yet.
-  const findStatus = computed(() => findScope.value === "attachment"
-    ? attachment.value?.state.value.status ?? "loading"
-    : findQuery.value && matches.value.length === 0 && pendingFrames.value > 0 ? "searching" : "ready");
+  const findStatus = computed(() => findScope.value === "attachment" ? attachment.value?.state.value.status ?? "loading" : "ready");
+  // With nothing found yet and a document still counting (or still to answer its first search), the answer is not
+  // "no match": the bar shows neither a count nor a verdict until it is known, and adds no text of its own.
+  const findPending = computed(() => findScope.value === "attachment"
+    ? attachment.value?.state.value.pending === true
+    : matches.value.length === 0 && pendingFrames.value > 0);
   const findCountLabel = computed(() => {
     const n = findTotal.value;
     if (!findQuery.value || findStatus.value !== "ready") return "";
-    if (n === 0) return "0/0";
+    if (n === 0) return findPending.value ? "" : "0/0";
     return `${current.value + 1}/${n}`;
   });
   const findNoMatch = computed(
     () =>
-      findActive.value && findStatus.value === "ready" && findQuery.value.length > 0 && findTotal.value === 0,
+      findActive.value && findStatus.value === "ready" && findQuery.value.length > 0 && findTotal.value === 0
+      && !findPending.value,
   );
 
   function buildSegments(participant: FindParticipant) {
@@ -224,18 +225,21 @@ export function useFindSession(deps: {
     }
   }
 
-  /** A document's count arrived: merge it into the matches, and let it move the first hit while that is still current. */
+  /**
+   * A document's count arrived: merge it into the matches. The hit the reader is on stays where it is (only its
+   * number changes), so nothing scrolls under them as answers trickle in; a search that had nothing to land on yet
+   * lands on the first hit that turns up.
+   */
   function onFrameCounted(): void {
     if (!findActive.value || findScope.value !== "question" || !isActive() || !findQuery.value) return;
-    if (!freshLanding) {
+    if (matches.value[findCurrent.value]) {
       repaintHighlights();
       return;
     }
-    const landed = matches.value[findCurrent.value];
     rebuildMatches();
-    const first = matches.value[0];
-    findCurrent.value = first ? 0 : -1;
-    if (!first || !landed || !sameHit(first, landed)) void navigateToCurrent();
+    if (matches.value.length === 0) return;
+    findCurrent.value = 0;
+    void navigateToCurrent();
   }
 
   /**
@@ -359,6 +363,9 @@ export function useFindSession(deps: {
       if (frameJobs.has(frame)) continue;
       const shown = frameShown.get(frame);
       if (shown === undefined || (shown === want && !reveal)) continue;
+      // Remembered when asked, not when answered: a later passive repaint must not send a second request that
+      // would overtake this one (a document keeps only the newest) and cost it its scroll into view.
+      frameShown.set(frame, want);
       const asked = frame.select(want, reveal);
       void asked.then((result) => { if (result) frameShown.set(frame, result.current); });
       if (!reveal) continue;
@@ -381,7 +388,6 @@ export function useFindSession(deps: {
     }
     paintedFrames.clear();
     activeFrames = [];
-    freshLanding = false;
   }
 
   /** Remove every highlight of the session: the marks in the page and the ones the embedded documents paint. */
@@ -456,10 +462,8 @@ export function useFindSession(deps: {
       findQuery.value = prefill;
       rebuildMatches();
       findCurrent.value = matches.value.length > 0 ? 0 : -1;
-      freshLanding = true;
     } else if (findQuery.value) {
       rebuildMatches(); findCurrent.value = matches.value.length ? 0 : -1;
-      freshLanding = true;
     } else {
       matches.value = [];
       findCurrent.value = -1;
@@ -503,7 +507,6 @@ export function useFindSession(deps: {
     if (findScope.value === "attachment") { await attachment.value?.go(delta); return; }
     const n = matches.value.length;
     if (n === 0) return;
-    freshLanding = false;
     const cur = findCurrent.value < 0 ? 0 : findCurrent.value;
     findCurrent.value = (cur + delta + n * 10) % n;
     await navigateToCurrent();
@@ -514,7 +517,6 @@ export function useFindSession(deps: {
     if (findScope.value === "attachment") { attachment.value?.search(value, findCaseSensitive.value, true); return; }
     rebuildMatches();
     findCurrent.value = matches.value.length > 0 ? 0 : -1;
-    freshLanding = true;
     void navigateToCurrent();
   }
 
@@ -534,8 +536,6 @@ export function useFindSession(deps: {
       )
       : -1;
     findCurrent.value = idx >= 0 ? idx : matches.value.length > 0 ? 0 : -1;
-    // Landing on the first hit because the old one is gone leaves room for a document's late answer to move it.
-    freshLanding = idx < 0;
     void navigateToCurrent();
   }
 
