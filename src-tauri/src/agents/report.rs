@@ -295,6 +295,33 @@ fn cursor_pre_tool_guard_denial(
     )
 }
 
+/// Leaves a daemon-log trace of a post-end wake-up decision taken from a leftover marker: the
+/// deciding branch plus counters (offsets, lengths, marker age), never transcript content. A denial
+/// tells the agent to stop its turn, so a wrong one has to be diagnosable.
+fn log_post_end_decision(
+    session_id: &str,
+    stdin: Option<&Value>,
+    action: &'static str,
+    decision: &crate::cursor_bg::PostEndDecision,
+) {
+    let reason = format!(
+        "cursor_post_end_wakeup:{} {}",
+        decision.branch, decision.detail
+    );
+    let tool = stdin.and_then(tool_name);
+    crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
+        component: "pre_tool_guard",
+        action,
+        reason: reason.trim_end(),
+        tool: tool.as_deref(),
+        agent: Some("cursor"),
+        thread_source: None,
+        session_id: Some(session_id),
+        thread_id: None,
+        turn_id: None,
+    });
+}
+
 fn is_direct_askhuman_handoff_call(stdin: Option<&Value>) -> bool {
     let Some(v) = stdin else {
         return false;
@@ -367,13 +394,22 @@ fn cursor_pre_tool_guard_denial_in(
             super::session_paths::validate_path(AgentKind::Cursor, session_id, raw, cwd)
         })
         .or_else(|| fallback_transcript(session_id));
-    if crate::cursor_bg::should_block_post_end_wakeup_in(state_dir, session_id, tp.as_deref()) {
+    let post_end =
+        crate::cursor_bg::post_end_wakeup_decision_in(state_dir, session_id, tp.as_deref());
+    if post_end.block {
         if !is_direct_askhuman_handoff_call(stdin) {
+            log_post_end_decision(session_id, stdin, "denied", &post_end);
             return Some(cursor_deny_value(
                 &crate::cursor_bg::post_end_pre_tool_denial_reason(),
             ));
         }
         return None;
+    }
+    if post_end.marker_cleared {
+        // A leftover marker was resolved in favour of the turn (a human prompt followed it, or
+        // its transcript offset no longer applies). Healthy hook setups clear the marker at
+        // `beforeSubmitPrompt`, so reaching this point is rare and worth a trace.
+        log_post_end_decision(session_id, stdin, "released", &post_end);
     }
 
     // Step B: Intercept native background shells and unawaited foreground `&` escapes.
@@ -1252,5 +1288,55 @@ mod tests {
                 "expected direct AskHuman handoff to pass through preToolUse: {direct_handoff}"
             );
         }
+    }
+
+    /// Regression for the incident where a stale marker plus a rebuilt transcript made `preToolUse`
+    /// deny every tool call of a turn the human had started, telling the agent to stop.
+    #[test]
+    fn cursor_pre_tool_guard_does_not_deny_a_turn_after_the_transcript_was_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path();
+        let sid = "cursor-guard-rebuilt";
+        let transcript = dir.path().join("rebuilt.jsonl");
+        let history = concat!(
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>first task</user_query>"}]}}"#,
+            "\n",
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
+            "\n",
+        );
+        let turn_ended = "{\"type\":\"turn_ended\",\"status\":\"success\"}\n";
+        std::fs::write(&transcript, format!("{history}{turn_ended}")).unwrap();
+        crate::cursor_bg::mark_session_ended_with_transcript_in(
+            state_dir,
+            sid,
+            Some("turn-1"),
+            Some(&transcript),
+        );
+
+        // Cursor rebuilds the file without the status record and appends the human's next prompt.
+        std::fs::remove_file(&transcript).unwrap();
+        let human = r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Thu</timestamp>\n<user_query>second task, please continue</user_query>"}]}}"#;
+        std::fs::write(&transcript, format!("{history}{human}\n")).unwrap();
+
+        let lookup = |_: &str| Some(transcript.clone());
+        let read_tool = json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Read",
+            "tool_input": {"path": "/tmp/a"}
+        });
+        assert!(
+            cursor_pre_tool_guard_denial_in(
+                state_dir,
+                sid,
+                None,
+                None,
+                Some(&read_tool),
+                "AskHuman",
+                &lookup,
+            )
+            .is_none(),
+            "a human turn on a rebuilt transcript must not be denied"
+        );
+        assert!(!crate::cursor_bg::is_session_ended_in(state_dir, sid));
     }
 }
