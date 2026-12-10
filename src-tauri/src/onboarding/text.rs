@@ -674,7 +674,7 @@ impl Flow<'_> {
             String::new()
         };
         self.say(
-            &format!("  1) Aligned{aligned_mark} — confirm requirements and plans, then change things at scale"),
+            &format!("  1) Aligned{aligned_mark} — confirm requirements and plans thoroughly; large changes wait for agreement"),
             &format!("  1) 对齐{aligned_mark} —— 充分确认需求与方案，达成一致后再进行较大改动"),
         );
         self.say(
