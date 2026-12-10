@@ -506,6 +506,7 @@ pub(crate) enum Cmd {
     Resolve {
         request_id: String,
         resolution: Resolution,
+        approval_phone_only: bool,
         done: Option<oneshot::Sender<()>>,
     },
     PushResult {
@@ -754,24 +755,48 @@ impl IosGateway {
         let _ = self.cmd.send(Cmd::Resolve {
             request_id: request_id.to_string(),
             resolution,
+            approval_phone_only: false,
             done: None,
         });
     }
 
     /// Like [`Self::resolve`], returning once the phones have been told.
     pub async fn resolve_and_wait(&self, request_id: &str, resolution: Resolution) {
+        self.resolve_and_wait_with_privacy(request_id, resolution, false)
+            .await;
+    }
+
+    /// Like [`Self::resolve_and_wait`], explicitly marking whether this request is a phone-only
+    /// pairing approval so it can never be recorded in Mac-visible outcomes if its pending slot
+    /// was already dropped.
+    pub async fn resolve_and_wait_with_privacy(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+        approval_phone_only: bool,
+    ) {
         let (tx, rx) = oneshot::channel();
         if self
             .cmd
             .send(Cmd::Resolve {
                 request_id: request_id.to_string(),
                 resolution,
+                approval_phone_only,
                 done: Some(tx),
             })
             .is_ok()
         {
             let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
         }
+    }
+
+    /// Record a Mac-visible terminal outcome when a request finishes after its iOS channel
+    /// surface was lost, retired, or not re-attached in time.
+    pub fn record_mac_outcome(&self, request_id: &str, resolution: Resolution) {
+        let request_id = request_id.to_string();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            actor.record_orphan_mac_outcome(&request_id, resolution, false);
+        })));
     }
 
     /// Like [`Self::shutdown`] for a gateway that is being replaced: the requests it still
@@ -1254,9 +1279,10 @@ impl Actor {
             Cmd::Resolve {
                 request_id,
                 resolution,
+                approval_phone_only,
                 done,
             } => {
-                self.resolve(&request_id, resolution);
+                self.resolve_with_privacy(&request_id, resolution, approval_phone_only);
                 if let Some(done) = done {
                     let _ = done.send(());
                 }

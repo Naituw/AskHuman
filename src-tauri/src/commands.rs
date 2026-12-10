@@ -1709,6 +1709,13 @@ pub fn popup_remote_seen(app: AppHandle, request_id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn popup_remote_dismiss(app: AppHandle, request_id: String) -> Result<(), String> {
+    app.try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?
+        .remote_dismiss(&app, &request_id)
+}
+
+#[tauri::command]
 pub fn popup_remote_retry_body(
     app: AppHandle,
     request_id: String,

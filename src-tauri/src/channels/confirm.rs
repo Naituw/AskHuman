@@ -1081,7 +1081,7 @@ pub fn start_ios(
             Some(ConfirmTerminalKind::Fallback(_)) | None => Resolution::Cancelled(String::new()),
         };
         gateway
-            .resolve_and_wait(&entry.request_id, resolution)
+            .resolve_and_wait_with_privacy(&entry.request_id, resolution, entry.pairing.is_some())
             .await;
     });
 }

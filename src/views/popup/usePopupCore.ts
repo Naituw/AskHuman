@@ -33,6 +33,7 @@ import {
   popupSetupHintDismiss,
   openSetup,
   todosList,
+  popupRemoteDismiss,
   popupRemoteRetryBody,
   popupRemoteTodosGet,
   popupReloadDraftTake,
@@ -874,6 +875,25 @@ export function usePopupCore(scope?: PopupScope) {
       remoteBodyState.value = "failed";
       remoteBodyError.value = String(err);
     });
+  }
+  const dismissingRemote = ref(false);
+  function formatSubmissionError(error: unknown): string {
+    const raw = String(error);
+    if (isRemote.value && raw === "timeout") {
+      return t("popup.remote.submitTimeout", { mac: remoteHostName.value || t("popup.inbox.thisMac") });
+    }
+    return raw;
+  }
+  async function dismissRemoteLocally() {
+    const id = scope?.requestId ?? request.value?.id ?? confirmRequest.value?.id;
+    if (!id || !isRemote.value || dismissingRemote.value) return;
+    dismissingRemote.value = true;
+    try {
+      await popupRemoteDismiss(id);
+    } catch (err) {
+      dismissingRemote.value = false;
+      submissionError.value = formatSubmissionError(err);
+    }
   }
   // 来源 workspace：名称用于标题区展示，完整路径用于 hover 提示。空则隐藏该元素。
   const projectName = ref("");
@@ -2309,7 +2329,7 @@ export function usePopupCore(scope?: PopupScope) {
       }
       // A note of a page that was handled elsewhere in the meantime is no failure: its card leaves by itself (H7).
       const ended = isNote.value && String(error).includes(NO_LONGER_PENDING);
-      if (!(ended && noteOnGroupPage.value)) submissionError.value = String(error);
+      if (!(ended && noteOnGroupPage.value)) submissionError.value = formatSubmissionError(error);
       return ended ? "ended" : "failed";
     }
   }
@@ -2796,7 +2816,7 @@ export function usePopupCore(scope?: PopupScope) {
     try {
       await submitConfirmAction(confirmChoiceIndex.value, comment || null, scope?.requestId);
     } catch (error) {
-      submissionError.value = String(error);
+      submissionError.value = formatSubmissionError(error);
       submitting.value = false;
     }
   }
@@ -2842,7 +2862,7 @@ export function usePopupCore(scope?: PopupScope) {
       if (request.value?.async) await submitPopup(noteAcknowledgement(request.value), scope?.requestId);
       else await cancelPopup(scope?.requestId);
     } catch (error) {
-      submissionError.value = String(error);
+      submissionError.value = formatSubmissionError(error);
       submitting.value = false;
     }
   }
@@ -3840,6 +3860,8 @@ export function usePopupCore(scope?: PopupScope) {
     remoteBodyReady,
     remoteActionWarning,
     retryRemoteBody,
+    dismissingRemote,
+    dismissRemoteLocally,
     messageText,
     showDescription,
     questionAsMessage,

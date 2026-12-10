@@ -665,3 +665,82 @@ async fn suspended_gateway_replays_one_checkpointed_submission_when_origin_retur
         json!({})
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn remote_submission_timeout_withdraws_outbox_emits_timeout_and_blocks_stale_replay() {
+    let net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin = &net.nodes["origin"];
+    let origin_id = origin.mac_id.clone();
+    let peer = &net.nodes["desktop"];
+
+    let state = super::super::test_state(peer.dir.path());
+    state.config.lock().unwrap().channels.ios = testkit::test_config();
+    reconcile_ios_gateway(&state, |_, _| Arc::new(peer.gateway.clone()))
+        .await
+        .unwrap();
+    let form = open_mirror(&state, &origin_id, "slow-req");
+    form.held.store(true, Ordering::SeqCst);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let lease = state.popup_inbox.lock().unwrap().start().unwrap();
+    let connected = state.popup_inbox.lock().unwrap().connect_protocol(
+        lease.token.as_str(),
+        tx,
+        crate::ipc::PROTOCOL_VERSION,
+    );
+    assert!(connected.is_some());
+    assert!(matches!(
+        rx.recv().await,
+        Some(ServerMsg::PopupHostAccepted { .. })
+    ));
+
+    let op = submission(form.request.clone(), "timed-out-op");
+    super::super::ios_multiplex::popup_op(&state, &op)
+        .await
+        .unwrap();
+    assert!(peer.gateway.has_pending_outbound());
+
+    // Simulate the 30s peer_client submission timeout callback.
+    super::super::ios_multiplex::error(&state, &origin_id, "timed-out-op", "timeout");
+
+    // 1) Popup receives status="timeout" (NOT "retry") so popup_recovery forwards it.
+    let event = rx.recv().await.unwrap();
+    assert!(matches!(
+        event,
+        ServerMsg::DesktopV7(ev)
+            if matches!(
+                ev.as_ref(),
+                DesktopEvent::PopupSubmissionAck {
+                    client_msg_id,
+                    status,
+                    error,
+                    ..
+                } if client_msg_id == "timed-out-op"
+                    && status == "timeout"
+                    && error.as_deref() == Some("timeout")
+            )
+    ));
+
+    // 2) The durable peer_outbox entry is withdrawn so no stale answer sits in the queue.
+    net.settle_until(|| !peer.gateway.has_pending_outbound())
+        .await;
+    assert_eq!(
+        serde_json::to_value(state.remote.checkpoint(&state)).unwrap()["pending_submissions"],
+        json!({})
+    );
+
+    // 3) A racing replay of the same client_msg_id from popup_recovery is rejected rather than
+    //    re-enqueued, while a fresh retry with a new client_msg_id succeeds.
+    let err = super::super::ios_multiplex::popup_op(&state, &op)
+        .await
+        .unwrap_err();
+    assert!(err.contains("timed out") || err.contains("cancelled"));
+    assert!(!peer.gateway.has_pending_outbound());
+
+    let fresh = submission(form.request.clone(), "fresh-retry-op");
+    super::super::ios_multiplex::popup_op(&state, &fresh)
+        .await
+        .unwrap();
+    assert!(peer.gateway.has_pending_outbound());
+}

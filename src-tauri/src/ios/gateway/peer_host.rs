@@ -75,7 +75,8 @@ impl Actor {
 
     pub(super) fn record_mac_resolution(
         &mut self,
-        pending: &requests::Pending,
+        request_id: &str,
+        approval_phone_only: bool,
         resolution: &Resolution,
         winner: Option<&str>,
         now: i64,
@@ -88,7 +89,7 @@ impl Actor {
         };
         let result = ResolvedOutcome {
             this_desktop_won: None,
-            id: pending.view.id.clone(),
+            id: request_id.to_owned(),
             how: if reason.is_some() { "cancelled" } else { how }.into(),
             by,
             cancel_reason: reason.map(str::to_owned),
@@ -108,7 +109,7 @@ impl Actor {
                 }
                 .into()
             }),
-            approval_phone_only: pending.approval_phone_only,
+            approval_phone_only,
         });
         let saved = self.store.save_mesh(next);
         self.report_mac_error(saved);
@@ -124,7 +125,7 @@ impl Actor {
                     .iter()
                     .position(|id| *id == result.id)
                     .map(|index| m.held.swap_remove(index));
-                (!pending.approval_phone_only && (admitted || held.is_some())).then(|| {
+                (!approval_phone_only && (admitted || held.is_some())).then(|| {
                     m.inbox_rev += 1;
                     (key.clone(), m.inbox_rev)
                 })
@@ -483,6 +484,9 @@ impl Actor {
             }
             mx::RequestBodyGet::TYPE => self.send_body_window(&key, body!(mx::RequestBodyGet)),
             mx::RequestOutcomeGet::TYPE => {
+                if !self.inbox_ready() {
+                    return;
+                }
                 let get = body!(mx::RequestOutcomeGet);
                 self.send(
                     &key,

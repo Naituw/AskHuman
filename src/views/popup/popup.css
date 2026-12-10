@@ -210,7 +210,8 @@
   background: color-mix(in srgb, #e04036 10%, transparent);
   color: color-mix(in srgb, #e04036 78%, var(--text-primary));
 }
-.remote-body-retry {
+.remote-body-retry,
+.remote-dismiss-btn {
   margin-left: auto;
   flex: none;
   padding: 2px 9px;
@@ -220,6 +221,15 @@
   color: inherit;
   font-size: 11px;
   cursor: pointer;
+}
+.remote-dismiss-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.has-remote-dismiss {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .confirm-request-title {
   margin: 0;

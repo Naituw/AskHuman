@@ -1797,12 +1797,48 @@ impl Actor {
     // ------------------------------------------------------------ resolution and timers
 
     pub(super) fn resolve(&mut self, request_id: &str, resolution: Resolution) {
+        self.resolve_with_privacy(request_id, resolution, false);
+    }
+
+    pub(super) fn record_orphan_mac_outcome(
+        &mut self,
+        request_id: &str,
+        resolution: Resolution,
+        approval_phone_only: bool,
+    ) {
+        if approval_phone_only
+            || !self.has_mac_target()
+            || self.requests.find(request_id).is_some()
+            || self.store.mesh.outcomes.contains_key(request_id)
+        {
+            return;
+        }
+        let now = self.now();
+        let winner = match &resolution {
+            Resolution::AnsweredByDevice(phone_id) | Resolution::UserCancelledBy(phone_id) => {
+                Some(phone_id.clone())
+            }
+            _ => None,
+        };
+        self.record_mac_resolution(request_id, false, &resolution, winner.as_deref(), now);
+    }
+
+    pub(super) fn resolve_with_privacy(
+        &mut self,
+        request_id: &str,
+        resolution: Resolution,
+        approval_phone_only: bool,
+    ) {
         let Some(position) = self
             .requests
             .pending
             .iter()
             .position(|p| p.view.id == request_id)
         else {
+            // Even when the pending entry was dropped earlier (e.g. gateway retire, broker
+            // unreachable surface loss, or recovery race), persist the Mac outcome so paired
+            // Macs reconciling later do not see an unresolvable ghost request.
+            self.record_orphan_mac_outcome(request_id, resolution, approval_phone_only);
             return;
         };
         let pending = self.requests.pending.remove(position);
@@ -1814,7 +1850,13 @@ impl Actor {
             }
             _ => None,
         };
-        self.record_mac_resolution(&pending, &resolution, winner.as_deref(), now);
+        self.record_mac_resolution(
+            &pending.view.id,
+            pending.approval_phone_only,
+            &resolution,
+            winner.as_deref(),
+            now,
+        );
         self.revs.inbox += 1;
         self.requests
             .remember(request_id, how, by.clone(), winner.clone(), now);

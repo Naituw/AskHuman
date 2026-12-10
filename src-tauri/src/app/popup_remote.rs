@@ -492,6 +492,31 @@ impl Inbox {
         })))
     }
 
+    /// Dismiss a remote popup card locally on this Mac without cancelling the Origin request.
+    pub fn remote_dismiss(&self, app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+        let request = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let _ = self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupClosed {
+            request,
+        })));
+        // Drop any expired local submission metadata so local dismissal never triggers a
+        // completion ("Sent") checkmark.
+        self.clear_submission(id);
+        // Mark locally won with no completion feedback so the popup closes immediately without
+        // showing a misleading "Sent" checkmark or "ended elsewhere" chip.
+        self.finish_decision(
+            app,
+            id.to_owned(),
+            "popup".into(),
+            true,
+            false,
+            Some("local_dismiss".into()),
+        );
+        Ok(())
+    }
+
     pub fn remote_retry_body(&self, id: &str, generation: u64) -> Result<(), String> {
         let request = self
             .request(id)?

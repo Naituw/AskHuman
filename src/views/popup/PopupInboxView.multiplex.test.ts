@@ -336,4 +336,67 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(submission.answers[0].userInput).toBe("Sounds good");
     expect(submission.answers[0].todoIds).toEqual(["td-1"]);
   });
+
+  it("unlocks UI with localized timeout error and offers Dismiss locally on failed remote submission", async () => {
+    const askInit: PopupInit = {
+      interaction: {
+        type: "ask",
+        request: {
+          id: "remote/ask-timeout",
+          isMarkdown: true,
+          selectOnly: false,
+          single: false,
+          outputFormat: "json",
+          message: { text: "Deploy to staging?", files: [] },
+          questions: [{ message: "Proceed?", predefinedOptions: [] }],
+        },
+      },
+      theme: "light",
+      alwaysOnTop: false,
+      sourceName: "Claude Code",
+      project: "mac:mac-a:/work/app",
+      projectName: "app",
+      agentKind: "claude",
+      language: "en",
+      kind: "ask",
+      origin: makeRemoteOrigin({ hostId: "mac-a", hostName: "Studio Mac", popupKind: "ask", bodyState: "ready" }),
+    };
+
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "popup_init") return askInit;
+      if (cmd === "popup_remote_todos_get") {
+        return { id: "proj-1", found: true, rev: 1, name: "app", canAuto: true, pending: [] };
+      }
+      if (cmd === "submit_popup") {
+        throw "timeout";
+      }
+      return null;
+    });
+
+    const w = mount(PopupView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+
+    const ctx = (w.vm as unknown as {
+      ctx: {
+        inputByQ: { value: string[] };
+        submitting: { value: boolean };
+        submit: () => Promise<unknown>;
+      };
+    }).ctx;
+    ctx.inputByQ.value[0] = "Yes";
+    await ctx.submit();
+    await flushPromises();
+
+    expect(ctx.submitting.value).toBe(false);
+    const err = w.get(".popup-submission-error");
+    expect(err.text()).toContain("Studio Mac");
+    expect(err.text()).toContain("timed out");
+    const dismissBtn = w.get(".remote-dismiss-btn");
+    expect(dismissBtn.text()).toContain("Dismiss locally");
+
+    await dismissBtn.trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_remote_dismiss", { requestId: "remote/ask-timeout" });
+  });
 });
