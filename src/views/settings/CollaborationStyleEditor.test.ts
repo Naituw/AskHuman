@@ -62,7 +62,7 @@ describe("CollaborationStyleEditor", () => {
   it("reports saved application errors and retries the specific agent", async () => {
     const { wrapper } = editor();
     await wrapper.setProps({ results: [{ agent: "cursor", applied: false, error: "write failed" }] });
-    expect(wrapper.text()).toContain("cursor preferences saved. Applying failed — write failed");
+    expect(wrapper.text()).toContain("cursor preferences saved, but applying them failed: write failed");
     const buttons = wrapper.findAll("button");
     await buttons[buttons.length - 1].trigger("click");
     expect(wrapper.emitted("retry")).toEqual([["cursor"]]);

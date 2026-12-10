@@ -598,7 +598,7 @@ describe("IosPage", () => {
       await flushPromises();
       expect(byId(wrapper, "ios-ready-line").text()).toBe("已就绪 · broker.example.com · 1 台手机在线");
       expect(byId(wrapper, "ios-steps-toggle").text()).toBe("查看设置步骤");
-      expect(byId(wrapper, "ios-try-text").text()).toBe("发一条测试问题，确认手机能收到并回答。");
+      expect(byId(wrapper, "ios-try-text").text()).toBe("发送一条测试问题，确认手机能够收到并作答。");
       wrapper.unmount();
     });
   });

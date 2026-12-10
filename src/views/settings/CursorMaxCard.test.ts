@@ -63,7 +63,7 @@ it("shows the policy as a row, with what it does behind an \"i\" and no line und
   await flushPromises();
   const row = wrapper.findAll(".sx-row")[0];
   expect(row.find(".sx-row-sub").exists()).toBe(false);
-  expect(row.get(".sx-info").attributes("data-tip")).toContain("sticky");
+  expect(row.get(".sx-info").attributes("data-tip")).toContain("persists");
 });
 
 it("shows the stored policy and plan and what Cursor's data says", async () => {
@@ -76,7 +76,7 @@ it("shows the stored policy and plan and what Cursor's data says", async () => {
   expect(wrapper.get("[data-testid=cursor-max-detected]").text()).toBe(
     "Detected: Old plan (request-based)",
   );
-  expect(shown(wrapper)).toContain("sticky");
+  expect(shown(wrapper)).toContain("persists");
 });
 
 it("saves a changed policy and explains what it does", async () => {

@@ -195,7 +195,7 @@ describe("PopupPage", () => {
       const { wrapper } = setup();
       await wrapper.findAll("#window-effect .seg")[0].trigger("click");
       expect(actions.changeWindowEffect).toHaveBeenCalledWith("solid");
-      expect(segTexts(wrapper, "#appear-animation")).toEqual(["None", "Document", "Alert"]);
+      expect(segTexts(wrapper, "#appear-animation")).toEqual(["None", "Standard", "Prominent"]);
       await wrapper.findAll("#appear-animation .seg")[0].trigger("click");
       expect(actions.changeAnimation).toHaveBeenCalledWith("none");
     });
@@ -278,7 +278,7 @@ describe("PopupPage", () => {
 
     it.each([
       ["en", "Independent window mode has been retired", "Got it"],
-      ["zh", "独立窗口模式已下线", "知道了"],
+      ["zh", "独立窗口模式已停用", "知道了"],
     ] as const)(
       "shows a one-time notice for legacy independent configs and clears it on dismiss in %s",
       async (locale, snippet, buttonText) => {

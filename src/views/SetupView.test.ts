@@ -345,7 +345,7 @@ describe("setup wizard", () => {
       // It sits under its own title, not among the detected ones.
       expect(get(w, "agents-main").find('[data-testid="agent-antigravity"]').exists()).toBe(false);
       expect(text(w, "agents-others")).toContain("Other supported Agents");
-      expect(text(w, "agents-others")).toContain("tick it by hand");
+      expect(text(w, "agents-others")).toContain("select it manually");
       // Something was found, so there is no notice.
       expect(find(w, "agents-none").exists()).toBe(false);
     });
@@ -449,7 +449,7 @@ describe("setup wizard", () => {
       rowsValue = [row({ id: "claude", mode: "none" })];
       const first = await mountWizard();
       expect(first.get("h1").text()).toBe("Welcome to AskHuman");
-      expect(text(first, "agents-lead")).toContain("Pick the Agents to connect");
+      expect(text(first, "agents-lead")).toContain("Select the Agents to connect");
       expect(first.find(".setup-app-icon").exists()).toBe(true);
       first.unmount();
       wrappers.length = 0;
