@@ -113,7 +113,7 @@ it("explains when the installed Desktop App version does not expose local IPC co
   });
   await mountRow();
   expect(wrapper.get('[role="status"]').text()).toBe(
-    "New tasks will use CLI (This Desktop App version does not expose local IPC control)",
+    "New tasks will use CLI (this Desktop App version does not expose local IPC control)",
   );
   i18n.global.locale.value = "zh";
   await flushPromises();

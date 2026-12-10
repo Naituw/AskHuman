@@ -47,10 +47,10 @@ it("lists the reasons on their own, preferred route first, without repeating one
 it("explains a fallback from the Agents window to the CLI", () => {
   i18n.global.locale.value = "en";
   expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "multipleApps" }), t)).toBe(
-    "New tasks will use the CLI (More than one Cursor process is running)",
+    "New tasks will use the CLI (more than one Cursor process is running)",
   );
   expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "inspectorDisabled" }), t)).toBe(
-    "New tasks will use the CLI (This Cursor build disables temporary Inspector attachment)",
+    "New tasks will use the CLI (this Cursor build disables temporary Inspector attachment)",
   );
   i18n.global.locale.value = "zh";
   expect(cursorLaunchDescription(status({ preference: "desktop", desktopReason: "inspectorDisabled" }), t)).toBe(

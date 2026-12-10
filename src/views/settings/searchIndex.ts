@@ -48,7 +48,11 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   // ——— Overview ———
   addPlace(at("overview"));
   add(at("overview"), "setup-wizard", t("settings.setup.cardTitle"), [t("settings.setup.cardDesc")]);
-  add(at("overview"), "test-popup", t("settings.popupBehavior.testPopup"));
+  add(at("overview"), "test-popup", t("settings.popupBehavior.testPopup"), [
+    "popup",
+    "test popup",
+    "弹窗",
+  ]);
 
   // ——— General ———
   const general = at("general");
@@ -110,7 +114,12 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   add(popup, "vertical-questions", t("settings.experimental.verticalQuestionsTitle"), [
     t("settings.experimental.verticalQuestionsDesc"),
   ]);
-  add(popup, "", t("settings.popupBehavior.testPopup"), [t("settings.ui.popup.testAction")]);
+  add(popup, "", t("settings.popupBehavior.testPopup"), [
+    t("settings.ui.popup.testAction"),
+    "popup",
+    "test popup",
+    "弹窗",
+  ]);
   add(popup, "popup-look", t("settings.ui.popup.look"));
   if (isMac) {
     add(popup, "window-effect", t("settings.popupBehavior.windowEffect"), [
