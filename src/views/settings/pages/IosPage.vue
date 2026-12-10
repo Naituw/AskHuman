@@ -45,7 +45,6 @@ const {
   ios,
   provider,
   passwordFilled,
-  defaultRelayUrl,
   state,
   polls,
   activePhones,
@@ -203,12 +202,7 @@ function onSettingsAction(event: Event) {
 
   <SCallout v-if="issueText" tone="warn" data-testid="ios-issue">{{ issueText }}</SCallout>
 
-  <SGroup
-    id="channel-ios"
-    data-testid="ios-card"
-    :footer="t(defaultRelayUrl ? 'settings.channels.ios.descPublicRelay' : 'settings.channels.ios.desc')"
-    @settings-action="onSettingsAction"
-  >
+  <SGroup id="channel-ios" data-testid="ios-card" @settings-action="onSettingsAction">
     <SRow :title="t('settings.ui.ios.enable')">
       <SSwitch
         :model-value="ios.enabled"

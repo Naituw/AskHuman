@@ -24,15 +24,14 @@ const launchOptions = computed<{ value: "desktop" | "terminal"; label: string }[
   { value: "desktop", label: t("desktop.preferApp") },
   { value: "terminal", label: t("desktop.preferCli") },
 ]);
-const launchText = computed(() =>
-  saving.value || resolvingPreference.value || (!status.value && checking.value)
-    ? t("desktop.checking")
-    : status.value
-      ? codexLaunchDescription(status.value, t)
-      : error.value
-        ? t("desktop.detectionFailed")
-        : t("desktop.checking"),
-);
+// The line under the choice speaks only when there is something the choice itself does not say: the
+// check that follows a change, the route in use when it is not the one chosen, or no route at all.
+const launchNote = computed(() => {
+  if (saving.value || resolvingPreference.value) return t("desktop.checking");
+  const current = status.value;
+  if (!current) return "";
+  return current.target === current.preference ? "" : codexLaunchDescription(current, t);
+});
 let generation = 0;
 let disposed = false;
 let unlisten: UnlistenFn | undefined;
@@ -99,8 +98,8 @@ onBeforeUnmount(() => {
 <template>
   <SGroup id="codex-launch" :title="t('settings.ui.agent.tasks')">
     <SRow :title="t('desktop.preference')">
-      <template #desc>
-        <span role="status">{{ launchText }}</span>
+      <template v-if="launchNote" #desc>
+        <span role="status">{{ launchNote }}</span>
       </template>
       <SSeg
         :model-value="preference"

@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentId, DiscoveredProfileInfo, ExtraProfileStatus } from "../../lib/types";
 import AgentProfileRows from "./AgentProfileRows.vue";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 import SRow from "./shell/SRow.vue";
 
 const props = defineProps<{
@@ -35,13 +36,11 @@ const hint = computed(() =>
 </script>
 
 <template>
-  <SGroup
-    v-if="!bare"
-    :id="`agent-profiles-${agent}`"
-    :title="t('settings.integration.profiles.title')"
-    :footer="hint"
-    :data-testid="`agent-profiles-${agent}`"
-  >
+  <SGroup v-if="!bare" :id="`agent-profiles-${agent}`" :data-testid="`agent-profiles-${agent}`">
+    <template #title>
+      {{ t("settings.integration.profiles.title") }}
+      <SInfo :text="hint" />
+    </template>
     <template #action>
       <button
         type="button"
@@ -73,7 +72,6 @@ const hint = computed(() =>
     <SRow
       :id="`agent-profiles-${agent}`"
       :title="t('settings.integration.profiles.title')"
-      :desc="t('settings.integration.brief.profiles')"
       :tip="hint"
       :data-testid="`agent-profiles-${agent}`"
     >

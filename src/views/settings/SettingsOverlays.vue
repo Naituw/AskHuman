@@ -152,7 +152,6 @@ const imBotInUse = computed(() => {
             </svg>
           </span>
           <p>{{ t("settings.agentTasks.noWorkspaces") }}</p>
-          <span>{{ t("settings.agentTasks.noWorkspacesHint") }}</span>
         </div>
         <p v-if="taskSettingsMessage" class="result workspace-panel-result">{{ taskSettingsMessage }}</p>
       </div>

@@ -66,15 +66,14 @@ const launchOptions = computed<{ value: "desktop" | "terminal"; label: string; d
   { value: "desktop", label: t("antigravityDesktop.launch.preferApp"), disabled: !isMac },
   { value: "terminal", label: t("antigravityDesktop.launch.preferCli") },
 ]);
-const launchText = computed(() =>
-  launchSaving.value || launchResolving.value || (!launchStatus.value && launchChecking.value)
-    ? t("desktop.checking")
-    : launchStatus.value
-      ? antigravityLaunchDescription(launchStatus.value, t)
-      : launchError.value
-        ? t("desktop.detectionFailed")
-        : t("desktop.checking"),
-);
+// The line under the choice speaks only when there is something the choice itself does not say: the
+// check that follows a change, the route in use when it is not the one chosen, or no route at all.
+const launchNote = computed(() => {
+  if (launchSaving.value || launchResolving.value) return t("desktop.checking");
+  const current = launchStatus.value;
+  if (!current) return "";
+  return current.target === current.preference ? "" : antigravityLaunchDescription(current, t);
+});
 let launchGeneration = 0;
 
 async function refreshLaunch() {
@@ -280,8 +279,8 @@ onBeforeUnmount(() => {
 <template>
   <SGroup id="antigravity-launch" :title="t('settings.ui.agent.tasks')">
     <SRow :title="t('antigravityDesktop.launch.preference')" :tip="t('antigravityDesktop.launch.hint')">
-      <template #desc>
-        <span role="status" data-testid="antigravity-launch-status">{{ launchText }}</span>
+      <template v-if="launchNote" #desc>
+        <span role="status" data-testid="antigravity-launch-status">{{ launchNote }}</span>
       </template>
       <SSeg
         :model-value="launchPreference"
@@ -307,8 +306,7 @@ onBeforeUnmount(() => {
 
   <SGroup id="antigravity-desktop" :title="t('settings.ui.agent.only', { agent: 'Antigravity' })">
     <SRow :title="t('antigravityDesktop.manage.title')" :tip="t('antigravityDesktop.manage.hint')">
-      <template #desc>
-        <span class="sx-line">{{ t("settings.integration.brief.antigravityManage") }}</span>
+      <template v-if="!isMac || manageError" #desc>
         <span v-if="!isMac" class="sx-line">{{ t("antigravityDesktop.manage.macOnly") }}</span>
         <span v-if="manageError" class="sx-line sx-sub-err" role="alert">{{ manageError }}</span>
       </template>

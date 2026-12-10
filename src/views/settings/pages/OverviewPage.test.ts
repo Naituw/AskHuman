@@ -82,16 +82,16 @@ describe("OverviewPage", () => {
     openTestPopup.mockReset();
   });
 
-  it("titles the page and says what it is for", () => {
+  it("is titled by its name, with no line under the title", () => {
     const { wrapper } = mountOverview();
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.overview"));
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.overview.sub"));
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
   });
 
   describe("when nothing needs the person", () => {
-    it("says all is good instead of an empty list", () => {
+    it("says all is good, and only that, instead of an empty list", () => {
       const { wrapper } = mountOverview();
-      expect(wrapper.get('[data-testid="overview-all-good"]').text()).toContain(t("settings.ui.overview.allGood"));
+      expect(wrapper.get('[data-testid="overview-all-good"]').text()).toBe(t("settings.ui.overview.allGood"));
       expect(wrapper.find('[data-testid="overview-pending"]').exists()).toBe(false);
     });
   });
@@ -232,11 +232,17 @@ describe("OverviewPage", () => {
   });
 
   describe("the quick actions", () => {
-    it("says what the setup wizard is in one line, and the rest behind an \"i\"", () => {
+    it("keeps what the setup wizard is behind an \"i\", with no line under its name", () => {
       const { wrapper } = mountOverview();
       const row = wrapper.get('[data-testid="setup-card"]');
-      expect(row.get(".sx-row-sub").text()).toBe(t("settings.ui.brief.setupWizard"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(row.get(".sx-info").attributes("data-tip")).toBe(t("settings.setup.cardDesc"));
+    });
+
+    it("has the test popup as a name and a button, with no line under the name", () => {
+      const { wrapper } = mountOverview();
+      const row = wrapper.get('[data-testid="overview-test-popup"]').element.closest(".sx-row") as HTMLElement;
+      expect(row.querySelector(".sx-row-sub")).toBeNull();
     });
 
     it("shows a test popup", async () => {
@@ -258,7 +264,7 @@ describe("OverviewPage", () => {
   it("speaks Chinese when the interface is Chinese", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = mountOverview();
-    expect(wrapper.get(".sx-head-sub").text()).toBe(t("settings.ui.overview.sub"));
-    expect(wrapper.get('[data-testid="overview-all-good"]').text()).toContain(t("settings.ui.overview.allGood"));
+    expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.overview"));
+    expect(wrapper.get('[data-testid="overview-all-good"]').text()).toBe(t("settings.ui.overview.allGood"));
   });
 });

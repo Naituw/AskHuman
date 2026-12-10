@@ -49,13 +49,13 @@ it("turning it off is saved too", async () => {
 });
 
 it.each([
-  ["en", "Agent notes", "Lets Agents send notes that need no answer.", "Off by default; while off, Cursor away reports keep their previous card"],
-  ["zh", "Agent 留言", "让 Agent 发来无需回答的留言。", "默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片"],
-])("says what it is, and what off means in the hint, in %s", (locale, title, sub, off) => {
+  ["en", "Agent notes", "Off by default; while off, Cursor away reports keep their previous card"],
+  ["zh", "Agent 留言", "默认关闭；关闭时 Cursor 离开汇报沿用之前的卡片"],
+])("is a titled row, with what off means behind the \"i\", in %s", (locale, title, off) => {
   i18n.global.locale.value = locale as "en" | "zh";
   const { wrapper } = mountCard(false);
   expect(wrapper.get(".sx-row-label").text()).toContain(title);
-  expect(wrapper.get(".sx-row-sub").text()).toBe(sub);
+  expect(wrapper.find(".sx-row-sub").exists()).toBe(false);
   expect(wrapper.get(".sx-info").attributes("data-tip")).toContain(off);
 });
 

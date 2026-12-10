@@ -49,11 +49,6 @@ onMounted(async () => {
     <SAdvanced ref="fold" :title="t('settings.ui.agent.maxMode')">
       <SRow
         :title="t('settings.cursorMax.policy')"
-        :desc="
-          config.agentTasks.cursorMax.policy === 'inherit'
-            ? t('settings.integration.brief.maxPolicyInherit')
-            : t('settings.integration.brief.maxPolicyOff')
-        "
         :tip="`${t('settings.cursorMax.description')}\n${
           config.agentTasks.cursorMax.policy === 'inherit'
             ? t('settings.cursorMax.policyInheritDesc')

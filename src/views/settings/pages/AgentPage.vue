@@ -116,7 +116,7 @@ const instructionTitle = computed(() => {
       return t("settings.integration.rulesLabel");
   }
 });
-// What a row says in one line sits under its name; the longer print is behind the "i" after the name.
+// A row is its name and its switch; what more there is to say sits behind the "i" after the name.
 const instructionTip = computed(() => {
   switch (id.value) {
     case "cursor":
@@ -125,14 +125,11 @@ const instructionTip = computed(() => {
       return t("settings.integration.grokSkillHint");
     case "codex":
       return t("settings.integration.codexProtocolHint");
+    case "antigravity":
+      return t("settings.integration.antigravityScope");
     default:
       return undefined;
   }
-});
-const stopBrief = computed(() => {
-  if (id.value === "grok") return t("settings.integration.brief.stopGrok");
-  if (id.value === "antigravity") return t("settings.integration.brief.stopAntigravity");
-  return t("settings.integration.brief.stop");
 });
 const stopTip = computed(() => {
   if (id.value === "grok") return t("settings.integration.stopGrokHint");
@@ -246,11 +243,7 @@ const piVersionMessage = computed(() =>
          card. The card is shown only while the Agent is integrated, as a style or a directory has nothing
          to apply to otherwise; it stays mounted when hidden, so a draft survives switching the
          integration off and on again. -->
-    <SGroup
-      v-show="integrated"
-      :title="integrated ? t('settings.ui.agent.installed') : undefined"
-      :footer="integrated && meta.id === 'antigravity' ? t('settings.integration.antigravityScope') : undefined"
-    >
+    <SGroup v-show="integrated" :title="integrated ? t('settings.ui.agent.installed') : undefined">
       <template v-if="integrated">
         <SRow v-if="meta.id === 'pi' && piVersionLoading">
           <template #desc>
@@ -276,7 +269,6 @@ const piVersionMessage = computed(() =>
           v-if="status.delegated.supported"
           :id="`delegated-${meta.id}`"
           :title="t('settings.integration.delegatedTitle')"
-          :desc="t('settings.integration.brief.delegated')"
           :tip="t('settings.integration.delegatedHint')"
           :enabled="status.delegated.enabled"
           :busy="busy"
@@ -296,29 +288,14 @@ const piVersionMessage = computed(() =>
               "
               :installed="status.timeoutHookInstalled"
               :needs-update="status.hookNeedsUpdate && !status.lifecycle.needsUpdate"
-              :hints="[
-                status.runtimeArtifactKind === 'extension'
-                  ? t('settings.integration.brief.piExtension')
-                  : t('settings.integration.brief.hook'),
-              ]"
               :tip="
                 status.runtimeArtifactKind === 'extension'
                   ? t('settings.integration.piExtensionHint')
                   : t('settings.integration.hookShort')
               "
             />
-            <SRow v-if="!status.timeoutHookSupported">
-              <template #desc><span class="sx-sub-err">{{ t("settings.integration.hookUnsupported") }}</span></template>
-            </SRow>
           </template>
-          <AgentCapabilityRow
-            v-else-if="meta.id === 'antigravity'"
-            :title="t('settings.integration.contextRecoveryHookLabel')"
-            :desc="t('settings.integration.antigravityRecoveryUnsupported')"
-            state="unsupported"
-            :switchable="false"
-          />
-          <SRow v-else :desc="t('settings.integration.codexCliHint')" />
+          <SRow v-else-if="meta.id === 'codex'" :desc="t('settings.integration.codexCliHint')" />
         </template>
 
         <!-- MCP mode: the MCP server entry in the Agent's config. -->
@@ -337,7 +314,6 @@ const piVersionMessage = computed(() =>
           v-if="status.stop.supported"
           :id="`stop-${meta.id}`"
           :title="t('settings.integration.stopTitle')"
-          :desc="stopBrief"
           :tip="stopTip"
           :state="status.stop.installed ? 'configured' : 'notConfigured'"
           :enabled="status.stop.enabled"
@@ -350,14 +326,12 @@ const piVersionMessage = computed(() =>
             <p class="sx-sub-err">{{ t("settings.integration.stopCoexist") }}</p>
           </template>
         </AgentCapabilityRow>
-        <SRow v-else :desc="t('settings.integration.stopUnsupported')" />
 
         <!-- Taking over Claude's built-in AskUserQuestion (only Claude Code has that tool). -->
         <AgentCapabilityRow
           v-if="status.askQuestion.supported"
           :id="`ask-question-${meta.id}`"
           :title="t('settings.integration.askQuestionTitle')"
-          :desc="t('settings.integration.brief.askQuestion')"
           :tip="t('settings.integration.askQuestionHint')"
           :state="status.askQuestion.installed ? 'configured' : 'notConfigured'"
           :enabled="status.askQuestion.enabled"
@@ -371,7 +345,6 @@ const piVersionMessage = computed(() =>
           v-if="status.permission.supported"
           :id="`permission-${meta.id}`"
           :title="t('settings.integration.permissionTitle')"
-          :desc="t('settings.integration.brief.permission')"
           :tip="permissionTip"
           :state="status.permission.configured ? 'configured' : 'notConfigured'"
           :enabled="status.permission.enabled"
@@ -395,15 +368,11 @@ const piVersionMessage = computed(() =>
             </p>
           </template>
         </AgentCapabilityRow>
-        <SRow
-          v-else
-          :desc="t(meta.id === 'pi' ? 'settings.integration.piPermissionUnsupported' : 'settings.integration.permissionUnsupported')"
-        />
+        <SRow v-else-if="meta.id === 'pi'" :desc="t('settings.integration.piPermissionUnsupported')" />
 
         <AgentCapabilityRow
           :id="`lifecycle-${meta.id}`"
           :title="t('settings.integration.lifecycleTitle')"
-          :desc="t(meta.id === 'antigravity' ? 'settings.integration.brief.lifecycleAntigravity' : 'settings.integration.brief.lifecycle')"
           :tip="t(meta.id === 'antigravity' ? 'settings.integration.antigravityLifecycleHint' : 'settings.integration.lifecycleHint')"
           :state="lifecycleState"
           :switchable="status.lifecycle.supported"

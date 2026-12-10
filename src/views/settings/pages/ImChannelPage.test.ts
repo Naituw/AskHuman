@@ -351,16 +351,19 @@ describe("ImChannelPage", () => {
     it("ends the page, says whether tasks are allowed, and opens their page", async () => {
       const { wrapper, context } = mountChannel("slack", { agentTasksOn: true });
       const row = wrapper.get('[data-testid="agent-tasks-row"]');
-      expect(row.text()).toContain(t("settings.agentTasks.channelOn"));
+      expect(row.get(".sx-pill").text()).toBe(t("settings.ui.remote.on"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
       const groups = wrapper.findAll(".sx-group");
       expect(groups[groups.length - 1].element.contains(row.element)).toBe(true);
       await row.trigger("click");
       expect(context.navigate).toHaveBeenCalledWith({ page: "remote", child: "tasks" });
     });
 
-    it("says tasks are not allowed yet when they are not", () => {
+    it("says tasks are not allowed yet when they are not, with the state alone", () => {
       const { wrapper } = mountChannel("slack", { agentTasksOn: false });
-      expect(wrapper.get('[data-testid="agent-tasks-row"]').text()).toContain(t("settings.agentTasks.channelOff"));
+      const row = wrapper.get('[data-testid="agent-tasks-row"]');
+      expect(row.get(".sx-pill").text()).toBe(t("settings.ui.remote.off"));
+      expect(row.find(".sx-row-sub").exists()).toBe(false);
     });
 
     it("is there while the channel is off too, and not where the platform cannot start Agent tasks", () => {

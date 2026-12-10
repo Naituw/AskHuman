@@ -85,7 +85,7 @@ function run(item: PendingItem) {
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.overview')" :sub="t('settings.ui.overview.sub')" />
+  <SPageHead :title="t('settings.ui.nav.overview')" />
 
   <SGroup
     v-if="overview.pending.length > 0"
@@ -120,7 +120,6 @@ function run(item: PendingItem) {
   </SGroup>
   <SCallout v-else tone="ok" data-testid="overview-all-good">
     <strong>{{ t("settings.ui.overview.allGood") }}</strong>
-    {{ t("settings.ui.overview.allGoodDesc") }}
   </SCallout>
 
   <SGroup id="overview-status" :title="t('settings.ui.overview.status')" bare>
@@ -148,7 +147,7 @@ function run(item: PendingItem) {
   </SGroup>
 
   <SGroup id="overview-quick" :title="t('settings.ui.overview.quick')">
-    <SRow id="test-popup" :title="t('settings.popupBehavior.testPopup')" :desc="t('settings.ui.overview.testPopupSub')">
+    <SRow id="test-popup" :title="t('settings.popupBehavior.testPopup')">
       <button class="btn btn-icon-text" type="button" data-testid="overview-test-popup" @click="openTestPopup">
         <SIcon name="play" />{{ t("settings.ui.overview.testPopupAction") }}
       </button>
@@ -156,7 +155,6 @@ function run(item: PendingItem) {
     <SRow
       id="setup-wizard"
       :title="t('settings.setup.cardTitle')"
-      :desc="t('settings.ui.brief.setupWizard')"
       :tip="t('settings.setup.cardDesc')"
       data-testid="setup-card"
     >

@@ -27,7 +27,6 @@ export default {
 },
   desktop: {
     refresh: "Refresh",
-    detectionFailed: "Unable to complete detection",
     checking: "Checking…",
     withReason: "{result} ({reason})",
     cannotLaunch: "Unable to start: {reasons}",

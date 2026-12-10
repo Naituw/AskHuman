@@ -43,10 +43,10 @@ async function mountRow() {
   return wrapper;
 }
 
-it("defaults off and explains the global Desktop scope", async () => {
+it("defaults off with nothing under the switch, and keeps the global Desktop scope behind the \"i\"", async () => {
   const row = await mountRow();
   expect((row.get("input").element as HTMLInputElement).checked).toBe(false);
-  expect(row.get('#cursor-desktop [role="status"]').text()).toBe("Off");
+  expect(row.find('#cursor-desktop [role="status"]').exists()).toBe(false);
   expect(shown(row)).toContain("all local Cursor Desktop chats");
   expect(shown(row)).toContain("Terminal CLI is not covered");
   expect(shown(row)).toContain("experimental");
@@ -100,7 +100,7 @@ it("clears a restoration error when an automatic retry succeeds after disabling"
   api.status.mockResolvedValue(state());
   vi.advanceTimersByTime(3000);
   await flushPromises();
-  expect(row.get('#cursor-desktop [role="status"]').text()).toBe("Off");
+  expect(row.find('#cursor-desktop [role="status"]').exists()).toBe(false);
   expect(row.find('#cursor-desktop [role="alert"]').exists()).toBe(false);
 });
 
@@ -221,23 +221,32 @@ it("restores the previous away-report preference if saving fails", async () => {
 const launchButtons = (row: VueWrapper) => row.findAll(".segmented button");
 const launchStatusText = (row: VueWrapper) => row.get('#cursor-launch [role="status"]').text();
 
-it("shows the route new tasks will use, with the terminal as the default", async () => {
+it("shows the terminal as the default route, and says no more while it is what new tasks will use", async () => {
   const row = await mountRow();
   expect(launchButtons(row)).toHaveLength(2);
   expect(launchButtons(row)[0].attributes("aria-pressed")).toBe("true");
   expect(launchButtons(row)[1].attributes("aria-pressed")).toBe("false");
-  expect(launchStatusText(row)).toBe("New tasks will use the CLI");
+  expect(row.find('#cursor-launch [role="status"]').exists()).toBe(false);
   expect(api.persist).not.toHaveBeenCalled();
 });
 
 it("saves the Agents window as the preference and re-reads what that resolves to", async () => {
   const row = await mountRow();
-  api.launch.mockResolvedValue(launch("desktop"));
+  api.launch.mockResolvedValue(launch("desktop", "terminal"));
   await launchButtons(row)[1].trigger("click");
   await flushPromises();
   expect(api.persist).toHaveBeenCalledTimes(1);
   expect(config.value.cursorDesktop.launchPreference).toBe("desktop");
-  expect(launchStatusText(row)).toBe("New tasks will use Cursor's Agents window");
+  expect(launchStatusText(row)).toBe("New tasks will use the CLI (Cursor is not running)");
+});
+
+it("says nothing under the choice once the Agents window is what new tasks will use", async () => {
+  const row = await mountRow();
+  api.launch.mockResolvedValue(launch("desktop"));
+  await launchButtons(row)[1].trigger("click");
+  await flushPromises();
+  expect(launchButtons(row)[1].attributes("aria-pressed")).toBe("true");
+  expect(row.find('#cursor-launch [role="status"]').exists()).toBe(false);
 });
 
 it("explains why a preferred Agents window is not what will be used", async () => {

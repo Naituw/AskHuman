@@ -244,18 +244,14 @@ describe("TasksPage: Agent readiness", () => {
     expect(wrapper.findAll('[data-testid="readiness-pi"] .readiness-fix')).toHaveLength(3);
   });
 
-  it("says what \"Unsupported\" means only when such an Agent is listed", async () => {
+  it("has no legend under the matrix: the tags and the cells say it, whichever Agents are listed", async () => {
     const without = mountPage();
     await flushPromises();
-    expect(without.wrapper.get("#task-readiness .sx-group-footer").text()).toBe(
-      i18n.global.t("settings.agentTasks.readinessHint"),
-    );
+    expect(without.wrapper.find("#task-readiness .sx-group-footer").exists()).toBe(false);
 
     const withOne = mountPage([...AGENTS, ANTIGRAVITY]);
     await flushPromises();
-    const hint = withOne.wrapper.get("#task-readiness .sx-group-footer").text();
-    expect(hint).toContain(i18n.global.t("settings.agentTasks.readinessHint"));
-    expect(hint).toContain(i18n.global.t("settings.agentTasks.unsupportedHint"));
+    expect(withOne.wrapper.find("#task-readiness .sx-group-footer").exists()).toBe(false);
   });
 
   it("speaks the language for the unsupported tag too", async () => {
@@ -264,13 +260,6 @@ describe("TasksPage: Agent readiness", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="readiness-tag-antigravity"]').text()).toBe("暂不支持");
-  });
-
-  it("explains under the matrix how to read it", async () => {
-    const { wrapper } = mountPage();
-    await flushPromises();
-
-    expect(wrapper.get("#task-readiness .sx-group-footer").text()).toBe(i18n.global.t("settings.agentTasks.readinessHint"));
   });
 
   it("follows the language and the Agents the context reports", async () => {
@@ -396,20 +385,6 @@ describe("TasksPage: Agents that start in their app or window", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="readiness-tag-claude"]').text()).toBe("Not ready");
-  });
-
-  it("says what the dashes mean only when such an Agent is listed", async () => {
-    const without = mountPage();
-    await flushPromises();
-    expect(without.wrapper.get("#task-readiness .sx-group-footer").text()).not.toContain(
-      i18n.global.t("settings.agentTasks.outsideHint"),
-    );
-
-    const withOne = mountPage([...AGENTS, CODEX_APP]);
-    await flushPromises();
-    expect(withOne.wrapper.get("#task-readiness .sx-group-footer").text()).toContain(
-      i18n.global.t("settings.agentTasks.outsideHint"),
-    );
   });
 
   it("speaks Chinese for the place it starts in", async () => {
@@ -561,24 +536,23 @@ describe("TasksPage: the switch and the rest of the page", () => {
     expect(off.wrapper.get('[data-testid="tasks-state"]').classes()).toContain("muted");
   });
 
-  it("keeps its head to the one sentence and puts the long how-it-works in the switch's tip", async () => {
+  it("has no line under its title and puts the how-it-works in the switch's tip", async () => {
     const { wrapper } = mountPage();
     await flushPromises();
 
-    expect(wrapper.get(".sx-head-sub").text()).toBe(
-      "Tap New Task in the iPhone app, or send /new in IM, and this computer opens a new Agent session.",
-    );
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
     expect(wrapper.get("#agent-tasks .sx-info").attributes("data-tip")).toContain("!new in Slack");
   });
 
-  it("hands the switch to the shared handler, which asks for the confirmation, and says it is shared", async () => {
+  it("hands the switch to the shared handler, which asks for the confirmation, and keeps its price in the tip", async () => {
     const { wrapper, api } = mountPage(AGENTS, { enabled: false });
     await flushPromises();
 
     const toggle = wrapper.get<HTMLInputElement>('[data-testid="agent-tasks-switch"]');
     expect(toggle.element.checked).toBe(false);
-    expect(wrapper.get("#agent-tasks .sx-row-sub").text()).toContain("One switch for all channels");
-    expect(wrapper.get("#agent-tasks .sx-group-footer").text()).toContain("login item");
+    expect(wrapper.find("#agent-tasks .sx-row-sub").exists()).toBe(false);
+    expect(wrapper.find("#agent-tasks .sx-group-footer").exists()).toBe(false);
+    expect(wrapper.get("#agent-tasks .sx-info").attributes("data-tip")).toContain("login item");
     await toggle.setValue(true);
     expect(api.toggleAgentTasks).toHaveBeenCalledTimes(1);
   });

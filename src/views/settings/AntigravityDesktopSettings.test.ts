@@ -135,13 +135,13 @@ it("puts the allowance back when it could not be saved", async () => {
 const buttons = (row: VueWrapper) => row.findAll(".segmented button");
 const statusText = (row: VueWrapper) => row.get('[data-testid="antigravity-launch-status"]').text();
 
-it("shows the App as the default route and what a new task will use", async () => {
+it("shows the App as the default route, and adds nothing while a new task will use what is chosen", async () => {
   const row = await mountRow();
   expect(buttons(row)).toHaveLength(2);
   expect(buttons(row)[0].text()).toBe("Prefer the App");
   expect(buttons(row)[0].attributes("aria-pressed")).toBe("true");
   expect(buttons(row)[1].attributes("aria-pressed")).toBe("false");
-  expect(statusText(row)).toBe("New tasks will use the Antigravity App");
+  expect(row.find('[data-testid="antigravity-launch-status"]').exists()).toBe(false);
 });
 
 it("explains why the App is not what will be used, in the words of the backend's reason", async () => {
@@ -336,11 +336,12 @@ it("does not talk to the daemon about sidecars off macOS, and offers neither swi
 
 it("speaks Chinese for the allowance, the route and a sidecar row", async () => {
   sidecars = [sidecar()];
+  api.launch.mockResolvedValue(launch("terminal", "desktop"));
   const row = await mountRow();
   i18n.global.locale.value = "zh";
   await flushPromises();
   expect(row.text()).toContain("允许 AskHuman 管理 Antigravity sidecar");
-  expect(statusText(row)).toBe("新任务将使用 Antigravity App");
+  expect(statusText(row)).toContain("新任务将使用 Antigravity App");
   expect(item(row).text()).toContain("仅允许的操作");
   expect(item(row).text()).toContain("已连接");
 });

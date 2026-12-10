@@ -22,10 +22,10 @@ const listed = computed(() => config.value.experimental.enabled || jumpElement.v
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.labs')" :sub="t('settings.ui.labs.sub')" />
+  <SPageHead :title="t('settings.ui.nav.labs')" />
 
   <SGroup id="labs-master">
-    <SRow :title="t('settings.experimental.enableLabel')" :desc="t('settings.experimental.enableHint')">
+    <SRow :title="t('settings.experimental.enableLabel')">
       <SSwitch
         v-model="config.experimental.enabled"
         :label="t('settings.experimental.enableLabel')"
@@ -41,5 +41,4 @@ const listed = computed(() => config.value.experimental.enabled || jumpElement.v
     </SGroup>
     <TodoSyncCard />
   </template>
-  <p v-else class="sx-empty" data-testid="labs-empty">{{ t("settings.ui.labs.empty") }}</p>
 </template>

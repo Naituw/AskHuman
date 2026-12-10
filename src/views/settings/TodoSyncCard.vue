@@ -6,6 +6,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { describeSync, ageOf, type SyncLine } from "../todos/syncState";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 import SRow from "./shell/SRow.vue";
 import SSeg from "./shell/SSeg.vue";
 import { useTodoSync } from "./useTodoSync";
@@ -144,10 +145,11 @@ async function onClear(): Promise<void> {
 </script>
 
 <template>
-  <SGroup v-if="status" id="todo-sync-card" class="ts-card" :footer="t('settings.experimental.todoSync.desc')">
+  <SGroup v-if="status" id="todo-sync-card" class="ts-card">
     <template #title>
       {{ t("settings.experimental.todoSync.title") }}
       <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
+      <SInfo :text="t('settings.experimental.todoSync.desc')" />
     </template>
     <SRow v-if="!status.supported" :desc="t('settings.experimental.todoSync.unsupported')" />
 
@@ -235,7 +237,6 @@ async function onClear(): Promise<void> {
           {{ t("settings.experimental.todoSync.clearCloud") }}
         </button>
       </div>
-      <p v-if="enabled" class="card-desc ts-hint">{{ t("settings.experimental.todoSync.stopHint") }}</p>
       <p v-if="message" class="result" :class="messageError ? 'err' : 'ok'">{{ message }}</p>
     </template>
   </SGroup>
@@ -338,8 +339,5 @@ async function onClear(): Promise<void> {
 .ts-danger-link:disabled {
   opacity: 0.5;
   cursor: default;
-}
-.ts-hint {
-  margin-top: -2px;
 }
 </style>

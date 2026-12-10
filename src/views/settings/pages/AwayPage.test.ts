@@ -31,10 +31,11 @@ describe("AwayPage", () => {
     goTo.mockClear();
   });
 
-  it("is named after the mode, with a line on what it is for", () => {
+  it("is named after the mode, and holds its settings only: no line under the title, no how-to section", () => {
     const { wrapper } = setup({ mac: true });
     expect(wrapper.get("h1").text()).toBe("Away mode");
-    expect(wrapper.get(".sx-head-sub").text()).toContain("AskHuman answers for you");
+    expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
+    expect(wrapper.find("#away-howto").exists()).toBe(false);
   });
 
   it("on a Mac shows the capsule and welcome-back switches and the push wait", () => {
@@ -50,20 +51,20 @@ describe("AwayPage", () => {
     expect((wrapper.get('[data-testid="away-push-after"]').element as HTMLSelectElement).value).toBe("60");
   });
 
-  it("says what the capsule and the push wait are in one line each, with the long print behind an \"i\"", () => {
+  it("keeps what the capsule, welcome-back and the push wait do behind an \"i\", with no line under the name", () => {
     const { wrapper } = setup({ mac: true });
     const capsule = wrapper.get("#away-capsule");
-    expect(capsule.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.ui.brief.capsule"));
+    expect(capsule.find(".sx-row-sub").exists()).toBe(false);
     expect(capsule.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(
       i18n.global.t("settings.away.capsuleHint"),
     );
     const welcomeBack = wrapper.get("#away-welcome-back");
-    expect(welcomeBack.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.ui.brief.welcomeBack"));
+    expect(welcomeBack.find(".sx-row-sub").exists()).toBe(false);
     expect(welcomeBack.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(
       i18n.global.t("settings.away.welcomeBackHint"),
     );
     const wait = wrapper.get("#away-push-after");
-    expect(wait.get(".sx-row-sub").text()).toBe(i18n.global.t("settings.ui.brief.pushWait"));
+    expect(wait.find(".sx-row-sub").exists()).toBe(false);
     expect(wait.get(".sx-row-label .sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.away.pushHint"));
   });
 
@@ -98,18 +99,12 @@ describe("AwayPage", () => {
   it("leads from the push wait to the phone page, where the wait outside away mode is set", async () => {
     const { wrapper } = setup({ mac: true });
     const link = wrapper.get('[data-testid="away-push-timing-link"]');
-    expect(link.text()).toContain("shorter of the two applies");
+    expect(link.text()).toBe(i18n.global.t("settings.ui.away.pushTimingLink"));
+    // How the two waits combine is behind the "i", not a line under the name.
+    expect(link.find(".sx-row-sub").exists()).toBe(false);
+    expect(link.get(".sx-info").attributes("data-tip")).toBe(i18n.global.t("settings.ui.away.pushTimingLinkTip"));
     await link.trigger("click");
     expect(goTo).toHaveBeenCalledWith("remote/ios#ios-timing");
-  });
-
-  it("says how away mode starts and ends, and that only the person can end it", () => {
-    const { wrapper } = setup({ mac: true });
-    const how = wrapper.get("#away-howto").text();
-    expect(how).toContain("AskHuman away on");
-    expect(how).toContain("/away");
-    expect(how).toContain("Only you can end it");
-    expect(how).toContain("/back");
   });
 
   it("speaks Chinese when the interface is Chinese", () => {

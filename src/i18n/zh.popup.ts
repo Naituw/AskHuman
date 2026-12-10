@@ -27,7 +27,6 @@ export default {
 },
   desktop: {
     refresh: "刷新",
-    detectionFailed: "暂时无法完成检测",
     checking: "检测中…",
     withReason: "{result}（{reason}）",
     cannotLaunch: "暂时无法启动：{reasons}",

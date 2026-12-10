@@ -25,7 +25,8 @@ export interface PendingItem {
   /** What stands at the left of the row: a brand badge, or the tile of a settings page. */
   visual: { type: "badge"; id: string } | { type: "tile"; page: Page };
   title: string;
-  sub: string;
+  /** Only what the title cannot say: the error to fix, the version at hand. */
+  sub?: string;
   actionLabel: string;
   action: PendingAction;
   /** The fix is one click (update, configure) rather than a look (view). */
@@ -77,7 +78,6 @@ export function buildOverview(input: OverviewInput): Overview {
       key: `agent:${agent}`,
       visual: { type: "badge", id: agent },
       title: t("settings.ui.overview.agentUpdate", { agent: AGENT_TITLES[agent] }),
-      sub: t("settings.ui.overview.agentUpdateSub"),
       actionLabel: t("settings.ui.overview.update"),
       action: { kind: "update-agent", agent },
       primary: true,
@@ -103,7 +103,6 @@ export function buildOverview(input: OverviewInput): Overview {
         key: `channel:${id}`,
         visual: { type: "badge", id },
         title: t("settings.ui.overview.channelIncomplete", { channel: name }),
-        sub: t("settings.ui.overview.channelIncompleteSub"),
         actionLabel: t("settings.ui.overview.configure"),
         action: { kind: "go", route },
         primary: true,
@@ -120,7 +119,6 @@ export function buildOverview(input: OverviewInput): Overview {
       key: "login-item",
       visual: { type: "tile", page: "general" },
       title: t("settings.menuBar.loginItemMissing"),
-      sub: t("settings.ui.overview.loginItemSub"),
       actionLabel: t("settings.menuBar.loginItemEnable"),
       action: { kind: "enable-login-item" },
       primary: true,

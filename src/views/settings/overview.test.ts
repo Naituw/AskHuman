@@ -72,11 +72,12 @@ describe("buildOverview", () => {
       expect(claude).toMatchObject({
         visual: { type: "badge", id: "claude" },
         title: t("settings.ui.overview.agentUpdate", { agent: "Claude Code" }),
-        sub: t("settings.ui.overview.agentUpdateSub"),
         actionLabel: t("settings.ui.overview.update"),
         action: { kind: "update-agent", agent: "claude" },
         primary: true,
       });
+      // The title and the button say it all; there is no line to add.
+      expect(claude.sub).toBeUndefined();
     });
 
     it("does not guess before the Agent status is read, or in a window that must not touch the Agents", () => {
@@ -123,9 +124,9 @@ describe("buildOverview", () => {
       expect(pending[0]).toMatchObject({
         key: "channel:dingding",
         title: t("settings.ui.overview.channelIncomplete", { channel: "DingTalk" }),
-        sub: t("settings.ui.overview.channelIncompleteSub"),
         action: { kind: "go", route: { page: "remote", child: "dingding" } },
       });
+      expect(pending[0].sub).toBeUndefined();
     });
 
     it.each<ChannelState>(["unconfigured", "configuredOff", "ready", "connected"])(

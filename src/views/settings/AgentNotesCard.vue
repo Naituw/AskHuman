@@ -17,7 +17,7 @@ const config = computed(() => ctx.config.value!);
 </script>
 
 <template>
-  <SRow id="agent-notes" :desc="t('settings.ui.labs.agentNotesSub')">
+  <SRow id="agent-notes">
     <template #title>
       {{ t("settings.experimental.agentNotesTitle") }}
       <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>

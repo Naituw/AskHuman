@@ -30,13 +30,12 @@ const imRows = computed(() =>
 </script>
 
 <template>
-  <SPageHead :title="t('settings.ui.nav.remote')" :sub="t('settings.ui.remote.sub')" />
+  <SPageHead :title="t('settings.ui.nav.remote')" />
 
-  <SGroup id="remote-channels" :title="t('settings.ui.remote.channels')" :footer="t('settings.ui.remote.channelsFooter')">
+  <SGroup id="remote-channels" :title="t('settings.ui.remote.channels')">
     <SRow
       link
       :title="t('settings.channels.ios.title')"
-      :desc="t('settings.ui.remote.rowSub.ios')"
       data-testid="remote-row-ios"
       @click="navigate({ page: 'remote', child: 'ios' })"
     >
@@ -50,7 +49,6 @@ const imRows = computed(() =>
       :key="row.id"
       link
       :title="row.name"
-      :desc="t(`settings.ui.remote.rowSub.${row.id}`)"
       :data-testid="`remote-row-${row.id}`"
       @click="navigate({ page: 'remote', child: row.id })"
     >
@@ -66,7 +64,6 @@ const imRows = computed(() =>
     <SRow
       link
       :title="t('settings.agentTasks.title')"
-      :desc="t('settings.ui.remote.tasksSub')"
       data-testid="remote-row-tasks"
       @click="navigate({ page: 'remote', child: 'tasks' })"
     >
@@ -76,15 +73,10 @@ const imRows = computed(() =>
     </SRow>
   </SGroup>
 
-  <SGroup
-    id="remote-delivery"
-    :title="t('settings.ui.remote.delivery')"
-    :footer="t('settings.channels.autoActivationLifecycleHint')"
-  >
+  <SGroup id="remote-delivery" :title="t('settings.ui.remote.delivery')">
     <SRow
       id="auto-activation"
       :title="t('settings.channels.autoActivationTitle')"
-      :desc="t('settings.ui.brief.autoActivation')"
       :tip="t('settings.channels.autoActivationDesc')"
     >
       <SSwitch
@@ -97,7 +89,6 @@ const imRows = computed(() =>
     <SRow
       id="auto-end-watch"
       :title="t('settings.channels.autoEndWatchTitle')"
-      :desc="t('settings.ui.brief.autoEndWatch')"
       :tip="t('settings.channels.autoEndWatchDesc')"
       :disabled="!config.channels.autoActivation"
     >

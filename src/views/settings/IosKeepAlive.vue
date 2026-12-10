@@ -24,7 +24,8 @@ function toggle(checked: boolean) {
   <SRow
     id="ios-keepalive"
     :title="t('settings.channels.ios.keep.title')"
-    :desc="t(locked ? 'settings.channels.ios.keep.locked' : 'settings.channels.ios.keep.desc')"
+    :desc="locked ? t('settings.channels.ios.keep.locked') : undefined"
+    :tip="locked ? undefined : t('settings.channels.ios.keep.desc')"
     data-testid="ios-keep-row"
   >
     <SSwitch

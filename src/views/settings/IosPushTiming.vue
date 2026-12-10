@@ -48,7 +48,6 @@ const macIdleText = computed(() => {
     <SRow
       class="ios-alert-after"
       :title="t('settings.channels.ios.alertAfterLabel')"
-      :desc="t('settings.ui.brief.iosAlertAfter')"
       :tip="t('settings.channels.ios.alertAfterHint')"
     >
       <select
@@ -65,7 +64,7 @@ const macIdleText = computed(() => {
     <SRow
       link
       :title="t('settings.ui.ios.awayPushLabel')"
-      :desc="t('settings.ui.ios.awayPushSub')"
+      :tip="t('settings.ui.ios.awayPushTip')"
       data-testid="ios-away-push-link"
       @click="goTo('away#away-push-after')"
     />

@@ -48,7 +48,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   // ——— Overview ———
   addPlace(at("overview"));
   add(at("overview"), "setup-wizard", t("settings.setup.cardTitle"), [t("settings.setup.cardDesc")]);
-  add(at("overview"), "test-popup", t("settings.popupBehavior.testPopup"), [t("settings.ui.overview.testPopupSub")]);
+  add(at("overview"), "test-popup", t("settings.popupBehavior.testPopup"));
 
   // ——— General ———
   const general = at("general");
@@ -89,7 +89,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(popup, [t("settings.channels.popupTitle")]);
   add(popup, "popup-enable", t("settings.ui.popup.enable"), [
     t("settings.channels.popupTitle"),
-    t("settings.ui.popup.enableOn"),
     t("settings.ui.popup.offFooter"),
   ]);
   add(popup, "popup-behavior", t("settings.popupBehavior.title"));
@@ -133,10 +132,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     add(away, "away-welcome-back", t("settings.away.welcomeBack"), [t("settings.away.welcomeBackHint")]);
   }
   add(away, "away-push-after", t("settings.away.pushAfter"), [t("settings.away.pushHint")]);
-  add(away, "away-howto", t("settings.ui.away.howto"), [
-    t("settings.ui.away.howStart"),
-    t("settings.ui.away.howEnd"),
-  ]);
 
   // ——— Agents ———
   const agents = at("agents");
@@ -215,7 +210,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
 
   const ios = at("remote", "ios");
   add(ios, "channel-ios", t("settings.channels.ios.title"), [
-    t("settings.channels.ios.desc"),
     t("settings.channels.ios.step.broker"),
     t("settings.channels.ios.step.app"),
     t("settings.channels.ios.step.pair"),
@@ -270,7 +264,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.agentTasks.permissionDefault"),
     t("settings.agentTasks.permissionYolo"),
   ]);
-  add(tasks, "task-readiness", t("settings.agentTasks.readiness"), [t("settings.agentTasks.readinessHint")]);
+  add(tasks, "task-readiness", t("settings.agentTasks.readiness"));
   add(tasks, "task-workspaces", t("settings.agentTasks.workspaces"), [
     t("settings.agentTasks.manageWorkspaces"),
   ]);
@@ -278,7 +272,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   // ——— Labs ———
   const labs = at("labs");
   addPlace(labs);
-  add(labs, "labs-master", t("settings.experimental.enableLabel"), [t("settings.experimental.enableHint")]);
+  add(labs, "labs-master", t("settings.experimental.enableLabel"));
   add(labs, "agent-notes", t("settings.experimental.agentNotesTitle"), [t("settings.experimental.agentNotesDesc")]);
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
 
