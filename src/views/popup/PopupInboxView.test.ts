@@ -106,6 +106,22 @@ describe("shared popup navigation", () => {
       expect(wrapper.findAll(".inbox-row").map(row => row.attributes("data-inbox-row"))).toEqual(["q"]);
     });
 
+    it("keeps the title strip draggable while the close dialog disables the page", async () => {
+      setup([note("a"), request("b")]);
+      await start();
+      expect(wrapper.find(".inbox-drag-shield").exists()).toBe(false);
+      await close();
+      expect(wrapper.find(".inbox-close-dialog").exists()).toBe(true);
+      const body = wrapper.get(".inbox-body");
+      const shield = wrapper.get(".inbox-drag-shield");
+      expect(body.attributes("inert")).toBe("true");
+      expect(shield.attributes("data-tauri-drag-region")).toBeDefined();
+      expect(body.element.contains(shield.element)).toBe(false);
+      await wrapper.get(".inbox-continue").trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".inbox-drag-shield").exists()).toBe(false);
+    });
+
     it("describes both effects and leaves later arrivals outside Cancel all", async () => {
       setup([note("a"), request("b")]);
       await start();
@@ -155,10 +171,10 @@ describe("shared popup navigation", () => {
       if (command === "popup_inbox_layout") return { revision: 1, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0 };
     });
     await start();
-    expect(wrapper.find(".inbox-recovery").text()).toContain("The answer window has reopened.");
-    expect(wrapper.find(".inbox-recovery").text()).not.toContain("drafts were lost");
-    await wrapper.find(".inbox-recovery button").trigger("click");
-    expect(wrapper.find(".inbox-recovery").exists()).toBe(false);
+    expect(wrapper.find('.host-notice[data-kind="recovered"]').text()).toContain("The answer window has reopened.");
+    expect(wrapper.find(".host-notice").text()).not.toContain("drafts were lost");
+    await wrapper.find('[data-testid="host-notice-dismiss"]').trigger("click");
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
   });
   it("preserves the draft during an update and clears its progress without a recovery warning", async () => {
     await start();
@@ -166,10 +182,10 @@ describe("shared popup navigation", () => {
     await editor.setValue("retained draft");
     emit("popup-connection", true);
     await flushPromises();
-    expect(wrapper.find(".inbox-recovery").text()).toContain(en.popup.inbox.updating);
+    expect(wrapper.find('.host-notice[data-kind="updating"]').text()).toContain(en.popup.inbox.updating);
     emit("popup-connection", false);
     await flushPromises();
-    expect(wrapper.find(".inbox-recovery").exists()).toBe(false);
+    expect(wrapper.find(".host-notice").exists()).toBe(false);
     expect(wrapper.find('[data-form-id="a"]').element).toBe(editor.element);
     expect((editor.element as HTMLTextAreaElement).value).toBe("retained draft");
   });

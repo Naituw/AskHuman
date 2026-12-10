@@ -8,6 +8,7 @@ import { useI18n } from "vue-i18n";
 import { pendingLocalePromise } from "../i18n";
 import PopupMember from "./popup/PopupMember.vue";
 import PopupRegions from "./popup/PopupRegions.vue";
+import PopupHostNotice, { type HostNoticeKind } from "./popup/PopupHostNotice.vue";
 import type { PopupMemberEntry } from "./popup/context";
 import InboxSidebar, { type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
@@ -97,6 +98,18 @@ const hostOutdated = ref(false);
 const outdatedDismissed = ref(false);
 const reloading = ref(false);
 const reloadBusy = ref(false);
+// What the window says about itself, if anything. One at a time, the most pressing first: an update or a reload in
+// progress outranks a newer build waiting, which outranks the reminder that the window was reopened.
+const hostNotice = computed<HostNoticeKind | null>(() => {
+  if (updating.value) return "updating";
+  if (reloading.value) return "reloading";
+  if (hostOutdated.value && !outdatedDismissed.value) return "outdated";
+  return recovered.value ? "recovered" : null;
+});
+function dismissHostNotice() {
+  if (hostNotice.value === "outdated") outdatedDismissed.value = true;
+  else if (hostNotice.value === "recovered") recovered.value = false;
+}
 const reloadedFromHandoff = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -2019,22 +2032,18 @@ onBeforeUnmount(() => {
     <div v-if="renderedSidebar" class="inbox-divider" role="separator" aria-orientation="vertical" :aria-label="t('popup.inbox.resize')" @pointerdown="beginResize"></div>
     <!-- Setup registers each member in this flush, before its popup_init can resolve. -->
     <PopupMember v-for="request in mounted" :key="request.origin?.kind === 'remote' ? request.requestId + '/' + request.origin.bodyState : request.requestId" :scope="scopeFor(request.requestId)" :register="registerMember" />
-    <main class="inbox-body" :inert="blocked || view === 'collapsed'">
+    <main class="inbox-body" :inert="blocked || view === 'collapsed'" :data-host-notice="hostNotice ?? undefined">
       <button v-if="layoutReview" class="inbox-layout-review" @click="toggleReviewSidebar">{{ renderedSidebar ? '隐藏 Sidebar' : '显示 Sidebar' }} · 几何测试</button>
-      <div v-if="updating" class="inbox-recovery" role="status">{{ t('popup.inbox.updating') }}</div>
-      <div v-else-if="reloading" class="inbox-recovery" role="status">{{ t('popup.inbox.reloading') }}</div>
-      <div v-else-if="hostOutdated && !outdatedDismissed" class="inbox-recovery inbox-outdated" role="status">
-        <span class="inbox-recovery-text">{{ t('popup.inbox.hostOutdated') }}</span>
-        <div class="inbox-recovery-actions">
-          <button type="button" class="inbox-reload-btn" :disabled="reloadBusy" @click="requestHostReload">{{ t('popup.inbox.reloadNow') }}</button>
-          <button type="button" class="inbox-dismiss-btn" :disabled="reloadBusy" @click="outdatedDismissed = true" :aria-label="t('popup.inbox.dismiss')">×</button>
-        </div>
-      </div>
-      <div v-else-if="recovered" class="inbox-recovery" role="alert">{{ t('popup.inbox.recovered') }}<button @click="recovered = false" :aria-label="t('popup.inbox.dismiss')">×</button></div>
+      <Transition name="host-notice">
+        <PopupHostNotice v-if="hostNotice" :kind="hostNotice" :busy="reloadBusy" @reload="requestHostReload" @dismiss="dismissHostNotice" />
+      </Transition>
       <div v-for="visit in visits" v-show="(visit.key === presentedVisit() && (!terminals.has(visit.representative) || motion?.fromVisit === visit.key || retainsBatchFrame(visit.key))) || (motion?.phase === 'prepare' && visit.key === motion.fromVisit)" :key="visit.key" class="inbox-request" :class="{ 'inbox-preparing': motion?.incomingVisit === visit.key && motion.phase === 'prepare' }" :data-answer-phase="panePhase(visit.key)" :data-inbox-request="visit.representative" :inert="visit.key !== presentedVisit()">
         <PopupRegions v-if="visit.members.length" :members="visit.members" :representative-id="visit.representative" :question-id="visit.questionId" :question-is-multi="visit.questionIsMulti" :answer-shown="answerShown(visit)" :preview-owner-id="previewOwnerOf(visit.key)" :visit-find="noteVisitFinds.get(visit.key)" />
       </div>
     </main>
+    <!-- While the page is disabled (a reload, a dialog, the window changing form) the body and the list are inert, and the drag regions
+         inside them with them. This strip is outside both, so the window can still be moved by its title strip (macOS only; CSS). -->
+    <div v-if="blocked" class="inbox-drag-shield" data-tauri-drag-region aria-hidden="true"></div>
     <!-- The small window's accent frame; it fades in once the window has gathered. -->
     <div class="mini-ring" aria-hidden="true"></div>
     <InboxArrivalNotice ref="arrivalNotice" :measure="measureArrival" @settled="arrivalSettled" />
@@ -2120,7 +2129,6 @@ onBeforeUnmount(() => {
 .inbox-native.inbox-frozen .inbox-body { right: auto; width: var(--inbox-body-width); }
 .inbox-native .inbox-close-backdrop { left: var(--inbox-visible-left); width: var(--inbox-visible-width); right: auto; }
 .inbox-native .inbox-notice, .inbox-native .inbox-error { left: calc(var(--inbox-canvas-left) + var(--inbox-main) / 2); }
-.inbox-native .inbox-recovery { width: var(--inbox-main); box-sizing: border-box; }
 .inbox-root {
   --ms: 0ms; --inbox-ease: cubic-bezier(.2, 0, 0, 1); --inbox-ease-in: cubic-bezier(.4, 0, 1, 1); --inbox-ease-out: cubic-bezier(0, 0, .2, 1);
   --inbox-lift: 16px; --inbox-win-radius: 16px;
@@ -2166,15 +2174,16 @@ onBeforeUnmount(() => {
 .inbox-request { flex: 1; min-height: 0; height: 100%; }
 .inbox-request.inbox-preparing { position: absolute; inset: 0; visibility: hidden; }
 .inbox-request .popup-shell, .inbox-request .popup-status { height: 100%; width: 100%; }
-.inbox-recovery { padding: 10px 14px; font-size: 12px; background: #ffe7a880; display: flex; align-items: center; gap: 12px; }
-.inbox-recovery button { margin-left: auto; background: transparent; border: none; color: inherit; cursor: pointer; }
-.inbox-outdated { background: color-mix(in srgb, var(--accent) 12%, transparent); border-bottom: var(--hairline, 1px) solid color-mix(in srgb, var(--accent) 22%, transparent); }
-.inbox-recovery-text { flex: 1; min-width: 0; }
-.inbox-recovery-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
-.inbox-recovery .inbox-reload-btn { margin-left: 0; padding: 3px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; background: var(--accent, #2685e8); color: #fff; }
-.inbox-recovery .inbox-reload-btn:disabled { opacity: .55; cursor: default; }
-.inbox-recovery .inbox-dismiss-btn { margin-left: 0; padding: 2px 6px; font-size: 14px; line-height: 1; opacity: .7; }
-.inbox-recovery .inbox-dismiss-btn:hover { opacity: 1; }
+/* The window's own notice (PopupHostNotice) takes the Agent session title's place in the title strip while it is up. */
+.inbox-body .session-strip { transition: opacity 160ms ease; }
+.inbox-body[data-host-notice] .session-strip { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .inbox-body .session-strip { transition: none; } }
+/* The title strip's grip while the page is disabled: the body and the list are inert then, and their drag regions with them. It spans the
+   window's visible width above everything, dialogs included, and only on macOS, where the strip is part of the web content; elsewhere the
+   native title bar moves the window. */
+.inbox-drag-shield { display: none; }
+.macos .inbox-drag-shield { display: block; position: absolute; z-index: 120; top: 0; left: 0; right: 0; height: 30px; }
+.macos .inbox-native .inbox-drag-shield { left: var(--inbox-visible-left); width: var(--inbox-visible-width); right: auto; }
 .inbox-notice, .inbox-error { position: absolute; z-index: 110; bottom: 30px; left: 50%; transform: translateX(-50%); padding: 10px 18px; border-radius: 12px; background: var(--surface-overlay, #fff); box-shadow: 0 4px 24px #0002; font-size: 13px; }
 /* A notice only informs: it must not catch clicks meant for the footer under it, nor wrap at half the window's width. */
 .inbox-notice { pointer-events: none; width: max-content; max-width: min(420px, 80%); }
