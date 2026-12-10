@@ -136,6 +136,7 @@ fn print_usage() {
   AskHuman dev ask --worktree <path> --resume <verification-id>
   AskHuman dev session <agent> [--worktree <path>] [--task <text>] [--prepare-only|--stdio]
   AskHuman --instance system dev target
+  AskHuman --instance isolated --home <directory> dev target
   AskHuman dev preset save <name> [--from-instance]
   AskHuman dev preset list
   AskHuman dev preset show <name>

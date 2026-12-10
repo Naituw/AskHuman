@@ -217,12 +217,15 @@ pub struct Target {
 enum Selection {
     System,
     Dev,
+    Isolated,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Prefix {
     selection: Option<Selection>,
     worktree: Option<PathBuf>,
+    /// The sandbox directory of `--instance isolated`.
+    home: Option<PathBuf>,
     argv: Vec<String>,
 }
 
@@ -230,6 +233,7 @@ fn parse_prefix(argv: &[String]) -> Result<Prefix, String> {
     let mut parsed = Prefix {
         selection: None,
         worktree: None,
+        home: None,
         argv: argv.first().cloned().into_iter().collect(),
     };
     let mut index = 1;
@@ -238,7 +242,7 @@ fn parse_prefix(argv: &[String]) -> Result<Prefix, String> {
             .split_once('=')
             .map_or((arg.as_str(), None), |(a, b)| (a, Some(b)));
         match name {
-            "--instance" | "--worktree" => {
+            "--instance" | "--worktree" | "--home" => {
                 let value = if let Some(value) = inline {
                     value
                 } else {
@@ -246,17 +250,32 @@ fn parse_prefix(argv: &[String]) -> Result<Prefix, String> {
                     argv.get(index)
                         .ok_or_else(|| format!("{name} requires a value"))?
                 };
-                if name == "--instance" {
-                    if parsed.selection.is_some() {
-                        return Err("--instance may only be specified once".into());
+                match name {
+                    "--instance" => {
+                        if parsed.selection.is_some() {
+                            return Err("--instance may only be specified once".into());
+                        }
+                        parsed.selection = Some(match value {
+                            "system" => Selection::System,
+                            "dev" => Selection::Dev,
+                            "isolated" => Selection::Isolated,
+                            _ => return Err("--instance must be system, dev or isolated".into()),
+                        });
                     }
-                    parsed.selection = Some(match value {
-                        "system" => Selection::System,
-                        "dev" => Selection::Dev,
-                        _ => return Err("--instance must be system or dev".into()),
-                    });
-                } else if parsed.worktree.replace(PathBuf::from(value)).is_some() {
-                    return Err("--worktree may only be specified once".into());
+                    "--worktree" => {
+                        if parsed.worktree.replace(PathBuf::from(value)).is_some() {
+                            return Err("--worktree may only be specified once".into());
+                        }
+                    }
+                    _ => {
+                        // An empty path would silently name the working directory.
+                        if value.is_empty() {
+                            return Err("--home requires a non-empty directory".into());
+                        }
+                        if parsed.home.replace(PathBuf::from(value)).is_some() {
+                            return Err("--home may only be specified once".into());
+                        }
+                    }
                 }
             }
             "--caller-agent" if inline.is_none() => {
@@ -277,6 +296,9 @@ fn parse_prefix(argv: &[String]) -> Result<Prefix, String> {
     }
     if parsed.worktree.is_some() && parsed.selection != Some(Selection::Dev) {
         return Err("--worktree requires --instance dev".into());
+    }
+    if parsed.home.is_some() != (parsed.selection == Some(Selection::Isolated)) {
+        return Err("--instance isolated and --home <directory> must be given together".into());
     }
     Ok(parsed)
 }
@@ -311,7 +333,7 @@ fn decode_target(raw: &str) -> Result<Target, String> {
         && (target.worktree.is_some()
             || target.home.file_name() != Some(std::ffi::OsStr::new(".askhuman")))
     {
-        return Err("inherited System home must name an account .askhuman directory; use ASKHUMAN_HOME for an explicit isolated path".into());
+        return Err("inherited System home must name an account .askhuman directory; use --instance isolated --home <directory> for an explicit isolated path".into());
     }
     if target.kind == TargetKind::System
         && target.fixture.as_ref().is_some_and(|fixture| {
@@ -391,18 +413,123 @@ pub fn dev_target(root: &Path) -> Result<Target, String> {
     })
 }
 
+/// `ASKHUMAN_HOME` never selects an instance on its own; it may only agree with the target the
+/// command line already selected. A variable that disagrees is almost always an `export` left in
+/// a persistent shell, which would otherwise carry every later command (an Agent's conversation
+/// with the human included) into a sandbox, so it fails here and says how to proceed.
 pub fn validate_home(target: &Target, external: Option<&Path>) -> Result<(), String> {
     if let Some(home) = external {
         if target.kind == TargetKind::System || !state::same_path(home, &target.home) {
-            return Err(format!(
-                "AskHuman target conflicts with ASKHUMAN_HOME={}; expected {} ({:?})",
-                home.display(),
-                target.home.display(),
-                target.kind
-            ));
+            return Err(home_conflict(target, home));
         }
     }
     Ok(())
+}
+
+fn home_conflict(target: &Target, external: &Path) -> String {
+    let selected = match target.kind {
+        TargetKind::System => "the System (everyday) instance",
+        TargetKind::Dev => "the Dev instance",
+        TargetKind::Isolated => "the isolated instance",
+    };
+    format!(
+        concat!(
+            "ASKHUMAN_HOME={external} is set, but this command selects {selected} at {home}, ",
+            "and ASKHUMAN_HOME does not select an instance by itself.",
+            "\n  - To use {selected}, remove the stale variable: ",
+            "`unset ASKHUMAN_HOME ASKHUMAN_NO_KEYCHAIN` ",
+            "(one command: `env -u ASKHUMAN_HOME -u ASKHUMAN_NO_KEYCHAIN AskHuman ...`; ",
+            "PowerShell: `Remove-Item Env:ASKHUMAN_HOME`).",
+            "\n  - To use the sandbox at {external}, select it explicitly: ",
+            "`AskHuman --instance isolated --home {external} ...`.",
+        ),
+        external = external.display(),
+        selected = selected,
+        home = target.home.display(),
+    )
+}
+
+/// Resolve links for the part of `path` that exists, and refuse an unresolved `..` in the rest, so
+/// that a directory that does not exist yet cannot alias existing data.
+fn resolve_for_comparison(path: &Path) -> Result<PathBuf, String> {
+    let ancestor = path
+        .ancestors()
+        .find(|ancestor| ancestor.exists())
+        .ok_or_else(|| format!("{} has no existing ancestor", path.display()))?;
+    let rest = path.strip_prefix(ancestor).map_err(|e| e.to_string())?;
+    if rest
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(format!(
+            "{} contains an unresolved parent traversal",
+            path.display()
+        ));
+    }
+    Ok(ancestor
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", ancestor.display()))?
+        .join(rest))
+}
+
+fn is_within(parent: &Path, child: &Path) -> bool {
+    let parent = crate::path_identity::key(&parent.to_string_lossy());
+    let child = crate::path_identity::key(&child.to_string_lossy());
+    let parent = parent.trim_end_matches('/');
+    child == parent
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The target of `--instance isolated --home <dir>`: a sandbox with its own daemon, socket,
+/// config and no keychain. It must never alias the System instance's data, or a "sandbox"
+/// command would run against the human's real instance. `system` is `None` when the account
+/// home cannot be resolved (a container whose uid has no account record): the sandbox is then
+/// the only instance that can run, and there is nothing to alias.
+fn isolated_target_with(
+    requested: &Path,
+    cwd: &Path,
+    binary: &Path,
+    system: Option<&Path>,
+) -> Result<Target, String> {
+    if executable_root(binary).is_some() {
+        return Err("a Dev program cannot run as an isolated sandbox; use --instance dev, or copy the program out of .askhuman-dev first".into());
+    }
+    // The typed path is the sandbox's identity (its launchd label is derived from it), so it is
+    // kept as typed apart from dropping `.` components and repeated separators.
+    let home: PathBuf = if requested.is_absolute() {
+        requested.components().collect()
+    } else {
+        cwd.join(requested).components().collect()
+    };
+    if let Some(system) = system {
+        let (sandbox, formal) = (
+            resolve_for_comparison(&home)?,
+            resolve_for_comparison(system)?,
+        );
+        if is_within(&formal, &sandbox) || is_within(&sandbox, &formal) {
+            return Err(format!(
+                "--home {} overlaps the System instance data ({}); an isolated sandbox needs its own directory",
+                home.display(),
+                system.display()
+            ));
+        }
+    }
+    Ok(Target {
+        version: 1,
+        kind: TargetKind::Isolated,
+        binary: binary.to_path_buf(),
+        home,
+        worktree: None,
+        reason: "explicit isolated entry".into(),
+        no_keychain: true,
+        fixture: None,
+    })
+}
+
+fn isolated_target(requested: &Path, cwd: &Path, binary: &Path) -> Result<Target, String> {
+    isolated_target_with(requested, cwd, binary, state::system_home().ok().as_deref())
 }
 
 fn validate_fixture_target(target: &Target) -> Result<(), String> {
@@ -553,41 +680,40 @@ pub fn diagnostic() -> Result<Target, String> {
     }
     let current = crate::executable::launch_path().map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    if let Some(root) = executable_root(&current) {
-        return dev_target(&root);
-    }
-    if let Some(home) =
-        std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV).filter(|v| !v.is_empty())
-    {
-        let home = PathBuf::from(home);
-        return contextualize(Target {
+    let target = if let Some(root) = executable_root(&current) {
+        dev_target(&root)?
+    } else if let Some(root) = crate::dev_instance::find_dev_root(&cwd) {
+        dev_target(&root)?
+    } else {
+        contextualize(Target {
             version: 1,
-            kind: TargetKind::Isolated,
+            kind: TargetKind::System,
             binary: current,
-            home: if home.is_absolute() {
-                home
-            } else {
-                cwd.join(home)
-            },
+            home: state::system_home()?,
             worktree: None,
-            reason: "explicit ASKHUMAN_HOME".into(),
-            no_keychain: true,
+            reason: "everyday system entry".into(),
+            no_keychain: false,
             fixture: None,
-        });
-    }
-    if let Some(root) = crate::dev_instance::find_dev_root(&cwd) {
-        return dev_target(&root);
-    }
-    contextualize(Target {
-        version: 1,
-        kind: TargetKind::System,
-        binary: current,
-        home: state::system_home()?,
-        worktree: None,
-        reason: "everyday system entry".into(),
-        no_keychain: false,
-        fixture: None,
-    })
+        })?
+    };
+    // Report the conflict the entry itself would refuse, not a target no command would reach.
+    validate_home(&target, external_home(&cwd).as_deref())?;
+    Ok(target)
+}
+
+/// The `ASKHUMAN_HOME` the caller's environment carries. It is only ever checked against the
+/// target the command line selected; it never selects one.
+fn external_home(cwd: &Path) -> Option<PathBuf> {
+    std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                cwd.join(path)
+            }
+        })
 }
 
 fn reexec(target: &Target, argv: &[String]) -> Result<(), String> {
@@ -732,10 +858,7 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
     }
     let current = crate::executable::launch_path().map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let home = std::env::var_os(crate::dev_instance::ASKHUMAN_HOME_ENV)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .map(|p| if p.is_absolute() { p } else { cwd.join(p) });
+    let home = external_home(&cwd);
     if parsed.selection.is_none() {
         if let Some(target) = previous {
             validate_helper_directory(&parsed.argv, &target)?;
@@ -781,15 +904,9 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                 } else {
                     contextualize(Target {
                         version: 1,
-                        kind: if home.is_some() {
-                            TargetKind::Isolated
-                        } else {
-                            TargetKind::System
-                        },
+                        kind: TargetKind::System,
                         binary: current,
-                        home: home
-                            .clone()
-                            .unwrap_or(crate::paths::system_account_home()?.join(".askhuman")),
+                        home: crate::paths::system_account_home()?.join(".askhuman"),
                         worktree: None,
                         reason: "fixture Dev management bootstrap".into(),
                         no_keychain: true,
@@ -828,19 +945,14 @@ pub fn prepare(mut argv: Vec<String>) -> Result<Vec<String>, String> {
                 .is_ok_and(|v| !v.is_empty() && v != "0"),
             fixture: None,
         }
+    } else if parsed.selection == Some(Selection::Isolated) {
+        let requested = parsed
+            .home
+            .as_deref()
+            .ok_or("--instance isolated requires --home <directory>")?;
+        isolated_target(requested, &cwd, &current)?
     } else if let Some(root) = executable_root(&current) {
         dev_target(&root)?
-    } else if let Some(home) = home.clone() {
-        Target {
-            version: 1,
-            kind: TargetKind::Isolated,
-            binary: current.clone(),
-            home,
-            worktree: None,
-            reason: "explicit ASKHUMAN_HOME".into(),
-            no_keychain: true,
-            fixture: None,
-        }
     } else {
         {
             if let Some(root) = crate::dev_instance::find_dev_root(&cwd).filter(|_| {
@@ -1011,9 +1123,141 @@ mod tests {
             argv(&["AskHuman", "--instance", "invalid"]),
             argv(&["AskHuman", "--instance", "dev", "--instance", "system"]),
             argv(&["AskHuman", "--worktree", "/work"]),
+            // A sandbox is named by `--instance isolated` and `--home` together, nothing else.
+            argv(&["AskHuman", "--instance", "isolated"]),
+            argv(&["AskHuman", "--home", "/sandbox"]),
+            argv(&["AskHuman", "--instance", "system", "--home", "/sandbox"]),
+            argv(&["AskHuman", "--instance", "dev", "--home", "/sandbox"]),
+            argv(&["AskHuman", "--instance", "isolated", "--home", ""]),
+            argv(&[
+                "AskHuman",
+                "--instance",
+                "isolated",
+                "--home",
+                "/a",
+                "--home",
+                "/b",
+            ]),
         ] {
             assert!(parse_prefix(&input).is_err(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn an_isolated_sandbox_is_named_on_the_command_line_in_any_order() {
+        for input in [
+            argv(&[
+                "AskHuman",
+                "--instance",
+                "isolated",
+                "--home",
+                "/tmp/sandbox",
+                "Question",
+            ]),
+            argv(&[
+                "AskHuman",
+                "--home=/tmp/sandbox",
+                "--instance=isolated",
+                "Question",
+            ]),
+        ] {
+            let parsed = parse_prefix(&input).unwrap();
+            assert_eq!(parsed.selection, Some(Selection::Isolated));
+            assert_eq!(parsed.home, Some(PathBuf::from("/tmp/sandbox")));
+            assert_eq!(parsed.argv, argv(&["AskHuman", "Question"]));
+        }
+    }
+
+    #[test]
+    fn a_stale_home_fails_with_the_way_out_and_never_selects_an_instance() {
+        let system = Target {
+            version: 1,
+            kind: TargetKind::System,
+            binary: PathBuf::from("/bin/AskHuman"),
+            home: PathBuf::from("/home/user/.askhuman"),
+            worktree: None,
+            reason: String::new(),
+            no_keychain: false,
+            fixture: None,
+        };
+        let stale = Path::new("/tmp/sandbox");
+        let message = validate_home(&system, Some(stale)).unwrap_err();
+        assert!(message.contains("ASKHUMAN_HOME=/tmp/sandbox"), "{message}");
+        assert!(message.contains("unset ASKHUMAN_HOME"), "{message}");
+        assert!(
+            message.contains("--instance isolated --home /tmp/sandbox"),
+            "{message}"
+        );
+        // A sandbox accepts the variable only when it names that same directory.
+        let sandbox = Target {
+            kind: TargetKind::Isolated,
+            home: stale.to_path_buf(),
+            ..system.clone()
+        };
+        assert!(validate_home(&sandbox, Some(stale)).is_ok());
+        assert!(validate_home(&sandbox, Some(Path::new("/tmp/other"))).is_err());
+        assert!(validate_home(&sandbox, None).is_ok());
+        assert!(validate_home(&system, None).is_ok());
+    }
+
+    #[test]
+    fn containment_compares_whole_path_components() {
+        assert!(is_within(Path::new("/a/b"), Path::new("/a/b")));
+        assert!(is_within(Path::new("/a/b"), Path::new("/a/b/c")));
+        assert!(!is_within(Path::new("/a/b"), Path::new("/a/bc")));
+        assert!(is_within(Path::new("/"), Path::new("/a")));
+    }
+
+    #[test]
+    fn an_isolated_sandbox_is_its_own_directory_and_never_the_system_data() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let system = root.join("account/.askhuman");
+        std::fs::create_dir_all(&system).unwrap();
+        let binary = PathBuf::from("/opt/askhuman/AskHuman");
+        let build = |home: &Path| isolated_target_with(home, &root, &binary, Some(&system));
+
+        // A relative path is taken from the caller's directory, and the sandbox may be new.
+        let target = build(Path::new("sandboxes/one")).unwrap();
+        assert_eq!(target.kind, TargetKind::Isolated);
+        assert_eq!(target.home, root.join("sandboxes/one"));
+        assert_eq!(
+            build(Path::new("./sandboxes//one/")).unwrap().home,
+            target.home
+        );
+        assert!(target.no_keychain && target.worktree.is_none() && target.fixture.is_none());
+        assert!(build(&root.join("account/other")).is_ok());
+
+        for overlapping in [
+            system.clone(),
+            system.join("state"),
+            root.join("account"),
+            root.clone(),
+        ] {
+            let error = build(&overlapping).unwrap_err();
+            assert!(
+                error.contains("overlaps the System instance data"),
+                "{overlapping:?}: {error}"
+            );
+        }
+        // `..` cannot name the System data through a directory that does not exist yet.
+        let error = build(&root.join("missing/../account/.askhuman")).unwrap_err();
+        assert!(error.contains("parent traversal"), "{error}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&system, root.join("alias")).unwrap();
+            let error = build(&root.join("alias/inside")).unwrap_err();
+            assert!(error.contains("overlaps"), "{error}");
+        }
+        // Without a resolvable account there is nothing to alias.
+        assert!(isolated_target_with(&system, &root, &binary, None).is_ok());
+        // A Dev program is never a sandbox.
+        let dev = root.join(format!(
+            "tree/{}/bin/AskHuman",
+            crate::dev_instance::DEV_DIR
+        ));
+        let error = isolated_target_with(Path::new("x"), &root, &dev, Some(&system)).unwrap_err();
+        assert!(error.contains("Dev program"), "{error}");
     }
 
     #[test]

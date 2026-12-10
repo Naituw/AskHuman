@@ -16,7 +16,9 @@ const binary = path.join(root, 'AskHuman'), home = path.join(root, 'user'), ah =
 fs.mkdirSync(home); fs.mkdirSync(ah); fs.copyFileSync(source, binary); fs.chmodSync(binary, 0o700);
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
-Object.assign(env, { HOME: home, ASKHUMAN_HOME: ah, ASKHUMAN_NO_KEYCHAIN: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') });
+Object.assign(env, { HOME: home, ASKHUMAN_NO_KEYCHAIN: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') });
+// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+const sandbox = ['--instance', 'isolated', '--home', ah];
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, name) {
@@ -60,7 +62,7 @@ let daemon, permissionFixture, legacyFixture;
 const callers = [];
 function start(extra = {}) {
   const log = fs.openSync(path.join(root, 'daemon.log'), 'a');
-  daemon = spawn(binary, ['daemon', 'run'], { env: { ...env, ...extra }, cwd: root, stdio: ['ignore', log, log] });
+  daemon = spawn(binary, [...sandbox, 'daemon', 'run'], { env: { ...env, ...extra }, cwd: root, stdio: ['ignore', log, log] });
   fs.closeSync(log); return daemon;
 }
 function replace() {
@@ -70,7 +72,7 @@ function replace() {
   fs.renameSync(next, binary);
 }
 function ask(text = 'private update fixture') {
-  const child = spawn(binary, ['-q', text, '-o', 'ok'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(binary, [...sandbox, '-q', text, '-o', 'ok'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   callers.push(child);
   let stdout = '', stderr = '';
   child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);

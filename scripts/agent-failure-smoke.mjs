@@ -16,7 +16,9 @@ const home = path.join(temp,"user"), ah = path.join(temp,"ah"), binary = path.jo
 fs.mkdirSync(home); fs.mkdirSync(ah); fs.copyFileSync(original,binary); fs.chmodSync(binary,0o700);
 const env = {...process.env};
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
-Object.assign(env,{HOME:home,ASKHUMAN_HOME:ah,ASKHUMAN_NO_KEYCHAIN:"1",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:path.join(temp,"gitconfig")});
+Object.assign(env,{HOME:home,ASKHUMAN_NO_KEYCHAIN:"1",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:path.join(temp,"gitconfig")});
+// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+const sandbox=["--instance","isolated","--home",ah];
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL,"");
 let daemon, reply = true, update = 0, message = 0;
 const updates = [], cards = [], messages = [];
@@ -38,7 +40,7 @@ const api = http.createServer(async (request,response) => {
 });
 await new Promise(resolve=>api.listen(0,"127.0.0.1",resolve));
 function run(args,input) {
-  const result=spawnSync(binary,args,{cwd:temp,env,input,encoding:"utf8",timeout:20000});
+  const result=spawnSync(binary,[...sandbox,...args],{cwd:temp,env,input,encoding:"utf8",timeout:20000});
   assert.equal(result.status,0,`${args.join(" ")}: ${result.stderr}`);return result.stdout;
 }
 async function until(fn) {
@@ -68,7 +70,7 @@ try {
   const installed=fs.readFileSync(path.join(home,".claude/settings.json"),"utf8");
   assert.match(installed,/__failure-hook/);assert.doesNotMatch(installed,/__agent-hook/);
   const log=fs.openSync(path.join(temp,"daemon.log"),"a");
-  daemon=spawn(binary,["daemon","run"],{cwd:temp,env,stdio:["ignore",log,log]});fs.closeSync(log);
+  daemon=spawn(binary,[...sandbox,"daemon","run"],{cwd:temp,env,stdio:["ignore",log,log]});fs.closeSync(log);
   await until(status);
   const session=randomUUID();
   hook(session,"SessionStart");hook(session,"UserPromptSubmit");

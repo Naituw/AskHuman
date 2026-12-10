@@ -128,7 +128,7 @@ final class SessionHistoryE2ETests: E2ECase {
         var env = mac.env
         env["CLAUDECODE"] = "1"
         env["CLAUDE_CODE_SESSION_ID"] = session
-        let ask = Cmd(mac.environment.askHumanBinary, ["Which one?", "-o", "Yes", "-o", "No"], env: env, cwd: mac.home)
+        let ask = Cmd(mac.environment.askHumanBinary, mac.selector + ["Which one?", "-o", "Yes", "-o", "No"], env: env, cwd: mac.home)
         try ask.start()
         defer { ask.terminate() }
 

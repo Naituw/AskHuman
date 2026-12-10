@@ -8,7 +8,7 @@ import XCTest
 /// over the internet. Every other E2E test runs against the real broker too when `AH_E2E_REAL_FROM`
 /// is set; these are skipped without it.
 ///
-///   AH_E2E_BIN=<installed AskHuman> AH_E2E_REAL_FROM=<ASKHUMAN_HOME of a configured Mac> \
+///   AH_E2E_BIN=<installed AskHuman> AH_E2E_REAL_FROM=<system, or the directory of a configured sandbox> \
 ///   AH_E2E_BUNDLE_ID=<the app's bundle id> swift test --filter RealServicesTests
 ///
 /// The throwaway Macs take over the broker and relay settings of the configured Mac, so the checks

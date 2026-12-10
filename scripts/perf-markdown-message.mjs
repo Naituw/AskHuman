@@ -117,15 +117,21 @@ function startCaffeinate() {
   }
 }
 
+// An instance of its own (launchd label, login items, hook files); HOME alone is not enough, and
+// ASKHUMAN_HOME never selects an instance.
+function sandboxArgs(home) {
+  return ["--instance", "isolated", "--home", join(home, ".askhuman")];
+}
+
 function childEnv(home) {
-  return {
+  const env = {
     ...process.env,
     HOME: home,
-    // An instance of its own (launchd label, login items, hook files); HOME alone is not enough.
-    ASKHUMAN_HOME: join(home, ".askhuman"),
     ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_ENV_SOURCE_NAME: "Markdown Perf",
   };
+  delete env.ASKHUMAN_HOME;
+  return env;
 }
 
 function writePopupOnlyConfig(home) {
@@ -150,7 +156,7 @@ function writePopupOnlyConfig(home) {
 }
 
 function stopDaemon(bin, home) {
-  spawnSync(bin, ["daemon", "stop", "--force"], {
+  spawnSync(bin, [...sandboxArgs(home), "daemon", "stop", "--force"], {
     stdio: "ignore",
     env: childEnv(home),
   });
@@ -162,6 +168,7 @@ function runAskHuman(bin, home, sampleText) {
     const child = spawn(
       bin,
       [
+        ...sandboxArgs(home),
         "--stdin",
         "-q",
         "Markdown 渲染性能观察完成了吗？",

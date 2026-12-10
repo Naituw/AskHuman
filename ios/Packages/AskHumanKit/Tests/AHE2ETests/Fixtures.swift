@@ -3,26 +3,29 @@ import XCTest
 
 /// Where the real Mac binary and the broker live; the tests skip themselves without them.
 ///
-/// Two modes: the local broker (`AH_E2E_BROKER_DIR`), or the real services (`AH_E2E_REAL_FROM`, the
-/// config directory of an already configured Mac whose broker and relay the throwaway Macs take over).
+/// Two modes: the local broker (`AH_E2E_BROKER_DIR`), or the real services (`AH_E2E_REAL_FROM`: `system`, or the
+/// config directory of an already configured sandbox, whose broker and relay the throwaway Macs take over).
 struct E2EEnvironment {
     var askHumanBinary: String
     /// The local broker's directory; `nil` when the run uses the real services.
     var brokerDirectory: URL?
     var node: String
-    /// `ASKHUMAN_HOME` of the configured Mac to borrow the broker and relay settings from.
-    var realServicesHome: URL?
+    /// The configured Mac to borrow the broker and relay settings from.
+    var realServices: ConfiguredMac?
     /// The bundle id the phone registers its push token under. The real relay only accepts the app's own.
     var phoneBundleId: String
 
-    var usesRealServices: Bool { realServicesHome != nil }
+    var usesRealServices: Bool { realServices != nil }
 
     static func current() throws -> E2EEnvironment {
         let env = ProcessInfo.processInfo.environment
         guard let bin = env["AH_E2E_BIN"], !bin.isEmpty else {
             throw XCTSkip("AH_E2E_BIN is not set (path of the installed AskHuman binary)")
         }
-        let real = env["AH_E2E_REAL_FROM"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let real = env["AH_E2E_REAL_FROM"].flatMap { value -> ConfiguredMac? in
+            if value.isEmpty { return nil }
+            return value == "system" ? .system : .sandbox(URL(fileURLWithPath: value))
+        }
         let local = env["AH_E2E_BROKER_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         guard real != nil || local != nil else {
             throw XCTSkip("AH_E2E_BROKER_DIR (ios/Tools/local-broker, after npm install) or AH_E2E_REAL_FROM is not set")
@@ -31,9 +34,24 @@ struct E2EEnvironment {
             askHumanBinary: bin,
             brokerDirectory: real == nil ? local : nil,
             node: env["AH_E2E_NODE"] ?? "/opt/homebrew/bin/node",
-            realServicesHome: real,
+            realServices: real,
             phoneBundleId: env["AH_E2E_BUNDLE_ID"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.example.e2e"
         )
+    }
+}
+
+/// The configured Mac whose broker and relay settings a run borrows: the account's own (System) instance, or the
+/// directory of a sandbox.
+enum ConfiguredMac {
+    case system
+    case sandbox(URL)
+
+    /// The command-line prefix that names it. An instance is never chosen by an environment variable.
+    var selector: [String] {
+        switch self {
+        case .system: return ["--instance", "system"]
+        case .sandbox(let home): return ["--instance", "isolated", "--home", home.path]
+        }
     }
 }
 
@@ -63,14 +81,14 @@ final class RealBroker: E2EBroker, @unchecked Sendable {
     private let connection: String
 
     init(environment: E2EEnvironment) async throws {
-        guard let home = environment.realServicesHome else { throw E2EError("no configured Mac to take the services from") }
+        guard let configured = environment.realServices else { throw E2EError("no configured Mac to take the services from") }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ah-e2e-export-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let exported = try await run(
-            environment.askHumanBinary, ["channel", "ios", "export"],
+            environment.askHumanBinary, configured.selector + ["channel", "ios", "export"],
             env: [
-                "ASKHUMAN_HOME": home.path, "HOME": scratch.path, "LANG": "en_US.UTF-8",
+                "HOME": scratch.path, "LANG": "en_US.UTF-8",
                 "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
             ],
             cwd: scratch
@@ -147,15 +165,19 @@ final class LocalBroker: E2EBroker, @unchecked Sendable {
 /// A throwaway Mac: its own config directory (so its own daemon, socket and config), no keychain,
 /// popup off.
 ///
-/// The instance MUST be isolated through `ASKHUMAN_HOME`, not through `HOME` alone. On macOS the
-/// daemon is started through a launchd job whose label is global unless `ASKHUMAN_HOME` is set (a
+/// The instance MUST be an isolated sandbox (`--instance isolated --home`), not a `HOME` alone. On macOS the
+/// daemon is started through a launchd job whose label is global unless the instance has a home of its own (a
 /// Dev Instance gets its own label); a HOME-only sandbox therefore boots out the user's real daemon
-/// and any in-flight request with it.
+/// and any in-flight request with it. Every command line carries the selector: an environment variable
+/// (`ASKHUMAN_HOME`) never selects an instance. A process tree that is not started by this class (a real Agent
+/// whose hooks and MCP servers run on their own) inherits `targetEnvironment()` instead.
 final class MacInstance: @unchecked Sendable {
     let home: URL
     let configDir: URL
     let environment: E2EEnvironment
     let env: [String: String]
+    /// The command-line prefix that selects this sandbox.
+    let selector: [String]
     private var children: [Cmd] = []
 
     init(environment: E2EEnvironment, broker: E2EBroker, macName: String = "E2E Mac") async throws {
@@ -163,14 +185,14 @@ final class MacInstance: @unchecked Sendable {
         home = FileManager.default.temporaryDirectory.appendingPathComponent("ah-e2e-\(UUID().uuidString.prefix(8))")
         configDir = home.appendingPathComponent("home")
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        selector = ["--instance", "isolated", "--home", configDir.path]
         env = [
             "HOME": home.path,
-            "ASKHUMAN_HOME": configDir.path,
             "ASKHUMAN_NO_KEYCHAIN": "1",
             "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
             "LANG": "en_US.UTF-8",
         ]
-        precondition(env["ASKHUMAN_HOME"]?.hasPrefix(FileManager.default.temporaryDirectory.path) == true)
+        precondition(configDir.path.hasPrefix(FileManager.default.temporaryDirectory.path))
         // The popup stays closed so that requests go to the phone only.
         //
         // The language is pinned in the config because `LANG` above does not do it: on macOS the CLI and
@@ -188,7 +210,7 @@ final class MacInstance: @unchecked Sendable {
         try JSONSerialization.data(withJSONObject: seed).write(to: configDir.appendingPathComponent("config.json"))
         let set = try await run(
             environment.askHumanBinary,
-            ["channel", "set", "ios", "--enable"] + settings.arguments + ["--mac-name", macName],
+            selector + ["channel", "set", "ios", "--enable"] + settings.arguments + ["--mac-name", macName],
             env: env, cwd: home, stdin: settings.stdin
         )
         guard set.status == 0 else { throw E2EError("channel set ios failed: \(set.stderr) \(set.stdout)") }
@@ -198,7 +220,7 @@ final class MacInstance: @unchecked Sendable {
     /// Runs `AskHuman` with `args` in `cwd` (the instance's home by default).
     @discardableResult
     func cli(_ args: [String], stdin: String? = nil, cwd: URL? = nil, timeout: TimeInterval = 60) async throws -> CmdResult {
-        try await run(environment.askHumanBinary, args, env: env, cwd: cwd ?? home, stdin: stdin, timeout: timeout)
+        try await run(environment.askHumanBinary, selector + args, env: env, cwd: cwd ?? home, stdin: stdin, timeout: timeout)
     }
 
     func json(_ args: [String]) async throws -> [String: Any] {
@@ -219,6 +241,15 @@ final class MacInstance: @unchecked Sendable {
 
     func status() async throws -> [String: Any] { try await json(["channel", "ios", "status", "--json"]) }
 
+    /// What keeps a process tree this class does not start in this sandbox: a real Agent spawns its own hooks and MCP
+    /// servers, which cannot carry the selector on a command line. The resolved target (one line, so it also fits a TOML
+    /// string) is what the selector resolves to, and every `AskHuman` below the Agent inherits it.
+    func targetEnvironment() async throws -> [String: String] {
+        let target = try await json(["dev", "target"])
+        let line = try JSONSerialization.data(withJSONObject: target, options: [.sortedKeys])
+        return ["ASKHUMAN_RESOLVED_TARGET_V1": String(decoding: line, as: UTF8.self), "ASKHUMAN_NO_KEYCHAIN": "1"]
+    }
+
     func waitForBroker() async throws {
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
@@ -230,7 +261,7 @@ final class MacInstance: @unchecked Sendable {
 
     /// Starts a pairing and returns the pairing code the phone takes in.
     func startPairing() async throws -> String {
-        let cmd = Cmd(environment.askHumanBinary, ["channel", "ios", "pair"], env: env, cwd: home)
+        let cmd = Cmd(environment.askHumanBinary, selector + ["channel", "ios", "pair"], env: env, cwd: home)
         try cmd.start()
         children.append(cmd)
         guard let line = await cmd.waitForLine(timeout: 30, { $0.hasPrefix("ahpair1.") }) else {
@@ -242,7 +273,7 @@ final class MacInstance: @unchecked Sendable {
     /// Starts `AskHuman` with the given arguments and returns the running process. It runs in `cwd` (the
     /// instance's home by default), and a request names the git root of that directory as its project.
     func ask(_ args: [String], stdin: String? = nil, cwd: URL? = nil) throws -> Cmd {
-        let cmd = Cmd(environment.askHumanBinary, args, env: env, cwd: cwd ?? home, stdin: stdin)
+        let cmd = Cmd(environment.askHumanBinary, selector + args, env: env, cwd: cwd ?? home, stdin: stdin)
         try cmd.start()
         children.append(cmd)
         return cmd
@@ -252,9 +283,11 @@ final class MacInstance: @unchecked Sendable {
     /// output of `channel` commands is left out: `ios pair` prints the pairing code (and a QR code of it).
     func report() -> String {
         children.map { child in
-            let args = (child.process.arguments ?? []).prefix(3).joined(separator: " ")
+            // The sandbox selector is the same for every child: leave it out.
+            let own = Array((child.process.arguments ?? []).dropFirst(selector.count))
+            let args = own.prefix(3).joined(separator: " ")
             let state = child.isRunning ? "running" : "exit \(child.process.terminationStatus)"
-            if child.process.arguments?.first == "channel" { return "child [\(args)] \(state)" }
+            if own.first == "channel" { return "child [\(args)] \(state)" }
             return "child [\(args)] \(state) stdout=\(child.stdout.prefix(400)) stderr=\(child.stderr.suffix(400))"
         }.joined(separator: "\n")
     }

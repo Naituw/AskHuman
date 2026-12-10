@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Comprehensive Two-Daemon + local-broker + Mock Push Relay end-to-end verification for Mac Multiplex (P7 Case 14).
-// Spawns two completely isolated AskHuman daemons (Mac A & Mac B) with isolated HOME / ASKHUMAN_HOME
-// and ASKHUMAN_NO_KEYCHAIN=1 against ios/Tools/local-broker, verifying:
+// Spawns two completely isolated AskHuman daemons (Mac A & Mac B) with isolated HOME and an
+// `--instance isolated --home` sandbox each, and ASKHUMAN_NO_KEYCHAIN=1 against ios/Tools/local-broker, verifying:
 //   1. Zero-phone bootstrap & async invite -> stdin join -> matching 6-digit SAS -> approve -> mutual online sync
 //   2. Live TraySubscribe on Mac B (mac_peers online, rename, pause/resume, per-Mac Away, bulk AllOnline Away)
 //   3. Live Claude session on Mac A -> ConsoleSubscribeV7 on Mac B
@@ -57,20 +57,24 @@ async function waitFor(label, fn, timeoutMs = 18_000, intervalMs = 200) {
   throw new Error(`Timed out waiting for ${label}${lastErr ? `: ${lastErr}` : ""}`);
 }
 
+// Each Mac is an instance named on the command line; ASKHUMAN_HOME never selects one.
+function sandboxArgs(askhumanHome) {
+  return ["--instance", "isolated", "--home", askhumanHome];
+}
+
 function envFor(homeRoot, askhumanHome) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) {
     if (k.startsWith("ASKHUMAN_")) delete env[k];
   }
   env.HOME = homeRoot;
-  env.ASKHUMAN_HOME = askhumanHome;
   env.ASKHUMAN_NO_KEYCHAIN = "1";
   env.PATH = `${path.join(homeRoot, ".local", "bin")}:${env.PATH || "/usr/bin:/bin"}`;
   return env;
 }
 
 function runCli(homeRoot, askhumanHome, args, { input = undefined, cwd = askhumanHome } = {}) {
-  const res = spawnSync(bin, args, {
+  const res = spawnSync(bin, [...sandboxArgs(askhumanHome), ...args], {
     cwd,
     env: envFor(homeRoot, askhumanHome),
     input,
@@ -756,6 +760,7 @@ async function main() {
     const ask1 = spawn(
       bin,
       [
+        ...sandboxArgs(askHomeA),
         "Remote acceptance check with attachments",
         "-f",
         samplePng,
@@ -800,7 +805,7 @@ async function main() {
     await sleep(500);
     const ask2 = spawn(
       bin,
-      ["Paused Mac fallback push test", "-q", "Should push iPhone now?", "-o", "Yes"],
+      [...sandboxArgs(askHomeA), "Paused Mac fallback push test", "-q", "Should push iPhone now?", "-o", "Yes"],
       { cwd: fs.realpathSync(projectA), env: envFor(homeRootA, askHomeA), stdio: "pipe" },
     );
     spawnedAsks.push(ask2);
@@ -852,7 +857,7 @@ async function main() {
       [homeRootB, askHomeB],
     ]) {
       try {
-        spawnSync(bin, ["daemon", "stop", "--force"], { env: envFor(homeRoot, askHome), timeout: 5_000 });
+        spawnSync(bin, [...sandboxArgs(askHome), "daemon", "stop", "--force"], { env: envFor(homeRoot, askHome), timeout: 5_000 });
       } catch {}
     }
     broker.kill("SIGTERM");

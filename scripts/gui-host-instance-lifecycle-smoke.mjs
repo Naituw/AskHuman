@@ -3,7 +3,7 @@
 //
 //   node scripts/gui-host-instance-lifecycle-smoke.mjs [candidate-binary]
 //
-// Runs private real daemons with a private ASKHUMAN_HOME and a private copy of the binary, and
+// Runs private real daemons in an `--instance isolated --home` sandbox with a private copy of the binary, and
 // leaves `menuBarIcon` at its default (`always`): the setting that used to leave a resident Host
 // behind after `daemon stop` and to re-exec it on every binary replacement. No model, bot or
 // window is involved, but a daemon only spawns a GUI Host in a graphical session, so without one
@@ -32,7 +32,9 @@ fs.mkdirSync(account); fs.mkdirSync(ah);
 for (const target of [binary, cli]) { fs.copyFileSync(candidate, target, fs.constants.COPYFILE_FICLONE); fs.chmodSync(target, 0o700); }
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
-Object.assign(env, { HOME: account, ASKHUMAN_HOME: ah, ASKHUMAN_NO_KEYCHAIN: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig") });
+Object.assign(env, { HOME: account, ASKHUMAN_NO_KEYCHAIN: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig") });
+// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+const sandbox = ["--instance", "isolated", "--home", ah];
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
 // `menuBarIcon` is deliberately absent so that this fresh isolated home gets the default `always`.
 fs.writeFileSync(path.join(ah, "config.json"), JSON.stringify({ general: { popupPrewarm: false }, channels: { autoActivation: false, popup: { enabled: false } } }));
@@ -52,13 +54,13 @@ function hostPids() {
 let daemon;
 function startDaemon() {
   const log = fs.openSync(path.join(root, "daemon.log"), "a");
-  daemon = spawn(binary, ["daemon", "run"], { cwd: root, env, stdio: ["ignore", log, log] });
+  daemon = spawn(binary, [...sandbox, "daemon", "run"], { cwd: root, env, stdio: ["ignore", log, log] });
   fs.closeSync(log);
 }
 // The stop command comes from the untouched copy, whose fingerprint matches the running daemon,
 // so it can never be mistaken for a client of a newer build.
 function stopDaemon() {
-  spawnSync(cli, ["daemon", "stop"], { cwd: root, env, encoding: "utf8", timeout: 20000 });
+  spawnSync(cli, [...sandbox, "daemon", "stop"], { cwd: root, env, encoding: "utf8", timeout: 20000 });
 }
 let revision = 0;
 function replaceBinary() {

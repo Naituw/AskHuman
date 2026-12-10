@@ -40,10 +40,12 @@ fs.writeFileSync(logFile, '2026-11-03 05:00:00.000 [info] {"message":"unrelated"
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
 Object.assign(env, {
-  HOME: home, ASKHUMAN_HOME: ah, ASKHUMAN_NO_KEYCHAIN: "1", ASKHUMAN_CURSOR_LOG_ROOT: logs,
+  HOME: home, ASKHUMAN_NO_KEYCHAIN: "1", ASKHUMAN_CURSOR_LOG_ROOT: logs,
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(temp, "gitconfig"),
 });
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+const sandbox = ["--instance", "isolated", "--home", ah];
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let daemon, update = 0, message = 0;
@@ -66,7 +68,7 @@ await new Promise(resolve => api.listen(0, "127.0.0.1", resolve));
 // Never block this process while the daemon runs: it keeps calling the loopback transport above.
 function run(args, input, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { cwd: temp, env: options.env ?? env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(binary, [...sandbox, ...args], { cwd: temp, env: options.env ?? env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`${args.join(" ")}: timed out`)); }, 30000);
     child.stdout.on("data", chunk => { stdout += chunk; });
@@ -113,7 +115,7 @@ const saved = () => JSON.parse(fs.readFileSync(cardsFile, "utf8")).cards;
 const answer = card => updates.push(callback(card.id, card.ack), callback(card.id, "submit"));
 function spawnDaemon() {
   const log = fs.openSync(path.join(temp, "daemon.log"), "a");
-  const child = spawn(binary, ["daemon", "run"], { cwd: temp, env, stdio: ["ignore", log, log] });
+  const child = spawn(binary, [...sandbox, "daemon", "run"], { cwd: temp, env, stdio: ["ignore", log, log] });
   fs.closeSync(log); return child;
 }
 const exited = child => new Promise(resolve => { if (child.exitCode !== null) resolve(child.exitCode); else child.once("exit", resolve); });
@@ -219,7 +221,7 @@ try {
   await startSession(asker); await startTurn(asker, askerTurn);
   await working(asker);
   const asked = cards.length;
-  const question = spawn(binary, ["-q", "Pick one", "-o", "A", "-o", "B"], {
+  const question = spawn(binary, [...sandbox, "-q", "Pick one", "-o", "A", "-o", "B"], {
     cwd: temp, env: { ...env, CURSOR_AGENT: "1", CURSOR_CONVERSATION_ID: asker }, stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";

@@ -77,7 +77,20 @@ try {
     assert.equal(target.home, path.join(tree.root, '.askhuman-dev/home'));
   }
   assert.equal(json(['dev', 'target'], b.root).kind, 'system');
-  run(['--instance', 'system', 'dev', 'target'], a.root, { ASKHUMAN_HOME: path.join(a.root, '.askhuman-dev/home') }, false);
+  // ASKHUMAN_HOME never selects an instance: left in a persistent shell it must fail the next
+  // command with the way out, and must not create the sandbox it names.
+  const staleHome = path.join(temp, 'stale-sandbox');
+  for (const args of [['--instance', 'system', 'dev', 'target'], ['dev', 'target'], ['todo', 'add', 'leaked-sentinel']]) {
+    const stale = run(args, a.root, { ASKHUMAN_HOME: staleHome }, false);
+    assert.match(stale.stderr, /does not select an instance by itself/, args.join(' '));
+    assert.match(stale.stderr, /unset ASKHUMAN_HOME/);
+    assert.match(stale.stderr, /--instance isolated --home/);
+  }
+  assert.equal(fs.existsSync(staleHome), false, 'a stale ASKHUMAN_HOME must not be created as an instance');
+  assert.match(
+    run(['--instance', 'system', 'dev', 'target'], a.root, { ASKHUMAN_HOME: path.join(a.root, '.askhuman-dev/home') }, false).stderr,
+    /does not select an instance by itself/,
+  );
   assert.match(run(['--instance','dev','--worktree',b.root,'--output','text','must not ask the human'],temp,{},false).stderr, /dev ask/);
   const frames = await new Promise((resolve,reject)=>{
     const socket=createConnection(path.join(b.root,'.askhuman-dev/home/daemon.sock'));
@@ -257,7 +270,10 @@ try {
 } finally {
   server?.kill();
   for (const instanceHome of homes) {
-    spawnSync(system, [...prefix, 'daemon','stop','--force'], {cwd:temp,env:{...env,ASKHUMAN_HOME:instanceHome},encoding:'utf8',timeout:10000});
+    // The fixture's own data is the System instance; every other home is addressed as a sandbox,
+    // which stays reachable whatever state its worktree was left in.
+    const selector = instanceHome === homes[0] ? [] : ['--instance', 'isolated', '--home', instanceHome];
+    spawnSync(system, [...prefix, ...selector, 'daemon','stop','--force'], {cwd:temp,env,encoding:'utf8',timeout:10000});
     if (process.platform === 'darwin') {
       const suffix = createHash('sha256').update(instanceHome).digest('hex').slice(0, 16);
       spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/com.naituw.humaninloop.daemon.instance.${suffix}`], {stdio:'ignore',timeout:10000});

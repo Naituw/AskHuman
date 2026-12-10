@@ -12,7 +12,7 @@ import XCTest
 ///
 /// then, from `ios/Packages/AskHumanKit`:
 ///
-///   AH_E2E_BIN=<installed AskHuman> AH_E2E_REAL_FROM=<ASKHUMAN_HOME of a configured Mac> \
+///   AH_E2E_BIN=<installed AskHuman> AH_E2E_REAL_FROM=<system, or the directory of a configured sandbox> \
 ///   AH_E2E_BUNDLE_ID=<the app's bundle id> AH_E2E_SIM_UDID=<udid> swift test --filter SimulatorLiveTests
 ///
 /// That runs the scenario of the real services (pairing, questions, push). The picture scenario sends a few megabytes, so it
