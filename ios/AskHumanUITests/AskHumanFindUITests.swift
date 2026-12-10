@@ -387,6 +387,23 @@ final class AskHumanFindUITests: XCTestCase {
         XCTFail("⌘F did not open the bar", file: file, line: line)
     }
 
+    /// At the largest accessibility text size the bar still has a field to type in and all its controls on the screen.
+    func testTheBarHoldsAtTheLargestTextSize() {
+        launch(web: false, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        openFindFromTheRequestMenu()
+        search("lighthouse")
+        expectCount("1 / 9")
+        shot("bar-largest-text")
+        let window = app.windows.firstMatch.frame
+        for id in ["find-field", "find-previous", "find-next", "find-done", "find-count"] {
+            let control = requireElement(id)
+            XCTAssertTrue(window.contains(control.frame), "\(id) is off the screen: \(control.frame) in \(window)")
+        }
+        XCTAssertGreaterThan(requireElement("find-field").frame.width, window.width * 0.3, "the field is squeezed out")
+        requireElement("find-next").tap()
+        expectCount("2 / 9")
+    }
+
     /// The words in the label of a button are found once at the largest accessibility text size. There SwiftUI on iOS 18 makes a
     /// second copy of the label that it never draws and still tells that it appeared: it counted the words of every option, of
     /// every file and of every choice twice.
