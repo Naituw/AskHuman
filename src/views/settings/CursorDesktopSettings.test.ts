@@ -189,7 +189,7 @@ it("describes all four protections under one switch", async () => {
   await flushPromises();
   expect(row.text()).toContain("Cursor 会话防护（实验）");
   expect(shown(row)).toContain("保留运行中会话的消息");
-  expect(shown(row)).toContain("连续停滞重试窗口延长到 10 分钟");
+  expect(shown(row)).toContain("连续停滞重试的窗口延长到 10 分钟");
   expect(shown(row)).toContain("HTTP/2 长流使用独立连接");
 });
 

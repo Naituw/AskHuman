@@ -51,7 +51,7 @@ export default {
         channelIncomplete: "The {channel} channel is not fully set up",
         configure: "Set up",
         appUpdate: "Version {version} is available",
-        appUpdateSub: "You have {current}",
+        appUpdateSub: "Current version {current}",
         view: "View",
         tileDaemon: "Background",
         daemonSub: "Menu-bar icon: {icon}",
@@ -88,7 +88,7 @@ export default {
         desktop: "On this Mac",
         phone: "Phone push",
         pushTimingLink: "Push wait when not away",
-        pushTimingLinkTip: "Set on the phone-app page; while away, the shorter of the two applies",
+        pushTimingLinkTip: "When not away, the wait set on the phone app page applies; while away, the shorter of the two applies.",
       },
       agent: {
         integration: "Integration",
@@ -108,7 +108,7 @@ export default {
       ios: {
         enable: "Enable the phone app channel",
         awayPushLabel: "Push wait while away",
-        awayPushTip: "While Away mode is on, the wait set there applies; the shorter of the two wins.",
+        awayPushTip: "While Away mode is on, the wait set on the Away mode page also applies; the shorter of the two is used.",
       },
       im: {
         enable: "Enable {name}",
@@ -193,7 +193,7 @@ export default {
       daemonLifecycleActivity: "On activity",
       daemonLifecycleKeepalive: "Keep alive",
       daemonLifecycleHint:
-        "\"On activity\": the daemon starts only when an agent becomes active or asks a question, and exits after a period of idleness. \"Keep alive\": the daemon stays resident and starts at login so IM channels can receive messages anytime; this keeps using a small amount of system resources and holds the IM channel open. When using multiple devices at once, configure a distinct IM bot per device.",
+        "\"On activity\": the daemon starts only when an Agent becomes active or asks a question, and exits after a period of idleness. \"Keep alive\": the daemon stays resident and starts at login so IM channels can receive messages at any time; this keeps using a small amount of system resources and holds the IM channel open. When using multiple devices at once, configure a distinct IM bot per device.",
       daemonLifecycleLockedByTasks:
         "Locked to \"Keep alive\" because creating Agent tasks from phone or IM is allowed; stop allowing it to switch back to \"On activity\".",
     },
@@ -279,6 +279,9 @@ export default {
       soundOn: "On",
       soundPreview: "Preview",
       testPopup: "Open test popup",
+      animNone: "None",
+      animDocument: "Standard",
+      animAlert: "Prominent",
     },
     menuBar: {
       title: "Status icon",
@@ -286,12 +289,12 @@ export default {
       off: "Off",
       active: "When running",
       always: "Always",
-      hint: "Show a status icon in the menu bar or system tray with quick access to settings, history, agents and the daemon. \"When running\" shows it only while the daemon is active; \"Always\" keeps it resident (launches at login) and dims when the daemon is stopped.",
+      hint: "Show a status icon in the menu bar or system tray with quick access to settings, history, Agents and the daemon. \"When running\" shows it only while the daemon is active; \"Always\" keeps it resident (launches at login) and dims when the daemon is stopped.",
       loginItemMissing: "Launch at login is not enabled yet",
       loginItemEnable: "Enable",
     },
     setup: {
-      bannerText: "No Agent is connected yet, so none of them can ask you anything.",
+      bannerText: "No Agent is connected yet, so no questions will appear.",
       bannerOpen: "Open wizard",
       bannerDismiss: "Don't show again",
       cardTitle: "Setup wizard",
@@ -322,8 +325,8 @@ export default {
       collabSaved: "Saved.",
       collabSavedPending: "Saved. This will apply when the Agent is connected.",
       collabSavedCodex: "Saved. The next protocol injection on session start, resume or compaction will load it.",
-      collabSavedRestart: "Saved and integrations updated. Open a new Agent session to ensure the new style is loaded.",
-      collabApplyFailed: "{agent} preferences saved. Applying failed — {error}",
+      collabSavedRestart: "Saved, and integrations updated. Start a new Agent session to load the new style.",
+      collabApplyFailed: "{agent} preferences saved, but applying them failed: {error}",
       collabPreviewAgent: "Agent for the reference prompt",
       collabPreviewDefault: "Default",
       collabTitle: "Collaboration style",
@@ -331,11 +334,11 @@ export default {
       collabAutonomous: "Autonomous",
       collabCustom: "Custom",
       collabAlignedDesc:
-        "Interview thoroughly until requirements and design are shared; more AskHuman check-ins before large changes.",
+        "Confirms requirements and design thoroughly before large changes; asks through AskHuman more often.",
       collabAutonomousDesc:
-        "Fewer interruptions; ask only when blocked, high-risk, or irreversible. Reasonable defaults are fine—summarize them at handoff.",
+        "Fewer interruptions: asks only when blocked, high-risk, or irreversible; otherwise proceeds with reasonable defaults and reports them at handoff.",
       collabCustomDesc:
-        "Edit the English paragraph below to replace how often the agent asks and when it may change the plan. Channel rules (must use AskHuman, whats-next, etc.) stay fixed.",
+        "Edit the English paragraph below to replace the conventions for how often the Agent asks and when it may change the plan. Channel rules (questions must go through AskHuman, whats-next, and so on) stay fixed.",
       collabSaveCustom: "Save custom text and update integrations",
       manualTitle: "Manual integration",
       manualLifecycleHint:
@@ -358,7 +361,7 @@ export default {
         unsupportedVersion: "Version unsupported",
         blocked: "Hooks blocked",
         profileIssue: "Directory issue",
-        unreadable: "Can't read status",
+        unreadable: "Status unreadable",
       },
       profiles: {
         title: "Extra config directories",
@@ -402,7 +405,7 @@ export default {
       openFileAction: "Open File",
       installRule: "Install Rule",
       hookShort:
-        "Auto-extends the timeout to 24h when an AskHuman call is detected, so long waits aren't cancelled.",
+        "Extends the timeout to 24 hours when an AskHuman call is detected, so long waits are not cancelled.",
       piExtensionHint:
         "Installs one managed Pi Extension for AskHuman timeout handling, lifecycle tracking, context recovery, interject delivery, and end-of-turn confirmation.",
       piVersionUnsupported:
@@ -430,13 +433,13 @@ export default {
       permissionTitle: "Permission approval",
       askQuestionTitle: "Take over the native question tool",
       askQuestionHint:
-        "When Claude asks through its own built-in question tool, answer from the AskHuman popup or any IM instead of the terminal; the answer goes straight back to Claude, and cancelling asks it to ask again.",
+        "When Claude asks through its built-in question tool, the question is answered in the AskHuman popup or an IM channel instead of the terminal. The answer goes straight back to Claude; cancelling asks Claude to ask again.",
       stopTitle: "Confirm on completion or error",
       stopHint:
-        "Ask before a natural completion, or show a card after a final turn failure. Sessions with a continuation channel can continue. Automatic retries, tool errors and manual cancellations stay quiet. Phone pushes use the existing notification timing.",
+        "Ask before a natural completion, or show a card after a final turn failure. Sessions with a continuation channel can continue. Automatic retries, tool errors and manual cancellations do not trigger a reminder. Phone pushes use the existing notification timing.",
       stopGrokHint: "Final error reminders only. Natural completions are not intercepted and continuation from an error card is not yet supported; choose Got it to dismiss.",
       stopAntigravityHint:
-        "Ask before a natural completion, once the agent and every sub-agent it started have finished (sub-agents never ask on their own), or show a card after a final turn failure. A failed turn can be continued when its conversation can be messaged. Manual cancellations stay quiet.",
+        "Ask before a natural completion, once the Agent and every sub-agent it started have finished (sub-agents never ask on their own), or show a card after a final turn failure. A failed turn can be continued when its conversation can be messaged. Manual cancellations do not trigger a reminder.",
       stopCoexist:
         "Other visible Stop handlers were found. They run concurrently and may independently continue or stop the Agent.",
       piPermissionUnsupported:
@@ -460,33 +463,33 @@ export default {
       modeNone: "Off",
       recommendedTag: "Rec",
       codexNoHook:
-        "Codex can't extend a CLI tool's timeout, so long waits may be cancelled. Use MCP mode for reliable long waits.",
+        "Codex cannot extend a CLI tool's timeout, so long waits may be cancelled. Use MCP mode for reliable long waits.",
       capabilityUnsupported: "Currently unsupported",
       antigravityLifecycleHint:
         "Tracks the status and title of app and agy sessions through the plugin's hooks and shows them in the console. It also powers interject, Watch, and pairing tasks launched from your phone or IM with their sessions. AskHuman questions still work when it is off.",
       protocolLabel: "Protocol (SessionStart hook)",
       codexProtocolHint:
-        "Codex receives the AskHuman protocol from a SessionStart hook when an interactive session starts (re-injected after compaction together with the last AskHuman exchange). It is no longer written to ~/.codex/AGENTS.md. Non-interactive runs started by another agent, script, or plugin do not receive it by default; see the switch below.",
+        "Codex receives the AskHuman protocol from a SessionStart hook when an interactive session starts (re-injected after compaction together with the last AskHuman exchange). It is no longer written to ~/.codex/AGENTS.md. Non-interactive runs started by another Agent, script, or plugin do not receive it by default; see the switch below.",
       codexVersionUnsupported:
         "Codex {version} cannot receive the protocol through a hook. AskHuman requires Codex {minimum} or newer; an existing AGENTS.md block is left untouched.",
       codexCliHint:
         "Codex cannot extend a CLI tool timeout, so MCP remains recommended for long waits.",
-      delegatedTitle: "Let delegated Codex runs use AskHuman",
+      delegatedTitle: "Allow delegated Codex runs to use AskHuman",
       delegatedHint:
-        "Off (default): non-interactive runs started by another agent, script, or plugin (codex exec, /codex:review, ...) behave as if AskHuman were not integrated: no protocol, no popups, no questions. Only runs that start afterwards are affected.",
+        "Off (default): non-interactive runs started by another Agent, script, or plugin (codex exec, /codex:review, ...) behave as if AskHuman were not integrated: no protocol, no popups, no questions. Only runs that start afterwards are affected.",
       mcpModeHint:
-        "Runs AskHuman as an MCP server with a long tool timeout, so the agent reliably waits for your reply.",
+        "Runs AskHuman as an MCP server with a long tool timeout, so the Agent reliably waits for your reply.",
       mcpExampleHint:
-        "Add the snippets below to each agent's MCP config to register AskHuman manually. The command is already filled with the current executable's absolute path — just copy and paste.",
+        "Add the snippets below to each Agent's MCP config to register AskHuman manually. The command is already filled with the absolute path of the current executable, so the snippets can be copied as they are.",
       mcpExampleJson: "Cursor (~/.cursor/mcp.json) / Claude Code (~/.claude.json)",
       mcpTimeoutNote:
-        "The timeout (milliseconds) is only needed by Claude Code: it overrides Claude's 60s default so long waits aren't cancelled. Cursor ignores this field (its timeout is hardcoded and not configurable) — you can keep or remove it.",
+        "The timeout (milliseconds) is only needed by Claude Code: it overrides Claude's 60s default so long waits are not cancelled. Cursor ignores this field (its timeout is fixed and not configurable), so it can be kept or removed.",
       mcpExampleToml: "Codex (~/.codex/config.toml)",
       brief: {
-        collabAligned: "Check in more; big changes wait for shared understanding",
+        collabAligned: "Confirms thoroughly; large changes wait for agreement",
         collabAutonomous: "Fewer interruptions; asks only when blocked or high-risk",
-        collabCustom: "Your own paragraph replaces the default convention",
-      promptTip: "Add this prompt to the Agent's rules or system prompt to integrate by hand",
+        collabCustom: "A custom paragraph replaces the default convention",
+      promptTip: "Add this prompt to the Agent's rules or system prompt to integrate manually",
       },
     },
     agentTasks: {
@@ -495,16 +498,16 @@ export default {
       channelStuck: "No Agent can be started from the phone yet. Open to see what is missing.",
       permission: "Permission selection",
       permissionAsk: "Ask every time",
-      permissionDefault: "Always Agent default",
+      permissionDefault: "Always use Agent default",
       permissionYolo: "Always YOLO",
       yoloWarning: "YOLO auto-approves operations and bypasses normal Agent protections for every new IM task.",
       confirmTitle: "Allow creating Agent tasks from phone or IM?",
       confirmIntro: "Allowing this takes effect immediately:",
       confirmKeepalive:
-        "The daemon stays resident and installs a start-at-login item; the daemon lifecycle under General is locked to \"Keep alive\" and changes there won't take effect.",
+        "The daemon stays resident and installs a start-at-login item; the daemon lifecycle under General is locked to \"Keep alive\", so changes there do not take effect.",
       confirmResources: "A small amount of system resources is used continuously in the background.",
       confirmBotChannel:
-        "This device holds the IM bot channel long-term; devices sharing the same bot will steal each other's messages.",
+        "This device holds the IM bot channel long-term; devices sharing the same bot compete for its incoming messages.",
       confirmRevert: "Stop allowing it to switch the lifecycle back to \"On activity\".",
       confirmCancel: "Cancel",
       confirmEnable: "Allow anyway",
@@ -563,7 +566,7 @@ export default {
       policyEnforceOff: "Force off (recommended)",
       policyInherit: "Follow Cursor's current settings",
       policyEnforceOffDesc:
-        "Each time a Cursor task starts, the CLI's global Max switch is turned off, and a model that needs Max is refused unless the task turns on \"Allow Max\". The switch is global and sticky: running the CLI by hand afterwards keeps it off until you turn it on with /max-mode.",
+        "Each time a Cursor task starts, the CLI's global Max switch is turned off, and a model that needs Max is refused unless the task turns on \"Allow Max\". The switch is global and persists: running the CLI manually afterwards keeps it off until you turn it on with /max-mode.",
       policyInheritDesc:
         "No intervention, no refusal, no notice: the New Task form shows nothing about Max and Cursor's own settings apply.",
       plan: "Plan type",
@@ -585,7 +588,7 @@ export default {
         // Shown instead of `desc` when this build has a public relay built in.
         start: "Start setup",
         agentButton: "Set up with an Agent",
-        agentCaption: "Send this to your Agent:",
+        agentCaption: "Send the following to your Agent:",
         agentCopy: "Copy",
         agentCopied: "Copied",
         agentPrompt: "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.",
@@ -666,21 +669,21 @@ export default {
           emqx: {
             hint: {
               rejected: "Use the username and password you added under \"Access Control → Authentication\" of this deployment, not your EMQX account login. The username may only contain letters and digits.",
-              noEcho: "Logged in, but the access rules swallowed the test message. Under \"Access Control → Authorization\", check that the \"Username\" tab allows this user to publish and subscribe to ah/USERNAME/#.",
-              timeout: "Check that the host is the \"connection address\" from the deployment overview and the port is 8883. The deployment may also have stopped: running out of the free allowance, or 30 days without an active client, stops it, and it has to be started by hand in the console.",
+              noEcho: "Logged in, but the access rules blocked the test message. Under \"Access Control → Authorization\", check that the \"Username\" tab allows this user to publish and subscribe to ah/USERNAME/#.",
+              timeout: "Check that the host is the \"connection address\" from the deployment overview and the port is 8883. The deployment may also have stopped: running out of the free allowance, or 30 days without an active client, stops it, and it has to be started manually in the console.",
             },
           },
           flespi: {
             hint: {
               rejected: "The username must be the token's ID (digits only) and the password the full token; anything else is rejected, and so is an expired or deleted token. The full token can only be copied when it is created.",
               noEcho: "Logged in, but the test message did not come back: the token's ACL must allow the mqtt module's publish and subscribe actions on the topic ah/TOKEN_ID/# (the ID is the username).",
-              timeout: "flespi's servers are in Europe, and connections from mainland China sometimes time out (about 4% of probe points in a multi-location check), so try once more. If it keeps failing, check the host mqtt.flespi.io, TLS port 8883 and WSS port 443.",
+              timeout: "flespi's servers are in Europe, and connections from mainland China sometimes time out (about 4% of probe points in a multi-location check), so retry once first. If it keeps failing, check the host mqtt.flespi.io, TLS port 8883 and WSS port 443.",
             },
           },
           custom: {
             hint: {
               rejected: "Check the username and password against the broker's user list (Mosquitto keeps them in a password file managed with mosquitto_passwd). The username may only contain letters and digits.",
-              noEcho: "Logged in, but the test message did not come back: the account must be allowed to publish and subscribe to ah/USERNAME/# (for Mosquitto, one line in the ACL file does it: pattern readwrite ah/%u/#).",
+              noEcho: "Logged in, but the test message did not come back: the account must be allowed to publish and subscribe to ah/USERNAME/# (for Mosquitto, add this line to the ACL file: pattern readwrite ah/%u/#).",
               timeout: "Check that this Mac can reach the host on the TLS port (8883 by default) and that the certificate comes from a public CA: self-signed certificates are not accepted.",
             },
           },
@@ -693,7 +696,7 @@ export default {
           copyLink: "Copy link",
           linkCopied: "Copied",
           openLink: "Open in browser ↗",
-          done: "I've installed it, next",
+          done: "Installed, next",
         },
         pairHelp: "Click \"Pair a new phone\", then on the phone open AskHuman → Macs → Add a Mac and scan the QR code. When the confirmation codes match, click \"Allow\".",
         host: "Broker host",
@@ -706,11 +709,11 @@ export default {
         relayUrl: "Push relay URL",
         relayTitle: "Push relay",
         relayPublic: "Use the public relay",
-        relayOwn: "Use my own relay",
+        relayOwn: "Use a self-hosted relay",
         relayOwnPlaceholder: "Address of the relay you deployed (HTTPS)",
         relayOwnEmpty: "No address yet: the public relay is used until you enter one.",
         relayPublicNote:
-          "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. An app you build yourself with a different Bundle ID cannot use it; choose \"Use my own relay\".",
+          "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. An app you build yourself with a different Bundle ID cannot use it; choose \"Use a self-hosted relay\".",
         macName: "Name on the phone",
         macNamePlaceholder: "Leave empty to use the computer name",
         importOpen: "Import from another Mac…",
@@ -762,7 +765,7 @@ export default {
           title: "Paired Macs",
           desc: "Link your other Macs using the same broker account to answer popups, watch Agents, and launch tasks across machines.",
           noDevices: "No Macs linked yet.",
-          inviteButton: "Create 24h Invite",
+          inviteButton: "Create 24-hour invite",
           inviteCreating: "Creating…",
           inviteHint: "Share this one-time code with your other Mac. Active invites stay valid for 24 hours even if you close Settings.",
           inviteReopenHint: "Active in the background. For security the invite code is only shown when created; cancel and create a new invite if you still need to copy one.",
@@ -777,7 +780,7 @@ export default {
           joinPlaceholder: "Paste ahmac1.… invite code",
           joinButton: "Join",
           joinBusy: "Joining…",
-          joinWaiting: "Waiting for \"{name}\" to approve — confirm code: {sas}",
+          joinWaiting: "Waiting for \"{name}\" to approve. Confirmation code: {sas}",
           joinAccepted: "Approved by \"{name}\", finishing handshake…",
           joinRejected: "Rejected by \"{name}\"",
           joinCancel: "Cancel join",
@@ -810,10 +813,10 @@ export default {
       },
       autoActivationTitle: "On-demand IM delivery",
       autoActivationDesc:
-        "When on, questions are no longer broadcast to every IM channel; the local popup always receives them. To receive on an IM channel, send /here (or /这里) in that channel while an agent is working; subsequent questions and any pending ones will be routed there. Depends on each Agent's lifecycle tracking (on by default); turning it off on an Agent page reduces working/idle detection and on-demand delivery accuracy.",
+        "When on, questions are no longer broadcast to every IM channel; the local popup always receives them. To receive on an IM channel, send /here (or /这里) in that channel while an Agent is working; subsequent questions and any pending ones will be routed there. Depends on each Agent's lifecycle tracking (on by default); turning it off on an Agent page reduces working/idle detection and on-demand delivery accuracy.",
       autoEndWatchTitle: "Auto-stop watches when the active channel switches",
       autoEndWatchDesc:
-        "When on, if an IM channel is no longer the active channel (e.g. you return to your computer and answer in the local popup, or send a message on another channel that switches the active slot away), all live watches on that channel are stopped automatically—no manual /unwatch needed. Only effective when On-demand IM delivery is enabled.",
+        "When on, if an IM channel is no longer the active channel (for example, you answer in the local popup, or send a message on another channel and the active channel switches), all live watches on that channel are stopped automatically, with no need to run /unwatch manually. Only effective when On-demand IM delivery is enabled.",
       popupTitle: "Local popup",
       issueBanner: "Channel issue ({time}): {msg}",
       /** Status tag beside a channel card's title (docs/specs/settings-agents-channels-cards.md). */
@@ -856,7 +859,7 @@ export default {
         "Short text attachments (\u22643000 chars) are posted inline in the DingTalk message (with a filename/size/lines header) instead of as a file.",
       convertTextToDocx: "Send text files as docx",
       convertTextToDocxHint:
-        "Text files that aren't inlined (e.g. long ones) are converted to docx so DingTalk can preview them; turn off to send the original file.",
+        "Text files that are not inlined (for example, long ones) are converted to docx so DingTalk can preview them; turn this off to send the original file.",
       feishuTitle: "Feishu",
       recommendedBadge: "Recommended",
       appId: "App ID",
@@ -867,7 +870,7 @@ export default {
       feishuDetected: "Detected and filled Open ID: {openId}",
       feishuBaseUrl: "Service domain",
       feishuBaseUrlPlaceholder: "open.feishu.cn",
-      feishuBaseUrlHint: "Leave empty for Feishu (open.feishu.cn); use open.larksuite.com for Lark.",
+      feishuBaseUrlHint: "Leave empty to use Feishu (open.feishu.cn); for Lark, enter open.larksuite.com.",
       slackTitle: "Slack",
       slackBotToken: "Bot Token",
       slackAppToken: "App-Level Token",
@@ -882,7 +885,7 @@ export default {
       limitHint:
         "Maximum number of replies kept across all projects. 0 stops recording new replies and clears existing ones.",
       overLimit:
-        "There are more entries than this; they'll be trimmed on the next AskHuman call.",
+        "There are more entries than this; they will be trimmed on the next AskHuman call.",
       cleanNow: "Clean up now",
       todoLimit: "Todo history entries",
       todoLimitHint:
@@ -892,10 +895,10 @@ export default {
     quickReplies: {
       title: "Quick replies",
       hint:
-        "Shown in the popup's Quick reply menu and in the phone's reply menu. One click sends the text as the reply to every question that has no answer yet; answers you already wrote are kept. The menu holds the first {max}.",
+        "Shown in the popup's Quick reply menu and in the phone's reply menu. Selecting an entry sends its text as the reply to every question that has no answer yet; answers already written are kept. The menu shows the first {max} entries.",
       placeholder: "Reply text (one line)",
       add: "Add a reply",
-      full: "The menu holds at most {max} replies",
+      full: "The menu shows at most {max} replies",
       restore: "Restore the defaults",
       drag: "Drag to reorder",
       moveUp: "Move up",
@@ -908,7 +911,7 @@ export default {
       capsule: "Desktop capsule",
       capsuleHint:
         "While away mode is on, a small capsule stays at the top centre of the screen, right below the notch. Click it to see how many replies were sent, or to end the mode.",
-      welcomeBack: "Remind me when I'm back",
+      welcomeBack: "Remind when back at the computer",
       welcomeBackHint:
         "When you start using the computer again during away mode, \"Welcome back\" appears so you can decide whether to end it. It never ends on its own.",
       pushAfter: "Wait before pushing to the phone",
@@ -972,20 +975,20 @@ export default {
     agents: {
       title: "Connect your Agents",
       welcomeTitle: "Welcome to AskHuman",
-      lead: "When an Agent needs your call, or is about to wrap up, it opens a window and asks you. Pick the Agents to connect; the recommended way is already chosen for this computer, so one confirmation is enough.",
-      leadNone: "When an Agent needs your call, or is about to wrap up, it opens a window and asks you. Install an Agent on this computer first, then come back to connect it.",
+      lead: "When an Agent needs your confirmation or is about to finish, it opens a window and asks you. Select the Agents to connect; the recommended way is already chosen for this computer, so a single confirmation is enough.",
+      leadNone: "When an Agent needs your confirmation or is about to finish, it opens a window and asks you. Install an Agent on this computer first, then come back to connect it.",
       leadRerun: "Your existing setup is kept; only the Agents you tick are changed.",
       readOnly: "This is a development instance: it does not change the Agent integrations you use every day, so this page is read-only.",
       scanning: "Looking for installed Agents…",
       detectedTitle: "Detected Agents",
       noneTitle: "No Agent was found on this computer",
-      noneDesc: "Just installed one? Click “Check again”. Installed but not recognized? Tick it below.",
+      noneDesc: "If you just installed an Agent, click “Check again”. If it is installed but not recognized, select it below.",
       rescan: "Check again",
       rescanning: "Checking…",
       rescanned: "Checked again; still nothing found.",
       supportedTitle: "Supported Agents",
       othersTitle: "Other supported Agents",
-      othersLead: "Not found on this computer. If one is installed but was not recognized, tick it by hand.",
+      othersLead: "Not detected on this computer. If one is installed but not recognized, select it manually.",
       modeLabel: "How to connect",
       selected: "{n} selected",
       recommendedMode: "{mode} (recommended)",
@@ -1006,7 +1009,7 @@ export default {
       fileModify: "edit",
       resultOk: "Connected · {mode}",
       styleTitle: "Default collaboration style",
-      styleLead: "Choose how often Agents following the default check in. Individual preferences are available in Settings.",
+      styleLead: "Choose how often Agents that follow the default ask for your confirmation. Per-Agent preferences are available in Settings.",
       styleCustom: "Custom (edit in Settings)",
       applyContinue: "Apply and continue",
       applying: "Applying…",
@@ -1026,9 +1029,9 @@ export default {
     remote: {
       title: "Remote answers",
       optional: "Optional",
-      lead: "When you're away, answer an Agent's question on your phone, in an IM app or the iOS app. Set up the one you use most, or skip for now.",
+      lead: "When you are away, you can answer an Agent's question on your phone through an IM app or the iOS app. Set up the one you use most, or skip for now.",
       needs: "Needs {items}",
-      skipNote: "You can skip this and add a channel any time under Settings → Remote control.",
+      skipNote: "You can skip this and add a channel at any time under Settings → Remote control.",
       prepare: "Prepare on the platform first",
       fill: "Then enter the credentials",
       configure: "Set up",
@@ -1070,7 +1073,7 @@ export default {
       channels: "Phone / IM channels",
       agents: "Agents",
       flow: "New task",
-      dimNote: "Greyed-out ones are not set up yet; they work as soon as you set them up.",
+      dimNote: "Greyed-out items are not set up yet; they become available once they are set up.",
       later: "Not now",
       enable: "Allow",
       reasons: {
@@ -1142,12 +1145,12 @@ export default {
       tasksOff: "Not allowed",
       tasksEnable: "Allow",
       tasksChange: "Change",
-      nextTitle: "How to use it from here",
-      nextBody: "Just ask your Agent for what you need. When it needs you, a question window pops up (and is sent to the channels you set up). To change anything later, run AskHuman setup or open Settings.",
+      nextTitle: "Using AskHuman",
+      nextBody: "Ask your Agent for what you need as usual. When it needs you, a question window pops up (and is sent to the channels you set up). To change anything later, run AskHuman setup or open Settings.",
       finish: "Done",
     },
     probe: {
-      title: "Want to check it works?",
+      title: "Verify the setup",
       lead: "These checks are optional: whatever they find, you can still finish.",
       cancel: "Cancel",
       retry: "Try again",
@@ -1761,7 +1764,7 @@ export default {
       preference: "Default runtime",
       preferCli: "Prefer CLI (terminal)",
       preferWindow: "Prefer Agents window",
-      hint: "This only sets which one is tried first; when it cannot be used, the other one is taken. The Agents window (experimental) creates the task in a Cursor Agents window you already have open and sends it automatically, so open that window and add the project first. Once a task is being created it is not moved to the other route: a problem such as a project missing from the window is reported, and the CLI is not used behind your back.",
+      hint: "This only sets which one is tried first; when it cannot be used, the other one is taken. The Agents window (experimental) creates the task in a Cursor Agents window you already have open and sends it automatically, so open that window and add the project first. Once a task is being created it is not moved to the other route: a problem such as a project missing from the window is reported, and the CLI is not used as a silent fallback.",
       willUseWindow: "New tasks will use Cursor's Agents window",
       willUseCli: "New tasks will use the CLI",
       unavailable: "No Cursor Agents window or CLI is available",
@@ -1785,7 +1788,7 @@ export default {
   antigravityDesktop: {
     manage: {
       title: "Allow AskHuman to manage Antigravity sidecars",
-      hint: "To start a task in a project folder, the Antigravity App runs a small helper (a sidecar) for that folder. With this on, AskHuman creates one the first time a task starts in a folder, lists it in Antigravity's config file under an askhuman-… name, and nothing else: your other Antigravity settings and permissions are never touched. Turning it off does not remove what exists; remove sidecars below.",
+      hint: "To start a task in a project folder, the Antigravity App runs a helper process (a sidecar) for that folder. With this on, AskHuman creates one the first time a task starts in a folder, lists it in Antigravity's config file under an askhuman-… name, and nothing else: your other Antigravity settings and permissions are never touched. Turning it off does not remove what exists; remove sidecars below.",
       macOnly: "Starting tasks in the Antigravity App is available on macOS only.",
     },
     launch: {

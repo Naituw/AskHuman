@@ -63,11 +63,13 @@ const effects = computed<{ value: WindowEffect; label: string }[]>(() => [
   { value: "blur", label: t("settings.popupBehavior.effectBlur") },
   ...(glassSupported.value ? [{ value: "glass" as const, label: t("settings.popupBehavior.effectGlass") }] : []),
 ]);
-const animations: { value: PopupAnimation; label: string }[] = [
-  { value: "none", label: "None" },
-  { value: "document", label: "Document" },
-  { value: "alert", label: "Alert" },
-];
+// The values are the macOS window animation behaviours (none / document window / alert panel);
+// the labels describe how noticeable the animation is rather than naming the system API.
+const animations = computed<{ value: PopupAnimation; label: string }[]>(() => [
+  { value: "none", label: t("settings.popupBehavior.animNone") },
+  { value: "document", label: t("settings.popupBehavior.animDocument") },
+  { value: "alert", label: t("settings.popupBehavior.animAlert") },
+]);
 
 function dismissWindowModeNotice() {
   config.value.channels.popup.windowMode = "merged";

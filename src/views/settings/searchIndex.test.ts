@@ -169,7 +169,7 @@ describe("wording", () => {
 
   it.each([
     ["en", ["iphone", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"]],
-    ["zh", ["iPhone", "保持这台 Mac", "发一条测试问题", "多设备", "互联", "邀请", "暂停"]],
+    ["zh", ["iPhone", "保持此 Mac", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
   ] as const)("finds the multi-device page by what people call it, in %s", (locale, queries) => {
     const entries = build(locale);
     for (const query of queries) {

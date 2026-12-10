@@ -183,7 +183,7 @@ describe("AgentsHubPage", () => {
         readErrors: { antigravity: true },
       });
       const row = rowOf(wrapper, "antigravity");
-      expect(pills(row)).toEqual(["Can't read status"]);
+      expect(pills(row)).toEqual(["Status unreadable"]);
       expect(row.find(".sx-row-sub").exists()).toBe(false);
       expect(context.collaborationSummary).not.toHaveBeenCalledWith("antigravity");
     });

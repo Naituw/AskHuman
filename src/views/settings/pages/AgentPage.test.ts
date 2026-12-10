@@ -362,7 +362,7 @@ describe("AgentPage", () => {
       });
       expect(wrapper.find("#integration-antigravity .segmented").exists()).toBe(false);
       expect(wrapper.text()).toContain("state unreadable");
-      expect(tagOf(wrapper, "antigravity", "unreadable").text()).toBe("Can't read status");
+      expect(tagOf(wrapper, "antigravity", "unreadable").text()).toBe("Status unreadable");
       const retry = wrapper.findAll("button").find((b) => b.text() === t("settings.integration.retryStatus"))!;
       await retry.trigger("click");
       expect(context.refreshMode).toHaveBeenCalledWith("antigravity");

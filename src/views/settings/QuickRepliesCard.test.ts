@@ -115,7 +115,7 @@ describe("QuickRepliesCard", () => {
     const ten = Array.from({ length: QUICK_REPLIES_MAX }, (_, i) => `reply ${i + 1}`);
     const { wrapper } = await setup(ten);
     expect(wrapper.get('[data-testid="quick-reply-add"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.text()).toContain("The menu holds at most 10 replies");
+    expect(wrapper.text()).toContain("The menu shows at most 10 replies");
   });
 
   it("limits one reply to a line of a sensible length", async () => {
