@@ -479,6 +479,24 @@ pub fn take(project: &str, ids: &[String]) -> Vec<TodoEntry> {
     take_at(&todos_file(), &todos_lock(), project, ids, limit)
 }
 
+/// Complete one todo for an Agent (CLI `todo done`, MCP `todo_complete`): the same dequeue into the
+/// execution history as the GUI checkbox, so the human can restore it from the history. Unlike
+/// [`take`], a failed disk commit is an error instead of a silent success, and the entry stays
+/// pending. `Ok(None)`: no such pending entry (already completed or removed elsewhere).
+pub fn complete_checked(project: &str, id: &str) -> Result<Option<TodoEntry>, MutationError> {
+    let limit = crate::config::AppConfig::load_without_secrets()
+        .general
+        .todo_history_limit as usize;
+    take_checked_at(
+        &todos_file(),
+        &todos_lock(),
+        project,
+        &[id.to_string()],
+        limit,
+    )
+    .map(|taken| taken.into_iter().next())
+}
+
 /// Execution history of a project, newest first (GUI history section).
 pub fn history(project: &str) -> Vec<DoneTodoEntry> {
     history_at(&todos_file(), project)
@@ -1013,13 +1031,40 @@ pub fn take_at(
     ids: &[String],
     history_limit: usize,
 ) -> Vec<TodoEntry> {
+    take_impl(path, lock, project, ids, history_limit).0
+}
+
+/// [`take_at`] that reports a failed disk commit instead of returning entries that are still
+/// pending on disk. For callers that tell an Agent or a user the todo is done.
+pub fn take_checked_at(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    ids: &[String],
+    history_limit: usize,
+) -> Result<Vec<TodoEntry>, MutationError> {
+    match take_impl(path, lock, project, ids, history_limit) {
+        (taken, true) => Ok(taken),
+        (_, false) => Err(MutationError::Persist),
+    }
+}
+
+/// The entries dequeued, and whether the queue on disk now agrees (nothing to write counts as
+/// agreeing).
+fn take_impl(
+    path: &Path,
+    lock: &Path,
+    project: &str,
+    ids: &[String],
+    history_limit: usize,
+) -> (Vec<TodoEntry>, bool) {
     if ids.is_empty() {
-        return Vec::new();
+        return (Vec::new(), true);
     }
     let _guard = lock_at(lock);
     let mut data = load_at(path);
     let Some(entries) = data.projects.get_mut(project.trim()) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let mut taken = Vec::new();
     entries.retain(|e| {
@@ -1059,9 +1104,11 @@ pub fn take_at(
         }
         if store_at(path, data) {
             crate::todo_attachments::cleanup_attachments(&cleanup_after_store);
+        } else {
+            return (taken, false);
         }
     }
-    taken
+    (taken, true)
 }
 
 pub fn history_at(path: &Path, project: &str) -> Vec<DoneTodoEntry> {
@@ -1310,6 +1357,56 @@ mod tests {
         assert!(take_at(&t.file(), &t.lock(), "/p", &[], 20).is_empty());
         // Unknown project → no-op.
         assert!(take_at(&t.file(), &t.lock(), "/q", std::slice::from_ref(&b.id), 20).is_empty());
+    }
+
+    #[test]
+    fn take_checked_completes_into_history_and_reports_nothing_for_the_missing() {
+        let t = TempStore::new();
+        let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
+        let b = add_at(&t.file(), &t.lock(), "/p", "b").unwrap();
+        let taken =
+            take_checked_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].id, a.id);
+        // Same effect as the GUI checkbox: out of the queue, into the history, restorable.
+        let pending: Vec<_> = list_at(&t.file(), "/p").into_iter().map(|e| e.id).collect();
+        assert_eq!(pending, vec![b.id.clone()]);
+        let hist = history_at(&t.file(), "/p");
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].id, a.id);
+        assert!(hist[0].done_at_ms > 0);
+        // Already gone, unknown project, no ids: nothing taken, and that is not an error.
+        for (project, ids) in [
+            ("/p", vec![a.id.clone()]),
+            ("/q", vec![b.id.clone()]),
+            ("/p", Vec::new()),
+        ] {
+            assert!(take_checked_at(&t.file(), &t.lock(), project, &ids, 20)
+                .unwrap()
+                .is_empty());
+        }
+        assert!(restore_at(&t.file(), &t.lock(), "/p", &a.id));
+        assert_eq!(list_at(&t.file(), "/p").len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn take_checked_reports_a_failed_commit_and_leaves_the_entry_pending() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempStore::new();
+        let a = add_at(&t.file(), &t.lock(), "/p", "a").unwrap();
+        // A read-only directory refuses the temp file the atomic write starts with.
+        std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let writable_anyway = std::fs::File::create(t.dir.join("probe")).is_ok();
+        let result = take_checked_at(&t.file(), &t.lock(), "/p", std::slice::from_ref(&a.id), 20);
+        std::fs::set_permissions(&t.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if writable_anyway {
+            // root ignores directory permissions, so the failure cannot be provoked there.
+            return;
+        }
+        assert_eq!(result, Err(MutationError::Persist));
+        assert_eq!(list_at(&t.file(), "/p").len(), 1);
+        assert!(history_at(&t.file(), "/p").is_empty());
     }
 
     #[test]

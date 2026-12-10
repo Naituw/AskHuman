@@ -1,5 +1,5 @@
 //! CLI `todo` 子命令（spec todo-whats-next D6 + todo-attachments）：
-//! add / list / attach / detach / rm / clear。
+//! add / list / done / attach / detach / rm / clear.
 //!
 //! 项目 key 取调用 cwd 的 git 根（`project::detect`，与回复历史同规则）；
 //! 存储直读直写 `todos.json`（D1 第 9 轮定案，不依赖 daemon 存活，跨平台同一套代码）。
@@ -8,7 +8,7 @@ use super::print_line;
 use crate::i18n::{self, Lang};
 use std::process::exit;
 
-/// `AskHuman todo <add|list|rm|clear> …` 入口（args 不含 "todo" 本身）。
+/// Entry point of `AskHuman todo <add|list|done|attach|detach|rm|clear> …` (`args` excludes "todo").
 pub fn dispatch(args: &[String], lang: Lang) -> ! {
     let project = crate::project::detect();
     if project.is_empty() {
@@ -25,6 +25,10 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
         }
         // 无子命令时默认 list（顺手查看）。
         Some("list") | None => list(&project, lang),
+        Some("done") => {
+            guard_delegated_todo("todo_done");
+            done(&project, &args[1..], lang)
+        }
         Some("rm") => {
             guard_delegated_todo("todo_rm");
             rm(&project, &args[1..], lang)
@@ -180,6 +184,36 @@ fn list(project: &str, lang: Lang) -> ! {
         }
     }
     exit(0);
+}
+
+/// `todo done <n>`: the Agent-side twin of ticking the checkbox in the Todos window. The todo
+/// leaves the queue and is kept in the restorable execution history, unlike `rm`, which forgets
+/// it. One number per call: an extra number silently ignored would read as "all done", and the
+/// remaining numbers shift after every completion anyway.
+fn done(project: &str, args: &[String], lang: Lang) -> ! {
+    if args.len() > 1 {
+        cli_error(lang, i18n::tr(lang, "todo.doneOneAtATime"));
+    }
+    let (entry, index) = todo_by_index(project, args.first().map(String::as_str), lang);
+    match crate::todos::complete_checked(project, &entry.id) {
+        Ok(Some(done)) => {
+            print_line(
+                &i18n::tr(lang, "todo.completed")
+                    .replace("{n}", &index.to_string())
+                    .replace("{text}", &done.text),
+            );
+            exit(0);
+        }
+        // Completed or removed elsewhere between reading the queue and committing: say so
+        // instead of reporting a success that never happened here.
+        Ok(None) => cli_error(
+            lang,
+            &i18n::tr(lang, "todo.notPending")
+                .replace("{n}", &index.to_string())
+                .replace("{prog}", &super::help::program_name()),
+        ),
+        Err(error) => cli_error(lang, &error.to_string()),
+    }
 }
 
 fn attach(project: &str, args: &[String], lang: Lang) -> ! {

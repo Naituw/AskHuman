@@ -451,6 +451,17 @@ pub struct TodoUpdateParams {
     session_token: Option<String>,
 }
 
+// Input for `todo_complete`: one pending todo, selected by its stable id.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoCompleteParams {
+    /// Stable todo UUID returned by `todo_add` or `todo_list`.
+    pub todo_id: String,
+    #[serde(default, rename = "__askhuman_session_token_v1")]
+    #[schemars(skip)]
+    session_token: Option<String>,
+}
+
 // Input for `whats_next` (spec todo-whats-next D2).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1127,6 +1138,64 @@ required.",
             }
             Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "Failed to update todo: {error}"
+            ))])),
+        }
+    }
+
+    /// Complete a pending todo by its stable UUID, like ticking it in the Todos window.
+    /// Not destructive: the human can restore it from the execution history.
+    #[tool(
+        name = "todo_complete",
+        description = "Mark a pending project todo complete: it leaves the queue and is kept in the \
+execution history, where the human can restore it. Call it only after you finished the work the human \
+asked you to do for that todo; never complete a reminder meant for the human or a todo you were not \
+asked to handle. `todoId` comes from `todo_add` or `todo_list`.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn todo_complete(
+        &self,
+        Parameters(params): Parameters<TodoCompleteParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(blocked) = codex_thread_guard(&context.meta, "todo_complete") {
+            return Ok(blocked);
+        }
+        let todo_id = params.todo_id.trim().to_string();
+        if uuid::Uuid::parse_str(&todo_id).is_err() {
+            return Err(McpError::invalid_params(
+                "todo_complete requires a valid UUID in `todoId`",
+                None,
+            ));
+        }
+        let binding = self
+            .resolve_binding(
+                &context.meta,
+                params.session_token.as_deref(),
+                "todo_complete",
+                &todo_arguments_value(&params),
+            )
+            .await;
+        if let Some(blocked) = delegated_child_guard(binding.as_ref(), "todo_complete") {
+            return Ok(blocked);
+        }
+        let project = self.project_for_binding(binding).await;
+        let completed =
+            tokio::task::spawn_blocking(move || crate::todos::complete_checked(&project, &todo_id))
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("todo_complete task failed: {error}"), None)
+                })?;
+        match completed {
+            Ok(Some(entry)) => Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "Completed todo (id: {}): {}",
+                entry.id, entry.text
+            ))])),
+            Ok(None) => Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Todo is not pending in this project (already completed or removed); call \
+todo_list to refresh.",
+            )])),
+            Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "Failed to complete todo: {error}"
             ))])),
         }
     }
@@ -2182,6 +2251,7 @@ mod tests {
             "todo_add",
             "todo_list",
             "todo_update",
+            "todo_complete",
         ] {
             assert!(
                 names.contains(&expected),
@@ -2883,6 +2953,34 @@ mod tests {
     }
 
     #[test]
+    fn todo_complete_tool_takes_a_stable_id_and_limits_itself_to_requested_work() {
+        let server = AskServer::new();
+        // Like the other todo tools beyond `todo_add`, it is found from the tool list, not announced
+        // in the server instructions.
+        let instructions = server.get_info().instructions.unwrap_or_default();
+        assert!(!instructions.contains("todo_complete"));
+
+        let tool = server.tool_router.get("todo_complete").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(
+            schema.pointer("/properties/todoId/type"),
+            Some(&json!("string"))
+        );
+        assert_eq!(schema.pointer("/required"), Some(&json!(["todoId"])));
+        // The hidden session token is injected by the hook and never part of the public schema.
+        assert!(!schema.to_string().contains("session_token"));
+        assert!(!schema.to_string().contains("__askhuman"));
+        assert!(tool.output_schema.is_none());
+        // The human can restore a completed todo from the history, so it is not destructive.
+        let annotations = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_ne!(annotations.read_only_hint, Some(true));
+        let description = tool.description.as_deref().unwrap_or("");
+        assert!(description.contains("only after you finished the work the human asked you to do"));
+        assert!(description.contains("never complete a reminder meant for the human"));
+    }
+
+    #[test]
     fn whats_next_schema_exposes_inline_suggested_options() {
         let server = AskServer::new();
         let tool = server.tool_router.get("whats_next").unwrap();
@@ -3095,6 +3193,7 @@ mod tests {
             "todo_add",
             "todo_list",
             "todo_update",
+            "todo_complete",
         ] {
             assert_eq!(
                 serde_json::to_value(on.tool_router.get(name).unwrap()).unwrap(),
