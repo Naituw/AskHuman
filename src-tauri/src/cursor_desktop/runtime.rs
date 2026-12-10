@@ -1,6 +1,7 @@
 //! Current-user process discovery, authenticated bootstrap, and daemon-owned reconciliation.
 
 use super::{now_ms, status_path, Status, WindowStatus};
+use crate::i18n::Lang;
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -255,7 +256,62 @@ fn read_package_version(package: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-fn hook_backed_protection_issue() -> Option<&'static str> {
+/// What keeps Cursor's sessions from being protected, as the Cursor page of Settings shows it (in
+/// the status file's `error`). Each one is something the user can act on, so each has a text in both
+/// interface languages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProtectionIssue {
+    /// This Cursor build disables Inspector attachment, and the lifecycle hooks that protect it
+    /// instead are off or not installed.
+    LifecycleHooksOff,
+    LifecycleHooksOutdated,
+    RulesOrHooksOutdated,
+    /// An enabled extra config directory still has outdated rules or hooks.
+    ProfileOutdated,
+    /// The adapter in a Cursor window could not be taken out again.
+    RestoreFailed,
+}
+
+impl ProtectionIssue {
+    fn text(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::LifecycleHooksOff, Lang::Zh) => {
+                "当前 Cursor 版本已禁用临时 Inspector 挂载；请启用 AskHuman 的 Cursor 生命周期 Hook，改由 Hook 提供防护"
+            }
+            (Self::LifecycleHooksOff, Lang::En) => {
+                "Cursor disables temporary Inspector attachment; enable AskHuman's Cursor lifecycle hooks to use hook-backed protection"
+            }
+            (Self::LifecycleHooksOutdated, Lang::Zh) => {
+                "Cursor 的生命周期 Hook 已过期；请在「设置 → Agents」中更新 Cursor（或运行 AskHuman agents update cursor）"
+            }
+            (Self::LifecycleHooksOutdated, Lang::En) => {
+                "Cursor lifecycle hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)"
+            }
+            (Self::RulesOrHooksOutdated, Lang::Zh) => {
+                "Cursor 的规则或 Hook 已过期；请在「设置 → Agents」中更新 Cursor（或运行 AskHuman agents update cursor）"
+            }
+            (Self::RulesOrHooksOutdated, Lang::En) => {
+                "Cursor rules or hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)"
+            }
+            (Self::ProfileOutdated, Lang::Zh) => {
+                "已启用的 Cursor 额外配置目录里有过期的规则或 Hook；请在「设置 → Agents」中更新"
+            }
+            (Self::ProfileOutdated, Lang::En) => {
+                "An enabled Cursor profile has outdated rules or hooks; update it in Settings -> Agents"
+            }
+            (Self::RestoreFailed, Lang::Zh) => {
+                "未能还原某个 Cursor 窗口里的后台完成续跑拦截；请重新加载受影响的窗口或关闭 Cursor"
+            }
+            (Self::RestoreFailed, Lang::En) => {
+                "Could not restore a Cursor completion adapter; reload the affected window or close Cursor"
+            }
+        }
+    }
+}
+
+/// Why hook-backed protection cannot stand in for Inspector attachment on a Cursor build that
+/// disables it; `None` when it can.
+fn hook_backed_protection_issue() -> Option<ProtectionIssue> {
     use crate::integrations::{
         agent_lifecycle,
         agent_mode::{self, Mode},
@@ -266,31 +322,23 @@ fn hook_backed_protection_issue() -> Option<&'static str> {
 
     let lifecycle = agent_lifecycle::status(crate::agents::AgentKind::Cursor);
     if !lifecycle.enabled || !lifecycle.installed {
-        return Some(
-            "Cursor disables temporary Inspector attachment; enable AskHuman's Cursor lifecycle hooks to use hook-backed protection",
-        );
+        return Some(ProtectionIssue::LifecycleHooksOff);
     }
     if lifecycle.outdated {
-        return Some(
-            "Cursor lifecycle hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)",
-        );
+        return Some(ProtectionIssue::LifecycleHooksOutdated);
     }
     let mode = agent_mode::current(AgentTarget::Cursor);
     if mode != Mode::None {
         let updates = agent_mode::artifact_updates(AgentTarget::Cursor);
         let timeout_outdated = cursor_hook::is_installed() && cursor_hook::needs_update();
         if updates.rule || updates.hook || updates.mcp || timeout_outdated {
-            return Some(
-                "Cursor rules or hooks are outdated; update Cursor in Settings -> Agents (or run AskHuman agents update cursor)",
-            );
+            return Some(ProtectionIssue::RulesOrHooksOutdated);
         }
         if agent_profiles::statuses_for_agent(AgentTarget::Cursor, mode)
             .into_iter()
             .any(|p| p.enabled && p.needs_update)
         {
-            return Some(
-                "An enabled Cursor profile has outdated rules or hooks; update it in Settings -> Agents",
-            );
+            return Some(ProtectionIssue::ProfileOutdated);
         }
     }
     None
@@ -1003,7 +1051,7 @@ async fn reconcile(
                 manifests.remove(&pid);
                 retries.remove(&pid);
             } else {
-                status.error = Some("Could not restore a Cursor completion adapter; reload the affected window or close Cursor".into());
+                status.error = Some(ProtectionIssue::RestoreFailed.text(Lang::current()).into());
                 status.phase = "error".into();
             }
         }
@@ -1024,7 +1072,7 @@ async fn reconcile(
                 let retry = retries.entry(process.pid).or_default();
                 if let Some(issue) = hook_backed_protection_issue() {
                     all_active = false;
-                    let err = anyhow::anyhow!("{issue}");
+                    let err = anyhow::anyhow!("{}", issue.text(Lang::current()));
                     retry.fail(&err);
                     status.error = retry.error.clone();
                 } else {
@@ -1177,6 +1225,31 @@ mod tests {
         let mut boundary = vec![0_u8; 65520];
         boundary.extend_from_slice(wire);
         assert!(scan_inspector_fuse(&boundary[..]).unwrap());
+    }
+
+    #[test]
+    fn every_protection_issue_is_worded_in_both_interface_languages() {
+        use ProtectionIssue::*;
+        let is_han = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c);
+        for issue in [
+            LifecycleHooksOff,
+            LifecycleHooksOutdated,
+            RulesOrHooksOutdated,
+            ProfileOutdated,
+            RestoreFailed,
+        ] {
+            let (en, zh) = (issue.text(Lang::En), issue.text(Lang::Zh));
+            assert!(en.is_ascii() && !en.is_empty(), "{issue:?}: {en}");
+            assert!(zh.chars().any(is_han), "{issue:?}: {zh}");
+        }
+        // The ones that tell the user to update name the same place and the same command.
+        for issue in [LifecycleHooksOutdated, RulesOrHooksOutdated] {
+            assert!(issue.text(Lang::En).contains("Settings -> Agents"));
+            assert!(issue.text(Lang::Zh).contains("「设置 → Agents」"));
+            for lang in [Lang::En, Lang::Zh] {
+                assert!(issue.text(lang).contains("AskHuman agents update cursor"));
+            }
+        }
     }
 
     #[test]
