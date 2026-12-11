@@ -75,7 +75,7 @@ fi
 # Diagnostics must not inherit the calling Agent's client-only context.
 run_installed() (
   unset ASKHUMAN_RESOLVED_TARGET_V1 ASKHUMAN_DEV_TEST_PROFILE ASKHUMAN_DEV_VERIFICATION_ID
-  unset ASKHUMAN_DEV_TEST_WINDOW ASKHUMAN_DEV_DRIVER_PID ASKHUMAN_HOME
+  unset ASKHUMAN_DEV_TEST_WINDOW ASKHUMAN_DEV_DRIVER_PID
   "$INSTALL_DIR/AskHuman" "$@"
 )
 
