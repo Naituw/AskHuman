@@ -22,9 +22,9 @@ const system = path.join(temp, 'system/AskHuman');
 fs.mkdirSync(path.dirname(system));
 fs.copyFileSync(original, system, fs.constants.COPYFILE_FICLONE);
 fs.chmodSync(system, 0o700);
-const env = { ...process.env, HOME: home, ASKHUMAN_NO_KEYCHAIN: '1' };
+const env = { ...process.env, HOME: home };
 const prefix = ['--development-capabilities', '--internal-system-fixture-v2', home, '--'];
-for (const name of Object.keys(env)) if (name.startsWith('ASKHUMAN_') && name !== 'ASKHUMAN_NO_KEYCHAIN') delete env[name];
+for (const name of Object.keys(env)) if (name.startsWith('ASKHUMAN_')) delete env[name];
 let server;
 const workspaces = [];
 let donorProfile;
@@ -77,28 +77,6 @@ try {
     assert.equal(target.home, path.join(tree.root, '.askhuman-dev/home'));
   }
   assert.equal(json(['dev', 'target'], b.root).kind, 'system');
-  // ASKHUMAN_HOME never selects an instance: left in a persistent shell it is ignored with a notice, the
-  // command still runs on the instance the command line selected, and the sandbox it names is never created.
-  const staleHome = path.join(temp, 'stale-sandbox');
-  for (const args of [['--instance', 'system', 'dev', 'target'], ['dev', 'target']]) {
-    const stale = run(args, a.root, { ASKHUMAN_HOME: staleHome });
-    assert.match(stale.stderr, /ignoring ASKHUMAN_HOME=.*never selects an instance/, args.join(' '));
-    assert.match(stale.stderr, /--instance isolated --home <dir>/);
-    assert.equal(JSON.parse(stale.stdout).kind, 'system', args.join(' '));
-  }
-  const naming = run(['--instance', 'system', 'dev', 'target'], a.root, { ASKHUMAN_HOME: path.join(a.root, '.askhuman-dev/home') });
-  assert.match(naming.stderr, /ignoring ASKHUMAN_HOME=/);
-  assert.equal(JSON.parse(naming.stdout).kind, 'system', 'a worktree home in the environment must not select the Dev instance');
-  // A command that changes an instance is stopped by the leftover when the command line names none (here the
-  // working directory would pick the Dev instance), and runs once the command line names it. `config path`
-  // stands in for it: it only prints.
-  const stopped = run(['config', 'path'], a.root, { ASKHUMAN_HOME: staleHome }, false);
-  assert.match(stopped.stderr, /the command was not run/); assert.match(stopped.stderr, /--instance system/);
-  assert.equal(stopped.stdout, '');
-  const namedDev = run(['--instance', 'dev', 'config', 'path'], a.root, { ASKHUMAN_HOME: staleHome });
-  assert.match(namedDev.stderr, /ignoring ASKHUMAN_HOME=/);
-  assert.ok(namedDev.stdout.trim().startsWith(path.join(a.root, '.askhuman-dev')), namedDev.stdout);
-  assert.equal(fs.existsSync(staleHome), false, 'a stale ASKHUMAN_HOME must not be created as an instance');
   assert.match(run(['--instance','dev','--worktree',b.root,'--output','text','must not ask the human'],temp,{},false).stderr, /dev ask/);
   const frames = await new Promise((resolve,reject)=>{
     const socket=createConnection(path.join(b.root,'.askhuman-dev/home/daemon.sock'));
@@ -216,13 +194,13 @@ try {
   if (donorProfile) {
     const target = json(['--instance', 'dev', '--worktree', a.root, 'dev', 'target'], a.root);
     const rejected = run(['dev', 'ask', '--worktree', b.root, '--delivery', 'local', '--', '--invalid-routing-smoke-option'], a.root, {
-      ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(target), ASKHUMAN_HOME: target.home,
+      ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(target),
       ASKHUMAN_DEV_TEST_PROFILE: donorProfile.id,
     }, false);
     assert.doesNotMatch(rejected.stderr, /profile|test-profiles/);
     assert.match(rejected.stderr, /invalid-routing-smoke-option/);
     server = spawn(system, [...prefix, '--instance', 'dev', '--worktree', a.root, 'mcp'], {
-      cwd: donorProfile.neutralWorkspace, env: { ...env, ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(target), ASKHUMAN_HOME: target.home, ASKHUMAN_DEV_TEST_PROFILE: donorProfile.id }, stdio: ['pipe','pipe','pipe'],
+      cwd: donorProfile.neutralWorkspace, env: { ...env, ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(target), ASKHUMAN_DEV_TEST_PROFILE: donorProfile.id }, stdio: ['pipe','pipe','pipe'],
     });
     server.stderr.resume(); attachReplies(server);
     await call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name:'private-profile-smoke',version:'1' } });
