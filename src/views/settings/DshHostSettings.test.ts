@@ -30,6 +30,7 @@ const host = (patch: Partial<DshHost> = {}): DshHost => ({
   send: true,
   create: true,
   catalog: true,
+  title: true,
   missing: [],
   connectedAt: 1_700_000_000_000,
   ...patch,
@@ -137,6 +138,7 @@ it("lists each connected host with what it can do and its process, version and h
   expect(first.text()).toContain("Sends messages");
   expect(first.text()).toContain("Creates tasks");
   expect(first.text()).toContain("Lists models");
+  expect(first.text()).toContain("Writes session titles");
   expect(first.text()).toContain("Process 4242 · version 0.2.2-rc.5 · /Users/me/.dsh");
   // A host that reported nothing about itself is still named by what it is.
   const second = row.get('[data-testid="dsh-host-77"]');
@@ -153,9 +155,22 @@ it("names what a host cannot do, so only that one thing reads as off", async () 
   const item = row.get('[data-testid="dsh-host-4242"]');
   expect(item.text()).toContain("Not available: workspaces.create");
   expect(item.text()).toContain("Not available: models.catalog");
-  // The pills carry the same story for the eye: send is on, the other two are muted.
-  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages"]);
+  // The pills carry the same story for the eye: send and titles are on, create and catalog are muted.
+  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Writes session titles"]);
   expect(item.findAll(".sx-pill.muted").map((pill) => pill.text())).toEqual(["Creates tasks", "Lists models"]);
+});
+
+it("shows a host that cannot rename a session as unable to write titles, and nothing else off", async () => {
+  api.launch.mockResolvedValue(
+    launch("desktop", "desktop", {
+      hosts: [host({ title: false, missing: ["title: the host has no session controller that renames a session"] })],
+    }),
+  );
+  const row = await mountRow();
+  const item = row.get('[data-testid="dsh-host-4242"]');
+  expect(item.text()).toContain("Not available: title: the host has no session controller that renames a session");
+  expect(item.findAll(".sx-pill.muted").map((pill) => pill.text())).toEqual(["Writes session titles"]);
+  expect(item.findAll(".sx-pill.ok").map((pill) => pill.text())).toEqual(["Sends messages", "Creates tasks", "Lists models"]);
 });
 
 it("reads the hosts again when asked to", async () => {
