@@ -1,6 +1,6 @@
 # 会话标题：同步与历史（Session Title Sync & History）
 
-- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10），**尚未开始实现**
+- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a 已合入 main，P1b 已实现（见 §9 各阶段的「实现状态」），P1c / P2 / P3 待实现
 - 分支：`feat/session-title-sync`（独立 Dev Worktree `../HumanInLoop-title-sync`）· 关联项目待办 #4
 - 范围：把 dotfiles 的 `agent-title` 产品化为 AskHuman 的配套功能；新增「会话标题历史」
 - 阅读顺序：§0 决策表 → §3 架构 → §6 标题历史 → §7 UI → §9 阶段与验收；其余按需
@@ -222,7 +222,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 ## 7. UI 与入口
 
-视觉规范：**不使用 emoji**，所有图标用项目现有的 SVG 线性风格（16px 视口、1.4–1.5 描边、圆角端点）；弹出层用现有 `--surface-overlay` / `--border` 变量与 `source-info-card` 的阴影与圆角。
+视觉规范：**不使用 emoji**，所有图标用项目现有的 SVG 线性风格（16px 视口、1.4–1.5 描边、圆角端点）；弹出层用现有 `--surface-overlay` / `--border` 变量与 `source-info-card` 的阴影与圆角。已定稿的静态视觉稿见 [`session-title-sync-ui-mock.html`](session-title-sync-ui-mock.html)（①弹窗下拉与徽章卡片 ②History 搜索 ③Agents Console 与 iOS ④设置；其中设置一节属 P2）。
 
 ### 7.1 共用组件 `SessionTitleTimeline.vue`
 
@@ -281,6 +281,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 
 - `SessionTitleTimeline.vue`、`PopupNavbar.vue`（按钮）、`SourcePopover.vue`（卡片一节）、`AgentsView.vue`（详情头部）、`HistoryView.vue` + 纯函数模块 `history/titleMatch.ts`（时段匹配、曾用名徽标、会话行、时段 chip）。
 - 验收：Dev Instance 里对真实数据走一遍：弹窗下拉 / 卡片 / Console / History 搜索 hopper 命中 2 个请求且带「曾用名」徽标、底部提示另有 31 个请求；Windows / Linux 走卡片路径；`pnpm test` 通过；macOS 标题条按钮不影响拖动窗口。
+- 实现状态：已完成。额外新增两个 Tauri 命令：`search_session_titles`（History 的「会话行」，查询词在全部历史标题里找会话）与 `open_history_session`（带 `fromMs / toMs` 的时段深链，对应 `HistoryOpenTarget::Agent` 的两个可选字段）。视觉验证用 `src/prototype/title-history.html` + `scripts/development/title-history-shots.mjs`（mockIPC + 无头 Chrome，明暗 × 中英）。
 
 ### P1c iOS
 

@@ -39,9 +39,15 @@ pub enum WindowKind {
     rename_all_fields = "camelCase"
 )]
 pub enum HistoryOpenTarget {
+    /// One native Agent session, optionally only the stretch in which one of its titles was in
+    /// force (`from_ms` up to `to_ms`; no end means the title still in force).
     Agent {
         agent_kind: String,
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_ms: Option<i64>,
     },
     Mcp {
         project: String,
@@ -462,13 +468,30 @@ mod tests {
         let target = HistoryOpenTarget::Agent {
             agent_kind: "codex".into(),
             session_id: "session-1".into(),
+            from_ms: None,
+            to_ms: None,
         };
         let json = serde_json::to_string(&target).unwrap();
         assert!(json.contains(r#""type":"agent""#));
         assert!(json.contains(r#""agentKind":"codex""#));
+        // A target without a stretch stays the shape older windows already read.
+        assert!(!json.contains("fromMs") && !json.contains("toMs"));
         assert_eq!(
             serde_json::from_str::<HistoryOpenTarget>(&json).unwrap(),
             target
+        );
+
+        let stretch = HistoryOpenTarget::Agent {
+            agent_kind: "codex".into(),
+            session_id: "session-1".into(),
+            from_ms: Some(1_000),
+            to_ms: Some(2_000),
+        };
+        let json = serde_json::to_string(&stretch).unwrap();
+        assert!(json.contains(r#""fromMs":1000"#) && json.contains(r#""toMs":2000"#));
+        assert_eq!(
+            serde_json::from_str::<HistoryOpenTarget>(&json).unwrap(),
+            stretch
         );
 
         let channel = HistoryOpenTarget::Channel {

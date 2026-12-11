@@ -48,6 +48,7 @@ import type {
   SecretActions,
   QuickReplyDefaults,
   SessionTitlePeriod,
+  SessionTitleSearchHit,
   SettingsPayload,
   SetupAgentRow,
   SetupApplyResult,
@@ -503,6 +504,27 @@ export const sessionTitleTimeline = (agentKind: string, sessionId: string) =>
   invoke<SessionTitlePeriod[]>("session_title_timeline", {
     agentKind,
     sessionId,
+  });
+
+/** Sessions that once had a title containing every word of `query`, most recently active first. */
+export const searchSessionTitles = (query: string, limit?: number) =>
+  invoke<SessionTitleSearchHit[]>("search_session_titles", { query, limit });
+
+/**
+ * Open History on one session. With `fromMs` it shows only the requests sent from then until
+ * `toMs` (none: until now): the stretch in which one of the session's titles was in force.
+ */
+export const openHistorySession = (
+  agentKind: string,
+  sessionId: string,
+  fromMs?: number,
+  toMs?: number | null
+) =>
+  invoke<void>("open_history_session", {
+    agentKind,
+    sessionId,
+    fromMs,
+    toMs: toMs ?? undefined,
   });
 
 export const applyWindowEffect = (effect: WindowEffect) =>
