@@ -1560,6 +1560,7 @@ impl AgentRegistry {
             let current_manual = read_manual(kind, &session_id);
             if let Some(superseded) = super::session_titles::manual_title_supersedes(
                 kind,
+                &held_explicit,
                 held_baseline.as_deref(),
                 current_manual.as_deref(),
             ) {
@@ -1934,9 +1935,10 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == id)
         {
-            if r.explicit_title.is_some() {
+            if let Some(explicit) = r.explicit_title.as_deref() {
                 if let Some(new_manual) = super::session_titles::manual_title_supersedes(
                     AgentKind::Codex,
+                    explicit,
                     r.explicit_title_baseline.as_deref(),
                     manual_title,
                 ) {
