@@ -1559,6 +1559,7 @@ export default {
       answerNote: "补充几句（可选）",
       answerPlaceholder: "写下你的回答…",
       answeredBy: "{who} 已回答",
+      unanswered: "未回答",
       removeItem: "从线程中删除",
       composerPlaceholder: "给这条待办写点什么…",
       send: "发送",

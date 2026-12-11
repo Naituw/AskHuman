@@ -1,6 +1,7 @@
 import { emit } from "@tauri-apps/api/event";
 import type { AskRequest, ConfirmRequest, DraftLoad, OptionItem, PopupInboxRequest, PopupInit, Question, TodoEntry } from "../lib/types";
 import { installLiveMock, makeNote, PROJECT, type LiveParams } from "./requestPageLiveMock";
+import { todoRefCommands, todoRefMessage } from "./todoRefMock";
 
 type Theme = "light" | "dark";
 type Language = "zh" | "en";
@@ -74,6 +75,8 @@ function requestFor(form: string, theme: Theme, lang: Language, createdAtMs: num
     case "question":
       if (scenario === "preview") ask.message = { text: message.join("\n\n"), files: [image] };
       if (scenario === "docked") ask.message.text = `${longMessage}\n\n${longMessage}`;
+      // Links to todos in every state, backed by `todoRefMock.ts`.
+      if (scenario === "todo-ref") ask.message.text = todoRefMessage(lang);
       break;
     case "question-escalated":
       ask.escalated = "asked";
@@ -287,6 +290,7 @@ export function installBaselineMock(form: string, theme: Theme, lang: Language, 
         if (requestId === "n2") return new Promise<void>(() => {});
         throw new Error(`Unexpected submission while N2 is held: ${requestId}`);
       } } : {}),
+      ...(scenario === "todo-ref" ? todoRefCommands(lang) : {}),
       confirm_popup_ready: () => null,
       "plugin:window|set_focus": () => null,
     },

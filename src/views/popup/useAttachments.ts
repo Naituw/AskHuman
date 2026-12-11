@@ -37,7 +37,9 @@ export function useAttachments(deps: {
   const preview = useAttachmentPreview(deps.requestId, deps.active, deps.layout, deps.layoutEvent);
   const item = preview.previewItem;
   const isReplyPreview = computed(() => item.value === "reply");
-  const blockItem = computed(() => typeof item.value === "object" ? item.value : null);
+  const blockItem = computed(() => typeof item.value === "object" && item.value !== null && "block" in item.value ? item.value : null);
+  const todoItem = computed(() => typeof item.value === "object" && item.value !== null && "todo" in item.value ? item.value : null);
+  const activeTodoId = computed(() => todoItem.value?.todo ?? null);
   const activeBlock = computed(() => blockItem.value?.block ?? null);
   const blockMode = computed({
     get: () => blockItem.value?.mode ?? false,
@@ -70,6 +72,12 @@ export function useAttachments(deps: {
   function activateBlock(block: InlineBlockPayload, opener?: HTMLButtonElement) {
     if (block.id === activeBlockId.value) stopPreview();
     else linked.visit(shallowReactive({ block, opener, reading: reactive(newReadingState()), mode: block.wrapped ?? block.cardView ?? false }));
+  }
+
+  /** A reference to a todo was clicked: its panel opens like a block's, and a second click closes it. */
+  function activateTodo(id: string, opener?: HTMLElement) {
+    if (id === activeTodoId.value) stopPreview();
+    else linked.visit({ todo: id, opener });
   }
 
   let disposed = false;
@@ -202,6 +210,7 @@ export function useAttachments(deps: {
       ? deps.replyImageElement?.(reply.questionIndex.value, reply.index.value)
       : null;
     const origin = blockItem.value ?? linked.previousBlock();
+    const todoOpener = todoItem.value?.opener;
     const focus = document.activeElement;
     const returnFocus = !finalizing && (focus?.closest(".attachment-preview") || (origin && focus === document.body));
     linked.cancelPending();
@@ -212,7 +221,9 @@ export function useAttachments(deps: {
         ? document.querySelector<HTMLButtonElement>(
           `.markdown-body[data-block-owner="${CSS.escape(deps.requestId.value)}"] [data-block-id="${CSS.escape(origin.block.id)}"] .blk-expand`,
         ) : null;
-      if (blockTarget) blockTarget.focus({ preventScroll: true });
+      // A todo on show goes back to its own chip, even when a block was on show before it.
+      if (todoOpener?.isConnected) todoOpener.focus({ preventScroll: true });
+      else if (blockTarget) blockTarget.focus({ preventScroll: true });
       else if (replyTarget) replyTarget.focus({ preventScroll: true });
       else if (i !== null) attRefs.value[i]?.focus({ preventScroll: true });
     }
@@ -342,7 +353,7 @@ export function useAttachments(deps: {
     }
   }
   const stopRequest = watch(deps.requestId, () => {
-    if (isReplyPreview.value || isInlineBlockPreview.value) preview.stopPreview(true);
+    if (isReplyPreview.value || isInlineBlockPreview.value || activeTodoId.value !== null) preview.stopPreview(true);
     reply.reset();
   }, { flush: "sync" });
   function disposeAttachments() {
@@ -375,14 +386,14 @@ export function useAttachments(deps: {
   const previewFile = computed(() => selectedFile.value === null ? null : fileAt(selectedFile.value));
   const browserErrorFile = computed(() => browserErrorIndex.value === null ? null : fileAt(browserErrorIndex.value));
   return {
-    ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, activeTodoId, activateTodo, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
     fileAt, isLinkedPreview: linked.isLinkedPreview, canGoBack: linked.canGoBack, goBack: linked.goBack,
     activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths: linked.activePaths,
     isReplyPreview, selectReplyImage, openAttachment, openLinkedFile, openReplyImage, replyPreviewQuestion: reply.questionIndex,
     selectedReplyImage: computed(() => isReplyPreview.value && preview.previewOpen.value ? reply.index.value : null),
     previewName: computed(() => activeBlock.value?.title ?? (isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name)),
     previewCount: computed(() => isReplyPreview.value ? reply.items.value.length : attachments.value.length),
-    previewKey: computed(() => activeBlockId.value ?? (isReplyPreview.value ? reply.key.value : `question-${selectedFile.value}`)),
+    previewKey: computed(() => activeBlockId.value ?? (activeTodoId.value !== null ? `todo-${activeTodoId.value}` : isReplyPreview.value ? reply.key.value : `question-${selectedFile.value}`)),
     panelContent: computed<PanelContent | null>(() => activeBlock.value ? { kind: "inlineBlock", block: activeBlock.value }
       : isReplyPreview.value ? reply.content.value : content.previewContent.value),
     panelLoading: computed(() => !isInlineBlockPreview.value && (isReplyPreview.value ? reply.loading.value : content.previewLoading.value)),

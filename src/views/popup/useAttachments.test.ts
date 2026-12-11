@@ -461,6 +461,83 @@ describe("same-window attachment activation", () => {
       } finally { wrapper.unmount(); state.disposeAttachments(); }
     });
   });
+  describe("a todo the text refers to", () => {
+    function chip() {
+      const anchor = document.createElement("a"); anchor.href = "#"; document.body.appendChild(anchor); return anchor;
+    }
+
+    it("opens beside the message like a block and closes on a second click on the same chip", async () => {
+      const { state } = setup();
+      state.activateTodo("todo-1", chip()); await settle();
+      expect(state.previewOpen.value).toBe(true);
+      expect(state.activeTodoId.value).toBe("todo-1");
+      expect(state.previewKey.value).toBe("todo-todo-1");
+      // Neither a file nor a block: none of their controls apply to it.
+      expect(state.selectedFile.value).toBeNull();
+      expect(state.isInlineBlockPreview.value).toBe(false);
+      expect(state.isLinkedPreview.value).toBe(false);
+      expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_layout", expect.objectContaining({ open: true }));
+      state.activateTodo("todo-1"); await settle();
+      expect(state.previewOpen.value).toBe(false);
+      expect(state.activeTodoId.value).toBeNull();
+      expect(mocks.invoke).toHaveBeenLastCalledWith("popup_preview_layout", expect.objectContaining({ open: false }));
+      expect(mocks.openPath).not.toHaveBeenCalled();
+      state.disposeAttachments();
+    });
+
+    it("is replaced by another todo without closing the panel", async () => {
+      const { state } = setup();
+      state.activateTodo("todo-1"); await settle();
+      const opened = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "popup_preview_layout").length;
+      state.activateTodo("todo-2"); await settle();
+      expect(state.activeTodoId.value).toBe("todo-2");
+      expect(state.previewKey.value).toBe("todo-todo-2");
+      expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "popup_preview_layout")).toHaveLength(opened);
+      state.disposeAttachments();
+    });
+
+    it("returns the focus to the chip that opened it without scrolling the page to it", async () => {
+      const { state } = setup(); const opener = chip();
+      state.activateTodo("todo-1", opener); await settle();
+      focusInsidePreview();
+      const focus = vi.spyOn(opener, "focus");
+      state.stopPreview(); await settle();
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+      expect(document.activeElement).toBe(opener);
+      state.disposeAttachments();
+    });
+
+    it("goes Back to the file that was on show before it", async () => {
+      const { state } = setup();
+      state.selectFile(1); await settle();
+      state.activateTodo("todo-1"); await settle();
+      expect(state.canGoBack.value).toBe(true);
+      state.goBack(); await settle();
+      expect(state.activeTodoId.value).toBeNull();
+      expect(state.selectedFile.value).toBe(1);
+      expect(state.canGoBack.value).toBe(false);
+      state.disposeAttachments();
+    });
+
+    it("is closed by Escape from the panel, like every other preview", async () => {
+      const { state } = setup();
+      state.activateTodo("todo-1"); await settle();
+      const toolbar = document.createElement("div"); toolbar.className = "attachment-preview-toolbar";
+      expect(state.handleAttachmentKey(key(toolbar, "Escape"))).toBe(true);
+      expect(state.previewOpen.value).toBe(false);
+      state.disposeAttachments();
+    });
+
+    it("is closed when another request takes the window", async () => {
+      const { state, requestId } = setup();
+      state.activateTodo("todo-1"); await settle();
+      requestId.value = "request-2"; await settle();
+      expect(state.previewOpen.value).toBe(false);
+      expect(state.activeTodoId.value).toBeNull();
+      state.disposeAttachments();
+    });
+  });
+
   describe("a file the text links to", () => {
     const link = "/proj/docs/report.md";
     const click = () => new MouseEvent("click", { detail: 1 });

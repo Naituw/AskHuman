@@ -76,6 +76,8 @@ import type {
   TodoDoneEntry,
   TodoEntry,
   TodoGroup,
+  TodoRefDetail,
+  TodoRefStateEntry,
   TodoSyncProject,
   TodoSyncProjectDetails,
   TodoSyncRepair,
@@ -857,6 +859,13 @@ export const todosProjects = () =>
 /** 在本地列表上合并活跃 agent 项目；前端首屏后后台调用。 */
 export const todosProjectsEnriched = () =>
   invoke<TodoProjectInfo[]>("todos_projects_enriched");
+
+/** The state of each todo a message refers to, found by id alone (`gone` for one that is not on this Mac). */
+export const todosRefStates = (ids: string[]) =>
+  invoke<TodoRefStateEntry[]>("todos_ref_states", { ids });
+
+/** The todo a reference names, found by id alone; null when it is not on this Mac. */
+export const todosGetRef = (id: string) => invoke<TodoRefDetail | null>("todos_get_ref", { id });
 
 /** Pending todos of every project in one read (the "All todos" view). */
 export const todosAllPending = () => invoke<TodoGroup[]>("todos_all_pending");

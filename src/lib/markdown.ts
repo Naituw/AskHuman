@@ -5,6 +5,7 @@ import { normalizeInlineHref } from "./inlineRef";
 import type { InlineAssetRef } from "./types";
 import { shouldDefaultWrap } from "./wideBlocks";
 import { parseHtmlFenceMode } from "./htmlSandbox";
+import { todoIdOfHref } from "./todoRefs";
 
 // R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
 // 模块加载时立刻发起动态 import（与主 chunk 剩余执行并行）。渲染器就绪前 renderMarkdown
@@ -54,6 +55,15 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
     const defaultLinkOpen = md.renderer.rules.link_open?.bind(md.renderer);
     md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
       const settings = (env ?? {}) as MarkdownOptions;
+      if (settings.todoRefs) {
+        // A reference to a todo is drawn as a chip and its state is filled in by the host (the state is not text).
+        const token = tokens[idx];
+        const todoId = todoIdOfHref(token.attrGet("href") ?? "");
+        if (todoId) {
+          token.attrJoin("class", "md-todo-ref");
+          token.attrSet("data-todo-ref", todoId);
+        }
+      }
       if (settings.localImages) {
         // A link to a local file carries the path a click will name, resolved here once so the click
         // handler and the selected state agree on it. Without a title the full path shows on hover.
@@ -142,6 +152,11 @@ export interface MarkdownOptions {
   baseDirectory?: string;
   /** Map from normalized `refKey` to origin-resolved inline asset metadata on remote popups. */
   remoteInlineAssets?: ReadonlyMap<string, InlineAssetRef>;
+  /**
+   * A reference to a todo (`askhuman://todo/<id>`) becomes a chip that opens the todo. Only where the host has a panel
+   * to open it in and can read the todo; elsewhere the reference stays an inert link whose label reads as text.
+   */
+  todoRefs?: boolean;
 }
 
 // Copy / done icons reused for the code-block copy button (stroke-based, theme-aware).

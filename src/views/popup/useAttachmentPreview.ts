@@ -4,8 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ReadingState } from "./useAttachmentContent";
 import type { InlineBlockPayload } from "../../lib/wideBlocks";
 
-/** File indices belong to the backend. Reply images and inline blocks are entirely local. */
-export type PreviewItem = number | "reply" | { block: InlineBlockPayload; mode: boolean; reading: ReadingState; opener?: HTMLButtonElement };
+/** A block of the message shown in the panel: a table, code, a diagram or an HTML page. */
+export interface BlockPreviewItem { block: InlineBlockPayload; mode: boolean; reading: ReadingState; opener?: HTMLButtonElement }
+/** A todo the message refers to, shown with its thread. The panel reads it by id; nothing about it is kept here. */
+export interface TodoPreviewItem { todo: string; opener?: HTMLElement }
+
+/** File indices belong to the backend. Reply images, inline blocks and referenced todos are entirely local. */
+export type PreviewItem = number | "reply" | BlockPreviewItem | TodoPreviewItem;
 
 export interface PreviewLayout {
   revision: number;

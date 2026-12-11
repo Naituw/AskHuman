@@ -7,7 +7,7 @@
 // answers the same index — so nothing here derives an index. The mirror kept here (authored path → index, index →
 // file) draws the selected state and lets a click on the link that is on show collapse at once.
 import { computed, shallowRef, watch, type ComputedRef, type Ref } from "vue";
-import type { PreviewItem } from "./useAttachmentPreview";
+import type { BlockPreviewItem, PreviewItem } from "./useAttachmentPreview";
 import { openPath, popupPreviewLink } from "../../lib/ipc";
 import { primaryModifierPressed } from "../../lib/platform";
 import type { FileAttachment, LinkedFile } from "../../lib/types";
@@ -169,10 +169,10 @@ export function useLinkedFiles(deps: {
     showItem(previous, true);
   }
 
-  function previousBlock() {
+  function previousBlock(): BlockPreviewItem | null {
     for (let i = stack.value.length - 1; i >= 0; i--) {
       const item = stack.value[i];
-      if (typeof item === "object") return item;
+      if (typeof item === "object" && "block" in item) return item;
     }
     return null;
   }

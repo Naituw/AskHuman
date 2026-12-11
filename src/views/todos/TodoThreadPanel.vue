@@ -19,6 +19,10 @@ interface AnswerDraft {
 const props = defineProps<{
   project: string;
   entry: TodoEntry;
+  /** Hosted in another panel (beside a message): that panel has the close button and the window's title bar. */
+  embedded?: boolean;
+  /** Shown as it was and cannot be written on: a todo that is done. */
+  readonly?: boolean;
   /** Characters one note or answer holds (the backend's limit). */
   textMax: number;
   /** Send with a bare Enter instead of the primary modifier + Enter. */
@@ -211,6 +215,7 @@ function onPanelClick(): void {
 <template>
   <aside
     class="td-detail"
+    :class="{ embedded }"
     role="complementary"
     :aria-label="t('todosWin.thread.title')"
     @click="onPanelClick"
@@ -225,7 +230,9 @@ function onPanelClick(): void {
           <span v-if="entry.reminderOnly" class="td-detail-reminder">{{ t("todosWin.reminderOnly") }}</span>
         </div>
       </div>
+      <slot v-if="embedded" name="actions" />
       <button
+        v-else
         type="button"
         class="td-detail-close"
         :title="t('todosWin.thread.close')"
@@ -239,7 +246,8 @@ function onPanelClick(): void {
     </header>
 
     <div ref="scroller" class="td-thread" data-testid="thread">
-      <p v-if="!items.length" class="td-thread-empty">{{ t("todosWin.thread.empty") }}</p>
+      <slot name="before" />
+      <p v-if="!items.length && !readonly" class="td-thread-empty">{{ t("todosWin.thread.empty") }}</p>
       <article
         v-for="item in items"
         :key="item.id"
@@ -255,6 +263,7 @@ function onPanelClick(): void {
           <span class="td-item-who">{{ who(item.by) }}</span>
           <time class="td-item-time" :title="absoluteTime(item.atMs)">{{ relativeTime(item.atMs) }}</time>
           <button
+            v-if="!readonly"
             type="button"
             class="td-item-remove"
             :class="{ confirm: confirmRemoveId === item.id }"
@@ -303,6 +312,12 @@ function onPanelClick(): void {
               <p v-if="item.answer.text" class="td-item-text td-answer-text">{{ item.answer.text }}</p>
             </div>
           </template>
+          <template v-else-if="readonly">
+            <ul v-if="item.options.length" class="td-options" :aria-label="t('todosWin.thread.options')">
+              <li v-for="option in item.options" :key="option.text" class="td-option">{{ option.text }}</li>
+            </ul>
+            <p class="td-item-text td-unanswered">{{ t("todosWin.thread.unanswered") }}</p>
+          </template>
           <div v-else class="td-ask">
             <div v-if="item.options.length" class="td-options" role="group" :aria-label="t('todosWin.thread.options')">
               <button
@@ -345,7 +360,7 @@ function onPanelClick(): void {
       </article>
     </div>
 
-    <footer class="td-composer">
+    <footer v-if="!readonly" class="td-composer">
       <textarea
         v-model="draft"
         class="td-composer-input"
@@ -402,9 +417,15 @@ function onPanelClick(): void {
   background: var(--bg);
   color: var(--text-primary);
 }
+/* Beside a message the host panel gives the width and has its own title bar. */
+.td-detail.embedded {
+  flex: 1 1 auto;
+  width: auto;
+  border-left: none;
+}
 /* Narrow windows: the panel slides over the list instead of squeezing it. */
 @media (max-width: 899px) {
-  .td-detail {
+  .td-detail:not(.embedded) {
     position: absolute;
     top: 0;
     right: 0;
@@ -424,7 +445,7 @@ function onPanelClick(): void {
   padding: 12px 14px 10px 16px;
   border-bottom: var(--hairline) solid var(--border);
 }
-.macos .td-detail-head {
+.macos .td-detail:not(.embedded) .td-detail-head {
   padding-top: 30px;
 }
 .td-detail-heading {
@@ -449,6 +470,11 @@ function onPanelClick(): void {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+/* Beside a message the todo's own words are what the reader came for: give them room. */
+.td-detail.embedded .td-detail-todo {
+  -webkit-line-clamp: 8;
+  line-clamp: 8;
 }
 .td-detail-tags {
   display: flex;
@@ -592,6 +618,10 @@ function onPanelClick(): void {
 }
 .td-question-text {
   font-weight: 600;
+}
+.td-unanswered {
+  color: var(--text-tertiary);
+  font-style: italic;
 }
 .td-item-files {
   list-style: none;

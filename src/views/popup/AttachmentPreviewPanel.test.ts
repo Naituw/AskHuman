@@ -8,6 +8,7 @@ import type { FileAttachment } from "../../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPanelContext";
 import { newReadingState } from "./useAttachmentContent";
 import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
+import TodoRefPanel from "./TodoRefPanel.vue";
 
 const sandboxDocs = new Map<string, string>();
 let sandboxSeq = 0;
@@ -112,6 +113,34 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     expect(wrapper.find(`button[aria-label="${i18n.global.t("popup.preview.more")}"]`).exists()).toBe(true);
     await wrapper.get(`button[aria-label="${i18n.global.t("popup.preview.close")}"]`).trigger("click");
     expect(stopPreview).toHaveBeenCalled();
+  });
+
+  it("shows a todo on its own: its panel, Back and close, and none of the controls of a file", async () => {
+    const { wrapper, stopPreview, goBack } = setup(
+      { activeTodoId: ref("todo-1"), previewKey: ref("todo-todo-1"), canGoBack: ref(true), submitWithBareEnter: ref(true) },
+      { stubs: { TodoRefPanel: true } },
+    );
+    await flushPromises();
+    const aside = wrapper.get("aside.attachment-preview.todo-ref-view");
+    expect(aside.attributes("aria-label")).toBe("Todo");
+    expect(wrapper.get(".attachment-preview-name").text()).toBe("Todo");
+    const panel = wrapper.getComponent(TodoRefPanel);
+    expect(panel.props()).toEqual({ id: "todo-1", submitWithBareEnter: true });
+    // Nothing to step through, open, reveal, find or switch to source.
+    for (const selector of [".attachment-preview-count", ".attachment-preview-open", ".attachment-preview-find", ".attachment-preview-mode", ".attachment-preview-markdown"]) {
+      expect(wrapper.find(selector).exists(), selector).toBe(false);
+    }
+    expect(wrapper.find(`button[aria-label="${i18n.global.t("popup.preview.more")}"]`).exists()).toBe(false);
+    await wrapper.get(".attachment-preview-back").trigger("click");
+    expect(goBack).toHaveBeenCalledTimes(1);
+    await wrapper.get(`button[aria-label="${i18n.global.t("popup.preview.close")}"]`).trigger("click");
+    expect(stopPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no Back on a todo that nothing was on show before", async () => {
+    const { wrapper } = setup({ activeTodoId: ref("todo-1"), previewKey: ref("todo-todo-1") }, { stubs: { TodoRefPanel: true } });
+    await flushPromises();
+    expect(wrapper.find(".attachment-preview-back").exists()).toBe(false);
   });
 
   it("offers Back only while there is somewhere to go back to", async () => {

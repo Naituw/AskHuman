@@ -18,6 +18,8 @@ export type AttachmentPanelContext = Pick<Attachments,
   | "panelContent" | "panelLoading" | "panelReadingState" | "readingState"
   | "onAttachmentDragStart" | "previewActionError" | "previewTransition" | "previewLayout"
   | "activeBlock" | "activeBlockId" | "isInlineBlockPreview" | "activateBlock" | "blockMode"
+  // A todo the text refers to opens beside it like a block does (docs/message-elements.json, `todo-ref`).
+  | "activeTodoId" | "activateTodo"
   // Files the text links to (docs/specs/popup-file-links.md): the panel hides its navigation for them and offers
   // Back, the text routes clicks and draws the selected state.
   | "isLinkedPreview" | "canGoBack" | "goBack" | "activateLink" | "showLinkMenu" | "activeLinkPaths"

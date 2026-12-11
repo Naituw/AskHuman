@@ -36,6 +36,7 @@ import {
 } from "../lib/ipc";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { effectiveColorScheme } from "../lib/theme";
+import { todoRefStates, watchTodoRefs } from "../lib/todoRefStates";
 import type { HtmlFindKey } from "../lib/htmlFind";
 import { attachInlineHtmlFind, type InlineHtmlFind } from "../lib/inlineHtmlFind";
 import {
@@ -90,6 +91,8 @@ const html = computed(() => renderMarkdown(props.source, {
   localImages: !isRemote.value,
   baseDirectory: isRemote.value ? undefined : props.baseDirectory,
   remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value : undefined,
+  // A todo is read from this Mac and opened in the panel: a text without a panel, or one another Mac asked, shows plain links.
+  todoRefs: !isRemote.value && !!panel?.activateTodo,
 }));
 
 function rootHeight(): number {
@@ -222,6 +225,54 @@ function localImageAt(event: Event): string | null {
 }
 function localLinkAt(event: Event): string | null {
   return eventElement(event)?.closest("a[data-local-file]")?.getAttribute("data-local-file") || null;
+}
+
+// ----- References to todos (docs/message-elements.json, `todo-ref`) -----
+function todoRefAnchors(): HTMLAnchorElement[] {
+  return root.value ? Array.from(root.value.querySelectorAll<HTMLAnchorElement>("a[data-todo-ref]")) : [];
+}
+
+/** A click, or Enter, on a reference to a todo: the panel shows the todo. Nothing here opens the link itself. */
+function activateTodoRef(event: MouseEvent): boolean {
+  const anchor = eventElement(event)?.closest<HTMLAnchorElement>("a[data-todo-ref]");
+  const id = anchor?.getAttribute("data-todo-ref");
+  if (!anchor || !id || !panel?.activateTodo || isRemote.value) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  // Like the links to files: only the first click of a gesture counts.
+  if (event.detail <= 1) panel.activateTodo(id, anchor);
+  return true;
+}
+
+let releaseTodoRefs: (() => void) | null = null;
+
+/** The chips ask for the live state of their todos; asked again after every replacement of the DOM. */
+function watchTodoRefsInDom(): void {
+  releaseTodoRefs?.();
+  releaseTodoRefs = null;
+  const ids = todoRefAnchors().map((anchor) => anchor.getAttribute("data-todo-ref") ?? "").filter(Boolean);
+  if (ids.length) releaseTodoRefs = watchTodoRefs(ids);
+  applyTodoRefs();
+}
+
+/** The state is drawn beside the label by CSS from `data-todo-state`; it is never part of the text. */
+function applyTodoRefs(): void {
+  const states = todoRefStates.value;
+  const open = panel?.activeTodoId?.value ?? null;
+  for (const anchor of todoRefAnchors()) {
+    const id = anchor.getAttribute("data-todo-ref") ?? "";
+    const state = states.get(id)?.state;
+    if (state) {
+      anchor.setAttribute("data-todo-state", state);
+      anchor.title = t(`common.todoRef.${state}`);
+    } else {
+      anchor.removeAttribute("data-todo-state");
+      anchor.removeAttribute("title");
+    }
+    anchor.classList.toggle("is-active", id === open);
+    if (id === open) anchor.setAttribute("aria-current", "true");
+    else anchor.removeAttribute("aria-current");
+  }
 }
 
 /**
@@ -942,6 +993,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   applyActiveBlock();
   hydrateImages(element, token);
   applyActiveLinks();
+  watchTodoRefsInDom();
   if (!props.enableMermaid) {
     domMutatedSinceHtml = true;
     announceUpdate(rootHeight() - beforeHeight);
@@ -963,6 +1015,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
 }
 
 function onRootClick(event: MouseEvent): void {
+  if (activateTodoRef(event)) return;
   if (activateLocal(event, event, localImageAt(event) ?? localLinkAt(event))) return;
   if (openLocalImage(event)) return;
   if (handleCodeCopyClick(event)) return;
@@ -998,6 +1051,7 @@ watch(
   { flush: "post" },
 );
 watch(() => panel?.activeLinkPaths.value, () => { if (mounted.value) applyActiveLinks(); }, { flush: "post" });
+watch([todoRefStates, () => panel?.activeTodoId?.value, locale], () => { if (mounted.value) applyTodoRefs(); }, { flush: "post" });
 watch(
   [() => panel?.activeBlockId?.value, () => panel?.attachmentAnnotations?.activeHtmlTool.value],
   applyActiveBlock,
@@ -1006,6 +1060,8 @@ watch(
 
 onBeforeUnmount(() => {
   mounted.value = false;
+  releaseTodoRefs?.();
+  releaseTodoRefs = null;
   wideBlockCleanup?.();
   imageCleanup?.();
   imageCleanup = null;

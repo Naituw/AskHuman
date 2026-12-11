@@ -257,6 +257,72 @@ describe("TodoThreadPanel", () => {
     wrapper.unmount();
   });
 
+  describe("hosted beside a message", () => {
+    function renderEmbedded(todo: TodoEntry, props: Record<string, unknown> = {}) {
+      return mount(TodoThreadPanel, {
+        props: {
+          project: "/project", entry: todo, textMax: 4000, submitWithBareEnter: false, submitKeyLabel: "Ctrl+Enter",
+          claimLabel: null, agentLabel: (kind?: string | null) => (kind ? `agent:${kind}` : ""),
+          relativeTime: () => "moments ago", absoluteTime: (ms: number) => `at ${ms}`, embedded: true, ...props,
+        },
+        slots: {
+          actions: '<button class="host-action">open elsewhere</button>',
+          before: '<p class="host-before">attachments here</p>',
+        },
+        global: { plugins: [i18n] },
+      });
+    }
+
+    it("leaves the close button to the host and gives it the header's corner", () => {
+      const wrapper = renderEmbedded(entry([agentNote]));
+      expect(wrapper.find(".td-detail-close").exists()).toBe(false);
+      expect(wrapper.get(".td-detail-head .host-action").text()).toBe("open elsewhere");
+      expect(wrapper.get(".td-detail").classes()).toContain("embedded");
+      wrapper.unmount();
+    });
+
+    it("puts what the host adds on top of the thread", () => {
+      const wrapper = renderEmbedded(entry([agentNote]));
+      const thread = wrapper.get("[data-testid=thread]");
+      expect(thread.element.firstElementChild?.className).toBe("host-before");
+      wrapper.unmount();
+    });
+
+    it("does not offer the host's slots in the todo window", () => {
+      const wrapper = renderEmbedded(entry([agentNote]), { embedded: false });
+      expect(wrapper.find(".host-action").exists()).toBe(false);
+      expect(wrapper.find(".td-detail-close").exists()).toBe(true);
+      wrapper.unmount();
+    });
+  });
+
+  describe("read only", () => {
+    it("shows the thread of a finished todo without a box to write in or a way to delete", () => {
+      const wrapper = render(entry([agentNote, humanNote]), { readonly: true });
+      expect(wrapper.text()).toContain("Read the sidebar code first.");
+      expect(wrapper.text()).toContain("Thanks, see my sketch.");
+      expect(wrapper.find(".td-composer").exists()).toBe(false);
+      expect(wrapper.find(".td-item-remove").exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("shows a question nobody answered as asked, without a way to answer it", () => {
+      const wrapper = render(entry([openQuestion]), { readonly: true });
+      expect(wrapper.text()).toContain("Truncate long paths?");
+      expect(wrapper.findAll(".td-option").map((option) => option.text())).toEqual(["In the middle", "Wrap them"]);
+      expect(wrapper.find(".td-ask").exists()).toBe(false);
+      expect(wrapper.find(".td-answer-send").exists()).toBe(false);
+      expect(wrapper.get(".td-unanswered").text()).toBe("未回答");
+      wrapper.unmount();
+    });
+
+    it("does not invite a note on a finished todo that has none", () => {
+      const wrapper = render(entry([]), { readonly: true });
+      expect(wrapper.find(".td-thread-empty").exists()).toBe(false);
+      wrapper.unmount();
+    });
+  });
+
   it("closes from the header and shows the claim and the reminder mark there", async () => {
     const wrapper = render(entry([], { reminderOnly: true }), { claimLabel: "进行中 · Cursor" });
     expect(wrapper.get(".td-detail-claim").text()).toBe("进行中 · Cursor");

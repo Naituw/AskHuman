@@ -1,0 +1,219 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n";
+import type { TodoRefDetail } from "../../lib/types";
+import TodoAttachmentList from "../todos/TodoAttachmentList.vue";
+import TodoRefPanel from "./TodoRefPanel.vue";
+
+const ipc = vi.hoisted(() => ({
+  todosGetRef: vi.fn(),
+  openTodos: vi.fn(async (..._args: unknown[]) => {}),
+  todosAnswer: vi.fn(async (..._args: unknown[]) => {}),
+  todosNote: vi.fn(async (..._args: unknown[]) => ({ id: "n" })),
+  todosThreadRemove: vi.fn(async (..._args: unknown[]) => true),
+  fileIconDataUrl: vi.fn(async () => null),
+  openPath: vi.fn(async () => {}),
+  previewAttachments: vi.fn(async () => {}),
+  showAttachmentMenu: vi.fn(async () => {}),
+  todoAttachmentThumbnail: vi.fn(async () => null),
+}));
+const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>() }));
+const locale = vi.hoisted(() => ({ widen: vi.fn(async (..._args: unknown[]) => {}) }));
+
+vi.mock("../../lib/ipc", () => ipc);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    events.handlers.set(name, handler);
+    return () => events.handlers.delete(name);
+  }),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null) }));
+vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
+vi.mock("../../i18n", async (original) => ({
+  ...(await original<typeof import("../../i18n")>()),
+  widenLocaleToFull: locale.widen,
+}));
+
+const AGENT = { kind: "agent", agentKind: "cursor" } as const;
+
+function pending(extra: Record<string, unknown> = {}): TodoRefDetail {
+  return {
+    project: "/project",
+    threadTextMax: 4000,
+    pending: {
+      id: "t1",
+      text: "ship the sidebar",
+      createdAtMs: 1,
+      thread: [
+        { kind: "note", id: "n1", atMs: 1_000, by: AGENT, text: "Read the sidebar code first.", files: [] },
+      ],
+      waiting: null,
+      ...extra,
+    },
+    done: null,
+  };
+}
+
+function finished(extra: Record<string, unknown> = {}): TodoRefDetail {
+  return {
+    project: "/project",
+    threadTextMax: 4000,
+    pending: null,
+    done: {
+      id: "t1",
+      text: "ship the sidebar",
+      createdAtMs: 1,
+      doneAtMs: Date.now() - 3 * 60_000,
+      doneBy: "cursor",
+      doneHow: "agent",
+      thread: [
+        { kind: "note", id: "n9", atMs: 2_000, by: AGENT, text: "Done: shipped in 1.2.", files: [] },
+        {
+          kind: "question",
+          id: "q1",
+          atMs: 1_500,
+          by: AGENT,
+          question: "Truncate long paths?",
+          options: [{ text: "In the middle", recommended: true }],
+          answer: null,
+        },
+      ],
+      ...extra,
+    },
+  };
+}
+
+async function render(detail: TodoRefDetail | null) {
+  ipc.todosGetRef.mockResolvedValue(detail);
+  const wrapper = mount(TodoRefPanel, {
+    props: { id: "t1", submitWithBareEnter: false },
+    global: { plugins: [i18n] },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+describe("TodoRefPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    events.handlers.clear();
+    i18n.global.locale.value = "zh";
+  });
+
+  it("shows a pending todo with its thread and a box to write back", async () => {
+    const wrapper = await render(pending());
+    expect(ipc.todosGetRef).toHaveBeenCalledWith("t1");
+    expect(wrapper.text()).toContain("ship the sidebar");
+    expect(wrapper.text()).toContain("Read the sidebar code first.");
+    expect(wrapper.find("textarea").exists()).toBe(true);
+    // Hosted beside a message: the panel brings no close button of its own, the host has one.
+    expect(wrapper.find(".td-detail-close").exists()).toBe(false);
+  });
+
+  it("asks for the full catalog the thread's words live in, and waits for it", async () => {
+    let release!: () => void;
+    locale.widen.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    ipc.todosGetRef.mockResolvedValue(pending());
+    const wrapper = mount(TodoRefPanel, {
+      props: { id: "t1", submitWithBareEnter: false },
+      global: { plugins: [i18n] },
+    });
+    await flushPromises();
+    expect(locale.widen).toHaveBeenCalledWith("zh");
+    expect(wrapper.find(".td-detail").exists()).toBe(false);
+    release();
+    await flushPromises();
+    expect(wrapper.find(".td-detail").exists()).toBe(true);
+  });
+
+  it("lists the todo's attachments above the thread", async () => {
+    const wrapper = await render(
+      pending({
+        attachments: [
+          {
+            id: "a1",
+            name: "spec.md",
+            size: 10,
+            isImage: false,
+            sourcePath: "/x/spec.md",
+            path: "/x/spec.md",
+            storage: "reference",
+            available: true,
+          },
+        ],
+      }),
+    );
+    const list = wrapper.getComponent(TodoAttachmentList);
+    expect(list.props("project")).toBe("/project");
+    expect(list.props("todoId")).toBe("t1");
+    expect(list.props("attachments")).toHaveLength(1);
+    // Read only: what an Agent or the person attached is not removed from beside a message.
+    expect(list.props("removable")).toBe(false);
+  });
+
+  it("follows the todo when it changes", async () => {
+    const wrapper = await render(pending());
+    const next = pending();
+    next.pending!.thread = [
+      ...next.pending!.thread!,
+      { kind: "note", id: "n2", atMs: 2_000, by: { kind: "human" }, text: "Use the narrow variant.", files: [] },
+    ];
+    ipc.todosGetRef.mockResolvedValue(next);
+    events.handlers.get("todos-updated")!();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Use the narrow variant.");
+  });
+
+  it("keeps what it shows when a later read fails", async () => {
+    const wrapper = await render(pending());
+    ipc.todosGetRef.mockRejectedValue(new Error("boom"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    events.handlers.get("todos-updated")!();
+    await flushPromises();
+    expect(wrapper.text()).toContain("ship the sidebar");
+    warn.mockRestore();
+  });
+
+  it("shows a finished todo as it was, who finished it, and cannot be written on", async () => {
+    const wrapper = await render(finished());
+    expect(wrapper.text()).toContain("ship the sidebar");
+    expect(wrapper.text()).toContain("Done: shipped in 1.2.");
+    expect(wrapper.get("[data-testid=todo-ref-done]").text()).toContain("Cursor");
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    expect(wrapper.find(".td-item-remove").exists()).toBe(false);
+    // A question nobody answered stays a question: no answer box, no pretence that it was answered.
+    expect(wrapper.text()).toContain("Truncate long paths?");
+    expect(wrapper.text()).toContain("未回答");
+  });
+
+  it("says so when the todo is not here", async () => {
+    const wrapper = await render(null);
+    expect(wrapper.text()).toContain("找不到这条待办");
+    expect(wrapper.find("textarea").exists()).toBe(false);
+  });
+
+  it("opens the todo window on the project", async () => {
+    const wrapper = await render(pending());
+    await wrapper.get(".todo-ref-open").trigger("click");
+    expect(ipc.openTodos).toHaveBeenCalledWith("/project");
+  });
+
+  it("keeps a paste in the note box away from the popup", async () => {
+    const wrapper = await render(pending());
+    const seen = vi.fn();
+    const outer = document.createElement("div");
+    document.body.appendChild(outer);
+    outer.appendChild(wrapper.element);
+    outer.addEventListener("paste", seen);
+    wrapper.get("textarea").element.dispatchEvent(new Event("paste", { bubbles: true }));
+    expect(seen).not.toHaveBeenCalled();
+    outer.remove();
+  });
+
+  it("releases its event listener when it goes away", async () => {
+    const wrapper = await render(pending());
+    expect(events.handlers.has("todos-updated")).toBe(true);
+    wrapper.unmount();
+    expect(events.handlers.has("todos-updated")).toBe(false);
+  });
+});

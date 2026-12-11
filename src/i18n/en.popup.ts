@@ -88,6 +88,14 @@ export default {
     imageUnavailable: "Image could not be displayed",
     imageTooLarge: "Image is too large to display here",
     imageOpenOriginal: "Open original image",
+    // What a link to a todo in the text says about the todo it points at (docs/message-elements.json, `todo-ref`).
+    todoRef: {
+      pending: "Todo",
+      claimed: "Todo · in progress",
+      waiting: "Todo · waiting for your reply",
+      done: "Todo · done",
+      gone: "This todo was not found",
+    },
     mermaid: {
       diagram: "Mermaid diagram",
       rendering: "Rendering diagram…",
@@ -243,6 +251,13 @@ export default {
       copyMessage: "Copy message",
       viewSource: "View source",
       viewRendered: "Rendered preview",
+    },
+    todoRef: {
+      title: "Todo",
+      openInTodos: "Open in the todo window",
+      goneHint: "It may have been deleted, or it has not reached this Mac yet.",
+      done: "Done {when}",
+      doneBy: "{when} · {who}",
     },
     preview: { openBrowser: "Open in browser", openOriginal: "Open original file", browserFailed: "Unable to open the rendered preview in your default browser. Retry or open the original file.", multipleImages: "Contains {n} images. Open the original file to inspect all images.", system: "System preview", title: "Attachment preview", open: "Open", close: "Close preview", resize: "Resize preview area",
       raw: "View source", rendered: "View preview", back: "Back", more: "More actions", fit: "Fit", zoomIn: "Zoom in", zoomOut: "Zoom out",

@@ -43,6 +43,29 @@ describe("lazy locale loader", () => {
     expect(ctrl.i18n.global.t("settings.title")).toBe("设置");
   });
 
+  it("loads the full catalog on demand for a popup and keeps it for later language switches", async () => {
+    const loadPopup = vi.fn(async (locale: "en" | "zh") =>
+      locale === "zh" ? { popup: { send: "发送" } } : { popup: { send: "Send" } },
+    );
+    const loadSecondary = vi.fn(async (locale: "en" | "zh") =>
+      locale === "zh"
+        ? { todosWin: { thread: { title: "线程" } } }
+        : { todosWin: { thread: { title: "Thread" } } },
+    );
+    const ctrl = createLocaleController({ loadPopup, loadSecondary }, { popup: { send: "Send" } });
+
+    await ctrl.ensureLocaleReady("popup", "en");
+    expect(loadSecondary).not.toHaveBeenCalled();
+    await ctrl.widenToFull("en");
+    expect(ctrl.i18n.global.t("todosWin.thread.title")).toBe("Thread");
+
+    // A language switch afterwards brings the full catalog of the new language along.
+    ctrl.applyLanguage("zh");
+    await ctrl.pendingLocalePromise();
+    expect(loadSecondary).toHaveBeenCalledWith("zh");
+    expect(ctrl.i18n.global.t("todosWin.thread.title")).toBe("线程");
+  });
+
   it("ignores stale out-of-order locale loads when switching rapidly", async () => {
     const zhGate = deferred<Record<string, unknown>>();
     const loaders: LocaleLoaders = {
