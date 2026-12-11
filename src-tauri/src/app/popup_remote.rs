@@ -71,7 +71,7 @@ impl Inbox {
                 wake,
                 ..
             } => {
-                let ask = view.ask.ok_or("this request is a confirmation")?;
+                let ask = view.ask.as_ref().ok_or("this request is a confirmation")?;
                 let mut items = Vec::new();
                 let mut todo_ids = Vec::new();
                 for (q, answer) in answers.into_iter().enumerate() {
@@ -141,7 +141,7 @@ impl Inbox {
                     .transpose()
                     .map_err(|e| e.to_string())?;
                 let mapped_attachment_annotations =
-                    map_remote_attachment_annotations(&ask, &items, attachment_annotations);
+                    map_remote_attachment_annotations(&view, &items, attachment_annotations);
                 DesktopOp::PopupAnswer {
                     submission: wire::AnswerSubmit {
                         client_msg_id: op_id,
@@ -335,9 +335,7 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
-        let asset = origin
-            .attachments
-            .get(index)
+        let asset = origin_asset_at(&origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         let path = self
             .remote_assets
@@ -368,9 +366,7 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             unreachable!()
         };
-        let asset = origin
-            .attachments
-            .get(index)
+        let asset = origin_asset_at(&origin, index)
             .cloned()
             .ok_or_else(|| "invalid attachment index".to_string())?;
         if asset.gone {
@@ -459,9 +455,7 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
-        let asset = origin
-            .attachments
-            .get(index)
+        let asset = origin_asset_at(&origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         if let Some(thumb) = asset.thumb.as_deref().filter(|t| !t.is_empty()) {
             return Ok(Some(format!("data:image/jpeg;base64,{thumb}")));
@@ -480,6 +474,53 @@ impl Inbox {
             }
         }
         Ok(None)
+    }
+
+    /// Resolve a clicked Markdown local link on a remote Mac-to-Mac popup against the
+    /// origin Mac's `inline_assets` sidecar without ever probing the receiver's local disk.
+    pub fn resolve_remote_inline_link(
+        &self,
+        id: &str,
+        raw_path: &str,
+    ) -> Result<crate::app::linked_files::Linked, String> {
+        use crate::app::linked_files::Linked;
+        let show = self.request(id)?;
+        let Some(PopupOrigin::Remote(origin)) = show.origin else {
+            return Err("not a remote popup".into());
+        };
+        let Some(view) = origin.view.as_ref() else {
+            return Err("waiting for the complete request from Origin".into());
+        };
+        let norm = crate::inline_links::normalize_inline_href(raw_path)
+            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+        let Some((index_opt, entry)) = view.remote_inline_asset(&norm.ref_key) else {
+            return Err("file does not exist on origin Mac".into());
+        };
+        match entry.status {
+            wire::InlineAssetStatus::File => {
+                let (Some(index), Some(asset)) = (index_opt, entry.asset.as_ref()) else {
+                    return Err("remote inline asset unavailable".into());
+                };
+                if asset.gone {
+                    return Err("file is no longer available on origin Mac".into());
+                }
+                if asset.too_large {
+                    return Err("file exceeds 10 MB transfer limit".into());
+                }
+                Ok(Linked::File {
+                    index,
+                    file: FileAttachment {
+                        path: asset.asset_id.clone(),
+                        name: asset.name.clone(),
+                        size: asset.size,
+                        is_image: asset.is_image,
+                    },
+                })
+            }
+            wire::InlineAssetStatus::Directory => Ok(Linked::Other),
+            wire::InlineAssetStatus::Missing => Err("file does not exist on origin Mac".into()),
+            wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
+        }
     }
 
     pub fn remote_seen(&self, id: &str) -> Result<(), String> {
@@ -720,10 +761,17 @@ fn write_private_preview_file(
     Ok(path)
 }
 
+fn origin_asset_at(origin: &crate::ipc::RemoteOrigin, index: usize) -> Option<&wire::AssetRef> {
+    origin
+        .attachments
+        .get(index)
+        .or_else(|| origin.view.as_ref().and_then(|v| v.remote_asset_at(index)))
+}
+
 /// Maps local popup attachment/reply-image targets onto wire `assetId` / `uploadId` identifiers
 /// when forwarding a remote console answer to the origin Mac for local baking.
 fn map_remote_attachment_annotations(
-    ask: &wire::AskView,
+    view: &wire::RequestView,
     items: &[wire::AnswerItem],
     groups: Vec<crate::annotations::AttachmentAnnotationGroup>,
 ) -> Vec<crate::annotations::AttachmentAnnotationGroup> {
@@ -739,12 +787,12 @@ fn map_remote_attachment_annotations(
             } => {
                 let resolved_asset = asset_id.or_else(|| {
                     index
-                        .and_then(|i| ask.message.files.get(i))
+                        .and_then(|i| view.remote_asset_at(i))
                         .map(|f| f.asset_id.clone())
                 });
                 let resolved_name = name.or_else(|| {
                     index
-                        .and_then(|i| ask.message.files.get(i))
+                        .and_then(|i| view.remote_asset_at(i))
                         .map(|f| f.name.clone())
                 });
                 AttachmentAnnotationTarget::Attachment {
@@ -755,6 +803,26 @@ fn map_remote_attachment_annotations(
                 }
             }
             AttachmentAnnotationTarget::LinkedFile { path, name } => {
+                // On a remote popup, a linked file's `path` is either an `asset_id` or a raw href
+                // whose normalized `ref_key` matches an inline asset in `view.inline_assets`.
+                if let Some(inline_asset) = view
+                    .inline_assets
+                    .iter()
+                    .filter_map(|e| e.asset.as_ref())
+                    .find(|a| a.asset_id == path)
+                    .or_else(|| {
+                        crate::inline_links::normalize_inline_href(&path)
+                            .and_then(|n| view.remote_inline_asset(&n.ref_key))
+                            .and_then(|(_, e)| e.asset.as_ref())
+                    })
+                {
+                    return AttachmentAnnotationTarget::Attachment {
+                        index: None,
+                        path: None,
+                        asset_id: Some(inline_asset.asset_id.clone()),
+                        name: name.or_else(|| Some(inline_asset.name.clone())),
+                    };
+                }
                 AttachmentAnnotationTarget::LinkedFile { path, name }
             }
             AttachmentAnnotationTarget::ReplyImage {

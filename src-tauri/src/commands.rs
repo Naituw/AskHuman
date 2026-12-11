@@ -2487,6 +2487,16 @@ pub async fn popup_preview_link(
     path: String,
 ) -> Result<crate::app::linked_files::Linked, String> {
     use crate::app::linked_files::{resolve, Linked, Resolved};
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or_else(|| "attachment preview is unavailable in this window".to_string())?;
+        if !inbox.active(&request_id) {
+            return Err("Popup request is not active".into());
+        }
+        return inbox.resolve_remote_inline_link(&request_id, &path);
+    }
     // Look at nothing on disk for an owner this window may not preview.
     crate::app::attachment_owner::files(&window, &request_id, true)?;
     let resolved = tauri::async_runtime::spawn_blocking(move || resolve(&path))

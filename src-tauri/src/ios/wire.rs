@@ -807,6 +807,84 @@ pub struct RequestView {
     pub inline_assets: Vec<InlineAssetRef>,
 }
 
+impl RequestView {
+    /// Unified attachment index space for remote Mac-to-Mac popups:
+    /// `0 .. explicit_files.len()` are explicit `-f` attachments; indices after that address
+    /// unique `status == File` inline assets in `inline_assets` order.
+    pub fn remote_asset_at(&self, index: usize) -> Option<&AssetRef> {
+        let explicit = self
+            .ask
+            .as_ref()
+            .map(|a| a.message.files.as_slice())
+            .unwrap_or(&[]);
+        if let Some(file) = explicit.get(index) {
+            return Some(file);
+        }
+        let mut cur = explicit.len();
+        let mut seen: Vec<&str> = explicit.iter().map(|f| f.asset_id.as_str()).collect();
+        for inline in &self.inline_assets {
+            if inline.status != InlineAssetStatus::File {
+                continue;
+            }
+            let Some(asset) = inline.asset.as_ref() else {
+                continue;
+            };
+            if seen.contains(&asset.asset_id.as_str()) {
+                continue;
+            }
+            if cur == index {
+                return Some(asset);
+            }
+            seen.push(asset.asset_id.as_str());
+            cur += 1;
+        }
+        None
+    }
+
+    /// Look up an inline asset by normalized `ref_key` and return its unified remote attachment index
+    /// (when `status == File` and an `AssetRef` is attached).
+    pub fn remote_inline_asset(&self, ref_key: &str) -> Option<(Option<usize>, &InlineAssetRef)> {
+        let entry = self
+            .inline_assets
+            .iter()
+            .find(|item| item.ref_keys.iter().any(|k| k == ref_key))?;
+        let Some(asset) = entry
+            .asset
+            .as_ref()
+            .filter(|_| entry.status == InlineAssetStatus::File)
+        else {
+            return Some((None, entry));
+        };
+        let explicit = self
+            .ask
+            .as_ref()
+            .map(|a| a.message.files.as_slice())
+            .unwrap_or(&[]);
+        if let Some(idx) = explicit.iter().position(|f| f.asset_id == asset.asset_id) {
+            return Some((Some(idx), entry));
+        }
+        let mut cur = explicit.len();
+        let mut seen: Vec<&str> = explicit.iter().map(|f| f.asset_id.as_str()).collect();
+        for inline in &self.inline_assets {
+            if inline.status != InlineAssetStatus::File {
+                continue;
+            }
+            let Some(cand) = inline.asset.as_ref() else {
+                continue;
+            };
+            if seen.contains(&cand.asset_id.as_str()) {
+                continue;
+            }
+            if cand.asset_id == asset.asset_id {
+                return Some((Some(cur), entry));
+            }
+            seen.push(cand.asset_id.as_str());
+            cur += 1;
+        }
+        Some((None, entry))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestSummary {
