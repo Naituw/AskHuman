@@ -272,6 +272,12 @@ fn list(project: &str, args: &[String], lang: Lang) -> ! {
                 entry.id,
                 entry.text
             ));
+            // The ids are for naming a todo stably; the ref is for mentioning it to the person.
+            print_line(&format!(
+                "       {}",
+                i18n::tr(lang, "todo.showRef")
+                    .replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id))
+            ));
         } else {
             print_line(&format!("{:>3}. {}{status}", i + 1, entry.text));
         }
@@ -314,13 +320,30 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
     else {
         cli_error(lang, "unexpected result of todo show");
     };
+    print_todo(index, &entry, &reader.actor, now_ms, lang);
+    exit(0);
+}
+
+/// One todo in full: what `show` prints, and what `claim` hands to the Agent that took the todo (its
+/// attachments and thread, with the answers the person gave, are what it needs to start).
+fn print_todo(
+    index: usize,
+    entry: &crate::todos::TodoEntry,
+    viewer: &Actor,
+    now_ms: u64,
+    lang: Lang,
+) {
     print_line(
         &i18n::tr(lang, "todo.showHeader")
             .replace("{n}", &index.to_string())
             .replace("{id}", &entry.id),
     );
     print_line(&entry.text);
-    print_line(&status_line(&entry, &reader.actor, now_ms, lang));
+    print_line(&status_line(entry, viewer, now_ms, lang));
+    print_line(
+        &i18n::tr(lang, "todo.showRef")
+            .replace("{ref}", &crate::todo_refs::link(&entry.text, &entry.id)),
+    );
     if let Some(agent) = entry.agent_kind.as_deref() {
         print_line(&i18n::tr(lang, "todo.showOrigin").replace("{agent}", agent));
     }
@@ -347,7 +370,6 @@ fn show(project: &str, args: &[String], lang: Lang) -> ! {
             print_line(&line);
         }
     }
-    exit(0);
 }
 
 /// The short tag `list` puts after a todo that is not simply waiting.
@@ -409,13 +431,14 @@ fn claim(project: &str, args: &[String], lang: Lang) -> ! {
     }
     let mut request = TodoRequest::new(TodoAction::Claim);
     request.todo = Some(todo_ref(args.first(), lang));
+    let claimer = caller(project);
     let TodoOutcome::Claimed {
         index,
         entry,
         claim,
         renewed,
-        ..
-    } = run(project, &request, lang)
+        now_ms,
+    } = run_as(&claimer, &request, lang)
     else {
         cli_error(lang, "unexpected result of todo claim");
     };
@@ -433,6 +456,9 @@ fn claim(project: &str, args: &[String], lang: Lang) -> ! {
                 &todo_command::absolute_time(claim.lease_until_ms),
             ),
     );
+    // The todo in full, as `show` prints it: spec todo-collaboration says a claim hands over the
+    // whole todo with the answers the person gave since it was asked.
+    print_todo(index, &entry, &claimer.actor, now_ms, lang);
     exit(0);
 }
 
