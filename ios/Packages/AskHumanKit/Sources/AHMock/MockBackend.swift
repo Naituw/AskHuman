@@ -61,6 +61,8 @@ public actor MockBackend: RemoteBackend {
         case annotations
         /// Interactive HTML attachment, inline HTML preview, and image annotations (`caps.htmlAnnotations`).
         case htmlAnnotations
+        /// Inline local Markdown links, inline images, and anchored unavailable popovers (`caps.inlineAssets`).
+        case inlineAssets
         /// An interjectable note beside the usual questions and confirmations.
         case notes
         case noteInterject
@@ -293,7 +295,7 @@ public actor MockBackend: RemoteBackend {
         var initial: EngineState
         switch scenario {
         case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
-             .todoPick, .away, .awayOn, .annotations, .htmlAnnotations, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
+             .todoPick, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
              .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
             let inbox: [InboxItem]
@@ -311,6 +313,7 @@ public actor MockBackend: RemoteBackend {
                 inbox = MockData.sessionPageInbox(scenario)
             case .annotations: inbox = MockData.annotationsInbox(now: date)
             case .htmlAnnotations: inbox = MockData.htmlAnnotationsInbox(now: date)
+            case .inlineAssets: inbox = MockData.inlineAssetsInbox(now: date)
             case .singleNotePage: inbox = Array(MockData.notesPageInbox(mixed: false, now: date).prefix(1))
             case .notesPage, .notesPageMixedModes: inbox = MockData.notesPageInbox(mixed: scenario == .notesPageMixedModes, now: date)
             case .notes: inbox = MockData.noteInbox([.interject], now: date) + MockData.inbox(now: date)
@@ -334,13 +337,14 @@ public actor MockBackend: RemoteBackend {
                 macs: MockData.macs(
                     now: date, knowTodos: scenario != .outdated, pickTodos: scenario == .todoPick,
                     awayMode: scenario == .away || scenario == .awayOn,
-                    annotations: scenario == .annotations || scenario == .htmlAnnotations || scenario == .direct || scenario.servesNotes,
-                    attachmentAnnotations: scenario == .htmlAnnotations,
+                    annotations: scenario == .annotations || scenario == .htmlAnnotations || scenario == .inlineAssets || scenario == .direct || scenario.servesNotes,
+                    attachmentAnnotations: scenario == .htmlAnnotations || scenario == .inlineAssets,
                     htmlAnnotations: scenario == .htmlAnnotations,
                     sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures].contains(scenario) ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
-                    notes: scenario.servesNotes, taskSkills: scenario != .outdated
+                    notes: scenario.servesNotes, taskSkills: scenario != .outdated,
+                    inlineAssets: scenario == .inlineAssets || scenario == .demo
                 ), inbox: inbox,
                 push: .registered(expiresAt: date.addingTimeInterval(86_400 * 80)), historyRevision: 1,
                 traffic: traffic,

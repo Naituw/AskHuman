@@ -24,7 +24,8 @@ public enum MockData {
         now: Date = Date(), link: MacLink = .online, knowTodos: Bool = true, pickTodos: Bool = false, awayMode: Bool = false,
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
-        assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true
+        assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
+        inlineAssets: Bool = false
     ) -> [MacState] {
         [
             MacState(
@@ -34,7 +35,7 @@ public enum MockData {
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills
+                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
                 pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
@@ -757,6 +758,8 @@ public enum MockData {
             """.utf8)
         case "pricing-demo.html":
             return Data(htmlAnnotationDemoDocument.utf8)
+        case "inline_links.rs":
+            return Data(inlineLinksSampleSource.utf8)
         default:
             return Data("""
             # 迁移评估

@@ -156,4 +156,90 @@ extension MockData {
         )
         return items([(homeMacId, "Home MacBook Pro", req, true, -20)], now: now)
     }
+
+    static let inlineLinksSampleSource: String = {
+        var lines: [String] = []
+        for idx in 1...80 {
+            switch idx {
+            case 45: lines.append("pub fn compute_ref_key(canonical: &str) -> String {")
+            case 46: lines.append("    let mut hasher = Sha256::new();")
+            case 47: lines.append("    hasher.update(b\"askhuman.inline.ref\\0\");")
+            case 48: lines.append("    hasher.update(canonical.as_bytes());")
+            case 49: lines.append("    let digest = hasher.finalize();")
+            case 50: lines.append("    base32_lower(&digest[..12])")
+            case 51: lines.append("}")
+            default:
+                let num = String(format: "%02d", idx)
+                lines.append("let line_\(num) = \"sample_source_line_\(num)\"; // inline asset preview")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }()
+
+    /// Scenario exercising inline local code links (`#L45-L51`), inline images, and unavailable popovers.
+    public static func inlineAssetsInbox(now: Date = Date()) -> [InboxItem] {
+        let codeDest = "file:///Users/dev/HumanInLoop/src-tauri/src/inline_links.rs#L45-L51"
+        let imgDest = "file:///Users/dev/HumanInLoop/docs/diagram.png"
+        let dirDest = "file:///Users/dev/HumanInLoop/src-tauri/src"
+        let missingDest = "file:///Users/dev/HumanInLoop/does-not-exist.rs"
+        let bigDest = "file:///Users/dev/HumanInLoop/huge-model.bin"
+
+        let message = """
+        ## 远程内联资源联调
+
+        请查看 [inline_links.rs#L45-L51](\(codeDest)) 的哈希计算实现，并核对下方架构图：
+
+        ![架构预览图](\(imgDest))
+
+        其它边界链接：[src-tauri/src](\(dirDest)) · [does-not-exist.rs](\(missingDest)) · [huge-model.bin](\(bigDest))
+        """
+
+        let codeKey = InlineRef.normalize(codeDest)!.refKey
+        let imgKey = InlineRef.normalize(imgDest)!.refKey
+        let dirKey = InlineRef.normalize(dirDest)!.refKey
+        let missingKey = InlineRef.normalize(missingDest)!.refKey
+        let bigKey = InlineRef.normalize(bigDest)!.refKey
+
+        let req = RequestView(
+            id: "req-inline-assets", kind: "ask", createdAt: ms(now.addingTimeInterval(-15)),
+            agent: AgentRef(kind: "claude", label: "Claude Code"),
+            project: ProjectRef(key: "proj-humaninloop", name: "HumanInLoop"),
+            sessionTitle: "Inline Assets QA",
+            source: "claude", contentHash: "h-req-inline-assets",
+            ask: AskView(
+                isMarkdown: true,
+                message: MessageView(text: message, files: []),
+                questions: [
+                    QuestionView(text: "请确认所有内联链接、图片与提示弹窗均正常：", options: [
+                        OptionView(text: "全部通过", recommended: true),
+                        OptionView(text: "需要调整", recommended: false),
+                    ]),
+                ],
+                selectOnly: false, single: true, annotatable: true
+            ),
+            inlineAssets: [
+                InlineAssetRef(
+                    refKeys: [codeKey],
+                    status: .file,
+                    asset: AssetRef(
+                        assetId: "asset-inline-code", name: "inline_links.rs",
+                        size: UInt64(inlineLinksSampleSource.utf8.count),
+                        mime: "text/plain", isImage: false
+                    )
+                ),
+                InlineAssetRef(
+                    refKeys: [imgKey],
+                    status: .file,
+                    asset: AssetRef(
+                        assetId: "asset-inline-img", name: "diagram.png",
+                        size: 183_422, mime: "image/png", isImage: true, thumb: chartThumb
+                    )
+                ),
+                InlineAssetRef(refKeys: [dirKey], status: .directory, asset: nil, name: "src"),
+                InlineAssetRef(refKeys: [missingKey], status: .missing, asset: nil, name: "does-not-exist.rs"),
+                InlineAssetRef(refKeys: [bigKey], status: .tooLarge, asset: nil, name: "huge-model.bin"),
+            ]
+        )
+        return items([(homeMacId, "Home MacBook Pro", req, true, -15)], now: now)
+    }
 }
