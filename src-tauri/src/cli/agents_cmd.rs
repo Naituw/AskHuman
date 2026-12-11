@@ -181,17 +181,27 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TitleCommand {
     Help,
-    Empty { verbose: bool },
-    Set { title: String, verbose: bool },
-    Clear { verbose: bool },
-    History { json: bool },
+    Empty {
+        verbose: bool,
+    },
+    Set {
+        title: crate::agents::title_sync::CleanTitle,
+        verbose: bool,
+        dry_run: bool,
+    },
+    Clear {
+        verbose: bool,
+    },
+    History {
+        json: bool,
+    },
 }
 
 fn title_usage(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "usage: agents title [--verbose] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
-        "用法: agents title [--verbose] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "usage: agents title [--verbose] [--dry-run] [--] <title>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
+        "用法: agents title [--verbose] [--dry-run] [--] <标题>\n       agents title --clear [--verbose]\n       agents title --history [--json]",
     )
 }
 
@@ -200,6 +210,7 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
     let mut history = false;
     let mut json = false;
     let mut verbose = false;
+    let mut dry_run = false;
     let mut literal = false;
     let mut words: Vec<&str> = Vec::new();
     for arg in args {
@@ -212,6 +223,7 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
             "--clear" => clear = true,
             "--history" => history = true,
             "--json" => json = true,
+            "--dry-run" => dry_run = true,
             "-v" | "--verbose" => verbose = true,
             "-h" | "--help" => return Ok(TitleCommand::Help),
             flag if flag.starts_with('-') && flag.len() > 1 => {
@@ -225,15 +237,15 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         }
     }
     if history {
-        if clear || !words.is_empty() {
+        if clear || dry_run || !words.is_empty() {
             return Err(cfgio::t(
                 lang,
                 &format!(
-                    "--history cannot be combined with a title or --clear\n\n{}",
+                    "--history cannot be combined with a title, --clear or --dry-run\n\n{}",
                     title_usage(lang)
                 ),
                 &format!(
-                    "--history 不能与标题或 --clear 同时使用\n\n{}",
+                    "--history 不能与标题、--clear 或 --dry-run 同时使用\n\n{}",
                     title_usage(lang)
                 ),
             ));
@@ -248,14 +260,17 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         ));
     }
     if clear {
-        if !words.is_empty() {
+        if !words.is_empty() || dry_run {
             return Err(cfgio::t(
                 lang,
                 &format!(
-                    "--clear cannot be combined with a title\n\n{}",
+                    "--clear cannot be combined with a title or --dry-run\n\n{}",
                     title_usage(lang)
                 ),
-                &format!("--clear 不能与标题同时使用\n\n{}", title_usage(lang)),
+                &format!(
+                    "--clear 不能与标题或 --dry-run 同时使用\n\n{}",
+                    title_usage(lang)
+                ),
             ));
         }
         return Ok(TitleCommand::Clear { verbose });
@@ -264,15 +279,21 @@ fn parse_title_args(args: &[String], lang: Lang) -> Result<TitleCommand, String>
         return Err(title_usage(lang));
     }
     let joined = words.join(" ");
-    match crate::agents::session_titles::sanitize(&joined) {
-        Some(title) => Ok(TitleCommand::Set { title, verbose }),
+    match crate::agents::title_sync::clean_title(&joined) {
+        // A dry run exists to be read, so it always prints.
+        Some(title) => Ok(TitleCommand::Set {
+            title,
+            verbose: verbose || dry_run,
+            dry_run,
+        }),
         None => Ok(TitleCommand::Empty { verbose }),
     }
 }
 
 fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
+    use crate::agents::title_sync::{self, Request};
     let cmd = parse_title_args(args, lang)?;
-    let (title, clear, verbose) = match cmd {
+    let (request, verbose, dry_run) = match cmd {
         TitleCommand::Help => {
             print_line(&title_usage(lang));
             return Ok(());
@@ -283,43 +304,56 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             }
             return Ok(());
         }
-        TitleCommand::Set { title, verbose } => (Some(title), false, verbose),
-        TitleCommand::Clear { verbose } => (None, true, verbose),
+        TitleCommand::Set {
+            title,
+            verbose,
+            dry_run,
+        } => (Request::Set(title), verbose, dry_run),
+        TitleCommand::Clear { verbose } => (Request::Clear, verbose, false),
         TitleCommand::History { json } => {
             return super::title_history_cmd::history_cmd(json, lang);
         }
     };
+    let cfg = crate::config::AppConfig::load_without_secrets().session_title;
+    if !cfg.enabled {
+        if verbose {
+            print_line("skipped: disabled");
+        }
+        return Ok(());
+    }
     if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
         if verbose {
             print_line(&format!("skipped: delegated run ({reason})"));
         }
         return Ok(());
     }
-    if super::is_caller_unidentified() {
-        if verbose {
-            print_line("skipped: conflicting caller markers");
-        }
-        return Ok(());
-    }
+    // An unidentified caller still names its terminal and host; only the AskHuman record, which
+    // needs to know the session, is left out.
+    let unidentified = super::is_caller_unidentified();
     let context = super::caller_context();
-    let hint_pid = crate::agents::detect::parent_pid(std::process::id());
-    let outcome = crate::client::set_session_title(
-        context.agent_kind,
-        context.agent_session_id,
-        context.agent_session_candidate,
-        hint_pid,
-        title,
-        clear,
+    let caller = title_sync::Caller {
+        agent_kind: context.agent_kind,
+        session_id: context.agent_session_id,
+        session_candidate: context.agent_session_candidate,
+        hint_pid: crate::agents::detect::parent_pid(std::process::id()),
+    };
+    let ask = move |request: &Request| {
+        if unidentified {
+            return title_sync::Layer::skipped("askhuman", "conflicting caller markers");
+        }
+        title_sync::ask_daemon(&caller, request)
+    };
+    let report = title_sync::apply(
+        &request,
+        &cfg,
+        &title_sync::Locals::from_process(),
+        &title_sync::find_outermost_tty,
+        Some(&ask),
+        dry_run,
     );
     if verbose {
-        match outcome {
-            crate::client::SetSessionTitleOutcome::Handled(msg) => print_line(&msg),
-            crate::client::SetSessionTitleOutcome::DaemonNotRunning => {
-                print_line("skipped: daemon not running");
-            }
-            crate::client::SetSessionTitleOutcome::UnsupportedOrSilent => {
-                print_line("skipped: daemon did not acknowledge set-title");
-            }
+        for line in report.lines() {
+            print_line(&line);
         }
     }
     Ok(())
@@ -1421,7 +1455,8 @@ fn help(lang: Lang) -> String {
         "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity)\n\
 \n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
-  agents title [--clear] <title>     Override the current Agent session's display title (silent no-op outside a session or when daemon is stopped)\n\
+  agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
+  agents title --clear [-v]          Drop the title set this way\n\
   agents title --history [--json]    How the current session's title changed over time\n\
   agents find [--limit N] [--json] <keyword>...  Find sessions by any title they have had (not only the current one)\n\
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
@@ -1445,7 +1480,8 @@ fn help(lang: Lang) -> String {
         "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity）\n\
 \n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
-  agents title [--clear] <标题>      显式更新当前 Agent 会话的展示标题（非会话内或 daemon 未运行时静默退出）\n\
+  agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
+  agents title --clear [-v]          撤销这样设置的标题\n\
   agents title --history [--json]    当前会话的标题变更历史\n\
   agents find [--limit N] [--json] <关键词>...  按会话用过的任意标题（不止当前标题）查找会话\n\
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
@@ -1585,9 +1621,14 @@ mod antigravity_aggregate_tests {
 #[cfg(test)]
 mod title_cmd_tests {
     use super::*;
+    use crate::agents::title_sync::{clean_title, CleanTitle};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    fn clean(text: &str) -> CleanTitle {
+        clean_title(text).unwrap()
     }
 
     #[test]
@@ -1595,15 +1636,17 @@ mod title_cmd_tests {
         assert_eq!(
             parse_title_args(&args(&["Fix", "auth", "flow"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "Fix auth flow".into(),
-                verbose: false
+                title: clean("Fix auth flow"),
+                verbose: false,
+                dry_run: false
             })
         );
         assert_eq!(
             parse_title_args(&args(&["-v", "--", "-leading-dash"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "-leading-dash".into(),
-                verbose: true
+                title: clean("-leading-dash"),
+                verbose: true,
+                dry_run: false
             })
         );
         assert_eq!(
@@ -1621,10 +1664,35 @@ mod title_cmd_tests {
     }
 
     #[test]
+    fn a_dry_run_is_always_verbose() {
+        assert_eq!(
+            parse_title_args(&args(&["--dry-run", "Plan"]), Lang::En),
+            Ok(TitleCommand::Set {
+                title: clean("Plan"),
+                verbose: true,
+                dry_run: true
+            })
+        );
+    }
+
+    #[test]
+    fn the_title_is_cleaned_and_shortened_while_parsing() {
+        let Ok(TitleCommand::Set { title, .. }) =
+            parse_title_args(&args(&[&format!("{}\u{7}", "word ".repeat(40))]), Lang::En)
+        else {
+            panic!("a long title still parses");
+        };
+        assert!(title.truncated);
+        assert!(title.text.chars().count() <= crate::agents::title_sync::MAX_TITLE_CHARS);
+        assert!(!title.text.contains('\u{7}'));
+    }
+
+    #[test]
     fn rejects_empty_unknown_and_conflicting_title_args() {
         assert!(parse_title_args(&args(&[]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--bogus", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--clear", "hello"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--clear", "--dry-run"]), Lang::En).is_err());
     }
 
     #[test]
@@ -1643,14 +1711,16 @@ mod title_cmd_tests {
     fn keeps_the_history_view_apart_from_setting_a_title() {
         assert!(parse_title_args(&args(&["--history", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--history", "--clear"]), Lang::En).is_err());
+        assert!(parse_title_args(&args(&["--history", "--dry-run"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--json", "hello"]), Lang::En).is_err());
         assert!(parse_title_args(&args(&["--json", "--clear"]), Lang::Zh).is_err());
         // Past `--` a word that looks like a flag is part of the title.
         assert_eq!(
             parse_title_args(&args(&["--", "--history"]), Lang::En),
             Ok(TitleCommand::Set {
-                title: "--history".into(),
-                verbose: false
+                title: clean("--history"),
+                verbose: false,
+                dry_run: false
             })
         );
     }

@@ -912,6 +912,35 @@ export default {
       pushHint:
         "仅在离开模式期间生效：Agent 升级提问后，Mac 空闲达到该时长即推送到手机。",
     },
+    // 「会话标题」卡（Agents 页）与各 Agent 的规则行。
+    sessionTitle: {
+      title: "会话标题",
+      enabledTitle: "允许 Agent 更新会话标题",
+      enabledTip:
+        "Agent 会在每个新任务开始时为会话命名。标题显示在 AskHuman 的弹窗、历史与 Agent 控制台里，也可以同步到 Agent 自身界面和你的终端。关闭后，所有 Agent 的提示词里不再包含这条规则。",
+      terminalTitle: "在终端里显示标题",
+      terminalTip:
+        "重命名 Agent 所在的 Rex 窗口、tmux 窗口或 Zellij 标签页；其他终端则设置标签页标题。",
+      nativeTitle: "在 Agent 自身界面里显示标题",
+      nativeTip:
+        "在 Agent 提供接收方式时，把标题写进它自己的会话列表（目前为 Antigravity）。其他 Agent 只在 AskHuman 里显示。",
+      historyTitle: "记录会话标题历史",
+      historyTip:
+        "记住会话用过的每个标题，方便你回头查找长会话里做过的事。仅保存在本机。",
+      clearTitle: "清除标题历史",
+      clearDesc: "删除所有已记录的标题变更；当前显示的标题不受影响。",
+      clear: "清除",
+      clearConfirm: "确认清除",
+      clearCancel: "取消",
+      cleared: "已清除 {count} 条标题变更记录。",
+      saved: "已保存。新的 Agent 会话会采用这项改动。",
+      applyFailed: "已保存，但未能更新 {agent} 的提示词：{error}",
+      retry: "重试",
+      agentTitle: "会话标题规则",
+      agentTip:
+        "把这条规则写进该 Agent 的提示词，让它为每个会话命名。需要 Agents 页的总开关开启。",
+      agentMasterOff: "已在 Agents 页对所有 Agent 关闭。",
+    },
     about: {
       title: "关于",
       currentVersion: "当前版本",

@@ -39,6 +39,7 @@ pub mod stop;
 pub mod task_options;
 pub mod title;
 pub mod title_history;
+pub mod title_sync;
 pub mod transcript_full;
 pub mod workspaces;
 

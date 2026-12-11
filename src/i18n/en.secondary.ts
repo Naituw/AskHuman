@@ -921,6 +921,35 @@ export default {
       pushHint:
         "Only while away mode is on: once an Agent escalates a question, the phone is notified when the Mac has been idle this long.",
     },
+    // The "Session titles" card on the Agents page and each Agent's rule row.
+    sessionTitle: {
+      title: "Session titles",
+      enabledTitle: "Let Agents update the session title",
+      enabledTip:
+        "Agents name each conversation when a new task starts. The title shows in AskHuman's popups, History and Agents Console, and can follow the Agent's own interface and your terminal. Turning this off removes the rule from every Agent's instructions.",
+      terminalTitle: "Show the title in the terminal",
+      terminalTip:
+        "Renames the Rex window, tmux window or Zellij tab the Agent runs in; in any other terminal it sets the tab title.",
+      nativeTitle: "Show the title in the Agent's own interface",
+      nativeTip:
+        "Writes the title into the Agent's own conversation list where the Agent has a way to take it (today: Antigravity). Other Agents show it in AskHuman only.",
+      historyTitle: "Keep the title history",
+      historyTip:
+        "Remembers every title a session has had, so you can find what you did in a long session. It is kept on this Mac only.",
+      clearTitle: "Clear the title history",
+      clearDesc: "Removes every recorded title change. The titles shown now stay.",
+      clear: "Clear",
+      clearConfirm: "Clear it",
+      clearCancel: "Cancel",
+      cleared: "Cleared {count} recorded title changes.",
+      saved: "Saved. New Agent sessions pick the change up.",
+      applyFailed: "Saved, but the instructions of {agent} could not be updated: {error}",
+      retry: "Retry",
+      agentTitle: "Session title rule",
+      agentTip:
+        "Adds the rule to this Agent's instructions so it names each conversation. It needs the switch on the Agents page.",
+      agentMasterOff: "Turned off for every Agent on the Agents page.",
+    },
     about: {
       title: "About",
       currentVersion: "Current version",

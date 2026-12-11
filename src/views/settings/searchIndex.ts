@@ -158,6 +158,30 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   add(agents, "collaboration-default", t("settings.integration.collabDefaultTitle"), [
     t("settings.integration.collabDefaultHint"),
   ]);
+  add(agents, "session-title", t("settings.sessionTitle.title"), [
+    t("settings.sessionTitle.enabledTitle"),
+    t("settings.sessionTitle.enabledTip"),
+    "session title",
+    "rename conversation",
+    "标题",
+  ]);
+  add(agents, "session-title-enabled", t("settings.sessionTitle.enabledTitle"), [
+    t("settings.sessionTitle.enabledTip"),
+    "session title",
+  ]);
+  add(agents, "session-title-terminal", t("settings.sessionTitle.terminalTitle"), [
+    t("settings.sessionTitle.terminalTip"),
+    "Rex",
+    "tmux",
+    "Zellij",
+  ]);
+  add(agents, "session-title-native", t("settings.sessionTitle.nativeTitle"), [
+    t("settings.sessionTitle.nativeTip"),
+  ]);
+  add(agents, "session-title-history", t("settings.sessionTitle.historyTitle"), [
+    t("settings.sessionTitle.historyTip"),
+    t("settings.sessionTitle.clearTitle"),
+  ]);
   add(agents, "manual-integration", t("settings.integration.manualTitle"), [
     t("settings.integration.promptTitle"),
     t("settings.integration.mcpExampleJson"),
@@ -176,6 +200,10 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     if (!facts) continue;
     add(route, `collaboration-${id}`, t("settings.integration.collabAgentTitle", { agent: name }), [
       "collaboration style",
+    ]);
+    add(route, `session-title-${id}`, `${name} · ${t("settings.sessionTitle.agentTitle")}`, [
+      t("settings.sessionTitle.agentTip"),
+      "session title",
     ]);
     add(route, `lifecycle-${id}`, `${name} · ${t("settings.integration.lifecycleTitle")}`, [
       t("settings.integration.lifecycleHint"),

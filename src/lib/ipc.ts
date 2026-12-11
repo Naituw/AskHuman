@@ -47,7 +47,9 @@ import type {
   ProjectInfo,
   SecretActions,
   QuickReplyDefaults,
+  SessionTitleConfig,
   SessionTitlePeriod,
+  SessionTitleSaved,
   SessionTitleSearchHit,
   SettingsPayload,
   SetupAgentRow,
@@ -326,6 +328,12 @@ export const saveCollaborationStyle = (
   customText?: string | null,
   retry = false,
 ) => invoke<CollaborationStyleSaved>("save_collaboration_style", { agent, style, customText, retry });
+
+export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
+  invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });
+
+/** Forgets every recorded session title change; resolves to how many changes that was. */
+export const clearSessionTitleHistory = () => invoke<number>("clear_session_title_history");
 
 export const collaborationStyleDefaults = () =>
   invoke<{ aligned: string; autonomous: string }>("collaboration_style_defaults");
