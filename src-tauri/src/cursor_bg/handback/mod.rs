@@ -11,6 +11,8 @@
 
 pub(crate) mod classify;
 pub(crate) mod rewrite;
+#[cfg(test)]
+mod testkit;
 
 use classify::{Impurity, Verdict};
 use std::io::Read;
