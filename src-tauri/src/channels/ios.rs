@@ -86,11 +86,12 @@ impl SessionRef {
     /// else the session's first message. Never waits longer than `limit`; one line, clipped.
     pub async fn title(&self, limit: Duration) -> Option<String> {
         self.title_with(limit, |session| {
-            crate::agents::title::resolve_popup_title(
+            crate::agents::title_history::resolve_popup_title_recorded(
                 session.kind,
                 &session.session_id,
                 session.cached_title.clone(),
                 &session.codex,
+                None,
             )
         })
         .await

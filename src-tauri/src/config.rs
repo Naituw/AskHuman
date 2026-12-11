@@ -774,6 +774,24 @@ impl Default for TodoSyncConfig {
     }
 }
 
+/// Session title settings (`docs/specs/session-title-sync.md` §4.1). The title history switch is
+/// the only one so far; the rest of the section arrives with the command move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionTitleConfig {
+    /// Keep a history of every change of a session's title (default on). Turning it off stops
+    /// new records; what is already stored stays until cleared.
+    pub record_history: bool,
+}
+
+impl Default for SessionTitleConfig {
+    fn default() -> Self {
+        Self {
+            record_history: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
@@ -789,6 +807,8 @@ pub struct AppConfig {
     pub experimental: ExperimentalConfig,
     /// 跨 Mac 待办同步（iCloud，实验）。
     pub todo_sync: TodoSyncConfig,
+    /// Session title history and sync.
+    pub session_title: SessionTitleConfig,
 }
 
 impl AppConfig {

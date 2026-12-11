@@ -100,6 +100,85 @@ pub(crate) fn manual_native_title(
     super::session_titles::normalize_native(&raw)
 }
 
+/// Which source decided the title a resolution returned. The title history files a change under
+/// the kind of party that made it (`docs/specs/session-title-sync.md` §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleTier {
+    /// Set with `AskHuman agents title`.
+    ExplicitAgent,
+    /// A rename the user made in the Agent itself, which wins over an explicit title set before it.
+    ManualNative,
+    /// The name the Agent saved for the session, whoever chose it.
+    NativeSaved,
+    /// Carried over from an earlier read because the Agent's files gave nothing.
+    Cached,
+    /// The session's first request, shown while it has no name of its own.
+    FirstPrompt,
+    /// A fixture of a development profile.
+    Dev,
+}
+
+/// A resolved title together with the tier that produced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TieredTitle {
+    pub title: String,
+    pub tier: TitleTier,
+}
+
+/// How a name an Agent saved for a session came about, as far as the Agent's own files tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedTitleOrigin {
+    /// The user renamed the session.
+    Manual,
+    /// The Agent (or its summarizer) named the session.
+    Automatic,
+    /// The Agent copied the first request in as the name; not a title worth recording.
+    FirstPrompt,
+}
+
+/// Classify a saved name that has just been read. `title` is the name as the history keeps it
+/// (collapsed and clipped by [`clean_title`]).
+///
+/// Cursor keeps one name field for automatic and manual names, so its names count as automatic.
+/// Codex stores the first request as the thread title until the session is renamed.
+pub(crate) fn saved_title_origin(
+    kind: AgentKind,
+    session_id: &str,
+    title: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> SavedTitleOrigin {
+    if kind != AgentKind::Cursor {
+        if let Some(manual) = manual_native_title(kind, session_id, codex_config) {
+            if clean_title(&manual) == title {
+                return SavedTitleOrigin::Manual;
+            }
+        }
+    }
+    if kind == AgentKind::Codex && codex_title_is_first_request(session_id, title) {
+        return SavedTitleOrigin::FirstPrompt;
+    }
+    SavedTitleOrigin::Automatic
+}
+
+fn codex_first_request(session_id: &str) -> Option<String> {
+    let file = transcript_path(AgentKind::Codex, session_id)?;
+    // Prefer `event_msg{payload.type=="user_message"}` over injected prompt wrappers, then fall
+    // back to the first real user message in `response_item`.
+    codex_user_message(&file).or_else(|| first_user_message(&file))
+}
+
+/// Whether `title` is (the start of) the first request of the Codex session: what Codex files as
+/// the thread title before anyone names it.
+fn codex_title_is_first_request(session_id: &str, title: &str) -> bool {
+    let Some(first) = codex_first_request(session_id) else {
+        return false;
+    };
+    let first = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A clipped first request ends in an ellipsis, or in dots where the Agent clipped it.
+    let stem = title.trim_end_matches(['…', '.']).trim_end();
+    !stem.is_empty() && first.starts_with(stem)
+}
+
 /// Resolve an active explicit title for `(kind, session_id)`, yielding to a later native manual
 /// rename if the native manual title changed since the explicit title's baseline snapshot.
 pub(crate) fn effective_explicit_or_manual(
@@ -107,6 +186,16 @@ pub(crate) fn effective_explicit_or_manual(
     session_id: &str,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
+    effective_explicit_or_manual_tiered(kind, session_id, codex_config)
+        .map(|resolved| resolved.title)
+}
+
+/// [`effective_explicit_or_manual`] that also says which of the two decided.
+pub(crate) fn effective_explicit_or_manual_tiered(
+    kind: AgentKind,
+    session_id: &str,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<TieredTitle> {
     if !valid_session_id(session_id)
         || !crate::development::session::native_binding_allowed(kind, session_id)
     {
@@ -119,9 +208,15 @@ pub(crate) fn effective_explicit_or_manual(
         entry.baseline_native_title.as_deref(),
         manual.as_deref(),
     ) {
-        return Some(superseded);
+        return Some(TieredTitle {
+            title: superseded,
+            tier: TitleTier::ManualNative,
+        });
     }
-    Some(entry.title)
+    Some(TieredTitle {
+        title: entry.title,
+        tier: TitleTier::ExplicitAgent,
+    })
 }
 
 /// Resolve the display title for `(kind, session_id)` using an explicit `codex_desktop` config.
@@ -172,14 +267,28 @@ pub(crate) fn resolve_popup_title(
     cached: Option<String>,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
+    resolve_popup_title_tiered(kind, session_id, cached, codex_config)
+        .map(|resolved| resolved.title)
+}
+
+/// [`resolve_popup_title`] that also says which tier produced the title.
+pub(crate) fn resolve_popup_title_tiered(
+    kind: AgentKind,
+    session_id: &str,
+    cached: Option<String>,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<TieredTitle> {
     if !valid_session_id(session_id) {
         return None;
     }
-    if let Some(title) = effective_explicit_or_manual(kind, session_id, codex_config) {
-        return Some(title);
+    if let Some(resolved) = effective_explicit_or_manual_tiered(kind, session_id, codex_config) {
+        return Some(resolved);
     }
     if let Some(title) = development_title(kind, session_id) {
-        return title.or(cached);
+        return title.or(cached).map(|title| TieredTitle {
+            title,
+            tier: TitleTier::Dev,
+        });
     }
     let saved = match kind {
         AgentKind::Cursor => cursor_session_name(session_id).map(Some),
@@ -196,25 +305,44 @@ pub(crate) fn resolve_popup_title(
     };
     // Pi records an explicit empty name when the user clears it. Do not resurrect a cached name.
     let cached = if saved == Some(None) { None } else { cached };
-    saved
-        .flatten()
-        .or_else(|| cached.filter(|title| !title.trim().is_empty()))
-        .or_else(|| resolve_title(kind, session_id))
+    let (title, tier) = match saved.flatten() {
+        Some(title) => (Some(title), TitleTier::NativeSaved),
+        None => match cached.filter(|title| !title.trim().is_empty()) {
+            Some(title) => (Some(title), TitleTier::Cached),
+            None => (resolve_title(kind, session_id), TitleTier::FirstPrompt),
+        },
+    };
+    title
         // The sidebar truncates visually; preserve the full saved name for its tooltip.
         .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|title| !title.is_empty())
+        .map(|title| TieredTitle { title, tier })
 }
 
 /// The title the registry keeps for the lists built from it (status window, tray, IM and phone
-/// lists): the same native-name-first rule as [`resolve_popup_title`], clipped like
+/// lists): the same native-name-first rule as [`resolve_popup_title_tiered`], clipped like
 /// [`resolve_title`] so those surfaces keep their bounded titles.
+pub(crate) fn resolve_list_title_tiered(
+    kind: AgentKind,
+    session_id: &str,
+    cached: Option<String>,
+    codex_config: &crate::codex_desktop::Config,
+) -> Option<TieredTitle> {
+    resolve_popup_title_tiered(kind, session_id, cached, codex_config).map(|resolved| TieredTitle {
+        title: clean_title(&resolved.title),
+        tier: resolved.tier,
+    })
+}
+
+/// [`resolve_list_title_tiered`] without the tier, for tests of the title rules.
+#[cfg(test)]
 pub(crate) fn resolve_list_title(
     kind: AgentKind,
     session_id: &str,
     cached: Option<String>,
     codex_config: &crate::codex_desktop::Config,
 ) -> Option<String> {
-    resolve_popup_title(kind, session_id, cached, codex_config).map(|title| clean_title(&title))
+    resolve_list_title_tiered(kind, session_id, cached, codex_config).map(|resolved| resolved.title)
 }
 
 pub(crate) fn clean_title(s: &str) -> String {
@@ -373,13 +501,7 @@ fn codex_title_with(
     if let Some(title) = crate::codex_desktop::session_title(codex_config, session_id) {
         return Some(title);
     }
-    let file = transcript_path(AgentKind::Codex, session_id)?;
-    // Prefer `event_msg{payload.type=="user_message"}` over injected prompt wrappers.
-    if let Some(t) = codex_user_message(&file) {
-        return Some(t);
-    }
-    // Fallback to the first real user message in response_item.
-    first_user_message(&file)
+    codex_first_request(session_id)
 }
 
 /// Codex：扫描取首条真实用户消息。
@@ -1602,6 +1724,152 @@ mod tests {
             )
             .as_deref(),
             Some("Held name")
+        );
+    }
+
+    #[test]
+    fn popup_resolution_names_the_tier_that_decided() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("session-titles.json");
+        let claude_path = dir.path().join("tier-claude.jsonl");
+        fs::write(
+            &claude_path,
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello there\"}}\n",
+        )
+        .unwrap();
+        super::super::session_paths::register(
+            AgentKind::Claude,
+            "tier-claude",
+            &claude_path.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+        let config = Default::default();
+        let tier = |cached: Option<&str>| {
+            resolve_popup_title_tiered(
+                AgentKind::Claude,
+                "tier-claude",
+                cached.map(str::to_string),
+                &config,
+            )
+            .map(|resolved| (resolved.title, resolved.tier))
+        };
+        super::super::session_titles::with_test_file(&store, || {
+            // No name yet: what is held beats the first request, and the first request is the last resort.
+            assert_eq!(
+                tier(Some("Held name")),
+                Some(("Held name".into(), TitleTier::Cached))
+            );
+            assert_eq!(
+                tier(None),
+                Some(("hello there".into(), TitleTier::FirstPrompt))
+            );
+            // The Agent's own name is a saved name, whatever is held.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&claude_path)
+                .unwrap()
+                .write_all(b"{\"type\":\"ai-title\",\"aiTitle\":\"Auto Claude Title\"}\n")
+                .unwrap();
+            assert_eq!(
+                tier(Some("Held name")),
+                Some(("Auto Claude Title".into(), TitleTier::NativeSaved))
+            );
+            // A title set with `agents title` beats it.
+            super::super::session_titles::set_with_baseline(
+                AgentKind::Claude,
+                "tier-claude",
+                "Explicit task",
+                None,
+            );
+            assert_eq!(
+                tier(None),
+                Some(("Explicit task".into(), TitleTier::ExplicitAgent))
+            );
+            // And a rename by hand in the Agent beats that.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&claude_path)
+                .unwrap()
+                .write_all(b"{\"type\":\"custom-title\",\"customTitle\":\"Renamed by hand\"}\n")
+                .unwrap();
+            assert_eq!(
+                tier(None),
+                Some(("Renamed by hand".into(), TitleTier::ManualNative))
+            );
+        });
+        assert_eq!(
+            resolve_popup_title_tiered(AgentKind::Claude, "  ", None, &config),
+            None
+        );
+    }
+
+    #[test]
+    fn saved_names_are_told_apart_by_who_gave_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join("codex");
+        fs::create_dir_all(&codex_home).unwrap();
+        let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
+        db.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, name TEXT, cwd TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (id, name) in [("origin-named", Some("Login fix")), ("origin-plain", None)] {
+            db.execute(
+                "INSERT INTO threads (id, title, name, cwd) VALUES (?1, 'Please fix the login page now', ?2, '/repo')",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+        }
+        let config = crate::codex_desktop::Config {
+            codex_home: codex_home.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        // Codex files the first request as the thread title until the session is named.
+        let rollout = dir
+            .path()
+            .join("rollout-2026-06-13T21-00-16-origin-plain.jsonl");
+        fs::write(
+            &rollout,
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Please fix  the login page now\",\"images\":[]}}\n",
+        )
+        .unwrap();
+        super::super::session_paths::register(
+            AgentKind::Codex,
+            "origin-plain",
+            &rollout.to_string_lossy(),
+            Some(&dir.path().to_string_lossy()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            saved_title_origin(AgentKind::Codex, "origin-named", "Login fix", &config),
+            SavedTitleOrigin::Manual
+        );
+        let first_request = "Please fix the login page now";
+        assert_eq!(
+            saved_title_origin(AgentKind::Codex, "origin-plain", first_request, &config),
+            SavedTitleOrigin::FirstPrompt
+        );
+        assert_eq!(
+            saved_title_origin(
+                AgentKind::Codex,
+                "origin-plain",
+                "Please fix the login…",
+                &config
+            ),
+            SavedTitleOrigin::FirstPrompt
+        );
+        assert_eq!(
+            saved_title_origin(AgentKind::Codex, "origin-plain", "Summarized name", &config),
+            SavedTitleOrigin::Automatic
+        );
+        // Cursor keeps automatic and manual names in one field, so it never claims a manual one.
+        assert_eq!(
+            saved_title_origin(AgentKind::Cursor, "no-such-chat", "Any name", &config),
+            SavedTitleOrigin::Automatic
         );
     }
 
