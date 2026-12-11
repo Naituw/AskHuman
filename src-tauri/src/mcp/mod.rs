@@ -10,6 +10,9 @@
 //! restarted the next ask call reconnects automatically (every call starts a new child process and
 //! connects to the daemon afresh, so the MCP server process can live long and survive daemon
 //! restarts).
+//!
+//! `set_session_title` names the conversation like `AskHuman agents title` does (same layers, same
+//! cleaning); the server withdraws it when "Let Agents update the session title" is off.
 
 pub(crate) mod ask;
 mod transport;

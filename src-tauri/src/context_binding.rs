@@ -123,6 +123,7 @@ impl GrokBindingRegistry {
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
                     | "askhuman__todo_complete"
+                    | "askhuman__set_session_title"
             )
         {
             return;
@@ -165,6 +166,7 @@ impl GrokBindingRegistry {
                     | "askhuman__todo_list"
                     | "askhuman__todo_update"
                     | "askhuman__todo_complete"
+                    | "askhuman__set_session_title"
             )
         {
             return;
@@ -325,6 +327,10 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
             &serde_json::from_value::<crate::mcp::ask::TodoCompleteParams>(arguments.clone())
                 .ok()?,
         ),
+        "set_session_title" => crate::mcp::ask::todo_arguments_value(
+            &serde_json::from_value::<crate::mcp::ask::SetSessionTitleParams>(arguments.clone())
+                .ok()?,
+        ),
         _ => return None,
     };
     Some(canonical_arguments_sha256(&normalized))
@@ -456,6 +462,7 @@ fn is_supported_tool(name: &str) -> bool {
             | "todo_list"
             | "todo_update"
             | "todo_complete"
+            | "set_session_title"
     )
 }
 
