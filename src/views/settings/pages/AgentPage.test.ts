@@ -750,6 +750,32 @@ describe("AgentPage", () => {
       expect(row.text()).toContain(t("settings.sessionTitle.agentMasterOff"));
     });
 
+    it("says when the title shows in the Agent's own interface, as the Agent's level has it", () => {
+      const said = (agent: AgentId, status: Partial<AgentModeStatus>) =>
+        rowOf(mountAgent(agent, modeStatus(status)).wrapper).text();
+      expect(said("cursor", { titleNative: "live" })).toContain(t("settings.sessionTitle.native.live"));
+      expect(said("codex", { mode: "mcp", titleNative: "later" })).toContain(
+        t("settings.sessionTitle.native.laterCodex"),
+      );
+      expect(said("claude", { titleNative: "later" })).toContain(t("settings.sessionTitle.native.laterClaude"));
+      expect(said("grok", { mode: "mcp", titleNative: "none" })).toContain(t("settings.sessionTitle.native.none"));
+    });
+
+    it("says Claude Code needs lifecycle tracking, as its title arrives through a hook", () => {
+      const lifecycle = { ...modeStatus().lifecycle, installed: false };
+      const row = rowOf(mountAgent("claude", modeStatus({ titleNative: "later", lifecycle })).wrapper);
+      expect(row.text()).toContain(t("settings.sessionTitle.native.claudeNeedsTracking"));
+    });
+
+    it("says nothing of the Agent's own interface while that switch is off", () => {
+      const { wrapper } = mountAgent("cursor", modeStatus({ titleNative: "live" }), {
+        change: (context) => {
+          context.sessionTitle.value = sessionTitleSettings({ syncNative: false });
+        },
+      });
+      expect(rowOf(wrapper).text()).not.toContain(t("settings.sessionTitle.native.live"));
+    });
+
     it("holds its switch while a title setting is being saved", () => {
       const { wrapper } = mountAgent("claude", modeStatus(), {
         change: (context) => {

@@ -1988,6 +1988,9 @@ export interface PushedAgent {
 /** Agent 集成模式（三态互斥）。 */
 export type AgentMode = "none" | "cli" | "mcp";
 
+/** When an Agent's own interface shows a session title written to it: at once, later (a refresh, the next message), or never. */
+export type NativeTitleLevel = "live" | "later" | "none";
+
 /** 某家 Agent 的模式聚合状态（驱动设置页三态分段控件 + 产物清单）。 */
 export interface AgentModeStatus {
   mode: AgentMode;
@@ -2022,6 +2025,8 @@ export interface AgentModeStatus {
   profiles?: ExtraProfileStatus[];
   /** Un-enrolled directories discovered on disk (currently an external host's isolated Antigravity homes). */
   discoveredProfiles?: DiscoveredProfileInfo[];
+  /** When this Agent's own interface shows a session title written to it. */
+  titleNative: NativeTitleLevel;
 }
 
 export type ProfileSource = "discovered" | "manual";
