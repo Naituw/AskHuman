@@ -1,6 +1,6 @@
 # DeepSeek Harness（dsh）接入规格
 
-> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；首版已在 Dev Worktree（分支 `feat/dsh-harness`）实现，并用真实 `dsh web` + 真实 AskHuman 二进制在隔离实例里实测（§11）。D17–D19 是实现期的补充 / 偏离，等用户确认（§8 Q9–Q14），联调中另发现一个待确认项（§8 Q15）；打包构建上的真实弹窗端到端已做（§11.4）；Desktop App、`dsh headless`、Windows / Linux 仍待验证（§9）** · 日期：2026-12-11（实现与验证记录补于实现完成时）
+> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；首版已在 Dev Worktree（分支 `feat/dsh-harness`）实现，并用真实 `dsh web` + 真实 AskHuman 二进制在隔离实例里实测（§11）。D17–D19 是实现期的补充 / 偏离，等用户确认（§8 Q9–Q14），联调中另发现一个待确认项（§8 Q15）；分支已变基到合入「会话标题同步」之后的 `main`，为与其他家族保持一致补了 D20（dsh 的会话标题，含原生回写），同样等用户确认（§8 Q16）；打包构建上的真实弹窗端到端已做（§11.4）；Desktop App、`dsh headless`、Windows / Linux 仍待验证（§9）** · 日期：2026-12-11（实现与验证记录补于实现完成时）
 > 适用：`@deepseek-ai/dsh@0.2.2-rc.5`（Node ≥ 24.9；**预览版**，官方明确「产品功能与插件 API 会继续快速迭代」）· macOS。Desktop 版本机未安装、Windows 未验证，见 §9。
 > 标记：✅ 已验证（源码 / 文档 / 本机实测）· 🔶 推断（有依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
 > 实验环境：隔离的 `DSH_HOME=/private/tmp/dsh-lab/home`、本机回环 mock 模型（OpenAI 兼容）、无真实账号 / 模型 / 外网；**没有触碰用户的真实 `~/.dsh`、真实 AskHuman 实例或任何计费服务**。实验脚手架在 `/private/tmp/dsh-lab/`（本机临时目录）；其中可复用的部分已整理成仓库内的 E2E 夹具，见 §6.13。
@@ -66,6 +66,7 @@
 | D17 | **接管 dsh 自带的提问工具**（`ask_user_question`）：插件以 prepend 注册 `user-questions/request` 答复器，把问题交给 AskHuman（弹窗 / 手机 / IM），答案以 `{answers}` 回传；卡片被关闭则 `throw` 一段说明让模型可以再问；approval 类卡片（归权限转发）与带倒计时的提问（归持倒计时的客户端）不接管；AskHuman 不可答复时 `next()` 回落。设置页开关「接管原生提问工具」，默认开。与 Claude Code 的同名能力同构（R1：全家族一致） | 实现期补充（§3 原把它标为「另议」）；**待用户确认**（§8 Q9） |
 | D18 | **权限转发的共存方式 = 独占优先 + 回落**，不做「与 dsh 界面并行、先答先赢」。D10 要求先验证并行共存、不成立就回来问用户：验证结果见 §6.10（并行会让 dsh 留下过期的 `pendingInput: ['approval']`）。当前实现：插件的答复器先于界面被调用并独占作答，AskHuman 不可答复时 `next()` 交还 dsh 自己的界面 | 实现期验证结果，**待用户确认**（§8 Q10） |
 | D19 | 设置页 / `agents mode` 对 dsh 推荐 **CLI**（实现里 `recommended: Mode::Cli`），而本规格 §8 Q7 当初的默认是推荐 MCP。理由：CLI 的会话归属是精确的（命令行在会话自己的环境里运行，带 `DSH_SESSION_ID`），MCP 要靠旁路绑定；24 h 超时两种模式都成立（实测）。两种模式功能同等完整 | 实现期决定，**待用户确认**（§8 Q11） |
+| D20 | **会话标题与其他家族一致**（`main` 合入「会话标题同步」，`docs/specs/session-title-sync.md`，之后补的一致性项）：dsh 纳入每 Agent 的开关（`sessionTitle.perAgent.dsh`，默认开）、托管协议里的命名规则、CLI `agents title` 与 MCP `set_session_title`（会话绑定沿用既有路径）。**原生回写走宿主链路**：新增宿主命令 `title`，插件调用 `sessionController.rename({sessionId, title})`（等同在 dsh 里手动改名：追加来源为 `user` 的 `session/title` 事件，dsh 自己的自动命名随之停止）；`abilities.title` 由插件探测宿主有没有 `rename`，不看版本（D11）；等级 **L2 实时**（`native_title::level`），没有可用宿主时记 `Skipped`，标题仍在 AskHuman 与终端里显示。细节见 §6.11 | 实现期补充（用户只要求「与所有 Agent 一致」，没有逐项点名这一条），**待用户确认**（§8 Q16） |
 
 ## 3. AskHuman 现状对照（读自代码，2026-12-11）
 
@@ -80,6 +81,7 @@
 | 子 agent 守卫 | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓（§6.7，原生可识别） |
 | 提问转发（agent 自带提问） | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓（`user-questions/request`，§6.14，D17） |
 | 上下文恢复 | CLI+MCP | CLI+MCP | MCP（绑定） | MCP（绑定） | ✗ | ✗ | ✓（§6.9） |
+| 会话标题写进 Agent 自己的界面（`native_title::level`） | L1 稍后（下一条消息） | L1 稍后（`thread/name/set`） | L2 实时（`SetSessionTitle`） | L0 无通道 | L0 无通道 | L2 实时（LS `UpdateConversation`） | **L2 实时**（宿主 `sessionController.rename`，§6.11，D20） |
 | 新建任务路线 | CLI（终端） | 桌面 App + CLI | 桌面 Agents 窗口 + CLI | CLI（终端） | CLI（终端） | App（sidecar）+ CLI | **宿主路线（已运行的 Desktop / `dsh web`，插件在宿主内创建）+ 终端路线（终端里跑 `dsh web`）**，有偏好与自动回退（§6.6） |
 
 依据：`agent_mode.rs::set_single_unlocked_with_env`、`agent_permission::supported`（仅 Claude+Codex）、`agent_subagent_guard::supported`（仅 Claude+Codex）、`agent_ask_question::supported`（仅 Claude）、`agent_context_recovery::desired/all_specs`、`agent_start.rs` 模块注释、`agent_launch.rs`（IM / 手机新建任务经 Terminal 启动 CLI）、`mcp_config::supported`（Pi 除外）。接入一个新家族的量级参考 Pi（v0.13.0）：约 55 个 Rust 文件、35 个前端文件、10 个 iOS 文件。
@@ -321,6 +323,26 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 
 **实现**：插件把会话事件写成 Claude 形的 JSONL 转录，放在 AskHuman 状态目录的 `state/dsh/transcripts/<sessionId>.jsonl`（恢复 / 升级前已有历史的会话由 `backfill` 一次性补写）；AskHuman 现成的 Claude 转录读取器直接可用，标题取 `custom-title` 行（来自 dsh 的 `session/title`）。这样既不依赖 dsh 的磁盘格式（zstd），也不必给 Rust 加依赖。
 
+#### 会话标题同步（D20）
+
+`main` 的「会话标题同步」按层工作（`docs/specs/session-title-sync.md`）。dsh 在每一层的落点：
+
+| 层 | dsh 的做法 |
+|---|---|
+| 协议规则 | 与其他家族相同：`prompts::session_title_rule_enabled(Some(Dsh))` 把「给会话命名」的规则写进 `AGENTS.md` 的受管块；设置页「会话标题规则」按家族开关（`sessionTitle.perAgent.dsh`，默认开）；总开关或家族开关变化时，规则随 `session_title_rule_changes` 重渲染 |
+| 命令入口 | CLI：`AskHuman agents title`（沙箱内的命令行进程带 `DSH_SESSION_ID`，会话归属精确）；MCP：`set_session_title`（经旁路绑定，`context_binding::BINDABLE_TOOLS` 含它） |
+| 终端层 | 沿用（Rex → tmux → Zellij → OSC 2，第一个命中即止）。注意：`dsh web` 这类宿主里同时有多个会话，宿主所在的终端只会显示「最近一次命名的那个会话」的标题；由 AskHuman 为单个任务拉起宿主（终端路线）时终端是专用的，没有这个问题。不为此改动终端层 |
+| AskHuman 层 | 沿用（守护进程 IPC）：显式标题、标题历史、弹窗 / 控制台 / 手机显示 |
+| 原生层 | **L2 实时**：守护进程经宿主链路下发 `Command::Title`，插件在宿主里调用 `sessionController.rename({sessionId, title})` |
+
+原生层的要点：
+
+- **通道与语义**：`rename` 等价于在 dsh 里手动改名——向会话追加一条来源为 `user` 的 `session/title` 事件。dsh 文档（`docs/subsystems/session-title.md`）写明这会「钉住」标题：进行中的自动生成被取代，之后的用户消息不再调度自动生成（只有显式 `refresh` 才解除），所以 Agent 命名过一次之后，标题由 Agent 说了算；Agent 再命名就是再写一次。**真机实测（§11.3）：dsh web 侧栏在不刷新页面的情况下立即换成新标题**——这是 L2 的依据，不是只看会话列表的数据。
+- **路由**（`dsh_host::rename`，与「发消息」同一套规则）：先问上报该会话的宿主（`registry::pid_of`），`sessionNotFound` 换下一个持有者，`NotSent` 换下一个，`Unknown`（命令可能已执行）即停、记为失败。没有宿主具备 `title` 能力 → `Skipped`；没有宿主持有这个会话 → `Skipped`；宿主拒绝 → `Failed`。三者都只写守护进程日志，不影响命令与其他层。
+- **能力探测，不看版本**（D11）：`abilities.title` 取决于插件能否在宿主的 session controller 上找到 `rename`；缺了只关掉这一项，并出现在 `missing` 里（设置页「已连接的宿主」里的「可写会话标题」药丸与 `AskHuman doctor` 的 `title=` 列）。
+- **四条有效性门槛**（`docs/investigations/session-title-native-write.md`）：**可见**——宿主自己的界面显示（实测：dsh web 侧栏实时换成新标题）；**持久**——标题是会话事件日志里的一个事件，重启 / 恢复后仍在（实测：重启 `dsh web` 后会话列表仍是最后一次写入的标题）；**安全**——只走宿主官方的 session controller 接口，不碰 dsh 的私有文件，关闭同步不留残留；**不自扰**——写入成功后宿主发出 `session/title`，插件把它记进转录的 `custom-title`，其内容等于显式标题，守护进程已记 `nativeSyncedTitle`，所以不会被当成「你手动改名」；你之后在 dsh 里自己改名则胜出（`session_titles::manual_title_supersedes`，dsh 与 Claude 同一类：只有手动改名会出现在 `custom-title`，自动标题是 `ai-title`；实测：在 dsh 里改名后 AskHuman 跟随、守护进程没有回写，之后的显式标题再次生效）。逐项实测见 §11.3。
+- **前端**：设置页「会话标题规则」那一行对 dsh 说明「通过已连接的宿主写入，没有宿主时只在 AskHuman 和终端里显示」（`sessionTitleNative.ts` 的 `liveDsh`）。
+
 ### 6.12 检测、设置、卸载、诊断
 
 - 就绪探测：`dsh` 可执行文件、`$DSH_HOME` 解析、Node 版本（只用于展示与诊断，**不设版本门槛**，D11）。
@@ -376,6 +398,7 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 | Q13 | 桥接进程重连的退避（§6.8） | 守护进程不在线时桥接按 1 / 2 / 4 / 8 / 10 s 退避重连，插件对崩溃的桥接同样退避重启——这是连接管理，不是控制消息轮询（控制仍由守护进程推送，D7）。仓库原则要求「延迟重试」类做法经用户批准，所以单列确认 | ❓ **待用户确认**；备选：改成事件驱动（等守护进程套接字出现再连）——跨平台成本高，我不建议 |
 | Q14 | 真实宿主联调脚手架要不要入库（D13 的后续，§6.13） | (a) 不入库，做法记在 §11（当前）；(b) 整理成需要显式开启的本机脚本，不进 CI | ❓ **待用户确认**；我的建议 (a)：依赖本机 dsh、固定端口与易踩错的环境约定，入库后容易腐烂 |
 | Q15 | 守护进程空闲退出与宿主连接（§6.8，真实宿主联调中发现） | 守护进程默认 5 分钟没有请求、没有「工作中」的 agent 就空闲退出；退出后桥接进程退避重连但不会拉起守护进程，下一次有人启动守护进程后宿主在 ≤10 s 内重新检入，这段时间里新建任务看不到宿主。(a) 维持现状并写进文档（当前）；(b) 有宿主连接时守护进程不空闲退出（与 Codex Desktop 可用时保活同构，代价是 dsh 运行期间守护进程与弹窗宿主常驻）；(c) 守护进程冷启动后，对「上次在线、进程仍活着」的宿主，创建任务时有界等待其检入，而不是立刻回退到终端路线（事件驱动的有界等待，不是轮询） | ❓ **待用户确认**；我的建议 (a)：影响只在守护进程刚冷启动的 ≤10 s，用户通常还在填表；(b) 的常驻成本不值得；(c) 值得做，但可以放到后续版本 |
+| Q16 | dsh 的会话标题原生回写（D20，§6.11；你要求「与所有 Agent 一致」，但没有点名这一项，所以单列确认） | (a) 保留：宿主 `sessionController.rename` 实时写入，L2，没有宿主时只在 AskHuman 与终端里显示（已实现）；(b) 只做协议规则 + 命令入口 + AskHuman 层，原生层先记 L0（标题不进 dsh 自己的会话列表） | ❓ **待用户确认**；我的建议 (a)：与 Cursor / Antigravity 同级，通道是 dsh 官方的 session controller 接口，写入的效果与你在 dsh 里手动改名完全一样；(b) 会让 dsh 成为唯一一个有现成通道却不用的家族 |
 
 ## 9. 风险与未验证项
 
@@ -393,6 +416,7 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 - 🔶 MCP 模式下 MCP 服务进程不继承宿主环境（§6.4），不影响产品使用，只影响 Dev Instance 里的 MCP 验证方式。
 - 🔶 没有宿主连接时，新建任务的模型清单只有「默认」一项（§6.6）。
 - 🔶 并行共存的权限转发没有成立（D18），当前是独占优先 + 回落（§8 Q10）。
+- 🔶 会话标题（D20）：`rename` 把标题钉成「用户来源」，dsh 的自动命名随之停止——这与「Agent 命名了就以 Agent 为准」一致，但意味着 Agent 命名过之后，dsh 不会再自己改名；终端层在多会话宿主里只显示最近命名的那个会话（§6.11，没有改动）；没有已连接宿主时标题只在 AskHuman 与终端里显示（记为 `Skipped`，与 Codex 没有桌面版时同类）。
 - 🔶 守护进程空闲退出（默认 5 分钟）后，宿主要等下一次有人启动守护进程才重新检入（真实宿主实测：启动后 ≤10 s）；这段时间里新建任务看不到宿主，路线判定会回退到终端路线（§8 Q15）。
 
 ## 10. 实施顺序（整体设计已确认；以下是内部开发顺序，**不是分期交付**——D1 要求首版一次交付完整能力）
@@ -421,15 +445,18 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 | 钩子（Rust 端） | `__agent-hook dsh`、`__session-info dsh`、`__permission-hook dsh`、`__ask-question-hook dsh`、`__subagent-hook dsh`、`__context-recovery-hook dsh`、`__stop-hook dsh confirm` |
 | 新建任务 | `daemon/runtime/task_launch.rs`（`register_dsh_session`）、`integrations/agent_launch.rs`（终端路线，`dsh web`）、`agent_start`、设置页 `DshHostSettings.vue`、新建任务窗口、iOS 新建任务页 |
 | 目录与历史 | `agents/model_catalog/`（含夹具）、`agents/workspaces.rs`（dsh 的项目表）、转录读取沿用 Claude 形 |
+| 会话标题（D20） | `config.rs`（`SessionTitleAgents.dsh`）、`agents/native_title.rs`（等级表 + `dsh()` 写入）、`dsh_host/rename.rs`（路由）、`dsh_host/link.rs`（`Command::Title`、`Abilities.title`）、`daemon/runtime/mod.rs`（`start_native_write` 带上 `host_pid`）、`agents/registry.rs`（`pid_of`）、插件 `runTitle` / `probeAbilities`、设置页 `sessionTitleNative.ts` |
 | 界面与文档 | 设置页 / i18n、iOS `AgentBadge` 与图标资源、`doctor`、`docs/wiki/deepseek-harness-setup{,.en}.md`、README |
 
 ### 11.2 自动化验证
 
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`（本机 macOS arm64；Linux / Windows 由 CI 的原生任务检查，本机没有那两个平台的工具链，只做了代码走查：测试里的目录常量按平台取值、依赖 shebang 的 Node 夹具在 Windows 上跳过）。
-- `cargo test`：主二进制 4571 项通过（13 项为仓库既有的 ignored），另有 5 个小测试目标通过。
-- 前端：`vue-tsc` 类型检查通过；`vitest` 3808 项（含 dsh 的路线 / 设置页 / 新建任务表单测试），其中 `htmlFindScript` 与 `PopupInboxView.requestPages.visits` 两个与本改动无关的用例在编译同时进行、机器满载时会超时 / 失败，单独重跑全部通过（119 项）。
-- `node --test scripts/*.node-test.mjs`：394 项，370 通过、0 失败、24 跳过（含平台 / 工具链条件跳过，以及没有 `dsh` 时跳过的漂移检查；带上 `DSH_BIN` 运行时漂移检查 3 项通过）。其中插件夹具 20 项。
+- `cargo test`：主二进制 4728 项通过、0 失败（13 项为仓库既有的 ignored），`ah-preview` 15 项通过。
+- 前端：`vue-tsc` 类型检查通过；`vitest` 245 个文件 3925 项全部通过（含 dsh 的路线 / 设置页 / 新建任务表单 / 标题说明测试）。早先并行编译、机器满载时，`htmlFindScript` 与 `PopupInboxView.requestPages.visits` 两个与本改动无关的用例曾超时，单独重跑通过；最后这一轮是在没有编译同时进行时跑的，没有再出现。
+- `node --test scripts/*.node-test.mjs`：395 项，371 通过、0 失败、24 跳过（含平台 / 工具链条件跳过，以及没有 `dsh` 时跳过的漂移检查）。带上 `DSH_BIN` 单独跑插件夹具（21 项）与漂移检查（3 项）：24 项全部通过。
 - `node scripts/lint-repo-invariants.mjs`：通过。
+- 会话标题（D20）的自动化覆盖：`dsh_host::link`（命令帧、标题与会话号校验、`Abilities.title`）、`dsh_host::rename`（路由：拥有者优先、`sessionNotFound` / `NotSent` 换下一个、`Unknown` 即停、没有宿主 / 缺能力记 `Skipped`）、`agents::native_title`（dsh 写入器与等级）、`daemon::runtime`（经上报该会话的宿主写入、同标题不重复写、关闭 `syncNative` 时不写）、插件夹具里的 `rename` 用例、设置页「可写会话标题」药丸与 `liveDsh` 说明。
+- `./scripts/install.sh`：成功。本机共享的 cargo 目标目录里 `libsqlite3-sys` 与 `tree-sitter` 的构建脚本产物不止一次丢失（`bindgen.rs`、`stdlib-symbols.txt`，疑为系统清理了临时目录里的旧文件），与本改动无关；`cargo clean -p tree-sitter -p libsqlite3-sys`（对应 profile）后重新构建即可。
 - iOS：`xcodegen generate` + `xcodebuild`（Debug，模拟器）编译通过（改动只有 `AgentBadge.swift` 与图标资源）。
 
 ### 11.3 真实宿主联调（隔离环境，调试构建）
@@ -444,6 +471,20 @@ dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `us
 - 暂存的终端路线：暂存 → `dsh web` 带 launch id 检入 → 守护进程下发创建。
 - 提问接管：答案 / 关闭 / 回落三条路径（桩代答）。权限转发：允许 / 拒绝 / 回落，以及并行共存的反面结论（§6.10）。
 - MCP 模式：补丁行生效，真实 `AskHuman mcp` 的调用被绑定到会话。CLI 模式：沙箱内 24 h 拦回与重试、`--show-last`、到守护进程的连接。
+
+**会话标题（D20）真机实测**（调试构建 + 隔离实例 + 假 `HOME` + 回环 mock 模型，真实 `@deepseek-ai/dsh@0.2.2-rc.5` 的 `dsh web`；让模型在 dsh 的 bash 工具里跑 `AskHuman agents title -v '…'`，或调用 `mcp__askhuman__set_session_title`；没有创建任何 Cursor 任务）：
+
+| 场景 | 结果 |
+|---|---|
+| 宿主检入 | 守护进程日志 `dsh host online … send=true create=true catalog=true title=true`（设置页「已连接的宿主」里的「可写会话标题」药丸有组件测试，`AskHuman doctor` 的宿主行带 `title=`，这两处没有在这轮联调里单独看真实输出） |
+| CLI 模式命名 | `agents title -v 'Fix the login redirect'`：命令输出 `✓ askhuman: updated dsh:session-: … (native write started)`，日志 `session title: dsh:session- written into the Agent`；宿主的会话列表（`sessionController.list` 的 `title` 投影）显示新标题；转录里 dsh 自己的 `ai-title`（先是首条消息截断，再是模型生成的 `Mock title`）在前，我们的 `custom-title` 在后；agent 监视器显示同一标题 |
+| 再命名两次 | 每次都落到宿主会话列表与监视器，守护进程每次一行 `written into the Agent` |
+| 你在 dsh 里手动改名 | 用同一个宿主服务（`sessionController.rename`，dsh 文档里供界面远程调用的 `@Remote('rename')`）改成 `My own name`：转录追加 `custom-title`，AskHuman 的监视器在下一次读取时跟随，**守护进程没有回写**（无新增日志），即「手动改名胜出、不自扰」成立；之后再一次 `agents title` 又正常生效 |
+| 重启宿主 | 停掉 `dsh web` 再启动：会话列表仍是最后一次写入的标题（**持久**）；新宿主进程以 `title=true` 检入，旧宿主记为 offline、旧会话记为已结束 |
+| MCP 模式命名 | 新会话里模型调用 `mcp__askhuman__set_session_title`：宿主会话列表与监视器显示 `Plan the release notes`，守护进程同样 `written into the Agent` |
+| **界面（可见 + 实时）** | 用浏览器打开该 `dsh web`：侧栏里两个会话分别显示 AskHuman 写入的标题；页面保持打开、**不刷新**，再让模型命名一次，侧栏条目立即从 `Ship the final build` 变成 `Live push check`。证据截图在本机 `/private/tmp/dsh-lab/title/evidence/`（未入库） |
+
+没有实测、只有单测 / Node 夹具覆盖的两条：没有宿主连接（`Skipped`）、宿主缺 `rename` 能力（`Skipped` 且列入 `missing`）。dsh 自己的自动标题与我们的显式标题「同时在途」的竞态没有构造，依据是 dsh 文档对 `rename` 的描述（进行中的自动生成被取代）。
 
 **重做这套联调时的要点与坑**：
 
