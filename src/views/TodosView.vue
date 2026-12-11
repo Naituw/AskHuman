@@ -14,6 +14,7 @@ import {
 import { applyLanguage } from "../i18n";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
 import TodoAttachmentList from "./todos/TodoAttachmentList.vue";
+import TodoThreadPanel from "./todos/TodoThreadPanel.vue";
 import SyncFooter from "./todos/SyncFooter.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
 import { useSyncStatus } from "./todos/useSyncStatus";
@@ -325,6 +326,53 @@ async function toggleReminderOnly(e: TodoEntry): Promise<void> {
   await reloadAll();
 }
 
+// ===== Threads (spec todo-collaboration D4-D7): the panel on the right shows one todo's thread =====
+/** The todo whose thread the panel shows. */
+const threadTodoId = ref<string | null>(null);
+/** Characters one note, question or answer holds; the backend's number arrives with `todosInit`. */
+const threadTextMax = ref(4000);
+const threadEntry = computed(
+  () => entries.value.find((entry) => entry.id === threadTodoId.value) ?? null
+);
+/** "In progress · Cursor" for the panel's header while an Agent holds the todo. */
+const threadClaimLabel = computed(() => {
+  const entry = threadEntry.value;
+  const claim = entry ? liveClaim(entry) : null;
+  return claim ? t("todosWin.claimedBy", { agent: claimAgent(claim) }) : null;
+});
+/** Todos of this project with a question that waits for the person, in list order. */
+const waitingEntries = computed(() => entries.value.filter((entry) => entry.waiting));
+
+function openThread(id: string): void {
+  threadTodoId.value = id;
+  selectedTodoId.value = id;
+}
+
+function toggleThread(id: string): void {
+  if (threadTodoId.value === id) closeThread();
+  else openThread(id);
+}
+
+function closeThread(): void {
+  threadTodoId.value = null;
+}
+
+/** The header's "waiting" button: open the next todo that waits for an answer, wrapping around. */
+function openNextWaiting(): void {
+  const waiting = waitingEntries.value;
+  if (!waiting.length) return;
+  const at = waiting.findIndex((entry) => entry.id === threadTodoId.value);
+  const next = waiting[(at + 1) % waiting.length];
+  openThread(next.id);
+  void nextTick(() => focusTodoRow(next.id));
+}
+
+/** From the "All todos" aggregate: go to the project, then open the thread. */
+async function openThreadIn(key: string, id: string): Promise<void> {
+  await openProject(key, id);
+  openThread(id);
+}
+
 /** Who finished a todo, for the history row: an Agent that reported it, or a task it was started as. */
 function doneByLabel(h: TodoDoneEntry): string {
   if (h.doneHow === "agent" && h.doneBy) {
@@ -489,6 +537,12 @@ async function reloadEntries(): Promise<void> {
   ) {
     selectedTodoId.value = null;
   }
+  if (
+    threadTodoId.value &&
+    !entries.value.some((entry) => entry.id === threadTodoId.value)
+  ) {
+    threadTodoId.value = null;
+  }
   const pendingAttachmentRemoval = confirmAttachmentRemoval.value;
   if (
     pendingAttachmentRemoval &&
@@ -544,6 +598,7 @@ function resetViewState(): void {
   confirmDeleteId.value = null;
   operationError.value = "";
   selectedTodoId.value = null;
+  threadTodoId.value = null;
   confirmAttachmentRemoval.value = null;
   projectMenuOpen.value = false;
   cancelEdit();
@@ -969,6 +1024,8 @@ function onWindowKeydown(event: KeyboardEvent): void {
 async function onTodoPaste(event: ClipboardEvent): Promise<void> {
   const files = clipboardImageFiles(event.clipboardData?.items);
   if (!files.length) return;
+  // The thread panel has its own boxes: a paste there is not an attachment for the selected row.
+  if (event.target instanceof Element && event.target.closest(".td-detail")) return;
   if (event.target === addInputRef.value) {
     event.preventDefault();
     if (adding.value || newAttachmentBusy.value) return;
@@ -1412,6 +1469,7 @@ onMounted(async () => {
     applyPopupSubmitKey(init.popupSubmitKey);
     newTaskSupported.value = init.newTaskSupported === true;
     home.value = init.home ?? "";
+    threadTextMax.value = init.threadTextMax ?? threadTextMax.value;
   } catch {
     /* 读取失败：保持兜底外观 */
   }
@@ -1589,6 +1647,15 @@ onBeforeUnmount(() => {
         </template>
         <h1 v-else class="td-project" data-tauri-drag-region>{{ t("todosWin.title") }}</h1>
       </div>
+      <button
+        v-if="!showAll && waitingEntries.length"
+        type="button"
+        class="td-waiting-jump"
+        :title="t('todosWin.thread.jumpTitle')"
+        @click.stop="openNextWaiting"
+      >
+        {{ t("todosWin.thread.waitingCount", { n: waitingEntries.length }, waitingEntries.length) }}
+      </button>
       <div v-if="!showAll && selected" class="td-menu-wrap">
         <button
           type="button"
@@ -1717,6 +1784,15 @@ onBeforeUnmount(() => {
                   </svg>
                 </button>
                 <span class="td-text td-all-text">{{ e.text }}</span>
+                <button
+                  v-if="e.waiting"
+                  type="button"
+                  class="td-waiting-tag"
+                  :title="e.waiting.question"
+                  @click.stop="openThreadIn(g.key, e.id)"
+                >
+                  {{ t("todosWin.thread.waitingTag") }}
+                </button>
                 <span class="td-all-time">{{ relativeTime(e.createdAtMs) }}</span>
               </li>
             </ul>
@@ -1862,6 +1938,18 @@ onBeforeUnmount(() => {
                 </svg>
               </button>
             </div>
+            <button
+              v-if="e.waiting"
+              type="button"
+              class="td-waiting-line"
+              :title="e.waiting.question"
+              @click.stop="openThread(e.id)"
+            >
+              <span class="td-waiting-tag">
+                {{ t("todosWin.thread.waitingTag") }}<template v-if="e.waiting.open > 1"> · {{ e.waiting.open }}</template>
+              </span>
+              <span class="td-waiting-question">{{ e.waiting.question }}</span>
+            </button>
             <TodoAttachmentList
               :project="selected"
               :todo-id="e.id"
@@ -2050,6 +2138,29 @@ onBeforeUnmount(() => {
                 >
                   <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                 </svg>
+              </button>
+              <!-- Thread (spec todo-collaboration D7): opens the panel; shows how much is written there. -->
+              <button
+                type="button"
+                class="td-edit-btn td-thread-chip"
+                :class="{ has: (e.thread?.length ?? 0) > 0, open: threadTodoId === e.id }"
+                :title="t('todosWin.thread.open')"
+                :aria-label="t('todosWin.thread.open')"
+                :aria-pressed="threadTodoId === e.id"
+                @click.stop="toggleThread(e.id)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+                <span v-if="e.thread?.length" class="td-thread-count">{{ e.thread.length }}</span>
               </button>
               <!-- Reminder only (spec todo-collaboration D18): off here, the tag above turns it off again. -->
               <button
@@ -2348,6 +2459,22 @@ onBeforeUnmount(() => {
       </div>
     </footer>
     </section>
+
+    <TodoThreadPanel
+      v-if="threadEntry && !showAll"
+      :key="`${selected}/${threadEntry.id}`"
+      :project="selected"
+      :entry="threadEntry"
+      :text-max="threadTextMax"
+      :submit-with-bare-enter="submitWithBareEnter"
+      :submit-key-label="submitKeyLabel"
+      :claim-label="threadClaimLabel"
+      :agent-label="agentLabel"
+      :relative-time="relativeTime"
+      :absolute-time="absoluteTime"
+      @close="closeThread"
+      @changed="reloadAll"
+    />
 
     <!-- 清空确认（模态 alert）：清空不可恢复，强制光标移动后再确认。 -->
     <div
@@ -3040,6 +3167,98 @@ onBeforeUnmount(() => {
 .td-reminder-tag:hover,
 .td-reminder-tag:focus-visible {
   background: color-mix(in srgb, #ff9f0a 26%, transparent);
+}
+/* A question waits for the person: the one accent-filled pill on a row, with the question beside it. */
+.td-waiting-tag {
+  appearance: none;
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: #0a84ff;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.td-waiting-tag:hover,
+.td-waiting-tag:focus-visible {
+  background: #0071e3;
+}
+.td-waiting-line {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.td-waiting-line .td-waiting-tag {
+  cursor: inherit;
+}
+.td-waiting-line:hover .td-waiting-question,
+.td-waiting-line:focus-visible .td-waiting-question {
+  color: var(--text-primary);
+}
+.td-waiting-question {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-all-row .td-waiting-tag {
+  margin-left: 6px;
+}
+/* The header's "N waiting for you": jumps to the next such todo. */
+.td-waiting-jump {
+  appearance: none;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 11px;
+  background: #0a84ff;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.td-waiting-jump:hover,
+.td-waiting-jump:focus-visible {
+  background: #0071e3;
+}
+/* Speech bubble + how many items the thread holds; visible without hover once there is a thread. */
+.td-thread-chip {
+  width: auto;
+  min-width: 18px;
+  gap: 3px;
+  padding: 0 3px;
+}
+.td-thread-chip.has,
+.td-thread-chip.open {
+  opacity: 0.85;
+}
+.td-thread-chip.open {
+  color: #0a84ff;
+  background: color-mix(in srgb, #0a84ff 14%, transparent);
+}
+.td-thread-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
 }
 .td-remind-btn:hover:not(:disabled),
 .td-remind-btn:focus-visible:not(:disabled) {

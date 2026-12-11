@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 
 mod thread;
 pub use thread::{
-    answer, answer_at, ask_at, remove_item, remove_item_at, write_note, write_note_at, Answer,
-    Answered, Appended, Asked, AskedOption, Note, NoteFile, Reply, ThreadBody, ThreadError,
-    ThreadItem, Waiting,
+    answer, ask_at, remove_item, write_note, write_note_at, AskedOption, Reply, ThreadBody,
+    ThreadError, ThreadItem, Waiting, MAX_TEXT_CHARS,
 };
+#[cfg(test)]
+pub use thread::{answer_at, Note};
 
 /// Who did something to a todo: a person, or an Agent session. What a caller may do can depend on it
 /// (an Agent removes only the attachments an Agent added).

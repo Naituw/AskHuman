@@ -404,6 +404,59 @@ export interface TodoClaim {
   leaseUntilMs: number;
 }
 
+/** Who wrote on a todo's thread. A person, or an Agent family (`agents.kind.<kind>` names it). */
+export type TodoActor = { kind: "human" } | { kind: "agent"; agentKind: string };
+
+/** A file a note points at; the file itself is among the todo's attachments. */
+export interface TodoNoteFile {
+  id: string;
+  name: string;
+  size: number;
+}
+
+export interface TodoOption {
+  text: string;
+  recommended: boolean;
+}
+
+export interface TodoAnswer {
+  atMs: number;
+  by: TodoActor;
+  /** The options picked, spelled as the question spells them. */
+  selected: string[];
+  /** What the person wrote besides (or instead of) picking. */
+  text?: string | null;
+}
+
+/** One entry of a todo's thread, oldest first (spec todo-collaboration D4-D6). */
+export type TodoThreadItem =
+  | {
+      kind: "note";
+      id: string;
+      atMs: number;
+      by: TodoActor;
+      text: string;
+      files: TodoNoteFile[];
+    }
+  | {
+      kind: "question";
+      id: string;
+      atMs: number;
+      by: TodoActor;
+      question: string;
+      options: TodoOption[];
+      answer?: TodoAnswer | null;
+    };
+
+/** What a todo waits for the person to answer: its oldest question without an answer. */
+export interface TodoWaiting {
+  itemId: string;
+  askedAtMs: number;
+  question: string;
+  /** Questions still open, this one included. */
+  open: number;
+}
+
 /** 项目级待办条目（spec todo-whats-next D1）。 */
 export interface TodoEntry {
   id: string;
@@ -416,6 +469,10 @@ export interface TodoEntry {
   claim?: TodoClaim | null;
   /** Marked as a reminder for the person: no Agent claims or completes it. */
   reminderOnly?: boolean;
+  /** What Agents and the person wrote on the todo, oldest first. */
+  thread?: TodoThreadItem[];
+  /** Set while a question on the thread waits for the person's answer. */
+  waiting?: TodoWaiting | null;
 }
 
 /** 已执行的历史待办（仅执行出队进历史）。 */
@@ -461,6 +518,8 @@ export interface TodosInit {
   perf?: boolean;
   /** The user's home directory, for the `~/...` path abbreviation in the project header. */
   home?: string;
+  /** Characters one note, question or answer on a thread can hold. */
+  threadTextMax?: number;
 }
 
 /** One project's pending todos in the "All todos" view of the todos window. */

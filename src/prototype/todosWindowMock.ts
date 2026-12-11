@@ -14,6 +14,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
+  TodoActor,
   TodoDoneEntry,
   TodoEntry,
   TodoGroup,
@@ -21,6 +22,7 @@ import type {
   TodoSyncProject,
   TodoSyncProjectDetails,
   TodoSyncStatus,
+  TodoThreadItem,
   TodosInit,
 } from "../lib/types";
 
@@ -149,6 +151,23 @@ function claimed(entry: TodoEntry, agent: string, leaseMinutes: number): TodoEnt
   return { ...entry, claim: { agentKind: agent, leaseUntilMs: Date.now() + leaseMinutes * MINUTE } };
 }
 
+const HUMAN: TodoActor = { kind: "human" };
+const agentActor = (agentKind: string): TodoActor => ({ kind: "agent", agentKind });
+
+/** Puts a thread on the todo and derives `waiting` like the backend: the oldest question without an answer. */
+function withThread(entry: TodoEntry, thread: TodoThreadItem[]): TodoEntry {
+  const open = thread.filter((item) => item.kind === "question" && !item.answer);
+  const first = open[0];
+  return {
+    ...entry,
+    thread,
+    waiting:
+      first && first.kind === "question"
+        ? { itemId: first.id, askedAtMs: first.atMs, question: first.question, open: open.length }
+        : null,
+  };
+}
+
 function done(id: string, text: string, minutesAgo: number): TodoDoneEntry {
   return {
     id,
@@ -165,8 +184,60 @@ function realStore(): Store {
     [
       hil,
       [
-        claimed(todo("h1", "待办窗口：侧栏显示每个项目在本机的目录数", 12, "cursor"), "cursor", 90),
-        todo("h2", "排查 Dev Instance purge 之后残留的 launchd 条目", 70, "claude"),
+        withThread(claimed(todo("h1", "待办窗口：侧栏显示每个项目在本机的目录数", 12, "cursor"), "cursor", 90), [
+          {
+            kind: "note",
+            id: "h1-a",
+            atMs: Date.now() - 25 * MINUTE,
+            by: agentActor("cursor"),
+            text: "目录数来自 todo_sync_projects 的 keys，侧栏直接用 keys.length 就行，不用另开命令。",
+            files: [],
+          },
+          {
+            kind: "note",
+            id: "h1-b",
+            atMs: Date.now() - 20 * MINUTE,
+            by: HUMAN,
+            text: "好。顺便把 tooltip 里列出所有目录，我想一眼看到每台 Mac 上是哪几个。",
+            files: [{ id: "h1-f", name: "sidebar-sketch.png", size: 48213 }],
+          },
+          {
+            kind: "question",
+            id: "h1-c",
+            atMs: Date.now() - 5 * MINUTE,
+            by: agentActor("cursor"),
+            question: "tooltip 里目录太长时怎么处理？",
+            options: [
+              { text: "中间省略（~/…/HumanInLoop）", recommended: true },
+              { text: "不截断，自动换行", recommended: false },
+            ],
+            answer: null,
+          },
+        ]),
+        withThread(todo("h2", "排查 Dev Instance purge 之后残留的 launchd 条目", 70, "claude"), [
+          {
+            kind: "question",
+            id: "h2-a",
+            atMs: Date.now() - 180 * MINUTE,
+            by: agentActor("claude"),
+            question: "purge 之后 launchd 条目是保留还是全部清理？",
+            options: [{ text: "保留", recommended: false }, { text: "全部清理", recommended: true }],
+            answer: {
+              atMs: Date.now() - 120 * MINUTE,
+              by: HUMAN,
+              selected: ["全部清理"],
+              text: "连带 plist 一起删。",
+            },
+          },
+          {
+            kind: "note",
+            id: "h2-b",
+            atMs: Date.now() - 60 * MINUTE,
+            by: agentActor("claude"),
+            text: "已按「全部清理」处理；还剩 2 个条目需要 sudo，等你确认后再动。",
+            files: [],
+          },
+        ]),
         todo("h3", "给 iOS 端加「查看待办」只读页", 60 * 26, "codex"),
         { ...todo("h4", "给小王回电话确认周五的评审时间", 60 * 24 * 3), reminderOnly: true },
       ],
@@ -174,7 +245,17 @@ function realStore(): Store {
     [
       `${HOME}/Developer/AskHuman-iOS`,
       [
-        todo("i1", "适配 iOS 27 的 Live Activity 新接口", 120),
+        withThread(todo("i1", "适配 iOS 27 的 Live Activity 新接口", 120), [
+          {
+            kind: "question",
+            id: "i1-a",
+            atMs: Date.now() - 30 * MINUTE,
+            by: agentActor("claude"),
+            question: "Live Activity 要不要同时支持灵动岛的紧凑布局？先说说你的偏好。",
+            options: [],
+            answer: null,
+          },
+        ]),
         todo("i2", "推送时机设置页加上「Mac 已空闲 N 分钟」", 200, "claude"),
         todo("i3", "修复通知扩展解密失败时的兜底文案", 60 * 30),
       ],
@@ -344,6 +425,11 @@ export function installMock(params: PreviewParams): void {
   let seq = 1000;
   const list = (project: string) => store.todos.get(project) ?? [];
   const changed = () => void emit("todos-updated");
+  const editThread = (project: string, id: string, edit: (thread: TodoThreadItem[]) => TodoThreadItem[]) =>
+    store.todos.set(
+      project,
+      list(project).map((e) => (e.id === id ? withThread(e, edit(e.thread ?? [])) : e)),
+    );
 
   void mockWindows("todos");
   mockIPC(
@@ -359,6 +445,7 @@ export function installMock(params: PreviewParams): void {
             newTaskSupported: true,
             perf: false,
             home: HOME,
+            threadTextMax: 4000,
           } satisfies TodosInit;
         case "todo_sync_status":
         case "todo_sync_resume":
@@ -427,6 +514,41 @@ export function installMock(params: PreviewParams): void {
             project,
             list(project).map((e) => (e.id === id ? { ...e, reminderOnly: on, claim: on ? null : e.claim } : e)),
           );
+          changed();
+          return true;
+        }
+        case "todos_note": {
+          seq += 1;
+          const id = String(args.id ?? "");
+          const paths = (args.addPaths as string[] | undefined) ?? [];
+          const note: TodoThreadItem = {
+            kind: "note",
+            id: `note${seq}`,
+            atMs: Date.now(),
+            by: HUMAN,
+            text: String(args.text ?? "").trim(),
+            files: paths.map((path, i) => ({ id: `file${seq}-${i}`, name: path.split("/").pop() ?? path, size: 2048 })),
+          };
+          editThread(project, id, (thread) => [...thread, note]);
+          changed();
+          return list(project).find((e) => e.id === id) ?? null;
+        }
+        case "todos_answer": {
+          const itemId = String(args.itemId ?? "");
+          const text = typeof args.text === "string" && args.text.trim() ? args.text.trim() : null;
+          editThread(project, String(args.id ?? ""), (thread) =>
+            thread.map((item) =>
+              item.kind === "question" && item.id === itemId && !item.answer
+                ? { ...item, answer: { atMs: Date.now(), by: HUMAN, selected: (args.selected as string[]) ?? [], text } }
+                : item,
+            ),
+          );
+          changed();
+          return null;
+        }
+        case "todos_thread_remove": {
+          const itemId = String(args.itemId ?? "");
+          editThread(project, String(args.id ?? ""), (thread) => thread.filter((item) => item.id !== itemId));
           changed();
           return true;
         }

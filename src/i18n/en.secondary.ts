@@ -1559,6 +1559,27 @@ export default {
     reminderOnlyOff: "Mark as reminder only: Agents will not claim or complete it.",
     doneByAgent: "Completed by {agent}",
     doneDispatched: "Started as a task",
+    // The thread panel (spec todo-collaboration D4-D7).
+    thread: {
+      title: "Thread",
+      open: "Open the thread",
+      close: "Close the thread",
+      jumpTitle: "Open the next todo that waits for your answer",
+      waitingCount: "{n} waits for you | {n} wait for you",
+      waitingTag: "Waiting for you",
+      you: "You",
+      empty:
+        "Nothing here yet. Write a thought or attach a file: an Agent that works on this todo reads it.",
+      options: "Options",
+      recommended: "Recommended",
+      answer: "Answer",
+      answerNote: "Add a few words (optional)",
+      answerPlaceholder: "Write your answer…",
+      answeredBy: "{who} answered",
+      removeItem: "Delete from the thread",
+      composerPlaceholder: "Write a note on this todo…",
+      send: "Send",
+    },
     cloudOnlyNote:
       "This Mac has no folder for {name}. You can still view, edit, reorder, complete and add todos; they show up when whats-next runs on a Mac that has the repository.",
     removeProjectTitle: "Remove \u201c{name}\u201d from iCloud?",

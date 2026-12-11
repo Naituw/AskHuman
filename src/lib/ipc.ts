@@ -810,6 +810,27 @@ export const todosSetReminderOnly = (
   reminderOnly: boolean
 ) => invoke<boolean>("todos_set_reminder_only", { project, id, reminderOnly });
 
+/** The person writes on a todo's thread; `addPaths` are files to attach to the todo and name in the note. */
+export const todosNote = (
+  project: string,
+  id: string,
+  text: string,
+  addPaths: string[] = []
+) => invoke<TodoEntry>("todos_note", { project, id, text, addPaths });
+
+/** The person answers a question on a todo's thread: options picked and/or their own words. */
+export const todosAnswer = (
+  project: string,
+  id: string,
+  itemId: string,
+  selected: string[],
+  text: string | null = null
+) => invoke<void>("todos_answer", { project, id, itemId, selected, text });
+
+/** The person takes an item off a thread (an open question leaves with it). */
+export const todosThreadRemove = (project: string, id: string, itemId: string) =>
+  invoke<boolean>("todos_thread_remove", { project, id, itemId });
+
 /** 拖拽排序（GUI 待办窗口）：按给定 id 顺序重排。 */
 export const todosReorder = (project: string, ids: string[]) =>
   invoke<boolean>("todos_reorder", { project, ids });
