@@ -7,6 +7,7 @@ import type { PopupInboxRequest } from "../../lib/types";
 import { createCascade, styleBlock } from "./cssCascade.testkit";
 import InboxSidebar from "./InboxSidebar.vue";
 import sidebarSource from "./InboxSidebar.vue?raw";
+import { INBOX_TITLE_MAX } from "./inboxQueue";
 import { groupPages } from "./requestPageProjection";
 
 // A session's notes as one row of the list (docs/specs/agent-note-groups.md H3), through the real Sidebar.
@@ -130,6 +131,19 @@ describe("a session's notes as one row of the Sidebar", () => {
       expect(row.get("strong").text()).not.toContain("Note n1");
       expect(row.attributes("title")).toBe("Third note: the rollback script is ready");
       expect(row.get(".inbox-session-title").text()).toBe("Fix the cache");
+    });
+
+    it("gives the long report of a whats-next card one short line, on the row and in its tooltip", () => {
+      const base = question("wn", 1);
+      if (base.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+      const text = Array.from({ length: 400 }, (_, i) => `Step ${i} is done and checked`).join("\n");
+      const card: PopupInboxRequest = { ...base, interaction: { type: "ask", request: { ...base.interaction.request, whatsNext: true, message: { text, files: [] } } } };
+      const row = sidebar({ requests: [card] }).get('[data-inbox-row="wn"]');
+      const tooltip = row.attributes("title")!;
+      expect(Array.from(tooltip).length).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+      expect(tooltip.endsWith("…")).toBe(true);
+      expect(tooltip.startsWith("Step 0 is done and checked Step 1 is done")).toBe(true);
+      expect(row.get("strong").text()).toBe(tooltip);
     });
 
     it("counts requests for the project, not rows (the row's ×3 adds two)", () => {

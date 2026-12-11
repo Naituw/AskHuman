@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { PopupInboxRequest } from "../../lib/types";
-import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, isAwayReport, nextInboxRequest } from "./inboxQueue";
+import type { AskRequest, PopupInboxRequest } from "../../lib/types";
+import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, INBOX_TITLE_MAX, isAwayReport, nextInboxRequest } from "./inboxQueue";
 import { groupPages } from "./requestPageProjection";
-import { awayReport, note, question, PROJECT } from "./pageProjection.testkit";
+import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
 function request(id: string, project: string, sequence: number): PopupInboxRequest {
   return { requestId: id, project, sequence, lang: "en", source: "Codex", createdAtMs: 1,
     interaction: { type: "ask", request: { id, isMarkdown: true, selectOnly: false, single: false, outputFormat: "text",
@@ -67,6 +67,74 @@ describe("request inbox navigation", () => {
       "1. Check **`Link Speed`** and ![shot](/tmp/a.png) _really_ fast",
     ].join("\n");
     expect(inboxTitle(md)).toBe("Summary const feature_flag = true; | Col A | Col B | 1. Check Link Speed and shot really fast");
+  });
+  describe("a title is one short line, because the row's tooltip shows all of it", () => {
+    // An ask that says `text` in its message, adjusted by `patch`.
+    const saying = (text: string, patch: (ask: AskRequest) => void = () => {}) => {
+      const r = request("long", a.project, 8);
+      if (r.interaction.type !== "ask") throw new Error("Expected an ask interaction");
+      r.interaction.request.message.text = text;
+      patch(r.interaction.request);
+      return r;
+    };
+    // A note has no question of its own.
+    const asNote = (ask: AskRequest) => { ask.async = true; ask.questions[0].message = ""; };
+    const length = (text: string) => Array.from(text).length;
+    const report = ["## Done", ...Array.from({ length: 300 }, (_, i) => `- step ${i} finished and checked`)].join("\n");
+
+    const whatsNext = () => saying(report, ask => { ask.whatsNext = true; ask.questions[0].message = "What should we do next?"; });
+
+    it("cuts the report of a whats-next card after the limit and marks the cut", () => {
+      const title = inboxTitle(whatsNext());
+      // A cut that lands on a space does not leave the space in front of the ellipsis, so the title can be one shorter.
+      expect(length(title)).toBeGreaterThanOrEqual(INBOX_TITLE_MAX);
+      expect(length(title)).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+      expect(title.startsWith("Done step 0 finished and checked step 1 finished")).toBe(true);
+      expect(title.endsWith("…")).toBe(true);
+      expect(title).not.toMatch(/\s…$/);
+    });
+
+    it("cuts a note, a Stop card and a question the same way", () => {
+      const stop = saying(report, ask => { ask.questions[0].message = "The Agent is about to stop. What next?"; });
+      stop.kind = "stop";
+      const titles = [saying(report, asNote), stop, saying("context", ask => { ask.questions[0].message = report; })].map(inboxTitle);
+      for (const title of titles) {
+        expect(length(title)).toBeLessThanOrEqual(INBOX_TITLE_MAX + 1);
+        expect(title.endsWith("…")).toBe(true);
+      }
+      // What the card says is what leads the title, whichever kind of card it is.
+      expect(titles).toEqual([inboxTitle(whatsNext()), inboxTitle(whatsNext()), inboxTitle(whatsNext())]);
+    });
+
+    it("does not leave a space in front of the ellipsis", () => {
+      const head = "a".repeat(INBOX_TITLE_MAX - 1);
+      expect(inboxTitle(saying(`${head} ${"b".repeat(10)}`, asNote))).toBe(`${head}…`);
+    });
+
+    it("cuts a permission title and an attachment name too", () => {
+      const card = permission("perm", 9);
+      if (card.interaction.type !== "confirm") throw new Error("Expected a confirm interaction");
+      card.interaction.request.title = "x".repeat(500);
+      expect(length(inboxTitle(card))).toBe(INBOX_TITLE_MAX + 1);
+      const file = saying("", ask => { asNote(ask); ask.message.files = [{ name: `${"n".repeat(300)}.md`, path: "/tmp/n.md", size: 1, isImage: false }]; });
+      expect(length(inboxTitle(file))).toBe(INBOX_TITLE_MAX + 1);
+    });
+
+    it("leaves a title that fits as it is, down to the last character", () => {
+      const exact = "a".repeat(INBOX_TITLE_MAX);
+      expect(inboxTitle(saying(exact, asNote))).toBe(exact);
+      expect(inboxTitle(saying(`${exact}b`, asNote))).toBe(`${exact}…`);
+    });
+
+    it("counts characters rather than UTF-16 units, so an emoji is never left in half", () => {
+      const fits = "😀".repeat(INBOX_TITLE_MAX);
+      expect(fits.length).toBe(INBOX_TITLE_MAX * 2);
+      expect(inboxTitle(saying(fits, asNote))).toBe(fits);
+      const title = inboxTitle(saying(`${fits}😀`, asNote));
+      expect(title).toBe(`${fits}…`);
+      // `encodeURIComponent` throws on a lone surrogate.
+      expect(() => encodeURIComponent(title)).not.toThrow();
+    });
   });
   it("derives the Note kind from the async request and keeps it in arrival order", () => {
     const note = request("note", a.project, 2.5);
