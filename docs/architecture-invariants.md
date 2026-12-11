@@ -7,6 +7,7 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 - CLI `stdout` is strictly structured result blocks; all diagnostics go to `stderr`.
 - Coordinator accepts only the first terminal answer per request, cancels all other channels, and records history at that single convergence point.
 - Daemon `Status`, tray, and shutdown must never block waiting on IM/iOS channel connection slots.
+- A window may hold several desktop v7 control streams (the Agents window and the new-task form embedded in it each open one). `desktop_v7_connect` returns a connection id, `desktop_v7_send`, `desktop_v7_upload_files` and `desktop_v7_disconnect` name it, and `DesktopV7Client.close()` ends the stream. Never address a stream by window label alone: that once let each stream end the other, so the form never received the result of a task it had created (`app/desktop_connection.rs`).
 - A request another Mac asked (Mac Multiplex) is recorded in the receiving Mac's history when it ends and only if its popup was shown (`daemon/remote_history.rs`, hooked in `Bridge::resolved`). Such entries carry `remote`; every lookup that means "what this Mac's Agents received" (`show_last`, session history for the phone, `has_agent_origin`) must skip them through `history::is_own`.
 
 ## Keychain & state boundaries

@@ -236,9 +236,22 @@ export function watchFrameToDetail(
   };
 }
 
+/**
+ * One control stream to the daemon. Every `connectDesktopV7()` opens its own, and a window may hold
+ * several (the Agents window and the new-task form it embeds do), so operations and uploads go
+ * through the client that should carry them rather than through the window.
+ */
 export interface DesktopV7Client {
   send: (operation: Record<string, unknown>) => Promise<void>;
+  /** Uploads attachments for a remote Mac over this stream and resolves to the upload ids. */
+  uploadFiles: (
+    targetHost: string,
+    scope: { agentKey?: string; taskId?: string },
+    filePaths: string[],
+    pastedImages: ImageAttachment[],
+  ) => Promise<string[]>;
   onEvent: (handler: (event: DesktopV7Event) => void) => () => void;
+  /** Ends the stream; no further event reaches a handler. Closing twice is harmless. */
   close: () => void;
 }
 
@@ -246,6 +259,7 @@ export async function connectDesktopV7(): Promise<DesktopV7Client | null> {
   if (typeof Channel !== "function") return null;
   const handlers = new Set<(event: DesktopV7Event) => void>();
   let closed = false;
+  let connection: number;
   try {
     const channel = new Channel<ServerMsgEnvelope>((msg) => {
       if (closed || !msg) return;
@@ -264,12 +278,22 @@ export async function connectDesktopV7(): Promise<DesktopV7Client | null> {
         }
       }
     });
-    await invoke<void>("desktop_v7_connect", { events: channel });
+    connection = await invoke<number>("desktop_v7_connect", { events: channel });
   } catch {
     return null;
   }
   return {
-    send: (operation: Record<string, unknown>) => invoke<void>("desktop_v7_send", { operation }),
+    send: (operation: Record<string, unknown>) =>
+      invoke<void>("desktop_v7_send", { connection, operation }),
+    uploadFiles: (targetHost, scope, filePaths, pastedImages) =>
+      invoke<string[]>("desktop_v7_upload_files", {
+        connection,
+        targetHost,
+        agentKey: scope.agentKey ?? null,
+        taskId: scope.taskId ?? null,
+        filePaths,
+        pastedImages,
+      }),
     onEvent: (handler) => {
       handlers.add(handler);
       return () => {
@@ -277,22 +301,10 @@ export async function connectDesktopV7(): Promise<DesktopV7Client | null> {
       };
     },
     close: () => {
+      if (closed) return;
       closed = true;
       handlers.clear();
+      invoke<void>("desktop_v7_disconnect", { connection }).catch(() => {});
     },
   };
 }
-
-export const desktopV7UploadFiles = (
-  targetHost: string,
-  scope: { agentKey?: string; taskId?: string },
-  filePaths: string[],
-  pastedImages: ImageAttachment[],
-) =>
-  invoke<string[]>("desktop_v7_upload_files", {
-    targetHost,
-    agentKey: scope.agentKey ?? null,
-    taskId: scope.taskId ?? null,
-    filePaths,
-    pastedImages,
-  });

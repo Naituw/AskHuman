@@ -7,11 +7,7 @@ import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { applyLanguage } from "../i18n";
 import { interjectCancel, interjectInit, interjectSubmit } from "../lib/ipc";
-import {
-  connectDesktopV7,
-  desktopV7UploadFiles,
-  type DesktopV7Client,
-} from "../lib/desktopV7";
+import { connectDesktopV7, type DesktopV7Client } from "../lib/desktopV7";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AgentKind, ThemeMode } from "../lib/types";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
@@ -78,7 +74,7 @@ async function send(): Promise<void> {
         pendingRemoteRetry && pendingRemoteRetry.sig === sig
           ? pendingRemoteRetry.files
           : hasContent && (attachments.filePaths.value.length || attachments.pastedImages.value.length)
-          ? await desktopV7UploadFiles(
+          ? await v7Client.uploadFiles(
               targetHost,
               { agentKey: remoteAgentKey },
               attachments.filePaths.value,
