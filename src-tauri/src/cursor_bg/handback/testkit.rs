@@ -76,6 +76,8 @@ pub(crate) struct Run {
     pub stderr: Vec<u8>,
     /// What `dump_zsh_state` wrote to fd4; empty when the shell ended before reaching it.
     pub state: String,
+    /// When the first byte of stdout reached the reader, counted from the start.
+    pub first_stdout_at: Option<Duration>,
     /// zsh's exit code, `None` when a signal ended it.
     pub code: Option<i32>,
     pub signal: Option<i32>,
@@ -136,14 +138,37 @@ fn dup_high(fd: RawFd) -> std::io::Result<RawFd> {
     Ok(high)
 }
 
+/// What one reader thread saw of a pipe.
+struct Seen {
+    bytes: Vec<u8>,
+    /// When the first byte arrived.
+    first_at: Option<Duration>,
+    /// When the pipe reached EOF.
+    eof_at: Duration,
+}
+
 fn read_all_then_stamp(
     mut source: impl Read + Send + 'static,
     started: Instant,
-) -> std::thread::JoinHandle<(Vec<u8>, Duration)> {
+) -> std::thread::JoinHandle<Seen> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = source.read_to_end(&mut bytes);
-        (bytes, started.elapsed())
+        let mut first_at = None;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            match source.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    first_at.get_or_insert_with(|| started.elapsed());
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+            }
+        }
+        Seen {
+            bytes,
+            first_at,
+            eof_at: started.elapsed(),
+        }
     })
 }
 
@@ -283,15 +308,16 @@ impl CursorShell {
                 }
             }
         }
-        let mut results: Vec<(Vec<u8>, Duration)> = watchers
+        let mut results: Vec<Seen> = watchers
             .into_iter()
             .map(|watcher| watcher.join().expect("watcher"))
             .collect();
         drop(stdin_guard);
-        let (state_bytes, state_at) = results.pop().expect("state");
-        let (stderr_bytes, stderr_at) = results.pop().expect("stderr");
-        let (stdout_bytes, stdout_at) = results.pop().expect("stdout");
-        let pipes_closed_at = (!group_killed).then(|| stdout_at.max(stderr_at).max(state_at));
+        let state = results.pop().expect("state");
+        let stderr = results.pop().expect("stderr");
+        let stdout = results.pop().expect("stdout");
+        let pipes_closed_at =
+            (!group_killed).then(|| stdout.eof_at.max(stderr.eof_at).max(state.eof_at));
         assert!(
             started.elapsed() < self.limit,
             "a run took longer than {:?}",
@@ -299,9 +325,10 @@ impl CursorShell {
         );
 
         Run {
-            stdout: stdout_bytes,
-            stderr: stderr_bytes,
-            state: String::from_utf8_lossy(&state_bytes).into_owned(),
+            first_stdout_at: stdout.first_at,
+            stdout: stdout.bytes,
+            stderr: stderr.bytes,
+            state: String::from_utf8_lossy(&state.bytes).into_owned(),
             code: status.code(),
             signal: status.signal(),
             zsh_exited_at,

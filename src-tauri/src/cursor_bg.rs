@@ -9,6 +9,11 @@
 //!    and unawaited `&` escapes.
 //! 3. B1+ post-end wakeup guardrails (`mark_session_ended`, `post_end_wakeup_decision`, etc.)
 //!    so synthetic background-completion turns after a turn ends cannot hijack the next turn.
+//! 4. Foreground handback (`handback`, spec `cursor-foreground-shell-handback.md`): a foreground
+//!    command that is still running when its declared timeout is reached is handed over to this
+//!    registry instead of being adopted into Cursor's own background registry, which would bill a
+//!    follow-up turn when it exits. `AskHuman __bg handback await` is the waiter of such a call;
+//!    a handed-back job is an ordinary `__bg` job from then on.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -94,6 +99,7 @@ struct EndedSessionMarker {
     molten_prompt_key_at_end: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 enum OutputReadMode {
     Incremental,
     Tail(usize),
@@ -110,6 +116,13 @@ struct ReadOutputResult {
 /// Direct pre-routing entry point for `AskHuman __bg __shim ...` (`args` are arguments after `__shim`).
 pub(crate) fn run_shim(args: &[String]) -> i32 {
     cmd_shim(args)
+}
+
+/// Direct pre-routing entry point for `AskHuman __bg handback await ...` (`args` are the arguments
+/// after `await`). Like `__shim`, the waiter needs nothing but what its argv names, so it skips
+/// target resolution.
+pub(crate) fn run_handback_await(args: &[String]) -> i32 {
+    handback::run_await(args)
 }
 
 /// CLI entry point for `AskHuman __bg <subcommand> ...` (`args` are arguments after `__bg`).
@@ -1082,37 +1095,118 @@ fn finish_exit_state(meta: &JobMeta, exit: JobExit) -> (JobLifecycleState, Optio
     (state, Some(exit), elapsed)
 }
 
+/// How a job ended, if it has: `exit.json` (written by the shim, or by `stop` / `kill`), or, for a
+/// handed-back job, the status its subshell's `EXIT` trap wrote.
+fn read_exit_record(job_dir: &Path) -> Option<JobExit> {
+    read_json::<JobExit>(&job_dir.join(EXIT_FILE))
+        .or_else(|| handback::registry::read_exit(job_dir))
+}
+
 fn inspect_job_state(job_dir: &Path, meta: &JobMeta) -> (JobLifecycleState, Option<JobExit>, u64) {
-    let exit_path = job_dir.join(EXIT_FILE);
-    if let Some(exit) = read_json::<JobExit>(&exit_path) {
+    if let Some(exit) = read_exit_record(job_dir) {
         return finish_exit_state(meta, exit);
     }
     let elapsed = now_ms().saturating_sub(meta.started_at_ms);
     if is_process_alive_with_sig(meta.pid, &meta.process_start_sig) {
         return (JobLifecycleState::Running, None, elapsed);
     }
-    // Re-read `exit.json` after observing the shim dead: the shim persists `exit.json` right
-    // before `_exit`, so if it finished while `is_process_alive_with_sig` was probing `ps`,
-    // `exit.json` is now guaranteed to be visible on disk.
-    if let Some(exit) = read_json::<JobExit>(&exit_path) {
+    // Re-read the exit record after observing the process dead: it is persisted right before the
+    // process exits (`exit.json` by the shim, the `exit` file by the trap of a handed-back job), so
+    // if it finished while `is_process_alive_with_sig` was probing `ps`, the record is now
+    // guaranteed to be visible on disk.
+    if let Some(exit) = read_exit_record(job_dir) {
         return finish_exit_state(meta, exit);
     }
     (JobLifecycleState::Killed, None, elapsed)
 }
 
-fn read_cursor_offset(job_dir: &Path) -> u64 {
-    std::fs::read_to_string(job_dir.join(CURSOR_FILE))
+/// One output file of a job, together with the file that records how much of it has been read.
+#[derive(Clone, Copy)]
+struct OutputSource {
+    file: &'static str,
+    cursor: &'static str,
+}
+
+/// The single merged log of a job started with `__bg start`.
+const MERGED_OUTPUT: OutputSource = OutputSource {
+    file: OUTPUT_FILE,
+    cursor: CURSOR_FILE,
+};
+
+/// The two logs of a handed-back job (spec §5.5).
+const HANDBACK_OUTPUTS: [OutputSource; 2] = [
+    OutputSource {
+        file: handback::job::STDOUT_LOG,
+        cursor: handback::registry::STDOUT_CURSOR_FILE,
+    },
+    OutputSource {
+        file: handback::job::STDERR_LOG,
+        cursor: handback::registry::STDERR_CURSOR_FILE,
+    },
+];
+
+/// The output files of a job, in the order they are shown.
+fn output_sources(job_dir: &Path) -> &'static [OutputSource] {
+    if handback::registry::is_handback_job(job_dir) {
+        &HANDBACK_OUTPUTS
+    } else {
+        &[MERGED_OUTPUT]
+    }
+}
+
+fn read_cursor_offset(job_dir: &Path, source: OutputSource) -> u64 {
+    std::fs::read_to_string(job_dir.join(source.cursor))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0)
 }
 
-fn write_cursor_offset(job_dir: &Path, offset: u64) {
-    let _ = atomic_write_bytes(&job_dir.join(CURSOR_FILE), offset.to_string().as_bytes());
+fn write_cursor_offset(job_dir: &Path, source: OutputSource, offset: u64) {
+    let _ = atomic_write_bytes(&job_dir.join(source.cursor), offset.to_string().as_bytes());
 }
 
 fn read_job_output(job_dir: &Path, mode: OutputReadMode) -> ReadOutputResult {
-    let output_path = job_dir.join(OUTPUT_FILE);
+    match output_sources(job_dir) {
+        [stdout, stderr] => merge_streams(
+            read_source(job_dir, *stdout, mode),
+            read_source(job_dir, *stderr, mode),
+        ),
+        [only] => read_source(job_dir, *only, mode),
+        _ => ReadOutputResult {
+            text: String::new(),
+            omitted_bytes: 0,
+        },
+    }
+}
+
+/// Puts the two streams of a handed-back job into one block; each gets a heading once both have
+/// something to show.
+fn merge_streams(stdout: ReadOutputResult, stderr: ReadOutputResult) -> ReadOutputResult {
+    let omitted_bytes = stdout.omitted_bytes + stderr.omitted_bytes;
+    if stderr.text.is_empty() {
+        return ReadOutputResult {
+            text: stdout.text,
+            omitted_bytes,
+        };
+    }
+    let mut text = String::new();
+    if !stdout.text.is_empty() {
+        text.push_str("[stdout]\n");
+        text.push_str(&stdout.text);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    text.push_str("[stderr]\n");
+    text.push_str(&stderr.text);
+    ReadOutputResult {
+        text,
+        omitted_bytes,
+    }
+}
+
+fn read_source(job_dir: &Path, source: OutputSource, mode: OutputReadMode) -> ReadOutputResult {
+    let output_path = job_dir.join(source.file);
     let Ok(mut file) = File::open(&output_path) else {
         return ReadOutputResult {
             text: String::new(),
@@ -1129,7 +1223,7 @@ fn read_job_output(job_dir: &Path, mode: OutputReadMode) -> ReadOutputResult {
 
     match mode {
         OutputReadMode::Incremental => {
-            let mut offset = read_cursor_offset(job_dir);
+            let mut offset = read_cursor_offset(job_dir, source);
             if offset > file_len {
                 offset = 0;
             }
@@ -1147,7 +1241,7 @@ fn read_job_output(job_dir: &Path, mode: OutputReadMode) -> ReadOutputResult {
                 (offset, 0)
             };
             let bytes = read_range(&mut file, read_start, file_len);
-            write_cursor_offset(job_dir, file_len);
+            write_cursor_offset(job_dir, source, file_len);
             ReadOutputResult {
                 text: lossy_utf8_trimmed_boundary(&bytes, omitted > 0),
                 omitted_bytes: omitted,
@@ -1228,12 +1322,33 @@ fn format_truncated_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// The paths of a job's output files, for messages ("a.log" or "a.log and b.log").
+fn output_files_hint(job_dir: &Path) -> String {
+    output_sources(job_dir)
+        .iter()
+        .map(|source| job_dir.join(source.file).display().to_string())
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// The `output_file:` line (and, for a handed-back job, the `stderr_file:` line) of `status` / `wait`.
+fn print_output_files(job_dir: &Path) {
+    match output_sources(job_dir) {
+        [stdout, stderr] => {
+            println!("output_file: {}", job_dir.join(stdout.file).display());
+            println!("stderr_file: {}", job_dir.join(stderr.file).display());
+        }
+        [only] => println!("output_file: {}", job_dir.join(only.file).display()),
+        _ => {}
+    }
+}
+
 fn print_output_block(job_dir: &Path, res: &ReadOutputResult) {
     if res.omitted_bytes > 0 {
         println!(
             "[... {} earlier bytes omitted; see {} ...]",
             res.omitted_bytes,
-            job_dir.join(OUTPUT_FILE).display()
+            output_files_hint(job_dir)
         );
     }
     if !res.text.is_empty() {
@@ -1354,7 +1469,7 @@ fn cmd_status(base_state_dir: &Path, args: &[String]) -> i32 {
         }
     }
     println!("elapsed_ms: {elapsed}");
-    println!("output_file: {}", job_dir.join(OUTPUT_FILE).display());
+    print_output_files(&job_dir);
     print_output_block(&job_dir, &output);
     0
 }
@@ -1529,7 +1644,6 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
         return 1;
     };
 
-    let output_path = job_dir.join(OUTPUT_FILE);
     println!("job_id: {job_id}");
     match outcome {
         WaitOutcome::Matched {
@@ -1549,7 +1663,7 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
                 }
             }
             println!("elapsed_ms: {elapsed_ms}");
-            println!("output_file: {}", output_path.display());
+            print_output_files(&job_dir);
             print_output_block(&job_dir, &output);
         }
         WaitOutcome::Finished {
@@ -1571,7 +1685,7 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
                 }
             }
             println!("elapsed_ms: {elapsed_ms}");
-            println!("output_file: {}", output_path.display());
+            print_output_files(&job_dir);
             print_output_block(&job_dir, &output);
         }
         WaitOutcome::TimedOut { elapsed_ms, output } => {
@@ -1581,7 +1695,7 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
                 println!("matched: false");
             }
             println!("elapsed_ms: {elapsed_ms}");
-            println!("output_file: {}", output_path.display());
+            print_output_files(&job_dir);
             print_output_block(&job_dir, &output);
         }
     }
@@ -1589,7 +1703,13 @@ fn cmd_wait(base_state_dir: &Path, args: &[String]) -> i32 {
 }
 
 fn unread_output_matches_regex(job_dir: &Path, re: &Regex) -> bool {
-    let output_path = job_dir.join(OUTPUT_FILE);
+    output_sources(job_dir)
+        .iter()
+        .any(|source| unread_source_matches_regex(job_dir, *source, re))
+}
+
+fn unread_source_matches_regex(job_dir: &Path, source: OutputSource, re: &Regex) -> bool {
+    let output_path = job_dir.join(source.file);
     let Ok(mut file) = File::open(&output_path) else {
         return false;
     };
@@ -1597,7 +1717,7 @@ fn unread_output_matches_regex(job_dir: &Path, re: &Regex) -> bool {
         return false;
     };
     let file_len = metadata.len();
-    let mut offset = read_cursor_offset(job_dir);
+    let mut offset = read_cursor_offset(job_dir, source);
     if offset > file_len {
         offset = 0;
     }
@@ -2719,7 +2839,7 @@ mod tests {
         // First incremental read gets all existing output and advances cursor.
         let first = read_job_output(&job_dir, OutputReadMode::Incremental);
         assert_eq!(first.text, "line1\nline2\n");
-        assert_eq!(read_cursor_offset(&job_dir), 12);
+        assert_eq!(read_cursor_offset(&job_dir, MERGED_OUTPUT), 12);
 
         // Second incremental read with no new writes returns empty.
         let empty = read_job_output(&job_dir, OutputReadMode::Incremental);
@@ -2736,16 +2856,16 @@ mod tests {
         // `--tail 2` and `--all` do not clobber the unread cursor.
         let tail2 = read_job_output(&job_dir, OutputReadMode::Tail(2));
         assert_eq!(tail2.text, "line2\nREADY on port 8080");
-        assert_eq!(read_cursor_offset(&job_dir), 12);
+        assert_eq!(read_cursor_offset(&job_dir, MERGED_OUTPUT), 12);
 
         let all = read_job_output(&job_dir, OutputReadMode::All);
         assert_eq!(all.text, "line1\nline2\nREADY on port 8080\n");
-        assert_eq!(read_cursor_offset(&job_dir), 12);
+        assert_eq!(read_cursor_offset(&job_dir, MERGED_OUTPUT), 12);
 
         // Subsequent incremental read picks up only the newly appended line.
         let next = read_job_output(&job_dir, OutputReadMode::Incremental);
         assert_eq!(next.text, "READY on port 8080\n");
-        assert_eq!(read_cursor_offset(&job_dir), 31);
+        assert_eq!(read_cursor_offset(&job_dir, MERGED_OUTPUT), 31);
     }
 
     #[test]
@@ -2761,7 +2881,7 @@ mod tests {
         let res = read_job_output(&job_dir, OutputReadMode::Incremental);
         assert_eq!(res.omitted_bytes, 256);
         assert_eq!(res.text.len(), MAX_INCREMENTAL_BYTES);
-        assert_eq!(read_cursor_offset(&job_dir), total as u64);
+        assert_eq!(read_cursor_offset(&job_dir, MERGED_OUTPUT), total as u64);
     }
 
     #[cfg(unix)]
