@@ -492,7 +492,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         interject: crate::agents::interject::InterjectStore::new(),
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
-        grok_bindings: Default::default(),
+        side_bindings: Default::default(),
         agent_subs: Default::default(),
         tray_subs: Default::default(),
         active_channel: Mutex::new(None),

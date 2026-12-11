@@ -1053,6 +1053,7 @@ fn detect_integration_updates() -> Vec<String> {
         ("codex", AgentTarget::Codex),
         ("grok", AgentTarget::Grok),
         ("pi", AgentTarget::Pi),
+        ("dsh", AgentTarget::Dsh),
     ]
     .into_iter()
     .filter(|&(_, target)| crate::integrations::agent_mode::needs_update(target))
@@ -1118,6 +1119,7 @@ fn integration_agent_label(id: &str) -> &str {
         "codex" => "Codex",
         "grok" => "Grok",
         "pi" => "Pi",
+        "dsh" => "DeepSeek Harness",
         other => other,
     }
 }

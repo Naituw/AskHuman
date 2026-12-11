@@ -118,7 +118,15 @@ fn is_ask_leading_flag(flag: &str) -> bool {
 const SETTINGS_PAGES: &[&str] = &[
     "overview", "general", "popup", "away", "agents", "remote", "labs", "about",
 ];
-const SETTINGS_AGENT_PAGES: &[&str] = &["cursor", "claude", "codex", "grok", "antigravity", "pi"];
+const SETTINGS_AGENT_PAGES: &[&str] = &[
+    "cursor",
+    "claude",
+    "codex",
+    "grok",
+    "antigravity",
+    "pi",
+    "dsh",
+];
 const SETTINGS_REMOTE_PAGES: &[&str] = &["ios", "feishu", "telegram", "dingding", "slack", "tasks"];
 /// What the window used to be divided into; it still takes these names (and finds them a new place).
 const SETTINGS_OLD_TABS: &[&str] = &[
@@ -689,6 +697,11 @@ pub fn dispatch() {
         // starts the daemon.
         "__antigravity-sidecar" => {
             exit(crate::antigravity_desktop::sidecar_main(&argv[2..]));
+        }
+        // Hidden: the resident child of a DeepSeek Harness host, started by AskHuman's plugin
+        // inside it. It never starts the daemon either.
+        "__dsh-host" => {
+            exit(crate::dsh_host::bridge_main(&argv[2..]));
         }
         "__ask-question-hook" => {
             crate::ask_question::run(argv.get(2).map(String::as_str));

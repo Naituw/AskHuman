@@ -777,6 +777,8 @@ fn supports_continue_with(
                     || has_molten_session())
         }
         AgentKind::Pi => true,
+        // The instruction travels like any message to an idle session: through a connected host.
+        AgentKind::Dsh => crate::dsh_host::can_deliver(crate::dsh_host::manager()),
         AgentKind::Codex => crate::codex_desktop::is_desktop_session(record),
         _ => false,
     }

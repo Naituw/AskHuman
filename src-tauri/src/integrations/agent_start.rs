@@ -2,10 +2,11 @@
 //! page, IM `/new`, the Settings readiness matrix and `AskHuman doctor`, so that no surface can
 //! call an Agent unstartable while another one starts it.
 //!
-//! An Agent is judged by the way it would be started. Codex, Cursor and Antigravity have two
-//! routes (their desktop app and the CLI in a terminal) and whichever their launch status resolves
-//! to counts: a Mac that has only the Codex Desktop App, only Cursor's Agents window, or only the
-//! Antigravity App with its sidecar allowed, starts tasks all the same. Every other family has the
+//! An Agent is judged by the way it would be started. Codex, Cursor, Antigravity and DeepSeek
+//! Harness have two routes (their desktop app or a running host, and the CLI in a terminal) and
+//! whichever their launch status resolves to counts: a Mac that has only the Codex Desktop App,
+//! only Cursor's Agents window, only the Antigravity App with its sidecar allowed, or only a
+//! DeepSeek Harness that is already running, starts tasks all the same. Every other family has the
 //! CLI route alone and is judged by `AgentReadiness::ready`.
 
 use serde::Serialize;
@@ -15,6 +16,7 @@ use crate::agents::AgentKind;
 use crate::antigravity_desktop;
 use crate::codex_desktop::{self, LaunchTarget};
 use crate::cursor_desktop;
+use crate::dsh_host;
 
 /// The launch statuses of the families that have a route besides the CLI. A caller that judges
 /// several Agents reads them once and passes them along.
@@ -22,16 +24,18 @@ pub struct LaunchStatuses {
     pub codex: codex_desktop::LaunchStatus,
     pub cursor: cursor_desktop::LaunchStatus,
     pub antigravity: antigravity_desktop::LaunchStatus,
+    pub dsh: dsh_host::LaunchStatus,
 }
 
 impl LaunchStatuses {
-    /// Reads all three from this machine (cached probes, no process is started for the App
-    /// routes).
+    /// Reads all four from this machine (cached probes, no process is started for the App
+    /// routes, no host is contacted).
     pub fn read() -> Self {
         Self {
             codex: codex_desktop::launch_status(false),
             cursor: cursor_desktop::launch_status(false),
             antigravity: antigravity_desktop::launch_status(false),
+            dsh: dsh_host::launch_status(false),
         }
     }
 }
@@ -45,6 +49,7 @@ pub fn route(item: &AgentReadiness, statuses: &LaunchStatuses) -> Option<LaunchT
         AgentKind::Codex => statuses.codex.target,
         AgentKind::Cursor => statuses.cursor.target,
         AgentKind::Antigravity => statuses.antigravity.target,
+        AgentKind::Dsh => statuses.dsh.target,
         _ => item.ready.then_some(LaunchTarget::Terminal),
     }
 }
@@ -64,6 +69,7 @@ pub fn startable_now(item: &AgentReadiness) -> bool {
         AgentKind::Codex => codex_desktop::launch_status(false).target.is_some(),
         AgentKind::Cursor => cursor_desktop::launch_status(false).target.is_some(),
         AgentKind::Antigravity => antigravity_desktop::launch_status(false).target.is_some(),
+        AgentKind::Dsh => dsh_host::launch_status(false).target.is_some(),
         _ => item.ready,
     }
 }
@@ -79,9 +85,9 @@ pub struct AgentStart {
     pub startable: bool,
     /// Where it would run; `None` when it cannot start.
     pub start_route: Option<LaunchTarget>,
-    /// Codex, Cursor and Antigravity: the launch status behind the verdict (both routes and why
-    /// each is unavailable), in the shape of `codex_launch_status` / `cursor_launch_status` /
-    /// `antigravity_launch_status`.
+    /// Codex, Cursor, Antigravity and DeepSeek Harness: the launch status behind the verdict (both
+    /// routes and why each is unavailable), in the shape of `codex_launch_status` /
+    /// `cursor_launch_status` / `antigravity_launch_status` / `dsh_launch_status`.
     pub launch: Option<serde_json::Value>,
 }
 
@@ -93,6 +99,7 @@ pub fn judge(items: Vec<AgentReadiness>) -> Vec<AgentStart> {
     let cursor = has(AgentKind::Cursor).then(|| cursor_desktop::launch_status(false));
     let antigravity =
         has(AgentKind::Antigravity).then(|| antigravity_desktop::launch_status(false));
+    let dsh = has(AgentKind::Dsh).then(|| dsh_host::launch_status(false));
     items
         .into_iter()
         .map(|item| {
@@ -107,6 +114,10 @@ pub fn judge(items: Vec<AgentReadiness>) -> Vec<AgentStart> {
                     None => (None, None),
                 },
                 AgentKind::Antigravity => match &antigravity {
+                    Some(status) => (status.target, serde_json::to_value(status).ok()),
+                    None => (None, None),
+                },
+                AgentKind::Dsh => match &dsh {
                     Some(status) => (status.target, serde_json::to_value(status).ok()),
                     None => (None, None),
                 },
@@ -182,6 +193,19 @@ mod tests {
         }
     }
 
+    fn dsh_status(target: Option<LaunchTarget>) -> dsh_host::LaunchStatus {
+        dsh_host::LaunchStatus {
+            preference: LaunchTarget::Desktop,
+            target,
+            desktop_available: target == Some(LaunchTarget::Desktop),
+            terminal_available: target == Some(LaunchTarget::Terminal),
+            integrated: true,
+            desktop_reason: None,
+            terminal_reason: None,
+            hosts: Vec::new(),
+        }
+    }
+
     fn statuses(
         codex: Option<LaunchTarget>,
         cursor: Option<LaunchTarget>,
@@ -191,7 +215,13 @@ mod tests {
             codex: codex_status(codex),
             cursor: cursor_status(cursor),
             antigravity: antigravity_status(antigravity),
+            dsh: dsh_status(None),
         }
+    }
+
+    fn with_dsh(mut routes: LaunchStatuses, dsh: Option<LaunchTarget>) -> LaunchStatuses {
+        routes.dsh = dsh_status(dsh);
+        routes
     }
 
     #[test]
@@ -230,6 +260,23 @@ mod tests {
             &item(AgentKind::Antigravity, true),
             &only_cursor
         ));
+    }
+
+    #[test]
+    fn deepseek_harness_starts_by_its_route_whatever_the_cli_says() {
+        let host = with_dsh(statuses(None, None, None), Some(LaunchTarget::Desktop));
+        // No `dsh` command at all, yet a host that is running takes the task.
+        assert_eq!(
+            route(&item(AgentKind::Dsh, false), &host),
+            Some(LaunchTarget::Desktop)
+        );
+        // And a ready CLI does not start it when neither route can.
+        let none = with_dsh(statuses(Some(LaunchTarget::Desktop), None, None), None);
+        assert!(!startable(&item(AgentKind::Dsh, true), &none));
+        // Only its own status counts.
+        let only_codex = statuses(Some(LaunchTarget::Desktop), None, None);
+        assert!(!startable(&item(AgentKind::Dsh, true), &only_codex));
+        assert!(!startable(&item(AgentKind::Codex, true), &host));
     }
 
     #[test]

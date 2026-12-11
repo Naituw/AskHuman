@@ -62,6 +62,15 @@ fn catalog_source(kind: AgentKind, target: LaunchTarget) -> Option<CatalogSource
             codex_home: Some(home),
         });
     }
+    if kind == AgentKind::Dsh {
+        // A DeepSeek Harness lists its models itself, over the host link: no executable is run,
+        // and the terminal route has nothing to list from until a host is connected.
+        return Some(CatalogSource {
+            kind,
+            executable: String::new(),
+            codex_home: None,
+        });
+    }
     if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) && target == LaunchTarget::Desktop
     {
         // The App route does not need the CLI binary: Antigravity offers its documented aliases,

@@ -95,6 +95,7 @@ pub(crate) fn manual_native_title(
             .and_then(|p| pi_session_name(&p))
             .flatten(),
         AgentKind::Cursor => cursor_session_name(session_id),
+        AgentKind::Dsh => dsh_session_file(session_id).and_then(|p| claude_manual_title(&p)),
         AgentKind::Antigravity => None,
     }?;
     super::session_titles::normalize_native(&raw)
@@ -243,6 +244,7 @@ pub(crate) fn resolve_title_with_codex_config(
         AgentKind::Claude => claude_title(session_id),
         AgentKind::Grok => grok_title(session_id),
         AgentKind::Pi => pi_title(session_id),
+        AgentKind::Dsh => dsh_title(session_id),
         AgentKind::Antigravity => antigravity_title(session_id),
     }?;
     Some(clean_title(&raw))
@@ -301,6 +303,9 @@ pub(crate) fn resolve_popup_title_tiered(
             .and_then(|path| grok_session_name(&path))
             .map(Some),
         AgentKind::Pi => pi_session_file(session_id).and_then(|path| pi_session_name(&path)),
+        AgentKind::Dsh => dsh_session_file(session_id)
+            .and_then(|path| claude_session_name(&path))
+            .map(Some),
         // A conversation has no name of its own; the fallback below uses its first request.
         AgentKind::Antigravity => None,
     };
@@ -585,6 +590,27 @@ fn claude_session_file(session_id: &str) -> Option<PathBuf> {
 
 fn claude_title(session_id: &str) -> Option<String> {
     let file = claude_session_file(session_id)?;
+    claude_session_name(&file).or_else(|| first_user_message(&file))
+}
+
+// ── DeepSeek Harness ──
+
+/// The AskHuman-owned transcript the DeepSeek Harness plugin writes for one session. It carries
+/// Claude's line shape (including the `custom-title` / `ai-title` lines the plugin derives from
+/// the host's own title events), so the Claude readers serve it unchanged.
+fn dsh_session_file(session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    if let Some(path) = super::session_paths::get(AgentKind::Dsh, session_id) {
+        return Some(path);
+    }
+    let path = paths::dsh_transcripts_dir().join(format!("{session_id}.jsonl"));
+    path.is_file().then_some(path)
+}
+
+fn dsh_title(session_id: &str) -> Option<String> {
+    let file = dsh_session_file(session_id)?;
     claude_session_name(&file).or_else(|| first_user_message(&file))
 }
 
@@ -977,6 +1003,7 @@ pub(crate) fn transcript_path(kind: AgentKind, session_id: &str) -> Option<PathB
             .map(|dir| dir.join("chat_history.jsonl"))
             .filter(|f| f.is_file()),
         AgentKind::Pi => pi_session_file(session_id),
+        AgentKind::Dsh => dsh_session_file(session_id),
     }
 }
 

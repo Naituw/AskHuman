@@ -65,6 +65,8 @@ struct LifecyclePreferences {
     pi: Option<bool>,
     #[serde(default)]
     antigravity: Option<bool>,
+    #[serde(default)]
+    dsh: Option<bool>,
 }
 
 impl LifecyclePreferences {
@@ -76,6 +78,7 @@ impl LifecyclePreferences {
             AgentKind::Grok => self.grok,
             AgentKind::Pi => self.pi,
             AgentKind::Antigravity => self.antigravity,
+            AgentKind::Dsh => self.dsh,
         }
     }
 
@@ -87,6 +90,7 @@ impl LifecyclePreferences {
             AgentKind::Grok => &mut self.grok,
             AgentKind::Pi => &mut self.pi,
             AgentKind::Antigravity => &mut self.antigravity,
+            AgentKind::Dsh => &mut self.dsh,
         };
         *slot = Some(value);
     }
@@ -155,8 +159,8 @@ fn events_for_version(
             ("StopCancelled", "turn-end"),
             ("Notification", "turn-end"),
         ],
-        // Pi emits lifecycle events from the managed TypeScript extension, not JSON hooks.
-        AgentKind::Pi | AgentKind::Antigravity => &[],
+        // Pi and DeepSeek Harness emit lifecycle events from their managed plugin, not JSON hooks.
+        AgentKind::Pi | AgentKind::Antigravity | AgentKind::Dsh => &[],
     };
     match kind {
         AgentKind::Codex if version.is_none_or(|v| v < (0, 163, 0)) => &all[..5],
@@ -240,6 +244,7 @@ pub(crate) fn target_for_kind(kind: AgentKind) -> super::agent_rules::AgentTarge
         AgentKind::Grok => super::agent_rules::AgentTarget::Grok,
         AgentKind::Pi => super::agent_rules::AgentTarget::Pi,
         AgentKind::Antigravity => super::agent_rules::AgentTarget::Antigravity,
+        AgentKind::Dsh => super::agent_rules::AgentTarget::Dsh,
     }
 }
 
@@ -285,6 +290,7 @@ pub fn any_installed() -> bool {
         AgentKind::Grok,
         AgentKind::Pi,
         AgentKind::Antigravity,
+        AgentKind::Dsh,
     ]
     .iter()
     .any(|k| disk_status(*k).installed)
@@ -299,6 +305,9 @@ pub(crate) fn tracking_installed(kind: AgentKind) -> bool {
     if kind == AgentKind::Pi {
         return super::pi_extension::status().lifecycle;
     }
+    if kind == AgentKind::Dsh {
+        return super::dsh_plugin::status().lifecycle;
+    }
     if kind == AgentKind::Antigravity {
         // The plugin's Stop hook is the shared Stop handler and always carries tracking.
         return disk_status(kind).installed;
@@ -308,7 +317,7 @@ pub(crate) fn tracking_installed(kind: AgentKind) -> bool {
         AgentKind::Codex => (paths::codex_hooks_json(), Shape::Nested),
         AgentKind::Cursor => (paths::cursor_hooks_json(), Shape::Flat),
         AgentKind::Grok => (paths::grok_hooks_json(), Shape::Nested),
-        AgentKind::Pi | AgentKind::Antigravity => unreachable!(),
+        AgentKind::Pi | AgentKind::Antigravity | AgentKind::Dsh => unreachable!(),
     };
     let Some(root) = read_value(&path) else {
         return false;
@@ -416,6 +425,14 @@ fn disk_status(kind: AgentKind) -> DiskLifecycleStatus {
                 supported: true,
             }
         }
+        AgentKind::Dsh => {
+            let plugin = super::dsh_plugin::status();
+            DiskLifecycleStatus {
+                installed: plugin.lifecycle,
+                outdated: plugin.lifecycle && plugin.outdated,
+                supported: true,
+            }
+        }
     }
 }
 
@@ -472,6 +489,7 @@ pub(crate) fn install_unlocked(kind: AgentKind) -> Result<String> {
         AgentKind::Codex => codex_install(&exe)?,
         AgentKind::Grok => json_install(kind, &exe, &paths::grok_hooks_json(), Shape::Nested)?,
         AgentKind::Pi => super::pi_extension::set_lifecycle_enabled(true)?,
+        AgentKind::Dsh => super::dsh_plugin::set_lifecycle_enabled(true)?,
         AgentKind::Antigravity => unreachable!("handled above"),
     }
     super::agent_stop::reconcile_current_mode_unlocked(kind)?;
@@ -532,6 +550,7 @@ pub(crate) fn uninstall_unlocked(kind: AgentKind) -> Result<String> {
         AgentKind::Codex => codex_uninstall()?,
         AgentKind::Grok => json_uninstall(kind, &paths::grok_hooks_json(), Shape::Nested)?,
         AgentKind::Pi => super::pi_extension::set_lifecycle_enabled(false)?,
+        AgentKind::Dsh => super::dsh_plugin::set_lifecycle_enabled(false)?,
         AgentKind::Antigravity => unreachable!("handled above"),
     }
     super::agent_stop::reconcile_current_mode_unlocked(kind)?;

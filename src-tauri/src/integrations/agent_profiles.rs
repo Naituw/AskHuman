@@ -1,12 +1,13 @@
-//! Extra config directory ("multi-profile") management for all 6 integrated agents
+//! Extra config directory ("multi-profile") management for all 7 integrated agents
 //! (spec `docs/specs/agent-profiles-and-host-guards.md`, L2).
 //!
 //! Primary integration directories (`~/.gemini`, `~/.codex`, `~/.claude`, `~/.cursor`, `~/.grok`,
-//! `~/.pi/agent`) remain the canonical owner of each agent's integration mode (`None / Cli / Mcp`)
-//! and capability preferences. Users may additionally enroll extra config directories — either
-//! discovered from the isolated Antigravity homes an external host creates (one per configured
-//! provider instance, see `host_providers_dir_in`) or added manually for any agent (`CODEX_HOME`,
-//! `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `CURSOR_CONFIG_DIR`, `GEMINI_HOME`).
+//! `~/.pi/agent`, `~/.dsh`) remain the canonical owner of each agent's integration mode
+//! (`None / Cli / Mcp`) and capability preferences. Users may additionally enroll extra config
+//! directories — either discovered from the isolated Antigravity homes an external host creates
+//! (one per configured provider instance, see `host_providers_dir_in`) or added manually for any
+//! agent (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`,
+//! `CURSOR_CONFIG_DIR`, `GEMINI_HOME`, `DSH_HOME`).
 //!
 //! Invariants:
 //! - AskHuman never writes into a discovered directory until the user explicitly opts in (D3).
@@ -154,6 +155,7 @@ pub fn primary_root(kind: AgentKind) -> PathBuf {
         AgentKind::Grok => home.join(".grok"),
         AgentKind::Pi => home.join(".pi").join("agent"),
         AgentKind::Antigravity => home.join(".gemini"),
+        AgentKind::Dsh => home.join(".dsh"),
     };
     agent_rules::physical_root(raw)
 }

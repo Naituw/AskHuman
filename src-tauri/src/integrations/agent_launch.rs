@@ -739,6 +739,13 @@ fn fork_readiness_uncached(kind: AgentKind) -> ForkReadiness {
             diagnostics: vec!["Cursor Agent CLI does not support native session fork".into()],
         };
     }
+    if kind == AgentKind::Dsh {
+        return ForkReadiness {
+            kind,
+            ready: false,
+            diagnostics: vec!["DeepSeek Harness has no command-line session fork".into()],
+        };
+    }
     let base = readiness(kind);
     if !base.ready {
         return ForkReadiness {
@@ -761,7 +768,7 @@ fn fork_readiness_uncached(kind: AgentKind) -> ForkReadiness {
         AgentKind::Codex => probe_help(&executable, &["fork", "--help"]).is_some_and(|text| {
             text.contains("SESSION_ID") && text.to_ascii_lowercase().contains("fork")
         }),
-        AgentKind::Cursor | AgentKind::Antigravity => false,
+        AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh => false,
         AgentKind::Pi => {
             probe_help(&executable, &["--help"]).is_some_and(|text| text.contains("--fork"))
         }
@@ -1171,6 +1178,14 @@ fn create_record_internal(
         allow_max: allow_max_record,
     };
     write_private_record(&record)?;
+    if kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
+        // `dsh web` takes no prompt: the task is written down for the host that is about to
+        // start, and the daemon creates it there once the host has connected.
+        if let Err(error) = crate::dsh_host::stage(&record) {
+            let _ = fs::remove_file(record_path(&record.id));
+            return Err(error.context("failed to write down the task for DeepSeek Harness"));
+        }
+    }
     Ok(record)
 }
 
@@ -1760,6 +1775,11 @@ fn assemble_command(
 /// argv elements, never through a shell.
 fn model_flags(kind: AgentKind, choice: &ModelChoice) -> Vec<String> {
     let mut flags = Vec::new();
+    // `dsh web` has no model flags: the task's model and effort are applied to its session
+    // through the host link once the session exists.
+    if kind == AgentKind::Dsh {
+        return flags;
+    }
     if let Some(speed) = choice.speed {
         flags.extend([
             "-c".to_string(),
@@ -1783,6 +1803,8 @@ fn model_flags(kind: AgentKind, choice: &ModelChoice) -> Vec<String> {
             // `agy` has `--effort`, but the model catalog folds the level into the model id and
             // `check_for` rejects an effort for Antigravity before this point.
             AgentKind::Antigravity => {}
+            // Returned early above.
+            AgentKind::Dsh => {}
         }
     }
     flags
@@ -1795,6 +1817,14 @@ fn agent_args(
     choice: &ModelChoice,
     prompt: &str,
 ) -> Vec<String> {
+    if kind == AgentKind::Dsh {
+        // `dsh web` takes neither a prompt nor a permission flag: the host starts bare and the
+        // task is created on it once it is up. It has no command-line fork.
+        return match mode {
+            LaunchMode::New => vec!["web".into()],
+            LaunchMode::Fork { .. } => Vec::new(),
+        };
+    }
     let mut args = Vec::new();
     match mode {
         LaunchMode::New => {
@@ -1813,7 +1843,7 @@ fn agent_args(
             args.push(prompt.into());
         }
         LaunchMode::Fork { source_session_id } => match kind {
-            AgentKind::Antigravity => return Vec::new(),
+            AgentKind::Antigravity | AgentKind::Dsh => return Vec::new(),
             AgentKind::Claude | AgentKind::Grok => {
                 if permission == LaunchPermission::Yolo {
                     args.push(yolo_flag(kind).into());
@@ -2447,6 +2477,7 @@ fn target(kind: AgentKind) -> AgentTarget {
         AgentKind::Grok => AgentTarget::Grok,
         AgentKind::Pi => AgentTarget::Pi,
         AgentKind::Antigravity => AgentTarget::Antigravity,
+        AgentKind::Dsh => AgentTarget::Dsh,
     }
 }
 
@@ -2458,6 +2489,7 @@ fn command_name(kind: AgentKind) -> &'static str {
         AgentKind::Grok => "grok",
         AgentKind::Pi => "pi",
         AgentKind::Antigravity => "agy",
+        AgentKind::Dsh => "dsh",
     }
 }
 
@@ -2468,7 +2500,8 @@ fn yolo_flag(kind: AgentKind) -> &'static str {
         AgentKind::Cursor => "--yolo",
         AgentKind::Grok => "--always-approve",
         AgentKind::Antigravity => "--dangerously-skip-permissions",
-        AgentKind::Pi => "",
+        // No flag: Pi has no permission prompts, and `dsh web` takes the choice per session.
+        AgentKind::Pi | AgentKind::Dsh => "",
     }
 }
 
@@ -2651,6 +2684,9 @@ mod tests {
                 AgentKind::Codex => vec!["--", prompt],
                 // The prompt is the value of the flag that runs it and keeps the session open.
                 AgentKind::Antigravity => vec!["-i", prompt],
+                // `dsh web` takes neither the prompt nor a flag: the task is created on the host
+                // once it is up.
+                AgentKind::Dsh => vec!["web"],
                 _ => vec![prompt],
             };
             assert_eq!(
@@ -2658,7 +2694,10 @@ mod tests {
                 plain,
                 "{kind:?}"
             );
-            if kind != AgentKind::Pi {
+            if kind == AgentKind::Dsh {
+                // The permission is part of the task the host creates, not of the command line.
+                assert_eq!(argv(kind, LaunchPermission::Yolo), plain, "{kind:?}");
+            } else if kind != AgentKind::Pi {
                 let mut yolo = vec![yolo_flag(kind)];
                 yolo.extend(plain);
                 assert_eq!(argv(kind, LaunchPermission::Yolo), yolo, "{kind:?}");

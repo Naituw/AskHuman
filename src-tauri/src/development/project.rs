@@ -171,7 +171,8 @@ fn config_path(kind: AgentKind) -> Option<(&'static str, bool)> {
         AgentKind::Cursor => Some((".cursor/mcp.json", false)),
         AgentKind::Grok => Some((".grok/config.toml", true)),
         AgentKind::Antigravity => Some((".agents/mcp_config.json", false)),
-        AgentKind::Pi => None,
+        // Pi has no MCP client; DeepSeek Harness declares MCP servers in its machine-local patch.
+        AgentKind::Pi | AgentKind::Dsh => None,
     }
 }
 

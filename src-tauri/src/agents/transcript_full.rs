@@ -670,7 +670,10 @@ fn push_full_with_limit(
     text_limit: usize,
 ) {
     match kind {
-        AgentKind::Cursor | AgentKind::Claude => push_msg(v, out, open_tools, text_limit),
+        // The DeepSeek Harness plugin writes an AskHuman-owned transcript in Claude's line shape.
+        AgentKind::Cursor | AgentKind::Claude | AgentKind::Dsh => {
+            push_msg(v, out, open_tools, text_limit)
+        }
         AgentKind::Codex => push_codex(v, out, open_tools, text_limit),
         AgentKind::Grok => push_grok(v, out, open_tools, text_limit),
         AgentKind::Pi => push_pi(v, out, open_tools, text_limit),

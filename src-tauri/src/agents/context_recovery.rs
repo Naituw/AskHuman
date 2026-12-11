@@ -60,12 +60,15 @@ fn mode(kind: AgentKind) -> Mode {
         AgentKind::Grok => crate::integrations::agent_rules::AgentTarget::Grok,
         AgentKind::Pi => crate::integrations::agent_rules::AgentTarget::Pi,
         AgentKind::Antigravity => crate::integrations::agent_rules::AgentTarget::Antigravity,
+        AgentKind::Dsh => crate::integrations::agent_rules::AgentTarget::Dsh,
     })
 }
 
 fn session_start_output(kind: AgentKind, mode: Mode, input: Option<&Value>) -> Option<String> {
     match kind {
-        AgentKind::Claude => compact_recovery_output(mode, input?),
+        // The DeepSeek Harness plugin reports a `compact` start through the same payload and
+        // injects the returned context itself.
+        AgentKind::Claude | AgentKind::Dsh => compact_recovery_output(mode, input?),
         AgentKind::Codex => codex_session_start(mode, input?, &CodexEnv::real()),
         _ => None,
     }
@@ -348,8 +351,9 @@ fn pre_tool_output_for_mode(
                 crate::context_binding::create_token(kind.as_str(), &session_id, tool_name)?;
             binding_output(kind, arguments, token)
         }
-        AgentKind::Grok => {
-            crate::context_binding::record_grok_pending(
+        AgentKind::Grok | AgentKind::Dsh => {
+            crate::context_binding::record_pending(
+                kind,
                 &session_id,
                 &raw_name,
                 tool_name,
@@ -396,6 +400,8 @@ fn askhuman_tool_name(kind: AgentKind, raw: &str) -> Option<&'static str> {
         AgentKind::Claude => "mcp__askhuman__",
         AgentKind::Cursor => "MCP:",
         AgentKind::Grok => "askhuman__",
+        // DeepSeek Harness qualifies MCP tools as `mcp__<server>__<tool>`.
+        AgentKind::Dsh => "mcp__askhuman__",
         AgentKind::Codex | AgentKind::Pi | AgentKind::Antigravity => return None,
     };
     let name = raw.strip_prefix(prefix)?;

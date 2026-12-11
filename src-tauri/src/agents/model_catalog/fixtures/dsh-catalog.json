@@ -1,0 +1,49 @@
+{
+  "workspaces": [
+    { "id": "9dca7a09-ae81-42d0-92f7-bb50874676db", "path": "/work/project", "title": "project" }
+  ],
+  "models": {
+    "default": "deepseek/deepseek-v4-pro",
+    "defaultEffort": "high",
+    "groups": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "models": [
+          {
+            "id": "deepseek/deepseek-v4-pro",
+            "name": "DeepSeek V4 Pro",
+            "description": "The flagship model.",
+            "efforts": [
+              { "id": "low", "name": "Low" },
+              { "id": "high", "name": "High" },
+              { "id": "max", "name": "Max" }
+            ],
+            "defaultEffort": "high"
+          },
+          {
+            "id": "deepseek/deepseek-v4-flash",
+            "name": "DeepSeek V4 Flash",
+            "efforts": []
+          },
+          { "name": "A model without an id" },
+          { "id": "--model", "name": "An id that could pass for a flag" }
+        ]
+      },
+      {
+        "id": "custom",
+        "name": "My gateway",
+        "models": [
+          { "id": "custom/local-model", "name": "  ", "efforts": [{ "id": "Fast" }] }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "default": "workspace-write",
+    "options": [
+      { "id": "workspace-write", "name": "workspace-write" },
+      { "id": "danger-full-access", "name": "danger-full-access" }
+    ]
+  }
+}

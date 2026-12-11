@@ -437,6 +437,7 @@ pub fn clear_native_context(command: &mut Command) {
         crate::agents::AgentKind::Cursor,
         crate::agents::AgentKind::Grok,
         crate::agents::AgentKind::Pi,
+        crate::agents::AgentKind::Dsh,
     ] {
         command.env_remove(crate::agents::detect::session_id_env_var(kind));
     }

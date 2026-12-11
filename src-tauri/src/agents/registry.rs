@@ -521,8 +521,12 @@ impl AgentRegistry {
                 // is alive. A Claude background sub-agent keeps running after the main agent's
                 // `Stop`, and its tool calls are then the only sign of life, so they feed the
                 // working backstop (only while the session is working, they never wake it up).
+                // A DeepSeek Harness sub-agent works while its parent waits inside the delegating
+                // tool call, so its tool calls are the parent's only sign of life too.
                 // Grok sub-agent events stay entirely out of the session.
-                if kind == AgentKind::Claude && event == LifecycleEvent::Activity {
+                if matches!(kind, AgentKind::Claude | AgentKind::Dsh)
+                    && event == LifecycleEvent::Activity
+                {
                     if let Some(record) = inner.active.iter_mut().find(|r| {
                         r.kind == kind
                             && r.session_id == session_id
@@ -635,8 +639,11 @@ impl AgentRegistry {
         }
 
         // 轮换（spec D7）：同一 pid 上若已有「另一个 session」活动 → 旧的判结束。
+        // A DeepSeek Harness host runs many live sessions in one process, so a shared pid says
+        // nothing about one session replacing another; the host's exit still ends them all
+        // through the liveness check.
         let mut changed = false;
-        if let Some(pid) = pid {
+        if let Some(pid) = pid.filter(|_| kind != AgentKind::Dsh) {
             let rotated: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
                 r.pid == Some(pid) && r.session_id != session_id
             });
