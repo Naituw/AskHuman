@@ -81,6 +81,8 @@ fn group_for(command: &str) -> Group {
                 | "resolve_history_session_titles"
                 | "resolve_history_title_timelines"
                 | "session_title_timeline"
+                | "search_session_titles"
+                | "open_history_session"
         )
     {
         Group::History
@@ -339,6 +341,8 @@ fn history(invoke: Invoke<Wry>) -> bool {
         crate::commands::resolve_history_session_titles,
         crate::commands::resolve_history_title_timelines,
         crate::commands::session_title_timeline,
+        crate::commands::search_session_titles,
+        crate::commands::open_history_session,
     ];
     handler(invoke)
 }

@@ -17,6 +17,8 @@ vi.mock("../lib/ipc", () => ({
   getHistoryProjects: vi.fn(async () => []),
   historyInit: vi.fn(async () => ({ theme: "light", lang: "en", project: "", projectName: "" })),
   resolveHistorySessionTitles: vi.fn(async () => []),
+  resolveHistoryTitleTimelines: vi.fn(async () => []),
+  searchSessionTitles: vi.fn(async () => []),
   fileIconDataUrl: vi.fn(async () => ""),
   attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   openPath: vi.fn(async () => {}),

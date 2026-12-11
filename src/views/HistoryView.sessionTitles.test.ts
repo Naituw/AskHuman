@@ -40,6 +40,8 @@ vi.mock("../lib/ipc", () => ({
     projectName: "HumanInLoop",
   })),
   resolveHistorySessionTitles: mocks.resolveTitles,
+  resolveHistoryTitleTimelines: vi.fn(async () => []),
+  searchSessionTitles: vi.fn(async () => []),
   fileIconDataUrl: vi.fn(async () => ""),
   openPath: vi.fn(async () => {}),
   readImageDataUrl: vi.fn(async () => ""),
