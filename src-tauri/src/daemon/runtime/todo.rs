@@ -1207,6 +1207,7 @@ mod tests {
                 created_at_ms: 1,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             }],
         )]);
 

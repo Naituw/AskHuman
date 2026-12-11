@@ -749,6 +749,7 @@ mod tests {
                 created_at_ms: 1,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             },
             crate::todos::TodoEntry {
                 id: "id-b".into(),
@@ -756,6 +757,7 @@ mod tests {
                 created_at_ms: 2,
                 agent_kind: None,
                 attachments: Vec::new(),
+                ..Default::default()
             },
         ];
         let opts = todo_rm_options(&entries);

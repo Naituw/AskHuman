@@ -1628,6 +1628,7 @@ fn the_local_phase_is_cheap_on_stress_data() {
                 created_at_ms: 1_000 + j as u64,
                 agent_kind: None,
                 attachments: vec![],
+                ..Default::default()
             })
             .collect();
         let history: Vec<todos::DoneTodoEntry> = (0..10)
@@ -1640,6 +1641,7 @@ fn the_local_phase_is_cheap_on_stress_data() {
                 agent_kind: None,
                 done_at_ms: 2_000 + j as u64,
                 attachments: vec![],
+                ..Default::default()
             })
             .collect();
         file.projects.insert(key.clone(), queue);

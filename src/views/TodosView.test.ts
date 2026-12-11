@@ -46,6 +46,10 @@ const ipc = vi.hoisted(() => ({
   todosProjectsEnriched: vi.fn(async (): Promise<unknown[]> => [
     { key: "/project", name: "project", count: 0, history: 0, section: "recent" },
   ]),
+  todosReleaseClaim: vi.fn(async (_project?: string, _id?: string) => true),
+  todosSetReminderOnly: vi.fn(
+    async (_project?: string, _id?: string, _reminderOnly?: boolean) => true
+  ),
   todosRemove: vi.fn(async () => {}),
   todosReorder: vi.fn(async () => {}),
   todosRestore: vi.fn(async () => {}),
@@ -914,6 +918,108 @@ describe("TodosView iCloud projects", () => {
     ]);
     expect(wrapper.find(".td-path-row .td-tag").exists()).toBe(false);
     expect(wrapper.find(".td-side-fold").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("TodosView claims and reminders", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tauriEvents.listeners.clear();
+    i18n.global.locale.value = "zh";
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  async function openWith(entries: unknown[], history: unknown[] = []) {
+    const project = [
+      { key: "/project", name: "project", count: entries.length, history: history.length, section: "withTodos" },
+    ];
+    ipc.todosProjects.mockResolvedValue(project);
+    ipc.todosProjectsEnriched.mockResolvedValue(project);
+    ipc.todosList.mockResolvedValue(entries);
+    ipc.todosHistory.mockResolvedValue(history);
+    const wrapper = mount(TodosView, { attachTo: document.body, global: { plugins: [i18n] } });
+    await flushPromises();
+    return wrapper;
+  }
+
+  const queueRows = (wrapper: Awaited<ReturnType<typeof openWith>>) =>
+    wrapper.findAll(".td-row:not(.td-hist-row)");
+
+  it("labels a todo an Agent holds and lets the person release it", async () => {
+    const wrapper = await openWith([
+      {
+        id: "t1",
+        text: "held",
+        createdAtMs: 1,
+        claim: { agentKind: "cursor", leaseUntilMs: Date.now() + 60_000 },
+      },
+      { id: "t2", text: "free", createdAtMs: 1 },
+    ]);
+    const rows = queueRows(wrapper);
+    const agent = i18n.global.t("agents.kind.cursor");
+    expect(rows[0].get(".td-claim").text()).toBe(`进行中 · ${agent}`);
+    expect(rows[1].find(".td-claim").exists()).toBe(false);
+    expect(rows[1].find(".td-claim-release").exists()).toBe(false);
+    await rows[0].get(".td-claim-release").trigger("click");
+    await flushPromises();
+    expect(ipc.todosReleaseClaim).toHaveBeenCalledWith("/project", "t1");
+    wrapper.unmount();
+  });
+
+  it("does not show a claim whose lease has run out", async () => {
+    const wrapper = await openWith([
+      {
+        id: "t1",
+        text: "lapsed",
+        createdAtMs: 1,
+        claim: { agentKind: "cursor", leaseUntilMs: Date.now() - 1 },
+      },
+    ]);
+    expect(wrapper.find(".td-claim").exists()).toBe(false);
+    expect(wrapper.find(".td-claim-release").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("switches a todo to reminder only and back", async () => {
+    const wrapper = await openWith([
+      { id: "t1", text: "call her", createdAtMs: 1 },
+      { id: "t2", text: "note to self", createdAtMs: 1, reminderOnly: true },
+    ]);
+    const rows = queueRows(wrapper);
+    expect(rows[0].find(".td-reminder-tag").exists()).toBe(false);
+    await rows[0].get(".td-remind-btn").trigger("click");
+    await flushPromises();
+    expect(ipc.todosSetReminderOnly).toHaveBeenCalledWith("/project", "t1", true);
+
+    expect(rows[1].get(".td-reminder-tag").text()).toBe("仅提醒我");
+    expect(rows[1].find(".td-remind-btn").exists()).toBe(false);
+    await rows[1].get(".td-reminder-tag").trigger("click");
+    await flushPromises();
+    expect(ipc.todosSetReminderOnly).toHaveBeenCalledWith("/project", "t2", false);
+    wrapper.unmount();
+  });
+
+  it("names the Agent that completed a todo, and a todo that was started as a task", async () => {
+    const wrapper = await openWith(
+      [],
+      [
+        { id: "h1", text: "by agent", createdAtMs: 1, doneAtMs: 3, doneBy: "claude", doneHow: "agent" },
+        { id: "h2", text: "started", createdAtMs: 1, doneAtMs: 2, doneHow: "dispatched" },
+        { id: "h3", text: "ticked", createdAtMs: 1, doneAtMs: 1, doneHow: "checked" },
+      ]
+    );
+    await wrapper.get(".td-hist-toggle").trigger("click");
+    const rows = wrapper.findAll(".td-hist-row");
+    const agent = i18n.global.t("agents.kind.claude");
+    expect(rows[0].text()).toContain(`${agent} 完成`);
+    expect(rows[1].text()).toContain("已派发执行");
+    expect(rows[2].text()).not.toContain("完成");
+    expect(rows[2].text()).not.toContain("已派发执行");
     wrapper.unmount();
   });
 });

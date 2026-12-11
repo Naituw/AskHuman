@@ -852,6 +852,15 @@ impl From<&crate::todo_attachments::TodoAttachment> for TodoAttachmentView {
     }
 }
 
+/// The Agent working on a todo, as the window labels the row (docs/specs/todo-collaboration.md D3).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoClaimView {
+    /// The Agent family (`agents.kind.*` has its display name).
+    agent_kind: String,
+    lease_until_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoEntryView {
@@ -860,10 +869,23 @@ pub struct TodoEntryView {
     created_at_ms: u64,
     agent_kind: Option<String>,
     attachments: Vec<TodoAttachmentView>,
+    /// Set while an Agent holds the todo and its lease has not run out.
+    claim: Option<TodoClaimView>,
+    /// Marked as a reminder for the person: no Agent claims or completes it.
+    reminder_only: bool,
 }
 
 impl From<crate::todos::TodoEntry> for TodoEntryView {
     fn from(entry: crate::todos::TodoEntry) -> Self {
+        let claim = entry
+            .live_claim(crate::todos::now_ms())
+            .and_then(|claim| match &claim.by {
+                crate::todos::Actor::Agent { agent_kind, .. } => Some(TodoClaimView {
+                    agent_kind: agent_kind.clone(),
+                    lease_until_ms: claim.lease_until_ms,
+                }),
+                crate::todos::Actor::Human => None,
+            });
         Self {
             id: entry.id,
             text: entry.text,
@@ -874,6 +896,8 @@ impl From<crate::todos::TodoEntry> for TodoEntryView {
                 .iter()
                 .map(TodoAttachmentView::from)
                 .collect(),
+            claim,
+            reminder_only: entry.reminder_only,
         }
     }
 }
@@ -887,16 +911,26 @@ pub struct DoneTodoEntryView {
     agent_kind: Option<String>,
     done_at_ms: u64,
     attachments: Vec<TodoAttachmentView>,
+    /// The Agent family that completed it, when an Agent did.
+    done_by: Option<String>,
+    /// How it left the queue; absent in history recorded before this was kept.
+    done_how: Option<crate::todos::DoneHow>,
 }
 
 impl From<crate::todos::DoneTodoEntry> for DoneTodoEntryView {
     fn from(entry: crate::todos::DoneTodoEntry) -> Self {
+        let done_by = match &entry.done_by {
+            Some(crate::todos::Actor::Agent { agent_kind, .. }) => Some(agent_kind.clone()),
+            _ => None,
+        };
         Self {
             id: entry.id,
             text: entry.text,
             created_at_ms: entry.created_at_ms,
             agent_kind: entry.agent_kind,
             done_at_ms: entry.done_at_ms,
+            done_by,
+            done_how: entry.done_how,
             attachments: entry
                 .attachments
                 .iter()
@@ -1138,13 +1172,51 @@ pub async fn todos_remove(project: String, id: String) -> Result<bool, String> {
     .map_err(|error| error.to_string())?
 }
 
-/// GUI checkbox complete: dequeue into execution history (same path as whats-next `take`).
-/// Returns whether the entry existed and was moved.
+/// The window's "release" on a todo an Agent claimed: it goes back to the queue for anyone to take.
+/// Returns whether there was a live claim to let go.
+#[tauri::command]
+pub async fn todos_release_claim(project: String, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::todos::release_by_person(&project, &id) {
+            Ok(crate::todos::Released::Released(_)) => Ok(true),
+            Ok(crate::todos::Released::NotClaimed) | Err(crate::todos::ReleaseError::NotFound) => {
+                Ok(false)
+            }
+            Err(error) => Err(format!("{error:?}")),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// The window's "reminder only" switch: while it is on, no Agent claims or completes the todo.
+/// Returns whether anything changed.
+#[tauri::command]
+pub async fn todos_set_reminder_only(
+    project: String,
+    id: String,
+    reminder_only: bool,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::todos::set_reminder_only(&project, &id, reminder_only) {
+            Ok(changed) => Ok(changed),
+            Err(crate::todos::ReminderError::NotFound) => Ok(false),
+            Err(error) => Err(format!("{error:?}")),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// GUI checkbox complete: dequeue into execution history (same path as whats-next `take`), recorded
+/// as ticked off by a person. Returns whether the entry existed and was moved.
 #[tauri::command]
 pub async fn todos_complete(project: String, id: String) -> bool {
-    tauri::async_runtime::spawn_blocking(move || !crate::todos::take(&project, &[id]).is_empty())
-        .await
-        .unwrap_or(false)
+    tauri::async_runtime::spawn_blocking(move || {
+        !crate::todos::take_as(&project, &[id], &crate::todos::Completion::checked()).is_empty()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -6926,6 +6998,7 @@ mod tests {
             created_at_ms: 1,
             agent_kind: None,
             attachments: Vec::new(),
+            ..Default::default()
         };
         let mut all = std::collections::HashMap::new();
         all.insert("/b".to_string(), vec![entry("b1"), entry("b2")]);

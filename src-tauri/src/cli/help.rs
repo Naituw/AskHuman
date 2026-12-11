@@ -69,7 +69,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
             "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, and todo".to_string(),
-            "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
+            "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
             "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
@@ -118,7 +118,7 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
             "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last 与 todo".to_string(),
-            "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
+            "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
             "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
@@ -272,7 +272,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  Attach files only when explicitly requested: {prog} todo add -f <path> -- \"<task>\"; use todo attach/detach for existing entries."
             ));
             out.push(format!(
-                "  Mark a todo complete with {prog} todo done <todo> (its number in `{prog} todo list`, or its id from `{prog} todo list --ids`) only after you finished the work the user asked you to do for it; never complete a reminder meant for the user."
+                "  Before you work on a todo, claim it so no other agent takes it: {prog} todo claim <todo> (its number in `{prog} todo list`, or its id from `{prog} todo list --ids`); {prog} todo release <todo> gives it back. Leave todos another agent has claimed alone."
+            ));
+            out.push(format!(
+                "  Mark a todo you claimed complete with {prog} todo done <todo> once you finished the work; never claim or complete a reminder meant for the user."
             ));
             out.push(format!("  More: {prog} todo help"));
             out.push(String::new());
@@ -372,7 +375,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  仅在用户明确要求时添加文件：{prog} todo add -f <路径> -- \"<任务>\"；已有条目用 todo attach/detach。"
             ));
             out.push(format!(
-                "  仅当用户要求你处理某条待办且你已做完时，才用 {prog} todo done <待办> 标记完成（待办可以是 `{prog} todo list` 里的编号，或 `{prog} todo list --ids` 里的 id）；给用户本人的提醒类待办不要代为完成。"
+                "  开始处理某条待办前先认领，免得别的 Agent 重复去做：{prog} todo claim <待办>（待办可以是 `{prog} todo list` 里的编号，或 `{prog} todo list --ids` 里的 id）；不做了用 {prog} todo release <待办> 还回队列。别的 Agent 已认领的待办不要碰。"
+            ));
+            out.push(format!(
+                "  你认领的待办做完后，用 {prog} todo done <待办> 标记完成；给用户本人的提醒类待办不要认领，也不要代为完成。"
             ));
             out.push(format!("  更多：{prog} todo help"));
             out.push(String::new());
@@ -648,16 +654,22 @@ mod tests {
     }
 
     #[test]
-    fn agent_help_limits_completing_a_todo_to_work_the_user_asked_for() {
+    fn agent_help_has_agents_claim_a_todo_before_working_on_it_and_leave_reminders_alone() {
         let en = agent_help_text(Lang::En, true);
+        assert!(en.contains("todo claim <todo>"));
+        assert!(en.contains("todo release <todo>"));
+        assert!(en.contains("Leave todos another agent has claimed alone"));
         assert!(en.contains("todo done <todo>"));
-        assert!(en.contains("only after you finished the work the user asked you to do for it"));
-        assert!(en.contains("never complete a reminder meant for the user"));
+        assert!(en.contains("a todo you claimed complete"));
+        assert!(en.contains("never claim or complete a reminder meant for the user"));
 
         let zh = agent_help_text(Lang::Zh, true);
+        assert!(zh.contains("todo claim <待办>"));
+        assert!(zh.contains("todo release <待办>"));
+        assert!(zh.contains("别的 Agent 已认领的待办不要碰"));
         assert!(zh.contains("todo done <待办>"));
-        assert!(zh.contains("仅当用户要求你处理某条待办且你已做完时"));
-        assert!(zh.contains("提醒类待办不要代为完成"));
+        assert!(zh.contains("你认领的待办做完后"));
+        assert!(zh.contains("提醒类待办不要认领，也不要代为完成"));
     }
 
     #[test]
@@ -665,6 +677,8 @@ mod tests {
         for lang in [Lang::En, Lang::Zh] {
             let help = help_text(lang, true);
             assert!(help.contains(" / show "), "{help}");
+            assert!(help.contains(" / claim "), "{help}");
+            assert!(help.contains(" / release "), "{help}");
             assert!(help.contains(" / done "), "{help}");
             assert!(help.contains(" / help"), "{help}");
             // One tool of the MCP server now, not four.

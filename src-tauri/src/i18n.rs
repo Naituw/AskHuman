@@ -350,8 +350,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "todo.unknownSubcommand" => pick(
             lang,
-            "unknown todo subcommand: {cmd} (use add / list / show / done / attach / detach / rm / clear / help)",
-            "未知的 todo 子命令: {cmd}（可用 add / list / show / done / attach / detach / rm / clear / help）",
+            "unknown todo subcommand: {cmd} (use add / list / show / claim / release / done / attach / detach / rm / clear / help)",
+            "未知的 todo 子命令: {cmd}（可用 add / list / show / claim / release / done / attach / detach / rm / clear / help）",
         ),
         "todo.notFound" => pick(
             lang,
@@ -383,6 +383,60 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "todo.showAdded" => pick(lang, "Added: {time}", "添加时间：{time}"),
         "todo.showAttachments" => pick(lang, "Attachments:", "附件："),
         "todo.showNoAttachments" => pick(lang, "Attachments: none", "附件：无"),
+        // Claims (spec todo-collaboration D3): which Agent is working on a todo.
+        "todo.tagReminder" => pick(lang, "reminder for the human", "仅提醒本人"),
+        "todo.tagClaimedByYou" => pick(lang, "in progress: you", "进行中：你"),
+        "todo.tagClaimed" => pick(lang, "in progress: {who}", "进行中：{who}"),
+        "todo.statusPending" => pick(
+            lang,
+            "Status: pending (nobody is working on it)",
+            "状态：待办（无人在做）",
+        ),
+        "todo.statusReminder" => pick(
+            lang,
+            "Status: reminder for the human (agents may not claim or complete it)",
+            "状态：仅提醒本人（Agent 不能认领或完成）",
+        ),
+        "todo.statusClaimedByYou" => pick(
+            lang,
+            "Status: in progress, claimed by you since {since} (lease until {until})",
+            "状态：进行中，由你认领（{since} 起，租约至 {until}）",
+        ),
+        "todo.statusClaimed" => pick(
+            lang,
+            "Status: in progress, claimed by {who} since {since} (lease until {until})",
+            "状态：进行中，由 {who} 认领（{since} 起，租约至 {until}）",
+        ),
+        "todo.claimed" => pick(
+            lang,
+            "Claimed todo #{n}: {text} (lease until {until}; it renews whenever you update the todo or call AskHuman)",
+            "已认领待办 #{n}: {text}（租约至 {until}；你更新这条待办或调用 AskHuman 时会续期）",
+        ),
+        "todo.claimRenewed" => pick(
+            lang,
+            "Todo #{n} is already yours: {text} (lease now until {until})",
+            "待办 #{n} 本就由你认领: {text}（租约已续至 {until}）",
+        ),
+        "todo.released" => pick(
+            lang,
+            "Released todo #{n}: {text} (back in the queue)",
+            "已释放待办 #{n}: {text}（已回到队列）",
+        ),
+        "todo.releaseNothing" => pick(
+            lang,
+            "Todo #{n} was not claimed, so there was nothing to release: {text}",
+            "待办 #{n} 当前无人认领，无需释放: {text}",
+        ),
+        "todo.claimOneAtATime" => pick(
+            lang,
+            "todo claim takes exactly one todo (its number, id, or the start of its id)",
+            "todo claim 一次只接受一条待办（编号、id 或 id 的开头几位）",
+        ),
+        "todo.releaseOneAtATime" => pick(
+            lang,
+            "todo release takes exactly one todo (its number, id, or the start of its id)",
+            "todo release 一次只接受一条待办（编号、id 或 id 的开头几位）",
+        ),
 
         // —— 文件附件解析错误 ——
         "cli.fileNotFound" => pick(lang, "file not found or inaccessible: {path}", "文件不存在或无法访问: {path}"),

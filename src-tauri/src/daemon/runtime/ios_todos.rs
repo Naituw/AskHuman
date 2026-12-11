@@ -334,7 +334,10 @@ fn apply_op(env: &TodoEnv, world: &World, op: &wire::TodoOp) -> TodoApplied {
         },
         "complete" => {
             let ids = [todo_id.to_string()];
-            if todos::take_at(path, lock, &key, &ids, env.history_limit).is_empty() {
+            // The phone's checkbox: a person ticked it off.
+            let completion = todos::Completion::checked();
+            if todos::take_as_at(path, lock, &key, &ids, env.history_limit, &completion).is_empty()
+            {
                 Err(("notFound", "notFound"))
             } else {
                 Ok(())

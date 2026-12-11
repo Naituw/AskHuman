@@ -8,8 +8,9 @@
 //! each surface words it for its reader ([`render_text`] and [`error_text`] for MCP, `cli::todo_cmd`
 //! for the terminal).
 //!
-//! The desktop window, the phone and IM still call `todos.rs` directly. They are people's surfaces
-//! and have no rules to apply yet; they join when completion starts to record who did it.
+//! The desktop window, the phone and IM still call `todos.rs` directly: they are people's surfaces,
+//! which no rule restricts. What they do is recorded all the same (a todo a person ticks off is
+//! `Completion::checked()` in the history) and they read claims through the same `todos` functions.
 
 use std::path::PathBuf;
 
@@ -19,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use crate::agents::AgentKind;
 use crate::i18n::Lang;
 use crate::todo_attachments::{TodoAttachment, TodoAttachmentStorage};
-use crate::todos::{self, Actor, AddError, TodoEntry, UpdateError};
+use crate::todos::{
+    self, Actor, AddError, Claim, ClaimError, CompleteError, CompleteRefusal, TodoEntry,
+    UpdateError,
+};
 
 // What a caller can ask of the queue. Plain comments, not docs: a doc comment would be copied into the
 // MCP tool schema, where the tool description already says it.
@@ -31,6 +35,8 @@ pub enum TodoAction {
     Get,
     Add,
     Update,
+    Claim,
+    Release,
     Done,
     Help,
 }
@@ -38,7 +44,10 @@ pub enum TodoAction {
 impl TodoAction {
     /// Whether the action changes the queue.
     pub fn writes(self) -> bool {
-        matches!(self, Self::Add | Self::Update | Self::Done)
+        matches!(
+            self,
+            Self::Add | Self::Update | Self::Claim | Self::Release | Self::Done
+        )
     }
 
     pub fn as_str(self) -> &'static str {
@@ -47,6 +56,8 @@ impl TodoAction {
             Self::Get => "get",
             Self::Add => "add",
             Self::Update => "update",
+            Self::Claim => "claim",
+            Self::Release => "release",
             Self::Done => "done",
             Self::Help => "help",
         }
@@ -56,6 +67,14 @@ impl TodoAction {
 /// Shortest leading part of a todo id the CLI accepts: fewer characters match too many todos by
 /// accident (and a short run of digits is a todo number anyway).
 const MIN_ID_PREFIX_LEN: usize = 4;
+
+/// Whether the CLI reads `raw` as a position in `todo list`: a run of digits shorter than an id
+/// prefix can be. From [`MIN_ID_PREFIX_LEN`] characters on, digits are the start of an id (about one id
+/// in seven begins with four of them), so they can never be a position; that also means the
+/// 1000th todo of a queue is reached by its id.
+pub fn is_cli_position(raw: &str) -> bool {
+    raw.len() < MIN_ID_PREFIX_LEN && raw.parse::<usize>().is_ok()
+}
 
 /// How a request names one todo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,11 +97,11 @@ impl TodoRef {
             .map_err(|_| TodoError::InvalidTodoId(raw.to_string()))
     }
 
-    /// The terminal form: a number is a position in `todo list`; anything else is a todo id or the
-    /// start of one.
+    /// The terminal form: a short number is a position in `todo list`; anything else is a todo id or
+    /// the start of one (see [`is_cli_position`]).
     pub fn from_cli(raw: &str) -> Result<Self, TodoError> {
         let raw = raw.trim();
-        if let Ok(index) = raw.parse::<usize>() {
+        if let Some(index) = raw.parse::<usize>().ok().filter(|_| is_cli_position(raw)) {
             return Ok(Self::Index(index));
         }
         if let Ok(id) = uuid::Uuid::parse_str(raw) {
@@ -123,7 +142,7 @@ pub struct TodoRequest {
     pub text: Option<String>,
     /// `add` and `update`: local files to attach (relative paths resolve against [`Caller::cwd`]).
     pub files: Vec<String>,
-    /// `get`, `update`, `done`: the todo the action works on.
+    /// `get`, `update`, `claim`, `release`, `done`: the todo the action works on.
     pub todo: Option<TodoRef>,
     /// `update`: attachments to take off the todo.
     pub remove_attachments: Vec<AttachmentRef>,
@@ -161,11 +180,14 @@ pub struct Caller {
 pub enum TodoOutcome {
     Listed {
         entries: Vec<TodoEntry>,
+        /// When the queue was read: a claim whose lease ended before it is not shown.
+        now_ms: u64,
     },
     Got {
         /// 1-based position in the pending queue.
         index: usize,
         entry: TodoEntry,
+        now_ms: u64,
     },
     Added {
         index: usize,
@@ -174,6 +196,20 @@ pub enum TodoOutcome {
     Updated {
         index: usize,
         entry: TodoEntry,
+    },
+    Claimed {
+        index: usize,
+        entry: TodoEntry,
+        claim: Claim,
+        /// The caller already held it: only the lease was extended.
+        renewed: bool,
+        now_ms: u64,
+    },
+    Released {
+        index: usize,
+        entry: TodoEntry,
+        /// A claim that was let go; `None` when the todo was not claimed (or its claim had lapsed).
+        released: Option<Claim>,
     },
     Done {
         index: usize,
@@ -211,6 +247,10 @@ pub enum TodoError {
     /// `done` on a todo that was completed or removed between reading the queue and committing;
     /// `index` is the position it had when it was read.
     NotPending { index: usize },
+    /// An Agent tried to claim or complete a todo the person marked as a reminder for themself.
+    ReminderOnly { text: String },
+    /// The todo is held by another conversation, whose claim has not lapsed.
+    ClaimedByOther { claim: Claim, action: TodoAction },
     /// The todo changed while the action ran.
     Conflict,
     /// The queue could not be written.
@@ -225,6 +265,8 @@ pub enum Denial {
     /// An Agent may remove only attachments an Agent added (D21): the others were put there by a
     /// person, who is the one to take them off.
     NotYourAttachment { name: String, id: String },
+    /// Only an Agent takes a todo: "in progress" says which Agent is working on it.
+    OnlyAgentsClaim,
 }
 
 impl std::fmt::Display for TodoError {
@@ -239,6 +281,8 @@ pub struct Store {
     lock: PathBuf,
     /// Cap of the execution history (`0` stops recording), the setting `todo_history_limit`.
     history_limit: usize,
+    /// The clock claims are read and written by; tests pin it.
+    clock: Option<u64>,
 }
 
 impl Store {
@@ -250,6 +294,7 @@ impl Store {
             history_limit: crate::config::AppConfig::load_without_secrets()
                 .general
                 .todo_history_limit as usize,
+            clock: None,
         }
     }
 
@@ -259,7 +304,19 @@ impl Store {
             path: path.to_path_buf(),
             lock: lock.to_path_buf(),
             history_limit,
+            clock: None,
         }
+    }
+
+    /// The same store with the clock stopped at `now_ms`.
+    #[cfg(test)]
+    pub fn at_time(mut self, now_ms: u64) -> Self {
+        self.clock = Some(now_ms);
+        self
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.unwrap_or_else(todos::now_ms)
     }
 }
 
@@ -284,6 +341,7 @@ pub fn execute_in(
         }),
         TodoAction::List => Ok(TodoOutcome::Listed {
             entries: todos::list_at(&store.path, &caller.project),
+            now_ms: store.now_ms(),
         }),
         TodoAction::Get => {
             let entries = todos::list_at(&store.path, &caller.project);
@@ -291,10 +349,13 @@ pub fn execute_in(
             Ok(TodoOutcome::Got {
                 index,
                 entry: entry.clone(),
+                now_ms: store.now_ms(),
             })
         }
         TodoAction::Add => add(store, caller, request),
         TodoAction::Update => update(store, caller, request),
+        TodoAction::Claim => claim(store, caller, request),
+        TodoAction::Release => release(store, caller, request),
         TodoAction::Done => done(store, caller, request),
     }
 }
@@ -370,9 +431,97 @@ fn update(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoO
         UpdateError::Attachment(message) => TodoError::Attachment(message),
         UpdateError::EmptyText => TodoError::Other(error.to_string()),
     })?;
+    // Working on a todo is a sign of life: it keeps the caller's claim on it.
+    if caller.actor.is_agent() {
+        todos::touch_claim_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &updated.id,
+            &caller.actor,
+            store.now_ms(),
+            todos::DEFAULT_LEASE_MS,
+        );
+    }
     Ok(TodoOutcome::Updated {
         index,
         entry: updated,
+    })
+}
+
+/// An Agent takes a todo (or extends the lease on one it holds).
+fn claim(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOutcome, TodoError> {
+    let reference = required_todo(request)?;
+    // "In progress" names the Agent working on the todo: a person has nothing to claim it as.
+    if !caller.actor.is_agent() {
+        return Err(TodoError::Denied(Denial::OnlyAgentsClaim));
+    }
+    let entries = todos::list_at(&store.path, &caller.project);
+    let (index, entry) = resolve(&entries, reference)?;
+    let now_ms = store.now_ms();
+    let claimed = todos::claim_at(
+        &store.path,
+        &store.lock,
+        &caller.project,
+        &entry.id,
+        &caller.actor,
+        now_ms,
+        todos::DEFAULT_LEASE_MS,
+    )
+    .map_err(|error| match error {
+        ClaimError::NotFound => TodoError::TodoNotFound(reference.describe()),
+        ClaimError::ReminderOnly => TodoError::ReminderOnly {
+            text: entry.text.clone(),
+        },
+        ClaimError::Taken(claim) => TodoError::ClaimedByOther {
+            claim,
+            action: TodoAction::Claim,
+        },
+        ClaimError::Persist => TodoError::Persist,
+    })?;
+    Ok(TodoOutcome::Claimed {
+        index,
+        entry: claimed.entry,
+        claim: claimed.claim,
+        renewed: claimed.renewed,
+        now_ms,
+    })
+}
+
+/// The claim's owner gives the todo back; a person may take any claim off.
+fn release(
+    store: &Store,
+    caller: &Caller,
+    request: &TodoRequest,
+) -> Result<TodoOutcome, TodoError> {
+    let reference = required_todo(request)?;
+    let entries = todos::list_at(&store.path, &caller.project);
+    let (index, entry) = resolve(&entries, reference)?;
+    let released = todos::release_at(
+        &store.path,
+        &store.lock,
+        &caller.project,
+        &entry.id,
+        &caller.actor,
+        store.now_ms(),
+    )
+    .map_err(|error| match error {
+        todos::ReleaseError::NotFound => TodoError::TodoNotFound(reference.describe()),
+        todos::ReleaseError::HeldByOther(claim) => TodoError::ClaimedByOther {
+            claim,
+            action: TodoAction::Release,
+        },
+        todos::ReleaseError::Persist => TodoError::Persist,
+    })?;
+    let mut entry = entry.clone();
+    entry.claim = None;
+    Ok(TodoOutcome::Released {
+        index,
+        entry,
+        released: match released {
+            todos::Released::Released(claim) => Some(claim),
+            todos::Released::NotClaimed => None,
+        },
     })
 }
 
@@ -380,18 +529,42 @@ fn done(store: &Store, caller: &Caller, request: &TodoRequest) -> Result<TodoOut
     let reference = required_todo(request)?;
     let entries = todos::list_at(&store.path, &caller.project);
     let (index, entry) = resolve(&entries, reference)?;
-    let taken = todos::take_checked_at(
-        &store.path,
-        &store.lock,
-        &caller.project,
-        std::slice::from_ref(&entry.id),
-        store.history_limit,
-    )
-    .map_err(|_| TodoError::Persist)?;
-    let entry = taken
-        .into_iter()
-        .next()
-        .ok_or(TodoError::NotPending { index })?;
+    // A todo marked as a reminder for the person, or one another conversation is working on, is not
+    // an Agent's to complete; a person ticking one off in a terminal is not held to either.
+    let entry = if caller.actor.is_agent() {
+        todos::complete_for_agent_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &entry.id,
+            &caller.actor,
+            store.now_ms(),
+            store.history_limit,
+        )
+        .map_err(|error| match error {
+            CompleteError::NotPending => TodoError::NotPending { index },
+            CompleteError::Refused(CompleteRefusal::ReminderOnly) => TodoError::ReminderOnly {
+                text: entry.text.clone(),
+            },
+            CompleteError::Refused(CompleteRefusal::ClaimedByOther(claim)) => {
+                TodoError::ClaimedByOther {
+                    claim,
+                    action: TodoAction::Done,
+                }
+            }
+            CompleteError::Persist => TodoError::Persist,
+        })?
+    } else {
+        todos::take_checked_by_person_at(
+            &store.path,
+            &store.lock,
+            &caller.project,
+            &entry.id,
+            store.history_limit,
+        )
+        .map_err(|_| TodoError::Persist)?
+        .ok_or(TodoError::NotPending { index })?
+    };
     Ok(TodoOutcome::Done { index, entry })
 }
 
@@ -495,8 +668,12 @@ pub fn authorize_removal(
 /// learns which attachments it may remove.
 pub fn render_text(outcome: &TodoOutcome, viewer: &Actor) -> String {
     match outcome {
-        TodoOutcome::Listed { entries, .. } => render_list(entries, viewer),
-        TodoOutcome::Got { index, entry } => render_entry(*index, entry, viewer),
+        TodoOutcome::Listed { entries, now_ms } => render_list(entries, viewer, *now_ms),
+        TodoOutcome::Got {
+            index,
+            entry,
+            now_ms,
+        } => render_entry(*index, entry, viewer, *now_ms),
         TodoOutcome::Added { index, entry } => format!(
             "Added todo #{index} (id: {}): {}{}",
             entry.id,
@@ -509,10 +686,116 @@ pub fn render_text(outcome: &TodoOutcome, viewer: &Actor) -> String {
             entry.attachments.len(),
             attachment_ids_summary(&entry.attachments)
         ),
+        TodoOutcome::Claimed {
+            index,
+            entry,
+            claim,
+            renewed,
+            now_ms,
+        } => {
+            let lead = if *renewed {
+                format!(
+                    "You already hold todo #{index} (id: {}); the lease now runs",
+                    entry.id
+                )
+            } else {
+                format!("Claimed todo #{index} (id: {}); the claim holds", entry.id)
+            };
+            format!(
+                "{lead} until {} and is renewed whenever you update the todo or call AskHuman. \
+It ends when you call `done` or `release`, when this conversation ends, or when the lease runs out.\n{}",
+                absolute_time(claim.lease_until_ms),
+                render_entry(*index, entry, viewer, *now_ms)
+            )
+        }
+        TodoOutcome::Released {
+            index,
+            entry,
+            released,
+        } => match released {
+            Some(_) => format!(
+                "Released todo #{index} (id: {}): {}. It is back in the queue for anyone to claim.",
+                entry.id, entry.text
+            ),
+            None => format!(
+                "Todo #{index} (id: {}) was not claimed, so there was nothing to release.",
+                entry.id
+            ),
+        },
         TodoOutcome::Done { entry, .. } => {
             format!("Completed todo (id: {}): {}", entry.id, entry.text)
         }
         TodoOutcome::Help { topic } => help_text(topic.as_deref(), Lang::En),
+    }
+}
+
+/// A moment as the reader's clock shows it, or the raw timestamp when it cannot be shown.
+pub fn absolute_time(ms: u64) -> String {
+    i64::try_from(ms / 1000)
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .and_then(crate::local_time::absolute)
+        .unwrap_or_else(|| ms.to_string())
+}
+
+/// Who an Agent is, for another Agent to read: its family, and the start of its conversation id.
+pub fn describe_actor(actor: &Actor) -> String {
+    match actor {
+        Actor::Human => "the human".to_string(),
+        Actor::Agent {
+            agent_kind,
+            session_id,
+        } => match session_id {
+            Some(session) => format!(
+                "{agent_kind} session {}",
+                session.chars().take(8).collect::<String>()
+            ),
+            None => agent_kind.clone(),
+        },
+    }
+}
+
+/// Where a todo stands for one reader (an Agent reads which todos it may take).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TodoStatus {
+    /// Nobody is working on it.
+    Pending,
+    /// The person marked it as a reminder for themself: no Agent claims or completes it.
+    ReminderOnly,
+    /// The reader holds the claim.
+    ClaimedByYou(Claim),
+    /// Another Agent holds the claim.
+    ClaimedByOther(Claim),
+}
+
+/// The status of `entry` for `viewer` at `now_ms`: a claim whose lease ran out no longer counts.
+pub fn status_of(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> TodoStatus {
+    if entry.reminder_only {
+        return TodoStatus::ReminderOnly;
+    }
+    match entry.live_claim(now_ms) {
+        Some(claim) if claim.by.is_same_claimant(viewer) => TodoStatus::ClaimedByYou(claim.clone()),
+        Some(claim) => TodoStatus::ClaimedByOther(claim.clone()),
+        None => TodoStatus::Pending,
+    }
+}
+
+/// A status in the words an Agent reads: what it may do with the todo.
+fn status_text(entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> String {
+    match status_of(entry, viewer, now_ms) {
+        TodoStatus::Pending => "pending".to_string(),
+        TodoStatus::ReminderOnly => {
+            "reminder for the human, do not claim or complete it".to_string()
+        }
+        TodoStatus::ClaimedByYou(claim) => format!(
+            "in progress, claimed by you, lease until {}",
+            absolute_time(claim.lease_until_ms)
+        ),
+        TodoStatus::ClaimedByOther(claim) => format!(
+            "in progress, claimed by {}, lease until {}; do not work on it",
+            describe_actor(&claim.by),
+            absolute_time(claim.lease_until_ms)
+        ),
     }
 }
 
@@ -528,7 +811,7 @@ fn attachment_ids_summary(attachments: &[TodoAttachment]) -> String {
     format!("; attachments: {items}")
 }
 
-fn render_list(entries: &[TodoEntry], viewer: &Actor) -> String {
+fn render_list(entries: &[TodoEntry], viewer: &Actor, now_ms: u64) -> String {
     if entries.is_empty() {
         return "No pending todos for this project.".to_string();
     }
@@ -540,10 +823,11 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor) -> String {
             .map(|kind| format!(", origin: {kind}"))
             .unwrap_or_default();
         lines.push(format!(
-            "{}. {} (todo id: {}{origin})",
+            "{}. {} (todo id: {}{origin}, status: {})",
             position + 1,
             entry.text,
-            entry.id
+            entry.id,
+            status_text(entry, viewer, now_ms)
         ));
         for attachment in &entry.attachments {
             lines.push(attachment_line(attachment, viewer));
@@ -552,10 +836,11 @@ fn render_list(entries: &[TodoEntry], viewer: &Actor) -> String {
     lines.join("\n")
 }
 
-fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor) -> String {
+fn render_entry(index: usize, entry: &TodoEntry, viewer: &Actor, now_ms: u64) -> String {
     let mut lines = vec![
         format!("Todo #{index} (id: {})", entry.id),
         entry.text.clone(),
+        format!("Status: {}", status_text(entry, viewer, now_ms)),
     ];
     if let Some(kind) = entry.agent_kind.as_deref() {
         lines.push(format!("Origin: {kind}"));
@@ -634,6 +919,34 @@ call `todo` with action `list` to refresh."
             "Refused: `{name}` (attachment id: {id}) was not added by an agent. You can remove only \
 attachments an agent added; ask the human to remove this one."
         ),
+        TodoError::Denied(Denial::OnlyAgentsClaim) => {
+            "Only an agent claims a todo: \"in progress\" says which agent is working on it. A person \
+works on a todo without claiming it."
+                .to_string()
+        }
+        TodoError::ReminderOnly { text } => format!(
+            "Refused: \"{text}\" is a reminder the human set for themself, so no agent may claim or \
+complete it. Leave it for them."
+        ),
+        TodoError::ClaimedByOther { claim, action } => {
+            let who = describe_actor(&claim.by);
+            let since = absolute_time(claim.at_ms);
+            let until = absolute_time(claim.lease_until_ms);
+            match action {
+                TodoAction::Claim => format!(
+                    "Refused: this todo is already in progress, claimed by {who} since {since} \
+(lease until {until}). Pick another todo, or ask the human to release it."
+                ),
+                TodoAction::Release => format!(
+                    "Refused: this todo is claimed by {who} since {since} (lease until {until}). Only \
+that conversation, or the human, can release it."
+                ),
+                _ => format!(
+                    "Refused: this todo is in progress, claimed by {who} since {since} (lease until \
+{until}), so you cannot complete it. Ask the human, or wait until it is released."
+                ),
+            }
+        }
         TodoError::Attachment(message) => message.clone(),
         TodoError::NotPending { .. } => "Todo is not pending in this project (already completed or \
 removed); call `todo` with action `list` to refresh."
@@ -651,7 +964,7 @@ removed); call `todo` with action `list` to refresh."
 // ===== Help =====
 
 /// Topics `help` can explain besides the overview.
-const HELP_TOPICS: &[&str] = &["attachments"];
+const HELP_TOPICS: &[&str] = &["attachments", "claims"];
 
 /// What `todo help [topic]` says. The overview is the default; an unknown topic gets the list of
 /// topics with the overview.
@@ -660,6 +973,7 @@ pub fn help_text(topic: Option<&str>, lang: Lang) -> String {
     match topic.as_deref() {
         None | Some("") | Some("actions") | Some("overview") => overview(lang),
         Some("attachments") => attachments_help(lang).to_string(),
+        Some("claims") => claims_help(lang).to_string(),
         Some(other) => {
             let topics = HELP_TOPICS.join(", ");
             let note = match lang {
@@ -671,29 +985,124 @@ pub fn help_text(topic: Option<&str>, lang: Lang) -> String {
     }
 }
 
+/// How many terminal columns `text` takes: a CJK character is two wide.
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|c| if (c as u32) >= 0x2E80 { 2 } else { 1 })
+        .sum()
+}
+
+/// One row per action: its name, what it does, and the CLI verb that does the same. The middle
+/// column is padded so the CLI column lines up.
+fn action_rows(rows: &[(&str, &str, &str)], cli: &str) -> Vec<String> {
+    let widest = rows
+        .iter()
+        .map(|(_, what, _)| display_width(what))
+        .max()
+        .unwrap_or(0);
+    rows.iter()
+        .map(|(action, what, verb)| {
+            let pad = " ".repeat(widest - display_width(what));
+            format!("  {action:<8}{what}{pad}  ({cli}: {verb})")
+        })
+        .collect()
+}
+
 fn overview(lang: Lang) -> String {
-    let lines: &[&str] = match lang {
-        Lang::En => &[
-            "Todo actions (MCP `todo` tool: pass `action`; CLI: `AskHuman todo <verb>`):",
-            "  list    pending todos with their stable ids, origin and attachments    (CLI: list [--ids])",
-            "  get     one todo in full; needs `todoId`                               (CLI: show <todo>)",
-            "  add     append a todo; needs `text`, optional `files` to attach        (CLI: add [-f path] <text>)",
-            "  update  attach `files` to a todo and/or remove `removeAttachmentIds`   (CLI: attach / detach <todo>)",
-            "  done    complete a todo; needs `todoId`                                (CLI: done <todo>)",
-            "  help    this text, or one topic: attachments                           (CLI: help [topic])",
-            "A todo is named by its stable id, which `list` and `add` return. On the CLI <todo> may also be its number in `todo list`, or the first characters of its id.",
-        ],
-        Lang::Zh => &[
-            "待办动作（MCP `todo` 工具传 `action`；CLI 用 `AskHuman todo <动词>`）：",
-            "  list    列出待办，带稳定 id、来源和附件                         （CLI：list [--ids]）",
-            "  get     查看一条待办的全部内容；需要 `todoId`                   （CLI：show <待办>）",
-            "  add     追加一条待办；需要 `text`，可选 `files` 作为附件         （CLI：add [-f 路径] <文本>）",
-            "  update  给待办加附件 `files`，和/或移除 `removeAttachmentIds`   （CLI：attach / detach <待办>）",
-            "  done    完成一条待办；需要 `todoId`                             （CLI：done <待办>）",
-            "  help    本说明，或某个主题：attachments                         （CLI：help [主题]）",
-            "待办用稳定 id 指代，`list` 与 `add` 会返回。CLI 里 <待办> 也可以是它在 `todo list` 中的编号，或 id 的开头几位。",
-        ],
-    };
+    let mut lines: Vec<String> = Vec::new();
+    match lang {
+        Lang::En => {
+            lines.push(
+                "Todo actions (MCP `todo` tool: pass `action`; CLI: `AskHuman todo <verb>`):"
+                    .into(),
+            );
+            lines.extend(action_rows(
+                &[
+                    (
+                        "list",
+                        "pending todos with their stable ids, status, origin and attachments",
+                        "list [--ids]",
+                    ),
+                    ("get", "one todo in full; needs `todoId`", "show <todo>"),
+                    (
+                        "add",
+                        "append a todo; needs `text`, optional `files` to attach",
+                        "add [-f path] <text>",
+                    ),
+                    (
+                        "update",
+                        "attach `files` to a todo and/or remove `removeAttachmentIds`",
+                        "attach / detach <todo>",
+                    ),
+                    (
+                        "claim",
+                        "take a todo you will work on, so no other agent does; needs `todoId`",
+                        "claim <todo>",
+                    ),
+                    (
+                        "release",
+                        "give a claimed todo back to the queue; needs `todoId`",
+                        "release <todo>",
+                    ),
+                    ("done", "complete a todo; needs `todoId`", "done <todo>"),
+                    (
+                        "help",
+                        "this text, or one topic: attachments, claims",
+                        "help [topic]",
+                    ),
+                ],
+                "CLI",
+            ));
+            lines.push("A todo is named by its stable id, which `list` and `add` return. On the CLI <todo> may also be its number in `todo list`, or the first characters of its id.".into());
+        }
+        Lang::Zh => {
+            lines.push(
+                "待办动作（MCP `todo` 工具传 `action`；CLI 用 `AskHuman todo <动词>`）：".into(),
+            );
+            lines.extend(action_rows(
+                &[
+                    (
+                        "list",
+                        "列出待办，带稳定 id、状态、来源和附件",
+                        "list [--ids]",
+                    ),
+                    (
+                        "get",
+                        "查看一条待办的全部内容；需要 `todoId`",
+                        "show <待办>",
+                    ),
+                    (
+                        "add",
+                        "追加一条待办；需要 `text`，可选 `files` 作为附件",
+                        "add [-f 路径] <文本>",
+                    ),
+                    (
+                        "update",
+                        "给待办加附件 `files`，和/或移除 `removeAttachmentIds`",
+                        "attach / detach <待办>",
+                    ),
+                    (
+                        "claim",
+                        "认领一条你要做的待办，别的 Agent 就不会去做；需要 `todoId`",
+                        "claim <待办>",
+                    ),
+                    (
+                        "release",
+                        "把认领着的待办还回队列；需要 `todoId`",
+                        "release <待办>",
+                    ),
+                    ("done", "完成一条待办；需要 `todoId`", "done <待办>"),
+                    (
+                        "help",
+                        "本说明，或某个主题：attachments、claims",
+                        "help [主题]",
+                    ),
+                ],
+                "CLI",
+            ));
+            lines.push("待办用稳定 id 指代，`list` 与 `add` 会返回。CLI 里 <待办> 也可以是它在 `todo list` 中的编号，或 id 的开头几位。".into());
+        }
+    }
     lines.join("\n")
 }
 
@@ -710,6 +1119,27 @@ deletes the original file."
             "附件：`add` 与 `update` 会把本地文件复制进 AskHuman 的托管存储（单个最大 10 MiB，每条待办最多 20 个）；\
 更大的文件留在原处，待办只保存路径引用。路径可以是绝对路径，也可以相对于当前工作目录。Agent 只能移除 Agent \
 自己加的附件（`list` 与 `get` 会标出 `removable`），其余由人来移除。移除附件不会删除原文件。"
+        }
+    }
+}
+
+fn claims_help(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Claims: `claim` marks a pending todo as in progress by you, so no other agent picks it up. It \
+stays in the queue and `list` shows who holds it. The claim lasts 2 hours and starts again whenever you \
+update that todo or call AskHuman; it ends when you `done` or `release` the todo, when your conversation \
+ends, or when the lease runs out, and the human can release it at any time. You cannot claim or complete a \
+todo another agent holds. A todo marked as a reminder for the human (`status: reminder for the human`) can \
+be neither claimed nor completed by an agent. `done` does not need a claim first. If AskHuman is not told \
+which conversation you are, you are told apart from other agents by agent type only."
+        }
+        Lang::Zh => {
+            "认领：`claim` 把一条待办标成「由你进行中」，别的 Agent 就不会去接；它仍留在队列里，`list` 会显示是谁在做。\
+认领有效期 2 小时，你每次更新这条待办或调用 AskHuman 都会重新计时；你 `done` 或 `release` 它、你的会话结束、\
+或租约到期，认领就结束，人也可以随时释放。别的 Agent 认领着的待办你既不能认领也不能完成。被标成「仅提醒我」\
+（`status: reminder for the human`）的待办，Agent 既不能认领也不能完成。`done` 不要求先认领。如果 AskHuman \
+不知道你是哪个会话，就只能按 Agent 类型把你和其他 Agent 区分开。"
         }
     }
 }
@@ -732,6 +1162,7 @@ mod tests {
             created_at_ms: 0,
             agent_kind: None,
             attachments: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -782,6 +1213,27 @@ mod tests {
         // Too short to be an id prefix, and not a number.
         assert!(TodoRef::from_cli("abc").is_err());
         assert!(TodoRef::from_cli("not-an-id").is_err());
+    }
+
+    #[test]
+    fn digits_are_a_position_only_while_too_short_to_be_the_start_of_an_id() {
+        assert_eq!(TodoRef::from_cli("999").unwrap(), TodoRef::Index(999));
+        // An id can begin with digits only: that is its start, not a position.
+        assert_eq!(
+            TodoRef::from_cli("1234").unwrap(),
+            TodoRef::Prefix("1234".into())
+        );
+        assert_eq!(
+            TodoRef::from_cli("85223750").unwrap(),
+            TodoRef::Prefix("85223750".into())
+        );
+        assert!(is_cli_position("12") && !is_cli_position("1234") && !is_cli_position("ab"));
+        let entries = vec![entry("85223750-aaaa-4bbb-8ccc-0123456789ab", "digits")];
+        let reference = TodoRef::from_cli("85223750").unwrap();
+        assert_eq!(
+            resolve(&entries, &reference).map(|(i, e)| (i, e.text.clone())),
+            Ok((1, "digits".into()))
+        );
     }
 
     #[test]
@@ -1047,11 +1499,12 @@ mod tests {
         ];
         let outcome = TodoOutcome::Listed {
             entries: vec![todo.clone()],
+            now_ms: 0,
         };
         let for_agent = render_text(&outcome, &agent());
         assert!(
             for_agent.starts_with(&format!(
-                "1. write docs (todo id: {ID_A}, origin: cursor)\n"
+                "1. write docs (todo id: {ID_A}, origin: cursor, status: pending)\n"
             )),
             "{for_agent}"
         );
@@ -1060,7 +1513,13 @@ mod tests {
         // A person reading the same list is not told about the rule.
         assert!(!render_text(&outcome, &Actor::Human).contains("removable"));
         assert_eq!(
-            render_text(&TodoOutcome::Listed { entries: vec![] }, &agent()),
+            render_text(
+                &TodoOutcome::Listed {
+                    entries: vec![],
+                    now_ms: 0
+                },
+                &agent()
+            ),
             "No pending todos for this project."
         );
     }
@@ -1103,15 +1562,57 @@ mod tests {
     #[test]
     fn help_has_an_overview_and_topics_and_never_fails() {
         let overview = help_text(None, Lang::En);
-        for action in ["list", "get", "add", "update", "done", "help"] {
+        for action in [
+            "list", "get", "add", "update", "claim", "release", "done", "help",
+        ] {
             assert!(overview.contains(&format!("  {action} ")), "{action}");
+            assert!(
+                help_text(None, Lang::Zh).contains(&format!("  {action} ")),
+                "{action}"
+            );
         }
         assert_eq!(help_text(Some(" Actions "), Lang::En), overview);
         assert!(help_text(Some("attachments"), Lang::En).contains("10 MiB"));
-        let unknown = help_text(Some("claims"), Lang::En);
-        assert!(unknown.starts_with("Unknown help topic `claims`. Topics: attachments."));
+        let unknown = help_text(Some("wat"), Lang::En);
+        assert!(unknown.starts_with("Unknown help topic `wat`. Topics: attachments, claims."));
         assert!(unknown.ends_with(&overview));
         assert!(help_text(Some("attachments"), Lang::Zh).contains("10 MiB"));
+    }
+
+    #[test]
+    fn the_claims_topic_says_what_a_claim_is_and_when_it_ends() {
+        let text = help_text(Some("Claims"), Lang::En);
+        for part in [
+            "2 hours",
+            "`release`",
+            "another agent holds",
+            "reminder for the human",
+            "agent type only",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let zh = help_text(Some("claims"), Lang::Zh);
+        assert!(zh.contains("2 小时") && zh.contains("仅提醒我"), "{zh}");
+    }
+
+    #[test]
+    fn the_overview_lines_up_its_cli_column() {
+        for lang in [Lang::En, Lang::Zh] {
+            let overview = help_text(None, lang);
+            let columns: Vec<usize> = overview
+                .lines()
+                .filter(|line| line.starts_with("  ") && line.contains("(CLI"))
+                .map(|line| {
+                    let before = &line[..line.rfind("(CLI").unwrap()];
+                    display_width(before)
+                })
+                .collect();
+            assert!(columns.len() >= 8, "{overview}");
+            assert!(
+                columns.windows(2).all(|pair| pair[0] == pair[1]),
+                "{overview}"
+            );
+        }
     }
 
     #[test]
@@ -1121,6 +1622,8 @@ mod tests {
             TodoAction::Get,
             TodoAction::Add,
             TodoAction::Update,
+            TodoAction::Claim,
+            TodoAction::Release,
             TodoAction::Done,
             TodoAction::Help,
         ] {
@@ -1130,10 +1633,316 @@ mod tests {
             );
         }
         assert!(
-            TodoAction::Add.writes() && TodoAction::Done.writes() && TodoAction::Update.writes()
+            TodoAction::Add.writes()
+                && TodoAction::Done.writes()
+                && TodoAction::Update.writes()
+                && TodoAction::Claim.writes()
+                && TodoAction::Release.writes()
         );
         assert!(
             !TodoAction::List.writes() && !TodoAction::Get.writes() && !TodoAction::Help.writes()
         );
+    }
+
+    // ===== Claims, reminders and who completed (docs/specs/todo-collaboration.md D3, D6, D18) =====
+
+    const T0: u64 = 1_800_000_000_000;
+
+    fn other_agent() -> Actor {
+        Actor::Agent {
+            agent_kind: "claude".into(),
+            session_id: Some("s2".into()),
+        }
+    }
+
+    fn as_actor(caller: &Caller, actor: Actor) -> Caller {
+        Caller {
+            actor,
+            ..caller.clone()
+        }
+    }
+
+    /// One pending todo in a scratch store, and its id.
+    fn one_todo(store: &Store, caller: &Caller) -> String {
+        let Ok(TodoOutcome::Added { entry, .. }) = execute_in(
+            store,
+            caller,
+            &request(TodoAction::Add, Some("write docs"), None),
+        ) else {
+            panic!("add");
+        };
+        entry.id
+    }
+
+    fn by_id(action: TodoAction, id: &str) -> TodoRequest {
+        request(action, None, Some(TodoRef::Id(id.to_string())))
+    }
+
+    fn only_entry(store: &Store, caller: &Caller) -> TodoEntry {
+        todos::list_at(&store.path, &caller.project)
+            .into_iter()
+            .next()
+            .expect("one pending todo")
+    }
+
+    #[test]
+    fn claiming_marks_a_todo_in_progress_and_keeps_another_agent_off_it() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let other = as_actor(&caller, other_agent());
+
+        let claimed = execute_in(&store, &caller, &by_id(TodoAction::Claim, &id));
+        let Ok(TodoOutcome::Claimed {
+            index: 1,
+            claim,
+            renewed: false,
+            ..
+        }) = claimed
+        else {
+            panic!("{claimed:?}");
+        };
+        assert_eq!(claim.by, agent());
+        assert_eq!(claim.lease_until_ms, T0 + todos::DEFAULT_LEASE_MS);
+        assert!(only_entry(&store, &caller).claim.is_some());
+
+        // The todo stays in the queue; another Agent sees who holds it and cannot take or finish it.
+        let Ok(TodoOutcome::Listed { entries, now_ms }) =
+            execute_in(&store, &other, &TodoRequest::new(TodoAction::List))
+        else {
+            panic!("list");
+        };
+        let listing = render_text(
+            &TodoOutcome::Listed {
+                entries: entries.clone(),
+                now_ms,
+            },
+            &other_agent(),
+        );
+        assert!(
+            listing.contains("status: in progress, claimed by cursor session s1")
+                && listing.contains("do not work on it"),
+            "{listing}"
+        );
+        let own = render_text(&TodoOutcome::Listed { entries, now_ms }, &agent());
+        assert!(own.contains("claimed by you"), "{own}");
+
+        for action in [TodoAction::Claim, TodoAction::Done, TodoAction::Release] {
+            let refused = execute_in(&store, &other, &by_id(action, &id));
+            assert!(
+                matches!(&refused, Err(TodoError::ClaimedByOther { claim, action: refused_action })
+                    if claim.by == agent() && *refused_action == action),
+                "{action:?}: {refused:?}"
+            );
+        }
+        assert!(only_entry(&store, &caller).claim.is_some());
+
+        // Claiming again is a renewal, not a conflict.
+        let later = Store::at(&store.path, &store.lock, 50).at_time(T0 + 600_000);
+        let Ok(TodoOutcome::Claimed {
+            renewed: true,
+            claim: renewed,
+            ..
+        }) = execute_in(&later, &caller, &by_id(TodoAction::Claim, &id))
+        else {
+            panic!("renew");
+        };
+        assert_eq!(renewed.at_ms, T0, "the claim keeps its start");
+        assert_eq!(
+            renewed.lease_until_ms,
+            T0 + 600_000 + todos::DEFAULT_LEASE_MS
+        );
+    }
+
+    #[test]
+    fn a_lapsed_claim_counts_as_none_and_a_released_one_can_be_taken() {
+        let (_dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        let other = as_actor(&caller, other_agent());
+        let at = |ms: u64| Store::at(&store.path, &store.lock, 50).at_time(ms);
+
+        execute_in(&at(T0), &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let during = at(T0 + todos::DEFAULT_LEASE_MS - 1);
+        assert!(matches!(
+            execute_in(&during, &other, &by_id(TodoAction::Claim, &id)),
+            Err(TodoError::ClaimedByOther { .. })
+        ));
+        // The lease ran out: nothing was swept, the claim is simply not there any more.
+        let after = at(T0 + todos::DEFAULT_LEASE_MS);
+        let Ok(TodoOutcome::Listed { entries, now_ms }) =
+            execute_in(&after, &other, &TodoRequest::new(TodoAction::List))
+        else {
+            panic!("list");
+        };
+        assert!(
+            render_text(&TodoOutcome::Listed { entries, now_ms }, &other_agent())
+                .contains("status: pending")
+        );
+        let Ok(TodoOutcome::Claimed { claim, .. }) =
+            execute_in(&after, &other, &by_id(TodoAction::Claim, &id))
+        else {
+            panic!("take over");
+        };
+        assert_eq!(claim.by, other_agent());
+
+        // The owner lets go; another Agent may then take it.
+        let released = execute_in(&after, &other, &by_id(TodoAction::Release, &id));
+        let Ok(TodoOutcome::Released {
+            released: Some(held),
+            ..
+        }) = released
+        else {
+            panic!("{released:?}");
+        };
+        assert_eq!(held.by, other_agent());
+        assert!(only_entry(&after, &caller).claim.is_none());
+        let nothing = execute_in(&after, &other, &by_id(TodoAction::Release, &id));
+        assert!(
+            matches!(nothing, Ok(TodoOutcome::Released { released: None, .. })),
+            "{nothing:?}"
+        );
+        assert!(execute_in(&after, &caller, &by_id(TodoAction::Claim, &id)).is_ok());
+    }
+
+    #[test]
+    fn only_an_agent_claims_and_a_person_can_take_any_claim_off() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let person = as_actor(&caller, Actor::Human);
+
+        assert_eq!(
+            execute_in(&store, &person, &by_id(TodoAction::Claim, &id)).unwrap_err(),
+            TodoError::Denied(Denial::OnlyAgentsClaim)
+        );
+        execute_in(&store, &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let forced = execute_in(&store, &person, &by_id(TodoAction::Release, &id));
+        assert!(
+            matches!(
+                forced,
+                Ok(TodoOutcome::Released {
+                    released: Some(_),
+                    ..
+                })
+            ),
+            "{forced:?}"
+        );
+        assert!(only_entry(&store, &caller).claim.is_none());
+    }
+
+    #[test]
+    fn a_reminder_for_the_human_is_neither_claimed_nor_completed_by_an_agent() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        execute_in(&store, &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+
+        // Marking it drops the claim: no Agent is to work on it.
+        assert_eq!(
+            todos::set_reminder_only_at(&store.path, &store.lock, &caller.project, &id, true),
+            Ok(true)
+        );
+        assert!(only_entry(&store, &caller).claim.is_none());
+        for action in [TodoAction::Claim, TodoAction::Done] {
+            let refused = execute_in(&store, &caller, &by_id(action, &id));
+            assert_eq!(
+                refused.unwrap_err(),
+                TodoError::ReminderOnly {
+                    text: "write docs".into()
+                },
+                "{action:?}"
+            );
+        }
+        let text = render_text(
+            &TodoOutcome::Got {
+                index: 1,
+                entry: only_entry(&store, &caller),
+                now_ms: T0,
+            },
+            &agent(),
+        );
+        assert!(
+            text.contains("Status: reminder for the human, do not claim or complete it"),
+            "{text}"
+        );
+        // The person it is meant for may tick it off.
+        let person = as_actor(&caller, Actor::Human);
+        assert!(execute_in(&store, &person, &by_id(TodoAction::Done, &id)).is_ok());
+    }
+
+    #[test]
+    fn the_history_records_who_completed_a_todo_and_how() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let first = one_todo(&store, &caller);
+        execute_in(&store, &caller, &by_id(TodoAction::Claim, &first)).unwrap();
+        execute_in(&store, &caller, &by_id(TodoAction::Done, &first)).unwrap();
+        let second = one_todo(&store, &caller);
+        let person = as_actor(&caller, Actor::Human);
+        execute_in(&store, &person, &by_id(TodoAction::Done, &second)).unwrap();
+
+        let history = todos::history_at(&store.path, &caller.project);
+        let by = |id: &str| history.iter().find(|done| done.id == id).unwrap();
+        assert_eq!(by(&first).done_by, Some(agent()));
+        assert_eq!(by(&first).done_how, Some(todos::DoneHow::Agent));
+        assert_eq!(by(&second).done_by, Some(Actor::Human));
+        assert_eq!(by(&second).done_how, Some(todos::DoneHow::Checked));
+    }
+
+    #[test]
+    fn working_on_a_todo_keeps_its_owners_claim_and_nobody_elses() {
+        let (dir, store, caller) = scratch();
+        let id = one_todo(&store, &caller);
+        let at = |ms: u64| Store::at(&store.path, &store.lock, 50).at_time(ms);
+        execute_in(&at(T0), &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let attach = |actor: Actor, ms: u64| {
+            let mut request = by_id(TodoAction::Update, &id);
+            request.files = vec![file.to_string_lossy().into_owned()];
+            execute_in(&at(ms), &as_actor(&caller, actor), &request).unwrap();
+        };
+
+        attach(other_agent(), T0 + 1_000);
+        let lease = |entry: TodoEntry| entry.claim.unwrap().lease_until_ms;
+        assert_eq!(
+            lease(only_entry(&store, &caller)),
+            T0 + todos::DEFAULT_LEASE_MS,
+            "another Agent's update is no sign of life from the owner"
+        );
+        attach(agent(), T0 + 60_000);
+        assert_eq!(
+            lease(only_entry(&store, &caller)),
+            T0 + 60_000 + todos::DEFAULT_LEASE_MS
+        );
+    }
+
+    #[test]
+    fn claims_are_worded_for_an_agent_to_act_on() {
+        let (_dir, store, caller) = scratch();
+        let store = store.at_time(T0);
+        let id = one_todo(&store, &caller);
+        let claimed = execute_in(&store, &caller, &by_id(TodoAction::Claim, &id)).unwrap();
+        let text = render_text(&claimed, &agent());
+        assert!(
+            text.contains("Claimed todo #1") && text.contains("`done` or `release`"),
+            "{text}"
+        );
+        let other = as_actor(&caller, other_agent());
+        let refused = execute_in(&store, &other, &by_id(TodoAction::Claim, &id)).unwrap_err();
+        let text = error_text(&refused);
+        assert!(
+            text.contains("already in progress")
+                && text.contains("cursor session s1")
+                && text.contains("Pick another todo"),
+            "{text}"
+        );
+        let refused = execute_in(&store, &other, &by_id(TodoAction::Done, &id)).unwrap_err();
+        assert!(error_text(&refused).contains("cannot complete it"));
+        assert!(error_text(&TodoError::Denied(Denial::OnlyAgentsClaim)).contains("Only an agent"));
+        assert!(error_text(&TodoError::ReminderOnly {
+            text: "call".into()
+        })
+        .contains("Leave it for them"));
     }
 }

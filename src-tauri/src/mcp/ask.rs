@@ -2621,8 +2621,9 @@ mod tests {
         // Every listed tool is read into the context of every session that uses AskHuman over MCP, so
         // adding a tool, or growing one, is a decision: raise this number on purpose. Folding the four
         // `todo_*` tools into `todo` (docs/specs/todo-collaboration.md D2) is what keeps the catalog
-        // from growing with every new todo action: it measured 7495 bytes when `todo` replaced them
-        // (9208 before), and the budget leaves about 5% of room.
+        // from growing with every new todo action: the catalog was 9208 bytes before `todo` replaced
+        // them and measures 7402 with `claim` and `release` in it (D3); the budget leaves about 6%
+        // of room.
         const BUDGET: usize = 7900;
         let size = listed_tools_size(&AskServer::with_features(false, true));
         assert!(
@@ -2864,7 +2865,9 @@ mod tests {
         assert_eq!(schema.pointer("/required"), Some(&json!(["action"])));
         assert_eq!(
             schema.pointer("/properties/action/enum"),
-            Some(&json!(["list", "get", "add", "update", "done", "help"]))
+            Some(&json!([
+                "list", "get", "add", "update", "claim", "release", "done", "help"
+            ]))
         );
         for property in ["text", "files", "todoId", "removeAttachmentIds", "topic"] {
             assert!(
@@ -2898,8 +2901,8 @@ mod tests {
         assert_ne!(annotations.read_only_hint, Some(true));
         let description = tool.description.as_deref().unwrap_or("");
         assert!(description.contains("never use todos for your own work plan"));
-        assert!(description.contains("only after you finished the work the human asked you to do"));
-        assert!(description.contains("never for a reminder meant for the human"));
+        assert!(description.contains("`done` it once you finished the work"));
+        assert!(description.contains("never claim or complete a reminder meant for the human"));
         // The server instructions announce adding a todo, and nothing else of the tool.
         let instructions = server.get_info().instructions.unwrap_or_default();
         assert!(instructions.contains("`todo` tool"));

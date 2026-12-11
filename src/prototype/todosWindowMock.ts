@@ -144,6 +144,11 @@ function todo(id: string, text: string, minutesAgo: number, agent?: string): Tod
   };
 }
 
+/** An Agent holds the todo; the lease runs `leaseMinutes` more from now. */
+function claimed(entry: TodoEntry, agent: string, leaseMinutes: number): TodoEntry {
+  return { ...entry, claim: { agentKind: agent, leaseUntilMs: Date.now() + leaseMinutes * MINUTE } };
+}
+
 function done(id: string, text: string, minutesAgo: number): TodoDoneEntry {
   return {
     id,
@@ -160,10 +165,10 @@ function realStore(): Store {
     [
       hil,
       [
-        todo("h1", "待办窗口：侧栏显示每个项目在本机的目录数", 12, "cursor"),
+        claimed(todo("h1", "待办窗口：侧栏显示每个项目在本机的目录数", 12, "cursor"), "cursor", 90),
         todo("h2", "排查 Dev Instance purge 之后残留的 launchd 条目", 70, "claude"),
         todo("h3", "给 iOS 端加「查看待办」只读页", 60 * 26, "codex"),
-        todo("h4", "把 docs/PROGRESS.md 里已完成的条目清掉", 60 * 24 * 3, "cursor"),
+        { ...todo("h4", "给小王回电话确认周五的评审时间", 60 * 24 * 3), reminderOnly: true },
       ],
     ],
     [
@@ -181,7 +186,7 @@ function realStore(): Store {
     [
       hil,
       [
-        done("x1", "为 todos.json 增加同步元数据（sidecar）", 60 * 24),
+        { ...done("x1", "为 todos.json 增加同步元数据（sidecar）", 60 * 24), doneBy: "claude", doneHow: "agent" },
         done("x2", "重构设置页的 iOS 通道卡片", 60 * 24 * 3),
       ],
     ],
@@ -406,6 +411,22 @@ export function installMock(params: PreviewParams): void {
         case "todos_remove": {
           const id = String(args.id ?? "");
           store.todos.set(project, list(project).filter((e) => e.id !== id));
+          changed();
+          return true;
+        }
+        case "todos_release_claim": {
+          const id = String(args.id ?? "");
+          store.todos.set(project, list(project).map((e) => (e.id === id ? { ...e, claim: null } : e)));
+          changed();
+          return true;
+        }
+        case "todos_set_reminder_only": {
+          const id = String(args.id ?? "");
+          const on = args.reminderOnly === true;
+          store.todos.set(
+            project,
+            list(project).map((e) => (e.id === id ? { ...e, reminderOnly: on, claim: on ? null : e.claim } : e)),
+          );
           changed();
           return true;
         }

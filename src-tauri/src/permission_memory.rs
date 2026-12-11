@@ -772,17 +772,18 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// The AskHuman MCP tools whose calls are self-calls. `whats_next` and `todo_add` are tools that are
 /// not listed any more but that a session may still call, and must not be asked for approval either
-/// (docs/specs/ask-call-shapes.md D13). `todo` is one tool for several actions: only `add` (what
-/// `todo_add` was) is a self-call, the others keep the normal approval flow.
+/// (docs/specs/ask-call-shapes.md D13). `todo` is one tool for several actions: `add` (what
+/// `todo_add` was) and `claim` / `release` (advisory marks the person can undo at any time) are
+/// self-calls; the others keep the normal approval flow.
 fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
     match tool_name {
         "mcp__askhuman__ask" | "mcp__askhuman__whats_next" | "mcp__askhuman__todo_add" => true,
-        "mcp__askhuman__todo" => {
+        "mcp__askhuman__todo" => matches!(
             tool_input
                 .and_then(|input| input.get("action"))
-                .and_then(Value::as_str)
-                == Some("add")
-        }
+                .and_then(Value::as_str),
+            Some("add" | "claim" | "release")
+        ),
         _ => false,
     }
 }
@@ -2325,14 +2326,19 @@ mod tests {
             &codex_home,
             &exe
         ));
-        // The one `todo` tool: only its `add` action is a self-call.
-        assert!(mcp_self_call_at(
-            "mcp__askhuman__todo",
-            &json!({ "action": "add", "text": "x" }),
-            &cwd,
-            &codex_home,
-            &exe
-        ));
+        // The one `todo` tool: only `add` and the advisory `claim` / `release` are self-calls.
+        for action in ["add", "claim", "release"] {
+            assert!(
+                mcp_self_call_at(
+                    "mcp__askhuman__todo",
+                    &json!({ "action": action, "text": "x" }),
+                    &cwd,
+                    &codex_home,
+                    &exe
+                ),
+                "{action}"
+            );
+        }
         for other_action in [
             json!({ "action": "done" }),
             json!({ "action": "update" }),
@@ -2509,13 +2515,18 @@ mod tests {
         assert!(claude_self_call_at(&whats_next, &home, &exe, None));
         let todo_add = claude_input("mcp__askhuman__todo_add", json!({ "text": "x" }), &cwd);
         assert!(claude_self_call_at(&todo_add, &home, &exe, None));
-        // The one `todo` tool: only its `add` action is a self-call.
-        let todo_tool_add = claude_input(
-            "mcp__askhuman__todo",
-            json!({ "action": "add", "text": "x" }),
-            &cwd,
-        );
-        assert!(claude_self_call_at(&todo_tool_add, &home, &exe, None));
+        // The one `todo` tool: only `add` and the advisory `claim` / `release` are self-calls.
+        for action in ["add", "claim", "release"] {
+            let self_call = claude_input(
+                "mcp__askhuman__todo",
+                json!({ "action": action, "text": "x" }),
+                &cwd,
+            );
+            assert!(
+                claude_self_call_at(&self_call, &home, &exe, None),
+                "{action}"
+            );
+        }
         for action in ["list", "get", "update", "done", "help"] {
             let other = claude_input("mcp__askhuman__todo", json!({ "action": action }), &cwd);
             assert!(!claude_self_call_at(&other, &home, &exe, None), "{action}");
