@@ -2761,7 +2761,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 attachments,
             } => {
                 note_requested_ask(state, &session_id, &text);
-                interject_append(state, &session_id, &text, attachments);
+                // A session that waits for background work reads nothing queued; its terminal
+                // reads at once what is typed into it.
+                if !agent_control::append_to_parked(state, &session_id, &text, &attachments) {
+                    interject_append(state, &session_id, &text, attachments);
+                }
             }
             // 撤回待送达。
             ClientMsg::InterjectClear { session_id } => {

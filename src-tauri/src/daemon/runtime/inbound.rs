@@ -356,7 +356,10 @@ pub(super) async fn resolve_msg_target(
         let _ = reply_channel_text(channel_id, config, &text).await;
         return None;
     };
-    if rec.get("kind").and_then(|v| v.as_str()) == Some("grok") {
+    // Grok takes no queued messages; it is messaged in its Rex terminal, when it has one.
+    if rec.get("kind").and_then(|v| v.as_str()) == Some("grok")
+        && !super::agent_control::can_send(state, rec).ok
+    {
         let _ = reply_channel_text(
             channel_id,
             config,
@@ -515,7 +518,10 @@ pub(super) fn deliver_msg(
             lang,
         ));
     }
-    if record["state"] != "working" {
+    // A session that waits for background work reads nothing queued for its next hook; its
+    // terminal reads at once what is typed into it. When that fails, the message is queued.
+    let parked = super::agent_control::parked_in_terminal(state, record);
+    if record["state"] != "working" || parked {
         let kind = record["kind"].as_str().and_then(AgentKind::parse).unwrap();
         let state = state.clone();
         let channel = channel_id.to_string();
@@ -546,6 +552,19 @@ pub(super) fn deliver_msg(
                 },
                 (_, Some("controlUnknown" | "desktopUnknown")) => {
                     super::agent_control::message_unknown(lang)
+                }
+                (_, reason) if parked && super::agent_control::falls_back_to_queue(reason) => {
+                    let n = state
+                        .interject
+                        .append(&sid, &text, Vec::new(), Some(&channel));
+                    state.interject.persist();
+                    broadcast_agents_state(&state);
+                    if n == 0 {
+                        crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").to_string()
+                    } else {
+                        crate::i18n::tr(lang, "autoChannel.msgQueued")
+                            .replace("{n}", &n.to_string())
+                    }
                 }
                 (_, reason) => super::agent_control::message_refusal(
                     reason.unwrap_or("nativeUnavailable"),

@@ -35,7 +35,10 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 
 ## Rex terminal messages
 - A message reaches an Agent's Rex terminal only through `integrations/rex_terminal::deliver`: it presses Enter only after the program in the foreground is the Agent of the registry record (same pid), the Agent's own screen has been read as an idle input box, and the pasted text has been seen in the box exactly. It never retries Enter, and what it cannot confirm it does not type (`NotSent`) or takes back only when the box holds exactly its own text (`Left` otherwise). A draft is put aside with the Agent's own stash and brought back, or the message is refused; a draft is never overwritten.
+- The journal keeps the message `queued` while it is typed, so a turn the person starts meanwhile cancels it (`cancel_unsubmitted`), and moves it to `dispatched` through `ControlStore::dispatch` only right before Enter (`before_enter`). Delivery is proven by the Agent's own `TurnStart` hook (`claim_turn_start`), never by what the screen shows.
 - Each Agent's screen is read by an adapter that is pinned by real captures (`rex_terminal/fixtures/<agent>-<version>/*.vt`, stored `-text -diff`). When an Agent changes its input box, capture again and update the fixture first; a screen the adapter cannot read means "not ready", never a guess. An Agent is enabled only after its screen and a real turn were verified on the real program.
+- A message the terminal never got may be queued for the next hook instead (`falls_back_to_queue`, used for a conversation parked on a background task); one left in the input box or possibly entered is never queued as well. A parked conversation is typed to from the phone, IM `/msg` and the console's append (`append_to_parked`); the Mac's interjection window replaces the whole queue and keeps using it.
+- Only a session that is still running is offered the terminal (`idle`, or `working` while parked): an ended session keeps the process and terminal it had, and nobody is there.
 
 ## Common verification commands
 - Frontend & script lints/tests: `pnpm run typecheck && pnpm test`

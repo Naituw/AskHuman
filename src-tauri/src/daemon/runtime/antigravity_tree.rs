@@ -160,6 +160,10 @@ struct Inner {
     /// (`run_command`, `schedule`, etc.) so `Stop(fullyIdle == false)` never settles while a
     /// background task is still running.
     tasks: HashMap<String, HashMap<String, Instant>>,
+    /// Conversations whose last report was a `Stop` that left work running, and when. Any
+    /// conversation, in a tree or not: it is what the conversation did last that matters, and the
+    /// next thing it does (a turn, a tool, a final `Stop`) ends the pause.
+    paused: HashMap<String, Instant>,
 }
 
 impl Inner {
@@ -462,6 +466,14 @@ impl Trees {
         if seen == Seen::Final {
             inner.tasks.remove(id);
         }
+        match &seen {
+            Seen::Waiting(_) => {
+                inner.paused.insert(id.to_string(), Instant::now());
+            }
+            Seen::Running | Seen::Final => {
+                inner.paused.remove(id);
+            }
+        }
         let child = inner.parent.contains_key(id);
         if !child && !inner.nodes.contains_key(id) {
             return Recorded::default();
@@ -626,7 +638,38 @@ impl Trees {
             tasks.retain(|_, seen| now.duration_since(*seen) < TASK_STALE);
             !tasks.is_empty()
         });
+        inner
+            .paused
+            .retain(|_, at| now.duration_since(*at) < TASK_STALE);
         ended
+    }
+
+    /// Puts a conversation in the state of one that waits for a background command.
+    #[cfg(test)]
+    pub(super) fn park_for_test(&self, id: &str) {
+        let mut inner = self.lock();
+        inner.paused.insert(id.to_string(), Instant::now());
+        inner
+            .tasks
+            .entry(id.to_string())
+            .or_default()
+            .insert(format!("{id}/task-1"), Instant::now());
+    }
+
+    /// Whether the conversation's last `Stop` left only background commands or timers running: its
+    /// turn has not ended, but the model is not working either. It reads nothing that is queued
+    /// for its next hook until one of those is done, while what is typed into its terminal is
+    /// read at once and starts a turn.
+    pub fn parked_on_tasks(&self, id: &str) -> bool {
+        let inner = self.lock();
+        let root = inner.root_of(id);
+        inner
+            .paused
+            .get(&root)
+            .is_some_and(|at| Instant::now().duration_since(*at) < TASK_STALE)
+            && inner.running_tasks(&root)
+            && !inner.running_descendants(&root)
+            && !inner.unread(&root)
     }
 }
 
@@ -1509,6 +1552,50 @@ mod tests {
         // A final Stop clears any tracked tasks for the conversation.
         trees.record(ROOT, Seen::Final);
         assert!(!trees.lock().running_tasks(ROOT));
+    }
+
+    #[test]
+    fn a_conversation_is_parked_while_only_background_tasks_run_after_its_last_stop() {
+        let trees = Trees::default();
+        let task = |trees: &Trees, n: u32| {
+            let mut found = Found::default();
+            found.tasks_started.push((format!("{ROOT}/task-{n}"), None));
+            trees.apply(ROOT, found, 10, false);
+        };
+        // Nothing paused it yet.
+        task(&trees, 1);
+        assert!(!trees.parked_on_tasks(ROOT));
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.parked_on_tasks(ROOT));
+        // Any later report from the conversation means it is working again.
+        trees.record(ROOT, Seen::Running);
+        assert!(!trees.parked_on_tasks(ROOT));
+        // A stop with nothing running is no pause on tasks.
+        let trees = Trees::default();
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(!trees.parked_on_tasks(ROOT));
+        // The final stop clears the tasks with the pause.
+        let trees = Trees::default();
+        task(&trees, 2);
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        trees.record(ROOT, Seen::Final);
+        assert!(!trees.parked_on_tasks(ROOT));
+    }
+
+    #[test]
+    fn a_conversation_waiting_on_a_sub_agent_as_well_is_not_parked_on_tasks() {
+        let trees = Trees::default();
+        trees.link(ROOT, CHILD);
+        trees.record(CHILD, Seen::Running);
+        let mut found = Found::default();
+        found.tasks_started.push((format!("{ROOT}/task-1"), None));
+        trees.apply(ROOT, found, 10, false);
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(!trees.parked_on_tasks(ROOT));
+        // Once the sub-agent is done only the task is left. A sub-agent is parked as its root is.
+        trees.record(CHILD, Seen::Final);
+        assert!(trees.parked_on_tasks(ROOT));
+        assert!(trees.parked_on_tasks(CHILD));
     }
 
     #[test]
