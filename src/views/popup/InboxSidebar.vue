@@ -155,13 +155,15 @@ function chooseFromMenu(act: (row: PageRow) => void) {
           <div v-for="row in group.rows" :key="row.rowKey" class="inbox-entry" :class="{ 'inbox-entry-collapse': motion?.from === row.representativeId && motion.phase !== 'waiting' && !motion.reduced, 'is-group': isFolded(row), 'is-selected': isSelected(row) }" :style="motion?.from === row.representativeId ? { '--completion-row-height': `${motion.rowHeight}px` } : undefined" :data-note-group="isFolded(row) ? row.memberIds.length : undefined" @contextmenu="openMenu($event, row)">
             <button class="inbox-row" :data-inbox-row="row.representativeId" :class="{ selected: isSelected(row), secondary: row.allLater, flash: isFlashed(row) && motion?.from !== row.representativeId, unread: row.unread, 'can-drop': canDrop(row), 'drop-target': dropTarget === row.representativeId, dwelling: dwell?.id === row.representativeId }" :style="dwell?.id === row.representativeId ? { '--dwell-ms': `${dwell.ms}ms` } : undefined" :aria-current="isSelected(row) ? 'true' : undefined" :title="inboxTitle(row.face)" @click="emit('choose', row.representativeId)">
               <UnreadRipple :active="row.unread && !isArriving(row) && !isFlashed(row)" />
-              <span class="inbox-avatar" :class="{ arriving: !isFolded(row) && isArriving(row) }">
-                <BrandBadge
-                  :id="resolveAgentBadgeId(row.face.agentKind)"
-                  size="list"
-                  :title="agentLabel(row.face)"
-                />
-                <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
+              <span class="inbox-avatar-slot" :class="{ 'has-meta': showRowMeta(row) }">
+                <span class="inbox-avatar" :class="{ arriving: !isFolded(row) && isArriving(row) }">
+                  <BrandBadge
+                    :id="resolveAgentBadgeId(row.face.agentKind)"
+                    size="list"
+                    :title="agentLabel(row.face)"
+                  />
+                  <span class="inbox-dot" :class="{ unread: row.unread && !isArriving(row) }" :aria-label="row.unread ? t('popup.inbox.unread') : undefined"></span>
+                </span>
               </span>
               <span class="inbox-row-content">
                 <strong><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host">{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
@@ -294,6 +296,21 @@ function chooseFromMenu(act: (row: PageRow) => void) {
 }
 @keyframes inbox-dwell { from { width: 0; } to { width: calc(100% - 16px); } }
 .inbox-row.flash { animation: inbox-row-arrival 640ms cubic-bezier(.22, 0, .22, 1); }
+/* The avatar and the title are level with each other: both hang from the top of the row beside a second line, and both sit at the
+   middle of it in the small window, where the title is all a row has. Each stands in a column as tall as the row, between two
+   spacers that share the room it leaves free. Moving a share from one spacer to the other is what animates, so the avatar and
+   the title glide to the middle and never jump. None of this changes the size of a row, so the small window's measuring pass
+   does not need it. */
+.inbox-avatar-slot, .inbox-row-content { align-self: stretch; display: flex; flex-direction: column; }
+.inbox-avatar-slot { flex: none; }
+.inbox-avatar-slot::before, .inbox-avatar-slot::after, .inbox-row-content::before, .inbox-row-content::after { content: ""; flex-grow: 0; flex-basis: 0; }
+.inbox-avatar-slot::before, .inbox-row-content::before { transition: flex-grow calc(var(--ms) * .3) var(--inbox-ease); }
+.inbox-avatar-slot::after, .inbox-row-content::after { flex-grow: 1; }
+.inbox-root[data-view="collapsed"] .inbox-avatar-slot::before, .inbox-root[data-view="collapsed"] .inbox-row-content::before { flex-grow: 1; transition-duration: calc(var(--ms) * .5); }
+/* Beside a second line that is going, the room around the avatar is still shrinking, and an avatar that moved at once would
+   dip toward the middle of the taller row and rise again. It waits for most of the line to go. The title needs no wait: the room
+   around it only appears as that line goes. */
+.inbox-root[data-view="collapsed"] .inbox-avatar-slot.has-meta::before { transition-delay: calc(var(--ms) * .3); }
 .inbox-avatar { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; border-radius: 6px; }
 .inbox-avatar .brand-badge { transition: opacity 140ms ease; }
 /* Soft rounded placeholder socket while the incoming Agent logo is still bouncing/flying in. */
@@ -356,8 +373,10 @@ function chooseFromMenu(act: (row: PageRow) => void) {
    measured while the root still reads "expanded", so the measuring pass must not leave this room (it would wrap titles
    that fit in the small window and make the window too tall). */
 .inbox-root[data-view="expanded"]:not([data-measure]) .inbox-row.secondary strong { padding-right: 90px; }
-/* The row's flags sit together at the end of its title; the answer-later box is always the last of them, so it stays put. */
-.row-flags { position: absolute; right: 6px; top: 7px; z-index: 3; display: flex; align-items: center; gap: 2px; }
+/* The row's flags sit together at the end of its title; the answer-later box is always the last of them, so it stays put. They are
+   level with the title's first line, and in the small window with the middle of the row, where the avatar and the title are. */
+.row-flags { position: absolute; right: 6px; top: 7px; z-index: 3; display: flex; align-items: center; gap: 2px; transition: top calc(var(--ms) * .8) var(--inbox-ease); }
+.inbox-root[data-view="collapsed"] .row-flags { top: calc(50% - 11px); }
 .row-flag {
   position: relative; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
   display: grid; place-items: center; background: transparent; color: var(--text-secondary); cursor: pointer; opacity: 0; transition: opacity 120ms ease;
