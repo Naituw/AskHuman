@@ -67,8 +67,8 @@ final class CodexStopHookE2ETests: CodexE2ECase {
 /// codex-cli 0.163.0. What they check, and what they cannot, is in docs/plans/special-replies.md ("真实 Codex 端到端").
 ///
 /// Isolation. Codex gets the real HOME (its login and its hooks are there) but a minimal environment and the throwaway
-/// Mac's resolved target (`ASKHUMAN_RESOLVED_TARGET_V1`: hooks and tools cannot carry a command-line selector, and an
-/// `ASKHUMAN_HOME` would select nothing), and its MCP server is given the same on the command line. Every hook and tool
+/// Mac's resolved target (`ASKHUMAN_RESOLVED_TARGET_V1`: hooks and tools cannot carry a command-line selector), and its
+/// MCP server is given the same on the command line. Every hook and tool
 /// call therefore lands in the throwaway Mac. Each test ends by checking it: the working directory of the run is named uniquely, and that
 /// name has to be found in the throwaway home and nowhere in a real AskHuman home. The Codex config of the user is not
 /// read (`--ignore-user-config`; `--dangerously-bypass-hook-trust` lets the hooks run without the trust records that live
@@ -238,11 +238,8 @@ final class CodexAgentE2ETests: CodexE2ECase {
     /// hooks got there) and in no real AskHuman home; and no real away state may know a session of the run.
     private func assertTheRunStayedInTheThrowawayHome(_ run: Cmd) async throws {
         let marker = workdir.lastPathComponent
-        var realHomes = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".askhuman")]
-        if let custom = ProcessInfo.processInfo.environment["ASKHUMAN_HOME"], !custom.isEmpty {
-            realHomes.append(URL(fileURLWithPath: custom))
-        }
-        realHomes = realHomes.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let realHomes = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".askhuman")]
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
 
         let own = try await AHE2ETests.run("/usr/bin/grep", ["-rl", marker, mac.configDir.path], env: [:], cwd: mac.home, timeout: 60)
         XCTAssertFalse(own.stdout.isEmpty, "nothing of the run reached the throwaway Mac: the hooks did not report to it")

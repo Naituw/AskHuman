@@ -1128,8 +1128,6 @@ mod tests {
         let bin = std::env::var("AH_E2E_BIN").expect("set AH_E2E_BIN to AskHuman binary");
 
         let mut cmd = std::process::Command::new(&bin);
-        // The instance is named on the command line; an ambient ASKHUMAN_HOME never selects one.
-        cmd.env_remove("ASKHUMAN_HOME");
         if real_from == "system" {
             cmd.args(["--instance", "system", "channel", "ios", "export"]);
         } else {

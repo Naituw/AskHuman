@@ -4,11 +4,14 @@ pub mod build;
 pub mod channel_safety;
 pub mod project;
 pub mod relay;
+pub mod retired_env;
 pub mod routing;
 pub mod session;
 pub mod state;
 #[cfg(test)]
 pub mod test_gate;
+#[cfg(test)]
+pub mod testkit;
 pub mod verification;
 pub mod workbench;
 pub mod workspace;

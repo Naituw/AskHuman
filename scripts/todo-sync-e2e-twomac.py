@@ -108,16 +108,16 @@ class Mac:
             env = {**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}
         else:
             # `open` hands the caller's environment to the app, and the helper passes it on to every tick it
-            # spawns: ASKHUMAN_HOME (a Dev Instance) would turn all of them into silent no-ops.
-            cmd, env = ["bash", "-c", script], {k: v for k, v in os.environ.items() if k not in ("ASKHUMAN_HOME", "ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE")}
+            # spawns: a pinned Dev target would turn all of them into silent no-ops.
+            cmd, env = ["bash", "-c", script], {k: v for k, v in os.environ.items() if k not in ("ASKHUMAN_RESOLVED_TARGET_V1", "ASKHUMAN_DEV_TEST_PROFILE")}
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         return p.returncode, p.stdout, p.stderr
 
     def ah(self, *args, cwd=None, timeout=300):
-        """AskHuman as this replica: fake HOME, never a Dev Instance, no keychain."""
+        """AskHuman as this replica: fake HOME, never a Dev Instance, no keychain (the System fixture carries that)."""
         q = shlex.quote
         protected = ["--development-capabilities", "--internal-system-fixture-v2", self.home, "--", *args]
-        script = (f"cd {q(cwd or self.root)} && env -u ASKHUMAN_HOME -u ASKHUMAN_RESOLVED_TARGET_V1 -u ASKHUMAN_DEV_TEST_PROFILE HOME={q(self.home)} ASKHUMAN_NO_KEYCHAIN=1 "
+        script = (f"cd {q(cwd or self.root)} && env -u ASKHUMAN_RESOLVED_TARGET_V1 -u ASKHUMAN_DEV_TEST_PROFILE HOME={q(self.home)} "
                   f"{q(self.root + '/bin/AskHuman')} " + " ".join(q(a) for a in protected))
         rc, out, err = self.run(script, timeout)
         if rc == 0:
@@ -159,7 +159,7 @@ class Mac:
 
     def helper_start(self):
         q = shlex.quote
-        env = [f"HOME={self.home}", f"ASKHUMAN_TODO_SYNC_DIR={self.side}", "ASKHUMAN_NO_KEYCHAIN=1"]
+        env = [f"HOME={self.home}", f"ASKHUMAN_TODO_SYNC_DIR={self.side}"]
         script = (f"mkdir -p {q(self.side)} && open -g -n -a {q(self.app)} " + " ".join(f"--env {q(e)}" for e in env)
                   + f" --stdout {q(self.root + '/helper.out')} --stderr {q(self.root + '/helper.err')}"
                   + f" --args --version --internal-system-fixture-v2 {q(self.home)} run")

@@ -13,8 +13,8 @@
 //
 // The canonical scenario, per run:
 //   * Throwaway $HOME + `--instance isolated --home` -> its own daemon/socket/perf.log/launchd label; never touches
-//     the user's real daemon, and ASKHUMAN_NO_KEYCHAIN keeps it from reading/clobbering the real
-//     OS keychain secrets.
+//     the user's real daemon, and an isolated instance never reads/clobbers the real OS keychain
+//     secrets.
 //   * Local mock IM (scripts/perf-mock-im.mjs) with all four channels enabled (DingTalk/Feishu/
 //     Telegram/Slack) pointed at it via config + ASKHUMAN_{DINGTALK,SLACK}_API_BASE. The mock adds
 //     ~150ms to every connect/send so an "IM blocks the popup" regression shows up in e2e.
@@ -137,21 +137,20 @@ function startCaffeinate() {
 
 /** Command-line prefix that makes every spawned AskHuman an instance of its own (own launchd label,
  *  no writes to the user's login items or agent hook files); overriding HOME alone is not enough to
- *  keep the real daemon out of reach, and ASKHUMAN_HOME never selects an instance. */
+ *  keep the real daemon out of reach, and the sandbox is named on the command line, never in the
+ *  environment. */
 function sandboxArgs(home) {
   return ["--instance", "isolated", "--home", join(home, ".askhuman")];
 }
 
-/** Base env shared by every spawned process: isolated HOME, no keychain, IM base URLs -> mock. */
+/** Base env shared by every spawned process: isolated HOME, IM base URLs -> mock. */
 function childEnv(home, urls) {
   const env = {
     ...process.env,
     HOME: home,
-    ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_DINGTALK_API_BASE: urls.dingtalk,
     ASKHUMAN_SLACK_API_BASE: urls.slack,
   };
-  delete env.ASKHUMAN_HOME;
   return env;
 }
 

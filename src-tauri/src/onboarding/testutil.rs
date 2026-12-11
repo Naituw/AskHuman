@@ -1,7 +1,8 @@
-//! Test helper: run one test body in a child process that has a throwaway `HOME` and
-//! `ASKHUMAN_HOME`, so tests of the wizard's machine-reading code never touch the real home,
-//! Agent configuration, login items or keychain. Same pattern as the Antigravity tests in
-//! `commands.rs`: the parent test re-executes the test binary for exactly itself.
+//! Test helper: run one test body in a child process that has a throwaway `HOME` and a pinned
+//! isolated target (`development::testkit`), so tests of the wizard's machine-reading code never
+//! touch the real home, Agent configuration, login items or keychain. Same pattern as the
+//! Antigravity tests in `commands.rs`: the parent test re-executes the test binary for exactly
+//! itself.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -36,15 +37,18 @@ pub fn run_in_child_with(module_path: &str, name: &str, prepare: impl FnOnce(&st
         .args(["--exact", &format!("{relative}::{name}"), "--nocapture"])
         .env(CHILD_ENV, "1")
         .env("HOME", &home)
-        .env("ASKHUMAN_HOME", &state)
         // Never let a developer's own overrides leak into the child.
         .env_remove("CODEX_HOME")
         .env_remove(crate::development::session::PROFILE_ENV)
         .env_remove(crate::development::workbench::WINDOW_ENV)
-        // A resolved target (if leaked from an older launcher or inherited shell) pins
+        // The child's identity is the throwaway sandbox, set here and nowhere else. A resolved
+        // target leaked from an older launcher or inherited shell would pin
         // `paths::integration_home()` and `paths::config_dir()` to the real account whatever
-        // `HOME` and `ASKHUMAN_HOME` say. Left in, a test that resets "the home" resets the real one.
-        .env_remove(crate::development::routing::TARGET_ENV)
+        // `HOME` says; this one replaces it, so a test that resets "the home" resets the sandbox.
+        .env(
+            crate::development::routing::TARGET_ENV,
+            crate::development::testkit::isolated_target_json(&state),
+        )
         .output()
         .unwrap();
     assert!(
@@ -159,11 +163,16 @@ mod tests {
         if !in_child() {
             return;
         }
-        assert!(
-            std::env::var_os(TARGET_ENV).is_none(),
+        let pinned = crate::development::routing::inherited()
+            .unwrap()
+            .expect("the throwaway child is pinned to its sandbox");
+        assert_eq!(
+            pinned.kind,
+            TargetKind::Isolated,
             "the resolved target leaked into the throwaway child"
         );
         let home = throwaway_home();
+        assert_eq!(pinned.home, home.join("state"));
         assert_eq!(crate::paths::config_dir(), home.join("state"));
     }
 

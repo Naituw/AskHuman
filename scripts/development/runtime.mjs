@@ -58,11 +58,8 @@ export function workerEnvironment(environment = process.env, target) {
     if (/^(ASKHUMAN_|ANTHROPIC_|OPENAI_|XAI_|CLAUDE_|CODEX_|GROK_|CURSOR_|PI_)/i.test(key)
         || ["CLAUDECODE", "TERM_SESSION_ID"].includes(key)) delete result[key];
   }
-  result.ASKHUMAN_NO_KEYCHAIN = "1";
-  if (target) {
-    result[targetEnvironment] = JSON.stringify(target);
-    result.ASKHUMAN_HOME = target.home;
-  }
+  // The resolved target is the only identity a worker carries; it also states the keychain stance.
+  if (target) result[targetEnvironment] = JSON.stringify(target);
   return result;
 }
 

@@ -28,10 +28,10 @@ const home = join(temporary, "home");
 const state = join(temporary, "state");
 mkdirSync(home);
 const environment = { ...process.env, HOME: home };
-// The sandbox is named on the command line; ASKHUMAN_HOME never selects an instance.
+// The sandbox is named on the command line, never in the environment.
 const sandbox = ["--instance", "isolated", "--home", state];
 for (const key of Object.keys(environment)) {
-  if (key.startsWith("ASKHUMAN_DEV_") || key === "ASKHUMAN_RESOLVED_TARGET_V1" || key === "ASKHUMAN_HOME") delete environment[key];
+  if (key.startsWith("ASKHUMAN_DEV_") || key === "ASKHUMAN_RESOLVED_TARGET_V1") delete environment[key];
 }
 const run = (program, argv, options = {}) => {
   const result = spawnSync(program, argv, { env: environment, encoding: "utf8", ...options });

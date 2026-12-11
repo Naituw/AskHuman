@@ -13,7 +13,7 @@ whose reason is `wake` / `unlock` (sleep) or `network` (network), and `lastPullO
 
 Run it detached (`nohup scripts/todo-sync-trigger-check.py sleep &`): the shell that started it may lose its
 connection while the Mac sleeps / the network is down. The report is also written to /tmp/ah-trigger-check.out.
-Run it from outside a Dev Instance worktree (the script strips ASKHUMAN_HOME and runs AskHuman from $HOME).
+Run it from outside a Dev Instance worktree (the script strips a pinned Dev target and runs AskHuman from $HOME).
 """
 import atexit
 import datetime
@@ -91,7 +91,7 @@ def selftest():
 
 
 def ask_human(*args):
-    env = {k: v for k, v in os.environ.items() if k != "ASKHUMAN_HOME"}
+    env = {k: v for k, v in os.environ.items() if k != "ASKHUMAN_RESOLVED_TARGET_V1"}
     exe = shutil.which("AskHuman") or os.path.expanduser("~/.local/bin/AskHuman")
     return subprocess.run([exe, *args], capture_output=True, text=True, env=env, cwd=os.path.expanduser("~"), timeout=60)
 

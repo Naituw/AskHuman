@@ -117,8 +117,8 @@ function startCaffeinate() {
   }
 }
 
-// An instance of its own (launchd label, login items, hook files); HOME alone is not enough, and
-// ASKHUMAN_HOME never selects an instance.
+// An instance of its own (launchd label, login items, hook files, no keychain); HOME alone is not
+// enough, and the sandbox is named on the command line, never in the environment.
 function sandboxArgs(home) {
   return ["--instance", "isolated", "--home", join(home, ".askhuman")];
 }
@@ -127,10 +127,8 @@ function childEnv(home) {
   const env = {
     ...process.env,
     HOME: home,
-    ASKHUMAN_NO_KEYCHAIN: "1",
     ASKHUMAN_ENV_SOURCE_NAME: "Markdown Perf",
   };
-  delete env.ASKHUMAN_HOME;
   return env;
 }
 

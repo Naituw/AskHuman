@@ -19,7 +19,7 @@ const clean = { ...process.env };
 for (const key of Object.keys(clean)) {
   if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete clean[key];
 }
-Object.assign(clean, { ASKHUMAN_NO_KEYCHAIN: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig") });
+Object.assign(clean, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig") });
 fs.writeFileSync(clean.GIT_CONFIG_GLOBAL, "");
 const fixtureFlag = "--internal-system-fixture-v2";
 const ack = "ASKHUMAN_SYSTEM_FIXTURE_V2_ACTIVE";
@@ -114,29 +114,22 @@ try {
   assert.ok(!fs.existsSync(path.join(poison, ".askhuman")));
   console.log("PASS: ordinary and explicit System ignore temporary or empty HOME");
 
-  // ASKHUMAN_HOME never selects an instance: left in a shell it is ignored with a notice, while the same
-  // directory named on the command line is an explicit sandbox.
-  // `--agent-help` stands in for a command that only talks to the human: it runs on the everyday instance.
-  const stale = sync(candidate, ["--agent-help"], { ...clean, ASKHUMAN_HOME: poison });
-  assert.match(stale.stderr, /ignoring ASKHUMAN_HOME=.*never selects an instance/); assert.match(stale.stderr, /--instance isolated --home <dir>/);
-  assert.ok(stale.stderr.includes(`the System (everyday) instance at ${expected}`), stale.stderr);
-  const ignoredTarget = JSON.parse(sync(candidate, ["dev", "target"], { ...clean, ASKHUMAN_HOME: poison }).stdout);
-  assert.equal(ignoredTarget.kind, "system"); assert.equal(ignoredTarget.home, expected);
+  // A retired instance variable is refused before anything resolves a data directory, whatever the command
+  // is and whatever the command line names; the same directory named on the command line is an explicit
+  // sandbox.
+  for (const args of [["dev", "target"], ["--instance", "system", "dev", "target"], ["config", "path"], ["--instance", "isolated", "--home", poison, "dev", "target"], ["hello?"]]) {
+    const refused = sync(candidate, args, { ...clean, ASKHUMAN_HOME: poison }, false);
+    assert.equal(refused.status, 1, args.join(" ")); assert.equal(refused.stdout, "", args.join(" "));
+    assert.match(refused.stderr, /ASKHUMAN_HOME is set, but AskHuman no longer reads it; the command was not run/, args.join(" "));
+    assert.match(refused.stderr, /unset ASKHUMAN_HOME/); assert.match(refused.stderr, /--instance isolated --home <dir>/);
+  }
+  const keychain = sync(candidate, ["dev", "target"], { ...clean, ASKHUMAN_NO_KEYCHAIN: "1" }, false);
+  assert.equal(keychain.status, 1); assert.match(keychain.stderr, /ASKHUMAN_NO_KEYCHAIN is set, but AskHuman no longer reads it/);
+  // An empty value is no value, and help and version output still run so the way out can be read.
+  assert.equal(JSON.parse(sync(candidate, ["dev", "target"], { ...clean, ASKHUMAN_HOME: "" }).stdout).kind, "system");
+  for (const flag of ["--agent-help", "--help", "--version"]) sync(candidate, [flag], { ...clean, ASKHUMAN_HOME: poison });
   const sandbox = JSON.parse(sync(candidate, ["--instance", "isolated", "--home", poison, "dev", "target"]).stdout);
   assert.equal(sandbox.kind, "isolated"); assert.equal(sandbox.home, poison); assert.equal(sandbox.noKeychain, true);
-  const agreeing = JSON.parse(sync(candidate, ["--instance", "isolated", "--home", poison, "dev", "target"], { ...clean, ASKHUMAN_HOME: poison }).stdout);
-  assert.equal(agreeing.home, poison);
-  // A variable naming some other directory loses to the sandbox the command line names.
-  const named = sync(candidate, ["--instance", "isolated", "--home", path.join(root, "other"), "dev", "target"], { ...clean, ASKHUMAN_HOME: poison });
-  assert.match(named.stderr, /ignoring ASKHUMAN_HOME=/); assert.equal(JSON.parse(named.stdout).home, path.join(root, "other"));
-  // A command that changes an instance is stopped by the leftover when the command line names none, so the old
-  // `ASKHUMAN_HOME=<sandbox> AskHuman config set ...` cannot turn into a change of the everyday instance.
-  // `config path` stands in for it: it only prints.
-  const stopped = sync(candidate, ["config", "path"], { ...clean, ASKHUMAN_HOME: poison }, false);
-  assert.notEqual(stopped.status, 0); assert.equal(stopped.stdout, "");
-  assert.match(stopped.stderr, /the command was not run/); assert.match(stopped.stderr, /--instance system/); assert.match(stopped.stderr, /--instance isolated --home/);
-  const namedSystem = sync(candidate, ["--instance", "system", "config", "path"], { ...clean, ASKHUMAN_HOME: poison });
-  assert.match(namedSystem.stderr, /ignoring ASKHUMAN_HOME=/); assert.equal(namedSystem.stdout.trim(), path.join(expected, "config.json"));
   assert.equal(sync(candidate, ["config", "path"]).stdout.trim(), path.join(expected, "config.json"));
   for (const overlapping of [expected, os.userInfo().homedir, path.join(expected, "state")]) {
     const refused = sync(candidate, ["--instance", "isolated", "--home", overlapping, "dev", "target"], clean, false);
@@ -146,7 +139,7 @@ try {
     assert.notEqual(sync(candidate, invalid, clean, false).status, 0, invalid.join(" "));
   }
   assert.ok(!fs.existsSync(path.join(poison, ".askhuman")));
-  console.log("PASS: ASKHUMAN_HOME never selects; an explicit sandbox never overlaps the account's System data");
+  console.log("PASS: a retired instance variable is refused; an explicit sandbox never overlaps the account's System data");
   const oldHelper = sync(candidate, ["todo-sync", "tick", "--reason", "old-helper"], {
     ...clean, HOME: poison, ASKHUMAN_TODO_SYNC_CALLER: "helper",
     ASKHUMAN_TODO_SYNC_DIR: path.join(poison, ".askhuman/state/todo-sync"),
@@ -173,10 +166,10 @@ try {
   fs.symlinkSync(expected, path.join(badAccount, ".askhuman"));
   const rejected = sync(candidate, ["--development-capabilities", fixtureFlag, badAccount, "--", "dev", "target"], clean, false);
   assert.notEqual(rejected.status, 0); assert.match(rejected.stderr, /redirection|conflicts/);
-  // The real account's data named by ASKHUMAN_HOME is ignored too: the fixture entry stays in its private home.
-  const ignoredByFixture = sync(candidate, protectedArgs(fixture, ["dev", "target"]), { ...clean, ASKHUMAN_HOME: expected });
-  assert.match(ignoredByFixture.stderr, /ignoring ASKHUMAN_HOME=/);
-  const fixtureTarget = JSON.parse(ignoredByFixture.stdout); assert.equal(fixtureTarget.home, fixture.data); assert.notEqual(fixtureTarget.home, expected);
+  // The fixture entry refuses a retired variable naming the real account's data too, and stays in its private home.
+  const refusedByFixture = sync(candidate, protectedArgs(fixture, ["dev", "target"]), { ...clean, ASKHUMAN_HOME: expected }, false);
+  assert.equal(refusedByFixture.status, 1); assert.match(refusedByFixture.stderr, /ASKHUMAN_HOME is set, but AskHuman no longer reads it/);
+  const fixtureTarget = JSON.parse(sync(candidate, protectedArgs(fixture, ["dev", "target"])).stdout); assert.equal(fixtureTarget.home, fixture.data); assert.notEqual(fixtureTarget.home, expected);
   // A sandbox named on the command line that is production data, or a link into it, is refused too.
   const deniedSandbox = sync(candidate, protectedArgs(fixture, ["--instance", "isolated", "--home", expected, "dev", "target"]), clean, false);
   assert.notEqual(deniedSandbox.status, 0); assert.match(deniedSandbox.stderr, /conflicts with production/);

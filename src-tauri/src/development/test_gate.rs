@@ -3,7 +3,7 @@
 //! A launcher or shell can leave `ASKHUMAN_RESOLVED_TARGET_V1` in the environment (older
 //! `AskHuman __bg` builds put it into every command they started). A System target that names the
 //! real account pins `paths::integration_home()` and `paths::config_dir()` to it whatever `HOME`
-//! and `ASKHUMAN_HOME` say, so a test that believes it works in a throwaway home reads, rewrites
+//! says, so a test that believes it works in a throwaway home reads, rewrites
 //! and deletes inside the developer's real one. That once emptied a real home and overwrote
 //! `~/.askhuman/config.json`. The check runs when the test binary starts, before any test can reach
 //! a path, and covers the children a test starts from the same binary.

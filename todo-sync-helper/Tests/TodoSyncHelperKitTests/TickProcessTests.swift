@@ -16,7 +16,7 @@ final class TickProcessTests: XCTestCase {
     override func tearDownWithError() throws { try tree?.remove() }
 
     private var environment: [String: String] {
-        ["FIXTURE_TEST_ROOT": tree.root.path, "ASKHUMAN_HOME": "/must-not-propagate",
+        ["FIXTURE_TEST_ROOT": tree.root.path,
          SystemFixture.targetEnvironment: "inherited-context-must-not-reach-probe"]
     }
 
@@ -48,7 +48,7 @@ final class TickProcessTests: XCTestCase {
         fi
         printf '%s\\n' "$ASKHUMAN_RESOLVED_TARGET_V1" > "$FIXTURE_TEST_ROOT/tick-context"
         printf '%s\\n' "$@" > "$FIXTURE_TEST_ROOT/tick-arguments"
-        printf '%s\\n' "$HOME" "$ASKHUMAN_NO_KEYCHAIN" "${ASKHUMAN_HOME-unset}" > "$FIXTURE_TEST_ROOT/tick-environment"
+        printf '%s\\n' "$HOME" > "$FIXTURE_TEST_ROOT/tick-environment"
         printf 'tick\\n' >> "$FIXTURE_TEST_ROOT/tick-count"
         exit \(tickExit)
         """)
@@ -59,7 +59,7 @@ final class TickProcessTests: XCTestCase {
         XCTAssertEqual(run(runner()), 0)
         XCTAssertEqual(try read("probe-context"), "unset\n")
         XCTAssertEqual(try read("tick-arguments"), "todo-sync\ntick\n--reason\nwake\n")
-        XCTAssertEqual(try read("tick-environment"), "\(fixture.accountHome.path)\n1\nunset\n")
+        XCTAssertEqual(try read("tick-environment"), "\(fixture.accountHome.path)\n")
         let raw = try read("tick-context")
         XCTAssertEqual(try SystemFixture.inheritedIdentity([SystemFixture.targetEnvironment: raw]), fixture.identity)
         let target = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
