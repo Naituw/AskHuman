@@ -125,6 +125,15 @@ export function createLocaleController(
     return loc;
   }
 
+  /**
+   * A window of the popup scope that has to show something from the full catalog (a todo's thread, opened beside a
+   * message) widens its scope. A later language switch then loads the full catalog too.
+   */
+  async function widenToFull(lang: UiLanguage | string | undefined): Promise<void> {
+    activeScope = "full";
+    await ensureScope(resolveLocale(lang), "full");
+  }
+
   function preloadLocale(view: string | null | undefined, lang: UiLanguage | string | undefined): void {
     const scope: LocaleScope = isPopupRoute(view) ? "popup" : "full";
     const loc = resolveLocale(lang);
@@ -158,6 +167,7 @@ export function createLocaleController(
     i18n: instance,
     applyLanguage,
     ensureLocaleReady,
+    widenToFull,
     isLocaleReady,
     preloadLocale,
     pendingLocalePromise,
@@ -171,6 +181,7 @@ const controller = createLocaleController();
 export const i18n = controller.i18n;
 export const applyLanguage = controller.applyLanguage;
 export const ensureLocaleReady = controller.ensureLocaleReady;
+export const widenLocaleToFull = controller.widenToFull;
 export const isLocaleReady = controller.isLocaleReady;
 export const preloadLocale = controller.preloadLocale;
 export const pendingLocalePromise = controller.pendingLocalePromise;

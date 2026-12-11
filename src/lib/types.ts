@@ -493,6 +493,27 @@ export interface TodoDoneEntry {
   doneBy?: string | null;
   /** How it left the queue; absent in history recorded before this was kept. */
   doneHow?: "agent" | "dispatched" | "checked" | null;
+  /** What was written on it before it was done, oldest first. */
+  thread?: TodoThreadItem[];
+}
+
+/** How a todo that a message refers to looks right now: what the chip standing for it shows. */
+export type TodoRefState = "pending" | "claimed" | "waiting" | "done" | "gone";
+
+export interface TodoRefStateEntry {
+  id: string;
+  state: TodoRefState;
+  /** The project directory the todo sits under on this Mac; empty when it is not here. */
+  project: string;
+}
+
+/** The todo a reference opens: still pending (the thread panel works on it) or finished (read only). */
+export interface TodoRefDetail {
+  project: string;
+  pending?: TodoEntry | null;
+  done?: TodoDoneEntry | null;
+  /** Characters one note, question or answer on the thread may hold. */
+  threadTextMax: number;
 }
 
 /** 待办窗口项目选择器候选（spec todo-whats-next D9）。 */

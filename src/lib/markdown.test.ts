@@ -101,6 +101,45 @@ describe("renderMarkdown", () => {
   });
 });
 
+describe("references to todos", () => {
+  const id = "a1b2c3d4-0000-4000-8000-000000000001";
+  const link = `[Fix login](askhuman://todo/${id})`;
+
+  it("become chips that name their todo where the host can open one", () => {
+    const html = renderMarkdown(`see ${link} now`, { todoRefs: true });
+    expect(html).toContain(`class="md-todo-ref"`);
+    expect(html).toContain(`data-todo-ref="${id}"`);
+    expect(html).toContain(`href="askhuman://todo/${id}"`);
+    expect(html).toContain(">Fix login</a>");
+  });
+
+  it("stay plain links elsewhere", () => {
+    const html = renderMarkdown(`see ${link} now`);
+    expect(html).not.toContain("md-todo-ref");
+    expect(html).not.toContain("data-todo-ref");
+    expect(html).toContain(">Fix login</a>");
+  });
+
+  it("do not turn other links, or a target that is not a reference, into chips", () => {
+    const html = renderMarkdown(
+      "[docs](https://example.com) [odd](askhuman://todo/a/b) [other](askhuman://other/abc)",
+      { todoRefs: true },
+    );
+    expect(html).not.toContain("md-todo-ref");
+  });
+
+  it("do not make a chip of code or an image", () => {
+    expect(renderMarkdown(`\`${link}\``, { todoRefs: true })).not.toContain("data-todo-ref");
+    expect(renderMarkdown(`!${link}`, { todoRefs: true })).not.toContain("data-todo-ref");
+  });
+
+  it("keep the label the author wrote as the only visible text", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderMarkdown(`before ${link} after`, { todoRefs: true });
+    expect(host.textContent?.trim()).toBe("before Fix login after");
+  });
+});
+
 describe("handleCodeCopyClick", () => {
   function renderIntoDom(markdown: string): HTMLElement {
     const host = document.createElement("div");

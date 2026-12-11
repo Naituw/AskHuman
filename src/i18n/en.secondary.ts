@@ -1576,6 +1576,7 @@ export default {
       answerNote: "Add a few words (optional)",
       answerPlaceholder: "Write your answer…",
       answeredBy: "{who} answered",
+      unanswered: "No answer",
       removeItem: "Delete from the thread",
       composerPlaceholder: "Write a note on this todo…",
       send: "Send",

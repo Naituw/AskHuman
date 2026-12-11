@@ -21,6 +21,7 @@ import InlineBlockMermaidPreview from "./InlineBlockMermaidPreview.vue";
 import InlineBlockTable from "./InlineBlockTable.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
 import AttachmentMarkdownContent from "../../components/AttachmentMarkdownContent.vue";
+import TodoRefPanel from "./TodoRefPanel.vue";
 import HtmlAnnotationSurface from "../../components/HtmlAnnotationSurface.vue";
 import FindBar from "./FindBar.vue";
 import type { FindBarState } from "./useFindSession";
@@ -33,7 +34,7 @@ const { t } = useI18n();
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
   popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, remote, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
-  activeBlock, blockMode, isInlineBlockPreview, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
+  activeBlock, blockMode, isInlineBlockPreview, activeTodoId, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
   attachmentAnnotations } = useAttachmentPanelContext();
 const isRemoteAttachment = computed(() => !!remote?.value);
 const nativeBody = ref<HTMLElement | null>(null);
@@ -82,6 +83,8 @@ const canToggle = computed(
 );
 const raw = computed(() => !!(canToggle.value && currentReadingState.value?.raw));
 const reason = computed(() => nativeFailed.value ? "unsupported" : imageFailed.value ? "imageFailed" : previewContent.value?.kind === "unavailable" ? previewContent.value.reason : null);
+// A todo beside the message has no text for the attachment find to search: it answers "unsupported" instead of waiting.
+const findFailed = computed(() => activeTodoId.value !== null ? "unsupported" : reason.value);
 let restoreVersion = 0;
 function saveScroll(state = currentReadingState.value) {
   if (!body.value || !state) return;
@@ -102,7 +105,7 @@ const { adapter, diffQuery, diffCaseSensitive, diffCurrent } = useAttachmentFind
   requestId: ownerId, index: previewIndex, content: previewContent,
   loading: previewLoading, raw: computed(() => isInlineBlockPreview.value ? blockMode.value : raw.value), active: popupActive,
   enabled: computed(() => findActive.value && findScope.value === "attachment"),
-  body, nativeBody, failed: reason, restoreScroll, syncNative: syncNativePreview, setTop: value => { top.value = value; },
+  body, nativeBody, failed: findFailed, restoreScroll, syncNative: syncNativePreview, setTop: value => { top.value = value; },
   html: computed<HtmlFindHandle | null>(() => htmlSurfaceRef.value),
 });
 const unregisterAttachmentFind = registerAttachmentFind(adapter);
@@ -733,7 +736,21 @@ function markdownContextMenu(event: MouseEvent) {
 }
 </script>
 <template>
-  <aside class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
+  <!-- A todo the text refers to: its own body; none of the file controls apply. -->
+  <aside v-if="activeTodoId" class="attachment-preview todo-ref-view" :aria-label="t('popup.todoRef.title')">
+    <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
+      <span class="attachment-preview-title" data-tauri-drag-region>
+        <button v-if="canGoBack" type="button" class="attachment-preview-back" :title="t('popup.preview.back')" :aria-label="t('popup.preview.back')" @click="goBack()">‹ {{ t('popup.preview.back') }}</button>
+        <span class="attachment-preview-name" data-tauri-drag-region>{{ t('popup.todoRef.title') }}</span>
+      </span>
+      <div class="attachment-preview-actions" data-tauri-drag-region>
+        <button type="button" :aria-label="t('popup.preview.close')" @click="stopPreview()">×</button>
+      </div>
+    </header>
+    <FindBar v-if="find && findActive && findScope === 'attachment'" :find="find" :preview-open="true" />
+    <TodoRefPanel :id="activeTodoId" :key="previewKey" :submit-with-bare-enter="submitWithBareEnter" />
+  </aside>
+  <aside v-else class="attachment-preview" :aria-label="t('popup.preview.title')" @keydown="onPanelKeydown">
     <!-- Explicit regions preserve the pointer behavior of controls and preview content. -->
     <header class="attachment-preview-toolbar" data-find-skip data-tauri-drag-region>
       <span class="attachment-preview-title" data-tauri-drag-region>

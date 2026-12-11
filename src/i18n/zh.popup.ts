@@ -88,6 +88,14 @@ export default {
     imageUnavailable: "图片无法显示",
     imageTooLarge: "图片过大，无法在这里显示",
     imageOpenOriginal: "打开原图",
+    // 文本里指向待办的链接所指待办的状态（docs/message-elements.json，`todo-ref`）。
+    todoRef: {
+      pending: "待办",
+      claimed: "待办 · 进行中",
+      waiting: "待办 · 等你回复",
+      done: "待办 · 已完成",
+      gone: "找不到这条待办",
+    },
     mermaid: {
       diagram: "Mermaid 图表",
       rendering: "正在渲染图表…",
@@ -237,6 +245,13 @@ export default {
       copyMessage: "复制 Message",
       viewSource: "查看源码",
       viewRendered: "Markdown 预览",
+    },
+    todoRef: {
+      title: "待办",
+      openInTodos: "在待办窗口打开",
+      goneHint: "它可能已被删除，或还没有同步到这台 Mac。",
+      done: "{when}完成",
+      doneBy: "{when} · {who}",
     },
     preview: { openBrowser: "浏览器打开", openOriginal: "打开原文件", browserFailed: "无法在默认浏览器中打开渲染预览，请重试或打开原文件。", multipleImages: "包含 {n} 张图像。请打开原文件查看全部图像。", system: "系统预览", title: "附件预览", open: "打开", close: "关闭预览", resize: "调整预览区域",
       raw: "查看原文", rendered: "查看预览", back: "返回", more: "更多操作", fit: "适应", zoomIn: "放大", zoomOut: "缩小",

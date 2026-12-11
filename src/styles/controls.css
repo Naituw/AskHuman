@@ -384,6 +384,41 @@
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+/* A reference to a todo (element `todo-ref`, docs/message-elements.json) reads as a chip: a pin before the label and,
+   once the todo is known, its state after it. Both are drawn here and are not part of the text, so copying or
+   finding in the message sees the label alone. */
+.markdown-body a.md-todo-ref {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.markdown-body a.md-todo-ref::before {
+  content: "\1F4CC";
+  margin-right: 3px;
+  font-size: 0.85em;
+}
+.markdown-body a.md-todo-ref[data-todo-state]::after {
+  margin-left: 4px;
+  font-size: 0.85em;
+}
+.markdown-body a.md-todo-ref[data-todo-state="claimed"]::after {
+  content: "\25B8";
+  color: var(--accent);
+}
+.markdown-body a.md-todo-ref[data-todo-state="waiting"]::after {
+  content: "\25CF";
+  color: var(--accent);
+}
+.markdown-body a.md-todo-ref[data-todo-state="done"]::after {
+  content: "\2713";
+  color: var(--text-secondary);
+}
+.markdown-body a.md-todo-ref[data-todo-state="gone"] {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
 .markdown-body img.is-active {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

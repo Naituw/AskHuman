@@ -15,6 +15,7 @@ import { applyLanguage } from "../i18n";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
 import TodoAttachmentList from "./todos/TodoAttachmentList.vue";
 import TodoThreadPanel from "./todos/TodoThreadPanel.vue";
+import { absoluteTimeLabel, relativeTimeLabel } from "../lib/relativeTime";
 import SyncFooter from "./todos/SyncFooter.vue";
 import TodosSidebar from "./todos/TodosSidebar.vue";
 import { useSyncStatus } from "./todos/useSyncStatus";
@@ -1286,41 +1287,11 @@ async function commitComplete(id: string): Promise<void> {
 const timeTipId = ref<string | null>(null);
 
 function absoluteTime(ms: number): string {
-  return ms ? new Date(ms).toLocaleString() : "";
+  return absoluteTimeLabel(ms);
 }
 
 function relativeTime(ms: number): string {
-  if (!ms) return "";
-  const now = Date.now();
-  const diff = Math.max(0, now - ms);
-  const sec = Math.floor(diff / 1000);
-  if (sec < 5) return t("todosWin.time.justNow");
-  if (sec < 60) return t("todosWin.time.secondsAgo", { n: sec });
-  const min = Math.floor(sec / 60);
-  if (min < 60) return t("todosWin.time.minutesAgo", { n: min });
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return t("todosWin.time.hoursAgo", { n: hr });
-  const d = new Date(ms);
-  const yd = new Date(now - 86400000);
-  if (
-    d.getFullYear() === yd.getFullYear() &&
-    d.getMonth() === yd.getMonth() &&
-    d.getDate() === yd.getDate()
-  ) {
-    return t("todosWin.time.yesterday");
-  }
-  const day = Math.floor(hr / 24);
-  if (day < 7) return t("todosWin.time.daysAgo", { n: day });
-  try {
-    return new Intl.DateTimeFormat(locale.value, {
-      month: "numeric",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(d);
-  } catch {
-    return d.toLocaleString();
-  }
+  return relativeTimeLabel(ms, t, locale.value);
 }
 
 // ===== 执行历史（执行出队 + GUI 勾选完成；可一键恢复回队列末尾）=====

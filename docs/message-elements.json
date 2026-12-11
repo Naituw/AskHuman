@@ -101,8 +101,8 @@
       "family": "reference",
       "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is.",
       "desktop": {
-        "status": "planned",
-        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. A click opens the todo, with its thread, in the panel beside the message."
+        "status": "shipped",
+        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. A click opens the todo, its attachments and its thread in the panel beside the message, where the person can write on the thread; a finished todo is shown read only. A popup that another Mac asked for shows a plain link."
       },
       "phone": {
         "status": "shipped",
@@ -116,11 +116,16 @@
       "sidecar": "none today (the Mac resolves the id itself); the refs sidecar comes with the phone chip",
       "capability": "message_refs (planned, for the phone)",
       "legacy": "Plain text with the label readable.",
-      "security": "Opens a read-only view; never handed to the system to open. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
+      "security": "Opens in the app only and is never handed to the system to open. The person may write on the thread of an open todo; a finished one is read only. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
       "specs": [],
       "fixtures": ["ios/Fixtures/wire-v1/todo_refs.json"],
       "implementations": [
         "src-tauri/src/todo_refs.rs",
+        "src/lib/todoRefs.ts",
+        "src/lib/todoRefStates.ts",
+        "src/lib/markdown.ts",
+        "src/components/MarkdownContent.vue",
+        "src/views/popup/TodoRefPanel.vue",
         "src-tauri/src/channels/conversation.rs",
         "src-tauri/src/ios/views.rs",
         "src-tauri/src/ios/history_view.rs"

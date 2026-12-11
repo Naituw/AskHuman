@@ -104,6 +104,7 @@ import { noteAcknowledgement } from "./noteAcknowledgement";
 import { discardedSelections, type DiscardSummary } from "./mixedPageCancel";
 import { memberFindPrefix, noteMemberOf, type PageMemberLink, type SendIntent, type SubmitResult } from "./pageMemberLink";
 import { noteCardTime, noteExcerpt } from "./noteCardText";
+import { todoPanelOwnsKey } from "./todoPanelKeys";
 import {
   canComposerDock,
   composerHomeVisibleRatio,
@@ -2987,6 +2988,8 @@ export function usePopupCore(scope?: PopupScope) {
       }
       return;
     }
+    // Keys typed into the box of a todo's thread beside the message are that box's: its Enter sends the note, not the answer.
+    if (todoPanelOwnsKey(e)) return;
     // The todo list's keys (⌘T = add a todo; Enter / Esc typed into the add row) go before find and every business
     // shortcut — an Enter meant for the add row must never send an answer or approve a permission card.
     // The quick-reply menu (⌘K) is modal and goes before it: while it is open ⌘T must not reach past it.
