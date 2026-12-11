@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use std::ffi::OsString;
 
-const USAGE: &str = "Usage: AskHuman cursor [-- <Cursor arguments>]\n       AskHuman cursor shortcut <name>\n\nLaunch the macOS Cursor CLI with experimental session protection.\nThe shortcut is written to ~/.local/bin and forwards all arguments.";
+const USAGE: &str = "Usage: AskHuman cursor [-- <Cursor arguments>]\n       AskHuman cursor shortcut <name>\n\nLaunch the macOS Cursor CLI with experimental session protection.\nThe protection patches the Node-based CLI; where cursor-agent is the Grok Build TUI (Cursor 3.33+), it starts as it is.\nThe shortcut is written to ~/.local/bin and forwards all arguments.";
 
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     if matches!(
@@ -24,7 +24,7 @@ mod macos {
     use sha2::{Digest, Sha256};
     use std::{
         env, fs,
-        io::{self, IsTerminal, Write},
+        io::{self, IsTerminal, Read, Write},
         os::unix::{
             fs::{DirBuilderExt, MetadataExt, PermissionsExt},
             process::CommandExt,
@@ -66,11 +66,44 @@ mod macos {
         };
         let mut command = Command::new(&executable);
         command.args(&args).env_remove(BOOT_ENV);
+        let kind = launcher(&executable);
+        if matches!(kind, Ok(Launcher::Native)) {
+            // `executable` is the versioned file the `cursor-agent` link points to. Run it under
+            // the name of the link, as the shell would, so the program and whatever recognises
+            // it by name see `cursor-agent` and not the version file.
+            command.arg0("cursor-agent");
+        }
         if io::stdin().is_terminal() && io::stdout().is_terminal() && interactive(&args) {
-            protect(&mut command, &executable)
-                .context("Cursor CLI Max resume protection stopped Cursor")?;
+            match kind.context("could not inspect cursor-agent")? {
+                Launcher::Script => protect(&mut command, &executable)
+                    .context("Cursor CLI Max resume protection stopped Cursor")?,
+                Launcher::Native => eprintln!(
+                    "AskHuman cursor: cursor-agent is the Grok Build TUI here (Cursor 3.33+), \
+                     which the session protection does not patch. Starting it as it is."
+                ),
+            }
         }
         Err(command.exec()).context("could not start cursor-agent")
+    }
+
+    /// What `cursor-agent` resolves to, as far as the Node preload is concerned.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Launcher {
+        /// A script: the entry point of a CLI that may be the Node one. [`protect`] decides whether
+        /// it is the supported one, and refuses to start Cursor when it is not.
+        Script,
+        /// A native program, which has no Node entry point for the preload to patch.
+        Native,
+    }
+
+    fn launcher(executable: &Path) -> Result<Launcher> {
+        let mut head = Vec::with_capacity(2);
+        fs::File::open(executable)?.take(2).read_to_end(&mut head)?;
+        Ok(if head == b"#!" {
+            Launcher::Script
+        } else {
+            Launcher::Native
+        })
     }
 
     fn interactive(args: &[OsString]) -> bool {
@@ -292,6 +325,47 @@ mod macos {
             assert!(install_shortcut("cursor2", root.path(), &executable, None).is_err());
             assert!(install_shortcut("../cursor2", root.path(), &executable, None).is_err());
             assert!(install_shortcut("Cursor-Agent", root.path(), &executable, None).is_err());
+        }
+
+        #[test]
+        fn only_scripts_are_candidates_for_the_node_preload() {
+            let root = tempfile::tempdir().unwrap();
+            let script = root.path().join("cursor-agent");
+            publish(&script, b"#!/usr/bin/env bash\nexec node index.js\n", 0o700).unwrap();
+            // The Mach-O header of the Grok Build TUI that Cursor 3.33+ links `cursor-agent` to.
+            let native = root.path().join("agent-host-2.0.15-macos-aarch64");
+            publish(
+                &native,
+                &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01],
+                0o700,
+            )
+            .unwrap();
+            let empty = root.path().join("empty");
+            publish(&empty, b"", 0o700).unwrap();
+            assert_eq!(launcher(&script).unwrap(), Launcher::Script);
+            assert_eq!(launcher(&native).unwrap(), Launcher::Native);
+            assert_eq!(launcher(&empty).unwrap(), Launcher::Native);
+            assert!(launcher(&root.path().join("missing")).is_err());
+        }
+
+        #[test]
+        fn a_script_that_is_not_the_supported_entry_point_still_stops_cursor() {
+            let root = tempfile::tempdir().unwrap();
+            let package = root.path().join("versions").join("2026.12.01-abc");
+            fs::create_dir_all(&package).unwrap();
+            let script = package.join("cursor-agent");
+            publish(
+                &script,
+                b"#!/usr/bin/env bash\nexec other-launcher \"$@\"\n",
+                0o700,
+            )
+            .unwrap();
+            assert_eq!(launcher(&script).unwrap(), Launcher::Script);
+            let mut command = Command::new(&script);
+            let error = protect(&mut command, &script).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("supported bundled Node entry point"));
         }
 
         #[test]
