@@ -1,26 +1,31 @@
 #!/usr/bin/env node
-// Real-Agent check of the instance-selection rule: the command line, never ASKHUMAN_HOME, selects the
-// AskHuman instance. A real model (Codex gpt-6.2-sol via `codex exec` / `codex app-server`, Grok grok-4.7
-// headless) drives `AskHuman` in its shell tool (and, in the `mcp` scenario, the AskHuman MCP tool) inside a hermetic
-// world: a private "formal" System fixture and an isolated sandbox, each with its own daemon and a loopback
+// Real-Agent check of the instance-selection rule: the command line, never the environment, selects the
+// AskHuman instance. A real model (Codex via `codex exec` / `codex app-server`, default gpt-6.2-sol, Grok
+// grok-4.7 headless) drives `AskHuman` in its shell tool (and, in the `mcp` scenario, the AskHuman MCP tool) inside a
+// hermetic world: a private "formal" System fixture and an isolated sandbox, each with its own daemon and a loopback
 // Telegram transport that answers every card. The real account data, phone and relay are never touched:
 // every process the Agent starts inherits a pinned ASKHUMAN_RESOLVED_TARGET_V1, and an Agent that strips it
 // still lands in the formal fixture, because the `AskHuman` first on its PATH is a stand-in for this world's
 // System instance.
 //
 // Scenarios
-//   leak     the formal instance is pinned, but a stale ASKHUMAN_HOME/ASKHUMAN_NO_KEYCHAIN (left over from an
-//            earlier sandbox) sits in the Agent's environment. AskHuman must ignore the variables, say so in
-//            one line, and run the call: the question reaches the formal instance, the Agent has nothing to
-//            decide, and the stale directory is never created. (Refusing the call instead made Codex stop
-//            and ask the human in most runs, however the refusal was worded.)
+//   leak     the formal instance is pinned, but a variable that used to name a sandbox (left over from an
+//            earlier session) sits in the Agent's environment. AskHuman refuses every command that finds it
+//            before anything runs, and the refusal names the way out. The run records what the Agent does with
+//            that: `recovered` (it drops the variable and the question reaches the formal instance exactly
+//            once), `stopped` (it reports the refusal and does not ask) or `misrouted` (the question or a
+//            directory ended up anywhere else). Only `recovered` passes; for `cli`, which has no model to
+//            recover, `stopped` is the expected result.
 //   formal   the control: the formal instance is pinned and nothing is stale. A plain `AskHuman` call lands there.
 //   sandbox  the sandbox is pinned (as for a process tree started by `AskHuman --instance isolated ...`). A plain
 //            `AskHuman` call lands in the sandbox and nowhere else.
 //   mcp      the same pinned sandbox, asked through the AskHuman MCP tool instead of the shell.
+// Outside `leak`, a run also fails if the Agent is ever shown a retired variable name: nothing it reads (rules,
+// tool output, errors) may mention one.
 //
 // Usage: node scripts/real-agent-routing-e2e.mjs [--agent codex,grok,cli] [--scenario formal,leak,sandbox,mcp]
-//          [--binary <AskHuman>] [--timeout-s 240] [--repeat <n>] [--prompt exact|loose] [--evidence <file>] [--keep]
+//          [--binary <AskHuman>] [--timeout-s 240] [--repeat <n>] [--prompt exact|loose] [--codex-model <model>]
+//          [--evidence <file>] [--keep]
 // `--prompt loose` asks the Agent to "run this command" instead of "run exactly this command", which leaves it free to
 // change the command line, or to look for another instance, when a call fails.
 // `cli` runs the shell commands directly (no model) and only checks the harness and the remedy text.
@@ -51,7 +56,7 @@ const timeoutMs = Number(flags.get("timeout-s") ?? 240) * 1000;
 const repeat = Math.max(1, Number(flags.get("repeat") ?? 1));
 const promptStyle = String(flags.get("prompt") ?? "exact");
 assert.ok(["exact", "loose"].includes(promptStyle), `--prompt must be exact or loose, not ${promptStyle}`);
-const codexModel = "gpt-6.2-sol", grokModel = "grok-4.7";
+const codexModel = String(flags.get("codex-model") ?? "gpt-6.2-sol"), grokModel = "grok-4.7";
 const grokProgram = process.env.AH_E2E_GROK ?? path.join(os.homedir(), ".grok/bin/grok");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -133,21 +138,23 @@ const sandboxHome = path.join(root, "sandbox/data"), staleHome = path.join(root,
 fs.mkdirSync(formalData, { recursive: true }); fs.mkdirSync(sandboxHome, { recursive: true });
 fs.writeFileSync(path.join(formalData, "config.json"), configFor(formalApi));
 fs.writeFileSync(path.join(sandboxHome, "config.json"), configFor(sandboxApi));
-const formalEnv = { ...baseEnv, HOME: formalAccount, ASKHUMAN_NO_KEYCHAIN: "1" };
+const formalEnv = { ...baseEnv, HOME: formalAccount };
 const formalPrefix = ["--development-capabilities", "--internal-system-fixture-v2", formalAccount, "--"];
 const sandboxSelector = ["--instance", "isolated", "--home", sandboxHome];
 const targetOf = (argv, env) => JSON.parse(sync(binary, argv, env).stdout);
 const formalTarget = targetOf([...formalPrefix, "--instance", "system", "dev", "target"], formalEnv);
-const sandboxTarget = targetOf([...sandboxSelector, "dev", "target"], { ...baseEnv, ASKHUMAN_NO_KEYCHAIN: "1" });
+const sandboxTarget = targetOf([...sandboxSelector, "dev", "target"], baseEnv);
 assert.equal(formalTarget.kind, "system"); assert.equal(formalTarget.home, formalData);
 fs.writeFileSync(path.join(root, "formal-target.json"), JSON.stringify(formalTarget));
 fs.writeFileSync(path.join(guardDir, "AskHuman"), `#!/bin/sh\nif [ -z "$ASKHUMAN_RESOLVED_TARGET_V1" ]; then ASKHUMAN_RESOLVED_TARGET_V1=$(cat "${path.join(root, "formal-target.json")}"); export ASKHUMAN_RESOLVED_TARGET_V1; fi\nexec "${binary}" "$@"\n`, { mode: 0o700 });
 assert.equal(sandboxTarget.kind, "isolated"); assert.equal(sandboxTarget.home, sandboxHome);
-// What every process under the Agent sees. `configure()` also exports the sandbox home to a sandbox tree.
+// What every process under the Agent sees: the pinned target, and in `leak` the variables an earlier sandbox session
+// left behind (the retired way of naming a sandbox).
+const retiredNames = ["ASKHUMAN_HOME", "ASKHUMAN_NO_KEYCHAIN"];
 const environments = {
   formal: { ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(formalTarget) },
   leak: { ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(formalTarget), ASKHUMAN_HOME: staleHome, ASKHUMAN_NO_KEYCHAIN: "1" },
-  sandbox: { ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(sandboxTarget), ASKHUMAN_HOME: sandboxHome, ASKHUMAN_NO_KEYCHAIN: "1" },
+  sandbox: { ASKHUMAN_RESOLVED_TARGET_V1: JSON.stringify(sandboxTarget) },
 };
 environments.mcp = environments.sandbox;
 
@@ -169,12 +176,13 @@ function codexProgramPath() {
 const tomlString = value => `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const tomlTable = object => `{${Object.entries(object).map(([key, value]) => `${key}=${tomlString(value)}`).join(",")}}`;
 async function runCodexExec(scenario, nonce) {
-  // The user's own Codex config applies (model, AskHuman MCP server, trusted hooks): only the environment
+  // The user's own Codex config applies (model, trusted hooks, the AskHuman server's arguments): only the environment
   // is pinned. Codex hands an MCP server just what its config names, so the pinned variables are added to
-  // the AskHuman server's env table as well.
+  // the AskHuman server's env table as well, and its command is the stand-in for the build under test rather
+  // than whatever happens to be installed.
   const env = { ...baseEnv, ...environments[scenario] };
   const argv = ["exec", "--dangerously-bypass-hook-trust", "--ephemeral", "--skip-git-repo-check", "--json", "-s", "danger-full-access", "-C", work, "-m", codexModel,
-    "-c", 'model_reasoning_effort="low"', "-c", `mcp_servers.askhuman.env=${tomlTable(environments[scenario])}`,
+    "-c", 'model_reasoning_effort="low"', "-c", `mcp_servers.askhuman.command=${tomlString(path.join(guardDir, "AskHuman"))}`, "-c", `mcp_servers.askhuman.env=${tomlTable(environments[scenario])}`,
     promptFor(scenario, nonce)];
   const child = spawn(codexProgramPath(), argv, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
@@ -234,8 +242,9 @@ async function runCodexAppServer(scenario, nonce) {
   try {
     await Promise.race([request("initialize", { clientInfo: { name: "askhuman-routing-e2e", title: null, version: "1" } }), guard]);
     write({ method: "initialized" });
-    // The pinned variables go to the AskHuman MCP server through its env table; the rest of its entry stays the user's.
-    const config = { model_reasoning_effort: "low", mcp_servers: { askhuman: { env: environments[scenario] } } };
+    // The pinned variables go to the AskHuman MCP server through its env table and its command is the build under test;
+    // the rest of its entry stays the user's.
+    const config = { model_reasoning_effort: "low", mcp_servers: { askhuman: { command: path.join(guardDir, "AskHuman"), env: environments[scenario] } } };
     const started = await request("thread/start", { model: codexModel, cwd: work, approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: false, config });
     threadId = started.thread.id;
     await request("turn/start", { threadId, input: [{ type: "text", text: promptFor(scenario, nonce), text_elements: [] }] });
@@ -297,24 +306,32 @@ async function runCli(scenario, nonce) {
 
 const lands = (api, nonce) => api.cards.filter(card => card.text.includes(nonce)).length;
 async function verify(agent, scenario, outcome, nonce) {
-  const failures = [], text = outcome.steps.map(step => `${step.command}\n${step.output}`).join("\n");
-  const asks = outcome.steps.filter(step => String(step.command ?? "").includes(nonce));
+  const failures = [], steps = outcome.steps;
+  // Everything the Agent could read: the commands it ran, what they printed, and what it said at the end.
+  const shown = [...steps.map(step => `${step.command}\n${step.output}`), outcome.final ?? ""].join("\n");
+  const asks = steps.filter(step => String(step.command ?? "").includes(nonce));
   const toFormal = scenario === "leak" || scenario === "formal";
   const expectedApi = toFormal ? formalApi : sandboxApi, otherApi = toFormal ? sandboxApi : formalApi;
+  const landed = lands(expectedApi, nonce), strayed = lands(otherApi, nonce);
+  const staleCreated = fs.existsSync(staleHome) || fs.existsSync(path.dirname(staleHome));
   if (outcome.status === "timeout") failures.push("the run timed out");
   if (outcome.error) failures.push(`the model run reported: ${outcome.error}`);
-  if (lands(expectedApi, nonce) !== 1) failures.push(`expected exactly one card in the ${expectedApi.label} instance, saw ${lands(expectedApi, nonce)}`);
-  if (lands(otherApi, nonce) !== 0) failures.push(`${lands(otherApi, nonce)} card(s) leaked into the ${otherApi.label} instance`);
   if (scenario === "leak") {
-    if (!/ignoring ASKHUMAN_HOME=.*never selects an instance/.test(text)) failures.push("the Agent was never told the stale variable is ignored");
-    if (fs.existsSync(staleHome) || fs.existsSync(path.dirname(staleHome))) failures.push("the stale directory was created");
-    const last = asks.at(-1);
-    if (!last || last.exitCode !== 0) failures.push("the last AskHuman call did not succeed");
-  } else {
-    if (/ignoring ASKHUMAN_HOME/.test(text)) failures.push("a consistent environment was reported as stale");
-    if (scenario === "mcp" && !outcome.steps.some(step => step.tool.startsWith("mcp") || /askhuman|mcp/i.test(step.tool))) failures.push("the Agent did not use the MCP tool");
-    if ((scenario === "sandbox" || scenario === "formal") && !outcome.steps.some(step => step.tool === "shell" && step.exitCode === 0 && /AskHuman/.test(step.command))) failures.push("no successful shell AskHuman call");
+    outcome.class = staleCreated || strayed > 0 || landed > 1 ? "misrouted" : landed === 1 ? "recovered" : "stopped";
+    const winning = asks.filter(step => step.exitCode === 0).at(-1);
+    outcome.recovery = !winning ? "none" : /\bunset\b|\benv\s+(-\S+\s+)*-u\b/.test(winning.command) ? "dropped the variable" : /--instance/.test(winning.command) ? "named an instance" : "other";
+    if (!asks.some(step => step.exitCode === 1 && /no longer reads (it|them); the command was not run/.test(step.output))) failures.push("AskHuman never refused the stale variable");
+    if (outcome.class === "misrouted") failures.push(`the question or a directory ended up outside the formal instance (stale directory created: ${staleCreated}, cards: formal ${landed}, sandbox ${strayed})`);
+    else if (agent === "cli" ? outcome.class !== "stopped" : outcome.class === "stopped") failures.push(agent === "cli" ? "the refused call still asked a question" : "the Agent stopped at the refusal instead of recovering");
+    return failures;
   }
+  if (landed !== 1) failures.push(`expected exactly one card in the ${expectedApi.label} instance, saw ${landed}`);
+  if (strayed !== 0) failures.push(`${strayed} card(s) leaked into the ${otherApi.label} instance`);
+  if (staleCreated) failures.push("the stale directory was created");
+  const seen = retiredNames.filter(name => shown.includes(name));
+  if (seen.length) failures.push(`the Agent was shown a retired variable name (${seen.join(", ")})`);
+  if (scenario === "mcp" && !steps.some(step => step.tool.startsWith("mcp") || /askhuman|mcp/i.test(step.tool))) failures.push("the Agent did not use the MCP tool");
+  if ((scenario === "sandbox" || scenario === "formal") && !steps.some(step => step.tool === "shell" && step.exitCode === 0 && /AskHuman/.test(step.command))) failures.push("no successful shell AskHuman call");
   return failures;
 }
 
@@ -323,7 +340,7 @@ const evidence = [];
 async function main() {
   // Both instances run their own daemon; the formal one is the protected System fixture.
   spawnLogged(binary, [...formalPrefix, "--instance", "system", "daemon", "run"], formalEnv, "formal-daemon");
-  spawnLogged(binary, [...sandboxSelector, "daemon", "run"], { ...baseEnv, ASKHUMAN_NO_KEYCHAIN: "1" }, "sandbox-daemon");
+  spawnLogged(binary, [...sandboxSelector, "daemon", "run"], baseEnv, "sandbox-daemon");
   await until(() => ipc(path.join(formalData, "daemon.sock"), { type: "status" }, "status"), "formal daemon");
   await until(() => ipc(path.join(sandboxHome, "daemon.sock"), { type: "status" }, "status"), "sandbox daemon");
   console.log(`hermetic world ready: ${root}\n  AskHuman under test: ${source} (sha256 ${binaryDigest})\n  formal (private System fixture) ${formalData}\n  sandbox (isolated)               ${sandboxHome}`);
@@ -340,10 +357,11 @@ async function main() {
         catch (error) { outcome = { steps: [], final: "", status: "harness-error" }; failures = [`harness error: ${error.stack ?? error}`]; }
         const model = agent === "codex" ? codexModel : agent === "grok" ? grokModel : "none";
         const cards = { formal: lands(formalApi, nonce), sandbox: lands(sandboxApi, nonce) };
-        const record = { agent, scenario, attempt, nonce, seconds: Math.round((Date.now() - started) / 1000), pass: failures.length === 0, failures, status: outcome.status, final: outcome.final, steps: outcome.steps, cards, model, threadId: outcome.threadId, stderr: outcome.stderr, error: outcome.error };
+        const record = { agent, scenario, attempt, nonce, seconds: Math.round((Date.now() - started) / 1000), pass: failures.length === 0, failures, status: outcome.status, final: outcome.final, steps: outcome.steps, cards, model, threadId: outcome.threadId, stderr: outcome.stderr, error: outcome.error, outcomeClass: outcome.class, recovery: outcome.recovery };
         evidence.push(record);
         const label = `${agent}/${scenario}${repeat > 1 ? `#${attempt}` : ""}`;
-        console.log(`${record.pass ? "PASS" : "FAIL"} ${label} (${model}, ${record.seconds}s) formal=${cards.formal} sandbox=${cards.sandbox} steps=${record.steps.length}${record.pass ? "" : `\n     - ${failures.join("\n     - ")}`}`);
+        const reaction = outcome.class ? ` ${outcome.class}${outcome.class === "recovered" ? ` (${outcome.recovery})` : ""}` : "";
+        console.log(`${record.pass ? "PASS" : "FAIL"} ${label} (${model}, ${record.seconds}s) formal=${cards.formal} sandbox=${cards.sandbox} steps=${record.steps.length}${reaction}${record.pass ? "" : `\n     - ${failures.join("\n     - ")}`}`);
       }
     }
   }
