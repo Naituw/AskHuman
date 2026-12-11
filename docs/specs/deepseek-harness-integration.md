@@ -1,9 +1,9 @@
 # DeepSeek Harness（dsh）接入规格
 
-> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；尚未开始实现** · 日期：2026-12-11
+> 状态：**调研与实测完成；整体设计与「新建任务路线」细节均已由用户确认（D6–D16）；首版已在 Dev Worktree（分支 `feat/dsh-harness`）实现，并用真实 `dsh web` + 真实 AskHuman 二进制在隔离实例里实测（§11）。D17–D19 是实现期的补充 / 偏离，等用户确认（§8 Q9–Q14），联调中另发现一个待确认项（§8 Q15）；打包构建上的真实弹窗端到端已做（§11.4）；Desktop App、`dsh headless`、Windows / Linux 仍待验证（§9）** · 日期：2026-12-11（实现与验证记录补于实现完成时）
 > 适用：`@deepseek-ai/dsh@0.2.2-rc.5`（Node ≥ 24.9；**预览版**，官方明确「产品功能与插件 API 会继续快速迭代」）· macOS。Desktop 版本机未安装、Windows 未验证，见 §9。
 > 标记：✅ 已验证（源码 / 文档 / 本机实测）· 🔶 推断（有依据但未端到端验证）· ❓ 未验证（实现阶段由测试或真机实验覆盖）
-> 实验环境：隔离的 `DSH_HOME=/private/tmp/dsh-lab/home`、本机回环 mock 模型（OpenAI 兼容）、无真实账号 / 模型 / 外网；**没有触碰用户的真实 `~/.dsh`、真实 AskHuman 实例或任何计费服务**。实验脚手架在 `/private/tmp/dsh-lab/`（临时目录，见 §10 的处置待决项）。
+> 实验环境：隔离的 `DSH_HOME=/private/tmp/dsh-lab/home`、本机回环 mock 模型（OpenAI 兼容）、无真实账号 / 模型 / 外网；**没有触碰用户的真实 `~/.dsh`、真实 AskHuman 实例或任何计费服务**。实验脚手架在 `/private/tmp/dsh-lab/`（本机临时目录）；其中可复用的部分已整理成仓库内的 E2E 夹具，见 §6.13。
 
 ## 0. 一句话
 
@@ -22,18 +22,18 @@
 
 ### 1.1 首版完整性验收清单（R1 的落地：对照 §3 里其他家族都有的能力，首版必须全部满足）
 
-- [ ] **模式**：None / CLI / MCP 三态；设置页开关、状态（已装 / 过期 / 冲突）、卸载与重复安装幂等，与其他家族同构（§6.1–6.2）
-- [ ] **CLI 模式**：规则块 + 24 h 前台（补丁抬 `maxTimeoutMs`）+ 沙箱最小授权（D8）+ 会话身份探测（§6.3）
-- [ ] **MCP 模式**：规则块 + `toolCallTimeoutMs` 24 h + 旁路会话绑定（§6.4）
-- [ ] **生命周期**：注册表、历史 / 转录 / 标题、手机与 Mac 控制台可见（§6.5、§6.11）
-- [ ] **控制**：插话 / 停止 / 续聊 / Stop 钩子，走长连接订阅、不轮询（D7，§6.8）
-- [ ] **新建任务**：宿主路线 + 终端路线（`dsh web`）+ 偏好设置 + 统一就绪判定（设置页就绪矩阵 / `doctor` / 手机「新建任务」页 / IM `/new`）；任务在 dsh 界面里实时可见（D3、D14–D16，§6.6）
-- [ ] **子 agent 守卫**（D9，§6.7）
-- [ ] **权限转发**（D10，§6.10；先验证并行共存，不成立回来问用户）
-- [ ] **上下文恢复**（压缩 / 续聊，§6.9）
-- [ ] **能力探测与降级**，不绑定版本（D11，§6.12）
-- [ ] **检测 / 设置 / `doctor` / iOS 就绪矩阵 / 多语言 / wiki 文档**（§6.12）
-- [ ] **E2E 夹具入库**并覆盖以上各项（D13，§6.13）
+- [x] **模式**：None / CLI / MCP 三态；设置页开关、状态（已装 / 过期 / 冲突）、卸载与重复安装幂等，与其他家族同构（§6.1–6.2；`dsh_plugin.rs` 单测 + `agents mode dsh …` 实测）
+- [x] **CLI 模式**：规则块 + 24 h 前台（补丁抬 `maxTimeoutMs`，插件把超时不足的 AskHuman 命令拦回）+ 沙箱最小授权（D8）+ 会话身份探测（§6.3；真实宿主里实测：沙箱内 `--show-last` 与到守护进程的连接都可用）
+- [x] **MCP 模式**：规则块 + `toolCallTimeoutMs` 24 h + 旁路会话绑定（§6.4；真实 `AskHuman mcp` 实测归属到会话）
+- [x] **生命周期**：注册表、历史 / 转录 / 标题、手机与 Mac 控制台可见（§6.5、§6.11）
+- [x] **控制**：插话 / 停止 / 续聊 / Stop 钩子，走长连接订阅、不轮询（D7，§6.8；续聊对空闲与已结束会话实测，已结束会话由宿主恢复）
+- [x] **新建任务**：宿主路线 + 终端路线（`dsh web`）+ 偏好设置 + 统一就绪判定（设置页就绪矩阵 / `doctor` / 手机「新建任务」页 / IM `/new`）；任务在 dsh 界面里实时可见（D3、D14–D16，§6.6；宿主路线、暂存的终端路线、幂等重试都在真实宿主里实测）
+- [x] **子 agent 守卫**（D9，§6.7；Node 夹具 + 宿主桩验证）
+- [x] **权限转发**（D10，§6.10）——**并行共存验证不成立**，实现的是「独占优先 + 回落」，按 D10 的约定回来问用户（D18，§8 Q10）
+- [x] **上下文恢复**（压缩 / 续聊，§6.9；Node 夹具验证；真实压缩的端到端见 §9）
+- [x] **能力探测与降级**，不绑定版本（D11，§6.12；`hello` 帧带逐项能力与缺失原因，设置页 / `doctor` 展示）
+- [x] **检测 / 设置 / `doctor` / iOS 就绪矩阵 / 多语言 / wiki 文档**（§6.12；`docs/wiki/deepseek-harness-setup{,.en}.md`）
+- [x] **E2E 夹具入库**（D13，§6.13）：`scripts/dsh-plugin.node-test.mjs`（20 项，无需安装 dsh）、`scripts/dsh-drift.node-test.mjs`（有 dsh 才跑的漂移检查）、各 Rust 单测；**真实宿主联调的脚手架（mock 模型 + `dsh web`）未入库**，原因见 §6.13
 - [ ] **真实 Desktop App 验证**（需要用户的机器，§9）
 
 **已撤回的早期结论**（首轮分析里我说错了，不要再引用）：
@@ -54,7 +54,7 @@
 | D5 | 「一致」指**接入深度一致**，不是每个家族都有同一组 hook：权限转发、子 agent 守卫、提问转发目前只在**该 agent 有原生接口**的家族提供（现状见 §3：权限转发与子 agent 守卫仅 Claude Code + Codex，提问转发仅 Claude Code）。dsh 对应项的取舍见 D9 / D10 | 本规格（对用户疑问「现在所有 Agent 的外壳都没办法接权限转发，是吗？」的回答） |
 | D6 | **整体设计确认，按 §6 推进**；其中「插件由 AskHuman 生成 `.mjs` 并经 home 补丁引用」「MCP 会话用 Grok 式旁路绑定」两项是我给的建议默认，用户未异议，一并确认 | 2026-12-11 用户（对确认题回答「确认，按此设计推进」） |
 | D7 | AskHuman → 插件的控制通道用**长连接订阅**：插件在宿主里常驻一个子进程订阅守护进程，由守护进程推送，宿主内所有会话共用一条；**不轮询** | 2026-12-11 用户（选 Q2 推荐项） |
-| D8 | CLI 模式的沙箱授权用**最小授权**：只授权 AskHuman CLI 实际要写的最小子目录；实现期先在 Dev Instance 里实测 CLI 主路径的写盘集合再定具体目录，**不**授权整个 `~/.askhuman` | 2026-12-11 用户（选 Q5 推荐项） |
+| D8 | CLI 模式的沙箱授权用**最小授权**：只授权 AskHuman CLI 实际要写的最小子目录；实现期先在 Dev Instance 里实测 CLI 主路径的写盘集合再定具体目录，**不**授权整个 `~/.askhuman`。**结果（§6.3）**：授权的只有 `paths::show_last_dir()`；`todo add/done` 要写含会话令牌与转录的 state 目录，不授权，由 dsh 自己的 `sandbox_permissions` 升级询问处理（§8 Q12） | 2026-12-11 用户（选 Q5 推荐项） |
 | D9 | **纳入子 agent 守卫**（dsh 能通过会话头原生识别子 agent） | 2026-12-11 用户 |
 | D10 | **纳入权限转发**；实现的第一步先验证「与 dsh 界面并行、先答先赢」的共存与撤销语义，**验证不成立则回来问用户**，不自作主张改形态 | 2026-12-11 用户 |
 | D11 | **版本策略：只做能力探测，不绑定版本，不因版本号主动关闭功能。** 新版本只要探测通过就应当可用；探测失败只降级对应的那一项（并说明缺了什么能力），绝不阻断 ask 本身 | 2026-12-11 用户批注（「你可以做探测，但是不能绑定版本。比如说新版本有可能探测下来是可以用的，你就不应该主动的把功能关掉。」），取代我原先的「固定到 0.2.x、钉版本」 |
@@ -63,20 +63,23 @@
 | D14 | **新建任务的路线与体验要与其他家族一致**（用户：「我们其他的Agent是什么样？应该尽量保持一致的体验。」）：宿主路线 + 终端路线 + 偏好 + 自动回退，没有宿主时自动走终端路线，不要求用户先打开 dsh。其他家族的现状与 dsh 的模型见 §6.6 | 2026-12-11 用户（针对 Q4 的追问，R6） |
 | D15 | 终端路线在终端里运行 **`dsh web`**（浏览器自动打开 dsh 界面，任务在宿主内创建、实时可见）；**不用** `dsh headless`（V3：界面不实时显示，不满足 D3） | 2026-12-11 用户（选推荐项） |
 | D16 | 提供「新建任务默认路线」偏好设置（宿主 / 终端，默认宿主，首选不可用时自动用另一条），与 Codex / Cursor / Antigravity 一致 | 2026-12-11 用户（选推荐项） |
+| D17 | **接管 dsh 自带的提问工具**（`ask_user_question`）：插件以 prepend 注册 `user-questions/request` 答复器，把问题交给 AskHuman（弹窗 / 手机 / IM），答案以 `{answers}` 回传；卡片被关闭则 `throw` 一段说明让模型可以再问；approval 类卡片（归权限转发）与带倒计时的提问（归持倒计时的客户端）不接管；AskHuman 不可答复时 `next()` 回落。设置页开关「接管原生提问工具」，默认开。与 Claude Code 的同名能力同构（R1：全家族一致） | 实现期补充（§3 原把它标为「另议」）；**待用户确认**（§8 Q9） |
+| D18 | **权限转发的共存方式 = 独占优先 + 回落**，不做「与 dsh 界面并行、先答先赢」。D10 要求先验证并行共存、不成立就回来问用户：验证结果见 §6.10（并行会让 dsh 留下过期的 `pendingInput: ['approval']`）。当前实现：插件的答复器先于界面被调用并独占作答，AskHuman 不可答复时 `next()` 交还 dsh 自己的界面 | 实现期验证结果，**待用户确认**（§8 Q10） |
+| D19 | 设置页 / `agents mode` 对 dsh 推荐 **CLI**（实现里 `recommended: Mode::Cli`），而本规格 §8 Q7 当初的默认是推荐 MCP。理由：CLI 的会话归属是精确的（命令行在会话自己的环境里运行，带 `DSH_SESSION_ID`），MCP 要靠旁路绑定；24 h 超时两种模式都成立（实测）。两种模式功能同等完整 | 实现期决定，**待用户确认**（§8 Q11） |
 
 ## 3. AskHuman 现状对照（读自代码，2026-12-11）
 
-| 能力 | Claude Code | Codex | Cursor | Grok | Pi | Antigravity | dsh（目标） |
+| 能力 | Claude Code | Codex | Cursor | Grok | Pi | Antigravity | dsh（已实现） |
 |---|---|---|---|---|---|---|---|
 | 可选模式 | None / CLI / MCP | None / CLI / MCP | None / CLI / MCP（MCP 超时写死约 60 s，实际偏向 CLI） | None / MCP（CLI 被排除：Composer 的 CLI 会自动后台化） | None / CLI（扩展） | 受管插件，CLI / MCP（CLI「不推荐」：App 默认沙箱可能拦命令行调用） | None / CLI / MCP |
 | CLI 超时放行 | hook 改写 timeout | 无超时 hook | hook 改写 timeout | — | 扩展改写 bash timeout | 无 | **受管补丁抬 `maxTimeoutMs`**（原生，无需 hook） |
 | MCP 24 h 超时 | 写入 MCP 配置 | 写入 | ✗ 无法控制（约 60 s 写死） | 写入 | — | 写入 | **`toolCallTimeoutMs` 可配**（§4.7） |
 | 生命周期 / 注册表 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 停止 / 插话 / 续聊 | ✓ | ✓ | ✓ | ✓ | ✓（扩展轮询 `__agent-control`） | ✓ | ✓（原生 `steer` / `cancel`） |
-| 权限转发 | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | 可做（prepend 答复器已实测；与界面并行共存待设计，§5.1 / §8 Q6） |
-| 子 agent 守卫 | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | 可做（§6.7，原生可识别） |
-| 提问转发（agent 自带提问） | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | 🔶 dsh 有 `ask_user_question` 工具，另议 |
-| 上下文恢复 | CLI+MCP | CLI+MCP | MCP（绑定） | MCP（绑定） | ✗ | ✗ | 见 §6.9 |
+| 权限转发 | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓（prepend 答复器；独占优先 + 回落，§6.10） |
+| 子 agent 守卫 | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓（§6.7，原生可识别） |
+| 提问转发（agent 自带提问） | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓（`user-questions/request`，§6.14，D17） |
+| 上下文恢复 | CLI+MCP | CLI+MCP | MCP（绑定） | MCP（绑定） | ✗ | ✗ | ✓（§6.9） |
 | 新建任务路线 | CLI（终端） | 桌面 App + CLI | 桌面 Agents 窗口 + CLI | CLI（终端） | CLI（终端） | App（sidecar）+ CLI | **宿主路线（已运行的 Desktop / `dsh web`，插件在宿主内创建）+ 终端路线（终端里跑 `dsh web`）**，有偏好与自动回退（§6.6） |
 
 依据：`agent_mode.rs::set_single_unlocked_with_env`、`agent_permission::supported`（仅 Claude+Codex）、`agent_subagent_guard::supported`（仅 Claude+Codex）、`agent_ask_question::supported`（仅 Claude）、`agent_context_recovery::desired/all_specs`、`agent_start.rs` 模块注释、`agent_launch.rs`（IM / 手机新建任务经 Terminal 启动 CLI）、`mcp_config::supported`（Pi 除外）。接入一个新家族的量级参考 Pi（v0.13.0）：约 55 个 Rust 文件、35 个前端文件、10 个 iOS 文件。
@@ -198,11 +201,13 @@ macOS Seatbelt，**只限制文件写**：工作区、`$TMPDIR`、`/private/tmp`
 
 | 产物 | 位置 | 内容 |
 |---|---|---|
-| 规则块 | `$DSH_HOME/AGENTS.md`（缺省 `~/.dsh/AGENTS.md`） | 与其他家族同款 `AskHuman:begin/end` 受管标记，CLI / MCP 两个变体 |
-| 插件 | AskHuman 自己的目录（如 `~/.askhuman/integrations/dsh/`）下生成的 `.mjs` | 事件上报、控制、守卫、授权、绑定（§6.3–6.9） |
-| 补丁区块 | `$DSH_HOME/cordis.patch.yml` 里 `# AskHuman:begin/end` 包住的区块 | `insert` 插件行；CLI 模式：`bash-sandbox` 覆盖；MCP 模式：`dsh-mcp-client` 行 |
+| 规则块 | `<dsh home>/AGENTS.md` | 与其他家族同款 `AskHuman:begin/end` 受管标记，CLI / MCP 两个变体 |
+| 插件 | `<dsh home>/askhuman/plugin.mjs`（AskHuman 生成；能力开关以 JSON 嵌在 `ASKHUMAN_CONFIG_BEGIN/END` 标记注释之间，像 Pi 扩展；只在内容变化时重写） | 事件上报、控制、守卫、授权、绑定、提问与权限接管（§6.3–6.14） |
+| 补丁区块 | `<dsh home>/cordis.patch.yml` 里 `# AskHuman:begin DO NOT EDIT (managed by AskHuman)` … `# AskHuman:end` 包住的区块 | `askhuman-plugin` 行（`insert` 插件的绝对路径）；CLI 模式：`bash-sandbox`（Windows 为 `pwsh-sandbox`）行，restate `timeoutMs: 60000` 并把 `maxTimeoutMs` 抬到 `86400000`；MCP 模式：`askhuman-mcp` 行（`@deepseek-ai/dsh-mcp-client`，`serverName: askhuman`、`transport: stdio`、`command` 为 AskHuman 可执行文件、`args: [mcp]`、`startupTimeoutMs: 30000`、`toolCallTimeoutMs: 86400000`） |
 
-补丁区块要处理的冲突态：用户自己已有针对 `bash-sandbox` 的补丁行（id 命中会整体替换 config，必须检测并报「冲突」，沿用 Antigravity 规则的 `Conflict / NeedsRepair` 语义，而不是静默覆盖）。
+`<dsh home>` = `~/.dsh`，或正在处理的额外配置目录（`AskHuman agents profile add dsh <dir>`）。AskHuman **不读取环境变量 `$DSH_HOME`** 来定位安装位置——与 `CODEX_HOME` 等其他家族同款；自定义 home 的用户把目录登记为额外配置目录即可。
+
+补丁区块要处理的冲突态（实现于 `dsh_plugin::patch_conflict`）：区块**之外**已有 id 为 `askhuman-plugin` / `askhuman-mcp` / `bash-sandbox`（Windows `pwsh-sandbox`）的行（id 命中会整体替换 config）、顶层不是块式列表、含 YAML 文档标记（`---` / `...`）时报「冲突」并原样保留文件，不合并、不静默覆盖。补丁文件按文本编辑（仓库没有 YAML 库），只改受管区块。
 
 ### 6.2 模式语义
 
@@ -213,15 +218,23 @@ macOS Seatbelt，**只限制文件写**：工作区、`$TMPDIR`、`/private/tmp`
 
 ### 6.3 CLI 模式
 
-模型在 bash 工具里运行 `AskHuman`，规则里要求 `timeoutMs: 86400000`（dsh 的参数名是 `timeoutMs`，规则文案按家族渲染）。会话身份：`agents/detect.rs` 新增 dsh 探测（`DSH_SHELL=1` 且有 `DSH_SESSION_ID`），再沿进程链找到宿主进程作为 pid。**沙箱**：插件在 `agent/created`（每个来源：startup / resume / clear / compact）为根会话注册 AskHuman 状态目录的可写授权（V8）；子 agent 会话按设计拿不到授权，也不应该调用 AskHuman（§6.7）。授权范围：**最小授权**（D8）——实现期先在 Dev Instance 里实测 CLI 主路径到底写哪些文件，只授这些最小子目录；授权对象是模型执行的任意命令都能写的目录，所以不授整个 `~/.askhuman`。
+模型在 bash 工具里运行 `AskHuman`，规则里要求 `timeoutMs: 86400000`（dsh 的参数名是 `timeoutMs`，规则文案按家族渲染）。会话身份：`agents/detect.rs` 新增 dsh 探测（`DSH_SESSION_ID` 环境变量，`DSH_SHELL=1`），再沿进程链找到宿主进程作为 pid。
+
+**24 h 前台（实现）**：补丁抬 `maxTimeoutMs` 后，工具入参是冻结的、插件**不能改写** `timeoutMs`，所以插件在 `tools/pre-execute` 里对「是 AskHuman 命令（识别 `AskHuman` / `humaninloop` / 可执行文件名，含 `env X=1` 前缀与 `&&` / `;` / `|` 分段）且 `timeoutMs` 不足 24 h」的 bash 调用返回 `deny`，原因里写明「用 `timeoutMs: 86400000` 重试」（真实宿主里实测：先被拦、改成 86400000 后通过）。
+
+**沙箱授权（D8 的结果）**：插件在 `agent/created`（每个来源：startup / resume / clear / compact）为根会话调用 `sandboxPolicy.registerWritableRoot`（V8）；子 agent 会话拿不到授权，也不该调用 AskHuman（§6.7）。授权范围按 D8 实测后定为**只有 `paths::show_last_dir()`**：用 Seatbelt 真实配置逐文件跟踪 CLI 的写盘集合——提问（含附件）、`--whats-next`、`--agent-help`、away 命令都不写盘；`--show-last` 把长文本完整存进自己的目录，这就是它需要的全部授权。`todo add/done` 同样要写 state 目录，但该目录里有会话令牌与转录，**不能**让沙箱里的命令随意改写，所以不授权：待办写入走 dsh 自己的 `sandbox_permissions` 升级询问（§8 Q12）。真实宿主里实测：沙箱内 `--show-last` 正常（exit 1「没有已完成的交换」是正常的无记录）；提问命令能连到守护进程（调试构建不能弹窗，守护进程回的是「没有渠道能送达此提问」，说明沙箱里的连接与协议是通的）。
 
 ### 6.4 MCP 模式与会话绑定
 
 MCP 服务进程看不到会话身份（§4.7），所以沿用 **Grok 的旁路绑定**：插件在 `tools/pre-execute` 里对 `mcp__askhuman__*` 调用，把 `{session_id, 工具入参的规范化 SHA-256, 宿主 pid, 时间戳}` 登记到 AskHuman 守护进程；MCP 处理函数收到调用后，按「入参哈希 + 父进程链命中宿主 pid」认领（V5 验证了两端数据都具备）。MCP 模式无沙箱问题（MCP 服务进程由宿主直接拉起，不在 bash 沙箱内）。
 
+**实现**：登记走现成的 `__context-recovery-hook dsh pre-tool-use`（与 Grok 同一条绑定通道），插件在放行前先等它完成；真实 `AskHuman mcp` 实测能把调用归属到会话。**注意**：dsh 的 MCP 客户端只把配置里的 `env` 传给 stdio 服务进程、不传宿主环境，所以 MCP 服务进程拿不到宿主环境里的 `ASKHUMAN_RESOLVED_TARGET_V1` 之类变量。正式使用不受影响（服务进程直连默认守护进程），但在 Dev Instance 里验证 MCP 时，服务进程会连到真实实例，需要在补丁行的 `env` 里显式带上目标（仅实验手段，不进产品）。
+
 ### 6.5 生命周期与注册表
 
 插件把 `agent/created / agent/status / agent/disposed` 与回合边界以 `AskHuman __agent-hook dsh <event>` 上报（沿用 Pi 扩展的每事件 spawn 模式）；注册表条目的 pid 取**宿主进程 pid**（Desktop / Web 里一个宿主多个会话，存活判定 = 宿主 pid 存活且未收到 `disposed`）。标题 / cwd / 模型取自 `session.header` 与 `projections`（web / desktop 另可用 `api-session/*`）。子 agent 条目挂到 `parentSession` 之下。
+
+**实现**：上报用 `AskHuman __agent-hook dsh <event>`（`session-start` / `turn-start` / `turn-end` / `activity` / `session-end`），同一会话内按顺序串行（`enqueue` 链），子 agent 的活动以 `agent_id` 归到根会话；`agent/disposed` 在压缩换 agent 的瞬间不算会话结束；会话已有历史（续聊 / 升级前创建）时插件一次性补写转录（`backfill`）。注册表条目的 pid = 宿主 pid。
 
 ### 6.6 新建任务（界面可见，D3；路线与体验要与其他家族一致，D14）
 
@@ -256,6 +269,15 @@ MCP 服务进程看不到会话身份（§4.7），所以沿用 **Grok 的旁路
 - 手机 / IM「新建任务」页的选项来源：项目 = `workspaceRegistry.list()`；模型 / 推理强度 = `modelCatalog`；技能 = dsh 技能列表；权限（AgentDefault / Yolo）映射到会话的沙箱模式（`workspace-write` / `danger-full-access`）❓ 待实现时核对设置接口。
 - 就绪判定见上（宿主路线 / 终端路线，任一可用即可启动）。
 
+**实现要点**：
+
+- 判定与路线选择在 `dsh_host::launch_status` 与 `agent_start::{route, startable, judge}`（设置页就绪矩阵、`doctor`、手机「新建任务」、IM `/new` 共用）；偏好 `launch_preference`（`host` | `terminal`，默认 `host`；设置页「默认运行方式」）。
+- 宿主路线（`task_launch::start_task` → `Started::Desktop`）：守护进程发 `Command::Create(NewTask)`；插件用 `workspaceRegistry.create(目录)` 取得项目（目录还不是项目时先登记）→ `sessionController.create({workspaceId})` → 可选的模型（`provider/model`）与推理强度、权限预设、标题（`rename`，失败不影响任务）→ `prompt(mode: queue)`；成功后回 `{sessionId}`，守护进程用 `register_dsh_session` 把会话预登记进注册表。请求的权限预设宿主没有时，在创建任何东西之前就拒绝。
+- **幂等**：插件按 `operationId` 记 journal（TTL 1 h、最多 64 条，**失败不记**，所以失败后同一个 id 可以重试）；同一个创建请求被重试（例如应答丢了）得到第一次的会话，不会再建一个。实测发现并修复了一个相关缺陷：重放同一个 `operationId` 时 `register_dsh_session` 曾把已经空闲的会话重新标成「工作中」——会话的 `session-start` / `turn` 上报可能早于创建应答，重试又用第一次的会话作答，所以**已登记的会话不再重复 `TurnStart`**（`task_launch.rs`，有单测；真实宿主里重放后会话保持「空闲」，转录只有一个回合）。
+- 终端路线：终端里跑的是 `dsh web`（D15，`agent_launch` 的 argv 为 `["web"]`），暂存与认领见 §6.8 的实现段。
+- 选项来源：项目 = `workspaceRegistry.list()`；模型 / 推理强度 = `modelCatalog`；权限预设 = `permissionPresets.catalog()`。**限制**：没有宿主连接时模型只有「默认」一项（只用终端路线的用户在宿主连上之前看不到完整清单）；模型目录缓存按 dsh home 区分。
+- 权限映射：AgentDefault → 交给宿主决定；YOLO → `danger-full-access` 预设。
+
 ### 6.7 子 agent 守卫（已确认纳入，D9）
 
 `tools/pre-execute` 里判定 `exec.agent.session.header.origin === 'subagent'`（或 `options.subagentDepth > 0`），对 AskHuman 调用（bash 命令解析，参考 Pi 扩展的 `isAskHumanCommand`；或 MCP 工具名 `mcp__askhuman__*`）返回 `deny` 并附原因。❓ `deny` 决策对象的精确形状（`PreToolDecision`）在实现阶段读 `dsh-tools/src/contracts.ts` 定稿。
@@ -268,9 +290,20 @@ MCP 服务进程看不到会话身份（§4.7），所以沿用 **Grok 的旁路
 - Stop 钩子（agent 想结束时由 AskHuman 询问是否继续）：`agent/turn-stopping`（awaited）里按 AskHuman 的答复决定是否 `agent.steer()`（E4 已验证可强制多走一步）。
 - 控制通道方向（AskHuman → 插件）：**长连接订阅，不轮询**（D7）。插件在宿主里常驻一个 `AskHuman` 子进程，向守护进程订阅本宿主的所有会话，守护进程把插话 / 停止 / 续聊 / 新任务 / 审批答复等一次性操作推过来，插件执行后回报结果；宿主内所有会话共用这一条连接，宿主退出（子进程的 stdin 关闭）即断开并由注册表判定存活。Pi 的先例是每 1.5 s 轮询 `__agent-control`，同时兼作存活租约；dsh 不沿用，但要保留其语义：操作一次性（持久化的 journal，已消费的 id 不重放）、带 generation / pid 防串线。订阅式控制是新机制，需要在守护进程侧新增订阅端点与断线重连 / 去重处理。
 
+**实现（宿主链路）**：
+
+- 插件在宿主的 `appReady` 就绪后（没有该服务则立即）拉起常驻子进程 `AskHuman __dsh-host`（隐藏命令，**永远不会自行启动守护进程**），经 stdio NDJSON 交换帧：插件 → 桥接 `hello`（宿主 id、pid、profile、dsh 版本（只展示）、home、launch id、能力清单 `{send, create, catalog, missing[]}`）与 `done`（命令结果）；桥接 → 插件 `run`（命令）与 `refused`。
+- 桥接经 IPC 连到守护进程：`ClientMsg::DshHost{Up}` / `ServerMsg::DshHost{Down}`（`PROTOCOL_VERSION` 7 的契约测试固定了变体表；`LINK_VERSION = 1`）；守护进程不在线时按 1 / 2 / 4 / 8 / 10 s 退避重连（这是连接管理，不是消息轮询——控制消息仍由守护进程推送，D7；见 §8 Q13）；守护进程要求更新的构建时桥接以退出码 75 请插件重启它，插件对崩溃的桥接同样退避重启。
+- 守护进程侧 `dsh_host::Manager`：登记在线宿主（presence 快照 `state/dsh/hosts.json`，供设置页 / `doctor` / 手机读取）；`run(host, Command, timeout)`（`Send` / `Create` / `Catalog`，超时 60 s，结果按 `commandId` 对应）。
+- 向会话发消息（续聊）：`dsh_host::deliver` 先找最先上报该会话的宿主（owner），再按连接先后找其他宿主；宿主不持有该会话会明确回「没发出」，才换下一个；结果落到 control journal。插件在 `prompt` 被接受前记下 `operationId`，该会话的下一个回合上报带 `control_operation_id`，守护进程据此确认「这一轮是回答你发的那条消息」（实测：对空闲会话与已结束会话——后者由宿主恢复——都成立）。控制台消息的附件以文件路径写进消息文本。
+- 创建任务与目录：`ClientMsg::DshOperation{operation}`（`status` / `catalog` / `create`）经守护进程转给宿主执行，答复 `ServerMsg::DshOperation`；「新建任务」窗口不是宿主连着的那个进程，所以走这条。
+- 终端路线的暂存：任务载荷写成 `state/dsh/launches/<uuid>.json`（0600，10 分钟有效，一次性认领）；终端里的 `dsh web` 宿主带 `ASKHUMAN_AGENT_TASK_LAUNCH_ID` 检入，守护进程认出这个 launch id 后经已有连接下发，载荷不进命令行参数（真实宿主里实测）。
+
 ### 6.9 上下文恢复
 
 规则块在压缩后会被 dsh 作为基线重新注入（文档：压缩后基线重发；V11 验证首次注入）。Claude / Codex 额外在 `SessionStart(compact)` 注入一句「去执行 `AskHuman --show-last`」；dsh 对应的做法是 `agent/created {source:'compact'|'resume'}` 时 `agent.inject(...)`。❓ `inject` 的送达时机与压缩触发的端到端行为未实测（需要构造压缩场景），实现阶段补测。
+
+**实现**：触发点是 `session/event` 的 `compaction/end`（无错误时）——不是 `agent/created(compact)`；插件调 `__context-recovery-hook dsh session-start`（`source: "compact"`），把返回的 `additionalContext` 用 `agent.inject` 排进会话。`inject` 不会唤醒空闲 agent，文本随下一次请求发出；回合内压缩则在下一个 step 送达。逻辑有 Node 夹具覆盖，真实压缩的端到端未做（§9）。
 
 ### 6.10 权限转发（已确认纳入，D10）
 
@@ -278,9 +311,15 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 
 **已确认纳入（D10）**。形态：插件以 prepend 注册答复器；在 `tools/pre-execute` 里按 `callId` 记下工具参数，收到审批请求时把「工具名 / 理由 / 命令内容」经 §6.8 的订阅连接交给守护进程，在弹窗 / 手机 / IM 上提问，用户答复后返回 `'allowed-once'` 或 `'rejected'`。**实现的第一步先验证并行共存**：人在 dsh 界面点与在 AskHuman 里点谁先谁生效、另一端如何撤回（`req.signal` / `next()` 的语义、`pendingInput` 回落）；若验证表明无法做到可接受的并行体验，**回来问用户**再定形态，不自作主张改成别的方案。headless（没有界面答复器）按文档应由插件答复器接管，实现期一并实测。
 
+**验证结果与实现（D18）**：在真实宿主里验证了并行共存：插件一边等 AskHuman、一边 `next()` 让 dsh 界面也弹审批时，一端答复后另一端没有被撤回，dsh 会话上留下过期的 `pendingInput: ['approval']`。D10 约定「验证不成立就回来问用户」，所以这里**如实记录偏离**并留到 §8 Q10 确认。当前实现是**独占优先 + 回落**：prepend 的答复器先于界面被调用并独占作答——把 `{toolName, reason, tool_input（按 callId 从 pre-execute 记下）}` 交给 `__permission-hook dsh`，`allow` → `'allowed-once'`，`deny` → `'rejected'`（带说明文字时再 `inject` 一条「The person denied this request: …」让模型知道原因）；AskHuman 没有回答（未连接、进程失败）→ `next()` 交还 dsh 自己的界面；`signal` 已取消 → `'cancelled'`。实测：允许、拒绝（含被拒后的注入）、回落都符合；Node 夹具覆盖同一组分支。设置页开关「权限审批」默认开，关掉后答复器不起进程直接 `next()`。
+
+**打包构建上补出的一个缺陷**：守护进程的确认请求入口（`daemon/request.rs`）只认 `claude` / `codex`，`dsh` 的权限卡被拒（日志 `invalid confirmation request: confirm agent must be claude or codex`），插件按设计回落到 dsh 自己的审批界面——所以 agent 没被卡死，但权限转发在真实构建上等于没生效。桩验证与 Node 夹具都不经过守护进程的这一道门，`permissions.rs` 的单测也只到「生成请求」为止，直到用真实弹窗联调才暴露。已把 `dsh` 加进白名单并补单测（接受 `dsh`、仍拒绝 cursor / grok / pi / antigravity），修复后的端到端见 §11.4。
+
 ### 6.11 历史 / 转录 / 标题
 
 优先用 `sessionController.events/page`（JSON、不依赖磁盘格式版本）经插件按需拉取；备选直接解 `session.v4.jsonl.zstd`（需要给 Rust 侧加 zstd 依赖，且绑定 dsh 的内部格式版本）。标题取 `projections.title`。
+
+**实现**：插件把会话事件写成 Claude 形的 JSONL 转录，放在 AskHuman 状态目录的 `state/dsh/transcripts/<sessionId>.jsonl`（恢复 / 升级前已有历史的会话由 `backfill` 一次性补写）；AskHuman 现成的 Claude 转录读取器直接可用，标题取 `custom-title` 行（来自 dsh 的 `session/title`）。这样既不依赖 dsh 的磁盘格式（zstd），也不必给 Rust 加依赖。
 
 ### 6.12 检测、设置、卸载、诊断
 
@@ -288,9 +327,31 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 - 设置页：与其他家族同构的模式开关与状态（已装 / 过期 / 冲突）；`AskHuman doctor` 与 iOS「就绪矩阵」同步增加 dsh。
 - 兼容性护栏（D11）：**只做能力探测，不绑定版本，不因版本号主动关闭功能**。插件启动时探测所需服务与事件（`agents`、`sessionController`、`sandboxPolicy`、`mcpManager`、`approval`、各事件名与关键方法是否存在、行为自检能做到的就做），探测通过就启用——包括比本规格验证过的更新的版本；探测失败只降级对应的那一项，并说明具体缺了什么能力，**绝不阻断 ask 本身**。向守护进程回报「能力清单（逐项通过 / 缺失及原因）+ dsh 版本（仅展示）」供设置页与 `doctor` 展示。
 
+**实现**：探测在 `hello` 帧里完成——`send`（有 `sessionController.prompt`）、`create`（另需 `create` 与 `workspaceRegistry.create`）、`catalog`（有 `workspaceRegistry.list` 与 `modelCatalog`），缺哪一项就在 `missing[]` 里写明原因，只关掉那一项功能（宿主列表里「不可用：…」；`AskHuman doctor` 的 `DeepSeek Harness Tasks` 段逐宿主列出 `send / create / models` 与缺失原因）；沙箱授权、审批答复器、提问答复器等在使用点探测、缺失时降级。没有任何一处比较版本号。
+
 ### 6.13 测试面（首版即交付）
 
 沿用本次实测的脚手架做 E2E 夹具：mock OpenAI 兼容模型（按提示词选脚本，支持延迟 / 工具调用）、隔离 `DSH_HOME`、`dsh headless` 与 `dsh web` 两个宿主、命令文件执行器。覆盖：补丁 / 规则的安装 / 卸载 / 幂等 / 冲突、CLI 24 h 前台、MCP 24 h 与绑定、沙箱授权、生命周期事件、插话 / 停止 / 续聊 / Stop 钩子、新建任务（界面可见）、子 agent 守卫、权限转发、能力探测与降级（含「新版本探测通过即启用」）。夹具以仓库内文件的形式入库（D13），CI 默认跑一个已知可用版本；对最新版另跑一份漂移回归，**只用来提前发现问题，不影响产品运行时的行为**。真实 Desktop App 的验证放到 §9。
+
+**实际入库的夹具**：
+
+- `scripts/dsh-plugin.node-test.mjs`（`pnpm test` 里的 `node --test scripts/*.node-test.mjs`，**不需要安装 dsh**）：按 `dsh_plugin.rs` 的方式渲染真实的 `plugin.mjs`，装进一个 Cordis 形的假宿主（`ctx.on` 含 prepend 与 `next()` 链、`ctx.get` 服务），并用一个会记录调用、按表回复的假 `AskHuman` 可执行文件。20 项：生命周期上报的顺序与身份、沙箱授权（只给根会话、resume 后再授、无策略服务时照常上报）、CLI 的 24 h 拦回与插话、MCP 旁路绑定、子 agent 守卫、权限转发（允许 / 拒绝 / 回落 / 已取消 / 关闭）、提问接管（答案 / 关闭 / 回落 / approval 与倒计时不接管）、Stop 确认（继续 / 结束 / 被新消息撤回 / 关闭）、压缩后的恢复提醒、AskHuman 不可用时绝不影响宿主、宿主链路的 `hello` 与能力、创建任务的幂等与「失败不记」、畸形命令的拒绝、续聊与 `control_operation_id`、目录。
+- `scripts/dsh-drift.node-test.mjs`：**仅在找得到 `dsh`**（`DSH_BIN` 或 PATH）时运行，否则跳过；检查已安装的 dsh 仍然命名着插件用到的每个事件、服务与方法，且出厂 `bash-sandbox` 行的 `config` 仍只有 AskHuman 在 CLI 补丁里 restate 的那一项。它只用来提前发现漂移，不影响产品运行时。
+- 各 Rust 单测：补丁区块（含冲突）、规则块、宿主链路帧、`Manager`、`deliver`、暂存与认领、`task_launch`、`agent_start` 判定、设置页 / iOS 的路线与能力展示。
+
+**未入库**：真实宿主联调的脚手架（回环 mock 模型 + 隔离的 `dsh web` + 隔离 AskHuman 实例）。它依赖本机装好的 dsh、固定端口与 `ASKHUMAN_RESOLVED_TARGET_V1` / 假 `HOME` 这类很容易踩错的环境约定，放进仓库既跑不进 CI、也容易腐烂；做法与踩过的坑记在 §11，需要重做时按那里的步骤来。是否仍要把它入库，见 §8 Q14。
+
+### 6.14 接管 dsh 自带的提问工具（D17，待确认 §8 Q9）
+
+dsh 有 `ask_user_question` 工具：模型用它向人提问，宿主通过 `user-questions/request`（waterfall）找答复者。与 Claude Code 的「接管原生提问工具」同构（§3），插件以 **prepend** 注册答复器：
+
+- 把 `questions` 经 `AskHuman __ask-question-hook dsh` 交给守护进程，在弹窗 / 手机 / IM 作答；答案以 `{answers: [{id, selected, custom?}]}` 回传，模型直接拿到。
+- 卡片被关闭（或 away 模式代答）→ 守护进程回 `{declined: 文字}`，插件 `throw new Error(文字)`，模型读到原因并可以再问。
+- 不接管：`intent.kind === "approval"` 的卡片（那是权限转发的事）、带倒计时的提问（`wait.timed`，由数倒计时的客户端处理）、子 agent 的提问。
+- AskHuman 没有回答 → `next()`，dsh 自己的界面照常提问。
+- 设置页开关「接管原生提问工具」，默认开；`agents` 的状态里随模式一起展示。
+
+验证：Node 夹具（答案 / 关闭 / 回落 / 三类不接管）；真实宿主 + 桩 AskHuman 的端到端（答案、关闭、回落三条路径）；打包构建 + 真实弹窗的端到端（答案路径，§11.4）。
 
 ## 7. 与「第三方做法」的取舍（回答用户疑问）
 
@@ -304,27 +365,39 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 | Q2 | AskHuman → 插件的控制通道 | (a) 沿用 Pi 的 `__agent-control` 轮询：约 1.5 s、每个存活会话一路 spawn，这个轮询同时是存活租约（`ControlStore.peers`），现有存储里有 Pi 专用逻辑需要泛化；(b) 插件在宿主里常驻一个 `AskHuman` 子进程，与守护进程保持**长连接订阅**，由守护进程推送（宿主内所有会话共用一条；守护进程已有「阻塞提问保持长连接」的先例，但订阅式控制是新机制，工程量更大） | ✅ **已定（D7）：(b) 长连接订阅**（用户选择；仓库原则要求轮询类方案须经用户明确批准，用户没有批准轮询） |
 | Q3 | MCP 会话绑定 | (a) 沿用 Grok 的旁路绑定（§6.4）；(b) 插件直接注册原生工具，绕开 MCP | ✅ **已定（D6）：(a)**，复用既有机制，仍是真正的 MCP 模式 |
 | Q4 | 没有存活宿主时「新建任务」 | 原提案 (a) 只认已运行宿主、没有就判不可启动；(b) 自动拉起宿主；(c) 退回 `dsh headless` | ✅ **已定（D14–D16）**：用户否决了「没有宿主就判不可启动」，要求与其他家族体验一致；改为「宿主路线 + 终端路线 + 偏好 + 自动回退」，终端路线跑 `dsh web`，提供偏好设置，见 §6.6 |
-| Q5 | CLI 模式的沙箱授权范围 | (a) `~/.askhuman` 整个目录；(b) 只授 `~/.askhuman/state`（先用 Dev Instance 实测 CLI 主路径到底写哪里）；(c) 不授权，设置页提示「dsh 沙箱下请用 MCP 模式」 | ✅ **已定（D8）：最小授权（(b) 的思路）**——只授 AskHuman CLI 实际要写的最小子目录，实现期先实测写盘集合；不授整个 `~/.askhuman`，也不放弃 CLI 模式 |
-| Q6 | 是否纳入「子 agent 守卫」与「权限转发」 | 子 agent 守卫：dsh 能原生识别子 agent（V7）；权限转发：prepend 答复器已实测可接管并正确执行（V13 / §5.1），未验证的是「与界面并行、先答先赢」的撤销语义和 headless | ✅ **已定（D9 / D10）：两项都纳入**；权限转发的并行共存在实现第一步先验证，不成立则回来问用户（§6.10） |
-| Q7 | 默认推荐模式 | CLI / MCP | 🔶 我给的默认：设置页文案推荐 MCP（无沙箱问题、超时可配），CLI 同样完整提供；用户在确认整体设计时未异议（D6），实现时按其他家族设置页的惯例落地 |
+| Q5 | CLI 模式的沙箱授权范围 | (a) `~/.askhuman` 整个目录；(b) 只授 `~/.askhuman/state`（先用 Dev Instance 实测 CLI 主路径到底写哪里）；(c) 不授权，设置页提示「dsh 沙箱下请用 MCP 模式」 | ✅ **已定（D8）：最小授权（(b) 的思路）**——只授 AskHuman CLI 实际要写的最小子目录，实现期先实测写盘集合；不授整个 `~/.askhuman`，也不放弃 CLI 模式。**实测结果**：只有 `--show-last` 写盘，授权 `show-last` 目录即可（§6.3）；`todo add/done` 的处理见 Q12 |
+| Q6 | 是否纳入「子 agent 守卫」与「权限转发」 | 子 agent 守卫：dsh 能原生识别子 agent（V7）；权限转发：prepend 答复器已实测可接管并正确执行（V13 / §5.1），未验证的是「与界面并行、先答先赢」的撤销语义和 headless | ✅ **已定（D9 / D10）：两项都纳入**；权限转发的并行共存在实现第一步先验证，不成立则回来问用户（§6.10）。**验证结果：并行共存不成立**，已按「独占优先 + 回落」实现，等用户确认（Q10） |
+| Q7 | 默认推荐模式 | CLI / MCP | 🔶 我给的默认：设置页文案推荐 MCP（无沙箱问题、超时可配），CLI 同样完整提供；用户在确认整体设计时未异议（D6）。**实现时改成了推荐 CLI**（D19，见 Q11）——这是对上面那个默认的偏离，等用户确认 |
 | Q8 | 最低支持版本与预览期策略 | 原提案：固定到 0.2.x 并钉版本 | ✅ **已定（D11）：不绑定版本**，只做能力探测，探测通过就启用（包括新版本），探测失败只降级对应一项并说明原因；不设版本门槛 |
+| Q9 | 接管 dsh 自带的提问工具（D17，§6.14） | (a) 保留，默认开（已实现，与 Claude Code 的同名能力同构）；(b) 不做 / 默认关 | ❓ **待用户确认**；我的建议 (a)：R1 要求各家族体验一致，且 dsh 原生的提问只在 dsh 自己的界面里弹，人离开电脑就答不了 |
+| Q10 | 权限转发的共存方式（D18，§6.10） | (a) 独占优先 + 回落（已实现）；(b) 并行先答先赢（实测会留下过期的 `pendingInput: ['approval']`；需要 dsh 提供撤销另一端的接口，没有找到）；(c) 只在没有界面答复器的宿主（如 headless）上转发 | ❓ **待用户确认**（D10 约定：并行共存不成立就回来问）；我的建议 (a) |
+| Q11 | 默认推荐模式（D19） | (a) 推荐 CLI（已实现）；(b) 推荐 MCP（本规格最初的默认） | ❓ **待用户确认**；我的建议 (a)：会话归属精确，24 h 与沙箱都已实测可用 |
+| Q12 | CLI 模式下 `todo add/done` 的沙箱写入（D8 的遗留） | (a) 不授权，走 dsh 的 `sandbox_permissions` 升级询问（已实现）；(b) 把待办写入改走守护进程（影响面大：要给 `todo` 命令加一条经守护进程的路径） | ❓ **待用户确认**；我的建议 (a)：state 目录含会话令牌与转录，不能让沙箱里的命令随意改写 |
+| Q13 | 桥接进程重连的退避（§6.8） | 守护进程不在线时桥接按 1 / 2 / 4 / 8 / 10 s 退避重连，插件对崩溃的桥接同样退避重启——这是连接管理，不是控制消息轮询（控制仍由守护进程推送，D7）。仓库原则要求「延迟重试」类做法经用户批准，所以单列确认 | ❓ **待用户确认**；备选：改成事件驱动（等守护进程套接字出现再连）——跨平台成本高，我不建议 |
+| Q14 | 真实宿主联调脚手架要不要入库（D13 的后续，§6.13） | (a) 不入库，做法记在 §11（当前）；(b) 整理成需要显式开启的本机脚本，不进 CI | ❓ **待用户确认**；我的建议 (a)：依赖本机 dsh、固定端口与易踩错的环境约定，入库后容易腐烂 |
+| Q15 | 守护进程空闲退出与宿主连接（§6.8，真实宿主联调中发现） | 守护进程默认 5 分钟没有请求、没有「工作中」的 agent 就空闲退出；退出后桥接进程退避重连但不会拉起守护进程，下一次有人启动守护进程后宿主在 ≤10 s 内重新检入，这段时间里新建任务看不到宿主。(a) 维持现状并写进文档（当前）；(b) 有宿主连接时守护进程不空闲退出（与 Codex Desktop 可用时保活同构，代价是 dsh 运行期间守护进程与弹窗宿主常驻）；(c) 守护进程冷启动后，对「上次在线、进程仍活着」的宿主，创建任务时有界等待其检入，而不是立刻回退到终端路线（事件驱动的有界等待，不是轮询） | ❓ **待用户确认**；我的建议 (a)：影响只在守护进程刚冷启动的 ≤10 s，用户通常还在填表；(b) 的常驻成本不值得；(c) 值得做，但可以放到后续版本 |
 
 ## 9. 风险与未验证项
 
 - ❓ **Desktop 版**：本机未安装。需确认它是否同样读取 `$DSH_HOME/cordis.patch.yml`、`desktop` profile 是否带 `sessionController / workspaceRegistry / mcpManager`、`DSH_HOME` 是否与 `dsh web` 共用。
 - ❓ **Windows**：`pwsh-sandbox` 忽略额外可写目录授权，CLI 模式在 Windows 上可能写盘失败；dsh 的 Windows 行为整体未验证。
-- ❓ **AskHuman CLI 主路径写哪些文件**：E3 只证明了 `--show-last` 写 state 会失败；`ask` 主路径的写盘集合需用 Dev Instance 实测（决定 D8 的具体授权目录）。
-- ❓ 压缩 / 续聊场景下 `agent/created(compact|resume)` + `agent.inject` 的端到端行为。
-- 🔶 多宿主并存（Desktop 与 `dsh web` 同时运行、各加载一份插件）：注册表按宿主 pid 区分，需要在实现期测。
-- 🔶 `bash-sandbox` 补丁与用户自有补丁冲突、home 补丁文件被用户手改后的受管区块修复。
+- ✅ **AskHuman CLI 主路径写哪些文件**：已实测（§6.3，D8 的结果）——提问 / `--whats-next` / `--agent-help` / away 都不写盘，只有 `--show-last` 写自己的目录。
+- ❓ 真实压缩场景下 `compaction/end` → `agent.inject` 的端到端行为：逻辑有 Node 夹具覆盖；续聊（`resume`）已在真实宿主里实测，真实压缩需要把一次长对话压缩到触发，未做。
+- 🔶 多宿主并存（Desktop 与 `dsh web` 同时运行、各加载一份插件）：注册表按宿主 pid 区分。已有单测覆盖「消息先给最先上报该会话的宿主，宿主没了由另一个持有该会话的宿主恢复」「同一宿主 id 的第二条连接被拒」「创建任务给最先连上且能创建的宿主」；单宿主 + 暂存终端路线在真实 `dsh web` 上实测过，真实的多宿主并存未实测。
+- ✅ `bash-sandbox` 补丁与用户自有补丁冲突、home 补丁文件被用户手改后的受管区块修复：已实现，有单测（`dsh_plugin.rs`：陈旧区块原地替换、顶层结构不支持与外来同 id 行报冲突、CLI 的 `bash-sandbox` 只在要 CLI 时才冲突）。
 - 🔶 dsh 预览期 API 漂移：运行时只做能力探测 + 降级，**不绑定版本**（D11）；用夹具对最新版做漂移回归，只用来提前发现问题。
-- 🔶 订阅式控制通道（D7）是新机制：断线重连、一次性操作去重（journal）、宿主崩溃后的注册表清理，都要设计与测试。
-- 🔶 终端路线（§6.6）要在安全终端桥里新增 dsh 的启动形态（终端里跑 `dsh web`，任务载荷经订阅连接下发而不进命令行参数）；`dsh web` 的端口选择、同一 `DSH_HOME` 下多个宿主并存也要实测。
-- 🔶 授权 `registerWritableRoot` 要求目录存在且不是符号链接：`~/.askhuman` 若被用户做成符号链接需要降级提示。
+- 🔶 订阅式控制通道（D7）是新机制：断线重连（退避，§8 Q13）、一次性操作去重（journal）、「命令写出去却没有应答」的未知态（只给最后一个宿主，不再重发）都已实现并有单测；宿主崩溃后的注册表清理复用注册表既有的 pid 存活回收，未单独为 dsh 做崩溃实测。
+- 🔶 终端路线（§6.6）：新增了 dsh 的启动形态（终端里跑 `dsh web`，任务载荷暂存成文件、经已有连接下发而不进命令行参数）。「暂存 → 宿主检入 → 下发」在真实 `dsh web` 上实测过（由实验脚本代替终端桥拉起宿主）；经真实终端应用拉起这一步、`dsh web` 的端口选择、同一 home 下多个宿主并存未实测。
+- ✅ 授权 `registerWritableRoot` 要求目录存在且不是符号链接：插件授权前先创建目录（0700）并对它取 `realpath` 再注册，所以符号链接的 AskHuman 目录也能用；注册失败只记调试日志，不影响提问。
+- ✅ **真实 GUI 弹窗端到端**（CLI 提问 / 权限 / 提问接管 / Stop 确认卡）：在打包构建 + 隔离实例上做了，并因此发现并修复了守护进程确认入口不认 `dsh` 的缺陷（§6.10、§11.4）。没覆盖的路径：弹窗里「取消 / 稍后回答」、手机与 IM 上答复同样的卡片（与弹窗是同一份卡片数据，但没有逐一实测）。
+- 🔶 MCP 模式下 MCP 服务进程不继承宿主环境（§6.4），不影响产品使用，只影响 Dev Instance 里的 MCP 验证方式。
+- 🔶 没有宿主连接时，新建任务的模型清单只有「默认」一项（§6.6）。
+- 🔶 并行共存的权限转发没有成立（D18），当前是独占优先 + 回落（§8 Q10）。
+- 🔶 守护进程空闲退出（默认 5 分钟）后，宿主要等下一次有人启动守护进程才重新检入（真实宿主实测：启动后 ≤10 s）；这段时间里新建任务看不到宿主，路线判定会回退到终端路线（§8 Q15）。
 
 ## 10. 实施顺序（整体设计已确认；以下是内部开发顺序，**不是分期交付**——D1 要求首版一次交付完整能力）
 
-0. 本规格单独提交（D13）→ 基于该提交创建独立 Dev Worktree（D12）→ 把实验脚手架整理入库为 E2E 夹具。
+0. 本规格单独提交（D13）→ 基于该提交创建独立 Dev Worktree（D12）→ 把可入库的部分整理成 E2E 夹具（真实宿主联调的脚手架未入库，见 §6.13）。
 1. 受管产物与补丁区块（规则 / 补丁 / 插件文件）的安装、卸载、冲突检测与 Rust 单测。
 2. 插件主体 + `__agent-hook dsh` + 订阅式控制通道（D7）+ 注册表接入 + 沙箱最小授权（D8，先实测 CLI 主路径写盘集合）。
 3. CLI 模式端到端（含 24 h 与沙箱）→ MCP 模式端到端（含绑定）。
@@ -332,4 +405,71 @@ dsh 文档里有「人或机器答复器」接缝（`approval/request` waterfall
 5. 子 agent 守卫（D9）、权限转发（D10，先验证并行共存）、上下文恢复。
 6. 设置页 / iOS / 文档 / `doctor` / 多语言；真实 Desktop 验证（需要你的机器）。
 
-**待办（本文件之外）**：实验脚手架 `/private/tmp/dsh-lab/` 保留，设计确认后整理入库（D13）；实验用的后台作业已全部停止；我留在你家目录的 `~/.dsh-lab-outside`（3 个沙箱写入测试小文件）已在你批准后删除。
+**实施状态**：1–6 已完成并验证，细节与证据见 §11；真实 Desktop 验证仍未做（§9）。
+
+**待办（本文件之外）**：实验脚手架 `/private/tmp/dsh-lab/` 保留在本机临时目录，未入库（原因见 §6.13，是否入库见 §8 Q14）；实验用的后台作业已全部停止；我留在你家目录的 `~/.dsh-lab-outside`（3 个沙箱写入测试小文件）已在你批准后删除。
+
+## 11. 实现与验证记录
+
+### 11.1 代码落点
+
+| 区域 | 位置 |
+|---|---|
+| 家族与路径 | `AgentKind::Dsh`（`agents/`）、`paths::dsh_dir()` / `dsh_launches_dir()` / 转录目录、`agents/detect.rs`（`DSH_SESSION_ID`） |
+| 受管产物 | `integrations/dsh_plugin.rs`（规则块 / 补丁区块 / 插件文件的安装、卸载、状态、冲突）、`src-tauri/resources/integrations/dsh/plugin.mjs`（插件模板） |
+| 宿主链路 | `dsh_host/{link,bridge,deliver,ops,stage,presence,launch}.rs`、`daemon/runtime/dsh_link.rs`、IPC `ClientMsg::DshHost` / `DshOperation`、隐藏命令 `__dsh-host` |
+| 钩子（Rust 端） | `__agent-hook dsh`、`__session-info dsh`、`__permission-hook dsh`、`__ask-question-hook dsh`、`__subagent-hook dsh`、`__context-recovery-hook dsh`、`__stop-hook dsh confirm` |
+| 新建任务 | `daemon/runtime/task_launch.rs`（`register_dsh_session`）、`integrations/agent_launch.rs`（终端路线，`dsh web`）、`agent_start`、设置页 `DshHostSettings.vue`、新建任务窗口、iOS 新建任务页 |
+| 目录与历史 | `agents/model_catalog/`（含夹具）、`agents/workspaces.rs`（dsh 的项目表）、转录读取沿用 Claude 形 |
+| 界面与文档 | 设置页 / i18n、iOS `AgentBadge` 与图标资源、`doctor`、`docs/wiki/deepseek-harness-setup{,.en}.md`、README |
+
+### 11.2 自动化验证
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`（本机 macOS arm64；Linux / Windows 由 CI 的原生任务检查，本机没有那两个平台的工具链，只做了代码走查：测试里的目录常量按平台取值、依赖 shebang 的 Node 夹具在 Windows 上跳过）。
+- `cargo test`：主二进制 4571 项通过（13 项为仓库既有的 ignored），另有 5 个小测试目标通过。
+- 前端：`vue-tsc` 类型检查通过；`vitest` 3808 项（含 dsh 的路线 / 设置页 / 新建任务表单测试），其中 `htmlFindScript` 与 `PopupInboxView.requestPages.visits` 两个与本改动无关的用例在编译同时进行、机器满载时会超时 / 失败，单独重跑全部通过（119 项）。
+- `node --test scripts/*.node-test.mjs`：394 项，370 通过、0 失败、24 跳过（含平台 / 工具链条件跳过，以及没有 `dsh` 时跳过的漂移检查；带上 `DSH_BIN` 运行时漂移检查 3 项通过）。其中插件夹具 20 项。
+- `node scripts/lint-repo-invariants.mjs`：通过。
+- iOS：`xcodegen generate` + `xcodebuild`（Debug，模拟器）编译通过（改动只有 `AgentBadge.swift` 与图标资源）。
+
+### 11.3 真实宿主联调（隔离环境，调试构建）
+
+**环境**：隔离的 AskHuman 实例（`--instance isolated --home <目录>`）+ 隔离的 dsh home + 回环 mock 模型（OpenAI 兼容，按提示词里的关键字选脚本）+ `dsh web --no-open --port <端口>`，没有真实账号、模型或外网，没有触碰真实 `~/.dsh` 与真实 AskHuman 实例。调试构建的 AskHuman 不能弹窗（没有打包前端），所以需要人答复的两个钩子（提问接管、权限转发）由「脚本化桩」代答，其余一切（宿主链路、生命周期上报、会话信息、MCP）都走真实二进制与真实的隔离守护进程。
+
+**已实测**：
+
+- 宿主检入、presence、能力清单（裸宿主缺 `send`、`catalog` 两项并写明原因）；`catalog` 取回项目 / 模型 / 权限预设。
+- 宿主路线创建任务（任务在 dsh 界面里可见）；同一 `operationId` 重放得到同一个会话且不再把空闲会话标成「工作中」（修复见 §6.6）。
+- 向空闲会话、已结束会话（由宿主恢复）发送消息，下一回合带 `control_operation_id`。
+- 暂存的终端路线：暂存 → `dsh web` 带 launch id 检入 → 守护进程下发创建。
+- 提问接管：答案 / 关闭 / 回落三条路径（桩代答）。权限转发：允许 / 拒绝 / 回落，以及并行共存的反面结论（§6.10）。
+- MCP 模式：补丁行生效，真实 `AskHuman mcp` 的调用被绑定到会话。CLI 模式：沙箱内 24 h 拦回与重试、`--show-last`、到守护进程的连接。
+
+**重做这套联调时的要点与坑**：
+
+- 实验里启动的每个进程（`dsh web`、插件拉起的 AskHuman 子进程）都要带隔离实例的目标（`AskHuman --instance isolated --home <目录> dev target` 的输出，设为 `ASKHUMAN_RESOLVED_TARGET_V1`）**和假的 `HOME`**：`paths::integration_home()` 跟随调用进程的 `HOME`，隔离目标只移动配置目录——漏掉假 `HOME` 会把实验产物写进真实账号的 `~/.dsh`（实验早期就踩过一次，已清理）。
+- 需要插件的 `executable` 指向一个包装脚本，才能把「需要人」的钩子路由到桩；包装脚本对其余子命令 `exec` 真实二进制。
+- `dsh headless --help` 会挂住，不要用来探测；IPC 的 `Answer` 消息要用 snake_case 字段，并且只能从弹窗宿主的那条连接发出（有真实弹窗宿主时，从别的连接发的答复不被接受）。
+- MCP 服务进程不继承宿主环境（§6.4），所以隔离实验里要用补丁行的 `env` 带上目标。
+- Dev 构建不允许修改日常 Agent 集成（`agents mode …` 会报错）：要用打包构建做集成联调，就把二进制复制到 `.askhuman-dev` 之外，以 `--instance isolated` + 假 `HOME` 运行。
+- 实验结束后核对：没有残留的 `__dsh-host` / `dsh web` / 实验守护进程，真实 `~/.dsh` 不存在或未被改动。
+
+### 11.4 打包构建上的真实弹窗端到端
+
+**环境**：同 §11.3，但 AskHuman 换成 `./scripts/install.sh` 装出的打包构建（复制到隔离目录运行），弹窗是真实窗口，人的答复由对弹窗窗口的真实点击完成（桌面自动化，只操作隔离实例的弹窗）。
+
+| 场景 | 结果 |
+|---|---|
+| `agents mode dsh cli` | 插件、规则块、补丁区块写进隔离的 dsh home；`doctor` 出现 `DeepSeek Harness Tasks` 段（路线名称对 dsh 显示 `host`） |
+| 宿主检入 | `dsh web` 先于守护进程启动时，桥进程按 1 / 2 / 4 / 8 / 10 秒退避重连，守护进程起来后检入；`send / create / catalog` 全部可用、`missing` 为空 |
+| 宿主路线创建任务 | 返回 `sessionId`，会话出现在 agent 控制台，标题来自 dsh |
+| CLI 提问（dsh 沙箱内） | 弹窗显示 DeepSeek Harness 徽章、项目、会话标题与选项；**这个问题等了 28 分钟**（出厂前台超时只有 60 秒）仍然没被杀掉，证明补丁行的 `timeoutMs: 86400000` / `maxTimeoutMs` 在真实宿主里生效；点「Beta」发送后模型拿到 `[selected_options]\nBeta` |
+| 接管原生提问（两题：单选 + 多选） | 卡片显示两题与「上一个 / 下一个」；点选后模型拿到 `{"answers":[{"id":"q1","selected":["A"]},{"id":"q2","selected":["X"]}]}` |
+| 权限转发 | **先暴露缺陷**（§6.10：守护进程拒绝 dsh 的确认请求，回落到 dsh 自己的界面）；修复并重装后：卡片显示工具名、harness 给出的理由（沙箱升权）与完整命令，选项「允许 / 拒绝」；点「允许」后升权重试的命令执行成功（`second-exit=0`） |
+| Stop 确认 | 回合结束时出现确认卡（带最后一条回复）；选「继续对话」→ 模型收到 `[USER CONTINUATION] …` 并继续一轮；再次结束后选「结束对话」→ 会话回到 idle |
+
+卡片顶栏的「Question from / Message from」前缀是既有设计（英文前缀 + agent 胶囊 + 项目胶囊），dsh 与其他家族一致。
+
+**这次联调的教训**：桩验证绕过了守护进程里按 agent 家族做的校验，所以「钩子进程输出正确」不等于「守护进程接受」。以后新增家族时，凡是能走到守护进程的入口（提问、确认、请求恢复、历史），都要在带守护进程的环境里至少真实走一遍。
+
+**仍未实测**：真实压缩后的恢复提醒、子 agent 守卫（只有 Node 夹具与单测）、手机 / IM 上答复同一张卡片、弹窗里「取消 / 稍后回答」两个出口、Desktop App、`dsh headless`、Windows / Linux（§9）。
