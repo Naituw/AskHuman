@@ -3,8 +3,8 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-const mocks=vi.hoisted(()=>({ agent:vi.fn(), project:vi.fn(), terminal:vi.fn(), copy:vi.fn(), click:vi.fn() }));
-vi.mock("../../lib/ipc",()=>({ popupAgentInfo:mocks.agent,popupProjectInfo:mocks.project,popupOpenTerminal:mocks.terminal }));
+const mocks=vi.hoisted(()=>({ agent:vi.fn(), project:vi.fn(), terminal:vi.fn(), copy:vi.fn(), click:vi.fn(), timeline:vi.fn(), openHistory:vi.fn() }));
+vi.mock("../../lib/ipc",()=>({ popupAgentInfo:mocks.agent,popupProjectInfo:mocks.project,popupOpenTerminal:mocks.terminal,sessionTitleTimeline:mocks.timeline,openHistorySession:mocks.openHistory }));
 import SourcePopover from "./SourcePopover.vue";
 describe("source information cards",()=>{
   const wrappers:VueWrapper[]=[];
@@ -14,10 +14,12 @@ describe("source information cards",()=>{
     mocks.agent.mockResolvedValue({ model:"current-model",reasoning:"high",context:{usedTokens:20000,windowTokens:200000,remainingPercent:90,estimated:false} });
     mocks.project.mockResolvedValue({ branch:"main",detached:false,changes:{total:3,staged:1,unstaged:1,untracked:1} });
     mocks.terminal.mockResolvedValue(undefined);
+    mocks.timeline.mockResolvedValue([]);
+    mocks.openHistory.mockResolvedValue(undefined);
   });
   afterEach(()=>{wrappers.forEach(w=>w.unmount());wrappers.length=0;vi.useRealTimers();vi.restoreAllMocks();document.body.innerHTML="";});
   function start(kind:"agent"|"project"="agent") {
-    const wrapper=mount(SourcePopover,{attachTo:document.body,props:{kind,requestId:"request-a",active:true,label:kind==="agent"?"Codex":"Repo",sessionId:"exact-session",sessionTitle:"Native task name",project:"/repo/a",callerCwd:"/tmp/report"},
+    const wrapper=mount(SourcePopover,{attachTo:document.body,props:{kind,requestId:"request-a",active:true,label:kind==="agent"?"Codex":"Repo",agentKind:"codex",sessionId:"exact-session",sessionTitle:"Native task name",project:"/repo/a",callerCwd:"/tmp/report"},
       slots:{default:()=>h("button",{class:"brand-chip",onClick:mocks.click},kind==="agent"?"Codex":"Repo")},global:{plugins:[createI18n({legacy:false,locale:"en",messages:{en}})]}});
     wrappers.push(wrapper);return wrapper;
   }
@@ -71,6 +73,43 @@ describe("source information cards",()=>{
       expect(document.querySelector('[data-testid="source-max"]')).toBeNull();
       off.unmount();wrappers.length=0;document.body.innerHTML="";
     }
+  });
+  describe("title history",()=>{
+    const periods=[
+      { title:"Fix popup",src:"agent",fromMs:1000,toMs:2000,requests:2 },
+      { title:"Hopper analysis",src:"manual",fromMs:2000,toMs:3000,requests:1 },
+      { title:"Native task name",src:"agent",fromMs:3000,toMs:null,requests:0 },
+    ];
+    it("lists the titles the session has had under its facts, newest first",async()=>{
+      mocks.timeline.mockResolvedValue(periods);
+      const wrapper=start();await hover(wrapper);
+      expect(mocks.timeline).toHaveBeenCalledWith("codex","exact-session");
+      const section=document.querySelector('[data-testid="source-titles"]')!;
+      expect([...section.querySelectorAll(".stl-title")].map(node=>node.textContent)).toEqual(["Native task name","Hopper analysis","Fix popup"]);
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("current-model");
+    });
+    it("shows nothing extra for a session with a single title",async()=>{
+      mocks.timeline.mockResolvedValue(periods.slice(2));
+      const wrapper=start();await hover(wrapper);
+      expect(document.querySelector('[data-testid="source-titles"]')).toBeNull();
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("current-model");
+    });
+    it("keeps the other facts when the history cannot be read, and asks nothing for a project card",async()=>{
+      mocks.timeline.mockRejectedValue(new Error("daemon unavailable"));
+      const agent=start();await hover(agent);
+      expect(document.querySelector('[data-testid="source-titles"]')).toBeNull();
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("current-model");
+      agent.unmount();wrappers.length=0;document.body.innerHTML="";mocks.timeline.mockClear();
+      const project=start("project");await hover(project);
+      expect(mocks.timeline).not.toHaveBeenCalled();
+    });
+    it("closes the card once it has opened History",async()=>{
+      mocks.timeline.mockResolvedValue(periods);
+      const wrapper=start();await hover(wrapper);
+      document.querySelector<HTMLButtonElement>('[data-testid="session-title-open-session"]')!.click();await flushPromises();
+      expect(mocks.openHistory).toHaveBeenCalledWith("codex","exact-session",undefined,undefined);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
   });
   it("omits unavailable fields and only keeps one source card open",async()=>{
     mocks.agent.mockResolvedValue({});const a=start(),p=start("project");await hover(a);

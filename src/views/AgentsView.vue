@@ -27,6 +27,8 @@ import {
   todosProjects,
 } from "../lib/ipc";
 import { isFocusableTerminal } from "../lib/terminals";
+import { useSessionTitleTimeline } from "../lib/useSessionTitleTimeline";
+import TitleHistoryMenu from "../components/TitleHistoryMenu.vue";
 import type {
   AgentDetailFrame,
   AgentRecord,
@@ -381,6 +383,13 @@ const sel = computed<AgentRecord | null>(
   () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+// The titles the selected session has had; another Mac's session has none here (docs/specs/session-title-sync.md §7.4).
+const selTitles = useSessionTitleTimeline({
+  agentKind: () => sel.value?.kind,
+  sessionId: () => sel.value?.sessionId,
+  title: () => sel.value?.title,
+  enabled: () => !!sel.value && !isRemoteSel.value,
+}).periods;
 const selHost = computed<ConsoleHost | null>(() =>
   sel.value?.hostId && sel.value.hostId !== "local"
     ? hostById.value.get(sel.value.hostId) ?? null
@@ -1308,6 +1317,13 @@ onBeforeUnmount(() => {
               <span v-if="isRemoteSel && sel.hostName" class="kind-badge mac-badge" data-testid="console-detail-mac">{{ sel.hostName }}</span>
               <span class="kind-badge">{{ kindLabel(sel.kind) }}</span>
               <span class="dt-title">{{ sel.title || t("agents.untitled") }}</span>
+              <TitleHistoryMenu
+                v-if="selTitles.length >= 2 && sel.sessionId"
+                :periods="selTitles"
+                :agent-kind="sel.kind"
+                :session-id="sel.sessionId"
+                align="start"
+              />
               <span class="spacer" />
               <button
                 v-if="!isRemoteSel && sel.forkReady"

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { popupAgentInfo, popupProjectInfo, popupOpenTerminal } from "../../lib/ipc";
-import type { PopupAgentInfo, PopupProjectInfo } from "../../lib/types";
+import { popupAgentInfo, popupProjectInfo, popupOpenTerminal, sessionTitleTimeline } from "../../lib/ipc";
+import type { PopupAgentInfo, PopupProjectInfo, SessionTitlePeriod } from "../../lib/types";
+import SessionTitleTimeline from "../../components/SessionTitleTimeline.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: string; active: boolean;
@@ -10,6 +11,8 @@ const props = withDefaults(defineProps<{ kind: "agent" | "project"; requestId: s
 const { t } = useI18n();
 const anchor = ref<HTMLElement | null>(null), card = ref<HTMLElement | null>(null);
 const open = ref(false), agent = ref<PopupAgentInfo | null>(null), git = ref<PopupProjectInfo | null>(null);
+// The titles the session has had; the card lists them from the second one on.
+const titles = ref<SessionTitlePeriod[]>([]);
 const cardStyle = ref<Record<string,string>>({}), error = ref(""), copied = ref("");
 let opening: ReturnType<typeof setTimeout> | undefined, closing: ReturnType<typeof setTimeout> | undefined;
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -39,12 +42,14 @@ async function show() {
   window.dispatchEvent(new CustomEvent("popup-source-open", { detail: owner }));
   open.value = true; error.value = ""; await nextTick(); position();
   if (Date.now() - loadedAt < 2000) return;
-  agent.value = null; git.value = null;
+  agent.value = null; git.value = null; titles.value = [];
   const token = ++generation, requestId = props.requestId;
   try {
     if (props.kind === "agent") {
+      const history = readTitles();
       const value = await popupAgentInfo(requestId);
-      if (!disposed && token === generation && props.requestId === requestId) agent.value = value;
+      const periods = await history;
+      if (!disposed && token === generation && props.requestId === requestId) { agent.value = value; titles.value = periods; }
     } else {
       const value = await popupProjectInfo(requestId);
       if (!disposed && token === generation && props.requestId === requestId) git.value = value;
@@ -52,6 +57,14 @@ async function show() {
     if (token === generation) loadedAt = Date.now();
   } catch { /* Optional native facts remain absent when their source is unavailable. */ }
   await nextTick(); if (!disposed) position();
+}
+// The title history is an extra: a failed read must not hide the facts around it.
+async function readTitles(): Promise<SessionTitlePeriod[]> {
+  if (!props.agentKind || !props.sessionId) return [];
+  try {
+    const periods = await sessionTitleTimeline(props.agentKind, props.sessionId);
+    return Array.isArray(periods) ? periods : [];
+  } catch { return []; }
 }
 function stay() { clearTimeout(closing); }
 function enter() { clearTimeout(closing); clearTimeout(opening); opening = setTimeout(() => { void show(); },100); }
@@ -161,7 +174,7 @@ function setActiveListeners(attached: boolean) {
 watch(open, value => setOpenListeners(value));
 watch(() => props.active && props.enabled, value => setActiveListeners(value), { immediate: true });
 watch(() => props.active, active => { if (!active) close(); });
-watch(() => props.requestId, () => { close(); agent.value=null;git.value=null;loadedAt=0; });
+watch(() => props.requestId, () => { close(); agent.value=null;git.value=null;titles.value=[];loadedAt=0; });
 onBeforeUnmount(() => {
   disposed=true; close(); clearTimeout(copiedTimer);
   setOpenListeners(false);
@@ -187,6 +200,9 @@ onBeforeUnmount(() => {
           <button type="button" class="source-info-action" :title="copied === 'session' ? t('common.copied') : t('sourceInfo.copySession')" :aria-label="t('sourceInfo.copySession')" @click="copy(sessionId,'session')">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path v-if="copied === 'session'" d="m4 10 4 4 8-9"/><path v-else d="M7 3h9v11H7z M4 6H3v11h9v-1"/></svg>
           </button>
+        </div>
+        <div v-if="titles.length >= 2 && agentKind && sessionId" class="source-titles" data-testid="source-titles">
+          <SessionTitleTimeline :periods="titles" :agent-kind="agentKind" :session-id="sessionId" :limit="3" @opened="close()" />
         </div>
         <div v-if="agent?.model" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.model') }}</span><span class="source-info-value">{{ agent.model }}</span><span v-if="agent.maxMode === true" class="source-max" data-testid="source-max" :title="t('sourceInfo.maxModeHint')">{{ t('sourceInfo.maxMode') }}</span></div>
         <div v-if="agent?.reasoning" class="source-info-row"><span class="source-info-key">{{ t('sourceInfo.reasoning') }}</span><span>{{ agent.reasoning }}</span></div>
@@ -227,6 +243,7 @@ onBeforeUnmount(() => {
 .source-info-action:hover { background: var(--bg-elevated); color: var(--text-primary); }
 .source-info-action:focus-visible { outline: 2px solid var(--accent); }
 .source-info-action svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.source-titles { margin: 10px -8px 2px; padding-top: 10px; border-top: var(--hairline) solid var(--border); }
 .source-directory { margin-top: 10px; }
 .source-directory-value { display: flex; gap: 8px; align-items: flex-start; margin-top: 3px; }
 .source-directory-value > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
