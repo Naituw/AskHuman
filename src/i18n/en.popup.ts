@@ -571,6 +571,7 @@ export default {
       grok: "Grok",
       pi: "Pi",
       antigravity: "Antigravity",
+      dsh: "DeepSeek Harness",
     },
     field: {
       session: "Session",

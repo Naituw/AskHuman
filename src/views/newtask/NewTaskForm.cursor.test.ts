@@ -16,6 +16,7 @@ vi.mock("../../lib/ipc", () => ({
   codexLaunchStatus: vi.fn(async () => null),
   cursorLaunchStatus: api.route,
   antigravityLaunchStatus: vi.fn(async () => null),
+  dshLaunchStatus: vi.fn(async () => null),
   newTaskOptions: api.options,
   newTaskInit: vi.fn(async () => ({
     popupSubmitKey: "cmdEnter",

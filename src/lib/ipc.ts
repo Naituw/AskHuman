@@ -1041,6 +1041,36 @@ export interface AntigravityLaunchStatus {
 }
 export const antigravityLaunchStatus = (force = false) => invoke<AntigravityLaunchStatus>("antigravity_launch_status", {force});
 
+export type DshUnavailableReason = "integrationDisabled" | "noHost" | "hostCannotCreate" | "cliNotDetected" | "cliIntegrationNotConfigured" | "cliTrackingDisabled" | "cliTrackingNeedsUpdate" | "cliTrackingNotConfigured" | "unsupportedPlatform" | "terminalUnavailable";
+/** A DeepSeek Harness host (`dsh web`, the Desktop App, `dsh headless`) that is connected to AskHuman right now. */
+export interface DshHost {
+  id: string;
+  pid: number;
+  profile: string | null;
+  dshVersion: string | null;
+  home: string | null;
+  /** The launch AskHuman started this host for, when it did. */
+  launchId: string | null;
+  /** What the host can do; each one it cannot is named, with why, in `missing`. */
+  send: boolean;
+  create: boolean;
+  catalog: boolean;
+  missing: string[];
+  connectedAt: number;
+}
+/** Where a new DeepSeek Harness task would run: a host that is already running (`desktop`), or `dsh web` in a terminal. */
+export interface DshLaunchStatus {
+  preference: "desktop" | "terminal";
+  target: "desktop" | "terminal" | null;
+  desktopAvailable: boolean;
+  terminalAvailable: boolean;
+  desktopReason: DshUnavailableReason | null;
+  terminalReason: DshUnavailableReason | null;
+  integrated: boolean;
+  hosts: DshHost[];
+}
+export const dshLaunchStatus = (force = false) => invoke<DshLaunchStatus>("dsh_launch_status", {force});
+
 /** One sidecar AskHuman keeps for the Antigravity App, as Settings lists it. */
 export interface AntigravitySidecar {
   id: string;

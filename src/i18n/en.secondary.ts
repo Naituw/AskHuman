@@ -396,6 +396,7 @@ export default {
       skillLabel: "Skill",
       hookLabel: "Timeout hook",
       extensionLabel: "Pi Extension",
+      pluginLabel: "AskHuman plugin",
       mcpConfigLabel: "MCP config",
       reveal: "Locate",
       openFile: "Open",
@@ -408,6 +409,10 @@ export default {
         "Extends the timeout to 24 hours when an AskHuman call is detected, so long waits are not cancelled.",
       piExtensionHint:
         "Installs one managed Pi Extension for AskHuman timeout handling, lifecycle tracking, context recovery, interject delivery, and end-of-turn confirmation.",
+      dshPluginHint:
+        "One plugin file that AskHuman generates under ~/.dsh/askhuman and references from the machine-local patch file. It extends the timeout of AskHuman calls, tracks sessions, delivers your messages into running or finished sessions, asks before a turn ends, and keeps a connection to AskHuman so tasks can be created and models listed. Turning the integration off removes it.",
+      dshRulesHint:
+        "Written as a managed block in the global AGENTS.md of DeepSeek Harness (~/.dsh/AGENTS.md); everything outside the block is left untouched.",
       piVersionUnsupported:
         "Pi {version} is unsupported. AskHuman requires Pi {minimum} or newer.",
       piVersionMissing:
@@ -434,6 +439,8 @@ export default {
       askQuestionTitle: "Take over the native question tool",
       askQuestionHint:
         "When Claude asks through its built-in question tool, the question is answered in the AskHuman popup or an IM channel instead of the terminal. The answer goes straight back to Claude; cancelling asks Claude to ask again.",
+      askQuestionDshHint:
+        "When the model asks through DeepSeek Harness's built-in question tool, the question is answered in the AskHuman popup or an IM channel instead of dsh's own page. The answer goes straight back to the model; if you dismiss the card, the model is told so and can ask again. Questions dsh shows with a countdown, and its approval prompts, stay in dsh.",
       stopTitle: "Confirm on completion or error",
       stopHint:
         "Ask before a natural completion, or show a card after a final turn failure. Sessions with a continuation channel can continue. Automatic retries, tool errors and manual cancellations do not trigger a reminder. Phone pushes use the existing notification timing.",
@@ -448,6 +455,8 @@ export default {
         "Routes Claude Code permission prompts to AskHuman. Other project, managed, plugin, skill, or agent hooks may still affect the final decision; use /hooks in the current Claude session to inspect active sources.",
       permissionCodexHint:
         "Routes Codex permission prompts to AskHuman. Hooks from other sources may add waiting time or deny the request.",
+      permissionDshHint:
+        "Routes DeepSeek Harness permission prompts to AskHuman. While AskHuman is not connected, or cannot answer, DeepSeek Harness asks as usual. A plugin earlier in its chain may decide first.",
       permissionInflightHint:
         "Changing this affects future permission prompts only; approvals already delivered by AskHuman remain valid.",
       permissionHooksDisabled:
@@ -458,6 +467,8 @@ export default {
         "Other visible PermissionRequest handlers were found. Another allow may override an AskHuman denial, and an AskHuman allow may override another denial.",
       permissionCodexCoexist:
         "Other visible PermissionRequest handlers were found. Codex waits for all matching hooks and a denial wins.",
+      permissionDshCoexist:
+        "Other plugins that answer permission requests were found. The first one in DeepSeek Harness's chain to answer decides.",
       modeCli: "CLI",
       modeMcp: "MCP",
       modeNone: "Off",
@@ -529,6 +540,7 @@ export default {
       readyCodexApp: "Ready · Desktop App",
       readyCursorWindow: "Ready · Agents window",
       readyAntigravityApp: "Ready · Antigravity App",
+      readyDshHost: "Ready · DeepSeek Harness running",
       notReady: "Not ready",
       cliNotNeeded: "Not needed: this route does not go through the CLI",
       colBinary: "CLI",
@@ -1746,6 +1758,10 @@ export default {
     launchNote: "Submitting starts the Agent in a new Terminal window.",
     cursorWindowNote: "Submitting creates a chat in Cursor's Agents window and sends the task.",
     antigravityAppNote: "Submitting creates a conversation in the Antigravity App and sends the task.",
+    dshHostNote: "Submitting creates the task in the running DeepSeek Harness, where you see it at once.",
+    dshWebNote: "Submitting opens a terminal that runs dsh web; the task is created there once it is up.",
+    dshPermissionHint:
+      "In DeepSeek Harness, \"Agent default\" leaves the permission preset to the host, and YOLO starts the task in its full-access preset (danger-full-access).",
     antigravityPermissionHint:
       "In the Antigravity App, \"Agent default\" lets the task do only what the folder allows: AskHuman's own tools and the rules you added for the folder in Settings → Agents → Antigravity; anything else is declined automatically. YOLO makes a wide-grant sidecar for the folder (shown as \"YOLO\" in the App), and the task asks for nothing.",
     tooLong: "Task exceeds 3000 characters (currently {n})",
@@ -1914,6 +1930,40 @@ export default {
       remove: "Remove",
       removeAll: "Remove all",
       removeAllConfirm: "Remove all {n}",
+    },
+  },
+  dshHost: {
+    launch: {
+      preference: "Default runtime",
+      preferHost: "Prefer a running DeepSeek Harness",
+      preferCli: "Prefer dsh web (terminal)",
+      hint: "This only sets which one is tried first; when it cannot be used, the other one is taken. A running DeepSeek Harness (dsh web, the Desktop App or dsh headless with the AskHuman plugin) creates the task itself, so it shows up in its own window; the other route opens a terminal that runs dsh web and creates the task there once it is up. Once a task is being created it is not moved to the other route: a problem is reported instead of being worked around.",
+      willUseHost: "New tasks will use the connected DeepSeek Harness",
+      willUseCli: "New tasks will use dsh web in a terminal",
+      unavailable: "Neither a connected DeepSeek Harness nor dsh is available",
+      reasons: {
+        integrationDisabled: "DeepSeek Harness integration with AskHuman is disabled",
+        noHost: "no DeepSeek Harness is connected to AskHuman (open dsh web or the Desktop App first)",
+        hostCannotCreate: "the connected DeepSeek Harness cannot create tasks",
+        cliNotDetected: "the dsh command was not detected",
+        cliIntegrationNotConfigured: "CLI integration with AskHuman is not configured",
+        cliTrackingDisabled: "CLI lifecycle tracking is disabled",
+        cliTrackingNeedsUpdate: "CLI lifecycle tracking needs updating",
+        cliTrackingNotConfigured: "CLI lifecycle tracking is not configured",
+        unsupportedPlatform: "this runtime is unsupported on this platform",
+        terminalUnavailable: "the system terminal is unavailable",
+      },
+    },
+    hosts: {
+      title: "Connected DeepSeek Harness ({n})",
+      hint: "Each one is a running dsh web, Desktop App or dsh headless whose AskHuman plugin is connected. AskHuman asks a host to send your messages into a session, to create a task and to list its models and projects; what a host cannot do is named under it, and only that one thing is switched off.",
+      none: "None is connected. Open dsh web or the Desktop App; the plugin connects when it starts.",
+      process: "Process {pid}",
+      version: "version {version}",
+      send: "Sends messages",
+      create: "Creates tasks",
+      catalog: "Lists models",
+      missing: "Not available: {what}",
     },
   },
   interject: {

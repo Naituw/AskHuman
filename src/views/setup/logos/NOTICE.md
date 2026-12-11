@@ -9,7 +9,7 @@ not affiliated with any of them.
 
 ## Agents
 
-Cursor, Claude, Codex, Grok, Pi and Antigravity use the SVG sources of the iOS app unchanged:
+Cursor, Claude, Codex, Grok, Pi, Antigravity and DeepSeek Harness use the SVG sources of the iOS app unchanged:
 `ios/Tools/agent-logos/*.svg` (sources and licenses in that folder's `NOTICE.md`). `brandBadges.ts`
 imports them from there, so a logo exists once and both apps change together.
 

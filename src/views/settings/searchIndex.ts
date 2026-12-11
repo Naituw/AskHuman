@@ -243,6 +243,10 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("antigravityDesktop.launch.preference"),
     t("antigravityDesktop.sidecars.hint"),
   ]);
+  add(at("agents", "dsh"), "dsh-launch", t("dshHost.launch.preference"), [
+    t("dshHost.launch.hint"),
+    t("dshHost.hosts.hint"),
+  ]);
 
   // ——— Remote control ———
   const remote = at("remote");

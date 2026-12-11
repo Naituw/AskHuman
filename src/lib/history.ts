@@ -24,6 +24,7 @@ const SOURCE_TO_KIND: Record<string, string> = {
   grok: "grok",
   pi: "pi",
   antigravity: "antigravity",
+  "deepseek harness": "dsh",
 };
 
 /**
