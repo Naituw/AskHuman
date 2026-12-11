@@ -11,6 +11,8 @@ import {
   getHistoryProjects,
   historyInit,
   resolveHistorySessionTitles,
+  resolveHistoryTitleTimelines,
+  searchSessionTitles,
 } from "../lib/ipc";
 import type {
   HistoryAnswer,
@@ -19,6 +21,8 @@ import type {
   HistorySessionGroup,
   HistorySessionRef,
   ProjectInfo,
+  SessionTitlePeriod,
+  SessionTitleSearchHit,
   ThemeMode,
 } from "../lib/types";
 import {
@@ -44,8 +48,19 @@ import { frozenMainStyle, PREVIEW_DIVIDER_WIDTH, usePreviewDivider } from "./pop
 import { LIST_COLLAPSE_BELOW, provideHistoryPreview, useHistoryPreview } from "./history/useHistoryPreview";
 import AttachmentChips from "./history/AttachmentChips.vue";
 import AttachmentFilter from "./history/AttachmentFilter.vue";
+import PeriodChip from "./history/PeriodChip.vue";
 import { useAttachmentFilter } from "./history/useAttachmentFilter";
 import { createScopeIntent } from "./history/scopeMenuIntent";
+import {
+  aliasHitsOf,
+  currentTitleFor,
+  inPeriod,
+  otherPeriodsHints,
+  sessionRowsOf,
+  titleAtEntry,
+  type TimelineMap,
+} from "./history/titleMatch";
+import { formatStamp, formerTitlesOf, periodAt, sameTitle } from "../lib/titleHistory";
 import { attachmentCountOf } from "../lib/historyAttachments";
 import { previewLine } from "../lib/previewLine";
 // The panel and its divider are styled by the popup stylesheet (the same panel as in the popup).
@@ -64,6 +79,15 @@ const activeId = ref<string | null>(null);
 const loading = ref(false);
 const query = ref("");
 const sessionTitles = ref<Record<string, string>>({});
+// Every title each session of the window has had (docs/specs/session-title-sync.md §7.3), by session token.
+const titleTimelines = ref<TimelineMap>({});
+let titleTimelineSeq = 0;
+// Sessions whose titles match the search, whether or not any request of theirs does.
+const titleHits = ref<SessionTitleSearchHit[]>([]);
+let titleSearchSeq = 0;
+let titleSearchTimer: ReturnType<typeof setTimeout> | undefined;
+// The stretch of a session's time a title was in force, when the window was opened onto one title's requests.
+const period = ref<null | { token: string; fromMs: number; toMs: number | null }>(null);
 let sessionTitleLoadSeq = 0;
 let lastForcedTitleRefreshAt = 0;
 const FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS = 2_000;
@@ -121,7 +145,12 @@ function channelName(id: string): string {
   return name === key ? t("history.channel.unknown") : name;
 }
 
-function haystackOf(e: HistoryEntry): string {
+/**
+ * The text a search looks through. `withFormer` counts the titles the session had when the request was recorded, which the
+ * title history and the request's own snapshot know; without it only the title the session has now counts. The window
+ * asks both ways to tell a request found by the title it carries now from one found by a title it has since lost.
+ */
+function haystackOf(e: HistoryEntry, withFormer = true): string {
   const parts: string[] = [];
   if (e.message.text) parts.push(e.message.text);
   for (const f of e.message.files) parts.push(f.name);
@@ -160,9 +189,14 @@ function haystackOf(e: HistoryEntry): string {
   const token = historySessionToken(session);
   if (session.type === "agent") parts.push(session.sessionId, session.agentKind);
   if (session.type === "mcp") parts.push(session.instanceId, session.project, "mcp");
-  const recordedTitle = e.sessionTitle?.trim();
-  if (recordedTitle) parts.push(recordedTitle);
-  if (sessionTitles.value[token]) parts.push(sessionTitles.value[token]);
+  const currentTitle = currentTitleFor(token, sessionTitles.value, titleTimelines.value);
+  if (currentTitle) parts.push(currentTitle);
+  if (withFormer) {
+    const recordedTitle = e.sessionTitle?.trim();
+    if (recordedTitle) parts.push(recordedTitle);
+    const titleThen = titleAtEntry(titleTimelines.value, e);
+    if (titleThen) parts.push(titleThen);
+  }
   if (e.source) parts.push(e.source);
   parts.push(e.channel, channelName(e.channel));
   // A request another Mac asked is found by that Mac's name, by how it ended and by who answered it.
@@ -229,6 +263,12 @@ const projectOptions = computed<Opt[]>(() => {
   return opts;
 });
 
+/** ` · N former names` for a session that has had other titles, else nothing. */
+function formerNamesNote(token: string): string {
+  const former = formerTitlesOf(titleTimelines.value[token]).length;
+  return former ? ` · ${t("history.titleHistory.formerCount", { n: former }, former)}` : "";
+}
+
 function sessionOption(group: HistorySessionGroup): Opt {
   const count = group.count;
   const ref = group.ref;
@@ -253,7 +293,7 @@ function sessionOption(group: HistorySessionGroup): Opt {
           })
         : t("history.sessionAgent", { agent: agentLabel(ref.agentKind), id, count }),
       compactLabel,
-      title: `${agentLabel(ref.agentKind)} · ${title ? `${title} · ` : ""}${ref.sessionId}`,
+      title: `${agentLabel(ref.agentKind)} · ${title ? `${title} · ` : ""}${ref.sessionId}${formerNamesNote(group.token)}`,
     };
   }
   if (ref.type === "mcp") {
@@ -336,13 +376,22 @@ const scopeNarrowed = computed(
   () => selected.value !== ALL || selectedSession.value !== ALL_HISTORY_SESSIONS
 );
 
-const sessionEntries = computed(() =>
-  projectEntries.value.filter((entry) =>
-    matchesHistorySession(entry, selectedSession.value)
-  )
+// The period only means something inside the session it was made for.
+const activePeriod = computed(() =>
+  period.value && period.value.token === selectedSession.value ? period.value : null
 );
 
-// Project → session → keywords. The attachment conditions narrow this further and are a separate step so that
+const sessionEntries = computed(() => {
+  const inSession = projectEntries.value.filter((entry) =>
+    matchesHistorySession(entry, selectedSession.value)
+  );
+  const stretch = activePeriod.value;
+  return stretch
+    ? inSession.filter((entry) => inPeriod(entry, stretch.fromMs, stretch.toMs))
+    : inSession;
+});
+
+// Project → session → period → keywords. The attachment conditions narrow this further and are a separate step so that
 // changing a suffix never re-runs the (comparatively expensive) keyword matching.
 const searchedEntries = computed(() => {
   const kws = keywords.value;
@@ -363,8 +412,46 @@ const {
   chips: attachChips,
 } = attach;
 
-// An attachment condition makes the list a search result: cleanup must only touch what is visible.
-const isSearching = computed(() => keywords.value.length > 0 || attachActive.value);
+// An attachment condition or a period makes the list a search result: cleanup must only touch what is visible.
+const isSearching = computed(
+  () => keywords.value.length > 0 || attachActive.value || activePeriod.value !== null
+);
+
+// Requests found only by a title their session no longer has, with that title (docs/specs/session-title-sync.md §7.3).
+const aliasHits = computed(() =>
+  aliasHitsOf({
+    entries: filteredEntries.value,
+    keywords: keywords.value,
+    timelines: titleTimelines.value,
+    resolved: sessionTitles.value,
+    matches: (entry, withFormer) => {
+      const haystack = haystackOf(entry, withFormer);
+      return keywords.value.every((keyword) => haystack.includes(keyword));
+    },
+  })
+);
+// Sessions with more requests than the results show, because those fell under other titles.
+const otherPeriods = computed(() =>
+  otherPeriodsHints({
+    results: filteredEntries.value,
+    scope: sessionEntries.value,
+    aliasHits: aliasHits.value,
+    timelines: titleTimelines.value,
+    resolved: sessionTitles.value,
+  })
+);
+// Sessions that had a matching title but show no request of their own, listed under the results.
+const sessionRows = computed(() =>
+  keywords.value.length && selectedSession.value === ALL_HISTORY_SESSIONS && !attachActive.value
+    ? sessionRowsOf({
+        hits: titleHits.value,
+        results: filteredEntries.value,
+        all: entries.value,
+        project: selected.value,
+        allProjects: ALL,
+      })
+    : []
+);
 const cleanupScopeKind = computed<"search" | "session" | "project" | "all">(
   () => {
     if (isSearching.value) return "search";
@@ -491,8 +578,44 @@ function entrySessionTitleOf(e: HistoryEntry): string {
   return sessionTitles.value[token] ?? "";
 }
 
+/** What a row's last line calls the session: the former title the search needed, else the title of the request's day. */
+function rowTitleOf(e: HistoryEntry): string {
+  return aliasHits.value.get(e.id) ?? entrySessionTitleOf(e);
+}
+
 function entryFooterTooltip(e: HistoryEntry): string {
-  return [e.project, entrySessionTitleOf(e)].filter(Boolean).join(" · ");
+  return [e.project, rowTitleOf(e)].filter(Boolean).join(" · ");
+}
+
+/** The stretch a title was in force: when it began and when the next replaced it. */
+function titleStretchText(period: SessionTitlePeriod): string {
+  const to = period.toMs === null ? t("history.titleHistory.now") : formatStamp(period.toMs);
+  return `${formatStamp(period.fromMs)} – ${to}`;
+}
+
+/** The latest stretch of a session found by its titles whose title matched. */
+function matchedPeriodOf(hit: SessionTitleSearchHit): SessionTitlePeriod {
+  return hit.matches[hit.matches.length - 1];
+}
+
+/** Whether the title that matched is one the session no longer has. */
+function isFormerMatch(hit: SessionTitleSearchHit): boolean {
+  return !!hit.currentTitle && !sameTitle(hit.currentTitle, matchedPeriodOf(hit).title);
+}
+
+/** Under a session found by its titles alone: where it ran, and what it is called now when that is another name. */
+function sessionRowNote(hit: SessionTitleSearchHit): string {
+  const parts: string[] = [];
+  if (hit.project) parts.push(projectName(hit.project));
+  if (isFormerMatch(hit)) parts.push(t("history.titleHistory.sessionNow", { title: hit.currentTitle }));
+  return parts.join(" · ");
+}
+
+function sessionRowTooltip(hit: SessionTitleSearchHit): string {
+  return [
+    `${agentLabel(hit.agentKind)} · ${hit.sessionId}`,
+    ...hit.matches.map((period) => `${period.title} (${titleStretchText(period)})`),
+  ].join("\n");
 }
 
 function highlightedSummary(entry: HistoryEntry): string {
@@ -613,6 +736,78 @@ async function refreshSessionTitles(
   }
 }
 
+/** Every title the sessions of `list` have had. A request another Mac asked has no history here. */
+async function refreshTitleTimelines(list: HistoryEntry[]) {
+  const seq = ++titleTimelineSeq;
+  const requests = groupHistorySessions(list.filter((entry) => !entry.remote))
+    .filter((group) => group.ref.type === "agent")
+    .map((group) => {
+      const ref = group.ref as Extract<HistorySessionRef, { type: "agent" }>;
+      return { token: group.token, agentKind: ref.agentKind, sessionId: ref.sessionId };
+    });
+  if (!requests.length) {
+    titleTimelines.value = {};
+    return;
+  }
+  try {
+    const results = await resolveHistoryTitleTimelines(requests);
+    if (seq !== titleTimelineSeq) return;
+    const next: Record<string, SessionTitlePeriod[]> = {};
+    for (const result of results) next[result.token] = result.periods;
+    titleTimelines.value = next;
+  } catch {
+    // The title history only adds to what the window finds; the requests themselves are unaffected.
+  }
+}
+
+/** The sessions that ever had a title containing every word searched for. */
+async function searchTitleHistory() {
+  const seq = ++titleSearchSeq;
+  const words = keywords.value;
+  if (!words.length) {
+    titleHits.value = [];
+    return;
+  }
+  try {
+    const hits = await searchSessionTitles(words.join(" "));
+    if (seq === titleSearchSeq) titleHits.value = hits;
+  } catch {
+    if (seq === titleSearchSeq) titleHits.value = [];
+  }
+}
+
+// Typing is not worth a search for every letter.
+watch(
+  () => keywords.value.join(" "),
+  (words) => {
+    clearTimeout(titleSearchTimer);
+    if (!words) {
+      titleSearchSeq++;
+      titleHits.value = [];
+      return;
+    }
+    titleSearchTimer = setTimeout(() => void searchTitleHistory(), 150);
+  }
+);
+
+/** Show every request of one session, whatever title it had: the way out of a search that found only part of it. */
+function viewWholeSession(token: string) {
+  query.value = "";
+  selectScope(selected.value, token);
+}
+
+// The condition tag of the stretch the window was opened onto: when it began and ended, and the title it was under.
+const periodChip = computed(() => {
+  const stretch = activePeriod.value;
+  if (!stretch) return null;
+  const from = formatStamp(stretch.fromMs);
+  const to = stretch.toMs === null ? t("history.titleHistory.now") : formatStamp(stretch.toMs);
+  return {
+    label: t("history.titleHistory.period", { from, to }),
+    title: periodAt(titleTimelines.value[stretch.token], stretch.fromMs)?.title ?? "",
+  };
+});
+
 let loadSeq = 0;
 let openInFlight = 0;
 let reloadAfterOpen = false;
@@ -622,6 +817,8 @@ function acceptEntries(list: HistoryEntry[]) {
     activeId.value = filteredEntries.value[0]?.id ?? null;
   }
   void refreshSessionTitles(list, { force: true });
+  void refreshTitleTimelines(list);
+  if (keywords.value.length) void searchTitleHistory();
 }
 
 async function reload() {
@@ -673,6 +870,7 @@ function toggleScopeMenu() {
 }
 
 function selectScope(projectToken: string, sessionToken: string) {
+  period.value = null;
   selected.value = projectToken;
   selectedSession.value = sessionToken;
   scopeMenuOpen.value = false;
@@ -703,6 +901,7 @@ async function applyOpenRequest(request: HistoryOpenRequest) {
     currentProjectName.value = projectName(request.project);
   }
   selectedSession.value = ALL_HISTORY_SESSIONS;
+  period.value = null;
   activeId.value = null;
   const load = ++loadSeq;
   loading.value = true;
@@ -724,6 +923,14 @@ async function applyOpenRequest(request: HistoryOpenRequest) {
       if (allEntries.some((entry) => matchesHistorySession(entry, targetToken))) {
         selected.value = ALL;
         selectedSession.value = targetToken;
+        // One title's stretch of the session: only the requests sent while it was in force.
+        if (request.target.type === "agent" && typeof request.target.fromMs === "number") {
+          period.value = {
+            token: targetToken,
+            fromMs: request.target.fromMs,
+            toMs: typeof request.target.toMs === "number" ? request.target.toMs : null,
+          };
+        }
         activeId.value = filteredEntries.value[0]?.id ?? null;
         return;
       }
@@ -837,6 +1044,8 @@ function onWindowFocus() {
     force: true,
     throttleMs: FOCUS_TITLE_REFRESH_MIN_INTERVAL_MS,
   });
+  void refreshTitleTimelines(entries.value);
+  if (keywords.value.length) void searchTitleHistory();
 }
 
 async function doClear() {
@@ -891,6 +1100,8 @@ onMounted(async () => {
   });
   unlistenTitlesUpdated = await listen("history-titles-updated", () => {
     void refreshSessionTitles(entries.value, { force: true });
+    void refreshTitleTimelines(entries.value);
+    if (keywords.value.length) void searchTitleHistory();
   });
   unlistenOpenTarget = await listen<HistoryOpenRequest>(
     "history-open-target",
@@ -925,6 +1136,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("blur", onWindowBlur);
   window.removeEventListener("focus", onWindowFocus);
   scopeIntent.dispose();
+  clearTimeout(titleSearchTimer);
   unlistenUpdated?.();
   unlistenTitlesUpdated?.();
   unlistenSettings?.();
@@ -1112,6 +1324,12 @@ onBeforeUnmount(() => {
             :chip-count="attachChips.length"
           />
         </div>
+        <PeriodChip
+          v-if="periodChip"
+          :label="periodChip.label"
+          :title="periodChip.title"
+          @remove="period = null"
+        />
         <AttachmentChips
           v-if="attachChips.length"
           :items="attachChips"
@@ -1122,7 +1340,7 @@ onBeforeUnmount(() => {
 
       <div class="hist-body">
         <!-- Left list -->
-        <ul v-if="filteredEntries.length" class="entry-list">
+        <ul v-if="filteredEntries.length || sessionRows.length" class="entry-list">
           <li
             v-for="e in filteredEntries"
             :key="e.id"
@@ -1139,6 +1357,12 @@ onBeforeUnmount(() => {
             <div class="entry-body">
               <div class="entry-top">
                 <span class="badge" :class="badgeToneOf(e)">{{ badgeTextOf(e) }}</span>
+                <span
+                  v-if="aliasHits.has(e.id)"
+                  class="alias-badge"
+                  :title="t('history.titleHistory.aliasHint')"
+                  data-testid="history-alias-badge"
+                >{{ t("history.titleHistory.alias") }}</span>
                 <span
                   v-if="e.remote"
                   class="host-badge"
@@ -1170,7 +1394,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="entry-summary" v-html="highlightedSummary(e)"></div>
               <div
-                v-if="workspaceNameOf(e) || entrySessionTitleOf(e)"
+                v-if="workspaceNameOf(e) || rowTitleOf(e)"
                 class="entry-workspace"
                 :title="entryFooterTooltip(e)"
               >
@@ -1178,21 +1402,80 @@ onBeforeUnmount(() => {
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
                   <span
                     class="ws-name"
-                    :class="{ 'with-title': !!entrySessionTitleOf(e) }"
+                    :class="{ 'with-title': !!rowTitleOf(e) }"
                     v-html="highlightText(workspaceNameOf(e))"
                   ></span>
                 </template>
                 <span
-                  v-if="workspaceNameOf(e) && entrySessionTitleOf(e)"
+                  v-if="workspaceNameOf(e) && rowTitleOf(e)"
                   class="ws-sep"
                   aria-hidden="true"
                 >·</span>
                 <span
-                  v-if="entrySessionTitleOf(e)"
+                  v-if="rowTitleOf(e)"
                   class="ws-title"
-                  v-html="highlightText(entrySessionTitleOf(e))"
+                  v-html="highlightText(rowTitleOf(e))"
                 ></span>
               </div>
+            </div>
+          </li>
+          <!-- A session that also sent requests under other titles than the one the search found. -->
+          <li
+            v-for="hint in otherPeriods"
+            :key="`more:${hint.token}`"
+            class="entry-note"
+            data-testid="history-other-periods"
+          >
+            <span class="entry-note-text">{{
+              t("history.titleHistory.otherPeriods", { n: hint.count, title: hint.currentTitle }, hint.count)
+            }}</span>
+            <button type="button" class="entry-note-action" @click="viewWholeSession(hint.token)">
+              {{ t("history.titleHistory.viewSession") }}
+            </button>
+          </li>
+          <!-- Sessions that had a matching title but have no request of their own among the results. -->
+          <li
+            v-for="row in sessionRows"
+            :key="`session:${row.token}`"
+            class="entry session-row"
+            data-testid="history-session-row"
+          >
+            <BrandBadge
+              :id="resolveAgentBadgeId(row.hit.agentKind)"
+              size="list"
+              class="entry-brand"
+              :title="agentLabel(row.hit.agentKind)"
+            />
+            <div class="entry-body">
+              <div class="entry-top">
+                <span class="badge session-badge">{{ t("history.titleHistory.session") }}</span>
+                <span class="entry-time">{{ relativeTime(row.hit.lastActiveMs) }}</span>
+              </div>
+              <div class="entry-summary">
+                <span
+                  v-if="isFormerMatch(row.hit)"
+                  class="alias-badge"
+                  :title="t('history.titleHistory.aliasHint')"
+                >{{ t("history.titleHistory.alias") }}</span>
+                <span v-html="highlightText(matchedPeriodOf(row.hit).title)"></span>
+              </div>
+              <div class="session-range">{{ titleStretchText(matchedPeriodOf(row.hit)) }}</div>
+              <div
+                v-if="sessionRowNote(row.hit)"
+                class="entry-workspace session-sub"
+                :title="sessionRowTooltip(row.hit)"
+              >
+                <span class="ws-title">{{ sessionRowNote(row.hit) }}</span>
+              </div>
+              <button
+                v-if="row.requests"
+                type="button"
+                class="entry-note-action session-open"
+                @click="viewWholeSession(row.token)"
+              >
+                {{ t("history.titleHistory.viewRequests", { n: row.requests }, row.requests) }}
+              </button>
+              <span v-else class="session-none">{{ t("history.titleHistory.noRequests") }}</span>
             </div>
           </li>
         </ul>
@@ -1910,6 +2193,82 @@ onBeforeUnmount(() => {
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: inherit;
+}
+/* The mark of a request found by a title its session has since lost. */
+.alias-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.entry-summary .alias-badge {
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+/* The rest of a session the search only partly found, and the sessions found by their titles alone. */
+.entry-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 2px 4px 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.entry-note-action {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.entry-note-action:hover {
+  text-decoration: underline;
+}
+.entry-note-action:focus-visible {
+  outline: none;
+  border-radius: 4px;
+  box-shadow: var(--focus-ring);
+}
+.session-row {
+  cursor: default;
+}
+.session-row:hover {
+  background: none;
+}
+.badge.session-badge {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+}
+.session-range {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.session-open {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+}
+.session-none {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.8;
 }
 /* Empty list */
 .empty {
