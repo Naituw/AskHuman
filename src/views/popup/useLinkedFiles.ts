@@ -111,8 +111,9 @@ export function useLinkedFiles(deps: {
    */
   function activate(path: string, event: LinkActivation, fromPanel = false): void {
     // Respond to the first click of a gesture; the second click of a double click does nothing.
-    if (deps.remote?.value || event.detail > 1) return;
+    if (event.detail > 1) return;
     // ⌘ (macOS) / Ctrl: the original file in the system's default program; the panel stays as it is.
+    // On remote popups we never open receiver-local paths with the OS.
     if (primaryModifierPressed(event)) { openInSystem(path); return; }
     const known = byPath.value.get(path);
     if (known !== undefined && known === deps.shown.value) {
@@ -140,7 +141,7 @@ export function useLinkedFiles(deps: {
       else showItem(linked.index, false);
     }).catch(error => {
       if (!current(owner, token, activation)) return;
-      // Registration failed (or the owner holds too many linked files): the click does what it used to.
+      // Registration failed (or the owner holds too many linked files): on local popups fall back to OS open.
       console.error("Linked file preview failed", error);
       openInSystem(path);
     });

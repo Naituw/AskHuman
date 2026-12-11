@@ -1,6 +1,8 @@
 import type MarkdownIt from "markdown-it";
 import { shallowRef } from "vue";
 import { localFileTarget, resolveMarkdownLink } from "./markdownLinks";
+import { normalizeInlineHref } from "./inlineRef";
+import type { InlineAssetRef } from "./types";
 import { shouldDefaultWrap } from "./wideBlocks";
 import { parseHtmlFenceMode } from "./htmlSandbox";
 
@@ -37,6 +39,14 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         token.attrSet("data-local-image", resolved?.kind === "open" ? resolved.target : "");
         // Prevent the WebView from requesting a local path from its application resource origin.
         token.attrs = token.attrs?.filter(([name]) => name !== "src") ?? null;
+      } else if (settings.remoteInlineAssets && local) {
+        const norm = normalizeInlineHref(source);
+        const match = norm ? settings.remoteInlineAssets.get(norm.refKey) : undefined;
+        if (match?.status === "file" && match.asset) {
+          token.attrSet("data-local-image", source);
+          token.attrSet("data-remote-inline-asset", match.asset.assetId);
+        }
+        token.attrs = token.attrs?.filter(([name]) => name !== "src") ?? null;
       }
       return defaultImage(tokens, idx, options, env, self);
     };
@@ -52,6 +62,19 @@ export const markdownReady: Promise<void> = import("markdown-it").then(
         if (path) {
           token.attrSet("data-local-file", path);
           if (!token.attrGet("title")) token.attrSet("title", path);
+        }
+      } else if (settings.remoteInlineAssets) {
+        const token = tokens[idx];
+        const href = token.attrGet("href") ?? "";
+        const norm = normalizeInlineHref(href);
+        const match = norm ? settings.remoteInlineAssets.get(norm.refKey) : undefined;
+        if (match) {
+          if (match.status === "file" && match.asset) {
+            token.attrSet("data-local-file", href);
+            if (!token.attrGet("title")) token.attrSet("title", match.asset.name);
+          } else {
+            token.attrJoin("class", "md-inline-unavailable");
+          }
         }
       }
       return defaultLinkOpen
@@ -117,6 +140,8 @@ export interface MarkdownOptions {
   /** The host opens local files itself: images are read through the local-image store, links name their path. */
   localImages?: boolean;
   baseDirectory?: string;
+  /** Map from normalized `refKey` to origin-resolved inline asset metadata on remote popups. */
+  remoteInlineAssets?: ReadonlyMap<string, InlineAssetRef>;
 }
 
 // Copy / done icons reused for the code-block copy button (stroke-based, theme-aware).

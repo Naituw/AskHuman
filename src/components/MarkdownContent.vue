@@ -89,6 +89,7 @@ const html = computed(() => renderMarkdown(props.source, {
   ...labels.value,
   localImages: !isRemote.value,
   baseDirectory: isRemote.value ? undefined : props.baseDirectory,
+  remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value : undefined,
 }));
 
 function rootHeight(): number {

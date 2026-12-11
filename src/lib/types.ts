@@ -607,6 +607,15 @@ export interface RemoteAttachmentRef {
   sha256?: string | null;
 }
 
+export type InlineAssetStatus = "file" | "directory" | "missing" | "too_large";
+
+export interface InlineAssetRef {
+  refKeys: string[];
+  status: InlineAssetStatus;
+  asset?: RemoteAttachmentRef | null;
+  name?: string | null;
+}
+
 export interface RemoteOrigin {
   kind: "remote";
   hostId: string;
@@ -623,6 +632,9 @@ export interface RemoteOrigin {
   fromSnapshot?: boolean;
   draftFingerprint?: string;
   attachments?: RemoteAttachmentRef[];
+  view?: {
+    inlineAssets?: InlineAssetRef[];
+  } | null;
 }
 
 export type PopupOrigin = { kind: "local" } | RemoteOrigin;
