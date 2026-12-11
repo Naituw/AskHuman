@@ -26,7 +26,7 @@ for (const key of Object.keys(env)) {
   if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_)/.test(key)) delete env[key];
 }
 Object.assign(env, {
-  HOME: path.join(root, "caller"), ASKHUMAN_NO_KEYCHAIN: "1",
+  HOME: path.join(root, "caller"),
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"),
 });
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
