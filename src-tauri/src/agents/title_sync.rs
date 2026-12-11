@@ -273,6 +273,27 @@ impl ContainerEnv {
 /// Finds the outermost terminal device of this process tree; injectable for tests.
 pub type TtyFinder<'a> = &'a (dyn Fn() -> Option<PathBuf> + Sync);
 
+/// A command line as a shell would take it back: what a dry run reports, so that it is exactly
+/// what the real run executes.
+fn command_line(program: &Path, args: &[OsString]) -> String {
+    fn quoted(text: &str) -> String {
+        let plain = !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./:=@%+,".contains(c));
+        if plain {
+            text.to_string()
+        } else {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
+    }
+    std::iter::once(program.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(|part| quoted(&part.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Run one multiplexer command and turn its outcome into the terminal layer's result.
 fn run_container(
     program: &Path,
@@ -323,7 +344,7 @@ pub fn set_terminal_title(
         if dry_run {
             return Layer::done(
                 "terminal",
-                format!("would run: {} window rename {title:?}", rex.display()),
+                format!("would run: {}", command_line(&rex, &args)),
             );
         }
         let refs: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
@@ -333,13 +354,13 @@ pub fn set_terminal_title(
         let Some(tmux) = find_on_path("tmux", env.path.as_deref()) else {
             return Layer::failed("terminal", "tmux binary not found");
         };
+        let args = [os("rename-window"), os("-t"), os(pane), os("--"), os(title)];
         if dry_run {
             return Layer::done(
                 "terminal",
-                format!("would run: tmux rename-window -t {pane} {title:?}"),
+                format!("would run: {}", command_line(&tmux, &args)),
             );
         }
-        let args = [os("rename-window"), os("-t"), os(pane), os("--"), os(title)];
         let refs: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
         return run_container(
             &tmux,
@@ -353,13 +374,13 @@ pub fn set_terminal_title(
         let Some(zellij) = find_on_path("zellij", env.path.as_deref()) else {
             return Layer::failed("terminal", "zellij binary not found");
         };
+        let args = [os("action"), os("rename-tab"), os("--"), os(title)];
         if dry_run {
             return Layer::done(
                 "terminal",
-                format!("would run: zellij action rename-tab {title:?}"),
+                format!("would run: {}", command_line(&zellij, &args)),
             );
         }
-        let args = [os("action"), os("rename-tab"), os("--"), os(title)];
         let refs: Vec<&OsStr> = args.iter().map(|a| a.as_os_str()).collect();
         return run_container(
             &zellij,
@@ -1083,10 +1104,30 @@ mod tests {
             true,
         );
         assert_eq!(layer.status, Status::Done);
-        assert!(layer
-            .detail
-            .starts_with("would run: tmux rename-window -t %2"));
+        // The exact command: the program as found, the arguments as the real run passes them.
+        assert_eq!(
+            layer.detail,
+            format!(
+                "would run: {} rename-window -t %2 -- T",
+                dir.path().join("tmux").display()
+            )
+        );
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_dry_run_shows_the_command_a_shell_would_take_back() {
+        let args = [
+            OsString::from("--autostart=false"),
+            OsString::from("--"),
+            OsString::from("fix the 'build'"),
+            OsString::from("标题"),
+            OsString::new(),
+        ];
+        assert_eq!(
+            command_line(Path::new("/opt/rex"), &args),
+            "/opt/rex --autostart=false -- 'fix the '\\''build'\\''' '标题' ''"
+        );
     }
 
     // ——— OSC 2 over a real pseudo terminal ———
