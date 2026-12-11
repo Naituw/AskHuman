@@ -40,11 +40,11 @@ fs.writeFileSync(logFile, '2026-11-03 05:00:00.000 [info] {"message":"unrelated"
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^(ASKHUMAN_|CODEX_|CLAUDE_|CURSOR_|GROK_|PI_SESSION|PI_CODING)/.test(key)) delete env[key];
 Object.assign(env, {
-  HOME: home, ASKHUMAN_NO_KEYCHAIN: "1", ASKHUMAN_CURSOR_LOG_ROOT: logs,
+  HOME: home, ASKHUMAN_CURSOR_LOG_ROOT: logs,
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(temp, "gitconfig"),
 });
 fs.writeFileSync(env.GIT_CONFIG_GLOBAL, "");
-// The sandbox is named on every command line; ASKHUMAN_HOME never selects an instance.
+// The sandbox is named on every command line, never in the environment.
 const sandbox = ["--instance", "isolated", "--home", ah];
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
