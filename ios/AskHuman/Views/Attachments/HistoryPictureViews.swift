@@ -103,6 +103,7 @@ private struct HistoryPictureOpening: ViewModifier {
                     start: picture.assetId,
                     readonlyMarksByAssetId: readonlyMarksByAssetId
                 )
+                .coversFind()
             }
             .alert("No longer on the Mac", isPresented: Binding(
                 get: { tapped?.gone == true },

@@ -77,6 +77,7 @@ struct HtmlAnnotationWorkspaceView: View {
     @State private var editor: EditorState?
     @State private var hintBanner: (code: String, fallback: HtmlSandboxEvent.TextFallback?)?
     @State private var cardHeight: CGFloat = 132
+    @Environment(\.findSession) private var findSession
 
     init(
         source: String,
@@ -158,7 +159,9 @@ struct HtmlAnnotationWorkspaceView: View {
                 onEvent: handleEvent
             )
             .ignoresSafeArea(.container, edges: .bottom)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+            // The page goes under the keyboard (the note card brings its own room), except while the search is up: the
+            // bar's keyboard would otherwise cover the hits at the end of the page, which cannot be scrolled above it.
+            .ignoresSafeArea(findSession?.isPresented == true ? [] : .keyboard, edges: .bottom)
 
             if let hint = hintBanner, isEditable {
                 VStack {
@@ -625,6 +628,8 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    /// The search of the screen: the document is searched by the page's find (see `Find/`), which scrolls it itself.
+    @Environment(\.findSession) private var findSession
 
     private static let handlerName = "ahHtmlAnnotate"
     private static let offlineCSP =
@@ -652,6 +657,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         let proxy = WeakMessageProxy(target: context.coordinator)
         config.userContentController.add(proxy, name: Self.handlerName)
+        let finder = WebDocumentFind(installingIn: config.userContentController)
         let view = AnnotatableHtmlWKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
         view.backgroundColor = .clear
@@ -665,6 +671,8 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
             coordinator?.captureSelection()
         }
         context.coordinator.webView = view
+        finder.attach(view)
+        context.coordinator.finder = finder
         return view
     }
 
@@ -672,6 +680,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         let coord = context.coordinator
         coord.openURL = openURL
         coord.onEvent = onEvent
+        coord.finder?.join(findSession)
         let textMenuAllowed = enableAnnotator && !readonly && tool == .text
         view.allowsTextNoteMenu = textMenuAllowed
         if !textMenuAllowed {
@@ -714,6 +723,8 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ view: AnnotatableHtmlWKWebView, coordinator: Coordinator) {
         coordinator.stopKeyboardObservers()
+        coordinator.finder?.detach(from: view.configuration.userContentController)
+        coordinator.finder = nil
         view.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
         view.navigationDelegate = nil
         coordinator.webView = nil
@@ -778,6 +789,7 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
         var openURL: OpenURLAction
         var onEvent: (HtmlSandboxEvent) -> Void
         weak var webView: AnnotatableHtmlWKWebView?
+        var finder: WebDocumentFind?
         var loadedKey: String?
         var loadedSource: String?
         var nonce: String = ""
@@ -1071,6 +1083,10 @@ struct AnnotatableHtmlWebView: UIViewRepresentable {
                 return HtmlViewport(width: w, height: h)
             }
             return HtmlViewport(width: 390, height: 640)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finder?.documentDidLoad()
         }
 
         func webView(

@@ -92,6 +92,9 @@ public actor MockBackend: RemoteBackend {
         /// docs/specs/ios-attachment-traffic.md): five pictures, two with a preview, one too small for one, one whose preview
         /// cannot be opened, and one whose file fails at the first try.
         case previews
+        /// The demo with one request left, and a finished one in the History tab, whose texts and attachments (Markdown, text, HTML,
+        /// a diff, a PDF, a file of 9 MB) all say "lighthouse" a known number of times (`MockData+Find.swift`): for the search.
+        case find
 
         var servesNotes: Bool {
             switch self {
@@ -297,7 +300,7 @@ public actor MockBackend: RemoteBackend {
         case .demo, .agentResults, .caughtUp, .quota, .single, .longs, .markdown, .strict, .optionWrap, .tall, .links, .gallery, .outdated, .bothSync,
              .todoPick, .away, .awayOn, .annotations, .htmlAnnotations, .inlineAssets, .notes, .notesPage, .notesPageMixedModes, .singleNotePage, .noteInterject, .noteOffInBackground, .noteWake, .noteOff, .notesOnly,
              .sessionPageMixed, .sessionPageNotesFirst, .sessionPageQuestionFirst, .sessionPageWebLimit, .sessionPageReading,
-             .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews:
+             .direct, .sessionHistory, .sessionNotes, .historyPictures, .previews, .find:
             let inbox: [InboxItem]
             switch scenario {
             case .caughtUp: inbox = []
@@ -326,6 +329,7 @@ public actor MockBackend: RemoteBackend {
             case .sessionNotes: inbox = MockData.sessionNotesInbox(now: date)
             case .historyPictures: inbox = MockData.historyPicturesInbox(now: date)
             case .previews: inbox = MockData.previewsOnly(now: date)
+            case .find: inbox = MockData.findOnly(now: date)
             case .todoPick: inbox = MockData.todoPickInbox(now: date)
             default: inbox = MockData.inbox(now: date)
             }
@@ -340,7 +344,7 @@ public actor MockBackend: RemoteBackend {
                     annotations: scenario == .annotations || scenario == .htmlAnnotations || scenario == .inlineAssets || scenario == .direct || scenario.servesNotes,
                     attachmentAnnotations: scenario == .htmlAnnotations || scenario == .inlineAssets,
                     htmlAnnotations: scenario == .htmlAnnotations,
-                    sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures].contains(scenario) ? [MockData.homeMacId] : [],
+                    sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures, .find].contains(scenario) ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
                     notes: scenario.servesNotes, taskSkills: scenario != .outdated,
@@ -352,6 +356,7 @@ public actor MockBackend: RemoteBackend {
             )
             entries = MockData.history(now: date)
             if scenario == .historyPictures { entries.insert(MockData.picturesHistoryEntry(now: date), at: 0) }
+            if scenario == .find { entries.insert(MockData.findHistoryEntry(now: date), at: 0) }
         case .empty:
             initial = EngineState(phase: .idle, foreground: true, push: .noToken)
             entries = []
@@ -425,6 +430,7 @@ public actor MockBackend: RemoteBackend {
         if scenario == .sessionHistory { sessionHistories = MockData.sessionHistories(now: date) }
         if scenario == .sessionNotes { sessionHistories[MockData.notesSessionKey] = MockData.sessionNoteExchanges(now: date) }
         if scenario == .historyPictures { sessionHistories = MockData.sessionHistories(now: date, withPictures: true) }
+        if scenario == .find { sessionHistories[MockData.findThreadSessionKey] = MockData.findThreadExchanges(now: date) }
         if scenario == .previews { failingOriginals = [MockData.flakyOriginalAssetId] }
         let sample = MockData.todoSample(now: date)
         todoRows = sample.rows

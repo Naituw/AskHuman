@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
+  checkIosWebKitOverlay,
   checkObjc2DefaultFeatures,
   parseAhPreviewRuntimeDeps,
   parseReleasePackageOpt3,
@@ -48,4 +52,51 @@ rav1e = { opt-level = 3 }
 debug = 1
 `);
   assert.deepEqual([...opt3].sort(), ["ah-preview", "rav1e"]);
+});
+
+test("checkIosWebKitOverlay flags the WebKit calls that link libswiftWebKit and spares the Objective-C forms", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ah-webkit-overlay-"));
+  try {
+    const views = path.join(root, "ios/AskHuman/Views");
+    mkdirSync(views, { recursive: true });
+    mkdirSync(path.join(root, "ios/Packages/Kit/Sources/Kit"), { recursive: true });
+    writeFileSync(
+      path.join(views, "Bad.swift"),
+      [
+        "func a() async throws {",
+        "    _ = try await webView.evaluateJavaScript(script, contentWorld: world)",
+        "    webView.evaluateJavaScript(script, in: nil, in: world) { result in",
+        "        print(result)",
+        "    }",
+        "    webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: world)",
+        "}",
+      ].join("\n")
+    );
+    writeFileSync(
+      path.join(views, "Good.swift"),
+      [
+        "// evaluateJavaScript(script, contentWorld: world) and callAsyncJavaScript are named in a comment only.",
+        "func b() async throws {",
+        "    _ = try await webView.evaluateJavaScript(script)",
+        "    webView.evaluateJavaScript(script, completionHandler: nil)",
+        "    webView.__evaluateJavaScript(script, inFrame: nil, in: world) { value, error in",
+        "        print(value as Any, error as Any)",
+        "    }",
+        "}",
+      ].join("\n")
+    );
+    writeFileSync(
+      path.join(root, "ios/Packages/Kit/Sources/Kit/Kit.swift"),
+      "func c(_ config: WKPDFConfiguration) {}\n"
+    );
+    const errors = checkIosWebKitOverlay(root);
+    assert.equal(errors.length, 4, errors.join("\n"));
+    assert.ok(errors.some((e) => e.includes("Bad.swift:2") && e.includes("contentWorld")));
+    assert.ok(errors.some((e) => e.includes("Bad.swift:3") && e.includes("Result handler")));
+    assert.ok(errors.some((e) => e.includes("Bad.swift:6") && e.includes("callAsyncJavaScript")));
+    assert.ok(errors.some((e) => e.includes("Kit.swift:1") && e.includes("WKPDFConfiguration")));
+    assert.ok(!errors.some((e) => e.includes("Good.swift")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
