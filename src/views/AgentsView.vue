@@ -48,7 +48,6 @@ import AwayBanner from "./console/AwayBanner.vue";
 import AwayMenu from "./console/AwayMenu.vue";
 import {
   connectDesktopV7,
-  desktopV7UploadFiles,
   extractRemoteAgents,
   recordSelectionKey,
   sessionSelectionKey,
@@ -730,7 +729,7 @@ async function onRemoteSend(
   } else {
     files =
       filePaths.length || pastedImages.length
-        ? await desktopV7UploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
+        ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
         : [];
     opId = crypto.randomUUID();
     pendingRemoteSend = { key, sig, opId, files };

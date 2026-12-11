@@ -62,13 +62,13 @@ vi.mock("../../lib/desktopV7", async (importOriginal) => {
     ...actual,
     connectDesktopV7: vi.fn(async () => ({
       send: (op: Record<string, unknown>) => mocks.sendV7(op),
+      uploadFiles: vi.fn(async () => []),
       onEvent: (handler: (ev: DesktopV7Event) => void) => {
         mocks.setV7Handler(handler);
         return () => mocks.setV7Handler(null);
       },
       close: () => mocks.setV7Handler(null),
     })),
-    desktopV7UploadFiles: vi.fn(async () => []),
   };
 });
 

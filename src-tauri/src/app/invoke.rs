@@ -176,6 +176,7 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_agent_resolved,
         crate::commands::popup_show_window,
         crate::app::desktop_connection::desktop_v7_connect,
+        crate::app::desktop_connection::desktop_v7_disconnect,
         crate::app::desktop_connection::desktop_v7_send,
         crate::app::desktop_connection::desktop_v7_upload_files,
         crate::commands::open_target_window,

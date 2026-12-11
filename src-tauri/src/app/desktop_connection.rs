@@ -1,9 +1,16 @@
-//! Each desktop window owns its negotiated control stream and its focus subscription.
+//! Every `desktop_v7_connect` opens its own negotiated control stream with its own focus subscription.
+//! A window may hold several (the Agents window and the new-task form embedded in it each open one),
+//! so the frontend addresses a stream by the connection id that `desktop_v7_connect` returned, and
+//! ending or losing one never touches another.
 use crate::ios::wire;
 use crate::ipc::{self, ClientMsg, DesktopEvent, DesktopOp, HelloStatus, ServerMsg};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+    time::Duration,
+};
 use tauri::{Manager, WebviewWindow};
 use tokio::sync::{
     broadcast,
@@ -12,18 +19,87 @@ use tokio::sync::{
 
 #[derive(Clone)]
 struct ConnectionEntry {
+    /// The window that opened the stream; no other window may use or close it.
+    label: String,
     tx: UnboundedSender<DesktopOp>,
     uploads: broadcast::Sender<(String, wire::UploadAck)>,
 }
 
+/// The live streams of every window, by connection id.
 #[derive(Default)]
-struct Connections(Mutex<HashMap<String, ConnectionEntry>>);
+struct Registry {
+    last_id: u64,
+    entries: HashMap<u64, ConnectionEntry>,
+    /// Windows whose destruction is already hooked to end their streams.
+    watched: HashSet<String>,
+}
 
+impl Registry {
+    /// Registers a stream of window `label`. Ids are never reused, so a handle that outlived its
+    /// stream can never address a newer one.
+    fn insert(
+        &mut self,
+        label: &str,
+        tx: UnboundedSender<DesktopOp>,
+        uploads: broadcast::Sender<(String, wire::UploadAck)>,
+    ) -> u64 {
+        self.last_id += 1;
+        self.entries.insert(
+            self.last_id,
+            ConnectionEntry {
+                label: label.to_owned(),
+                tx,
+                uploads,
+            },
+        );
+        self.last_id
+    }
+
+    /// The stream `id`, as seen from window `label`: another window's stream does not exist.
+    fn get(&self, label: &str, id: u64) -> Option<&ConnectionEntry> {
+        self.entries.get(&id).filter(|entry| entry.label == label)
+    }
+
+    /// Ends the stream `id` of window `label` (dropping its sender makes its reader loop finish).
+    fn remove(&mut self, label: &str, id: u64) {
+        if self.get(label, id).is_some() {
+            self.entries.remove(&id);
+        }
+    }
+
+    /// Ends every stream of a destroyed window and forgets that it was watched.
+    fn close_window(&mut self, label: &str) {
+        self.entries.retain(|_, entry| entry.label != label);
+        self.watched.remove(label);
+    }
+
+    /// True the first time it is asked for a window: that window's destruction needs hooking.
+    fn watch(&mut self, label: &str) -> bool {
+        self.watched.insert(label.to_owned())
+    }
+}
+
+#[derive(Default)]
+struct Connections(Mutex<Registry>);
+
+fn connection_of(window: &WebviewWindow, id: u64) -> Result<ConnectionEntry, String> {
+    window
+        .try_state::<Connections>()
+        .ok_or("connect the desktop window first")?
+        .0
+        .lock()
+        .unwrap()
+        .get(window.label(), id)
+        .cloned()
+        .ok_or_else(|| "window is disconnected".to_string())
+}
+
+/// Opens a control stream for this window and returns its connection id.
 #[tauri::command]
 pub async fn desktop_v7_connect(
     window: WebviewWindow,
     events: tauri::ipc::Channel<ServerMsg>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let stream = crate::client::connect_stream()
         .await
         .map_err(|e| e.to_string())?;
@@ -46,27 +122,29 @@ pub async fn desktop_v7_connect(
     let (uploads, _) = broadcast::channel(32);
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
-    app.state::<Connections>().0.lock().unwrap().insert(
-        label.clone(),
-        ConnectionEntry {
-            tx: tx.clone(),
-            uploads: uploads.clone(),
-        },
-    );
-    let destroyed = app.clone();
-    let closing_label = label.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            destroyed
-                .state::<Connections>()
-                .0
-                .lock()
-                .unwrap()
-                .remove(&closing_label);
-        }
-    });
-    let weak = tx.downgrade();
-    drop(tx);
+    // The registry holds the only sender: removing the entry (disconnect, window destroyed) ends the loop.
+    let (id, first_of_window) = {
+        let connections = app.state::<Connections>();
+        let mut registry = connections.0.lock().unwrap();
+        (
+            registry.insert(&label, tx, uploads.clone()),
+            registry.watch(&label),
+        )
+    };
+    if first_of_window {
+        let destroyed = app.clone();
+        let closing_label = label.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                destroyed
+                    .state::<Connections>()
+                    .0
+                    .lock()
+                    .unwrap()
+                    .close_window(&closing_label);
+            }
+        });
+    }
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::select! {
@@ -95,19 +173,34 @@ pub async fn desktop_v7_connect(
                 error: "disconnected".into(),
             },
         )));
-        let connections = app.state::<Connections>();
-        let mut map = connections.0.lock().unwrap();
-        if weak
-            .upgrade()
-            .is_some_and(|tx| map.get(&label).is_some_and(|e| e.tx.same_channel(&tx)))
-        {
-            map.remove(&label);
-        }
+        app.state::<Connections>()
+            .0
+            .lock()
+            .unwrap()
+            .remove(&label, id);
     });
+    Ok(id)
+}
+
+/// Ends the stream `connection` of this window; ending one that is already gone is not an error.
+#[tauri::command]
+pub fn desktop_v7_disconnect(window: WebviewWindow, connection: u64) -> Result<(), String> {
+    if let Some(connections) = window.try_state::<Connections>() {
+        connections
+            .0
+            .lock()
+            .unwrap()
+            .remove(window.label(), connection);
+    }
     Ok(())
 }
+
 #[tauri::command]
-pub fn desktop_v7_send(window: WebviewWindow, operation: DesktopOp) -> Result<(), String> {
+pub fn desktop_v7_send(
+    window: WebviewWindow,
+    connection: u64,
+    operation: DesktopOp,
+) -> Result<(), String> {
     if let Some(request) = operation.request() {
         if window.label() != "popup" {
             return Err("request requires its popup window".into());
@@ -120,23 +213,16 @@ pub fn desktop_v7_send(window: WebviewWindow, operation: DesktopOp) -> Result<()
         }
         return inbox.send(ClientMsg::DesktopV7(Box::new(operation)));
     }
-    let connections = window
-        .try_state::<Connections>()
-        .ok_or("connect the desktop window first")?;
-    let tx = connections
-        .0
-        .lock()
-        .unwrap()
-        .get(window.label())
-        .map(|e| e.tx.clone())
-        .ok_or("window is disconnected")?;
-    tx.send(operation)
+    connection_of(&window, connection)?
+        .tx
+        .send(operation)
         .map_err(|_| "window is disconnected".into())
 }
 
 #[tauri::command]
 pub async fn desktop_v7_upload_files(
     window: WebviewWindow,
+    connection: u64,
     target_host: String,
     agent_key: Option<String>,
     task_id: Option<String>,
@@ -149,15 +235,7 @@ pub async fn desktop_v7_upload_files(
     if agent_key.is_some() == task_id.is_some() {
         return Err("select one composer upload scope".into());
     }
-    let entry = window
-        .try_state::<Connections>()
-        .ok_or("connect the desktop window first")?
-        .0
-        .lock()
-        .unwrap()
-        .get(window.label())
-        .cloned()
-        .ok_or("window is disconnected")?;
+    let entry = connection_of(&window, connection)?;
 
     let mut uploaded_ids = Vec::with_capacity(file_paths.len() + pasted_images.len());
     for raw_path in file_paths {
@@ -301,4 +379,130 @@ async fn upload_one(
         });
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::{error::TryRecvError, UnboundedReceiver};
+
+    /// Opens a stream of window `label`; the receiver is what the stream's reader loop would drain.
+    fn open(registry: &mut Registry, label: &str) -> (u64, UnboundedReceiver<DesktopOp>) {
+        let (tx, rx) = unbounded_channel();
+        let (uploads, _) = broadcast::channel(1);
+        (registry.insert(label, tx, uploads), rx)
+    }
+
+    fn op() -> DesktopOp {
+        DesktopOp::TargetUploadCancel {
+            target_host: "host".into(),
+            upload_id: "upload".into(),
+        }
+    }
+
+    /// Sends one operation on stream `id` as `desktop_v7_send` does.
+    fn send(registry: &Registry, label: &str, id: u64) -> bool {
+        registry
+            .get(label, id)
+            .is_some_and(|entry| entry.tx.send(op()).is_ok())
+    }
+
+    fn idle(rx: &mut UnboundedReceiver<DesktopOp>) -> bool {
+        matches!(rx.try_recv(), Err(TryRecvError::Empty))
+    }
+
+    fn ended(rx: &mut UnboundedReceiver<DesktopOp>) -> bool {
+        matches!(rx.try_recv(), Err(TryRecvError::Disconnected))
+    }
+
+    /// The Agents window and the new-task form embedded in it each open a stream. Opening the
+    /// second one used to end the first (the registry kept one stream per window), whose loss
+    /// reconnected the first and ended the second in turn, so the form never saw its task results.
+    #[test]
+    fn a_window_holds_several_streams_and_each_operation_reaches_its_own() {
+        let mut registry = Registry::default();
+        let (agents, mut agents_rx) = open(&mut registry, "agents");
+        let (form, mut form_rx) = open(&mut registry, "agents");
+        assert_ne!(agents, form);
+
+        assert!(send(&registry, "agents", agents));
+        assert!(agents_rx.try_recv().is_ok());
+        assert!(idle(&mut agents_rx));
+        assert!(idle(&mut form_rx));
+
+        assert!(send(&registry, "agents", form));
+        assert!(form_rx.try_recv().is_ok());
+        assert!(idle(&mut form_rx));
+        assert!(idle(&mut agents_rx));
+    }
+
+    #[test]
+    fn ending_one_stream_leaves_the_others_of_its_window_open() {
+        let mut registry = Registry::default();
+        let (agents, mut agents_rx) = open(&mut registry, "agents");
+        let (form, mut form_rx) = open(&mut registry, "agents");
+        assert!(idle(&mut agents_rx));
+        assert!(idle(&mut form_rx));
+
+        registry.remove("agents", agents);
+        assert!(ended(&mut agents_rx));
+        assert!(!send(&registry, "agents", agents));
+        assert!(idle(&mut form_rx));
+        assert!(send(&registry, "agents", form));
+        assert!(form_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_stream_belongs_to_the_window_that_opened_it() {
+        let mut registry = Registry::default();
+        let (id, mut rx) = open(&mut registry, "agents");
+
+        assert!(registry.get("interject", id).is_none());
+        assert!(!send(&registry, "interject", id));
+        registry.remove("interject", id);
+        assert!(idle(&mut rx));
+        assert!(send(&registry, "agents", id));
+    }
+
+    /// A handle that outlived its stream must never address a stream opened later.
+    #[test]
+    fn a_connection_id_is_never_reused() {
+        let mut registry = Registry::default();
+        let (old, _old_rx) = open(&mut registry, "agents");
+        registry.remove("agents", old);
+        let (new, mut new_rx) = open(&mut registry, "agents");
+
+        assert_ne!(old, new);
+        assert!(!send(&registry, "agents", old));
+        assert!(idle(&mut new_rx));
+    }
+
+    #[test]
+    fn a_destroyed_window_ends_all_of_its_streams_and_only_those() {
+        let mut registry = Registry::default();
+        assert!(registry.watch("agents"));
+        assert!(registry.watch("interject"));
+        let (_, mut agents_rx) = open(&mut registry, "agents");
+        let (_, mut form_rx) = open(&mut registry, "agents");
+        let (kept, mut kept_rx) = open(&mut registry, "interject");
+        assert!(idle(&mut agents_rx));
+        assert!(idle(&mut form_rx));
+
+        registry.close_window("agents");
+
+        assert!(ended(&mut agents_rx));
+        assert!(ended(&mut form_rx));
+        assert!(idle(&mut kept_rx));
+        assert!(send(&registry, "interject", kept));
+        // A window that is created again under the same label needs its destruction hooked again.
+        assert!(registry.watch("agents"));
+        assert!(!registry.watch("interject"));
+    }
+
+    #[test]
+    fn a_window_is_hooked_once_however_many_streams_it_opens() {
+        let mut registry = Registry::default();
+        assert!(registry.watch("agents"));
+        assert!(!registry.watch("agents"));
+    }
 }
