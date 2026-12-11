@@ -214,7 +214,7 @@ fn render_text(
             AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => {
                 cfgio::t(lang, "n/a", "—")
             }
-            AgentTarget::Pi => state_label(
+            AgentTarget::Pi | AgentTarget::Dsh => state_label(
                 agent_mode::timeout_hook_is_installed(target),
                 agent_mode::timeout_hook_needs_update(target),
                 lang,
@@ -468,6 +468,33 @@ fn render_text(
     if let Some(reason) = antigravity.terminal_reason {
         out.push_str(&format!("  agy: {}\n", reason.text(lang)));
     }
+
+    let dsh = crate::dsh_host::launch_status(false);
+    out.push_str(&format!(
+        "\nDeepSeek Harness Tasks\n  route={} preference={}\n",
+        dsh_route_name(dsh.target),
+        dsh_route_name(Some(dsh.preference)),
+    ));
+    for host in &dsh.hosts {
+        out.push_str(&format!(
+            "  host: pid={} profile={} version={} send={} create={} models={}\n",
+            host.pid,
+            host.profile.as_deref().unwrap_or("-"),
+            host.dsh_version.as_deref().unwrap_or("-"),
+            yn(host.send),
+            yn(host.create),
+            yn(host.catalog),
+        ));
+        for missing in &host.missing {
+            out.push_str(&format!("    ! {missing}\n"));
+        }
+    }
+    if let Some(reason) = dsh.desktop_reason {
+        out.push_str(&format!("  host: {}\n", reason.text(lang)));
+    }
+    if let Some(reason) = dsh.terminal_reason {
+        out.push_str(&format!("  cli: {}\n", reason.text(lang)));
+    }
     Ok((out.trim_end().to_string(), had_errors))
 }
 
@@ -476,6 +503,14 @@ fn launch_route_name(route: Option<crate::codex_desktop::LaunchTarget>) -> &'sta
         Some(crate::codex_desktop::LaunchTarget::Desktop) => "desktop",
         Some(crate::codex_desktop::LaunchTarget::Terminal) => "terminal",
         None => "no",
+    }
+}
+
+/// A DeepSeek Harness task runs on a host that is already running, not in a desktop app.
+fn dsh_route_name(route: Option<crate::codex_desktop::LaunchTarget>) -> &'static str {
+    match route {
+        Some(crate::codex_desktop::LaunchTarget::Desktop) => "host",
+        other => launch_route_name(other),
     }
 }
 
@@ -620,7 +655,7 @@ fn render_json(
                 AgentTarget::Cursor => Some((cursor_hook::is_installed(), cursor_hook::needs_update())),
                 AgentTarget::ClaudeCode => Some((claude_hook::is_installed(), claude_hook::needs_update())),
                 AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => None,
-                AgentTarget::Pi => Some((
+                AgentTarget::Pi | AgentTarget::Dsh => Some((
                     agent_mode::timeout_hook_is_installed(target),
                     agent_mode::timeout_hook_needs_update(target),
                 )),
@@ -696,6 +731,9 @@ fn render_json(
         "antigravityDesktop": {
             "manageSidecars": cfg.antigravity_desktop.manage_sidecars,
             "launch": crate::antigravity_desktop::launch_status(false),
+        },
+        "dshHost": {
+            "launch": crate::dsh_host::launch_status(false),
         },
         "agentTasks": {
             "enabled": cfg.agent_tasks.enabled,

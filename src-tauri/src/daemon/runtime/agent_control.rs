@@ -197,6 +197,15 @@ pub(super) trait NativeChat {
         text: &str,
         directory: Option<&str>,
     ) -> AntigravitySend;
+    /// Puts `text` into a DeepSeek Harness session that is idle or ended, through a host that runs
+    /// the plugin. `owner_pid` is the host process that reported the session; it is asked first.
+    async fn send_dsh(
+        &self,
+        session_id: &str,
+        operation_id: &str,
+        text: &str,
+        owner_pid: Option<u32>,
+    ) -> crate::dsh_host::Delivery;
 }
 
 /// How the Antigravity App's route answered one message.
@@ -219,6 +228,9 @@ impl NativeChat for LiveChats {
         match kind {
             AgentKind::Cursor => crate::cursor_desktop::messages_available(session_id),
             AgentKind::Antigravity => crate::antigravity_desktop::message_available(session_id),
+            // Any connected host can resume a session of its own home; which one holds it is
+            // found out when the message goes.
+            AgentKind::Dsh => crate::dsh_host::can_deliver(crate::dsh_host::manager()),
             _ => false,
         }
     }
@@ -250,6 +262,24 @@ impl NativeChat for LiveChats {
             Err(Failure::NotSent(_)) => AntigravitySend::NotSent,
             Err(Failure::Unclear(_)) => AntigravitySend::Unknown,
         }
+    }
+
+    async fn send_dsh(
+        &self,
+        session_id: &str,
+        operation_id: &str,
+        text: &str,
+        owner_pid: Option<u32>,
+    ) -> crate::dsh_host::Delivery {
+        crate::dsh_host::deliver(
+            crate::dsh_host::manager(),
+            session_id,
+            operation_id,
+            text,
+            owner_pid,
+            crate::dsh_host::COMMAND_TIMEOUT,
+        )
+        .await
     }
 }
 
@@ -287,6 +317,11 @@ static CHAT_ANSWERS: std::sync::LazyLock<
 
 /// [`NativeChat::available`] with the answer remembered for [`CHAT_ANSWER_TTL`].
 pub(super) fn cached_chat(kind: AgentKind, session_id: &str) -> bool {
+    // A table of connections held in memory: asking is free, and a host that just went away must
+    // not leave a composer on the screen for another 20 seconds.
+    if kind == AgentKind::Dsh {
+        return LiveChats.available(kind, session_id);
+    }
     let now = std::time::Instant::now();
     let key = format!("{}:{session_id}", kind.as_str());
     let answers = CHAT_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -441,7 +476,10 @@ pub(super) fn can_send_with(
     let chat = std::cell::OnceCell::new();
     let native_chat = || {
         *chat.get_or_init(|| {
-            matches!(kind, AgentKind::Cursor | AgentKind::Antigravity) && has_chat(kind, sid)
+            matches!(
+                kind,
+                AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh
+            ) && has_chat(kind, sid)
         })
     };
     if state.agent_controls.pending(kind, sid) {
@@ -451,7 +489,7 @@ pub(super) fn can_send_with(
         return ios_agents::can_interject(rec);
     }
     let available = match kind {
-        AgentKind::Cursor | AgentKind::Antigravity => native_chat(),
+        AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh => native_chat(),
         AgentKind::Pi => state.agent_controls.pi_generation(sid).is_some(),
         AgentKind::Codex if matches!(rec["state"].as_str(), Some("idle" | "ended")) => {
             if rec["desktop"]["connected"] == true
@@ -729,6 +767,29 @@ pub(super) async fn send_with(
                     let _ = state.agent_controls.finish(&id, "unknown", None);
                 }
             }
+        } else if message.kind == AgentKind::Dsh {
+            let mut text = operation.text.clone();
+            if !attachments_in_message {
+                for file in &operation.files {
+                    text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+                }
+            }
+            let owner = rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+            // Resuming a session that is not live takes seconds, and the message is already
+            // recorded as dispatched, so another one for this session is refused meanwhile.
+            // Messages for other sessions need not wait for this one.
+            drop(guard);
+            match chats.send_dsh(message.sid, &id, &text, owner).await {
+                // Delivered is not started: the turn's own report names this operation, or
+                // nothing proves the start.
+                crate::dsh_host::Delivery::Delivered => {}
+                crate::dsh_host::Delivery::NotSent(reason) => {
+                    let _ = state.agent_controls.reject(&id, reason);
+                }
+                crate::dsh_host::Delivery::Unknown => {
+                    let _ = state.agent_controls.finish(&id, "unknown", None);
+                }
+            }
         }
     }
     broadcast_agents_state(state);
@@ -753,11 +814,7 @@ pub(super) async fn send_with(
         }
     }
     // How long the conversation's own hook has to announce the turn the message started.
-    let window = if message.kind == AgentKind::Antigravity {
-        ANTIGRAVITY_START_WINDOW
-    } else {
-        Duration::from_secs(5)
-    };
+    let window = start_window(message.kind);
     match state.agent_controls.wait_for_submission(&id, window).await {
         Ok(operation) => receipt(&operation),
         Err(_) => InterjectResult::rejected("controlUnknown"),
@@ -768,6 +825,18 @@ pub(super) async fn send_with(
 /// by that conversation's `PreInvocation` hook. The conversation wakes up on its own after the
 /// sidecar delivered the message, so this is the model's start-up, not a network call.
 const ANTIGRAVITY_START_WINDOW: Duration = Duration::from_secs(15);
+
+/// How long a message waits for the turn it starts to be announced. A DeepSeek Harness session
+/// that is not live is loaded from its history first, which is a matter of seconds.
+const DSH_START_WINDOW: Duration = Duration::from_secs(15);
+
+fn start_window(kind: AgentKind) -> Duration {
+    match kind {
+        AgentKind::Antigravity => ANTIGRAVITY_START_WINDOW,
+        AgentKind::Dsh => DSH_START_WINDOW,
+        _ => Duration::from_secs(5),
+    }
+}
 
 /// Types the message into the Agent's Rex terminal and presses Enter.
 ///
@@ -818,11 +887,7 @@ async fn send_to_terminal(
         "terminal message to {} {sid}: {outcome:?}",
         kind.as_str()
     ));
-    let window = if kind == AgentKind::Antigravity {
-        ANTIGRAVITY_START_WINDOW
-    } else {
-        Duration::from_secs(5)
-    };
+    let window = start_window(kind);
     match state.agent_controls.wait_for_submission(id, window).await {
         Ok(operation) => receipt(&operation),
         Err(_) => InterjectResult::rejected("controlUnknown"),
@@ -1187,7 +1252,14 @@ mod tests {
         antigravity_exists: bool,
         antigravity_reply: StdMutex<Option<AntigravitySend>>,
         antigravity_sent: StdMutex<Vec<(String, String, Option<String>)>>,
+        /// Whether a DeepSeek Harness host is connected, and what it answers.
+        dsh_exists: bool,
+        dsh_reply: StdMutex<Option<crate::dsh_host::Delivery>>,
+        dsh_sent: StdMutex<Vec<DshSent>>,
     }
+
+    /// One message put to a DeepSeek Harness host: session, operation, text, owner process.
+    type DshSent = (String, String, String, Option<u32>);
 
     impl Chat {
         fn new(exists: bool, reply: Option<MessageResult>) -> Self {
@@ -1198,11 +1270,19 @@ mod tests {
                 antigravity_exists: false,
                 antigravity_reply: StdMutex::new(None),
                 antigravity_sent: Default::default(),
+                dsh_exists: false,
+                dsh_reply: StdMutex::new(None),
+                dsh_sent: Default::default(),
             }
         }
         fn antigravity(mut self, exists: bool, reply: Option<AntigravitySend>) -> Self {
             self.antigravity_exists = exists;
             self.antigravity_reply = StdMutex::new(reply);
+            self
+        }
+        fn dsh(mut self, exists: bool, reply: Option<crate::dsh_host::Delivery>) -> Self {
+            self.dsh_exists = exists;
+            self.dsh_reply = StdMutex::new(reply);
             self
         }
         fn sent(&self) -> Vec<(String, String, String)> {
@@ -1211,6 +1291,9 @@ mod tests {
         fn antigravity_sent(&self) -> Vec<(String, String, Option<String>)> {
             self.antigravity_sent.lock().unwrap().clone()
         }
+        fn dsh_sent(&self) -> Vec<DshSent> {
+            self.dsh_sent.lock().unwrap().clone()
+        }
     }
 
     impl NativeChat for Chat {
@@ -1218,8 +1301,29 @@ mod tests {
             match kind {
                 AgentKind::Cursor => self.exists,
                 AgentKind::Antigravity => self.antigravity_exists,
+                AgentKind::Dsh => self.dsh_exists,
                 _ => false,
             }
+        }
+
+        async fn send_dsh(
+            &self,
+            session_id: &str,
+            operation_id: &str,
+            text: &str,
+            owner_pid: Option<u32>,
+        ) -> crate::dsh_host::Delivery {
+            self.dsh_sent.lock().unwrap().push((
+                session_id.into(),
+                operation_id.into(),
+                text.into(),
+                owner_pid,
+            ));
+            self.dsh_reply
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the test queued no answer for this DeepSeek Harness send")
         }
 
         async fn send_cursor(&self, session_id: &str, id: &str, text: &str) -> MessageResult {
@@ -1482,6 +1586,232 @@ mod tests {
             .unwrap();
         let refused = can_send_with(&state, &record(&state, "chat"), &|_, _| true);
         assert_eq!(refused.reason.as_deref(), Some("controlStarting"));
+    }
+
+    // MARK: DeepSeek Harness
+
+    fn dsh_message<'a>(id: &'a str, sid: &'a str, text: &'a str) -> Message<'a> {
+        Message {
+            kind: AgentKind::Dsh,
+            ..message(id, sid, text)
+        }
+    }
+
+    /// A session of a host that has since ended, as the registry keeps it.
+    fn dsh_ended(state: &Arc<ServerState>, sid: &str, pid: u32) {
+        for event in [LifecycleEvent::SessionStart, LifecycleEvent::SessionEnd] {
+            state.agents.apply_event(
+                AgentKind::Dsh,
+                event,
+                sid,
+                Some(pid),
+                Some("/tmp/project".into()),
+                0,
+            );
+        }
+    }
+
+    /// The report the plugin makes when the turn a message started begins: it names the message.
+    fn dsh_turn_starts(state: &Arc<ServerState>, sid: &str, operation: &str) {
+        apply(
+            state,
+            AgentKind::Dsh,
+            sid,
+            LifecycleEvent::TurnStart,
+            Observation {
+                turn_id: Some("1:1".into()),
+                control_operation_id: Some(operation.into()),
+                ..Observation::default()
+            },
+            None,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_idle_dsh_session_is_delivered_once_and_its_own_report_answers_it() {
+        use crate::dsh_host::Delivery;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        dsh_ended(&state, "ds", 4242);
+        let chat = Chat::new(false, None).dsh(true, Some(Delivery::Delivered));
+        let operation = operation_id("mac-console", "m1");
+        let submit = send_with(&state, dsh_message("m1", "ds", "please continue"), &chat);
+        let wake = async {
+            until(|| {
+                state
+                    .agent_controls
+                    .awaiting_start(AgentKind::Dsh, "ds")
+                    .is_some()
+            })
+            .await;
+            dsh_turn_starts(&state, "ds", &operation);
+        };
+        let (sent, ()) = tokio::join!(submit, wake);
+        assert_eq!(sent.status, "delivered");
+        let started = sent.started_control.expect("the turn answered the message");
+        assert_eq!(started.phone_id, "mac-console");
+        // The host got the text and the operation once, and was told which process reported the
+        // session so it is asked first.
+        assert_eq!(
+            chat.dsh_sent(),
+            [(
+                "ds".to_string(),
+                operation.clone(),
+                "please continue".to_string(),
+                record(&state, "ds")["pid"].as_u64().map(|pid| pid as u32),
+            )]
+        );
+        assert_eq!(record(&state, "ds")["state"], "working");
+        // The same message again is answered from the journal; nothing is sent twice.
+        let again = send_with(&state, dsh_message("m1", "ds", "please continue"), &chat).await;
+        assert_eq!(again.status, "delivered");
+        assert_eq!(chat.dsh_sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_message_to_dsh_are_named_in_its_text() {
+        use crate::dsh_host::Delivery;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        dsh_ended(&state, "ds", 4242);
+        let chat = Chat::new(false, None).dsh(true, Some(Delivery::NotSent("nativeUnavailable")));
+        let mut with_file = dsh_message("m1", "ds", "look");
+        with_file.files = vec![FileAttachment {
+            path: "/tmp/a.png".into(),
+            name: "a.png".into(),
+            size: 3,
+            is_image: true,
+        }];
+        send_with(&state, with_file, &chat).await;
+        assert_eq!(
+            chat.dsh_sent()[0].2,
+            "look\n\nAttached file: a.png (/tmp/a.png)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_no_host_took_is_rejected_for_the_reason_it_gave_and_never_sent_again() {
+        use crate::dsh_host::Delivery;
+        for (delivery, reason) in [
+            (Delivery::NotSent("nativeUnavailable"), "nativeUnavailable"),
+            (Delivery::NotSent("stateChanged"), "stateChanged"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = state(directory.path());
+            dsh_ended(&state, "ds", 4242);
+            let chat = Chat::new(false, None).dsh(true, Some(delivery));
+            let sent = send_with(&state, dsh_message("m1", "ds", "hello"), &chat).await;
+            assert_eq!(sent, InterjectResult::rejected(reason));
+            // The stand-in fails the test if it is asked a second time.
+            let again = send_with(&state, dsh_message("m1", "ds", "hello"), &chat).await;
+            assert_eq!(again, sent);
+            assert_eq!(chat.dsh_sent().len(), 1);
+            // A refusal leaves nothing waiting, so a new message is a new operation.
+            assert!(!state.agent_controls.pending(AgentKind::Dsh, "ds"));
+            assert_eq!(record(&state, "ds")["state"], "ended");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_may_have_reached_a_host_is_unknown_and_not_sent_again() {
+        use crate::dsh_host::Delivery;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        dsh_ended(&state, "ds", 4242);
+        let chat = Chat::new(false, None).dsh(true, Some(Delivery::Unknown));
+        let sent = send_with(&state, dsh_message("m1", "ds", "hello"), &chat).await;
+        assert_eq!(sent, InterjectResult::rejected("controlUnknown"));
+        let again = send_with(&state, dsh_message("m1", "ds", "hello"), &chat).await;
+        assert_eq!(again, sent);
+        assert_eq!(chat.dsh_sent().len(), 1);
+        assert!(!state.agent_controls.pending(AgentKind::Dsh, "ds"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delivered_dsh_message_no_turn_answers_becomes_unknown_when_the_window_ends() {
+        use crate::dsh_host::Delivery;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        dsh_ended(&state, "ds", 4242);
+        let chat = Chat::new(false, None).dsh(true, Some(Delivery::Delivered));
+        let started = tokio::time::Instant::now();
+        let sent = send_with(&state, dsh_message("m1", "ds", "hello"), &chat).await;
+        assert_eq!(sent, InterjectResult::rejected("controlUnknown"));
+        // A session that has to be loaded from its history gets more than the usual few seconds.
+        assert_eq!(started.elapsed(), DSH_START_WINDOW);
+        let operation = state
+            .agent_controls
+            .existing(&operation_id("mac-console", "m1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(operation.status, "unknown");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_working_dsh_session_or_when_no_host_is_connected() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        for event in [LifecycleEvent::SessionStart, LifecycleEvent::TurnStart] {
+            state.agents.apply_event(
+                AgentKind::Dsh,
+                event,
+                "busy",
+                Some(1),
+                Some("/tmp/project".into()),
+                0,
+            );
+        }
+        // The stand-in has no answer queued: being asked would fail the test.
+        let chat = Chat::new(false, None).dsh(true, None);
+        let sent = send_with(&state, dsh_message("m1", "busy", "hi"), &chat).await;
+        assert_eq!(sent, InterjectResult::rejected("stateChanged"));
+        dsh_ended(&state, "gone", 2);
+        let chat = Chat::new(false, None).dsh(false, None);
+        let sent = send_with(&state, dsh_message("m2", "gone", "hi"), &chat).await;
+        assert_eq!(sent, InterjectResult::rejected("idleUnsupported"));
+        assert!(chat.dsh_sent().is_empty());
+    }
+
+    #[test]
+    fn a_dsh_session_is_looked_up_only_when_it_is_idle_or_ended() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        let working = json!({"kind":"dsh","sessionId":"w","state":"working"});
+        assert!(can_send_with(&state, &working, &|_, _| panic!("looked up a working one")).ok);
+        for lifecycle in ["idle", "ended"] {
+            let rec = json!({"kind":"dsh","sessionId":"i","state":lifecycle});
+            assert!(can_send_with(&state, &rec, &|kind, _| kind == AgentKind::Dsh).ok);
+            let refused = can_send_with(&state, &rec, &|_, _| false);
+            assert_eq!(refused.reason.as_deref(), Some("idleUnsupported"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_console_can_message_a_dsh_session_only_while_a_host_is_connected() {
+        use crate::dsh_host::Delivery;
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        dsh_ended(&state, "ds", 4242);
+        let mut snapshot = state.agents.snapshot();
+        mark_messageable(&state, &mut snapshot, &|kind, _| kind == AgentKind::Dsh);
+        assert_eq!(snapshot[0]["canMessage"], true);
+        let mut snapshot = state.agents.snapshot();
+        mark_messageable(&state, &mut snapshot, &|_, _| false);
+        assert!(snapshot[0].get("canMessage").is_none());
+        let chat = Chat::new(false, None).dsh(true, Some(Delivery::NotSent("nativeUnavailable")));
+        let answer = send_from_console_with(
+            &state,
+            ConsoleMessage {
+                kind: AgentKind::Dsh,
+                ..console("m1", "ds", "hello")
+            },
+            &chat,
+            Lang::En,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["status"], "rejected");
+        assert_eq!(answer["reason"], "nativeUnavailable");
     }
 
     // MARK: Antigravity

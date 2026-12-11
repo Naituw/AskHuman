@@ -875,6 +875,7 @@ pub(super) async fn start_new_task_flow(
                 AgentKind::Codex => statuses.codex.description(lang),
                 AgentKind::Cursor => statuses.cursor.description(lang),
                 AgentKind::Antigravity => statuses.antigravity.description(lang),
+                AgentKind::Dsh => statuses.dsh.description(lang),
                 _ => item.diagnostics.join("\n"),
             })
             .filter(|text| !text.is_empty())
@@ -1088,6 +1089,8 @@ pub(super) async fn continue_task_picker(
                         }
                         // Its only route today is the App, and it says so.
                         AgentKind::Antigravity => statuses.antigravity.description(lang),
+                        // A running host or `dsh web` in a terminal: the line says which.
+                        AgentKind::Dsh => statuses.dsh.description(lang),
                         _ => format!(
                             "{} · {}",
                             item.integration_mode,
@@ -1668,6 +1671,14 @@ async fn start_task_input_form(
                             ),
                         }
                     }
+                    AgentKind::Dsh => match lang {
+                        Lang::Zh => {
+                            format!("DeepSeek Harness 已创建任务。会话：{session_id}")
+                        }
+                        Lang::En => {
+                            format!("DeepSeek Harness created the task. Session: {session_id}")
+                        }
+                    },
                     _ => match (value["status"].as_str(), lang) {
                         (Some("queued"), Lang::Zh) => {
                             format!("任务已加入 Codex App 队列。会话：{session_id}")
@@ -1682,6 +1693,14 @@ async fn start_task_input_form(
                     },
                 }
             }
+            // `dsh web` takes no prompt: the task is created on it once it is up.
+            Ok(Started::Terminal) if kind == AgentKind::Dsh => match lang {
+                Lang::Zh => "已在电脑上打开新的终端窗口并启动 dsh web，任务会在它就绪后创建。",
+                Lang::En => {
+                    "Opened a new terminal window and started dsh web; the task is created once it is up."
+                }
+            }
+            .to_string(),
             Ok(Started::Terminal) => match lang {
                 Lang::Zh => "已在电脑上打开新的系统终端窗口并启动任务。",
                 Lang::En => "Opened a new system terminal window and started the task.",

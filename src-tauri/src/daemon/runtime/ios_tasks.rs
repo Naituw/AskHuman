@@ -143,6 +143,16 @@ fn catalog_source(
             codex_home: Some(home.clone()),
         });
     }
+    if kind == AgentKind::Dsh {
+        // A DeepSeek Harness lists its models itself, over the host link: no executable is run,
+        // so the CLI makes no difference to where the list is read from (the same source the
+        // New Task window uses, so both share one cached list).
+        return Some(CatalogSource {
+            kind,
+            executable: String::new(),
+            codex_home: None,
+        });
+    }
     if matches!(kind, AgentKind::Antigravity | AgentKind::Cursor) {
         // The App route does not need the CLI binary: Antigravity offers its documented aliases,
         // and Cursor 3.33+ Molten reads `ListModels` from `agent-host-daemon` when CLI is absent.
@@ -276,6 +286,8 @@ fn agent_options(
                 probes.statuses.codex.description(lang)
             } else if is_antigravity {
                 probes.statuses.antigravity.description(lang)
+            } else if item.kind == AgentKind::Dsh {
+                probes.statuses.dsh.description(lang)
             } else if cursor_desktop {
                 probes.statuses.cursor.description(lang)
             } else {
@@ -288,6 +300,8 @@ fn agent_options(
                     probes.statuses.codex.description(lang)
                 } else if is_antigravity {
                     probes.statuses.antigravity.description(lang)
+                } else if item.kind == AgentKind::Dsh {
+                    probes.statuses.dsh.description(lang)
                 } else if item.kind == AgentKind::Cursor {
                     probes.statuses.cursor.description(lang)
                 } else {
@@ -616,7 +630,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
         if !readiness.launch_supported
             || (!matches!(
                 kind,
-                AgentKind::Codex | AgentKind::Cursor | AgentKind::Antigravity
+                AgentKind::Codex | AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh
             ) && !readiness.ready)
         {
             return Err("agentNotReady");

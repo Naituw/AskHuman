@@ -165,6 +165,8 @@ pub fn resolve_launch(
         crate::agents::AgentKind::Antigravity => {
             return crate::antigravity_desktop::resolve_launch(id, explicit)
         }
+        // DeepSeek Harness: a host that is already running, or `dsh web` in a terminal.
+        crate::agents::AgentKind::Dsh => return crate::dsh_host::resolve_launch(id, explicit),
         _ => return Ok(LaunchTarget::Terminal),
     }
     if let Some(id) = id {

@@ -84,6 +84,7 @@ pub fn status() -> Result<Status, String> {
         crate::agents::AgentKind::Pi,
         crate::agents::AgentKind::Cursor,
         crate::agents::AgentKind::Antigravity,
+        crate::agents::AgentKind::Dsh,
     ]
     .into_iter()
     .map(session::support)

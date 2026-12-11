@@ -550,6 +550,16 @@ mod tests {
         ) -> agent_control::AntigravitySend {
             panic!("unexpected Antigravity send")
         }
+
+        async fn send_dsh(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<u32>,
+        ) -> crate::dsh_host::Delivery {
+            panic!("unexpected DeepSeek Harness send")
+        }
     }
 
     fn card(state: &Arc<ServerState>, kind: AgentKind, session: &str) -> Arc<RequestEntry> {

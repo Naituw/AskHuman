@@ -583,15 +583,15 @@ fn permission_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let agent = args.first().ok_or_else(|| {
         cfgio::t(
             lang,
-            "usage: agents permission <claude|codex> [on|off]",
-            "用法: agents permission <claude|codex> [on|off]",
+            "usage: agents permission <claude|codex|dsh> [on|off]",
+            "用法: agents permission <claude|codex|dsh> [on|off]",
         )
     })?;
-    if args.len() > 2 || !matches!(agent.as_str(), "claude" | "codex") {
+    if args.len() > 2 || !matches!(agent.as_str(), "claude" | "codex" | "dsh") {
         return Err(cfgio::t(
             lang,
-            "permission approval is supported only for claude and codex",
-            "权限审批仅支持 claude 与 codex",
+            "permission approval is supported only for claude, codex and dsh",
+            "权限审批仅支持 claude、codex 与 dsh",
         ));
     }
     let target = parse_target(agent, lang)?;
@@ -625,8 +625,8 @@ fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     let agent = args.first().ok_or_else(|| {
         cfgio::t(
             lang,
-            "usage: agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]",
-            "用法: agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]",
+            "usage: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
+            "用法: agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]",
         )
     })?;
     if args.len() > 2 {
@@ -637,8 +637,8 @@ fn stop_cmd(args: &[String], lang: Lang) -> Result<(), String> {
     if !agent_stop::supported(kind) {
         return Err(cfgio::t(
             lang,
-            "Completion/error confirmation is supported for claude, codex, cursor, grok, pi, and antigravity",
-            "结束／出错确认支持 claude、codex、cursor、grok、pi 与 antigravity",
+            "Completion/error confirmation is supported for claude, codex, cursor, grok, pi, antigravity, and dsh",
+            "结束／出错确认支持 claude、codex、cursor、grok、pi、antigravity 与 dsh",
         ));
     }
     if let Some(value) = args.get(1) {
@@ -952,7 +952,7 @@ fn show(args: &[String], lang: Lang) -> Result<(), String> {
                 &upd,
             ),
             AgentTarget::Codex | AgentTarget::Grok | AgentTarget::Antigravity => na.clone(),
-            AgentTarget::Pi => hook_state(
+            AgentTarget::Pi | AgentTarget::Dsh => hook_state(
                 agent_mode::timeout_hook_is_installed(target),
                 agent_mode::timeout_hook_needs_update(target),
                 &yes,
@@ -962,6 +962,8 @@ fn show(args: &[String], lang: Lang) -> Result<(), String> {
         };
         let hook_label = if target == AgentTarget::Pi {
             cfgio::t(lang, "runtime extension", "运行时 Extension")
+        } else if target == AgentTarget::Dsh {
+            cfgio::t(lang, "runtime plugin", "运行时 Plugin")
         } else {
             cfgio::t(lang, "timeout hook", "超时 hook")
         };
@@ -1452,7 +1454,7 @@ fn hook_state(installed: bool, needs_update: bool, yes: &str, no: &str, upd: &st
 fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity)\n\
+        "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
 \n\
   agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
   agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
@@ -1462,8 +1464,8 @@ fn help(lang: Lang) -> String {
   agents mode <agent> [none|cli|mcp] Switch the integration mode (omit to query); auto-swaps products\n\
   agents mode codex mcp [--env NAME=VALUE] Repeatable; merge explicit environment overrides\n\
   agents update [<agent>]            Refresh each current mode's complete managed bundle\n\
-  agents permission <claude|codex> [on|off]  Query or set permission approval\n\
-  agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]  Query or set completion/error confirmation\n\
+  agents permission <claude|codex|dsh> [on|off]  Query or set permission approval\n\
+  agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]  Query or set completion/error confirmation\n\
   agents delegated codex [on|off]    Query or set whether delegated Codex runs (codex exec, review, plugins) may use AskHuman (on = allow; default off = silent)\n\
   agents lifecycle <agent> [on|off]  Query or set lifecycle tracking inside an active integration\n\
   agents profile <list|add|enable|disable|remove|sync|dismiss> ...  Manage extra config directories (e.g. an isolated Antigravity home, custom CODEX_HOME)\n\
@@ -1475,9 +1477,10 @@ fn help(lang: Lang) -> String {
   Grok only supports none | mcp (skill + MCP config); it has no CLI mode and no timeout hook.\n\
   Pi only supports none | cli; its runtime artifact is a managed Extension and Stop defaults on.\n\
   Antigravity supports none | cli | mcp on Unix as one AskHuman plugin shared by the app and agy; MCP is recommended; lifecycle tracking uses the plugin's hooks.\n\
+  DeepSeek Harness (dsh) supports none | cli | mcp as one AskHuman plugin that every dsh host sharing the same dsh home loads (verified with dsh web); lifecycle tracking, messages into a session and new tasks all go through the plugin.\n\
   Codex receives its protocol from a SessionStart hook (no AGENTS.md block); delegated runs such as `codex exec` stay silent unless `agents delegated codex on`.\n\
   Legacy install/uninstall and per-artifact write flags have been removed.",
-        "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity）\n\
+        "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
 \n\
   agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
   agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
@@ -1487,8 +1490,8 @@ fn help(lang: Lang) -> String {
   agents mode <agent> [none|cli|mcp] 切换集成模式（省略则查询）；自动切换底层产物\n\
   agents mode codex mcp [--env NAME=VALUE] 可重复，合并显式环境变量\n\
   agents update [<agent>]            更新当前模式的完整托管产物包\n\
-  agents permission <claude|codex> [on|off]  查询或设置权限审批\n\
-  agents stop <claude|codex|cursor|grok|pi|antigravity> [on|off]  查询或设置结束／出错确认\n\
+  agents permission <claude|codex|dsh> [on|off]  查询或设置权限审批\n\
+  agents stop <claude|codex|cursor|grok|pi|antigravity|dsh> [on|off]  查询或设置结束／出错确认\n\
   agents delegated codex [on|off]    查询或设置被委派的 Codex 运行（codex exec、review、插件等）是否可使用 AskHuman（on = 允许；默认 off = 静默）\n\
   agents lifecycle <agent> [on|off]  查询或设置已启用集成内的生命周期追踪\n\
   agents profile <list|add|enable|disable|remove|sync|dismiss> ...  管理额外配置目录（如隔离的 Antigravity 目录、自定义 CODEX_HOME）\n\
@@ -1500,6 +1503,7 @@ fn help(lang: Lang) -> String {
   Grok 仅支持 none | mcp（skill + MCP 配置）；无 CLI 模式、无超时 hook。\n\
   Pi 仅支持 none | cli；运行时产物为托管 Extension，Stop 默认开启。\n\
   Antigravity 在 Unix 支持 none | cli | mcp，以一个 AskHuman 插件的形式供 App 与 agy 共用；推荐 MCP；生命周期追踪走插件的 hooks。\n\
+  DeepSeek Harness（dsh）支持 none | cli | mcp，以一个 AskHuman 插件的形式供共用同一 dsh 主目录的宿主加载（已在 dsh web 上验证）；生命周期追踪、向会话发消息与新建任务都经由该插件。\n\
   Codex 通过 SessionStart hook 注入协议（不再写 AGENTS.md 区块）；委派运行（如 codex exec）默认静默，可用 `agents delegated codex on` 放行。\n\
   旧 install/uninstall 与逐产物写 flags 已移除。",
     )

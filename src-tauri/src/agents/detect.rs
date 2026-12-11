@@ -70,6 +70,11 @@ pub fn detect_running_agent_from(env: &HashMap<String, String>) -> Option<AgentK
     {
         return Some(AgentKind::Pi);
     }
+    // DeepSeek Harness injects both markers into every command its bash tool runs, and the
+    // AskHuman plugin sets them for the hook processes it spawns.
+    if env.get("DSH_SHELL").is_some_and(|value| value == "1") && has("DSH_SESSION_ID") {
+        return Some(AgentKind::Dsh);
+    }
     // Grok **必须**最先判：它在**每个** hook 子进程都注入 `CLAUDE_PROJECT_DIR`（Claude 兼容别名），
     // 并会合并触发 `~/.claude`/`~/.cursor` 的兼容 hook。凭 `GROK_HOOK_EVENT`（hook runner 恒注入）/
     // `GROK_SESSION_ID` 认出真实家族是 Grok，配合 reporter 的「running==Grok 且 intended!=Grok 跳过」
@@ -129,6 +134,7 @@ pub fn session_id_env_var(kind: AgentKind) -> &'static str {
         AgentKind::Grok => "GROK_SESSION_ID",
         AgentKind::Pi => "PI_SESSION_ID",
         AgentKind::Antigravity => "ANTIGRAVITY_CONVERSATION_ID",
+        AgentKind::Dsh => "DSH_SESSION_ID",
     }
 }
 
@@ -198,6 +204,20 @@ fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
                 || argv0_base == "pi.js"
                 || command.contains("/pi-coding-agent/")
                 || command.contains("\\pi-coding-agent\\")
+        }
+        // DeepSeek Harness runs as a Node script (`node …/bin/dsh web`) or from its own package;
+        // `dsh` as a bare argument elsewhere on a command line must not match.
+        AgentKind::Dsh => {
+            let is_dsh_name = |token: &str| {
+                matches!(
+                    basename(token).as_str(),
+                    "dsh" | "dsh.js" | "dsh.mjs" | "dsh.cjs" | "dsh.exe"
+                )
+            };
+            comm == "dsh"
+                || command.split_whitespace().take(3).any(is_dsh_name)
+                || command.contains("/@deepseek-ai/dsh/")
+                || command.contains("\\@deepseek-ai\\dsh\\")
         }
     }
 }
@@ -415,8 +435,9 @@ pub fn walk_any_agent(start_pid: u32) -> Option<(AgentKind, u32)> {
 }
 
 fn walk_any_agent_in_chain(chain: &[ProcEntry]) -> Option<(AgentKind, u32)> {
-    const KINDS: [AgentKind; 6] = [
+    const KINDS: [AgentKind; 7] = [
         AgentKind::Pi,
+        AgentKind::Dsh,
         AgentKind::Grok,
         AgentKind::Codex,
         AgentKind::Claude,
@@ -446,8 +467,9 @@ pub fn walk_any_agent_from_self() -> Option<(AgentKind, u32)> {
 }
 
 fn has_any_agent_ancestor_in_chain(chain: &[ProcEntry]) -> bool {
-    const KINDS: [AgentKind; 6] = [
+    const KINDS: [AgentKind; 7] = [
         AgentKind::Pi,
+        AgentKind::Dsh,
         AgentKind::Grok,
         AgentKind::Codex,
         AgentKind::Claude,
