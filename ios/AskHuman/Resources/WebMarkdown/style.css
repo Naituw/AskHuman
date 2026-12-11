@@ -421,3 +421,94 @@ mark.an-draft {
   outline: 1px dashed color-mix(in srgb, var(--note) 80%, transparent);
   outline-offset: 1px;
 }
+
+/* Inline local file links & inline images (docs/specs/remote-inline-assets.md). */
+a.md-inline-file {
+  display: inline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+a.md-inline-file.is-unavailable,
+span.md-inline-file.is-unavailable {
+  color: var(--fg2);
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.md-inline-ico {
+  display: inline-block;
+  width: 0.92em;
+  height: 0.92em;
+  vertical-align: -0.13em;
+  margin-right: 0.22em;
+  opacity: 0.58;
+  flex-shrink: 0;
+}
+.md-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  min-width: 1.35em;
+  height: 1.35em;
+  margin-left: 0.22em;
+  padding: 0 0.32em;
+  border-radius: 0.7em;
+  background: var(--note);
+  color: #fff;
+  font-size: 0.64em;
+  font-weight: 700;
+  line-height: 1;
+}
+.md-inline-badge[hidden],
+.md-inline-badge:empty {
+  display: none;
+}
+.md-inline-figure {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.35em 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  vertical-align: top;
+  cursor: pointer;
+}
+.md-inline-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: 0;
+}
+.md-inline-img-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  color: var(--fg2);
+  font-size: 0.85em;
+}
+.md-inline-img-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--note);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.md-inline-img-badge:empty {
+  display: none;
+}

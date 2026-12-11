@@ -24,6 +24,141 @@
 
   var md = window.markdownit({ html: false, linkify: true, breaks: true });
 
+  // Synchronous pure-JS SHA-256 + RFC 4648 base32 for `refKey` matching (WKWebView has no crypto.subtle on file://).
+  var INLINE_BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+  var INLINE_SHA_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    var out = [];
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        var c2 = str.charCodeAt(++i);
+        var cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+        out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)); }
+    }
+    return new Uint8Array(out);
+  }
+  function sha256Sync(data) {
+    var bitLen = data.length * 8;
+    var paddedLen = Math.ceil((data.length + 9) / 64) * 64;
+    var buf = new Uint8Array(paddedLen);
+    buf.set(data);
+    buf[data.length] = 0x80;
+    var view = new DataView(buf.buffer);
+    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    var w = new Uint32Array(64);
+    for (var offset = 0; offset < paddedLen; offset += 64) {
+      for (var i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+      for (var i = 16; i < 64; i++) {
+        var s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+        var s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (var i = 0; i < 64; i++) {
+        var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        var ch = (e & f) ^ (~e & g);
+        var t1 = (h + S1 + ch + INLINE_SHA_K[i] + w[i]) >>> 0;
+        var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    var out = new Uint8Array(32);
+    var ov = new DataView(out.buffer);
+    ov.setUint32(0, h0, false); ov.setUint32(4, h1, false); ov.setUint32(8, h2, false); ov.setUint32(12, h3, false);
+    ov.setUint32(16, h4, false); ov.setUint32(20, h5, false); ov.setUint32(24, h6, false); ov.setUint32(28, h7, false);
+    return out;
+  }
+  function base32Lower(bytes) {
+    var out = '', acc = 0, bits = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      acc = (acc << 8) | bytes[i];
+      bits += 8;
+      while (bits >= 5) { bits -= 5; out += INLINE_BASE32[(acc >> bits) & 31]; }
+    }
+    if (bits > 0) out += INLINE_BASE32[(acc << (5 - bits)) & 31];
+    return out;
+  }
+  function pctDecodeLossy(s) {
+    var decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: true }) : null;
+    var out = '', i = 0;
+    while (i < s.length) {
+      if (s[i] === '%' && i + 2 < s.length && /^[0-9a-fA-F]{2}$/.test(s.slice(i + 1, i + 3))) {
+        var bytes = [], j = i;
+        while (j + 2 < s.length && s[j] === '%' && /^[0-9a-fA-F]{2}$/.test(s.slice(j + 1, j + 3))) {
+          bytes.push(parseInt(s.slice(j + 1, j + 3), 16));
+          j += 3;
+        }
+        try {
+          if (decoder) out += decoder.decode(Uint8Array.from(bytes));
+          else out += decodeURIComponent(s.slice(i, j));
+        } catch (e) {
+          out += s.slice(i, j);
+        }
+        i = j;
+        continue;
+      }
+      out += s[i++];
+    }
+    return out;
+  }
+  function inlineRefKey(rawDest) {
+    var t = String(rawDest || '').trim();
+    if (!t) return null;
+    var hIdx = t.indexOf('#');
+    var beforeHash = hIdx >= 0 ? t.slice(0, hIdx) : t;
+    var qIdx = beforeHash.indexOf('?');
+    var beforeQ = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+    var noLine = beforeQ.replace(/:(?:\d+:\d+|\d+-\d+|\d+)$/, '');
+    if (!noLine) return null;
+    var canonical = pctDecodeLossy(noLine);
+    if (!canonical) return null;
+    var digest = sha256Sync(utf8Bytes('askhuman.inline.ref\0' + canonical));
+    return base32Lower(digest.subarray(0, 12));
+  }
+
+  var inlineMap = {};
+  var inlineAutoUpgrade = false;
+  var inlineImageObserver = null;
+  var inlineLinkStack = [];
+  var requestedInlineImages = {};
+
+  var INLINE_ICONS = {
+    code: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    doc: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+    image: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+    folder: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+    file: '<svg class="md-inline-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>'
+  };
+
+  var defaultValidateLink = md.validateLink.bind(md);
+  md.validateLink = function (url) {
+    if (defaultValidateLink(url)) return true;
+    var key = inlineRefKey(url);
+    return !!(key && inlineMap[key]);
+  };
+
   // Words the page shows itself. The app passes them in the phone's language; these are the fallback.
   var DEFAULT_STRINGS = {
     copy: 'Copy', wrap: 'Wrap', expand: 'Expand', card: 'Card', table: 'Table',
@@ -141,17 +276,70 @@
     return wrapCodeBlock(defaultCodeBlock(tokens, idx, options, env, self), '', tokens[idx].content, null);
   };
 
-  // Pictures are only shown when they are in the text (data: URLs). The page never goes to the network
-  // for one (the Agent's text is not trusted, and a picture would tell its server who is reading), and
-  // pictures that are files on the Mac cannot be shown yet: a pill with the description stands in.
+  // Inline local links matched against the Mac-provided sidecar map render with a subtle file-type icon
+  // and optional purple annotation count badge, opening the native previewer directly on tap.
+  var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
+    return self.renderToken(tokens, idx, options);
+  };
+  var defaultLinkClose = md.renderer.rules.link_close || function (tokens, idx, options, env, self) {
+    return self.renderToken(tokens, idx, options);
+  };
+  md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
+    var href = tokens[idx].attrGet('href') || '';
+    var key = inlineRefKey(href);
+    var entry = key ? inlineMap[key] : null;
+    if (entry) {
+      tokens[idx].attrJoin('class', 'md-inline-file');
+      if (entry.status !== 'file') tokens[idx].attrJoin('class', 'is-unavailable');
+      tokens[idx].attrSet('data-inline-ref', key);
+      tokens[idx].attrSet('data-inline-href', href);
+      inlineLinkStack.push(entry.status === 'file' ? { key: key, count: entry.annotationCount || 0 } : null);
+      var icon = INLINE_ICONS[entry.kind] || INLINE_ICONS.file;
+      return defaultLinkOpen(tokens, idx, options, env, self) + icon + '\u2060';
+    }
+    inlineLinkStack.push(null);
+    return defaultLinkOpen(tokens, idx, options, env, self);
+  };
+  md.renderer.rules.link_close = function (tokens, idx, options, env, self) {
+    var meta = inlineLinkStack.pop();
+    var closeTag = defaultLinkClose(tokens, idx, options, env, self);
+    if (meta) {
+      var badge = meta.count > 0
+        ? '<span class="md-inline-badge" data-inline-badge="' + md.utils.escapeHtml(meta.key) + '">' + meta.count + '</span>'
+        : '<span class="md-inline-badge" data-inline-badge="' + md.utils.escapeHtml(meta.key) + '" hidden></span>';
+      return closeTag + badge;
+    }
+    return closeTag;
+  };
+
+  // Pictures are rendered inline when they are data: URLs or matched against the Mac-provided inline asset map
+  // (served locally through `ah-inline://img/<assetId>`). Untrusted remote image URLs never hit the network.
   var defaultImage = md.renderer.rules.image.bind(md.renderer);
   md.renderer.rules.image = function (tokens, idx, options, env, self) {
     var src = tokens[idx].attrGet('src') || '';
-    if (!/^data:image\//i.test(src)) {
-      var alt = md.utils.escapeHtml(tokens[idx].content || 'Image');
-      return '<span class="md-image-missing">\uD83D\uDDBC ' + alt + '</span>';
+    if (/^data:image\//i.test(src)) {
+      return defaultImage(tokens, idx, options, env, self);
     }
-    return defaultImage(tokens, idx, options, env, self);
+    var alt = md.utils.escapeHtml(tokens[idx].content || 'Image');
+    var key = inlineRefKey(src);
+    var entry = key ? inlineMap[key] : null;
+    if (entry) {
+      if (entry.status === 'file' && entry.assetId) {
+        var assetId = md.utils.escapeHtml(entry.assetId);
+        var count = entry.annotationCount || 0;
+        var badgeText = count > 0 ? String(count) : '';
+        var inner = entry.hasThumb
+          ? '<img class="md-inline-img" src="ah-inline://img/' + assetId + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
+          : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
+        return '<span class="md-inline-figure" data-inline-ref="' + md.utils.escapeHtml(key) +
+          '" data-inline-href="' + md.utils.escapeHtml(src) + '" data-inline-asset="' + assetId + '">' +
+          inner +
+          '<span class="md-inline-img-badge" data-inline-img-badge="' + md.utils.escapeHtml(key) + '">' + badgeText + '</span></span>';
+      }
+      return '<span class="md-image-missing md-inline-file is-unavailable" data-inline-ref="' +
+        md.utils.escapeHtml(key) + '" data-inline-href="' + md.utils.escapeHtml(src) + '">\uD83D\uDDBC ' + alt + '</span>';
+    }
+    return '<span class="md-image-missing">\uD83D\uDDBC ' + alt + '</span>';
   };
 
   // Serialize the inline tokens, which retain Markdown formatting even inside lists and quotes.
@@ -985,6 +1173,45 @@
     });
   }
 
+  function clearInlineImages() {
+    if (inlineImageObserver) {
+      inlineImageObserver.disconnect();
+      inlineImageObserver = null;
+    }
+    requestedInlineImages = {};
+    inlineLinkStack = [];
+  }
+
+  function installInlineImages(root) {
+    var targets = Array.prototype.slice.call(root.querySelectorAll('.md-inline-figure[data-inline-asset]'));
+    if (!targets.length) return;
+    targets.forEach(function (fig) {
+      var img = fig.querySelector('img.md-inline-img');
+      if (img) {
+        img.addEventListener('load', function () { requestAnimationFrame(reportHeight); });
+      }
+    });
+    if (!inlineAutoUpgrade) return;
+    function requestUpgrade(assetId) {
+      if (!assetId || requestedInlineImages[assetId]) return;
+      requestedInlineImages[assetId] = true;
+      post('loadInlineImage', { assetId: assetId, lease: activeLease, rev: activeRev });
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      inlineImageObserver = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          var assetId = entry.target.getAttribute('data-inline-asset');
+          inlineImageObserver.unobserve(entry.target);
+          requestUpgrade(assetId);
+        });
+      }, { rootMargin: '200px 0px' });
+      targets.forEach(function (fig) { inlineImageObserver.observe(fig); });
+    } else {
+      targets.forEach(function (fig) { requestUpgrade(fig.getAttribute('data-inline-asset')); });
+    }
+  }
+
   // ---- the app's entry ----
   var lastSource = null;
   var lastOptions = null;
@@ -1001,13 +1228,17 @@
         htmlAnnotationCounts = (options.htmlAnnotationCounts && typeof options.htmlAnnotationCounts === 'object')
           ? options.htmlAnnotationCounts
           : {};
+        inlineMap = (options.inlineMap && typeof options.inlineMap === 'object') ? options.inlineMap : {};
+        inlineAutoUpgrade = !!options.inlineAutoUpgrade;
         lastOptions = {
           strings: options.strings,
           blockLimit: options.blockLimit,
           lease: activeLease,
           rev: activeRev,
           allowsHtmlAnnotations: allowsHtmlAnnotations,
-          htmlAnnotationCounts: htmlAnnotationCounts
+          htmlAnnotationCounts: htmlAnnotationCounts,
+          inlineMap: inlineMap,
+          inlineAutoUpgrade: inlineAutoUpgrade
         };
         strings = options.strings || DEFAULT_STRINGS;
         content = document.getElementById('content');
@@ -1017,9 +1248,11 @@
         fitters.forEach(function (ro) { ro.disconnect(); });
         fitters = [];
         clearHtmlPreviews();
+        clearInlineImages();
         var env = {tables: []};
         content.innerHTML = md.render(String(source), env);
         var showFailedSource = installWideBlocks(env.tables, options.blockLimit || 1000000);
+        installInlineImages(content);
         renderHtmlPreviews(content);
         renderDiagrams(content, generation, showFailedSource);
         var token = generation;
@@ -1038,6 +1271,57 @@
       }
       return 1;
     },
+    refreshInlineImage: function (assetId, version) {
+      if (!content || !assetId) return 0;
+      var figures = content.querySelectorAll('.md-inline-figure[data-inline-asset]');
+      var updated = 0;
+      for (var i = 0; i < figures.length; i++) {
+        var fig = figures[i];
+        if (fig.getAttribute('data-inline-asset') !== assetId) continue;
+        var nextSrc = 'ah-inline://img/' + encodeURIComponent(assetId) + '?v=' + String(version || 1);
+        var img = fig.querySelector('img.md-inline-img');
+        if (img) {
+          img.src = nextSrc;
+        } else {
+          var placeholder = fig.querySelector('.md-inline-img-placeholder');
+          var newImg = document.createElement('img');
+          newImg.className = 'md-inline-img';
+          newImg.setAttribute('data-inline-asset', assetId);
+          newImg.alt = placeholder ? placeholder.textContent : 'Image';
+          newImg.addEventListener('load', function () { requestAnimationFrame(reportHeight); });
+          newImg.src = nextSrc;
+          if (placeholder) fig.replaceChild(newImg, placeholder);
+          else fig.insertBefore(newImg, fig.firstChild);
+        }
+        updated += 1;
+      }
+      return updated;
+    },
+    setInlineBadges: function (counts) {
+      counts = (counts && typeof counts === 'object') ? counts : {};
+      Object.keys(inlineMap).forEach(function (k) {
+        inlineMap[k].annotationCount = counts[k] || 0;
+      });
+      if (lastOptions) lastOptions.inlineMap = inlineMap;
+      if (!content) return 0;
+      var linkBadges = content.querySelectorAll('[data-inline-badge]');
+      for (var i = 0; i < linkBadges.length; i++) {
+        var el = linkBadges[i];
+        var key = el.getAttribute('data-inline-badge');
+        var c = counts[key] || 0;
+        if (c > 0) { el.textContent = String(c); el.hidden = false; }
+        else { el.textContent = ''; el.hidden = true; }
+      }
+      var imgBadges = content.querySelectorAll('[data-inline-img-badge]');
+      for (var j = 0; j < imgBadges.length; j++) {
+        var iel = imgBadges[j];
+        var ikey = iel.getAttribute('data-inline-img-badge');
+        var ic = counts[ikey] || 0;
+        iel.textContent = ic > 0 ? String(ic) : '';
+      }
+      return 1;
+    },
+    _inlineRefKey: inlineRefKey,
     mountHtml: function (token) {
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
@@ -1066,6 +1350,9 @@
       fitters.forEach(function (ro) { ro.disconnect(); });
       fitters = [];
       clearHtmlPreviews();
+      clearInlineImages();
+      inlineMap = {};
+      inlineAutoUpgrade = false;
       content = document.getElementById('content');
       if (content) content.innerHTML = '';
       if ((window.scrollX || window.scrollY) && typeof window.scrollTo === 'function') window.scrollTo(0, 0);
@@ -1073,8 +1360,20 @@
     }
   };
 
-  // The copy button of a code block.
+  // Inline local links & inline images open the native viewer directly (bypassing browser link prompt).
   document.addEventListener('click', function (event) {
+    var inlineTarget = event.target.closest && event.target.closest('[data-inline-ref]');
+    if (inlineTarget) {
+      event.preventDefault();
+      event.stopPropagation();
+      var rect = inlineTarget.getBoundingClientRect ? inlineTarget.getBoundingClientRect() : null;
+      post('openInlineAsset', {
+        refKey: inlineTarget.getAttribute('data-inline-ref') || '',
+        href: inlineTarget.getAttribute('data-inline-href') || '',
+        rect: rect ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : null
+      });
+      return;
+    }
     var button = event.target.closest && event.target.closest('.code-copy');
     if (!button) return;
     var code = button.closest('.code-block').querySelector('code');
