@@ -18,8 +18,8 @@ Side effects on real data: probe todos ("AH-PROBE-<run>-NN ...") are added to th
 --peer-dir and removed again. Removals are tombstones that sync never purges (a few hundred bytes each). The CLI
 removes by index only, so the remove step looks the index up by tag right before `todo rm`, checks the text it
 removed and re-adds any other todo it hit by mistake. Leave the project's todo list alone while it runs.
-Needs passwordless ssh to the peer. Run it from the main checkout, not a Dev Instance worktree (ASKHUMAN_HOME is
-stripped for the commands it starts). The result is also written to --out (default /tmp/ah-latency-probe.json).
+Needs passwordless ssh to the peer. Run it from the main checkout, not a Dev Instance worktree (a pinned Dev target
+is stripped from the commands it starts). The result is also written to --out (default /tmp/ah-latency-probe.json).
 """
 import argparse
 import datetime
@@ -295,7 +295,7 @@ class Mac:
     def sh(self, script, timeout=90):
         """Run a shell snippet in the project dir. Returns (rc, stdout, end time already mapped to OUR clock)."""
         if self.host is None:
-            env = {k: v for k, v in os.environ.items() if k != "ASKHUMAN_HOME"}
+            env = {k: v for k, v in os.environ.items() if k != "ASKHUMAN_RESOLVED_TARGET_V1"}
             p = subprocess.run(["/bin/sh", "-c", script], cwd=self.cwd, env=env, capture_output=True,
                                text=True, timeout=timeout)
             return p.returncode, p.stdout, time.time()
