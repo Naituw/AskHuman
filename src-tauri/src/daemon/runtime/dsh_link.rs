@@ -145,7 +145,7 @@ async fn serve(
     .is_ok();
     if welcomed {
         log(&format!(
-            "dsh host online id={} pid={} profile={} dsh={} version={} send={} create={} catalog={}",
+            "dsh host online id={} pid={} profile={} dsh={} version={} send={} create={} catalog={} title={}",
             check_in.id,
             check_in.pid,
             check_in.profile.as_deref().unwrap_or("-"),
@@ -154,6 +154,7 @@ async fn serve(
             check_in.abilities.send,
             check_in.abilities.create,
             check_in.abilities.catalog,
+            check_in.abilities.title,
         ));
         talk(manager, reader, w, &check_in.id, generation, &mut outbound).await;
     }
@@ -220,6 +221,7 @@ mod tests {
                 send: true,
                 create: true,
                 catalog: true,
+                title: true,
                 missing: Vec::new(),
             },
         }

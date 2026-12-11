@@ -521,6 +521,7 @@ const CREATE_JOURNAL_TTL_MS = 60 * 60 * 1000;
 const CREATE_JOURNAL_MAX = 64;
 const COMMAND_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const MAX_COMMAND_TEXT_BYTES = 200000;
+const MAX_COMMAND_TITLE_CHARS = 200;
 
 const succeeded = (data) => (data === undefined ? { ok: true } : { ok: true, data });
 const failed = (code, message) => ({ ok: false, code, message: clip(message, 2000) });
@@ -537,6 +538,11 @@ function failedWith(error) {
 
 function validText(text) {
   return typeof text === "string" && text.trim() !== "" && !text.includes("\0") && Buffer.byteLength(text) <= MAX_COMMAND_TEXT_BYTES;
+}
+
+// A title is a short single line; the daemon cleans it first and the same limits hold here.
+function validTitle(title) {
+  return typeof title === "string" && title.trim() !== "" && [...title].length <= MAX_COMMAND_TITLE_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(title);
 }
 
 // The version of the host as its package says. Shown to the person, never compared.
@@ -588,7 +594,9 @@ function createHostLink(ctx) {
     if (send && !create) missing.push("create: the host cannot create a session in a project");
     const catalog = has(workspaces, "list") && has(controller, "modelCatalog");
     if (!catalog) missing.push("catalog: the host lists no projects or models");
-    return { send, create, catalog, missing };
+    const title = has(controller, "rename");
+    if (!title) missing.push("title: the host has no session controller that renames a session");
+    return { send, create, catalog, title, missing };
   }
 
   function hello() {
@@ -773,6 +781,23 @@ function createHostLink(ctx) {
     return succeeded(data);
   }
 
+  // The same call as a rename in the host's own screen: the host keeps the title with the session
+  // (a session that is not live is renamed too) and treats it as the person's own name for it.
+  async function runTitle(command) {
+    const { sessionId, title } = command;
+    if (!COMMAND_ID_PATTERN.test(String(sessionId)) || !validTitle(title)) {
+      return failed("invalid", "The title command is malformed");
+    }
+    const controller = service("sessionController");
+    if (!has(controller, "rename")) return failed("unsupported", "The host has no session controller that renames a session");
+    try {
+      await controller.rename({ sessionId, title: title.trim() });
+      return succeeded();
+    } catch (error) {
+      return failedWith(error);
+    }
+  }
+
   async function execute(command) {
     switch (command?.kind) {
       case "send":
@@ -781,6 +806,8 @@ function createHostLink(ctx) {
         return runCreate(command);
       case "catalog":
         return runCatalog();
+      case "title":
+        return runTitle(command);
       default:
         return failed("unsupported", `The plugin does not know the command ${JSON.stringify(String(command?.kind))}`);
     }

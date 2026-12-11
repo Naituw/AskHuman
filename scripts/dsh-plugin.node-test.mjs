@@ -170,6 +170,9 @@ function fullServices(dir, record) {
         record.models.push(selection);
       },
       async rename(request) {
+        if (request.sessionId === 'session-unknown') {
+          throw Object.assign(new Error('There is no such session'), { code: 'session/not-found' });
+        }
         record.titles.push(request);
       },
     },
@@ -554,7 +557,7 @@ test('the host checks in with what it can do, found by looking at the host', asy
   assert.equal(hello.pid, process.pid);
   assert.equal(hello.profile, 'web');
   assert.equal(hello.home, path.join(host.dir, 'dsh-home'));
-  assert.deepEqual(hello.abilities, { send: true, create: true, catalog: true, missing: [] });
+  assert.deepEqual(hello.abilities, { send: true, create: true, catalog: true, title: true, missing: [] });
   assert.match(hello.id, /^[0-9a-f-]{36}$/);
 
   const bare = await startHost(t, { withServices: false });
@@ -562,9 +565,44 @@ test('the host checks in with what it can do, found by looking at the host', asy
   assert.equal(bareHello.abilities.send, false);
   assert.equal(bareHello.abilities.create, false);
   assert.equal(bareHello.abilities.catalog, false);
-  assert.equal(bareHello.abilities.missing.length, 2, 'what is missing is named (create follows from send)');
+  assert.equal(bareHello.abilities.title, false);
+  assert.equal(bareHello.abilities.missing.length, 3, 'what is missing is named (create follows from send)');
   assert.match(bareHello.abilities.missing[0], /^send:/);
   assert.match(bareHello.abilities.missing[1], /^catalog:/);
+  assert.match(bareHello.abilities.missing[2], /^title:/);
+});
+
+test('a session is renamed through the host, and what the host cannot do is told with a code word', async (t) => {
+  const sessionId = `session-${randomUUID()}`;
+  const frame = (commandId, command) => ({ type: 'run', commandId, command: { kind: 'title', ...command } });
+  const host = await startHost(t, {
+    bridgeScript: [
+      frame('t1', { sessionId, title: '  Fix the login  ' }),
+      frame('t2', { sessionId: 'session-unknown', title: 'Fix the login' }),
+      frame('t3', { sessionId: 'bad id with spaces', title: 'Fix the login' }),
+      frame('t4', { sessionId, title: '   ' }),
+      frame('t5', { sessionId, title: 'two\nlines' }),
+      frame('t6', { sessionId, title: 'x'.repeat(201) }),
+    ],
+  });
+  const done = await waitFor(() => (host.done().length >= 6 ? host.done() : undefined), 'six answers');
+  const byId = Object.fromEntries(done.map((entry) => [entry.commandId, entry.outcome]));
+  assert.deepEqual(byId.t1, { ok: true });
+  assert.deepEqual(host.record.titles, [{ sessionId, title: 'Fix the login' }], 'the host gets the trimmed title, once');
+  assert.equal(byId.t2.code, 'sessionNotFound', 'a session the host does not hold is told apart from a failure');
+  for (const id of ['t3', 't4', 't5', 't6']) assert.equal(byId[id].code, 'invalid', id);
+
+  const without = await startHost(t, {
+    services: {
+      appReady: { onReady: (callback) => callback() },
+      sessionController: { async prompt() {} },
+    },
+    bridgeScript: [frame('t1', { sessionId, title: 'Fix the login' })],
+  });
+  const refused = await waitFor(() => without.done()[0], 'the answer of a host that cannot rename');
+  assert.equal(refused.outcome.code, 'unsupported');
+  const hello = await waitFor(() => without.bridge().find((entry) => entry.type === 'hello'), 'its hello frame');
+  assert.equal(hello.abilities.title, false, 'a host that cannot rename says so when it checks in');
 });
 
 test('a task is created once however often the same operation is asked for', async (t) => {

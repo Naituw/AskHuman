@@ -1695,6 +1695,17 @@ impl AgentRegistry {
             .filter(|cwd| !cwd.trim().is_empty())
     }
 
+    /// The process that reported a tracked session; for DeepSeek Harness, the host it runs in.
+    pub fn pid_of(&self, kind: AgentKind, session_id: &str) -> Option<u32> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|record| record.kind == kind && record.session_id == session_id)
+            .and_then(|record| record.pid)
+    }
+
     /// [`Self::refresh_titles`] with the clock and the reader injected. `read` gets the title the
     /// record holds now and returns the one it should hold; the files are read outside the lock.
     fn refresh_titles_with(

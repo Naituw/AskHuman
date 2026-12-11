@@ -3600,6 +3600,7 @@ fn start_native_write(
         title: title.to_string(),
         baseline,
         codex: config.codex_desktop,
+        host_pid: state.agents.pid_of(kind, session_id),
     };
     let state = Arc::clone(state);
     tokio::spawn(async move {
@@ -7458,6 +7459,67 @@ mod tests {
 
             state.config.lock().unwrap().session_title.enabled = true;
             assert!(set("cursor", "Now allowed").ends_with("(native write started)"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
+        use crate::agents::native_title::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let store_file = dir.path().join("session-titles.json");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recording = native_recording(Outcome::Written);
+        let state = super::test_state_with_native(dir.path(), recording.clone());
+        let sid = "dsh-native-1";
+        state.agents.apply_event(
+            AgentKind::Dsh,
+            crate::agents::LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            Some("/repo".into()),
+            100,
+        );
+
+        crate::agents::session_titles::with_test_file(&store_file, || {
+            let set = |title: &str| {
+                let reply = rt.block_on(super::handle_set_session_title(
+                    &state,
+                    "dsh",
+                    sid,
+                    None,
+                    None,
+                    Some(title),
+                    false,
+                ));
+                settle(&rt);
+                reply
+            };
+
+            let reply = set("Task 1");
+            assert!(reply.ends_with("(native write started)"), "{reply}");
+            {
+                let requests = recording.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].kind, AgentKind::Dsh);
+                assert_eq!(requests[0].session_id, sid);
+                assert_eq!(requests[0].title, "Task 1");
+                // The host that reported the session is the first one asked to take the title.
+                assert_eq!(requests[0].host_pid, Some(4242));
+            }
+            let entry = crate::agents::session_titles::get_entry(AgentKind::Dsh, sid).unwrap();
+            assert_eq!(entry.native_synced_title.as_deref(), Some("Task 1"));
+
+            // The session shows this title already: there is nothing more to write.
+            assert!(!set("Task 1").contains("native"));
+            assert_eq!(recording.requests.lock().unwrap().len(), 1);
+
+            // The switch of the Agent's own interface holds the write back.
+            state.config.lock().unwrap().session_title.sync_native = false;
+            assert!(!set("Task 2").contains("native"));
             assert_eq!(recording.requests.lock().unwrap().len(), 1);
         });
     }

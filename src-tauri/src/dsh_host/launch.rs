@@ -263,6 +263,7 @@ mod tests {
             send: true,
             create,
             catalog: true,
+            title: true,
             missing: Vec::new(),
             connected_at: 1,
         }

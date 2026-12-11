@@ -74,6 +74,8 @@ pub struct Abilities {
     pub create: bool,
     /// List projects, models, permission presets and skills.
     pub catalog: bool,
+    /// Give an existing session a title (what a rename in the host's own screen does).
+    pub title: bool,
     /// What is missing and why, for Settings and `doctor`; empty when nothing is.
     pub missing: Vec<String>,
 }
@@ -162,6 +164,9 @@ pub enum Command {
     Create(NewTask),
     /// List what the host offers a new task: projects, models, permission presets, skills.
     Catalog,
+    /// Give an existing session a title, as a rename in the host's own screen does: the host
+    /// takes it for the person's own name for the session and stops naming it automatically.
+    Title { session_id: String, title: String },
 }
 
 /// One task for a host to create.
@@ -280,6 +285,16 @@ impl Command {
                 Ok(())
             }
             Command::Catalog => Ok(()),
+            Command::Title { session_id, title } => {
+                check_id("session id", session_id)?;
+                if title.trim().is_empty()
+                    || title.chars().count() > MAX_TITLE_CHARS
+                    || title.chars().any(|c| c.is_control())
+                {
+                    return Err("The title is empty, too long or has control characters".into());
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -639,6 +654,7 @@ mod tests {
                 send: true,
                 create: true,
                 catalog: true,
+                title: true,
                 missing: Vec::new(),
             },
         }
@@ -649,6 +665,13 @@ mod tests {
             session_id: "session-0b7f2c1e-aaaa-4bbb-8ccc-ddddeeeeffff".into(),
             operation_id: "op-1".into(),
             text: text.into(),
+        }
+    }
+
+    fn title(session_id: &str, title: &str) -> Command {
+        Command::Title {
+            session_id: session_id.into(),
+            title: title.into(),
         }
     }
 
@@ -723,7 +746,12 @@ mod tests {
         created.model = Some("deepseek/deepseek-v4-pro".into());
         created.reasoning_effort = Some("high".into());
         created.permission = Some("workspace-write".into());
-        for command in [send("hi"), Command::Create(created), Command::Catalog] {
+        for command in [
+            send("hi"),
+            Command::Create(created),
+            Command::Catalog,
+            title("session-1", "A title"),
+        ] {
             let frame = Down::Run {
                 command_id: "c1".into(),
                 command,
@@ -738,6 +766,10 @@ mod tests {
         let create = serde_json::to_value(Command::Create(task("x"))).unwrap();
         assert_eq!(create["kind"], "create");
         assert_eq!(create["directory"], crate::dsh_host::TEST_PROJECT_DIR);
+        assert_eq!(
+            serde_json::to_value(title("session-1", "A title")).unwrap(),
+            json!({"kind": "title", "sessionId": "session-1", "title": "A title"})
+        );
     }
 
     #[test]
@@ -842,6 +874,27 @@ mod tests {
         bad.reasoning_effort = Some("".into());
         assert!(Command::Create(bad).check().is_err());
         assert!(Command::Catalog.check().is_ok());
+    }
+
+    #[test]
+    fn a_title_is_one_clean_line_for_a_session_that_is_a_plain_id() {
+        assert!(title("session-1", "Fix the login redirect").check().is_ok());
+        assert!(title("session-1", &"t".repeat(MAX_TITLE_CHARS))
+            .check()
+            .is_ok());
+        for bad in [
+            "",
+            "  ",
+            "two\nlines",
+            "tab\there",
+            "nul\0",
+            &"t".repeat(MAX_TITLE_CHARS + 1),
+        ] {
+            assert!(title("session-1", bad).check().is_err(), "{bad:?}");
+        }
+        for bad in ["", "-x", "a b", "../x", &"i".repeat(MAX_ID_CHARS + 1)] {
+            assert!(title(bad, "A title").check().is_err(), "{bad:?}");
+        }
     }
 
     #[test]
