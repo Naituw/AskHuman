@@ -1,6 +1,6 @@
 # 会话标题：同步与历史（Session Title Sync & History）
 
-- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a 已合入 main，P1b 已实现（见 §9 各阶段的「实现状态」），P1c / P2 / P3 待实现
+- 状态：**已定稿**（2026-12-11，三轮 AskHuman 对话对齐 D1–D10）；实现进度：P1a、P1b 已合入 main，P1c 已实现（见 §9 各阶段的「实现状态」），P2 / P3 待实现
 - 分支：`feat/session-title-sync`（独立 Dev Worktree `../HumanInLoop-title-sync`）· 关联项目待办 #4
 - 范围：把 dotfiles 的 `agent-title` 产品化为 AskHuman 的配套功能；新增「会话标题历史」
 - 阅读顺序：§0 决策表 → §3 架构 → §6 标题历史 → §7 UI → §9 阶段与验收；其余按需
@@ -286,6 +286,7 @@ Antigravity（CLI 进程）：`ANTIGRAVITY_LS_ADDRESS` 存在时 POST `/product.
 ### P1c iOS
 
 - 线协议可选字段 + Mac 侧填充 + Swift 解码 / 展示 / 搜索 + 夹具；验收：旧手机连新 Mac、新手机连旧 Mac 均不报错；`SessionInfoSheet` 显示时间线。
+- 实现状态：已完成。没有加 Caps 位：响应里的 `titleHistory` 本身就是协商（旧手机的解码器忽略未知字段，旧 Mac 不发），所以两个方向都不报错。手机只想要标题时用游标 `beforeMs: 1`（低于任何一次问答）请求一页空问答，这一页照样带 `titleHistory`；标题不受「回复历史」开关影响。Mac 端 `ios/history_view.rs::title_changes` 只在会话有至少两个标题时发，旧到新，最近 50 个，每个截到 120 字（与请求上的会话标题同一套清理）。手机把每个会话的时间线存进 `title-timelines.json`（最多 300 个会话、90 天，随「清除历史」和解除配对清掉），`SessionInfoSheet` 的「标题历史」一节与手机 History 搜索（「曾用名：…」）都读这份缓存。线协议夹具 `ios/Fixtures/wire-v1/messages.json` 增加 titles-only 请求与带标题的响应。
 
 ### P2 命令搬迁与容器同步
 
