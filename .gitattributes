@@ -8,6 +8,9 @@
 *.json    text
 *.plist   text
 
+# 终端屏幕抓取是逐字节的录制（CRLF、转义序列），不得被换行归一化或空白检查改动
+*.vt      -text -diff
+
 # 二进制资源走 Git LFS
 *.png   filter=lfs diff=lfs merge=lfs -text
 *.jpg   filter=lfs diff=lfs merge=lfs -text

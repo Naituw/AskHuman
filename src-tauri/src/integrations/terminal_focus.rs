@@ -485,14 +485,14 @@ fn rex_session_window_count(raw: &[u8]) -> Option<usize> {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RexBlockLocation {
-    session_id: String,
-    window_id: Option<String>,
-    owner: Option<String>,
+pub(crate) struct RexBlockLocation {
+    pub(crate) session_id: String,
+    pub(crate) window_id: Option<String>,
+    pub(crate) owner: Option<String>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_rex_block_inspect(raw: &[u8]) -> Result<RexBlockLocation, String> {
+pub(crate) fn parse_rex_block_inspect(raw: &[u8]) -> Result<RexBlockLocation, String> {
     let value: serde_json::Value = serde_json::from_slice(raw)
         .map_err(|e| format!("focus terminal: invalid rex block inspect JSON: {e}"))?;
     let session_id = value
@@ -575,7 +575,7 @@ fn select_rex_macos_client(raw: &[u8], session_id: &str, owner: Option<&str>) ->
 /// Resolves the trusted Rex CLI binary. Never honors `REX_BIN_DIR` from an inspected target
 /// process environment so a child process cannot redirect execution to an arbitrary binary.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::path::PathBuf {
+pub(crate) fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::path::PathBuf {
     if let Some(home) = home_dir {
         let candidate = home.join(
             "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
@@ -588,7 +588,7 @@ fn resolve_rex_binary(home_dir: Option<&std::path::Path>) -> std::path::PathBuf 
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
+pub(crate) fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('-')
@@ -600,7 +600,10 @@ fn validate_rex_arg<'a>(raw: &'a str, label: &str) -> Result<&'a str, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn rex_command(rex_bin: &std::path::Path, server: Option<&str>) -> std::process::Command {
+pub(crate) fn rex_command(
+    rex_bin: &std::path::Path,
+    server: Option<&str>,
+) -> std::process::Command {
     let mut cmd = std::process::Command::new(rex_bin);
     cmd.arg("--autostart=false");
     if let Some(server) = server.map(str::trim).filter(|s| !s.is_empty()) {

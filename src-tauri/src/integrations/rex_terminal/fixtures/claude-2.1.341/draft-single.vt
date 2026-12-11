@@ -1,0 +1,24 @@
+[?25l[?1000h[?1002h[?1003h[?1004h[?1006h[?1049h[?2004h[?2031h
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█[3C[0m[1mClaude Code[1C[0m[38;2;153;153;153mv2.1.341[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀[2C[0m[38;2;153;153;153mOpus 5.5 · API Usage Billing[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝ [2C[0m[38;2;153;153;153m/private/tmp/ah-rex-spike/ws-claude[0m
+
+[0m[38;2;255;193;7m⚠[1CRemote managed settings failed to load (authentication rejected (401)) · no [0m
+[2C[0m[38;2;255;193;7mremote policy applied[0m[38;2;153;153;153m · /status for details[0m
+
+[0m[38;2;215;119;87m▎[1C[0m[1mAuto mode is now Claude Code's default permission mode.[0m
+[0m[38;2;215;119;87m▎[1C[0m[38;2;153;153;153mAuto mode lets Claude handle permission prompts automatically. Claude checks [0m
+[0m[38;2;215;119;87m▎[1C[0m[38;2;153;153;153meach tool call for risky actions and prompt injection before executing, runs [0m
+[0m[38;2;215;119;87m▎[1C[0m[38;2;153;153;153mthe ones it assesses as lower-risk, and blocks the rest.[0m
+[0m[38;2;215;119;87m▎[1C[0m[38;2;153;153;153m]8;id=awvmy8;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[0m
+
+
+
+
+
+
+[2C[0m[38;2;255;193;7m]8;;\Switched to Manual because your organization's settings didn't load · shift…[0m
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+❯ hello[0m[7m [0m
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[2C[0m[38;2;153;153;153m⏸ manual mode on[0m[>4;2m[22;8H[=5;1u
